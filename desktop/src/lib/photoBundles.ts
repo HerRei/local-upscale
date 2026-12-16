@@ -1,4 +1,5 @@
 import { available } from './comingSoon';
+import { formatNumber, translate, type Translator } from './i18n';
 import type {
   CapabilityInfo,
   CatalogManifest,
@@ -62,25 +63,52 @@ export interface PhotoBundleUnavailable {
   tag: string;
 }
 
+const memoryShortageEntries = new WeakSet<PhotoBundleUnavailable>();
+
+function photoUnavailable(reason: string, tag: string, tooHeavy = false): PhotoBundleUnavailable {
+  const entry: PhotoBundleUnavailable = { reason, tag };
+  if (tooHeavy) memoryShortageEntries.add(entry);
+  return entry;
+}
+
+/** True when a photo bundle refusal is caused by a memory/RAM shortage (downloadable to move elsewhere). */
+export function isPhotoBundleTooHeavy(entry: PhotoBundleUnavailable | undefined): boolean {
+  return Boolean(entry && memoryShortageEntries.has(entry));
+}
+
 function formatNeedGb(bytes: number): string {
   const tenths = Math.ceil((Math.max(0, bytes) * 10) / GIB);
-  return tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1);
+  return tenths % 10 === 0
+    ? formatNumber(tenths / 10, { useGrouping: false })
+    : formatNumber(tenths / 10, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+        useGrouping: false,
+      });
 }
 
 function formatAvailableGb(bytes: number): string {
   const tenths = Math.floor((Math.max(0, bytes) * 10) / GIB);
-  return (tenths / 10).toFixed(1);
+  return formatNumber(tenths / 10, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+    useGrouping: false,
+  });
 }
 
 /** Plan note shown when a photo bundle is selected under a reduced/offloaded plan or busy device. */
-export function photoModelPlanNote(plan: PhotoPlanEntry | null | undefined): string {
+export function photoModelPlanNote(
+  plan: PhotoPlanEntry | null | undefined,
+  tr: Translator = translate,
+): string {
   if (!plan) return '';
-  if (plan.reason_code === 'device_busy_job') return 'Checks memory when this job starts';
+  if (plan.reason_code === 'device_busy_job')
+    return tr('modelLibrary.photoBundle.plan.checksAtStart');
   if (!plan.admitted) return '';
   const parts: string[] = [];
-  if (plan.uses_host_ram) parts.push('Uses RAM as well as GPU memory · slower');
-  else if (plan.runs_in_parts) parts.push('Runs in parts · slower');
-  if (plan.may_change_seams) parts.push('Fine details may change where sections meet.');
+  if (plan.uses_host_ram) parts.push(tr('modelLibrary.photoBundle.plan.usesHostRam'));
+  else if (plan.runs_in_parts) parts.push(tr('modelLibrary.photoBundle.plan.runsInParts'));
+  if (plan.may_change_seams) parts.push(tr('modelLibrary.photoBundle.plan.mayChangeSeams'));
   return parts.join(' · ');
 }
 
@@ -88,64 +116,94 @@ function unavailableFromPlan(
   name: string,
   plan: PhotoPlanEntry,
   alternative: string,
+  tr: Translator,
 ): PhotoBundleUnavailable | undefined {
   if (plan.admitted) return undefined;
   const need = formatNeedGb(plan.required_bytes);
   const avail = formatAvailableGb(plan.available_bytes);
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   switch (plan.reason_code) {
     case 'runtime_unavailable':
       return {
-        reason: `This installation can’t run ${name}. Use ${alternative}.`,
-        tag: 'Unavailable',
+        reason: tr('modelLibrary.photoBundle.unavail.runtimeReason', { name, alternative }),
+        tag: tr('performance.v3.unavailable'),
       };
     case 'unsupported_cpu':
       return {
-        reason: `${name} is too slow on the CPU to run there. Choose an Apple, NVIDIA or AMD graphics device.`,
-        tag: 'Not on the CPU',
+        reason: tr('modelLibrary.photoBundle.unavail.cpuOnlyReason', { name }),
+        tag: tr('modelLibrary.photoBundle.req.notOnCpu'),
       };
     case 'unsupported_device':
       return {
-        reason: `${name} runs on Apple, NVIDIA and AMD graphics. Use ${alternative}.`,
-        tag: 'Not on this device',
+        reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceReason', {
+          name,
+          alternative,
+        }),
+        tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
       };
     case 'installed_gpu_too_small': {
-      const hasGb = Math.round(plan.available_bytes / GIB);
-      return {
-        reason: `${name} needs ${need} GB of GPU memory. This card has ${hasGb} GB. Use ${alternative}.`,
-        tag: `Needs ${need} GB GPU`,
-      };
+      const hasGb = fmtInt(Math.round(plan.available_bytes / GIB));
+      return photoUnavailable(
+        tr('modelLibrary.photoBundle.unavail.gpuTooSmallReason', {
+          name,
+          need,
+          hasGb,
+          alternative,
+        }),
+        tr('modelLibrary.video.unavail.needsGpuTag', { needed: need }),
+        true,
+      );
     }
     case 'installed_mac_too_small': {
-      const hasGb = Math.round(plan.available_bytes / GIB);
-      return {
-        reason: `${name} needs ${need} GB of memory. This Mac has ${hasGb} GB.`,
-        tag: `Needs ${need} GB memory`,
-      };
+      const hasGb = fmtInt(Math.round(plan.available_bytes / GIB));
+      return photoUnavailable(
+        tr('modelLibrary.photoBundle.unavail.macTooSmallReason', { name, need, hasGb }),
+        tr('modelLibrary.video.unavail.needsMacTag', { needed: need }),
+        true,
+      );
     }
     case 'busy_gpu':
-      return {
-        reason: `${name} needs ${need} GB of free GPU memory. ${avail} GB is free now. Use ${alternative}.`,
-        tag: `Needs ${need} GB free GPU memory`,
-      };
+      return photoUnavailable(
+        tr('modelLibrary.photoBundle.unavail.busyGpuReason', {
+          name,
+          need,
+          avail,
+          alternative,
+        }),
+        tr('modelLibrary.photoBundle.unavail.busyGpuTag', { need }),
+        true,
+      );
     case 'busy_mac':
-      return {
-        reason: `${name} needs ${need} GB of free memory on this Mac. ${avail} GB is free now. Use ${alternative}.`,
-        tag: `Needs ${need} GB free on this Mac`,
-      };
+      return photoUnavailable(
+        tr('modelLibrary.photoBundle.unavail.busyMacReason', {
+          name,
+          need,
+          avail,
+          alternative,
+        }),
+        tr('modelLibrary.photoBundle.unavail.busyMacTag', { need }),
+        true,
+      );
     case 'host_shortage':
-      return {
-        reason: `${name} needs ${need} GB of free RAM. ${avail} GB is free now. Use ${alternative}.`,
-        tag: `Needs ${need} GB free RAM`,
-      };
+      return photoUnavailable(
+        tr('modelLibrary.photoBundle.unavail.hostShortageReason', {
+          name,
+          need,
+          avail,
+          alternative,
+        }),
+        tr('modelLibrary.photoBundle.unavail.hostShortageTag', { need }),
+        true,
+      );
     case 'telemetry_unavailable':
       return {
-        reason: `Can’t check memory. Use ${alternative}.`,
-        tag: 'Can’t check memory',
+        reason: tr('modelLibrary.photoBundle.unavail.cantCheckReason', { alternative }),
+        tag: tr('modelLibrary.photoBundle.unavail.cantCheckTag'),
       };
     default:
       return {
-        reason: `${name} won’t fit right now. Use ${alternative}.`,
-        tag: 'Unavailable',
+        reason: tr('modelLibrary.photoBundle.unavail.fallbackReason', { name, alternative }),
+        tag: tr('performance.v3.unavailable'),
       };
   }
 }
@@ -157,11 +215,45 @@ export const CREATIVITY_STOPS: readonly { value: number; label: string; title: s
   { value: CREATIVITY_MAX, label: 'Creative', title: 'Adds the most detail of its own' },
 ];
 
+export function creativityStops(
+  tr: Translator = translate,
+): { value: number; label: string; title: string }[] {
+  return [
+    {
+      value: 0,
+      label: tr('modelLibrary.alternative.faithful'),
+      title: tr('modelLibrary.creativity.faithfulTip'),
+    },
+    {
+      value: CREATIVITY_DEFAULT,
+      label: tr('modelLibrary.creativity.balanced'),
+      title: tr('modelLibrary.creativity.balancedTip'),
+    },
+    {
+      value: CREATIVITY_MAX,
+      label: tr('modelLibrary.creativity.creative'),
+      title: tr('modelLibrary.creativity.creativeTip'),
+    },
+  ];
+}
+
 /** The list head of the library and its tip: what a generative model does to a photo. */
 export const GENERATIVE_HEAD = 'Generative · Labs';
 export const GENERATIVE_BLURB = 'add detail of their own · much slower';
 export const GENERATIVE_TIP =
   'Draws the picture anew from the photo and invents fine detail like hair, skin, and fabric, where faces are redrawn too so they do not match the real people. GPU only. Experimental (Labs).';
+
+export function generativeHead(tr: Translator = translate): string {
+  return tr('modelLibrary.generative.head');
+}
+
+export function generativeBlurb(tr: Translator = translate): string {
+  return tr('modelLibrary.generative.blurb');
+}
+
+export function generativeTip(tr: Translator = translate): string {
+  return tr('modelLibrary.generative.tip');
+}
 
 /** The creativity the next start sends: the saved one, the release default without one. */
 export function creativityOf(primaryParams: Record<string, number | boolean> | undefined): number {
@@ -186,18 +278,25 @@ export function photoModelUnavailable(
   capabilities: Capabilities,
   deviceId: string,
   options?: PhotoAvailabilityOptions,
+  tr: Translator = translate,
 ): PhotoBundleUnavailable | undefined {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const name = model.name.split(' — ')[0];
-  const alternative = options?.alternative ?? 'Faithful';
-  if (!engine)
-    return { reason: `${name} is unavailable until the engine has started.`, tag: 'Unavailable' };
-  if (!engine.features.includes(bundleFeature(model)))
+  const alternative = options?.alternative ?? tr('modelLibrary.alternative.faithful');
+  if (!engine) {
     return {
-      reason: `This installation cannot run ${name}. Update LocalSR or choose another model.`,
-      tag: 'Unavailable',
+      reason: tr('modelLibrary.photoBundle.unavail.engineNotStarted', { name }),
+      tag: tr('performance.v3.unavailable'),
     };
+  }
+  if (!engine.features.includes(bundleFeature(model))) {
+    return {
+      reason: tr('modelLibrary.photoBundle.unavail.notSupported', { name }),
+      tag: tr('performance.v3.unavailable'),
+    };
+  }
   if (options?.plan && (!model.model_id || options.plan.model_id === model.model_id)) {
-    return unavailableFromPlan(name, options.plan, alternative);
+    return unavailableFromPlan(name, options.plan, alternative, tr);
   }
   const installed = Math.round(capabilities.system_ram_total / GIB);
   const availableRam =
@@ -205,24 +304,32 @@ export function photoModelUnavailable(
       ? options!.liveAvailableRam!
       : (capabilities.system_ram_available ?? 0);
   if (model.engine_kind === 'vosr') {
-    if (deviceId === 'cpu')
+    if (deviceId === 'cpu') {
       return {
-        reason: 'VOSR 2.0 is too slow on the CPU. Choose an Apple, NVIDIA or AMD graphics device.',
-        tag: 'Not on the CPU',
+        reason: tr('modelLibrary.photoBundle.unavail.vosrCpu'),
+        tag: tr('modelLibrary.photoBundle.req.notOnCpu'),
       };
-    if (!/^cuda(?::\d+)?$/.test(deviceId) && deviceId !== 'mps')
+    }
+    if (!/^cuda(?::\d+)?$/.test(deviceId) && deviceId !== 'mps') {
       return {
-        reason: 'VOSR 2.0 runs on Apple, NVIDIA and AMD graphics.',
-        tag: 'Not on this device',
+        reason: tr('modelLibrary.photoBundle.unavail.vosrDevice'),
+        tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
       };
+    }
     if (/^cuda(?::\d+)?$/.test(deviceId)) {
       const gpu = capabilities.devices.find((device) => device.id === deviceId);
       const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
       if (model.min_vram_gb > 0 && memory > 0 && memory < model.min_vram_gb) {
-        return {
-          reason: `${name} needs ${model.min_vram_gb} GB of GPU memory. This GPU has ${memory} GB.`,
-          tag: `Needs ${model.min_vram_gb} GB GPU`,
-        };
+        const need = fmtInt(model.min_vram_gb);
+        return photoUnavailable(
+          tr('modelLibrary.photoBundle.unavail.gpuTooSmallNoAlt', {
+            name,
+            need,
+            hasGb: fmtInt(memory),
+          }),
+          tr('modelLibrary.video.unavail.needsGpuTag', { needed: need }),
+          true,
+        );
       }
       const residentNeed = gpu?.type === 'rocm' ? 6 * GIB : Math.floor(5.15 * GIB);
       const gpuFree = gpu?.free_memory ?? 0;
@@ -230,19 +337,26 @@ export function photoModelUnavailable(
         gpuFree > 0 ? gpuFree < residentNeed : memory > 0 && memory * GIB <= residentNeed;
       if (needsOffload) {
         if (installed > 0 && installed <= 8) {
-          return {
-            reason:
-              availableRam > 0
-                ? `VOSR 2.0 needs 8 GB of free RAM. ${formatAvailableGb(availableRam)} GB is free now. Use ${alternative}.`
-                : `VOSR 2.0 needs 8 GB of free RAM. Use ${alternative}.`,
-            tag: 'Needs 8 GB RAM',
-          };
+          return photoUnavailable(
+            availableRam > 0
+              ? tr('modelLibrary.photoBundle.unavail.vosrRamAvail', {
+                  avail: formatAvailableGb(availableRam),
+                  alternative,
+                })
+              : tr('modelLibrary.photoBundle.unavail.vosrRam', { alternative }),
+            tr('modelLibrary.photoBundle.unavail.needsRamTag', { need: fmtInt(8) }),
+            true,
+          );
         }
         if (availableRam > 0 && availableRam < 8 * GIB) {
-          return {
-            reason: `VOSR 2.0 needs 8 GB of free RAM. ${formatAvailableGb(availableRam)} GB is free now. Use ${alternative}.`,
-            tag: 'Needs 8 GB free RAM',
-          };
+          return photoUnavailable(
+            tr('modelLibrary.photoBundle.unavail.vosrRamAvail', {
+              avail: formatAvailableGb(availableRam),
+              alternative,
+            }),
+            tr('modelLibrary.photoBundle.unavail.hostShortageTag', { need: fmtInt(8) }),
+            true,
+          );
         }
       }
     }
@@ -250,10 +364,15 @@ export function photoModelUnavailable(
   if (deviceId === 'mps') {
     const needed = model.min_unified_memory_gb;
     return installed > 0 && installed < needed
-      ? {
-          reason: `${name} needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          tag: `Needs ${needed} GB memory`,
-        }
+      ? photoUnavailable(
+          tr('modelLibrary.photoBundle.unavail.macTooSmallReason', {
+            name,
+            need: fmtInt(needed),
+            hasGb: fmtInt(installed),
+          }),
+          tr('modelLibrary.video.unavail.needsMacTag', { needed: fmtInt(needed) }),
+          true,
+        )
       : undefined;
   }
   if (/^cuda(?::\d+)?$/.test(deviceId)) {
@@ -261,10 +380,15 @@ export function photoModelUnavailable(
     const gpu = capabilities.devices.find((device) => device.id === deviceId);
     const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
     if (needed > 0 && memory > 0 && memory < needed) {
-      return {
-        reason: `${name} needs ${needed} GB of GPU memory. This GPU has ${memory} GB.`,
-        tag: `Needs ${needed} GB GPU`,
-      };
+      return photoUnavailable(
+        tr('modelLibrary.photoBundle.unavail.gpuTooSmallNoAlt', {
+          name,
+          need: fmtInt(needed),
+          hasGb: fmtInt(memory),
+        }),
+        tr('modelLibrary.video.unavail.needsGpuTag', { needed: fmtInt(needed) }),
+        true,
+      );
     }
     const residentPeak = model.peak_vram_bytes ?? 0;
     const gpuFree = gpu?.free_memory ?? 0;
@@ -273,74 +397,108 @@ export function photoModelUnavailable(
       residentPeak > 0 &&
       (gpuFree > 0 ? gpuFree < residentPeak : memory > 0 && memory * GIB < residentPeak);
     if (needsStream && installed > 0 && installed <= 8) {
-      return {
-        reason:
-          availableRam > 0
-            ? `${name} needs more free RAM to stream on this GPU. ${formatAvailableGb(availableRam)} GB is free now. Use ${alternative}.`
-            : `${name} needs more free RAM to stream on this GPU. Use ${alternative}.`,
-        tag: 'Needs more RAM',
-      };
+      return photoUnavailable(
+        availableRam > 0
+          ? tr('modelLibrary.photoBundle.unavail.streamRamAvail', {
+              name,
+              avail: formatAvailableGb(availableRam),
+              alternative,
+            })
+          : tr('modelLibrary.photoBundle.unavail.streamRamUnknown', { name, alternative }),
+        tr('modelLibrary.photoBundle.unavail.needsMoreRamTag'),
+        true,
+      );
     }
     return undefined;
   }
   if (deviceId === 'cpu' && model.gpu_only) {
     return {
-      reason: `${name} is too slow on the CPU to run there. Choose an Apple, NVIDIA or AMD graphics device.`,
-      tag: 'Not on the CPU',
+      reason: tr('modelLibrary.photoBundle.unavail.cpuOnlyReason', { name }),
+      tag: tr('modelLibrary.photoBundle.req.notOnCpu'),
     };
   }
   if (deviceId === 'cpu') {
     const needed = Math.ceil(((model.peak_memory_bytes ?? 0) + 2 * GIB) / GIB);
     return installed > 0 && installed < needed
-      ? {
-          reason: `${name} needs about ${needed} GB of memory on the CPU. This computer has ${installed} GB.`,
-          tag: `Needs ${needed} GB RAM`,
-        }
+      ? photoUnavailable(
+          tr('modelLibrary.photoBundle.unavail.cpuMemoryReason', {
+            name,
+            need: fmtInt(needed),
+            installed: fmtInt(installed),
+          }),
+          tr('modelLibrary.photoBundle.unavail.needsRamTag', { need: fmtInt(needed) }),
+          true,
+        )
       : undefined;
   }
   return {
-    reason: `${name} runs on Apple, NVIDIA and AMD graphics or on the CPU. Choose one of those devices, or another model.`,
-    tag: 'Not on this device',
+    reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceCpuOrGpu', { name }),
+    tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
   };
 }
 
 /** `Balanced`, `Faithful`, `Creative`; a level between the stops is its number. */
 export function creativityLabel(value: number): string {
-  return CREATIVITY_STOPS.find((stop) => stop.value === value)?.label ?? String(value);
+  return (
+    creativityStops(translate).find((stop) => stop.value === value)?.label ??
+    formatNumber(value, { useGrouping: false })
+  );
 }
 
 /** What the plan line adds in brackets: '' at the default, else `Faithful`, `Creative` or
  * `creativity 6` for a level a recipe brought between the stops. */
 export function creativityNote(
   primaryParams: Record<string, number | boolean> | undefined,
+  tr: Translator = translate,
 ): string {
   const value = creativityOf(primaryParams);
   if (value === CREATIVITY_DEFAULT) return '';
-  return CREATIVITY_STOPS.some((stop) => stop.value === value)
-    ? creativityLabel(value)
-    : `creativity ${value}`;
+  const match = creativityStops(tr).find((stop) => stop.value === value);
+  return match
+    ? match.label
+    : tr('modelLibrary.creativity.level', { value: formatNumber(value, { useGrouping: false }) });
 }
 
 /** What a photo bundle needs on `deviceId`: `needs 4 GB of GPU memory`, `needs 16 GB of
  * memory` on a Mac, `not on the CPU`, `not on this device` elsewhere. */
-export function photoModelNeeds(model: PhotoBundle, deviceId: string): string {
-  if (deviceId === 'mps')
+export function photoModelNeeds(
+  model: PhotoBundle,
+  deviceId: string,
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  if (deviceId === 'mps') {
     return model.min_unified_memory_gb
-      ? `needs ${model.min_unified_memory_gb} GB of memory`
-      : 'unavailable on Mac';
-  if (/^cuda(?::\d+)?$/.test(deviceId)) return `needs ${model.min_vram_gb} GB of GPU memory`;
-  return deviceId === 'cpu' && model.gpu_only ? 'not on the CPU' : 'not on this device';
+      ? tr('modelLibrary.photoBundle.needsMac', { gb: fmtInt(model.min_unified_memory_gb) })
+      : tr('modelLibrary.photoBundle.needsUnavailableMac');
+  }
+  if (/^cuda(?::\d+)?$/.test(deviceId)) {
+    return tr('modelLibrary.photoBundle.needsGpu', { gb: fmtInt(model.min_vram_gb) });
+  }
+  return deviceId === 'cpu' && model.gpu_only
+    ? tr('modelLibrary.photoBundle.needsCpu')
+    : tr('modelLibrary.photoBundle.needsDevice');
 }
 
 /** The need on `deviceId` as the library's Needs line prints it: `4 GB GPU memory`,
  * `16 GB memory`, `Not on the CPU`. */
-export function photoModelRequirement(model: PhotoBundle, deviceId: string): string {
-  if (deviceId === 'mps')
+export function photoModelRequirement(
+  model: PhotoBundle,
+  deviceId: string,
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  if (deviceId === 'mps') {
     return model.min_unified_memory_gb
-      ? `${model.min_unified_memory_gb} GB memory`
-      : 'Unavailable on Mac';
-  if (/^cuda(?::\d+)?$/.test(deviceId)) return `${model.min_vram_gb} GB GPU memory`;
-  return deviceId === 'cpu' && model.gpu_only ? 'Not on the CPU' : 'Not on this device';
+      ? tr('modelLibrary.fact.memory', { gb: fmtInt(model.min_unified_memory_gb) })
+      : tr('modelLibrary.photoBundle.req.unavailableMac');
+  }
+  if (/^cuda(?::\d+)?$/.test(deviceId)) {
+    return tr('modelLibrary.fact.gpuMemory', { gb: fmtInt(model.min_vram_gb) });
+  }
+  return deviceId === 'cpu' && model.gpu_only
+    ? tr('modelLibrary.photoBundle.req.notOnCpu')
+    : tr('modelLibrary.photoBundle.req.notOnDevice');
 }
 
 /** `MIT · Apache-2.0`: the licences of the parts, each once; `license_name` without parts. */

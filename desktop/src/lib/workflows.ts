@@ -1,6 +1,7 @@
 import rawWorkflows from '../../src-tauri/resources/workflows.json';
 import { available } from './comingSoon';
 import { formatBytes } from './format';
+import { translate, type MessageKey, type Translator } from './i18n';
 import {
   choosePresetModel,
   displayName,
@@ -38,6 +39,67 @@ export interface Workflow {
 }
 
 export const WORKFLOWS: readonly Workflow[] = rawWorkflows.workflows as Workflow[];
+
+const WORKFLOW_KEYS: Record<
+  string,
+  { name: MessageKey; for: MessageKey; note: MessageKey; detailExtra?: MessageKey }
+> = {
+  'workflow.old-scan': {
+    name: 'recipes.workflow.oldScan.name',
+    for: 'recipes.workflow.oldScan.for',
+    note: 'recipes.workflow.oldScan.note',
+    detailExtra: 'recipes.workflow.oldScan.detailExtra',
+  },
+  'workflow.low-light': {
+    name: 'recipes.workflow.lowLight.name',
+    for: 'recipes.workflow.lowLight.for',
+    note: 'recipes.workflow.lowLight.note',
+    detailExtra: 'recipes.workflow.lowLight.detailExtra',
+  },
+  'workflow.drawing': {
+    name: 'recipes.workflow.drawing.name',
+    for: 'recipes.workflow.drawing.for',
+    note: 'recipes.workflow.drawing.note',
+  },
+  'workflow.web-jpeg': {
+    name: 'recipes.workflow.webJpeg.name',
+    for: 'recipes.workflow.webJpeg.for',
+    note: 'recipes.workflow.webJpeg.note',
+  },
+};
+
+export function workflowName(
+  workflow: Pick<Workflow, 'id' | 'name'>,
+  tr: Translator = translate,
+): string {
+  const key = WORKFLOW_KEYS[workflow.id]?.name;
+  return key ? tr(key) : workflow.name;
+}
+
+export function workflowFor(
+  workflow: Pick<Workflow, 'id' | 'for'>,
+  tr: Translator = translate,
+): string {
+  const key = WORKFLOW_KEYS[workflow.id]?.for;
+  return key ? tr(key) : workflow.for;
+}
+
+export function workflowNote(
+  workflow: Pick<Workflow, 'id' | 'note'>,
+  tr: Translator = translate,
+): string {
+  const key = WORKFLOW_KEYS[workflow.id]?.note;
+  return key ? tr(key) : workflow.note;
+}
+
+export function workflowDetailExtra(
+  workflow: Pick<Workflow, 'id' | 'detail_extra'>,
+  tr: Translator = translate,
+): string | undefined {
+  if (!workflow.detail_extra) return undefined;
+  const key = WORKFLOW_KEYS[workflow.id]?.detailExtra;
+  return key ? tr(key) : workflow.detail_extra;
+}
 
 /**
  * The settings a user would reach by hand: Content, the ticks in order, Size and Quality,
@@ -125,9 +187,10 @@ export function workflowPlan(
   workflow: Workflow,
   snapshot: AppSnapshot,
   settings: UiSettings,
+  tr: Translator = translate,
 ): { step: string; model: string }[] {
   const { stages, ui } = workflowStages(workflow, snapshot, settings);
-  const steps = planLine(stages, ui);
+  const steps = planLine(stages, ui, undefined, {}, tr);
   return stages.map((stage, index) => ({
     step: steps[index],
     model: stage.model ? displayName(stage.model) : '',

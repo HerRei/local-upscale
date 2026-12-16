@@ -1,7 +1,12 @@
+import { translate, type Translator } from './i18n';
 import type { CatalogManifest, EditSetup, ModelAvailability, UiSettings } from './types';
 
 export const COMING_SOON_TIP =
   'These models are still being trained or tested. Each one ships in an update when it does better than what LocalSR uses today in a blind test. Until then LocalSR works as it does now.';
+
+export function comingSoonTip(tr: Translator = translate): string {
+  return tr('modelLibrary.comingSoon.tip');
+}
 
 type AvailabilityEntry = { availability?: ModelAvailability };
 

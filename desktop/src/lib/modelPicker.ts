@@ -1,6 +1,8 @@
 import { available, comingSoon, isComingSoon } from './comingSoon';
-import { EDIT_FIT_LABELS, editFamilyLabel, editFitFor, editVariantName } from './editing';
+import { editFamilyLabel, editFitFor, editFitLabel, editVariantName } from './editing';
 import { formatBytes } from './format';
+import { formatNumber, translate, type Translator } from './i18n';
+import { modelRole } from './modelCopy';
 import { displayName, fitFor } from './plan';
 import type {
   CapabilityInfo,
@@ -9,7 +11,7 @@ import type {
   DeviceInfo,
   EditModel,
 } from './types';
-import { videoModelShortName, type VideoUnavailable } from './videoEngines';
+import { videoModelShortName, videoModelSummary, type VideoUnavailable } from './videoEngines';
 
 /** The most models a row's list shows. */
 export const PICKER_LIMIT = 4;
@@ -63,14 +65,21 @@ export interface PickerInput {
   includeSoon?: boolean;
 }
 
-function notesFor(model: CatalogModel, device: DeviceInfo | undefined, scale: number): string[] {
+function notesFor(
+  model: CatalogModel,
+  device: DeviceInfo | undefined,
+  scale: number,
+  tr: Translator,
+): string[] {
   return [
-    model.support_tier === 'labs' ? 'Labs' : '',
-    model.commercial_use_allowed === false ? 'Non-commercial' : '',
-    fitFor(model, device) === 'heavy' ? 'Heavy here' : '',
-    model.installed ? '' : `${formatBytes(model.size_bytes)} download`,
+    model.support_tier === 'labs' ? tr('common.labs') : '',
+    model.commercial_use_allowed === false ? tr('modelLibrary.rights.nonCommercial') : '',
+    fitFor(model, device) === 'heavy' ? tr('modelSizes.fit.heavy') : '',
+    model.installed ? '' : tr('modelPicker.downloadNote', { size: formatBytes(model.size_bytes) }),
     scale > 1 && model.native_scale > 1 && model.native_scale < scale
-      ? `up to ${model.native_scale}×`
+      ? tr('modelPicker.upToScale', {
+          scale: formatNumber(model.native_scale, { useGrouping: false }),
+        })
       : '',
   ].filter(Boolean);
 }
@@ -82,7 +91,7 @@ function notesFor(model: CatalogModel, device: DeviceInfo | undefined, scale: nu
  * (Quick's, Best's, the rest in library order), so the list does not jump when one is chosen.
  * An own file or a bundle that is the chosen model comes first.
  */
-export function pickerOptions(input: PickerInput): PickerOption[] {
+export function pickerOptions(input: PickerInput, tr: Translator = translate): PickerOption[] {
   const limit = input.limit ?? PICKER_LIMIT;
   const blocked = input.blocked ?? (() => '');
   const usableModels = available(input.models);
@@ -133,7 +142,7 @@ export function pickerOptions(input: PickerInput): PickerOption[] {
   }
 
   for (const { model } of shown) {
-    const reason = tooHeavy(model) ? 'Too heavy for this device' : blocked(model);
+    const reason = tooHeavy(model) ? tr('modelLibrary.fit.tooHeavy') : blocked(model);
     options.push({
       modelId: model.model_id,
       name: displayName(model),
@@ -141,8 +150,8 @@ export function pickerOptions(input: PickerInput): PickerOption[] {
         ...(model.model_id === input.quickId ? (['quick'] as const) : []),
         ...(model.model_id === input.bestId ? (['best'] as const) : []),
       ],
-      role: model.role ?? '',
-      notes: notesFor(model, input.device, input.scale),
+      role: modelRole(model, tr),
+      notes: notesFor(model, input.device, input.scale, tr),
       chosen: model.model_id === input.chosenId,
       disabled: Boolean(reason),
       disabledReason: reason,
@@ -157,16 +166,16 @@ export function pickerOptions(input: PickerInput): PickerOption[] {
       options.push({
         modelId: model.model_id,
         name: displayName(model),
-        suffix: ' · soon',
+        suffix: ` ${tr('modelPicker.suffixSoon')}`,
         presets: [],
-        role: model.role ?? '',
+        role: modelRole(model, tr),
         notes: [],
         chosen: false,
         disabled: true,
         disabledReason: '',
         own: false,
         soon: true,
-        title: 'Coming in an update.',
+        title: tr('modelPicker.comingInUpdate'),
       });
     }
   }
@@ -181,39 +190,43 @@ export function bundlePickerOptions(
   bundles: readonly CatalogVideoModel[],
   chosenId: string,
   unavailableFor: (bundle: CatalogVideoModel) => VideoUnavailable | undefined,
+  tr: Translator = translate,
 ): PickerOption[] {
   const runnable: PickerOption[] = [];
   const blocked: PickerOption[] = [];
   const standIns: PickerOption[] = [];
 
   for (const bundle of bundles) {
+    const role = bundle.summary ? videoModelSummary(bundle, tr) : '';
     if (isComingSoon(bundle)) {
       standIns.push({
         modelId: bundle.model_id,
         name: videoModelShortName(bundle),
-        suffix: ' · soon',
+        suffix: ` ${tr('modelPicker.suffixSoon')}`,
         presets: [],
-        role: bundle.summary ?? '',
+        role,
         notes: [],
         chosen: false,
         disabled: true,
         disabledReason: '',
         own: false,
         soon: true,
-        title: 'Coming in an update.',
+        title: tr('modelPicker.comingInUpdate'),
       });
       continue;
     }
     const unavail = unavailableFor(bundle);
     const notes = [
-      bundle.support_tier === 'labs' ? 'Labs' : '',
-      bundle.installed ? '' : `${formatBytes(bundle.total_size_bytes)} download`,
+      bundle.support_tier === 'labs' ? tr('common.labs') : '',
+      bundle.installed
+        ? ''
+        : tr('modelPicker.downloadNote', { size: formatBytes(bundle.total_size_bytes) }),
     ].filter(Boolean);
     const option: PickerOption = {
       modelId: bundle.model_id,
       name: videoModelShortName(bundle),
       presets: [],
-      role: bundle.summary ?? '',
+      role,
       notes,
       chosen: bundle.model_id === chosenId,
       disabled: Boolean(unavail),
@@ -239,6 +252,7 @@ export function editModelPickerOptions(
   device: DeviceInfo | undefined,
   own?: PickerOwn,
   previews?: readonly import('./editing').EditMemoryPreview[],
+  tr: Translator = translate,
 ): PickerOption[] {
   const options: PickerOption[] = [];
   if (own) {
@@ -263,16 +277,16 @@ export function editModelPickerOptions(
       standIns.push({
         modelId: model.model_id,
         name: model.name || editFamilyLabel(model.family),
-        suffix: ' · soon',
+        suffix: ` ${tr('modelPicker.suffixSoon')}`,
         presets: [],
-        role: model.role ?? '',
+        role: modelRole(model, tr),
         notes: [],
         chosen: false,
         disabled: true,
         disabledReason: '',
         own: false,
         soon: true,
-        title: 'Coming in an update.',
+        title: tr('modelPicker.comingInUpdate'),
       });
       continue;
     }
@@ -283,18 +297,22 @@ export function editModelPickerOptions(
         : 'too_heavy'
       : editFitFor(model, capabilities, device);
     const tooHeavy = fit === 'too_heavy';
-    const reason = preview?.message || (previews ? 'Checking memory…' : EDIT_FIT_LABELS.too_heavy);
+    const reason =
+      preview?.message ||
+      (previews ? tr('modelPicker.checkingMemory') : editFitLabel('too_heavy', tr));
     const notes = [
-      fit === 'heavy' ? EDIT_FIT_LABELS.heavy : '',
+      fit === 'heavy' ? editFitLabel('heavy', tr) : '',
       model.installed
         ? ''
-        : `${formatBytes(preview?.missing_bytes ?? model.total_size_bytes)} download`,
+        : tr('modelPicker.downloadNote', {
+            size: formatBytes(preview?.missing_bytes ?? model.total_size_bytes),
+          }),
     ].filter(Boolean);
     const option: PickerOption = {
       modelId: model.model_id,
       name: editFamilyLabel(model.family),
       presets: [],
-      role: editVariantName(model),
+      role: editVariantName(model, tr),
       notes,
       chosen: model.model_id === chosenId,
       disabled: tooHeavy,

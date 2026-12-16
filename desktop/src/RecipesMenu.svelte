@@ -1,8 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { t } from './lib/i18n';
   import { fitsMediaKind, menuRows, nextRecipeName, recipePlanLine } from './lib/recipeList';
   import type { AppSnapshot, MediaItem, Recipe } from './lib/types';
-  import type { Workflow } from './lib/workflows';
+  import { workflowName, type Workflow } from './lib/workflows';
 
   export let recipes: Recipe[];
   export let catalog: AppSnapshot['catalog'];
@@ -46,7 +47,7 @@
   });
 
   async function startEditor(): Promise<void> {
-    recipeName = nextRecipeName(recipes);
+    recipeName = nextRecipeName(recipes, $t);
     recipeEditorOpen = true;
     await openRecipeEditor();
     await tick();
@@ -60,7 +61,7 @@
     <p class="recipes-scope">{scopeHead}</p>
   {/if}
   {#if rows.length === 0 && recipes.length === 0}
-    <p class="recipes-empty">No recipes yet.</p>
+    <p class="recipes-empty">{$t('recipes.menu.empty')}</p>
   {:else if rows.length > 0}
     <div class="recipes-list">
       {#each rows as row (row.id)}
@@ -97,7 +98,7 @@
               <span class="recipe-copy">
                 <b>{row.recipe.name}</b>
                 <span class:recipe-line-cut={row.recipe.task === 'edit'}
-                  >{recipePlanLine(row.recipe, catalog)}</span
+                  >{recipePlanLine(row.recipe, catalog, $t)}</span
                 >
               </span>
               {#if row.pinned}
@@ -149,7 +150,7 @@
                 {/if}
               </span>
               <span class="recipe-copy">
-                <b>{row.workflow.name}</b>
+                <b>{workflowName(row.workflow, $t)}</b>
                 <span>{workflowLine(row.workflow as Workflow)}</span>
               </span>
               {#if row.pinned}
@@ -183,7 +184,7 @@
     on:click={() => {
       onClose();
       openRecipesLibrary();
-    }}>Browse recipes…</button
+    }}>{$t('recipes.menu.browse')}</button
   >
   <hr class="pop-sep" />
   {#if updatableRecipe && !recipeEditorOpen}
@@ -193,21 +194,21 @@
       disabled={!canSave || !updateFits}
       title={!updateFits
         ? updatableRecipe.task === 'video'
-          ? 'Select a video first.'
-          : 'Select a photo first.'
+          ? $t('recipes.hint.selectVideoFirst')
+          : $t('recipes.hint.selectPhotoFirst')
         : (!canSave && saveHint) || undefined}
       on:click={() => {
         void updateRecipe();
         onClose();
-      }}>Update “{updatableRecipe.name}”</button
+      }}>{$t('recipes.menu.update', { name: updatableRecipe.name })}</button
     >
   {/if}
   {#if recipeEditorOpen}
     <div class="recipe-input">
       <input
         bind:this={nameInput}
-        aria-label="Recipe name"
-        placeholder="Name this setup"
+        aria-label={$t('recipes.nameAria')}
+        placeholder={$t('recipes.menu.namePlaceholder')}
         bind:value={recipeName}
         on:keydown={(event) => {
           if (event.key === 'Enter') {
@@ -224,8 +225,8 @@
       /><button
         type="button"
         disabled={nameEmpty}
-        title={nameEmpty ? 'Give the recipe a name.' : undefined}
-        on:click={() => void addRecipe()}>Save</button
+        title={nameEmpty ? $t('recipes.menu.nameRequiredTitle') : undefined}
+        on:click={() => void addRecipe()}>{$t('recipes.menu.save')}</button
       >
     </div>
   {:else}
@@ -234,10 +235,8 @@
       class="link-button recipes-save"
       type="button"
       disabled={!canSave || atLimit}
-      title={atLimit
-        ? '100 recipes is the limit. Delete one in Browse recipes… first.'
-        : (!canSave && saveHint) || undefined}
-      on:click={() => void startEditor()}>Save current as recipe…</button
+      title={atLimit ? $t('recipes.menu.recipeLimit') : (!canSave && saveHint) || undefined}
+      on:click={() => void startEditor()}>{$t('recipes.menu.saveCurrent')}</button
     >
   {/if}
 </div>

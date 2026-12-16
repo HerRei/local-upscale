@@ -1,4 +1,5 @@
-import { FIT_LABELS, fitFor, type Fit } from './plan';
+import { translate, type Translator } from './i18n';
+import { fitFor, type Fit } from './plan';
 import type { CapabilityInfo, DeviceInfo, UiSettings } from './types';
 
 /**
@@ -165,12 +166,26 @@ export interface FitLine {
   total_memory: number;
 }
 
+function fitLabel(fit: Fit, tr: Translator): string {
+  switch (fit) {
+    case 'runs':
+      return tr('modelLibrary.fit.runs');
+    case 'heavy':
+      return tr('modelLibrary.fit.heavy');
+    case 'too_heavy':
+      return tr('modelLibrary.fit.tooHeavy');
+    default:
+      return '';
+  }
+}
+
 /** How a model fits the selected hardware, worded for the details pane and the list rows. */
 export function fitLine(
   model: { architecture?: string; vram_estimate_mb: number },
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
   device: DeviceInfo | undefined,
+  tr: Translator = translate,
 ): FitLine | undefined {
   // An NPU or ONNX route that does not run this model leaves it to the CPU.
   const cpuFallback =
@@ -184,7 +199,7 @@ export function fitLine(
   if (fit === 'unknown' || !used) return undefined;
   const accelerator = runsOnAccelerator(settings, capabilities, model.architecture);
   const unit = accelerator ?? used.name;
-  return { fit, text: `${FIT_LABELS[fit]} · ${unit}`, unit, total_memory: used.total_memory };
+  return { fit, text: `${fitLabel(fit, tr)} · ${unit}`, unit, total_memory: used.total_memory };
 }
 
 /** Name interpolation only when it runs on a different unit from the upscale. */

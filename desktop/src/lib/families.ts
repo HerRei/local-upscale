@@ -7,6 +7,8 @@ import {
   rankFixesForHardware,
   rankUpscalersForHardware,
 } from './hardwarePreset';
+import { formatList, formatNumber, translate, type Translator } from './i18n';
+import { modelVariantLabel } from './modelCopy';
 import { displayName, type Fit } from './plan';
 import type {
   AppSnapshot,
@@ -23,6 +25,8 @@ export interface SizeLine {
   model_id: string;
   /** The size in plain words: `Small`, `Compact`. */
   variant: string;
+  /** Optional canonical English variant for locale-independent blurb matching. */
+  rawVariant?: string;
   /** The technical name: `HAT-S ×4`, `Q4_K_M`. */
   tag: string;
   /** The download in bytes, for the order and for the line. */
@@ -109,13 +113,21 @@ export interface FamilyContext {
  * Hardware requirement line for a quantisation box, built from catalog minimums so it reads
  * distinctly as memory rather than download size (`graphics card 4 GB+ · Mac 16 GB+`).
  */
-export function formatSizeNeed(model: {
-  min_vram_gb: number;
-  min_unified_memory_gb: number;
-}): string {
+export function formatSizeNeed(
+  model: {
+    min_vram_gb: number;
+    min_unified_memory_gb: number;
+  },
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const parts: string[] = [];
-  if (model.min_vram_gb > 0) parts.push(`graphics card ${model.min_vram_gb} GB+`);
-  if (model.min_unified_memory_gb > 0) parts.push(`Mac ${model.min_unified_memory_gb} GB+`);
+  if (model.min_vram_gb > 0) {
+    parts.push(tr('modelSizes.need.gpu', { gb: fmtInt(model.min_vram_gb) }));
+  }
+  if (model.min_unified_memory_gb > 0) {
+    parts.push(tr('modelSizes.need.mac', { gb: fmtInt(model.min_unified_memory_gb) }));
+  }
   return parts.join(' · ');
 }
 
@@ -123,102 +135,130 @@ export function formatSizeNeed(model: {
  * Compact memory requirement for a details fact cell (`12 GB+ GPU · 16 GB+ Mac`), built from
  * catalog minimums.
  */
-export function formatFactMemory(model: {
-  min_vram_gb: number;
-  min_unified_memory_gb: number;
-}): string {
+export function formatFactMemory(
+  model: {
+    min_vram_gb: number;
+    min_unified_memory_gb: number;
+  },
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const parts: string[] = [];
-  if (model.min_vram_gb > 0) parts.push(`${model.min_vram_gb} GB+ GPU`);
-  if (model.min_unified_memory_gb > 0) parts.push(`${model.min_unified_memory_gb} GB+ Mac`);
+  if (model.min_vram_gb > 0) {
+    parts.push(tr('modelSizes.factMemory.gpu', { gb: fmtInt(model.min_vram_gb) }));
+  }
+  if (model.min_unified_memory_gb > 0) {
+    parts.push(tr('modelSizes.factMemory.mac', { gb: fmtInt(model.min_unified_memory_gb) }));
+  }
   return parts.join(' · ');
 }
 
-function hardwareFitsPhrase(line: Pick<SizeLine, 'min_vram_gb' | 'min_unified_memory_gb'>): string {
+function hardwareFitsPhrase(
+  line: Pick<SizeLine, 'min_vram_gb' | 'min_unified_memory_gb'>,
+  tr: Translator,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const parts: string[] = [];
-  if (line.min_vram_gb > 0) parts.push(`${line.min_vram_gb} GB+ graphics cards`);
-  if (line.min_unified_memory_gb > 0) parts.push(`${line.min_unified_memory_gb} GB+ Macs`);
-  return parts.join(' and ');
+  if (line.min_vram_gb > 0) {
+    parts.push(tr('modelSizes.hardwareFits.gpu', { gb: fmtInt(line.min_vram_gb) }));
+  }
+  if (line.min_unified_memory_gb > 0) {
+    parts.push(tr('modelSizes.hardwareFits.mac', { gb: fmtInt(line.min_unified_memory_gb) }));
+  }
+  return formatList(parts);
 }
 
-function streamingClause(line: Pick<SizeLine, 'min_vram_gb' | 'peak_vram_bytes'>): string {
+function streamingClause(
+  line: Pick<SizeLine, 'min_vram_gb' | 'peak_vram_bytes'>,
+  tr: Translator,
+): string {
   if (!line.min_vram_gb || !line.peak_vram_bytes) return '';
   const residentGb = Math.round(line.peak_vram_bytes / GIB);
-  return residentGb > line.min_vram_gb ? ` (streams weights under ${residentGb} GB, slower)` : '';
+  return residentGb > line.min_vram_gb
+    ? tr('modelSizes.streamingClause', { gb: formatNumber(residentGb, { useGrouping: false }) })
+    : '';
 }
 
 /** Short quality and hardware summary shown under the active quantisation box. */
 export function quantBlurb(
   line: Pick<
     SizeLine,
-    'kind' | 'tag' | 'variant' | 'min_vram_gb' | 'min_unified_memory_gb' | 'peak_vram_bytes'
+    | 'kind'
+    | 'tag'
+    | 'variant'
+    | 'rawVariant'
+    | 'min_vram_gb'
+    | 'min_unified_memory_gb'
+    | 'peak_vram_bytes'
   >,
+  tr: Translator = translate,
 ): string {
   const rawTag = line.tag.toLowerCase();
-  const combined = `${rawTag} ${line.variant}`.toLowerCase();
-  const hardware = hardwareFitsPhrase(line);
-  const streaming = streamingClause(line);
+  const combined = `${rawTag} ${line.rawVariant ?? line.variant}`.toLowerCase();
+  const hardware = hardwareFitsPhrase(line, tr);
+  const streaming = streamingClause(line, tr);
   if (line.kind === 'photo_bundle') {
     if (/\bq8\b|q8_/.test(rawTag)) {
       return hardware
-        ? `8-bit quantized weights; fits ${hardware} with near-identical detail${streaming}.`
-        : '8-bit quantized weights with near-identical detail.';
+        ? tr('modelSizes.blurb.photoQ8Hardware', { hardware, streaming })
+        : tr('modelSizes.blurb.photoQ8');
     }
     if (/bf16|fp16/.test(rawTag)) {
       const precision = /fp16/.test(rawTag) ? 'FP16' : 'BF16';
       return hardware
-        ? `Full 16-bit ${precision} weights; original precision for ${hardware}${streaming}.`
-        : `Full 16-bit ${precision} weights; original precision.`;
+        ? tr('modelSizes.blurb.photo16Hardware', { precision, hardware, streaming })
+        : tr('modelSizes.blurb.photo16', { precision });
     }
   }
   if (line.kind === 'edit' || line.kind === 'reflection') {
     if (/q2_k\s*mix/.test(rawTag)) {
-      return 'Mixed 2-bit; smallest download & lowest memory, softens fine detail.';
+      return tr('modelSizes.blurb.editQ2Mix');
     }
     if (/\bq2\b|q2_/.test(rawTag)) {
       return hardware
-        ? `2-bit compact; fits ${hardware} with slightly softer fine detail.`
-        : '2-bit compact; slightly softer fine detail.';
+        ? tr('modelSizes.blurb.editQ2Hardware', { hardware })
+        : tr('modelSizes.blurb.editQ2');
     }
     if (/\bq3\b|q3_/.test(rawTag)) {
-      return '3-bit compact; sharper than Q2 with moderate memory use.';
+      return tr('modelSizes.blurb.editQ3');
     }
     if (/\bq4\b|q4_/.test(rawTag)) {
-      return '4-bit balanced; best everyday trade-off of size, speed, and edit detail.';
+      return tr('modelSizes.blurb.editQ4');
     }
     if (/\bq5\b|q5_/.test(rawTag)) {
-      return '5-bit sharper; closer to full fidelity with a larger download.';
+      return tr('modelSizes.blurb.editQ5');
     }
     if (/\bq6\b|q6_/.test(rawTag)) {
-      return '6-bit high detail; near-lossless edit fidelity on higher-memory machines.';
+      return tr('modelSizes.blurb.editQ6');
     }
     if (/\bq8\b|q8_|bf16|fp8/.test(rawTag)) {
-      return '8-bit full detail; closest to original weights, largest download.';
+      return tr('modelSizes.blurb.editQ8');
     }
     if (/compact|small/.test(combined)) {
-      return 'Smaller download & lower memory; slight loss in fine detail.';
+      return tr('modelSizes.blurb.editCompact');
     }
     if (/balanced/.test(combined)) {
-      return 'Good balance of download size, speed, and edit detail.';
+      return tr('modelSizes.blurb.editBalanced');
     }
     if (/high detail|full detail/.test(combined)) {
-      return 'Highest fidelity, closest to original weights; largest download.';
+      return tr('modelSizes.blurb.editHigh');
     }
   }
   if (line.kind === 'video') {
     if (/sharp/.test(combined)) {
-      return 'Crisper 4-bit Sharp tuning for stronger fine edge detail.';
+      return tr('modelSizes.blurb.videoSharp');
     }
     if (/7b.*\bq4\b/.test(combined)) {
-      return 'Standard 4-bit 7B weights; smoother grain and natural texture.';
+      return tr('modelSizes.blurb.video7bQ4');
     }
     if (/q4/.test(combined)) {
-      return 'Compact 4-bit weights; smallest download and lowest memory.';
+      return tr('modelSizes.blurb.videoQ4');
     }
     if (/fp8/.test(combined)) {
-      return '8-bit FP8 weights; mid-size download for higher-memory GPUs.';
+      return tr('modelSizes.blurb.videoFp8');
     }
     if (/bf16|fp16|full/.test(combined)) {
-      return 'Full 16-bit weights; largest download.';
+      return tr('modelSizes.blurb.videoFull');
     }
   }
   return '';
@@ -232,6 +272,7 @@ export function familyOf(
   modelId: string,
   snapshot: AppSnapshot,
   context: FamilyContext,
+  tr: Translator = translate,
 ): SizeLine[] {
   const availableModels = available(snapshot.catalog.models);
   const image = availableModels.find((model) => model.model_id === modelId);
@@ -249,7 +290,8 @@ export function familyOf(
       .filter((model) => model.family === image.family)
       .map((model) => ({
         model_id: model.model_id,
-        variant: model.variant ?? '',
+        variant: modelVariantLabel(model.variant ?? '', tr),
+        rawVariant: model.variant ?? '',
         tag: displayName(model),
         download: model.size_bytes,
         installed: model.installed,
@@ -274,7 +316,8 @@ export function familyOf(
       const unavail = context.videoUnavailable[model.model_id];
       return {
         model_id: model.model_id,
-        variant: model.variant ?? '',
+        variant: modelVariantLabel(model.variant ?? '', tr),
+        rawVariant: model.variant ?? '',
         tag: model.name.replace(/\s+—\s+Labs$/, ''),
         download: model.total_size_bytes,
         installed: model.installed,
@@ -282,7 +325,7 @@ export function familyOf(
         blockedReason: unavailableReasonText(unavail),
         min_vram_gb: model.min_vram_gb,
         min_unified_memory_gb: model.min_unified_memory_gb,
-        need: formatSizeNeed(model),
+        need: formatSizeNeed(model, tr),
         fit: unavail ? 'unavailable' : 'runs',
         kind: 'video',
       };
@@ -302,9 +345,11 @@ export function familyOf(
           ? computeMissingBundleBytes(model.files, presentFiles)
           : model.total_size_bytes;
       const unavail = context.photoUnavailable?.[model.model_id];
+      const rawVariant = model.variant || (/q8/i.test(shortTag) ? 'Compact' : 'Full detail');
       return {
         model_id: model.model_id,
-        variant: model.variant || (/q8/i.test(shortTag) ? 'Compact' : 'Full detail'),
+        variant: modelVariantLabel(rawVariant, tr),
+        rawVariant,
         tag: shortTag,
         download: model.total_size_bytes,
         installed: model.installed,
@@ -313,7 +358,7 @@ export function familyOf(
         min_vram_gb: model.min_vram_gb,
         min_unified_memory_gb: model.min_unified_memory_gb,
         peak_vram_bytes: model.peak_vram_bytes,
-        need: formatSizeNeed(model),
+        need: formatSizeNeed(model, tr),
         fit: unavail ? 'too_heavy' : 'runs',
         kind: 'photo_bundle' as const,
       };
@@ -326,7 +371,8 @@ export function familyOf(
     const presentFiles = installedFamilyFilenames(siblings, context.installedFiles);
     lines = siblings.map((model) => ({
       model_id: model.model_id,
-      variant: editVariantName(model),
+      variant: editVariantName(model, tr),
+      rawVariant: model.variant_name ?? '',
       tag: model.quantization,
       download: model.total_size_bytes,
       installed: model.installed,
@@ -337,7 +383,7 @@ export function familyOf(
           : model.total_size_bytes,
       min_vram_gb: model.min_vram_gb,
       min_unified_memory_gb: model.min_unified_memory_gb,
-      need: formatSizeNeed(model),
+      need: formatSizeNeed(model, tr),
       fit: context.editFit(model),
       kind: 'edit',
     }));
@@ -346,7 +392,8 @@ export function familyOf(
     const presentFiles = installedFamilyFilenames(reflections, context.installedFiles);
     lines = reflections.map((model) => ({
       model_id: model.model_id,
-      variant: dereflectSizeName(model, reflections),
+      variant: dereflectSizeName(model, reflections, tr),
+      rawVariant: model.quantization,
       tag: dereflectTech(model),
       download: model.total_size_bytes,
       installed: model.installed,
@@ -357,7 +404,7 @@ export function familyOf(
           : model.total_size_bytes,
       min_vram_gb: model.min_vram_gb,
       min_unified_memory_gb: model.min_unified_memory_gb,
-      need: formatSizeNeed(model),
+      need: formatSizeNeed(model, tr),
       fit: context.reflectionFit(model),
       kind: 'reflection',
     }));

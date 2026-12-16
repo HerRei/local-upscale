@@ -3,6 +3,7 @@
   import ModelExample from './ModelExample.svelte';
   import { EXAMPLES, exampleCaption } from './lib/examples';
   import { formatBytes } from './lib/format';
+  import { activeLocale, formatNumber, t } from './lib/i18n';
   import { tabFromKey } from './lib/keyboard';
   import Dialog from './Dialog.svelte';
   import {
@@ -14,7 +15,16 @@
     sortRecipes,
   } from './lib/recipeList';
   import type { AppSnapshot, MediaItem, Recipe, UiSettings } from './lib/types';
-  import { workflowDownload, workflowMatches, workflowPlan, type Workflow } from './lib/workflows';
+  import {
+    workflowDetailExtra,
+    workflowDownload,
+    workflowFor,
+    workflowMatches,
+    workflowName,
+    workflowNote,
+    workflowPlan,
+    type Workflow,
+  } from './lib/workflows';
 
   export let snapshot: AppSnapshot;
   export let settings: UiSettings;
@@ -56,6 +66,8 @@
   let deleteBtn: HTMLButtonElement | undefined;
   let cancelDeleteBtn: HTMLButtonElement | undefined;
 
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false }, $activeLocale);
+  $: fmtBytes = (bytes: number) => formatBytes(bytes, undefined, $activeLocale);
   $: recipes = snapshot.recipes;
   $: pins = settings.recipe_pins ?? [];
   $: recent = settings.recipe_recent ?? [];
@@ -65,16 +77,20 @@
   $: photoWorkflows = workflows.filter((workflow) => workflow.media === 'image');
   $: videoWorkflows = workflows.filter((workflow) => workflow.media === 'video');
   $: groups = [
-    { id: 'my' as GroupId, label: 'My recipes', count: recipes.length },
-    { id: 'recommended' as GroupId, label: 'Recommended', count: workflows.length },
+    { id: 'my' as GroupId, label: $t('recipes.group.my'), count: recipes.length },
+    {
+      id: 'recommended' as GroupId,
+      label: $t('engine.badge.recommended'),
+      count: workflows.length,
+    },
     {
       id: 'photo' as GroupId,
-      label: 'Photo',
+      label: $t('recipes.media.photo'),
       count: photoRecipes.length + photoWorkflows.length,
     },
     {
       id: 'video' as GroupId,
-      label: 'Video',
+      label: $t('recipes.media.video'),
       count: videoRecipes.length + videoWorkflows.length,
     },
   ];
@@ -85,10 +101,10 @@
     name: recipe.name,
     recipe,
   });
-  const workflowItem = (workflow: Workflow): Item => ({
+  $: workflowItem = (workflow: Workflow): Item => ({
     kind: 'workflow',
     id: workflow.id,
-    name: workflow.name,
+    name: workflowName(workflow, $t),
     workflow,
   });
 
@@ -102,21 +118,24 @@
           : [...videoRecipes.map(recipeItem), ...videoWorkflows.map(workflowItem)];
   $: orderedItems = sortRecipes(groupItems, pins, recent);
 
-  function itemMatches(item: Item, query: string): boolean {
+  $: itemMatches = (item: Item, query: string): boolean => {
     if (item.kind === 'recipe') {
-      return searchRecipes([item.recipe], query, snapshot.catalog, snapshot.edit.models).length > 0;
+      return (
+        searchRecipes([item.recipe], query, snapshot.catalog, snapshot.edit.models, $t).length > 0
+      );
     }
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const plan = workflowPlan(item.workflow, snapshot, settings);
+    const plan = workflowPlan(item.workflow, snapshot, settings, $t);
     const text = [
       item.name,
+      item.workflow.name,
       plan.map((entry) => entry.step).join(' → '),
       ...plan.map((entry) => entry.model),
     ]
       .join(' ')
       .toLowerCase();
     return words.every((word) => text.includes(word));
-  }
+  };
 
   $: visibleItems = orderedItems.filter((item) => itemMatches(item, searchQuery));
   $: selectedItem = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0];
@@ -128,11 +147,11 @@
     confirmingDelete = false;
   }
   $: selectedDetails = selectedRecipe
-    ? recipeDetails(selectedRecipe, snapshot, settings)
+    ? recipeDetails(selectedRecipe, snapshot, settings, $t)
     : undefined;
   $: workflowCard = selectedWorkflow
     ? {
-        plan: workflowPlan(selectedWorkflow, snapshot, settings),
+        plan: workflowPlan(selectedWorkflow, snapshot, settings, $t),
         download: workflowDownload(selectedWorkflow, snapshot, settings),
         example: EXAMPLES.find((example) => example.id === selectedWorkflow.example),
       }
@@ -150,34 +169,36 @@
     return isVideoItem(item) === (selectedMediaKind === 'video');
   }
 
-  function rowStatus(item: Item): string {
-    if (!fitsMedia(item)) return isVideoItem(item) ? 'Video' : 'Photo';
-    if (item.kind === 'recipe') {
-      if (activeRecipeIds.has(item.id)) return 'Active';
-      const missing = recipeMissingBytes(item.recipe, snapshot, settings);
-      return missing > 0 ? formatBytes(missing) : '';
+  $: rowStatus = (item: Item): string => {
+    if (!fitsMedia(item)) {
+      return isVideoItem(item) ? $t('recipes.media.video') : $t('recipes.media.photo');
     }
-    if (workflowMatches(item.workflow, snapshot, settings)) return 'Active';
-    return workflowDownload(item.workflow, snapshot, settings).text;
-  }
+    if (item.kind === 'recipe') {
+      if (activeRecipeIds.has(item.id)) return $t('engine.badge.active');
+      const missing = recipeMissingBytes(item.recipe, snapshot, settings);
+      return missing > 0 ? fmtBytes(missing) : '';
+    }
+    if (workflowMatches(item.workflow, snapshot, settings)) return $t('engine.badge.active');
+    const dl = workflowDownload(item.workflow, snapshot, settings);
+    return dl.bytes > 0 ? fmtBytes(dl.bytes) : '';
+  };
 
-  function planLineOf(item: Item): string {
+  $: planLineOf = (item: Item): string => {
     return item.kind === 'recipe'
-      ? recipePlanLine(item.recipe, snapshot.catalog)
-      : workflowPlan(item.workflow, snapshot, settings)
+      ? recipePlanLine(item.recipe, snapshot.catalog, $t)
+      : workflowPlan(item.workflow, snapshot, settings, $t)
           .map((entry) => entry.step)
           .join(' → ');
-  }
+  };
 
-  function emptyMessage(currentGroup: GroupId, query: string): string {
-    const trimmed = query.trim();
-    if (trimmed) return `No recipes match “${trimmed}”.`;
-    if (currentGroup === 'recommended') return 'No recommended workflows yet.';
-    if (currentGroup === 'photo') return 'No photo recipes yet.';
-    if (currentGroup === 'video') return 'No video recipes yet.';
-    return 'No recipes yet. Set up the panel, then choose Recipes › Save current as recipe…';
-  }
-  $: emptyText = emptyMessage(group, searchQuery);
+  $: emptyText = (() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed) return $t('recipes.empty.noMatch', { query: trimmed });
+    if (group === 'recommended') return $t('recipes.empty.recommended');
+    if (group === 'photo') return $t('recipes.empty.photo');
+    if (group === 'video') return $t('recipes.empty.video');
+    return $t('recipes.empty.my');
+  })();
 
   function pickGroup(next: GroupId): void {
     group = next;
@@ -342,9 +363,9 @@
   onClose={handleEscape}
 >
   <div class="sheet-head">
-    <h2 id="recipes-library-title">Recipes</h2>
+    <h2 id="recipes-library-title">{$t('recipes.title')}</h2>
     <div class="sheet-right">
-      <button class="close" type="button" aria-label="Close recipes library" on:click={close}
+      <button class="close" type="button" aria-label={$t('recipes.closeAria')} on:click={close}
         ><svg
           xmlns="http://www.w3.org/2000/svg"
           width="16"
@@ -361,7 +382,7 @@
   </div>
 
   <div class="sheet-body">
-    <nav class="rail" aria-label="Recipe groups">
+    <nav class="rail" aria-label={$t('recipes.groupsAria')}>
       {#each groups as item (item.id)}
         {#if item.id === 'photo'}
           <hr class="rail-sep" />
@@ -372,17 +393,17 @@
           type="button"
           aria-pressed={group === item.id}
           on:click={() => pickGroup(item.id)}
-          ><span>{item.label}</span><small>{item.count}</small></button
+          ><span>{item.label}</span><small>{fmtInt(item.count)}</small></button
         >
       {/each}
     </nav>
 
-    <section class="list recipes-list" aria-label="Recipes">
+    <section class="list recipes-list" aria-label={$t('recipes.title')}>
       <div class="recipes-search">
         <input
           type="search"
-          aria-label="Search recipes"
-          placeholder="Search recipes"
+          aria-label={$t('recipes.searchPlaceholder')}
+          placeholder={$t('recipes.searchPlaceholder')}
           data-autofocus
           bind:value={searchQuery}
           on:keydown={onSearchKeydown}
@@ -441,7 +462,7 @@
       </div>
     </section>
 
-    <aside class="detail" aria-label="Recipe details">
+    <aside class="detail" aria-label={$t('recipes.detailsAria')}>
       {#if selectedRecipe && selectedDetails && selectedItem}
         <div>
           {#if renaming}
@@ -449,7 +470,7 @@
               bind:this={renameInput}
               class="recipe-rename-input"
               type="text"
-              aria-label="Recipe name"
+              aria-label={$t('recipes.nameAria')}
               maxlength={60}
               bind:value={renameValue}
               on:keydown={(event) => {
@@ -487,32 +508,32 @@
           {/if}
           <div class="role">
             {selectedRecipe.task === 'video'
-              ? 'Video recipe'
+              ? $t('recipes.kind.video')
               : selectedRecipe.task === 'edit'
-                ? 'Edit recipe'
-                : 'Photo recipe'}
+                ? $t('recipes.kind.edit')
+                : $t('recipes.kind.photo')}
           </div>
         </div>
 
         {#if selectedRecipe.task === 'edit'}
           <div>
-            <div class="role">What to change</div>
+            <div class="role">{$t('recipes.editPromptHeading')}</div>
             <p class="recipe-prompt">{selectedRecipe.edit_prompt ?? ''}</p>
           </div>
         {/if}
 
         {#if selectedDetails.steps.length > 0}
-          <div class="recipe-steps" role="list" aria-label="Steps">
+          <div class="recipe-steps" role="list" aria-label={$t('recipes.stepsAria')}>
             {#each selectedDetails.steps as step, index}
               <div class="recipe-step" role="listitem">
-                <span class="recipe-step-num">{index + 1}</span>
+                <span class="recipe-step-num">{fmtInt(index + 1)}</span>
                 <span class="recipe-step-name">{step.name}</span>
                 <span class="recipe-step-model">
                   {step.modelName}
                   {#if step.needsFile}
-                    <span class="recipe-step-note warn">Needs your file</span>
+                    <span class="recipe-step-note warn">{$t('recipes.step.needsFile')}</span>
                   {:else if step.downloadBytes > 0}
-                    <span class="recipe-step-note">{formatBytes(step.downloadBytes)}</span>
+                    <span class="recipe-step-note">{fmtBytes(step.downloadBytes)}</span>
                   {/if}
                 </span>
               </div>
@@ -524,47 +545,47 @@
           <!-- An edit writes a new PNG in Save to; its recipe has no output to show. -->
           {#if selectedRecipe.task !== 'edit'}
             <div>
-              <dt>Output</dt>
+              <dt>{$t('recipes.field.output')}</dt>
               <dd>{selectedDetails.output}</dd>
             </div>
           {/if}
           {#if selectedDetails.quality}
             <div>
-              <dt>Quality</dt>
+              <dt>{$t('recipes.field.quality')}</dt>
               <dd>{selectedDetails.quality}</dd>
             </div>
           {/if}
           <div>
-            <dt>This run</dt>
+            <dt>{$t('recipes.field.thisRun')}</dt>
             <dd>{selectedDetails.run}</dd>
           </div>
         </dl>
 
         <div class="recipe-download">
           {selectedDetails.downloadBytes > 0
-            ? `${formatBytes(selectedDetails.downloadBytes)} to download`
-            : 'Nothing to download'}
+            ? $t('recipes.downloadSize', { size: fmtBytes(selectedDetails.downloadBytes) })
+            : $t('recipes.nothingToDownload')}
         </div>
 
         <div class="actions">
           {#if confirmingDelete}
             <p class="recipe-question">
-              <b>Delete {selectedRecipe.name}?</b>
-              <span>This can’t be undone.</span>
+              <b>{$t('recipes.delete.confirmTitle', { name: selectedRecipe.name })}</b>
+              <span>{$t('recipes.delete.cannotUndo')}</span>
             </p>
             <div class="pair">
               <button
                 class="button danger"
                 type="button"
                 disabled={busy || mutating}
-                on:click={() => void confirmDelete()}>Delete</button
+                on:click={() => void confirmDelete()}>{$t('recipes.action.delete')}</button
               >
               <button
                 bind:this={cancelDeleteBtn}
                 class="button"
                 type="button"
                 disabled={busy || mutating}
-                on:click={cancelDelete}>Cancel</button
+                on:click={cancelDelete}>{$t('statusBar.action.cancel')}</button
               >
             </div>
           {:else}
@@ -575,20 +596,20 @@
                 disabled={busy || !selectedFits}
                 title={!selectedFits
                   ? selectedRecipe.task === 'video'
-                    ? 'Select a video first.'
-                    : 'Select a photo first.'
+                    ? $t('recipes.hint.selectVideoFirst')
+                    : $t('recipes.hint.selectPhotoFirst')
                   : undefined}
-                on:click={() => applyAndClose(selectedItem)}>Apply</button
+                on:click={() => applyAndClose(selectedItem)}>{$t('recipes.action.apply')}</button
               >
               <button
                 class="button"
                 type="button"
                 disabled={busy || (!selectedPinned && pins.length >= MAX_RECIPE_PINS)}
                 title={!selectedPinned && pins.length >= MAX_RECIPE_PINS
-                  ? `${MAX_RECIPE_PINS} pins is the limit. Unpin one first.`
+                  ? $t('recipes.hint.pinLimit', { limit: fmtInt(MAX_RECIPE_PINS) })
                   : undefined}
                 on:click={() => togglePinRecipe(selectedRecipe.id)}
-                >{selectedPinned ? 'Unpin' : 'Pin'}</button
+                >{selectedPinned ? $t('recipes.action.unpin') : $t('recipes.action.pin')}</button
               >
             </div>
             <div class="recipe-secondary-actions">
@@ -596,8 +617,9 @@
                 class="link-button"
                 type="button"
                 disabled={busy || mutating || atRecipeLimit}
-                title={atRecipeLimit ? '100 recipes is the limit. Delete one first.' : undefined}
-                on:click={() => void handleDuplicate(selectedRecipe)}>Duplicate</button
+                title={atRecipeLimit ? $t('recipes.hint.recipeLimit') : undefined}
+                on:click={() => void handleDuplicate(selectedRecipe)}
+                >{$t('recipes.action.duplicate')}</button
               >
               <span aria-hidden="true">·</span>
               <button
@@ -605,7 +627,7 @@
                 class="link-button"
                 type="button"
                 disabled={busy || mutating}
-                on:click={() => void startRename()}>Rename</button
+                on:click={() => void startRename()}>{$t('recipes.action.rename')}</button
               >
               <span aria-hidden="true">·</span>
               <button
@@ -613,15 +635,17 @@
                 class="link-button danger"
                 type="button"
                 disabled={busy || mutating}
-                on:click={() => void askDelete()}>Delete</button
+                on:click={() => void askDelete()}>{$t('recipes.action.delete')}</button
               >
             </div>
           {/if}
         </div>
       {:else if selectedWorkflow && workflowCard}
+        {@const selectedWorkflowTitle = workflowName(selectedWorkflow, $t)}
+        {@const selectedWorkflowExtra = workflowDetailExtra(selectedWorkflow, $t)}
         <div>
           <h3 class="recipe-detail-title">
-            <span>{selectedWorkflow.name}</span>{#if selectedPinned}<span
+            <span>{selectedWorkflowTitle}</span>{#if selectedPinned}<span
                 class="recipe-pin"
                 aria-hidden="true"
                 ><svg
@@ -640,7 +664,7 @@
                 ></span
               >{/if}
           </h3>
-          <div class="role">Recommended workflow</div>
+          <div class="role">{$t('recipes.workflow.subtitle')}</div>
         </div>
         {#if workflowCard.example}
           {#key workflowCard.example.id}
@@ -650,23 +674,24 @@
                 { example: workflowCard.example, borrowed: false },
                 snapshot.catalog.models,
                 { scale: selectedWorkflow.output_scale },
+                $t,
               )}
-              modelLabel={selectedWorkflow.name}
+              modelLabel={selectedWorkflowTitle}
               openSource={openExampleSource}
             />
           {/key}
         {/if}
-        <p class="model-description">{selectedWorkflow.for}</p>
-        <p class="model-description">{selectedWorkflow.note}</p>
-        {#if selectedWorkflow.detail_extra}
-          <p class="role">{selectedWorkflow.detail_extra}</p>
+        <p class="model-description">{workflowFor(selectedWorkflow, $t)}</p>
+        <p class="model-description">{workflowNote(selectedWorkflow, $t)}</p>
+        {#if selectedWorkflowExtra}
+          <p class="role">{selectedWorkflowExtra}</p>
         {/if}
 
         {#if workflowCard.plan.length > 0}
-          <div class="recipe-steps" role="list" aria-label="Steps">
+          <div class="recipe-steps" role="list" aria-label={$t('recipes.stepsAria')}>
             {#each workflowCard.plan as step, index}
               <div class="recipe-step" role="listitem">
-                <span class="recipe-step-num">{index + 1}</span>
+                <span class="recipe-step-num">{fmtInt(index + 1)}</span>
                 <span class="recipe-step-name">{step.step}</span>
                 <span class="recipe-step-model">{step.model}</span>
               </div>
@@ -676,15 +701,19 @@
 
         <dl class="kv recipe-kv">
           <div>
-            <dt>Quality</dt>
-            <dd>{selectedWorkflow.quality === 'best' ? 'Best' : 'Quick'}</dd>
+            <dt>{$t('recipes.field.quality')}</dt>
+            <dd>
+              {selectedWorkflow.quality === 'best'
+                ? $t('benchmark.role.best')
+                : $t('benchmark.role.quick')}
+            </dd>
           </div>
         </dl>
 
         <div class="recipe-download">
           {workflowCard.download.bytes > 0
-            ? `${workflowCard.download.text} to download`
-            : 'Nothing to download'}
+            ? $t('recipes.downloadSize', { size: fmtBytes(workflowCard.download.bytes) })
+            : $t('recipes.nothingToDownload')}
         </div>
 
         <div class="actions">
@@ -693,18 +722,18 @@
               class="button primary"
               type="button"
               disabled={busy || !selectedFits}
-              title={!selectedFits ? 'Select a photo first.' : undefined}
-              on:click={() => applyAndClose(selectedItem)}>Use workflow</button
+              title={!selectedFits ? $t('recipes.hint.selectPhotoFirst') : undefined}
+              on:click={() => applyAndClose(selectedItem)}>{$t('recipes.workflow.use')}</button
             >
             <button
               class="button"
               type="button"
               disabled={busy || (!selectedPinned && pins.length >= MAX_RECIPE_PINS)}
               title={!selectedPinned && pins.length >= MAX_RECIPE_PINS
-                ? `${MAX_RECIPE_PINS} pins is the limit. Unpin one first.`
+                ? $t('recipes.hint.pinLimit', { limit: fmtInt(MAX_RECIPE_PINS) })
                 : undefined}
               on:click={() => togglePinRecipe(selectedWorkflow.id)}
-              >{selectedPinned ? 'Unpin' : 'Pin'}</button
+              >{selectedPinned ? $t('recipes.action.unpin') : $t('recipes.action.pin')}</button
             >
           </div>
           <div class="recipe-secondary-actions">
@@ -712,14 +741,14 @@
               class="link-button"
               type="button"
               disabled={busy || mutating || atRecipeLimit}
-              title={atRecipeLimit ? '100 recipes is the limit. Delete one first.' : undefined}
+              title={atRecipeLimit ? $t('recipes.hint.recipeLimit') : undefined}
               on:click={() => void handleDuplicateWorkflow(selectedWorkflow)}
-              >Duplicate to My recipes</button
+              >{$t('recipes.workflow.duplicateToMine')}</button
             >
           </div>
         </div>
       {:else if recipes.length > 0 || workflows.length > 0}
-        <p class="model-description">Select a recipe to see its steps and settings.</p>
+        <p class="model-description">{$t('recipes.selectPrompt')}</p>
       {/if}
     </aside>
   </div>

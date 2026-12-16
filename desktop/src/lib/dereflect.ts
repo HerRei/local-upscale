@@ -1,6 +1,8 @@
 import { available } from './comingSoon';
 import { editFitFor, editGpuDevice } from './editing';
 import { formatBytes } from './format';
+import { formatNumber, translate, type Translator } from './i18n';
+import { modelVariantLabel } from './modelCopy';
 import type { Fit } from './plan';
 import type { CapabilityInfo, DeviceInfo, EditModel, EditSetup, StepStageSelection } from './types';
 
@@ -11,6 +13,10 @@ export const DEREFLECT_FAMILY = {
   label: 'WindowSeat',
   summary: 'Removes reflections from photos taken through glass',
 } as const;
+
+export function dereflectFamilySummary(tr: Translator = translate): string {
+  return tr('modelLibrary.dereflect.summary');
+}
 
 /** The names of the sizes, smallest first. */
 const SIZE_NAMES = ['Small', 'Medium', 'Large'] as const;
@@ -26,11 +32,19 @@ export function dereflectModels(edit: Pick<EditSetup, 'step_models'>): EditModel
     .sort((left, right) => sizeBytes(left) - sizeBytes(right));
 }
 
-/** `Small`, `Medium`, `Large`: by place among the family's sizes, the largest being `Large`. */
-export function dereflectSizeName(model: EditModel, models: readonly EditModel[]): string {
+function dereflectRawSizeName(model: EditModel, models: readonly EditModel[]): string | undefined {
   const index = models.findIndex((entry) => entry.model_id === model.model_id);
-  const name = index < 0 ? undefined : SIZE_NAMES[SIZE_NAMES.length - models.length + index];
-  return name ?? model.quantization;
+  return index < 0 ? undefined : SIZE_NAMES[SIZE_NAMES.length - models.length + index];
+}
+
+/** `Small`, `Medium`, `Large`: by place among the family's sizes, the largest being `Large`. */
+export function dereflectSizeName(
+  model: EditModel,
+  models: readonly EditModel[],
+  tr: Translator = translate,
+): string {
+  const name = dereflectRawSizeName(model, models);
+  return name ? modelVariantLabel(name, tr) : model.quantization;
 }
 
 /** `Q4`: the quantization's first two characters, for the library's small label. */
@@ -78,7 +92,7 @@ export function dereflectDefault(
   const ok = (model: EditModel): boolean => fits(dereflectSizeFit(model, capabilities, device));
   const installed = models.filter((model) => model.installed && ok(model)).at(-1);
   if (installed) return installed;
-  const medium = models.find((model) => dereflectSizeName(model, models) === 'Medium');
+  const medium = models.find((model) => dereflectRawSizeName(model, models) === 'Medium');
   if (medium && ok(medium)) return medium;
   return models.find(ok);
 }
@@ -112,24 +126,35 @@ export function dereflectFit(
 export function dereflectNeed(
   models: readonly EditModel[],
   device: DeviceInfo | undefined,
+  tr: Translator = translate,
 ): { where: string; need: string } {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   if (!device || !editGpuDevice(device)) {
-    return { where: 'this device', need: 'Apple Silicon or a CUDA or ROCm graphics card' };
+    return {
+      where: tr('modelLibrary.device.thisDevice'),
+      need: tr('modelLibrary.dereflect.needAnyGpu'),
+    };
   }
   if (device.id === 'mps') {
     const smallest = Math.min(
       ...models.map((model) => model.min_unified_memory_gb).filter((gb) => gb > 0),
     );
     return Number.isFinite(smallest)
-      ? { where: 'this Mac', need: `${smallest} GB of memory` }
-      : { where: 'this Mac', need: 'a graphics card, which this Mac does not have' };
+      ? {
+          where: tr('modelLibrary.dereflect.whereMac'),
+          need: tr('modelLibrary.dereflect.needMacGb', { gb: fmtInt(smallest) }),
+        }
+      : {
+          where: tr('modelLibrary.dereflect.whereMac'),
+          need: tr('modelLibrary.dereflect.needMacNoGpu'),
+        };
   }
   const smallest = Math.min(...models.map((model) => model.min_vram_gb));
   return {
-    where: 'this device',
+    where: tr('modelLibrary.device.thisDevice'),
     need: Number.isFinite(smallest)
-      ? `a graphics card with ${smallest} GB of memory`
-      : 'a graphics card with more memory',
+      ? tr('modelLibrary.dereflect.needCardGb', { gb: fmtInt(smallest) })
+      : tr('modelLibrary.dereflect.needCardMore'),
   };
 }
 
@@ -137,11 +162,18 @@ export function dereflectNeed(
  * `needs 16 GB of GPU memory`, `needs 24 GB of memory` on a Mac, and `is not offered on a Mac`
  * for a size without a Mac number (Large).
  */
-export function dereflectNeeds(model: EditModel, device: DeviceInfo | undefined): string {
-  if (device?.id !== 'mps') return `needs ${model.min_vram_gb} GB of GPU memory`;
+export function dereflectNeeds(
+  model: EditModel,
+  device: DeviceInfo | undefined,
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  if (device?.id !== 'mps') {
+    return tr('modelLibrary.photoBundle.needsGpu', { gb: fmtInt(model.min_vram_gb) });
+  }
   return model.min_unified_memory_gb
-    ? `needs ${model.min_unified_memory_gb} GB of memory`
-    : 'is not offered on a Mac';
+    ? tr('modelLibrary.photoBundle.needsMac', { gb: fmtInt(model.min_unified_memory_gb) })
+    : tr('modelLibrary.dereflect.notOfferedMac');
 }
 
 /**
@@ -149,11 +181,18 @@ export function dereflectNeeds(model: EditModel, device: DeviceInfo | undefined)
  * memory`, `Needs a Mac with 24 GB of memory`, `Not offered on a Mac` for a size without a Mac
  * number.
  */
-export function dereflectMissing(model: EditModel, device: DeviceInfo | undefined): string {
-  if (device?.id !== 'mps') return `Needs ${model.min_vram_gb} GB of GPU memory`;
+export function dereflectMissing(
+  model: EditModel,
+  device: DeviceInfo | undefined,
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  if (device?.id !== 'mps') {
+    return tr('modelLibrary.edit.needsGpuMemory', { gb: fmtInt(model.min_vram_gb) });
+  }
   return model.min_unified_memory_gb
-    ? `Needs a Mac with ${model.min_unified_memory_gb} GB of memory`
-    : 'Not offered on a Mac';
+    ? tr('modelLibrary.dereflect.missingMac', { gb: fmtInt(model.min_unified_memory_gb) })
+    : tr('modelLibrary.dereflect.missingNotMac');
 }
 
 /** `13.5 GB`: what the size's three files add up to. */
