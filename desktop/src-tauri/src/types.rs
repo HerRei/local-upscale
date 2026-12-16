@@ -738,6 +738,11 @@ pub struct UiSettings {
         deserialize_with = "deserialize_folder_frames"
     )]
     pub folder_frames: String,
+    #[serde(
+        default = "default_language",
+        deserialize_with = "deserialize_language"
+    )]
+    pub language: String,
     pub batch_mode: bool,
     pub task: String,
     #[serde(default = "default_video_task")]
@@ -1036,6 +1041,23 @@ fn default_folder_frames() -> String {
     "ask".into()
 }
 
+fn default_language() -> String {
+    "system".into()
+}
+
+fn deserialize_language<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(
+        if matches!(value.as_str(), "system" | "en" | "zh-CN" | "de") {
+            value
+        } else {
+            default_language()
+        },
+    )
+}
+
 fn deserialize_interface_font<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
@@ -1151,6 +1173,7 @@ impl Default for UiSettings {
             interface_scale: 100,
             interface_font: default_interface_font(),
             folder_frames: default_folder_frames(),
+            language: default_language(),
             batch_mode: false,
             task: String::new(),
             video_task: default_video_task(),

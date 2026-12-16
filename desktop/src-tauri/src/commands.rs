@@ -2955,6 +2955,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.interface_scale = current.interface_scale;
     incoming.interface_font = current.interface_font.clone();
     incoming.folder_frames = current.folder_frames.clone();
+    incoming.language = current.language.clone();
     incoming.check_updates_at_launch = current.check_updates_at_launch;
     incoming.anonymous_update_count = current.anonymous_update_count;
     incoming.privacy_choice_made = current.privacy_choice_made;
@@ -3232,6 +3233,13 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                     .filter(|s| matches!(*s, "ask" | "sequence" | "photos"))
                     .ok_or_else(|| AppError::Validation("unknown folder frames setting".into()))?;
                 settings.folder_frames = mode.into();
+            }
+            "language" => {
+                let language = value
+                    .as_str()
+                    .filter(|s| matches!(*s, "system" | "en" | "zh-CN" | "de"))
+                    .ok_or_else(|| AppError::Validation("unknown language".into()))?;
+                settings.language = language.into();
             }
             "contrast" => {
                 let contrast = value
@@ -10665,6 +10673,9 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         "ask" | "sequence" | "photos"
     ) {
         return Err(AppError::Validation("unknown folder frames setting".into()));
+    }
+    if !matches!(settings.language.as_str(), "system" | "en" | "zh-CN" | "de") {
+        return Err(AppError::Validation("unknown language".into()));
     }
     if !settings.task.is_empty()
         && !matches!(

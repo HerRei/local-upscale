@@ -734,6 +734,11 @@ it('forwards optional offers in useSuggestion and suggestionCost, plus new prefe
     name: 'folder_frames',
     value: 'sequence',
   });
+  await setPreference('language', 'zh-CN');
+  expect(invoke).toHaveBeenLastCalledWith('set_preference', {
+    name: 'language',
+    value: 'zh-CN',
+  });
 });
 
 it('builds optional demo scenarios without changing the default demo snapshot', () => {

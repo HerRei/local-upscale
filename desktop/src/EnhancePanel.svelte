@@ -72,6 +72,7 @@
     sdrToHdrOffered,
   } from './lib/outputFormats';
   import { formatBytes, formatDuration } from './lib/format';
+  import { t } from './lib/i18n';
   import {
     choosePresetModel,
     displayName,
@@ -162,7 +163,7 @@
   let inspectorScroll: HTMLDivElement | undefined = undefined;
   let failureNote: HTMLElement | undefined = undefined;
 
-  const lockedTitle = 'Finish or cancel the run to change settings.';
+  $: lockedTitle = $t('shell.enhance.lockedTitle');
   let lockLineShown = false;
   let lockLineTimer: ReturnType<typeof setTimeout> | undefined;
   function clearLockLineTimer(): void {
@@ -1371,16 +1372,20 @@
   }
 </script>
 
-<aside class="enhance-pane pane" aria-label="Enhance" class:compact-hidden={page !== 'enhance'}>
+<aside
+  class="enhance-pane pane"
+  aria-label={$t('shell.enhance.paneAria')}
+  class:compact-hidden={page !== 'enhance'}
+>
   <div class="pane-heading" data-tauri-drag-region>
-    <h1 data-tauri-drag-region>Enhance</h1>
+    <h1 data-tauri-drag-region>{$t('shell.enhance.heading')}</h1>
     <div class="pane-heading-end" data-tauri-drag-region>
       <span class="pane-heading-status" data-tauri-drag-region>
         {#if movingModels}
-          <span data-tauri-drag-region>Moving models</span>
+          <span data-tauri-drag-region>{$t('shell.enhance.movingModels')}</span>
         {:else if settingsLocked && lockLineShown}
           <span data-tauri-drag-region class="pane-heading-lock" title={lockedTitle}
-            >Locked while running</span
+            >{$t('shell.enhance.lockedWhileRunning')}</span
           >
         {:else if facts}
           <span data-tauri-drag-region class="pane-heading-facts" title={facts}>{facts}</span>
@@ -1394,9 +1399,11 @@
         <button
           type="button"
           class="icon-button top-settings-btn"
-          aria-label="Settings"
+          aria-label={$t('shell.settingsButtonAria')}
           aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
-          title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
+          title={detectPlatform() === 'macos'
+            ? $t('shell.settingsButtonTitleMac')
+            : $t('shell.settingsButtonTitleOther')}
           on:click={() => openSettings('general')}
         >
           <svg
@@ -1430,7 +1437,7 @@
     class="inspector-scroll"
     role="region"
     tabindex="0"
-    aria-label="Enhancement settings"
+    aria-label={$t('shell.enhance.regionAria')}
     aria-describedby={settingsLocked ? 'settings-lock-reason' : undefined}
   >
     <fieldset

@@ -27,9 +27,14 @@ vi.mock('./lib/api', () => api);
 
 import SettingsSheet from './SettingsSheet.svelte';
 import { demoSnapshot } from './lib/demo';
+import { resetLocaleForTests } from './lib/i18n';
 import type { CapabilityInfo, SettingsSection, UiSettings } from './lib/types';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem('localsr.i18n.pseudo');
+  resetLocaleForTests();
+});
 
 function withPlatform(platform: string, userAgent?: string): () => void {
   const platformDesc = Object.getOwnPropertyDescriptor(navigator, 'platform');
@@ -1127,5 +1132,46 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'sequence');
     await user.selectOptions(select, 'photos');
     expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'photos');
+  });
+
+  it('Language choice offers system default plus shipped locales in their native names and saves via setPreference', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'System default',
+      'English',
+      '简体中文',
+      'Deutsch',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'system',
+      'en',
+      'zh-CN',
+      'de',
+    ]);
+    expect(select.value).toBe('system');
+    await user.selectOptions(select, 'zh-CN');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
+    await user.selectOptions(select, 'de');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
+    await user.selectOptions(select, 'en');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'en');
+  });
+
+  it('hides the pseudo-locale by default and applies it live when the dev flag is enabled', async () => {
+    const user = userEvent.setup();
+    const first = renderSheet({ section: 'general' });
+    const closedSelect = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...closedSelect.options].some((o) => o.value === 'pseudo')).toBe(false);
+    first.unmount();
+
+    localStorage.setItem('localsr.i18n.pseudo', '1');
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...select.options].some((o) => o.value === 'pseudo')).toBe(true);
+    await user.selectOptions(select, 'pseudo');
+    expect(props.setPreference).not.toHaveBeenCalledWith('language', 'pseudo');
+    expect(document.getElementById('settings-title')?.textContent).toMatch(/^\[.+\]$/);
   });
 });

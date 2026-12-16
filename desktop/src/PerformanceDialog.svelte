@@ -10,6 +10,7 @@
   } from './lib/benchmark';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { formatBytes, formatDuration } from './lib/format';
+  import { activeLocale, formatDateTime } from './lib/i18n';
   import type {
     AppSnapshot,
     BenchmarkDeviceResult,
@@ -33,6 +34,11 @@
   export let activeDevice: DeviceInfo | undefined;
   export let shownEta: { job: string | null };
   export let crashReports: StoredCrashReport[];
+
+  $: fmtDateTime = (ms: number) => {
+    void $activeLocale;
+    return formatDateTime(ms);
+  };
   export let benchmarkScores: BenchmarkDeviceResult[];
   export let benchmarkSetup: 'idle' | 'downloading' | 'starting' | 'removing';
   export let benchmarkDownloadId: string;
@@ -567,7 +573,7 @@
                 >
                 <span>{device.thermal_state}</span>
                 {#if device.completed_at_unix}<span
-                    >Saved {new Date(device.completed_at_unix * 1000).toLocaleString()}</span
+                    >Saved {fmtDateTime(device.completed_at_unix * 1000)}</span
                   >{/if}
               </div>
               <details class="benchmark-scenes">

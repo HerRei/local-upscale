@@ -343,6 +343,7 @@ export type PreferenceName =
   | 'appearance'
   | 'interface_font'
   | 'folder_frames'
+  | 'language'
   | 'interface_scale'
   | 'preview_patch'
   | 'preview_patch_shown'
@@ -367,7 +368,8 @@ export const setPreference = (
     | NonNullable<UiSettings['accent']>
     | NonNullable<UiSettings['stopped_job_result']>
     | NonNullable<UiSettings['interface_font']>
-    | NonNullable<UiSettings['folder_frames']>,
+    | NonNullable<UiSettings['folder_frames']>
+    | NonNullable<UiSettings['language']>,
 ): Promise<void> => invoke('set_preference', { name, value });
 
 /** Asks the engine to check the photo (`Check this photo`); the answer arrives in the snapshot. */

@@ -1,5 +1,6 @@
 import { tick as svelteTick } from 'svelte';
 import * as defaultApi from './api';
+import { toLowerCaseLocale } from './i18n/format';
 import { errorMessageText } from './plainError';
 import type { AppSnapshot, LaunchIntent, MediaItem, Recipe, UiSettings } from './types';
 
@@ -367,7 +368,7 @@ export function createLaunchIntentsController(deps: LaunchIntentsDeps): LaunchIn
         const matched = deps
           .getContext()
           .snapshot.recipes.find(
-            (recipe) => recipe.name.toLocaleLowerCase() === intent.recipe?.toLocaleLowerCase(),
+            (recipe) => toLowerCaseLocale(recipe.name) === toLowerCaseLocale(intent.recipe ?? ''),
           );
         if (!matched) {
           deps.showModal('Recipe not found', `No saved recipe named “${intent.recipe}” exists.`);
