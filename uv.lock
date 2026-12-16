@@ -3,12 +3,12 @@ revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.13' and platform_machine != 'x86_64' and sys_platform == 'darwin'",
-    "python_full_version == '3.12.*' and platform_machine != 'x86_64' and sys_platform == 'darwin'",
     "python_full_version >= '3.13' and platform_machine == 'aarch64' and sys_platform == 'linux'",
-    "python_full_version == '3.12.*' and platform_machine == 'aarch64' and sys_platform == 'linux'",
     "python_full_version >= '3.13' and ((platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
-    "python_full_version == '3.12.*' and ((platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
     "python_full_version >= '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "python_full_version == '3.12.*' and platform_machine != 'x86_64' and sys_platform == 'darwin'",
+    "python_full_version == '3.12.*' and platform_machine == 'aarch64' and sys_platform == 'linux'",
+    "python_full_version == '3.12.*' and ((platform_machine != 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
     "python_full_version == '3.12.*' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "python_full_version < '3.12' and platform_machine != 'x86_64' and sys_platform == 'darwin'",
     "python_full_version < '3.12' and platform_machine == 'aarch64' and sys_platform == 'linux'",
@@ -689,8 +689,10 @@ source = { editable = "." }
 dependencies = [
     { name = "av" },
     { name = "coremltools", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "einops" },
     { name = "numpy", version = "1.26.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "opencv-python-headless" },
     { name = "pillow" },
     { name = "psutil" },
     { name = "pyobjc-framework-coreml", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
@@ -711,9 +713,6 @@ dev = [
     { name = "ruff" },
     { name = "vulture" },
 ]
-face = [
-    { name = "opencv-python-headless" },
-]
 macos-release = [
     { name = "dmgbuild" },
 ]
@@ -722,7 +721,6 @@ package = [
 ]
 video = [
     { name = "diffusers" },
-    { name = "einops" },
     { name = "gguf" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "omegaconf" },
@@ -737,7 +735,7 @@ requires-dist = [
     { name = "coremltools", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=9.0,<10" },
     { name = "diffusers", marker = "extra == 'video'", specifier = ">=0.38.0,<0.44" },
     { name = "dmgbuild", marker = "extra == 'macos-release'", specifier = ">=1.6.7,<2" },
-    { name = "einops", marker = "extra == 'video'" },
+    { name = "einops" },
     { name = "gguf", marker = "extra == 'video'" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.125.0" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'video'", specifier = ">=0.32.4,<0.33" },
@@ -745,7 +743,7 @@ requires-dist = [
     { name = "numpy", marker = "python_full_version >= '3.13'", specifier = ">=2.1.0,<3.0" },
     { name = "omegaconf", marker = "extra == 'video'", specifier = ">=2.3.0" },
     { name = "onnxruntime", marker = "extra == 'video'", specifier = ">=1.24" },
-    { name = "opencv-python-headless", marker = "extra == 'face'", specifier = "==4.10.0.84" },
+    { name = "opencv-python-headless", specifier = "==4.10.0.84" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "psutil", specifier = ">=7.0.0" },
     { name = "pyinstaller", marker = "extra == 'package'", specifier = ">=6.21.0,<7" },
