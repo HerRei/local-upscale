@@ -35,10 +35,16 @@ python -m scripts.cuda_kit.run --manifest scripts/cuda_kit/manifests/t4.yaml \
 ```
 
 The existing Python `onnx` export package and an installed ONNX Runtime build that exposes
-`CUDAExecutionProvider` enable the ORT trials (SPAN and PULSE 256×256 tile). TensorRT trials
+`CUDAExecutionProvider` enable the ORT trials (SPAN and PULSE 256×256 tile). For the ORT /
+TensorRT notebook pass, install `scripts/cuda_kit/requirements-ort.txt`:
+
+- Pin `ml-dtypes>=0.5` with `onnx>=1.19` (fixes `AttributeError: module 'ml_dtypes' has no attribute 'float4_e2m1fn'`).
+- Pin `tensorrt-cu13>=10.0,<11.0` for `onnxruntime-gpu==1.32.*` (ORT 1.32 loads `libnvinfer.so.10`, whereas `tensorrt-cu13==11.5` ships `libnvinfer.so.11`).
+
+TensorRT trials
 additionally require `TensorrtExecutionProvider`, matching local NVIDIA libraries and a
 compatible GPU. Optional third-party runtimes (`sageattention`, `sageattn3` on Blackwell,
-`torchao`, `torchcodec`, `PyNvVideoCodec`) are never required; if absent, those trials record
+`torchao`, `torchcodec`, `PyNvVideoCodec`, `lpips`) are never required; if absent, those trials record
 `status: "unavailable"` cleanly without aborting the run. On startup, `environment()` executes
 a live `torch.compile(lambda x: x.silu() * x)` smoke test on the GPU and gates every
 Triton/Inductor/FlexAttention variant on it (notably on Turing `sm_75`, which Triton 3.3+/3.7
@@ -47,6 +53,15 @@ environment. Torch CUDA remains the reference. The FFmpeg trials use the binary 
 the software H.264 encoder and probe for NVIDIA codec support when requested. A notebook can
 expose GPU inference without exposing the NVIDIA video libraries. Optional runtime limitations
 appear as `unavailable` trial rows with the provider or codec error.
+
+Pass `--gt-image /path/to/photo.png` or `--gt-video /path/to/clip.mp4` to score real-media
+runs against an external high-resolution ground truth; by default the kit uses the real natural
+photos bundled under `tests/fixtures/faces/` and downscales/degrades them per engine.
+`comparisons.jsonl` reports both vs-baseline and vs-ground-truth (PSNR, SSIM, optional LPIPS)
+columns, applying the reference gate to bit-near-identical options and the ground-truth gate to
+batching, tiling, window, compile, precision, and codec changes. Every variant also checks that
+its requested change took effect (`applied` field in `trials.jsonl`); a silent no-op is recorded
+as an `error` row rather than a timing measurement.
 [ORT CUDA requirements](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)
 [ORT TensorRT requirements](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html)
 [NVIDIA FFmpeg guide](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/)

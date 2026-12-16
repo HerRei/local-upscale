@@ -228,7 +228,9 @@ def test_budget_refuses_to_start_an_entry_it_cannot_fit(kit, monkeypatch, tmp_pa
         "0.01",
     ]
     assert kit.main(command) == 0
-    assert json.loads((output / "trials.jsonl").read_text())["status"] == "deferred"
+    row = json.loads((output / "trials.jsonl").read_text())
+    assert row["status"] == "skipped"
+    assert "budget" in row["reason"]
     assert json.loads((output / "summary.json").read_text())["deferred_or_timed_out"] == 1
 
 
@@ -271,7 +273,7 @@ def test_nvfp4_probe_codes_round_trip_the_exact_e2m1_operands(kit):
 
 
 def test_optional_sage_attention_and_smoke_gate_return_unavailable_cleanly(kit):
-    from localsr.core.triton_compile import run_triton_smoke_test
+    from localsr.core.triton_runtime import run_triton_smoke_test
     from scripts.cuda_kit.engines import Unavailable
     from scripts.cuda_kit.probes import attention_context
 
@@ -343,3 +345,202 @@ def test_kit_kandinsky_imagesr_uses_a_valid_creativity():
     source = (ROOT / "scripts" / "cuda_kit" / "engines.py").read_text()
     assert "run_into(pipeline, tensor, 2, DEFAULT_CREATIVITY, result)" in source
     timestep_for(2, DEFAULT_CREATIVITY)
+
+
+def test_variant_applied_check_rejects_noop_variants(kit):
+    """A variant whose requested option had no effect must raise VariantNotAppliedError."""
+    from scripts.cuda_kit.engines import VariantNotAppliedError, verify_variant_applied
+    from scripts.cuda_kit.plan import Case, Trial
+
+    case = Case(
+        "seedvr2-fp8-storage",
+        "seedvr2",
+        "seedvr2_3b_fp8",
+        (160, 96, 9),
+        130,
+        2,
+        6,
+        38,
+        0.1,
+        (
+            Trial("baseline", {}),
+            Trial("compile-regional", {"compile": "regional"}),
+            Trial("seed_tuning-torchao_fp8", {"seed_tuning": "torchao_fp8"}),
+        ),
+        16,
+    )
+    with pytest.raises(VariantNotAppliedError, match="compile"):
+        verify_variant_applied(
+            case,
+            case.trials[1],
+            {},
+            {"compiled_blocks": 0, "compiled_modules": 0},
+            {},
+        )
+    with pytest.raises(VariantNotAppliedError, match="torchao_fp8"):
+        verify_variant_applied(
+            case,
+            case.trials[2],
+            {},
+            {"torchao_fp8_linears": 0},
+            {},
+        )
+    ok = verify_variant_applied(
+        case,
+        case.trials[2],
+        {},
+        {"torchao_fp8_linears": 192},
+        {},
+    )
+    assert ok["effective"] is True
+
+
+def test_unavailable_kernel_and_sage_headdim_errors_classify_as_unavailable(kit):
+    from scripts.cuda_kit.worker import classify_unavailable_error
+
+    assert classify_unavailable_error(RuntimeError("No available kernel. Aborting execution."))
+    assert classify_unavailable_error(AssertionError("headdim should be in [64, 96, 128]."))
+    assert classify_unavailable_error(RuntimeError("CUDA out of memory")) is None
+
+
+def test_ground_truth_metrics_and_dual_gate_selection(kit):
+    from scripts.cuda_kit.metrics import ground_truth_quality
+    from scripts.cuda_kit.plan import Case, Trial
+    from scripts.cuda_kit.run import _passes_ground_truth, _quality_gate_mode
+
+    gt = np.linspace(0, 255, 64 * 64 * 3, dtype=np.uint8).reshape(64, 64, 3)
+    good = np.clip(gt.astype(np.int16) + 1, 0, 255).astype(np.uint8)
+    broken = np.zeros_like(gt)
+
+    m_good = ground_truth_quality([good], [gt])
+    m_broken = ground_truth_quality([broken], [gt])
+    assert m_good["gt_psnr_db"] > 40.0
+    assert m_good["gt_ssim"] > 0.98
+    assert m_broken["gt_psnr_db"] < 15.0
+    assert m_broken["gt_ssim"] < 0.2
+
+    case = Case(
+        "seedvr2-q4",
+        "seedvr2",
+        "seedvr2_3b_q4",
+        (160, 96, 9),
+        150,
+        2,
+        6,
+        38,
+        0.1,
+        (
+            Trial("baseline", {}),
+            Trial("batch-9", {"batch": 9}),
+            Trial("allocator-expandable_segments", {"allocator": "expandable_segments"}),
+        ),
+        18,
+    )
+    assert _quality_gate_mode(case, case.trials[1]) == "ground_truth"
+    assert _quality_gate_mode(case, case.trials[2]) == "reference"
+
+    base_rec = {"samples": [{"finite": True, "shape_matches_baseline": True, **m_good}]}
+    good_rec = {"samples": [{"finite": True, "shape_matches_baseline": True, **m_good}]}
+    bad_rec = {"samples": [{"finite": True, "shape_matches_baseline": True, **m_broken}]}
+    assert _passes_ground_truth(good_rec, base_rec) is True
+    assert _passes_ground_truth(bad_rec, base_rec) is False
+
+
+def test_trial_time_limit_accounts_for_startup_and_compile_overhead(kit):
+    from scripts.cuda_kit.plan import Case, Trial
+    from scripts.cuda_kit.run import trial_time_limit_seconds
+
+    case = Case(
+        "rife",
+        "rife",
+        "rife_4_26",
+        (640, 384, 5),
+        45,
+        2,
+        20,
+        45,
+        0.06,
+        (Trial("baseline", {}), Trial("compile-default", {"compile": "default"})),
+        5,
+    )
+    base_limit = trial_time_limit_seconds(case, case.trials[0], remaining_seconds=3600)
+    compile_limit = trial_time_limit_seconds(case, case.trials[1], remaining_seconds=3600)
+    assert base_limit >= 120
+    assert compile_limit >= base_limit + 120
+
+
+def test_real_media_pair_builds_ground_truth_and_natural_deblur_input(kit):
+    from scripts.cuda_kit.engines import media_pair
+    from scripts.cuda_kit.plan import Case, Trial
+
+    sr_case = Case(
+        "photo-span",
+        "photo",
+        "span_photo_x4",
+        (64, 48, 1),
+        10,
+        1,
+        3,
+        45,
+        0.06,
+        (Trial("baseline", {}),),
+        0,
+    )
+    sr_in, sr_gt = media_pair(sr_case, {})
+    assert len(sr_in) == 1 and sr_in[0].shape == (48, 64, 3)
+    assert sr_gt is not None and sr_gt[0].shape == (192, 256, 3)
+
+    deblur_case = Case(
+        "restoration-deblur",
+        "restoration",
+        "nafnet_gopro_deblur",
+        (160, 120, 1),
+        10,
+        1,
+        3,
+        45,
+        0.06,
+        (Trial("baseline", {}),),
+        0,
+    )
+    deb_in, deb_gt = media_pair(deblur_case, {})
+    assert deb_gt is not None and deb_in[0].shape == deb_gt[0].shape == (120, 160, 3)
+    assert not np.array_equal(deb_in[0], deb_gt[0])
+
+    rife_case = Case(
+        "rife", "rife", "rife_4_26", (128, 96, 5), 10, 1, 3, 45, 0.06, (Trial("baseline", {}),), 0
+    )
+    rife_in, rife_gt = media_pair(rife_case, {})
+    assert len(rife_in) == 5 and rife_gt is not None and len(rife_gt) == 4
+
+
+def test_manifests_drop_invalid_imagesr_tiles_and_size_frame_transfer(kit):
+    for name in ("p100", "t4", "l4"):
+        manifest = kit.load_manifest(ROOT / f"scripts/cuda_kit/manifests/{name}.yaml")
+        by_name = {c.name: c for c in manifest.cases}
+        assert by_name["frame-transfer"].estimate_seconds >= 60
+        imagesr_variants = {t.name for t in by_name["kandinsky-imagesr"].trials}
+        assert "tile-256" not in imagesr_variants
+        assert "tile-384" not in imagesr_variants
+    t4_manifest = kit.load_manifest(ROOT / "scripts/cuda_kit/manifests/t4.yaml")
+    t4_i2i = next(c for c in t4_manifest.cases if c.name == "kandinsky-i2i")
+    assert t4_i2i.estimate_seconds >= 6000
+
+
+def test_kandinsky_imagesr_compile_switch_defaults_to_eager():
+    from types import SimpleNamespace
+
+    import torch
+
+    from localsr.image_models.kandinsky_sr.engine import maybe_compile_kandinsky_imagesr
+
+    fake_pipe = SimpleNamespace(
+        device=torch.device("cpu"),
+        low_memory=None,
+        transformer=torch.nn.Identity(),
+    )
+    assert maybe_compile_kandinsky_imagesr(fake_pipe, env={}) is None
+    with pytest.raises(ValueError, match="LOCALSR_KANDINSKY_IMAGESR_COMPILE"):
+        maybe_compile_kandinsky_imagesr(
+            fake_pipe, env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "bogus"}
+        )

@@ -81,7 +81,12 @@ def _gemm(case, options, device):
         result = compute_op()
         return lambda: result.float().cpu().numpy()
 
+    applied = {
+        "precision_applied": precision,
+        "cuda_graph_captured": bool(options.get("graph")),
+    }
     run.work = {"flops": 2 * m * n * k}
+    run.applied = lambda: dict(applied)
     return run
 
 
@@ -101,7 +106,12 @@ def _sdpa(case, options, device):
         result = op(*inputs)
         return lambda: result.float().cpu().numpy()
 
+    applied = {
+        "precision_applied": options.get("precision", "auto"),
+        "compiled_modules": 1 if options.get("compile", "eager") != "eager" else 0,
+    }
     run.work = {"flops": 4 * heads * tokens * tokens * head_dim}
+    run.applied = lambda: dict(applied)
     return run
 
 
@@ -131,7 +141,9 @@ def _copy(case, options, device):
             torch.cuda.current_stream(device).wait_stream(stream)
         return host_out.numpy
 
+    applied = {"pin_applied": pinned, "streams_applied": stream_count}
     run.work = {"transfer_bytes": host_in.numel() * 2, "minimum_device_bytes": host_in.numel() * 4}
+    run.applied = lambda: dict(applied)
     return run
 
 
@@ -177,7 +189,13 @@ def _gguf(case, options, device):
         result = torch.cat([op(weights) for weights in blocks.split(chunk, dim=0)], dim=1)
         return lambda: result.float().cpu().numpy()
 
+    applied = {
+        "precision_applied": options.get("precision", "auto"),
+        "block_applied": chunk,
+        "compiled_modules": 1 if options.get("compile", "eager") != "eager" else 0,
+    }
     run.work = {"flops": 2 * m * n * k, "quantized_weight_bytes": blocks.numel()}
+    run.applied = lambda: dict(applied)
     return run
 
 
@@ -189,7 +207,7 @@ def build_probe(case, options, device):
     )
 
 
-def _sage_context(name: str, capability: tuple[int, int]):
+def _sage_context(name: str, capability: tuple[int, int], *, state: dict | None = None):
     if name == "sage3":
         if capability != (12, 0):
             raise Unavailable("SageAttention3 is restricted to Blackwell sm_120")
@@ -218,6 +236,10 @@ def _sage_context(name: str, capability: tuple[int, int]):
     @contextmanager
     def _patch():
         original = F.scaled_dot_product_attention
+        if state is not None:
+            state["attention_context_applied"] = True
+            state["attention_requested"] = name
+            state["sage_calls"] = 0
 
         def wrapped(
             query,
@@ -246,12 +268,24 @@ def _sage_context(name: str, capability: tuple[int, int]):
                     scale=scale,
                     enable_gqa=enable_gqa,
                 )
+            if name == "sage" and query.shape[-1] not in (64, 96, 128):
+                raise Unavailable(
+                    f"SageAttention2 supports head_dim in [64, 96, 128], got {query.shape[-1]}"
+                )
             kwargs = {"is_causal": is_causal}
             if name == "sage":
                 kwargs["tensor_layout"] = "HND"
             if scale is not None:
                 kwargs["sm_scale"] = scale
-            return sage_fn(query, key, value, **kwargs)
+            try:
+                out = sage_fn(query, key, value, **kwargs)
+            except AssertionError as error:
+                if "headdim" in str(error).lower():
+                    raise Unavailable(f"SageAttention unsupported head_dim: {error}") from error
+                raise
+            if state is not None:
+                state["sage_calls"] = state.get("sage_calls", 0) + 1
+            return out
 
         F.scaled_dot_product_attention = wrapped
         try:
@@ -262,20 +296,30 @@ def _sage_context(name: str, capability: tuple[int, int]):
     return _patch()
 
 
-def attention_context(name, policy, capability: tuple[int, int] = (0, 0)):
+def attention_context(
+    name, policy, capability: tuple[int, int] = (0, 0), *, state: dict | None = None
+):
     if name == "auto":
         return nullcontext()
     if name in {"sage", "sage3"}:
-        return _sage_context(name, capability)
+        return _sage_context(name, capability, state=state)
     if name not in policy.attention:
         raise Unavailable(f"{name} SDPA is outside the architecture's candidate set")
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
-    return sdpa_kernel(
-        {
-            "flash": SDPBackend.FLASH_ATTENTION,
-            "efficient": SDPBackend.EFFICIENT_ATTENTION,
-            "cudnn": SDPBackend.CUDNN_ATTENTION,
-            "math": SDPBackend.MATH,
-        }[name]
-    )
+    backend = {
+        "flash": SDPBackend.FLASH_ATTENTION,
+        "efficient": SDPBackend.EFFICIENT_ATTENTION,
+        "cudnn": SDPBackend.CUDNN_ATTENTION,
+        "math": SDPBackend.MATH,
+    }[name]
+
+    @contextmanager
+    def _ctx():
+        with sdpa_kernel(backend):
+            if state is not None:
+                state["attention_context_applied"] = True
+                state["attention_requested"] = name
+            yield
+
+    return _ctx()

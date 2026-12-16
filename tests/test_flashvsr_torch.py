@@ -928,3 +928,130 @@ def test_vendored_torch_from_pretrained_promotes_cpu_bfloat16_on_unsupported_cpu
     assert pipe.torch_dtype == torch.float32
     assert pipe.dit is not None
     assert next(pipe.dit.parameters()).dtype == torch.float32
+
+
+def test_tcdecoder_parallel_chunk_handles_compiled_memblock():
+    """Compiled MemBlock wrappers exposing _orig_mod must still receive past frames."""
+    from localsr.video_models.flashvsr.torch_flashvsr.tcdecoder import (
+        MemBlock,
+        _apply_parallel_chunk,
+    )
+
+    class _FakeOptimizedModule(nn.Module):
+        def __init__(self, orig: nn.Module):
+            super().__init__()
+            self._orig_mod = orig
+
+        def forward(self, *args, **kwargs):
+            return self._orig_mod(*args, **kwargs)
+
+    block = MemBlock(4, 4).eval()
+    compiled_seq = nn.Sequential(_FakeOptimizedModule(block))
+    x_chunk = torch.randn(1, 2, 4, 4, 4)
+    mem = [None]
+    with torch.inference_mode():
+        out = _apply_parallel_chunk(compiled_seq, x_chunk, mem)
+    assert out.shape == x_chunk.shape
+    assert mem[0] is not None
+
+
+def test_flashvsr_cuda_default_selects_flex_when_triton_usable_and_falls_back(tmp_path):
+    """CUDA sm_80+ with passing Triton probe + trial compile defaults to flex, with gather fallback."""
+    from localsr.core.triton_runtime import TritonCapability
+
+    resolve = rocm_attention.resolve_flashvsr_attention_backend
+    cap_l4 = TritonCapability(
+        usable=True,
+        reason="ok",
+        backend="cuda",
+        arch="sm_89",
+        triton_version="3.7.1",
+        compiler="/usr/bin/gcc",
+    )
+    cap_t4 = TritonCapability(
+        usable=False,
+        reason="unsupported_cuda_arch",
+        backend="cuda",
+        arch="sm_75",
+        triton_version="3.7.1",
+    )
+    cap_rocm = TritonCapability(
+        usable=True,
+        reason="ok",
+        backend="rocm",
+        arch="gfx1200",
+        triton_version="3.7.1",
+        compiler="/usr/bin/gcc",
+    )
+
+    # Eligible CUDA sm_89 with passing trial compile -> flex.
+    backend, reason = resolve(
+        torch.device("cpu"),
+        env={},
+        capability=cap_l4,
+        cache_root=tmp_path,
+        trial_fn=lambda: True,
+    )
+    assert backend == "flex"
+    assert reason == "triton_flex_verified"
+
+    # Coordinator switch flips CUDA flex default off cleanly.
+    backend_off, reason_off = resolve(
+        torch.device("cpu"),
+        env={"LOCALSR_FLASHVSR_CUDA_FLEX": "0"},
+        capability=cap_l4,
+        cache_root=tmp_path,
+        trial_fn=lambda: True,
+    )
+    assert backend_off == "gather"
+    assert "switch" in reason_off
+
+    # Explicit FLASHVSR_ATTENTION override always wins.
+    backend_ovr, _ = resolve(
+        torch.device("cpu"),
+        env={"FLASHVSR_ATTENTION": "gather_bucket"},
+        capability=cap_l4,
+        cache_root=tmp_path,
+        trial_fn=lambda: True,
+    )
+    assert backend_ovr == "gather_bucket"
+
+    # Turing sm_75 and ROCm stay on gather by default.
+    assert (
+        resolve(torch.device("cpu"), env={}, capability=cap_t4, cache_root=tmp_path)[0] == "gather"
+    )
+    assert (
+        resolve(torch.device("cpu"), env={}, capability=cap_rocm, cache_root=tmp_path)[0]
+        == "gather"
+    )
+
+    # Forced trial compile failure falls back to gather and caches the skip verdict.
+    attempts = 0
+
+    def broken_trial():
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("Inductor flex_attention compile failed")
+
+    cache_fail = tmp_path / "fail_cache"
+    b1, r1 = resolve(
+        torch.device("cpu"),
+        env={},
+        capability=cap_l4,
+        cache_root=cache_fail,
+        trial_fn=broken_trial,
+    )
+    assert b1 == "gather"
+    assert "fallback" in r1
+    assert attempts == 1
+
+    b2, r2 = resolve(
+        torch.device("cpu"),
+        env={},
+        capability=cap_l4,
+        cache_root=cache_fail,
+        trial_fn=broken_trial,
+    )
+    assert b2 == "gather"
+    assert "cached" in r2
+    assert attempts == 1

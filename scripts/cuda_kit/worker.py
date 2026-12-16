@@ -9,8 +9,19 @@ from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
-from .metrics import load_reference, quality, summarize_trace
+from .metrics import ground_truth_quality, load_reference, quality, summarize_trace
 from .plan import Case, Trial
+
+
+def classify_unavailable_error(error: BaseException) -> str | None:
+    """Classify runtime GPU/kernel-shape errors that mean unavailable rather than broken."""
+    message = str(error)
+    lower = message.lower()
+    if isinstance(error, RuntimeError) and "no available kernel" in lower:
+        return f"SDPA kernel unavailable on this GPU/shape: {message}"
+    if isinstance(error, AssertionError) and "headdim" in lower:
+        return f"SageAttention unsupported head dimension: {message}"
+    return None
 
 
 def _profile(run, device, temp):
@@ -80,31 +91,48 @@ def _profile(run, device, temp):
 def _seed_tuning(options, device):
     tuning = options.get("seed_tuning")
     if tuning is None or tuning == "torchao_fp8":
-        return nullcontext()
+        return nullcontext(), False
 
     from scripts.bench_seedvr2_perf import _variant_context
 
-    return _variant_context(
-        {
-            "cached_dequant": "gguf_fast_dequant",
-            "direct_dequant": "gguf_direct_dtype",
-            "fused_rmsnorm": "fused_rmsnorm",
-        }[tuning],
-        str(device),
+    return (
+        _variant_context(
+            {
+                "cached_dequant": "gguf_fast_dequant",
+                "direct_dequant": "gguf_direct_dtype",
+                "fused_rmsnorm": "fused_rmsnorm",
+            }[tuning],
+            str(device),
+        ),
+        True,
     )
 
 
+def _log(case: Case, trial: Trial, message: str) -> None:
+    print(f"[worker {case.name}/{trial.name}] {message}", flush=True)
+
+
 def run_trial(
-    case: Case, trial: Trial, bundle: Path, device_name: str, temp: Path, cache: Path, persist
+    case: Case,
+    trial: Trial,
+    bundle: Path,
+    device_name: str,
+    temp: Path,
+    cache: Path,
+    persist,
+    *,
+    gt_image: Path | None = None,
+    gt_video: Path | None = None,
 ):
     import numpy as np
     import torch
 
     from localsr.core.cuda_policy import cuda_policy
 
-    from .engines import StageClock, Unavailable, apply_memory_cap, build
+    from .engines import StageClock, Unavailable, apply_memory_cap, build, verify_variant_applied
     from .probes import attention_context
 
+    _log(case, trial, f"starting on {device_name} options={trial.options}")
     device = torch.device(device_name)
     torch.cuda.set_device(device)
     options = trial.options
@@ -144,7 +172,7 @@ def run_trial(
     ).startswith("compile")
     if needs_triton and (smoke_env == "0" or not policy.compilation(triton=triton_live)[1:]):
         raise Unavailable("This FlashVSR variant needs an eligible Triton/Inductor runtime")
-    apply_memory_cap(device, options)
+    memory_cap_applied = apply_memory_cap(device, options)
     math_mode = {
         "matmul_allow_tf32": torch.backends.cuda.matmul.allow_tf32,
         "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
@@ -157,102 +185,151 @@ def run_trial(
         else None
     )
     torch.cuda.reset_peak_memory_stats(device)
-    # I2I's own attention context controls both its selected route and its
-    # OOM/math fallback. Its knob is set by the adapter.
-    attention = options.get("attention", "auto") if case.engine != "i2i" else "auto"
-    with (
-        _seed_tuning(options, device),
-        attention_context(attention, policy, cc),
-        torch.inference_mode(),
-    ):
-        started = time.perf_counter()
-        run = build(case, trial, bundle, device, temp, cache)
-        torch.cuda.synchronize(device)
-        setup = time.perf_counter() - started
-        warmups = []
-        for _ in range(case.warmup):
+    # Apply CUDA attention_context to all engines including kandinsky-i2i (whose
+    # internal sdpa_attention_context is a no-op on NVIDIA CUDA).
+    attention = options.get("attention", "auto")
+    attention_state: dict = {}
+    seed_ctx, seed_tuning_applied = _seed_tuning(options, device)
+    try:
+        with (
+            seed_ctx,
+            attention_context(attention, policy, cc, state=attention_state),
+            torch.inference_mode(),
+        ):
             started = time.perf_counter()
-            run(StageClock())
+            run = build(
+                case,
+                trial,
+                bundle,
+                device,
+                temp,
+                cache,
+                gt_image=gt_image,
+                gt_video=gt_video,
+            )
             torch.cuda.synchronize(device)
-            warmups.append(time.perf_counter() - started)
+            setup = time.perf_counter() - started
+            _log(case, trial, f"setup done in {setup:.2f}s")
+            warmups = []
+            for idx in range(case.warmup):
+                started = time.perf_counter()
+                run(StageClock())
+                torch.cuda.synchronize(device)
+                elapsed = time.perf_counter() - started
+                warmups.append(elapsed)
+                _log(case, trial, f"warmup {idx + 1}/{case.warmup}: {elapsed:.3f}s")
 
-        results = []
-        baseline_values = None
-        work = getattr(run, "work", {})
-        setup_peak = {
-            "allocated": torch.cuda.max_memory_allocated(device),
-            "reserved": torch.cuda.max_memory_reserved(device),
-        }
-        for repeat in range(case.repeats):
-            torch.cuda.reset_peak_memory_stats(device)
-            # VOSR samples one fixed noise realization per compared run.
-            torch.manual_seed(153)
-            start_event, end_event = (
-                torch.cuda.Event(enable_timing=True),
-                torch.cuda.Event(enable_timing=True),
-            )
-            clock = StageClock()
-            cpu_started = time.process_time()
-            started = time.perf_counter()
-            start_event.record()
-            result = run(clock)
-            end_event.record()
-            torch.cuda.synchronize(device)
-            seconds = time.perf_counter() - started
-            host_cpu_seconds = time.process_time() - cpu_started
-            clock.mark("finished")
-            peak_allocated = torch.cuda.max_memory_allocated(device)
-            peak_reserved = torch.cuda.max_memory_reserved(device)
-            device_seconds = start_event.elapsed_time(end_event) / 1000
-            if callable(result):
-                result = result()
-            output, values = quality(
-                result, reference if reference is not None else baseline_values
-            )
-            if repeat == 0 and trial.name == "baseline":
-                baseline_values = values
-                np.savez(reference_path, *values)
-                output["psnr_db"] = "inf"
-                output["normalized_max_abs_error"] = 0.0
-            sample = {
-                "repeat": repeat,
-                "seconds": seconds,
-                "host_cpu_seconds": host_cpu_seconds,
-                "device_timeline_seconds": device_seconds,
-                "stages_seconds": clock.stages,
-                "peak_allocated_bytes": peak_allocated,
-                "peak_reserved_bytes": peak_reserved,
-                **output,
+            results = []
+            baseline_values = None
+            work = getattr(run, "work", {})
+            gt_frames = getattr(run, "ground_truth", None)
+            setup_peak = {
+                "allocated": torch.cuda.max_memory_allocated(device),
+                "reserved": torch.cuda.max_memory_reserved(device),
             }
-            if device_seconds > 0:
-                sample["rates"] = {
-                    f"{unit}_per_second": value / device_seconds for unit, value in work.items()
+            for repeat in range(case.repeats):
+                torch.cuda.reset_peak_memory_stats(device)
+                # VOSR samples one fixed noise realization per compared run.
+                torch.manual_seed(153)
+                start_event, end_event = (
+                    torch.cuda.Event(enable_timing=True),
+                    torch.cuda.Event(enable_timing=True),
+                )
+                clock = StageClock()
+                cpu_started = time.process_time()
+                started = time.perf_counter()
+                start_event.record()
+                result = run(clock)
+                end_event.record()
+                torch.cuda.synchronize(device)
+                seconds = time.perf_counter() - started
+                host_cpu_seconds = time.process_time() - cpu_started
+                clock.mark("finished")
+                peak_allocated = torch.cuda.max_memory_allocated(device)
+                peak_reserved = torch.cuda.max_memory_reserved(device)
+                device_seconds = start_event.elapsed_time(end_event) / 1000
+                if callable(result):
+                    result = result()
+                output, values = quality(
+                    result, reference if reference is not None else baseline_values
+                )
+                gt_metrics = ground_truth_quality(values, gt_frames)
+                if repeat == 0 and trial.name == "baseline":
+                    baseline_values = values
+                    np.savez(reference_path, *values)
+                    output["psnr_db"] = "inf"
+                    output["normalized_max_abs_error"] = 0.0
+                sample = {
+                    "repeat": repeat,
+                    "seconds": seconds,
+                    "host_cpu_seconds": host_cpu_seconds,
+                    "device_timeline_seconds": device_seconds,
+                    "stages_seconds": clock.stages,
+                    "peak_allocated_bytes": peak_allocated,
+                    "peak_reserved_bytes": peak_reserved,
+                    **output,
+                    **gt_metrics,
                 }
-            results.append(sample)
+                if device_seconds > 0:
+                    sample["rates"] = {
+                        f"{unit}_per_second": value / device_seconds for unit, value in work.items()
+                    }
+                results.append(sample)
+                if repeat == 0 or (repeat + 1) == case.repeats or (repeat + 1) % 5 == 0:
+                    _log(
+                        case,
+                        trial,
+                        f"repeat {repeat + 1}/{case.repeats}: {seconds:.3f}s "
+                        f"peak={peak_reserved / (1024**2):.0f}MiB",
+                    )
 
-        measurement = {
-            "status": "ok",
-            "case": case.name,
-            "engine": case.engine,
-            "model": case.model,
-            "shape": case.shape,
-            "trial": asdict(trial),
-            "setup_seconds": setup,
-            "warmup_seconds": warmups,
-            "first_warmup_seconds": warmups[0] if warmups else None,
-            "setup_peak_bytes": setup_peak,
-            "samples": results,
-            "work": work,
-            "observed": math_mode | getattr(run, "observed", lambda: {})(),
-        }
-        # A profiler timeout can still leave a complete warm measurement block.
-        persist(measurement)
-        peak = max(sample["peak_reserved_bytes"] for sample in results)
-        reserved = torch.cuda.memory_reserved(device)
-        free, _ = torch.cuda.mem_get_info(device)
-        if case.profile_seconds and max(0, peak - reserved) <= free:
-            profile, table = _profile(run, device, temp)
-        else:
-            profile, table = None, None
+            observed = math_mode | getattr(run, "observed", lambda: {})()
+            applied_details = (
+                getattr(run, "applied", lambda: {})()
+                | attention_state
+                | ({"seed_tuning_applied": True} if seed_tuning_applied else {})
+                | ({"memory_cap_applied": True} if memory_cap_applied else {})
+            )
+            applied_report = verify_variant_applied(
+                case,
+                trial,
+                case.trials[0].options,
+                applied_details,
+                observed,
+            )
+
+            measurement = {
+                "status": "ok",
+                "case": case.name,
+                "engine": case.engine,
+                "model": case.model,
+                "shape": case.shape,
+                "trial": asdict(trial),
+                "setup_seconds": setup,
+                "warmup_seconds": warmups,
+                "first_warmup_seconds": warmups[0] if warmups else None,
+                "setup_peak_bytes": setup_peak,
+                "samples": results,
+                "work": work,
+                "observed": observed,
+                "applied": applied_report,
+            }
+            # A profiler timeout can still leave a complete warm measurement block.
+            persist(measurement)
+            _log(case, trial, "measurements persisted")
+            peak = max(sample["peak_reserved_bytes"] for sample in results)
+            reserved = torch.cuda.memory_reserved(device)
+            free, _ = torch.cuda.mem_get_info(device)
+            if case.profile_seconds and max(0, peak - reserved) <= free:
+                _log(case, trial, "starting CUPTI profile replay")
+                profile, table = _profile(run, device, temp)
+                _log(case, trial, "CUPTI profile replay finished")
+            else:
+                profile, table = None, None
+    except Exception as error:
+        unavailable_reason = classify_unavailable_error(error)
+        if unavailable_reason is not None:
+            raise Unavailable(unavailable_reason) from error
+        raise
     measurement["profile"] = profile
     return measurement, table

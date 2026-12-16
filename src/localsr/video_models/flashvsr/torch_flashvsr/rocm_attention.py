@@ -4,15 +4,26 @@
 # backend dispatch via FLASHVSR_ATTENTION, and formatted for repository lint rules.
 """Block-sparse execution of the official 128-token LCSA block mask."""
 
+import logging
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import torch
 import torch.nn.functional as F
+
+logger = logging.getLogger(__name__)
+
+FLASHVSR_CUDA_FLEX_ENV = "LOCALSR_FLASHVSR_CUDA_FLEX"
+_FALSY_ENV = frozenset({"0", "false", "no", "off"})
+_VALID_ATTENTION_BACKENDS = frozenset(
+    {"gather", "gather_bucket", "flex", "flex_dynamic", "reference"}
+)
+_AUTO_BACKEND_CACHE: dict[tuple[str, str, str, str, str, str], str] = {}
 
 SDPBackend: Any = None
 sdpa_kernel: Any = None
@@ -400,6 +411,143 @@ def _compiled_attention_dynamic():
     return torch.compile(flex_attention, dynamic=True, fullgraph=True)
 
 
+def _run_flex_trial(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    from torch.nn.attention.flex_attention import BlockMask
+
+    q = torch.zeros((1, 1, BLOCK_SIZE, 128), device=device, dtype=dtype)
+    k = torch.zeros_like(q)
+    v = torch.zeros_like(q)
+    counts = torch.ones((1, 1, 1), device=device, dtype=torch.int32)
+    indices = torch.zeros((1, 1, 1, 1), device=device, dtype=torch.int32)
+    block_mask = BlockMask.from_kv_blocks(
+        torch.zeros_like(counts),
+        indices,
+        counts,
+        indices,
+        BLOCK_SIZE=BLOCK_SIZE,
+        seq_lengths=(BLOCK_SIZE, BLOCK_SIZE),
+    )
+    out = _compiled_attention()(q, k, v, block_mask=block_mask)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    return out
+
+
+def resolve_flashvsr_attention_backend(
+    device: Any,
+    *,
+    dtype: torch.dtype = torch.bfloat16,
+    env: Mapping[str, str] | None = None,
+    capability: Any = None,
+    cache_root: Path | None = None,
+    trial_fn: Callable[[], Any] | None = None,
+) -> tuple[str, str]:
+    """Choose FlashVSR's block-sparse attention backend with safe CUDA flex auto-selection.
+
+    Precedence:
+    1. Explicit ``FLASHVSR_ATTENTION`` (anything other than empty/``"auto"``) always wins.
+    2. ``LOCALSR_FLASHVSR_CUDA_FLEX=0`` switches the CUDA default back to ``"gather"``.
+    3. On NVIDIA CUDA ``sm_80+`` where the unified Triton probe passes, run a prepare-time
+       trial compile of ``flex_attention`` through ``safe_compile_module`` (persisting the
+       verdict on disk). Use ``"flex"`` on success and fall back cleanly to ``"gather"`` on
+       any compile/runtime failure.
+    4. All other backends (Turing/Pascal CUDA, ROCm, CPU, Windows without Triton) default
+       to ``"gather"``.
+    """
+    from localsr.core.triton_runtime import (
+        default_verdict_cache_root,
+        probe_triton_for_device,
+        safe_compile_module,
+    )
+
+    target_env = os.environ if env is None else env
+    explicit = target_env.get("FLASHVSR_ATTENTION", "").strip()
+    if explicit and explicit != "auto":
+        if explicit not in _VALID_ATTENTION_BACKENDS:
+            raise ValueError(
+                "FLASHVSR_ATTENTION must be auto, gather, gather_bucket, flex, flex_dynamic, or reference"
+            )
+        return explicit, "env_override"
+
+    raw_switch = target_env.get(FLASHVSR_CUDA_FLEX_ENV, "1").strip().lower()
+    if raw_switch in _FALSY_ENV:
+        return "gather", "disabled_by_switch"
+
+    cap = (
+        capability
+        if capability is not None
+        else probe_triton_for_device(device, env=target_env, torch_module=torch)
+    )
+    if not cap.usable or cap.backend != "cuda":
+        reason = cap.reason if not cap.usable else f"non_cuda_backend:{cap.backend}"
+        return "gather", reason
+
+    eff_device = torch.device(device) if not isinstance(device, torch.device) else device
+    eff_root = (
+        Path(cache_root) if cache_root is not None else default_verdict_cache_root(env=target_env)
+    )
+
+    def _trial(_sentinel: Any) -> Any:
+        if trial_fn is not None:
+            return trial_fn()
+        return _run_flex_trial(eff_device, dtype)
+
+    outcome = safe_compile_module(
+        object(),
+        _trial,
+        model_key="flashvsr_flex_attention",
+        device_key=f"cuda-{cap.arch or 'unknown'}",
+        cache_root=eff_root,
+        capability=cap,
+        mode="default",
+        compile_fn=lambda mod, **_kw: mod,
+        env=target_env,
+    )
+    if outcome.compiled:
+        return "flex", "triton_flex_verified"
+    if outcome.cached:
+        return "gather", f"cached_fallback:{outcome.reason}"
+    return "gather", f"fallback:{outcome.reason}"
+
+
+def _auto_backend_cache_key(device: torch.device) -> tuple[str, str, str, str, str, str]:
+    from localsr.core.triton_runtime import (
+        DISABLE_COMPILE_ENV,
+        DISABLE_TRITON_ENV,
+        ENABLE_COMPILE_ENV,
+        PREPOPULATED_CACHE_ENV,
+    )
+
+    return (
+        str(device),
+        os.environ.get(FLASHVSR_CUDA_FLEX_ENV, ""),
+        os.environ.get(DISABLE_TRITON_ENV, ""),
+        os.environ.get(DISABLE_COMPILE_ENV, ""),
+        os.environ.get(ENABLE_COMPILE_ENV, ""),
+        os.environ.get(PREPOPULATED_CACHE_ENV, ""),
+    )
+
+
+def active_flashvsr_attention_backend(
+    device: torch.device, dtype: torch.dtype = torch.bfloat16
+) -> tuple[str, bool]:
+    """Return ``(backend, auto_selected)`` for ``sparse_attention``."""
+    explicit = os.environ.get("FLASHVSR_ATTENTION", "").strip()
+    if explicit and explicit != "auto":
+        if explicit not in _VALID_ATTENTION_BACKENDS:
+            raise ValueError(
+                "FLASHVSR_ATTENTION must be auto, gather, gather_bucket, flex, flex_dynamic, or reference"
+            )
+        return explicit, False
+    key = _auto_backend_cache_key(device)
+    cached = _AUTO_BACKEND_CACHE.get(key)
+    if cached is not None:
+        return cached, True
+    backend, _reason = resolve_flashvsr_attention_backend(device, dtype=dtype)
+    _AUTO_BACKEND_CACHE[key] = backend
+    return backend, True
+
+
 def sparse_attention(q, k, v, mask):
     expected = (
         q.shape[0],
@@ -410,11 +558,7 @@ def sparse_attention(q, k, v, mask):
     if mask.shape != expected or mask.dtype != torch.bool or mask.device != q.device:
         raise ValueError(f"Expected boolean block mask {expected} on {q.device}")
 
-    backend = os.environ.get("FLASHVSR_ATTENTION", "gather")
-    if backend not in ("gather", "gather_bucket", "flex", "flex_dynamic", "reference"):
-        raise ValueError(
-            "FLASHVSR_ATTENTION must be gather, gather_bucket, flex, flex_dynamic, or reference"
-        )
+    backend, auto_selected = active_flashvsr_attention_backend(q.device, q.dtype)
     precision = os.environ.get("FLASHVSR_ROCM_PRECISION", "native")
     if precision not in ("native", "fp32"):
         raise ValueError("FLASHVSR_ROCM_PRECISION must be native or fp32")
@@ -426,32 +570,45 @@ def sparse_attention(q, k, v, mask):
     if backend == "gather_bucket":
         return gather_attention_bucketed(q, k, v, mask, precision=precision)
 
-    from torch.nn.attention.flex_attention import BlockMask
+    try:
+        from torch.nn.attention.flex_attention import BlockMask
 
-    counts = mask.sum(-1, dtype=torch.int32)
-    indices = torch.argsort(mask.to(torch.int32), dim=-1, descending=True, stable=True).to(
-        torch.int32
-    )
-    # Logical blocks are completely allowed; tail tokens remain length-bounded.
-    block_mask = BlockMask.from_kv_blocks(
-        torch.zeros_like(counts),
-        indices,
-        counts,
-        indices,
-        BLOCK_SIZE=BLOCK_SIZE,
-        seq_lengths=(q.shape[2], k.shape[2]),
-    )
-    flex_fn = _compiled_attention_dynamic() if backend == "flex_dynamic" else _compiled_attention()
-    compute_dtype = cpu_sdpa_compute_dtype(q.dtype, q.device, precision=precision)
-    if compute_dtype != q.dtype:
-        out = flex_fn(
-            q.to(compute_dtype),
-            k.to(compute_dtype),
-            v.to(compute_dtype),
-            block_mask=block_mask,
-        ).to(q.dtype)
-    else:
-        out = flex_fn(q, k, v, block_mask=block_mask)
-    # Empty rows have no allowed keys and return zero, rather than NaN.
-    valid = (counts > 0).repeat_interleave(BLOCK_SIZE, dim=-1)[..., : q.shape[2]]
-    return torch.where(valid[..., None], out, 0)
+        counts = mask.sum(-1, dtype=torch.int32)
+        indices = torch.argsort(mask.to(torch.int32), dim=-1, descending=True, stable=True).to(
+            torch.int32
+        )
+        # Logical blocks are completely allowed; tail tokens remain length-bounded.
+        block_mask = BlockMask.from_kv_blocks(
+            torch.zeros_like(counts),
+            indices,
+            counts,
+            indices,
+            BLOCK_SIZE=BLOCK_SIZE,
+            seq_lengths=(q.shape[2], k.shape[2]),
+        )
+        flex_fn = (
+            _compiled_attention_dynamic() if backend == "flex_dynamic" else _compiled_attention()
+        )
+        compute_dtype = cpu_sdpa_compute_dtype(q.dtype, q.device, precision=precision)
+        if compute_dtype != q.dtype:
+            out = flex_fn(
+                q.to(compute_dtype),
+                k.to(compute_dtype),
+                v.to(compute_dtype),
+                block_mask=block_mask,
+            ).to(q.dtype)
+        else:
+            out = flex_fn(q, k, v, block_mask=block_mask)
+        # Empty rows have no allowed keys and return zero, rather than NaN.
+        valid = (counts > 0).repeat_interleave(BLOCK_SIZE, dim=-1)[..., : q.shape[2]]
+        return torch.where(valid[..., None], out, 0)
+    except Exception as error:  # noqa: BLE001
+        if not auto_selected:
+            raise
+        logger.warning(
+            "FlashVSR auto-selected flex attention failed on %s (%s); falling back to gather.",
+            q.device,
+            error,
+        )
+        _AUTO_BACKEND_CACHE[_auto_backend_cache_key(q.device)] = "gather"
+        return gather_attention(q, k, v, mask, precision=precision)

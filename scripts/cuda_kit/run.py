@@ -29,6 +29,12 @@ from .metrics import time_reduction  # noqa: E402
 from .plan import Case, Manifest, Trial, _case, load_manifest  # noqa: E402
 from .weights import bundle_dir, files_for, install  # noqa: E402
 
+# Option keys whose valid changes alter pixel trajectories (batching, tiling, windows,
+# compilation, precision, codec) and should be judged against real high-res ground truth
+# rather than strict bit-near-identity against the current baseline.
+_GROUND_TRUTH_GATE_KEYS = frozenset({"batch", "tile", "compile", "precision", "codec", "scale"})
+_SYNTHETIC_OR_EDIT_ENGINES = frozenset({"gemm", "sdpa", "copy", "gguf", "i2i"})
+
 
 def _json(path: Path, data) -> None:
     staging = path.with_suffix(".tmp")
@@ -63,13 +69,99 @@ def _query(command):
         return None
 
 
+def trial_time_limit_seconds(case: Case, trial: Trial, *, remaining_seconds: float) -> float:
+    """Size per-trial wall timeout from startup, compile/TRT overhead, and run estimates."""
+    base_estimate = case.estimate_seconds + (
+        0.0 if trial.name == "baseline-anchor" else case.profile_seconds
+    )
+    startup_overhead = 35.0
+    opts = trial.options
+    compile_overhead = 0.0
+    if (
+        opts.get("compile", "eager") != "eager"
+        or str(opts.get("flash_tuning", "")).startswith("compile")
+        or str(opts.get("sparse", "")).startswith("flex")
+    ):
+        compile_overhead = 180.0
+    trt_overhead = 180.0 if str(opts.get("provider", "")).startswith("trt") else 0.0
+    run_allowance = max(base_estimate * 2.5, base_estimate + 45.0)
+    limit = startup_overhead + compile_overhead + trt_overhead + run_allowance
+    return min(remaining_seconds, limit)
+
+
+def _quality_gate_mode(case: Case, trial: Trial) -> str:
+    """Choose 'ground_truth' for trajectory-changing knobs on real media, else 'reference'."""
+    if case.engine in _SYNTHETIC_OR_EDIT_ENGINES:
+        return "reference"
+    baseline_opts = case.trials[0].options
+    changed = {
+        k
+        for k in (*baseline_opts.keys(), *trial.options.keys())
+        if baseline_opts.get(k) != trial.options.get(k)
+    }
+    if changed & _GROUND_TRUTH_GATE_KEYS:
+        return "ground_truth"
+    if trial.options.get("seed_tuning") == "torchao_fp8":
+        return "ground_truth"
+    return "reference"
+
+
+def _gt_summary(record: dict) -> dict | None:
+    samples = record.get("samples") or []
+    psnrs = [s.get("gt_psnr_db") for s in samples if s.get("gt_psnr_db") is not None]
+    ssims = [s.get("gt_ssim") for s in samples if s.get("gt_ssim") is not None]
+    lpipss = [s.get("gt_lpips") for s in samples if s.get("gt_lpips") is not None]
+    if not psnrs or not ssims:
+        return None
+    psnr_val: float | str = (
+        "inf" if all(p == "inf" for p in psnrs) else min(float(p) for p in psnrs if p != "inf")
+    )
+    return {
+        "psnr_db": psnr_val,
+        "ssim": min(float(s) for s in ssims),
+        "lpips": max(float(v) for v in lpipss) if lpipss else None,
+    }
+
+
+def _passes_ground_truth(
+    record: dict,
+    baseline: dict,
+    *,
+    max_psnr_drop: float = 1.0,
+    max_ssim_drop: float = 0.02,
+    max_lpips_increase: float = 0.03,
+) -> bool | None:
+    for sample in record["samples"]:
+        if not sample["finite"] or not sample["shape_matches_baseline"]:
+            return False
+    cand = _gt_summary(record)
+    base = _gt_summary(baseline)
+    if cand is None or base is None:
+        return None
+    if base["psnr_db"] != "inf":
+        if (
+            cand["psnr_db"] != "inf"
+            and float(cand["psnr_db"]) < float(base["psnr_db"]) - max_psnr_drop
+        ):
+            return False
+    if float(cand["ssim"]) < float(base["ssim"]) - max_ssim_drop:
+        return False
+    if (
+        cand["lpips"] is not None
+        and base["lpips"] is not None
+        and float(cand["lpips"]) > float(base["lpips"]) + max_lpips_increase
+    ):
+        return False
+    return True
+
+
 def environment(device_name: str, manifest: Manifest) -> dict:
     import torch
 
     from localsr.core.cuda_policy import cuda_policy
-    from localsr.core.triton_compile import (
+    from localsr.core.triton_runtime import (
         find_c_compiler,
-        probe_triton_capability,
+        probe_triton_for_device,
         run_triton_smoke_test,
     )
 
@@ -90,7 +182,7 @@ def environment(device_name: str, manifest: Manifest) -> dict:
             f"The installed PyTorch wheel could not execute CUDA.{hint} {error}"
         ) from error
     triton_importable = importlib.util.find_spec("triton") is not None
-    triton_cap = probe_triton_capability("cuda", device.index)
+    triton_cap = probe_triton_for_device(device)
     if triton_importable:
         smoke_ok, smoke_sec, smoke_err = run_triton_smoke_test(device)
     else:
@@ -122,13 +214,15 @@ def environment(device_name: str, manifest: Manifest) -> dict:
             "error": smoke_err,
         },
         "onnxruntime": _version("onnxruntime-gpu") or _version("onnxruntime"),
-        "tensorrt": _version("tensorrt"),
+        "tensorrt": _version("tensorrt") or _version("tensorrt-cu13") or _version("tensorrt-cu12"),
         "optional_packages": {
             "sageattention": _version("sageattention"),
             "sageattn3": _version("sageattn3"),
             "torchao": _version("torchao"),
             "torchcodec": _version("torchcodec"),
             "PyNvVideoCodec": _version("PyNvVideoCodec"),
+            "lpips": _version("lpips"),
+            "ml_dtypes": _version("ml-dtypes"),
         },
         "ffmpeg": _query(["ffmpeg", "-version"]),
         "platform": platform.platform(),
@@ -168,7 +262,8 @@ def dry_run(manifest: Manifest, budget: float) -> None:
             f"{'×'.join(map(str, case.shape))} · {case.estimate / 60:.1f} min"
         )
         for trial in case.trials:
-            print(f"  {trial.name} {json.dumps(trial.options, sort_keys=True)}")
+            gate = _quality_gate_mode(case, trial)
+            print(f"  {trial.name} [{gate}] {json.dumps(trial.options, sort_keys=True)}")
         for file in files_for(case.engine, case.model):
             seen.setdefault(file.sha256, file)
     for file in seen.values():
@@ -180,7 +275,7 @@ def dry_run(manifest: Manifest, budget: float) -> None:
         f"Estimated total: {manifest.minutes:.1f} min including {manifest.weight_minutes:g} min for weights"
     )
     if manifest.minutes > budget:
-        print(f"Budget: {budget:g} min. Lower-priority work can remain deferred.")
+        print(f"Budget: {budget:g} min. Lower-priority work can remain deferred/skipped.")
 
 
 def _spawn(
@@ -237,6 +332,10 @@ def _spawn(
         command.extend(
             ("--confirm-from", str(args.confirm_from), "--budget-min", str(args.budget_min))
         )
+    if args.gt_image:
+        command.extend(("--gt-image", str(args.gt_image)))
+    if args.gt_video:
+        command.extend(("--gt-video", str(args.gt_video)))
     logs = args.out / "logs" / f"{case.name}.{trial.name}.log"
     with logs.open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
@@ -265,7 +364,11 @@ def _spawn(
                 result = json.loads(measured.read_text(encoding="utf-8"))
                 result["profile"] = {"error": "Profiling exceeded the allocated time"}
                 return result
-            return {"status": "budget_timeout", "log": str(logs)}
+            return {
+                "status": "budget_timeout",
+                "reason": f"Exceeded {time_limit:.0f}s limit",
+                "log": str(logs),
+            }
     path = scratch / "result.json"
     if path.is_file():
         return json.loads(path.read_text(encoding="utf-8"))
@@ -293,7 +396,7 @@ def _worker(args, manifest):
                 )
             result = {"status": "ok"}
         else:
-            from .engines import Unavailable
+            from .engines import Unavailable, VariantNotAppliedError
             from .worker import run_trial
 
             if name == "baseline-anchor":
@@ -309,12 +412,20 @@ def _worker(args, manifest):
                     scratch,
                     args.cache,
                     persist=lambda data: _json(path, data),
+                    gt_image=args.gt_image,
+                    gt_video=args.gt_video,
                 )
                 result["status"] = "ok"
                 if table:
                     (scratch / "operators.txt").write_text(table, encoding="utf-8")
             except Unavailable as error:
                 result = {"status": "unavailable", "reason": str(error)}
+            except VariantNotAppliedError as error:
+                result = {
+                    "status": "error",
+                    "reason": str(error),
+                    "applied": {"effective": False, "reason": str(error)},
+                }
     except Exception as error:
         traceback.print_exc()
         result = {"status": "error", "reason": f"{type(error).__name__}: {error}"}
@@ -387,12 +498,18 @@ def _compare(args, case, records, workspace):
     anchor_ok = anchor.get("status") == "ok" and _passes(case, anchor, baseline)
     final = _seconds(anchor) if anchor_ok else None
     drift = time_reduction(initial, final) if final else None
+    base_gt = _gt_summary(baseline)
     best = None
     for trial in case.trials[1:]:
         candidate = records.get(trial.name, {})
         if candidate.get("status") != "ok":
             continue
-        quality_pass = _passes(case, candidate, baseline)
+        reference_pass = _passes(case, candidate, baseline)
+        gt_pass = _passes_ground_truth(candidate, baseline)
+        gate_mode = _quality_gate_mode(case, trial)
+        quality_pass = (
+            gt_pass if (gate_mode == "ground_truth" and gt_pass is not None) else reference_pass
+        )
         candidate_times = _seconds(candidate)
         speed = time_reduction(initial, candidate_times)
         confirmation = time_reduction(final, candidate_times) if final else None
@@ -414,6 +531,29 @@ def _compare(args, case, records, workspace):
             baseline["setup_peak_bytes"]["reserved"],
             *(x["peak_reserved_bytes"] for x in baseline["samples"]),
         )
+        cand_gt = _gt_summary(candidate)
+        vs_gt = None
+        if base_gt is not None and cand_gt is not None:
+            delta_psnr = (
+                None
+                if (base_gt["psnr_db"] == "inf" or cand_gt["psnr_db"] == "inf")
+                else float(cand_gt["psnr_db"]) - float(base_gt["psnr_db"])
+            )
+            vs_gt = {
+                "baseline_psnr_db": base_gt["psnr_db"],
+                "variant_psnr_db": cand_gt["psnr_db"],
+                "delta_psnr_db": delta_psnr,
+                "baseline_ssim": base_gt["ssim"],
+                "variant_ssim": cand_gt["ssim"],
+                "delta_ssim": float(cand_gt["ssim"]) - float(base_gt["ssim"]),
+                "baseline_lpips": base_gt["lpips"],
+                "variant_lpips": cand_gt["lpips"],
+            }
+        first_sample = candidate["samples"][0]
+        vs_baseline = {
+            "psnr_db": first_sample.get("psnr_db"),
+            "normalized_max_abs_error": first_sample.get("normalized_max_abs_error"),
+        }
         _append(
             args.out / "comparisons.jsonl",
             {
@@ -422,7 +562,12 @@ def _compare(args, case, records, workspace):
                 "initial_baseline": speed,
                 "anchor_baseline": confirmation,
                 "baseline_drift": drift,
-                "quality_pass": quality_pass,
+                "quality_gate_mode": gate_mode,
+                "reference_quality_pass": reference_pass,
+                "ground_truth_quality_pass": gt_pass,
+                "quality_pass": bool(quality_pass),
+                "vs_baseline": vs_baseline,
+                "vs_ground_truth": vs_gt,
                 "win_against_both_baselines": win,
                 "peak_reserved_delta_bytes": candidate_peak - baseline_peak,
             },
@@ -461,7 +606,8 @@ def _compare(args, case, records, workspace):
 
 
 def _run(args, manifest):
-    deadline = time.monotonic() + args.budget_min * 60
+    total_budget = args.budget_min * 60
+    deadline = time.monotonic() + total_budget
     args.out.mkdir(parents=True, exist_ok=True)
     environment_path = args.out / "environment.json"
     if environment_path.exists():
@@ -472,19 +618,20 @@ def _run(args, manifest):
         f"{info['gpu']} · sm_{''.join(map(str, info['capability']))} · {info['localsr']}",
         flush=True,
     )
-    from localsr.core.triton_compile import compile_cache_key, configure_compile_caches
+    from localsr.core.triton_runtime import configure_triton_cache
 
     for folder in ("inductor", "triton", "cuda-driver"):
         (args.cache / folder).mkdir(parents=True, exist_ok=True)
     for folder in ("profiles", "logs"):
         (args.out / folder).mkdir(exist_ok=True)
-    cache_key = compile_cache_key(
+    compile_cache_env = configure_triton_cache(
+        env={},
         torch_version=str(info.get("torch", "unknown")),
         triton_version=info.get("triton"),
-        backend="cuda",
         arch=f"sm_{''.join(map(str, info['capability']))}",
+        cache_root=args.cache / "compile",
+        mkdir=True,
     )
-    compile_cache_env = configure_compile_caches(args.cache / "compile", cache_key, env={})
     download_allowance = manifest.weight_minutes * 60
     pending = 0
     errors = 0
@@ -496,19 +643,28 @@ def _run(args, manifest):
         scratch = workspace / trial.name
         scratch.mkdir()
         left = deadline - time.monotonic()
-        if left < estimate:
+        if estimate > total_budget:
             result = {
-                "status": "deferred",
-                "reason": f"{left:.0f}s remain; entry estimates {estimate:.0f}s",
+                "status": "skipped",
+                "reason": f"budget: entry estimates {estimate:.0f}s > {total_budget:.0f}s session budget",
+            }
+        elif left < estimate:
+            result = {
+                "status": "skipped",
+                "reason": f"budget: {left:.0f}s remain; entry estimates {estimate:.0f}s",
             }
         else:
-            # Reserve the estimated cost of later entries from a runaway variant.
+            limit = (
+                min(left, max(estimate * 2, estimate + 30))
+                if trial.name == "weights"
+                else trial_time_limit_seconds(case, trial, remaining_seconds=left)
+            )
             result = _spawn(
                 args,
                 case,
                 trial,
                 scratch,
-                min(left, max(estimate * 2, estimate + 30)),
+                limit,
                 triton_smoke_ok=triton_smoke_ok,
                 compile_cache_env=compile_cache_env,
             )
@@ -519,6 +675,18 @@ def _run(args, manifest):
         for case in manifest.cases:
             workspace = Path(path) / case.name
             workspace.mkdir()
+            min_trial_est = case.estimate_seconds + case.profile_seconds
+            if min_trial_est > total_budget or (deadline - time.monotonic()) < min_trial_est:
+                reason = (
+                    f"budget: trial estimates {min_trial_est:.0f}s > {total_budget:.0f}s session budget"
+                    if min_trial_est > total_budget
+                    else f"budget: {max(0.0, deadline - time.monotonic()):.0f}s remain; trial estimates {min_trial_est:.0f}s"
+                )
+                for trial in case.trials:
+                    _record(args.out, case, trial, {"status": "skipped", "reason": reason})
+                    pending += 1
+                shutil.rmtree(workspace)
+                continue
             files = files_for(case.engine, case.model)
             model_key = (case.engine, case.model)
             if not files or model_key in installed:
@@ -531,7 +699,7 @@ def _run(args, manifest):
                 if weights["status"] == "ok":
                     installed.add(model_key)
             else:
-                weights = {"status": "deferred"}
+                weights = {"status": "skipped", "reason": "budget: insufficient time for weights"}
             records = {}
             for trial in case.trials:
                 estimate = case.estimate_seconds + case.profile_seconds
@@ -539,8 +707,8 @@ def _run(args, manifest):
                     records[trial.name] = launch(case, trial, workspace, estimate)
                 else:
                     records[trial.name] = {
-                        "status": "deferred",
-                        "reason": "Weights were not installed",
+                        "status": "skipped",
+                        "reason": "budget: weights were not installed",
                     }
                     _record(args.out, case, trial, records[trial.name])
             if records["baseline"]["status"] == "ok" and any(
@@ -552,7 +720,11 @@ def _run(args, manifest):
             shutil.rmtree(workspace)
             statuses = [entry["status"] for entry in (*records.values(), weights)]
             errors += statuses.count("error")
-            pending += statuses.count("deferred") + statuses.count("budget_timeout")
+            pending += (
+                statuses.count("deferred")
+                + statuses.count("skipped")
+                + statuses.count("budget_timeout")
+            )
     _json(args.out / "summary.json", {"errors": errors, "deferred_or_timed_out": pending})
     return 1 if errors else 0
 
@@ -618,6 +790,12 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--only", nargs="+", metavar="CASE", help="run a subset of named cases")
     parser.add_argument("--confirm-from", type=Path, help="cheap round's confirmable.jsonl")
+    parser.add_argument(
+        "--gt-image", type=Path, help="optional real high-res image for GT quality gate"
+    )
+    parser.add_argument(
+        "--gt-video", type=Path, help="optional real high-res video for GT quality gate"
+    )
     parser.add_argument("--worker", nargs=4, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not Path(localsr.__file__).resolve().is_relative_to(SRC):
@@ -625,6 +803,10 @@ def main(argv=None):
     if not 0 < args.budget_min < float("inf"):
         parser.error("--budget-min must be finite and positive")
     args.manifest = args.manifest.resolve()
+    if args.gt_image:
+        args.gt_image = args.gt_image.resolve()
+    if args.gt_video:
+        args.gt_video = args.gt_video.resolve()
     manifest = load_manifest(args.manifest)
     if args.confirm_from:
         args.confirm_from = args.confirm_from.resolve()

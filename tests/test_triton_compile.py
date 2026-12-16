@@ -1,4 +1,4 @@
-"""Tests for the Linux CUDA/ROCm Triton compile capability probe, caching, and safe fallback."""
+"""Tests for the unified Linux CUDA/ROCm Triton capability probe, caching, and safe compile."""
 
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ import torch
 from torch import nn
 
 from localsr.core.cuda_policy import cuda_policy
-from localsr.core.triton_compile import (
+from localsr.core.triton_runtime import (
     DISABLE_COMPILE_ENV,
     ENABLE_COMPILE_ENV,
     TritonCapability,
-    compile_cache_key,
-    configure_compile_caches,
-    probe_triton_capability,
+    cache_fingerprint,
+    configure_triton_cache,
+    probe_triton_for_device,
     safe_compile_module,
 )
 
@@ -52,128 +52,128 @@ def test_turing_and_older_cuda_policy_disables_triton_compile_floor():
 
 def test_probe_enforces_arch_compiler_triton_and_env_switches():
     fake_l4 = _fake_torch(hip=None, cc=(8, 9))
-    ok = probe_triton_capability(
+    ok = probe_triton_for_device(
         "cuda",
         env={},
-        platform_name="linux",
+        platform="linux",
         torch_module=fake_l4,
-        triton_importable=True,
         triton_version="3.7.1",
         compiler="/usr/bin/gcc",
     )
-    assert ok.eligible is True
+    assert ok.usable is True
     assert ok.arch == "sm_89"
     assert ok.backend == "cuda"
 
     # Env var off switches disable compile even on an eligible GPU.
-    off_disable = probe_triton_capability(
+    off_disable = probe_triton_for_device(
         "cuda",
         env={DISABLE_COMPILE_ENV: "1"},
-        platform_name="linux",
+        platform="linux",
         torch_module=fake_l4,
-        triton_importable=True,
         triton_version="3.7.1",
         compiler="/usr/bin/gcc",
     )
-    assert off_disable.eligible is False
+    assert off_disable.usable is False
     assert "disabled" in off_disable.reason
 
-    off_flag = probe_triton_capability(
+    off_flag = probe_triton_for_device(
         "cuda",
         env={ENABLE_COMPILE_ENV: "0"},
-        platform_name="linux",
+        platform="linux",
         torch_module=fake_l4,
-        triton_importable=True,
         triton_version="3.7.1",
         compiler="/usr/bin/gcc",
     )
-    assert off_flag.eligible is False
+    assert off_flag.usable is False
 
     # Missing C compiler disables Triton (launcher stub cannot be built).
-    no_cc = probe_triton_capability(
+    no_cc = probe_triton_for_device(
         "cuda",
         env={},
-        platform_name="linux",
+        platform="linux",
         torch_module=fake_l4,
-        triton_importable=True,
         triton_version="3.7.1",
         compiler=None,
     )
-    assert no_cc.eligible is False
+    assert no_cc.usable is False
     assert "compiler" in no_cc.reason
 
     # Windows without Triton falls back cleanly to eager.
-    win_no_triton = probe_triton_capability(
+    win_no_triton = probe_triton_for_device(
         "cuda",
         env={},
-        platform_name="win32",
+        platform="win32",
         torch_module=fake_l4,
-        triton_importable=False,
         triton_version=None,
         compiler=None,
     )
-    assert win_no_triton.eligible is False
+    assert win_no_triton.usable is False
 
     # Turing sm_75 and Pascal sm_60 are below Triton 3.3+'s sm_80 floor.
     for cc in ((6, 0), (7, 5)):
-        old_gpu = probe_triton_capability(
+        old_gpu = probe_triton_for_device(
             "cuda",
             env={},
-            platform_name="linux",
+            platform="linux",
             torch_module=_fake_torch(hip=None, cc=cc),
-            triton_importable=True,
             triton_version="3.7.1",
             compiler="/usr/bin/gcc",
         )
-        assert old_gpu.eligible is False
-        assert f"sm_{cc[0]}{cc[1]}" in old_gpu.reason
+        assert old_gpu.usable is False
+        assert old_gpu.arch == f"sm_{cc[0]}{cc[1]}"
+        assert old_gpu.reason == "unsupported_cuda_arch"
 
     # ROCm: gfx1200 eligible, gfx906 explicitly rejected.
-    rocm_9060 = probe_triton_capability(
+    rocm_9060 = probe_triton_for_device(
         "cuda",
         env={},
-        platform_name="linux",
+        platform="linux",
         torch_module=_fake_torch(hip="7.2", gfx="gfx1200"),
-        triton_importable=True,
         triton_version="3.7.1",
         compiler="/usr/bin/gcc",
     )
-    assert rocm_9060.eligible is True
+    assert rocm_9060.usable is True
     assert rocm_9060.backend == "rocm"
     assert rocm_9060.arch == "gfx1200"
 
-    rocm_vii = probe_triton_capability(
+    rocm_vii = probe_triton_for_device(
         "cuda",
         env={},
-        platform_name="linux",
+        platform="linux",
         torch_module=_fake_torch(hip="7.2", gfx="gfx906:sramecc+:xnack-"),
-        triton_importable=True,
         triton_version="3.7.1",
         compiler="/usr/bin/gcc",
     )
-    assert rocm_vii.eligible is False
-    assert "gfx906" in rocm_vii.reason
+    assert rocm_vii.usable is False
+    assert rocm_vii.arch == "gfx906"
+    assert rocm_vii.reason == "unsupported_rocm_arch"
 
 
 def test_configure_compile_caches_keys_by_runtime_and_preserves_user_env(tmp_path):
-    k1 = compile_cache_key(
+    k1 = cache_fingerprint(
         torch_version="2.13.0+cu130",
         triton_version="3.7.1",
-        backend="cuda",
+        driver_version="570.12",
         arch="sm_89",
-        driver_version="570.12",
     )
-    k2 = compile_cache_key(
+    k2 = cache_fingerprint(
         torch_version="2.13.0+cu130",
         triton_version="3.7.1",
-        backend="cuda",
-        arch="sm_120",
         driver_version="570.12",
+        arch="sm_120",
     )
     assert k1 != k2
 
     env: dict[str, str] = {"TRITON_CACHE_DIR": "/custom/triton"}
-    applied = configure_compile_caches(tmp_path, k1, env=env)
+    applied = configure_triton_cache(
+        env=env,
+        torch_version="2.13.0+cu130",
+        triton_version="3.7.1",
+        driver_version="570.12",
+        arch="sm_89",
+        cache_root=tmp_path,
+        mkdir=True,
+    )
     assert applied["TORCHINDUCTOR_FX_GRAPH_CACHE"] == "1"
     assert env["TORCHINDUCTOR_CACHE_DIR"].startswith(str(tmp_path / k1))
     assert "TRITON_CACHE_DIR" not in applied
@@ -194,7 +194,7 @@ def test_safe_compile_catches_failure_falls_back_to_eager_and_caches_verdict(tmp
     sample = torch.ones(2, 8)
     expected = model(sample).detach().clone()
     cap = TritonCapability(
-        eligible=True,
+        usable=True,
         reason="ok",
         backend="rocm",
         arch="gfx1200",
@@ -287,7 +287,7 @@ def test_safe_compile_regional_blocks_restores_eager_on_failure(tmp_path):
     sample = torch.ones(2, 8)
     expected = model(sample).detach().clone()
     cap = TritonCapability(
-        eligible=True,
+        usable=True,
         reason="ok",
         backend="cuda",
         arch="sm_89",
@@ -318,3 +318,42 @@ def test_safe_compile_regional_blocks_restores_eager_on_failure(tmp_path):
     assert outcome.status == "fallback_error"
     assert list(model.blocks) == original_blocks
     assert torch.equal(model(sample), expected)
+
+
+def test_safe_compile_known_unsupported_returns_unsupported_without_compiling(tmp_path):
+    model = nn.Linear(4, 4).eval()
+    called = False
+
+    def should_not_run(mod, **_kw):
+        nonlocal called
+        called = True
+        return mod
+
+    outcome = safe_compile_module(
+        model,
+        lambda m: m(torch.ones(1, 4)),
+        model_key="seedvr2_3b_q4_dit",
+        device_key="cuda-sm89",
+        cache_root=tmp_path,
+        compile_fn=should_not_run,
+        known_unsupported_reason="Dynamo guard failure on GGUF quantized buffers",
+    )
+    assert outcome.compiled is False
+    assert outcome.status == "unsupported"
+    assert "GGUF" in outcome.reason
+    assert called is False
+
+
+def test_seedvr2_vendor_does_not_check_dit_truthiness_on_optimized_module():
+    """generation_phases.py and model_configuration.py must use 'is not None' on runner.dit."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    phases = (root / "src/localsr/video_models/seedvr2/vendor/core/generation_phases.py").read_text(
+        encoding="utf-8"
+    )
+    config = (
+        root / "src/localsr/video_models/seedvr2/vendor/core/model_configuration.py"
+    ).read_text(encoding="utf-8")
+    assert "if runner.dit and next(runner.dit.parameters())" not in phases
+    assert "if hasattr(runner, 'dit') and runner.dit:" not in config

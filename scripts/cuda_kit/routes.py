@@ -37,6 +37,7 @@ def onnx(case, options, bundle, device, image, temp, cache):
             clock.mark("torch_cuda")
             return model(cpu_tensor.to(device)).float().cpu().numpy()
 
+        run.applied = lambda: {"provider_applied": route}
         return run
 
     try:
@@ -55,6 +56,12 @@ def onnx(case, options, bundle, device, image, temp, cache):
         import onnx as onnx_checker
     except ImportError as error:
         raise Unavailable("The existing ONNX exporter package is absent") from error
+    except AttributeError as error:
+        if "float4_e2m1fn" in str(error) or "ml_dtypes" in str(error):
+            raise Unavailable(
+                f"onnx 1.19+ requires ml-dtypes>=0.5 ({error}); install 'ml-dtypes>=0.5'"
+            ) from error
+        raise
 
     model, _ = adapter.load(path, torch.device("cpu"), torch.float32)
     graph = temp / "model.onnx"
@@ -110,7 +117,22 @@ def onnx(case, options, bundle, device, image, temp, cache):
     session = ort.InferenceSession(str(graph), sess_options=config, providers=providers)
     session.disable_fallback()
     if session.get_providers()[0] != primary:
-        raise Unavailable(f"ONNX Runtime selected {session.get_providers()} instead of {primary}")
+        hint = ""
+        if is_trt:
+            trt_vers = []
+            for dist in ("tensorrt", "tensorrt-cu13", "tensorrt-cu12"):
+                try:
+                    trt_vers.append(importlib.metadata.version(dist))
+                except importlib.metadata.PackageNotFoundError:
+                    continue
+            if any(ver.startswith("11.") for ver in trt_vers):
+                hint = (
+                    f" (TensorRT {trt_vers} ships libnvinfer.so.11, but ONNX Runtime "
+                    f"{ort.__version__} requires libnvinfer.so.10; pin tensorrt-cu13<11)"
+                )
+        raise Unavailable(
+            f"ONNX Runtime selected {session.get_providers()} instead of {primary}{hint}"
+        )
 
     if bound:
         image_device = torch.empty_like(cpu_tensor, device=device)
@@ -148,6 +170,7 @@ def onnx(case, options, bundle, device, image, temp, cache):
     events = json.loads(ort_profile.read_text(encoding="utf-8"))
     if not any(event.get("args", {}).get("provider") == primary for event in events):
         raise Unavailable(f"ONNX Runtime assigned no executing model nodes to {primary}")
+    run.applied = lambda: {"provider_applied": route}
     return run
 
 
@@ -372,6 +395,12 @@ def video(case, options, bundle, device, frames, temp):
             raise Unavailable(error.stderr.decode(errors="replace").strip()) from error
         return lambda: [frame.rgb for frame in decode_timed_frames(str(destination))]
 
+    run.applied = lambda: {
+        "codec_applied": source_codec,
+        "tile_applied": options.get("tile", 128),
+        "queue_tiles_applied": bool(options.get("queue_tiles")),
+        "pipeline_applied": bool(options.get("pipeline")),
+    }
     return run
 
 

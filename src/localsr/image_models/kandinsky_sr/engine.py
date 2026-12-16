@@ -15,8 +15,9 @@ so a large output never sits in memory whole; and every tile reports and may be 
 from __future__ import annotations
 
 import logging
+import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -907,7 +908,76 @@ def load_bundle(
         from .lowmem import apply_plan
 
         apply_plan(pipeline, plan)
+    else:
+        maybe_compile_kandinsky_imagesr(pipeline)
     return pipeline
+
+
+KANDINSKY_IMAGESR_COMPILE_ENV = "LOCALSR_KANDINSKY_IMAGESR_COMPILE"
+
+
+def maybe_compile_kandinsky_imagesr(
+    pipeline: KandinskyImageSR,
+    *,
+    env: Mapping[str, str] | None = None,
+    cache_root: Path | None = None,
+):
+    """Optionally compile Kandinsky ImageSR's resident transformer on CUDA sm_80+.
+
+    Controlled by ``LOCALSR_KANDINSKY_IMAGESR_COMPILE`` (``"eager"``/``"0"`` default,
+    ``"regional"``, or ``"default"``). Uses ``safe_compile_module`` so any Dynamo/Inductor
+    failure falls back cleanly to eager and caches the verdict.
+    """
+    target_env = os.environ if env is None else env
+    mode = target_env.get(KANDINSKY_IMAGESR_COMPILE_ENV, "eager").strip().lower()
+    if mode in ("", "0", "false", "no", "off", "eager"):
+        return None
+    if mode not in ("regional", "default"):
+        raise ValueError(
+            f"{KANDINSKY_IMAGESR_COMPILE_ENV} must be eager, regional, or default, got {mode!r}"
+        )
+    if pipeline.device.type != "cuda" or getattr(torch.version, "hip", None):
+        return None
+    if pipeline.low_memory is not None and pipeline.low_memory.stream_blocks:
+        return None
+
+    from localsr.core.triton_runtime import probe_triton_for_device, safe_compile_module
+
+    cap = probe_triton_for_device(pipeline.device, env=target_env, torch_module=torch)
+    if not cap.usable:
+        return None
+    blocks = (
+        getattr(pipeline.transformer, "visual_transformer_blocks", None)
+        if mode == "regional"
+        else None
+    )
+
+    def _sample(mod):
+        if isinstance(pipeline.transformer, KandinskyImageSRBakedTransformer):
+            latent = torch.zeros(
+                (1, 1, 128, 128, 16), device=pipeline.device, dtype=pipeline.compute_dtype
+            )
+            index = torch.zeros((1,), device=pipeline.device, dtype=torch.long)
+            with _autocast(pipeline.device, pipeline.compute_dtype):
+                out = mod(latent, index)
+            torch.cuda.synchronize(pipeline.device)
+            return out
+        return mod
+
+    outcome = safe_compile_module(
+        pipeline.transformer,
+        _sample,
+        model_key="kandinsky_imagesr_transformer",
+        device_key=f"cuda-{cap.arch or 'unknown'}",
+        cache_root=cache_root,
+        capability=cap,
+        mode=mode,
+        regional_blocks=blocks,
+        env=target_env,
+    )
+    if outcome.compiled and blocks is None:
+        pipeline.transformer = outcome.module
+    return outcome
 
 
 def load_mlx_bundle(

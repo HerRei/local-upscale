@@ -1,0 +1,10 @@
+# Optional ONNX Runtime + TensorRT pass dependencies for scripts/cuda_kit.
+# Install in a dedicated notebook pass (never added to LocalSR's app lockfiles).
+#
+# - ml-dtypes>=0.5 is required by onnx>=1.19 for float4_e2m1fn (fixes AttributeError).
+# - tensorrt-cu13<11 pins TensorRT 10.x (libnvinfer.so.10) required by onnxruntime-gpu 1.32;
+#   tensorrt-cu13==11.x ships libnvinfer.so.11 and causes ORT 1.32 to fall back to CUDA EP.
+ml-dtypes>=0.5
+onnx>=1.19
+onnxruntime-gpu>=1.22,<=1.32.99
+tensorrt-cu13>=10.0,<11.0

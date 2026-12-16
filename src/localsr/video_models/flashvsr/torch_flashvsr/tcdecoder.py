@@ -98,6 +98,11 @@ class PixelShuffle3d(nn.Module):
         ).transpose(1, 2)
 
 
+def _unwrap_compiled(module: nn.Module) -> nn.Module:
+    """Return the underlying module when wrapped by torch.compile (OptimizedModule)."""
+    return getattr(module, "_orig_mod", module)
+
+
 def _apply_parallel_chunk(model, x_chunk, mem, *, channels_last: bool = False):
     """Apply ``model`` to one temporal chunk ``(N, T_c, C, H, W)`` while carrying ``mem``."""
     N, T, C, H, W = x_chunk.shape
@@ -105,7 +110,8 @@ def _apply_parallel_chunk(model, x_chunk, mem, *, channels_last: bool = False):
     if channels_last:
         x = x.contiguous(memory_format=torch.channels_last)
     for i, b in enumerate(model):
-        if isinstance(b, MemBlock):
+        inner = _unwrap_compiled(b)
+        if isinstance(inner, MemBlock):
             NT, C, H, W = x.shape
             T = NT // N
             x_nchw = x.contiguous() if channels_last else x
@@ -119,7 +125,7 @@ def _apply_parallel_chunk(model, x_chunk, mem, *, channels_last: bool = False):
                 mem_t = mem_t.contiguous(memory_format=torch.channels_last)
             mem[i] = _x[:, -1].clone()
             x = b(x, mem_t)
-        elif isinstance(b, TGrow):
+        elif isinstance(inner, TGrow):
             # TGrow.forward does x.reshape(-1, C, H, W) assuming NCHW contiguity.
             x_in = x.contiguous() if channels_last else x
             x = b(x_in)
@@ -165,7 +171,7 @@ def apply_model_with_memblocks(
     if parallel:
         x = x.reshape(N * T, C, H, W)
         for b in model:
-            if isinstance(b, MemBlock):
+            if isinstance(_unwrap_compiled(b), MemBlock):
                 NT, C, H, W = x.shape
                 T = NT // N
                 _x = x.reshape(N, T, C, H, W)
@@ -186,7 +192,8 @@ def apply_model_with_memblocks(
                 out.append(xt)
             else:
                 b = model[i]
-                if isinstance(b, MemBlock):
+                inner = _unwrap_compiled(b)
+                if isinstance(inner, MemBlock):
                     if mem[i] is None:
                         xt_new = b(xt, xt * 0)
                         mem[i] = xt
@@ -194,21 +201,23 @@ def apply_model_with_memblocks(
                         xt_new = b(xt, mem[i])
                         mem[i].copy_(xt)
                     work_queue.insert(0, TWorkItem(xt_new, i + 1))
-                elif isinstance(b, TPool):
+                elif isinstance(inner, TPool):
                     if mem[i] is None:
                         mem[i] = []
                     mem[i].append(xt)
-                    if len(mem[i]) > b.stride:
+                    if len(mem[i]) > inner.stride:
                         raise ValueError("TPool internal state invalid.")
-                    elif len(mem[i]) == b.stride:
+                    elif len(mem[i]) == inner.stride:
                         N_, C_, H_, W_ = xt.shape
-                        xt = b(torch.cat(mem[i], 1).view(N_ * b.stride, C_, H_, W_))
+                        xt = b(torch.cat(mem[i], 1).view(N_ * inner.stride, C_, H_, W_))
                         mem[i] = []
                         work_queue.insert(0, TWorkItem(xt, i + 1))
-                elif isinstance(b, TGrow):
+                elif isinstance(inner, TGrow):
                     xt = b(xt)
                     _NT, C_, H_, W_ = xt.shape
-                    for xt_next in reversed(xt.view(N, b.stride * C_, H_, W_).chunk(b.stride, 1)):
+                    for xt_next in reversed(
+                        xt.view(N, inner.stride * C_, H_, W_).chunk(inner.stride, 1)
+                    ):
                         work_queue.insert(0, TWorkItem(xt_next, i + 1))
                 else:
                     xt = b(xt)

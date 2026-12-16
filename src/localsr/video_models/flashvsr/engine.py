@@ -9,6 +9,7 @@ blending across 128 px tile overlaps.
 from __future__ import annotations
 
 import gc
+import logging
 import math
 import os
 import re
@@ -28,6 +29,8 @@ from localsr.core.output_writer import default_work_directory
 
 if TYPE_CHECKING:
     import torch
+
+_logger = logging.getLogger(__name__)
 
 OUTPUT_SCALE = 4
 SPATIAL_MULTIPLE = 128
@@ -760,6 +763,22 @@ class FlashVSREngine:
                 device=self.device,
                 dtype=self._torch_dtype,
             )
+            if self._backend == "cuda":
+                from .torch_flashvsr.rocm_attention import resolve_flashvsr_attention_backend
+
+                sparse_backend, sparse_reason = resolve_flashvsr_attention_backend(
+                    self.device, dtype=self._torch_dtype
+                )
+                _logger.info(
+                    "FlashVSR CUDA sparse attention: %s (%s)", sparse_backend, sparse_reason
+                )
+                if os.environ.get("LOCALSR_FLASHVSR_LQ_BATCHED", "").strip().lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                ):
+                    self.pipeline.batched_lq_proj = True
 
     def release(self) -> None:
         """Free loaded model weights and clear the GPU allocator cache."""

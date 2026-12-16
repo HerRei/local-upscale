@@ -1,4 +1,4 @@
-"""Timing comparisons, output quality, and CUPTI trace aggregation."""
+"""Timing comparisons, output quality (reference + ground-truth), and CUPTI trace aggregation."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import statistics
+from functools import lru_cache
 from pathlib import Path
 
 # Two-sided Student t critical values at 95%. For larger degrees of freedom
@@ -102,6 +103,100 @@ def quality(output, reference=None):
         else None,
         "normalized_max_abs_error": peak if count and finite else None,
     }, values
+
+
+def _to_nchw_float01(arrays):
+    """Normalize image/video arrays (HWC uint8, CHW uint8/float, NCHW float) to (N, C, H, W) float32 in [0, 1]."""
+    import numpy as np
+    import torch
+
+    items = [arrays] if isinstance(arrays, np.ndarray) else list(arrays)
+    tensors = []
+    for item in items:
+        arr = np.asarray(item)
+        if arr.ndim == 4 and arr.shape[0] == 1:
+            arr = arr[0]
+        if arr.ndim == 2:
+            arr = arr[None, :, :]
+        elif arr.ndim == 3 and arr.shape[-1] in (1, 3, 4) and arr.shape[0] not in (1, 3, 4):
+            arr = np.transpose(arr, (2, 0, 1))
+        elif arr.ndim == 3 and arr.shape[-1] == 3 and arr.shape[0] != 3:
+            arr = np.transpose(arr, (2, 0, 1))
+        if arr.dtype.kind == "u":
+            scale = float(np.iinfo(arr.dtype).max)
+            t = torch.from_numpy(np.ascontiguousarray(arr)).float().div_(scale)
+        else:
+            t = torch.from_numpy(np.ascontiguousarray(arr)).float()
+        if t.ndim == 3:
+            t = t.unsqueeze(0)
+        tensors.append(t)
+    return torch.cat(tensors, dim=0)
+
+
+def compute_ssim(pred, target) -> float:
+    """Windowed SSIM (Wang et al. 2004) in [0, 1] on (N, C, H, W) float32 tensors in [0, 1]."""
+    import torch.nn.functional as F
+
+    win = min(11, int(pred.shape[-2]), int(pred.shape[-1]))
+    if win % 2 == 0:
+        win = max(1, win - 1)
+    mu_x = F.avg_pool2d(pred, kernel_size=win, stride=1)
+    mu_y = F.avg_pool2d(target, kernel_size=win, stride=1)
+    sigma_x = F.avg_pool2d(pred * pred, kernel_size=win, stride=1) - mu_x * mu_x
+    sigma_y = F.avg_pool2d(target * target, kernel_size=win, stride=1) - mu_y * mu_y
+    sigma_xy = F.avg_pool2d(pred * target, kernel_size=win, stride=1) - mu_x * mu_y
+    c1 = 0.01**2
+    c2 = 0.03**2
+    ssim_map = ((2.0 * mu_x * mu_y + c1) * (2.0 * sigma_xy + c2)) / (
+        (mu_x * mu_x + mu_y * mu_y + c1) * (sigma_x.clamp_min(0.0) + sigma_y.clamp_min(0.0) + c2)
+    )
+    return float(ssim_map.mean().item())
+
+
+@lru_cache(maxsize=1)
+def _optional_lpips_model():
+    try:
+        import lpips  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    try:
+        return lpips.LPIPS(net="alex").eval()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def ground_truth_quality(output, ground_truth) -> dict:
+    """Score output pixels against real high-res ground truth (PSNR, SSIM, optional LPIPS)."""
+    import torch
+    import torch.nn.functional as F
+
+    if ground_truth is None:
+        return {"gt_psnr_db": None, "gt_ssim": None, "gt_lpips": None}
+    pred = _to_nchw_float01(output)
+    target = _to_nchw_float01(ground_truth)
+    if pred.shape[0] != target.shape[0] or pred.shape[1] != target.shape[1]:
+        return {"gt_psnr_db": None, "gt_ssim": None, "gt_lpips": None}
+    if not bool(torch.isfinite(pred).all()):
+        return {"gt_psnr_db": None, "gt_ssim": None, "gt_lpips": None}
+    if pred.shape[-2:] != target.shape[-2:]:
+        target = F.interpolate(
+            target, size=pred.shape[-2:], mode="bicubic", align_corners=False
+        ).clamp(0.0, 1.0)
+    pred = pred.clamp(0.0, 1.0)
+    target = target.clamp(0.0, 1.0)
+    mse = float(torch.mean((pred.double() - target.double()) ** 2).item())
+    gt_psnr = "inf" if mse == 0.0 else -10.0 * math.log10(mse)
+    gt_ssim = compute_ssim(pred, target)
+    gt_lpips = None
+    lpips_fn = _optional_lpips_model()
+    if lpips_fn is not None and pred.shape[1] == 3 and min(pred.shape[-2:]) >= 32:
+        try:
+            with torch.inference_mode():
+                score = lpips_fn(pred * 2.0 - 1.0, target * 2.0 - 1.0)
+            gt_lpips = float(score.mean().item())
+        except Exception:  # noqa: BLE001
+            gt_lpips = None
+    return {"gt_psnr_db": gt_psnr, "gt_ssim": gt_ssim, "gt_lpips": gt_lpips}
 
 
 def load_reference(path: Path):
