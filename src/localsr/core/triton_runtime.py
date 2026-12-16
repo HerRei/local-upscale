@@ -390,8 +390,7 @@ def torch_compile_supported_for_device(
     Excludes CPU/MPS, ROCm ``gfx906`` (Radeon VII), NVIDIA ``< sm_80``
     (Pascal/Volta/Turing), missing Triton/C compiler, and env off-switches.
     When ``require_nvidia_cuda=True``, also excludes ROCm backends so NVIDIA-only
-    compile policies stay off on AMD until measured. Matches lane 165's
-    ``torch_compile_supported_for_device`` seam for an easy swap once landed.
+    compile policies stay off on AMD until measured.
     """
     cap = probe_triton_for_device(
         device,
@@ -853,6 +852,42 @@ def safe_compile_module(
     return CompileOutcome(candidate, True, "compiled", "ok", False, elapsed)
 
 
+def gfx906_blocks_torch_compile(device: Any, *, torch_module: Any = None) -> bool:
+    """Whether ROCm gfx906 rules out compilation on the selected device.
+
+    Returns ``True`` up front on ROCm ``gfx906`` (Radeon VII / Vega 20), where Inductor
+    fails for every tested model (16 Dec 2026 measurements), avoiding per-job compile
+    attempts and fallbacks. Leaves all other GPUs unchanged.
+    """
+    if isinstance(device, str):
+        device_type, _, rest = device.strip().lower().partition(":")
+        try:
+            device_index: int | None = int(rest) if rest else None
+        except ValueError:
+            device_index = None
+    else:
+        device_type = str(getattr(device, "type", "")).strip().lower()
+        raw_index = getattr(device, "index", None)
+        device_index = raw_index if isinstance(raw_index, int) else None
+    if device_type != "cuda":
+        return False
+    mod = torch_module if torch_module is not None else sys.modules.get("torch")
+    if mod is None or not getattr(getattr(mod, "version", None), "hip", None):
+        return False
+    return rocm_gfx_arch(device_index, torch_module=mod) == GFX906_ARCH
+
+
+def _warmup_dtype(cap: TritonCapability, *, torch_module: Any = None) -> Any:
+    """Choose half-precision warmup dtype for Triton kernels without picking BF16 on gfx906."""
+    mod = torch_module
+    if mod is None:
+        import torch as mod
+
+    if cap.backend == "rocm":
+        return mod.float16 if cap.arch == GFX906_ARCH else mod.bfloat16
+    return mod.float16 if cap.arch == "sm_70" else mod.bfloat16
+
+
 def warmup_triton_kernels(device: Any, *, stop_event: Any = None) -> bool:
     """Compile LocalSR's tiny fused Triton kernels into the persistent cache during idle/prepare.
 
@@ -882,9 +917,7 @@ def warmup_triton_kernels(device: Any, *, stop_event: Any = None) -> bool:
 
             if stop_event is not None and stop_event.is_set():
                 return False
-            dtype = (
-                torch.bfloat16 if cap.backend == "rocm" or cap.arch != "sm_70" else torch.float16
-            )
+            dtype = _warmup_dtype(cap, torch_module=torch)
             x_gn = torch.zeros((1, 128, 8, 8), device=device, dtype=dtype)
             w_gn = torch.ones((128,), device=device, dtype=dtype)
             b_gn = torch.zeros((128,), device=device, dtype=dtype)

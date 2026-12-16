@@ -684,6 +684,11 @@ def seedvr2_compute_dtype(device: torch.device) -> torch.dtype:
     """Choose DiT compute precision for the selected device, including ROCm."""
     if device.type != "cuda":
         return torch.bfloat16
+    # SeedVR2 DiT overflows in FP16 on ROCm (14.3/10.7/10.9/11.0/10.7 dB vs BF16
+    # on Radeon VII; 9.9–11.3 dB on RX 9060 XT). Radeon VII BF16 with GEMM unset
+    # took 20.7 s/frame vs 176.7 s/frame with GEMM disabled.
+    if torch.version.hip:
+        return torch.bfloat16
     from localsr.core.cuda_precision import choose_cuda_bf16_dtype
 
     return choose_cuda_bf16_dtype(device, fp16_safe=False)

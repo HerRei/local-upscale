@@ -284,11 +284,10 @@ def predict_ab(
         model.input_size if isinstance(model, DDColorDescriptor) else DDCOLOR_INPUT_SIZE
     )
     target_h, target_w = int(target_size[0]), int(target_size[1])
+    first_param = next(raw_model.parameters(), None)
     if device is None:
-        try:
-            device = next(raw_model.parameters()).device
-        except StopIteration:
-            device = torch.device("cpu")
+        device = first_param.device if first_param is not None else torch.device("cpu")
+    model_dtype = first_param.dtype if first_param is not None else torch.float32
 
     resized_rgb = cv2.resize(rgb_float, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
     l_resized = rgb_to_lab(resized_rgb)[:, :, :1]
@@ -297,7 +296,11 @@ def predict_ab(
     )
     gray_rgb = lab_to_rgb(gray_lab)
 
-    tensor_in = torch.from_numpy(gray_rgb.transpose(2, 0, 1)).float().unsqueeze(0).to(device)
+    tensor_in = (
+        torch.from_numpy(gray_rgb.transpose(2, 0, 1))
+        .unsqueeze(0)
+        .to(device=device, dtype=model_dtype)
+    )
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Cancelled")
 

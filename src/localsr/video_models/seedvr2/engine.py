@@ -206,6 +206,11 @@ class SeedVR2Engine:
                     "for this checkpoint and output size. Choose a smaller output or model."
                 )
 
+        if self.device.startswith("cuda"):
+            from localsr.core.rocm_env import configure_rocm_env_for_device
+
+            dev = torch.device(self.device)
+            configure_rocm_env_for_device(dev.type, dev.index, torch_module=torch, model="seedvr2")
         self.ctx = setup_generation_context(
             dit_device=self.device,
             vae_device=self.device,

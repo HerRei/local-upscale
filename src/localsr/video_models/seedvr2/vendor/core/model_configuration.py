@@ -1236,7 +1236,9 @@ def apply_model_specific_config(model: torch.nn.Module, runner: VideoDiffusionIn
         # Check: model has _orig_mod attribute means it's already torch.compiled
         if hasattr(runner, '_dit_compile_args') and runner._dit_compile_args:
             if not hasattr(model, '_orig_mod'):
-                model = _apply_torch_compile(model, runner._dit_compile_args, "DiT", debug)
+                model = _apply_torch_compile(
+                    model, runner._dit_compile_args, "DiT", debug, device=runner._dit_device
+                )
         
         runner.dit = model
 
@@ -1274,7 +1276,9 @@ def apply_model_specific_config(model: torch.nn.Module, runner: VideoDiffusionIn
             decoder_compiled = hasattr(model, 'decoder') and hasattr(model.decoder, '_orig_mod')
             
             if not (encoder_compiled and decoder_compiled):
-                model = _apply_vae_submodule_compile(model, runner._vae_compile_args, debug)
+                model = _apply_vae_submodule_compile(
+                    model, runner._vae_compile_args, debug, device=runner._vae_device
+                )
             else:
                 debug.log("Reusing existing torch.compile for VAE submodules", category="reuse")
         
@@ -1366,7 +1370,8 @@ def _configure_torch_compile(compile_args: Dict[str, Any], model_type: str,
 
 
 def _apply_torch_compile(model: torch.nn.Module, compile_args: Dict[str, Any], 
-                        model_type: str, debug: Optional['Debug'] = None) -> torch.nn.Module:
+                        model_type: str, debug: Optional['Debug'] = None,
+                        *, device: torch.device) -> torch.nn.Module:
     """
     Apply torch.compile to entire model with configured settings.
     
@@ -1380,6 +1385,15 @@ def _apply_torch_compile(model: torch.nn.Module, compile_args: Dict[str, Any],
         Compiled model, or original model if compilation fails
     """
     try:
+        from localsr.core.triton_runtime import gfx906_blocks_torch_compile
+
+        if gfx906_blocks_torch_compile(device, torch_module=torch):
+            debug.log(
+                f"Skipping torch.compile for {model_type} on ROCm gfx906",
+                category="setup",
+                force=True,
+            )
+            return model
         # Configure compilation settings
         settings, _ = _configure_torch_compile(compile_args, model_type, debug)
         
@@ -1411,8 +1425,9 @@ def _disable_compile_for_dynamic_modules(module: torch.nn.Module) -> None:
             submodule._dynamo_disable = True
 
 
-def _apply_vae_submodule_compile(model: torch.nn.Module, compile_args: Dict[str, Any], 
-                                 debug: Optional['Debug'] = None) -> torch.nn.Module:
+def _apply_vae_submodule_compile(model: torch.nn.Module, compile_args: Dict[str, Any],
+                                 debug: Optional['Debug'] = None,
+                                 *, device: torch.device) -> torch.nn.Module:
     """
     Apply torch.compile to VAE core submodules instead of entire model.
     
@@ -1434,6 +1449,15 @@ def _apply_vae_submodule_compile(model: torch.nn.Module, compile_args: Dict[str,
         VAE model with compiled submodules
     """
     try:
+        from localsr.core.triton_runtime import gfx906_blocks_torch_compile
+
+        if gfx906_blocks_torch_compile(device, torch_module=torch):
+            debug.log(
+                "Skipping torch.compile for VAE submodules on ROCm gfx906",
+                category="setup",
+                force=True,
+            )
+            return model
         # Configure compilation settings
         settings, _ = _configure_torch_compile(compile_args, "VAE submodules", debug)
         

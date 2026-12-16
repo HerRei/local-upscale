@@ -871,7 +871,12 @@ class FlashVSREngine:
         else:
             import torch
 
+            from localsr.core.rocm_env import configure_rocm_env_for_device
+
             from .torch_flashvsr.pipeline import FlashVSRTinyPipeline as TorchFlashVSRTinyPipeline
+
+            dev = torch.device(self.device)
+            configure_rocm_env_for_device(dev.type, dev.index, torch_module=torch, model="flashvsr")
 
             (
                 self.dtype,

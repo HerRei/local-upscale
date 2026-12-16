@@ -633,6 +633,10 @@ def select_cuda_compile_mode(
         return None
     if not fixed_shape or expected_calls < min_amortize_calls:
         return None
+    from .triton_runtime import gfx906_blocks_torch_compile
+
+    if device is not None and gfx906_blocks_torch_compile(device, torch_module=torch):
+        return None
     resolved = _resolve_info(device, info)
     if resolved is None or resolved.arch_class not in _SM80_PLUS:
         return None
@@ -664,6 +668,10 @@ def safe_compile_fixed_tile(
         or expected_calls < min_amortize_calls
         or mode not in {"reduce-overhead", "default"}
     ):
+        return module, False
+    from .triton_runtime import gfx906_blocks_torch_compile
+
+    if device is not None and gfx906_blocks_torch_compile(device, torch_module=torch):
         return module, False
     resolved = _resolve_info(device, info)
     if resolved is None or resolved.arch_class not in _SM80_PLUS:

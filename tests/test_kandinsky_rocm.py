@@ -315,7 +315,7 @@ def test_worker_startup_sets_rocm_env_before_torch_import_for_gfx1200_and_gfx906
     assert res_vii == {
         "aotriton": None,
         "find_mode": "FAST",
-        "gemm": "0",
+        "gemm": None,
         "torch_loaded": False,
     }
 

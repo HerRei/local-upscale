@@ -165,9 +165,11 @@ def _build_torch_model(model_key: str, weights_arg: str) -> tuple[nn.Module, str
             desc_b: BiRefNetDescriptor = load_birefnet_descriptor(state)
             return desc_b.model.eval(), "BiRefNet"
         adapter = ModelAdapter()
-        loaded, info = adapter.load(str(ckpt), torch.device("cpu"), torch.float32)
+        loaded, parsed = adapter.load(str(ckpt), torch.device("cpu"), torch.float32)
         raw = loaded if isinstance(loaded, nn.Module) else getattr(loaded, "model", loaded)
-        return raw.eval(), info.architecture
+        arch = parsed.architecture
+        arch_name = arch if isinstance(arch, str) else arch.name
+        return raw.eval(), arch_name
 
     # Exact-shape seeded random models
     if model_key == "realplksr_1x":

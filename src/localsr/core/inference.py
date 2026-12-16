@@ -1228,6 +1228,12 @@ APPLE_FP16_BACKEND = "mps-apple"
 # Apple, so Auto keeps them FP32 on every backend but the Apple one (whose committed
 # decision predates this rule and stays as measured).
 _FP32_OFF_APPLE = frozenset({"ESRGAN", "RealESRGAN"})
+_GFX906_FP16_BACKEND = "rocm-gfx906"
+
+
+def _is_nafnet_or_faces_arch(architecture: str) -> bool:
+    lower = architecture.strip().lower()
+    return "nafnet" in lower or "faces" in lower
 
 
 def fp16_backend_key(device_type: str, device_index: int | None = None) -> str | None:
@@ -1375,6 +1381,10 @@ def resolve_precision(
         if device_type in {"mps", "cuda"} and not coreml_active and half_supported:
             if backend is None:
                 backend = fp16_backend_key(device_type, device_index)
+            # NAFNet-SIDD, NAFNet-GoPro and LocalSR Faces produce non-finite output in FP16
+            # on Radeon VII (gfx906, 16 Dec 2026 measurements); never auto-select FP16 there.
+            if backend == _GFX906_FP16_BACKEND and _is_nafnet_or_faces_arch(architecture):
+                return torch.float32, False
             table = load_fp16_gate() if gate is None else gate
             backend_table = table.get(backend) if backend else None
             if isinstance(backend_table, Mapping):
@@ -1634,7 +1644,10 @@ class InferenceEngine:
             torch.device("cpu") if onnx_route is not None else _resolve_torch_device(device_str)
         )
         configure_rocm_env_for_device(
-            device.type, getattr(device, "index", None), torch_module=torch
+            device.type,
+            getattr(device, "index", None),
+            torch_module=torch,
+            model=architecture,
         )
         coreml_units: tuple[str, ...] = ()
         if onnx_route is None and device.type == "mps" and self.neural_engine_enabled:

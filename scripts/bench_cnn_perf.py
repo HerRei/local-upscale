@@ -725,9 +725,9 @@ def main():
         parser.error("A compute plan requires a Core ML route.")
     if args.photo_png and args.mode != "photo":
         parser.error("PNG input and output apply only to photo mode.")
-    available = {"baseline", "tile_smaller", "tile_larger"}
+    available = {"baseline", "tile_smaller", "tile_larger", "min_halo"}
     if args.coreml == "off" and args.device.split(":")[0] in {"cpu", "mps", "cuda"}:
-        available.add("channels_last")
+        available.update(("channels_last", "fast_cnn", "app"))
         if args.model.startswith("pulse"):
             available.add("pulse_shuffle")
         if args.model in {"dat2", "swinir"}:

@@ -198,6 +198,7 @@ def test_dit_compute_dtype_uses_the_selected_cuda_or_rocm_device(
     from localsr.video_models.seedvr2.vendor.optimization.compatibility import seedvr2_compute_dtype
 
     device = torch.device("cuda:2")
+    monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.delenv(cuda_precision.NON_NATIVE_BF16_ENV, raising=False)
 
     def supports_bf16(selected, **_kwargs):
