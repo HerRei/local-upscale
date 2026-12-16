@@ -20,6 +20,7 @@ import os
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -120,16 +121,80 @@ class RifeSynthesizer:
             )
         # Practical-RIFE checkpoints also carry the training-only teacher block.
         model.load_state_dict({name: state[name] for name in expected}, assign=use_meta)
-        # NVIDIA CUDA sm_80+ defaults to FP32 (+16.3% on L4 PyTorch 2.15, 58.3 dB);
-        # Turing (sm_75) and the off-switch keep FP16; non-CUDA/ROCm keep FP32.
-        from localsr.core.cuda_tuning import select_cuda_rife_half
+        if self.device.type == "cuda" and torch.version.hip is None:
+            from localsr.core.cuda_tuning import select_cuda_rife_half
 
-        self.half = (
-            self.device.type == "cuda"
-            and torch.version.hip is None
-            and select_cuda_rife_half(self.device)
-        )
-        self.model = model.eval().to(self.device, torch.float16 if self.half else torch.float32)
+            self.half = select_cuda_rife_half(self.device)
+        elif self.device.type == "cuda":
+            self.half = os.environ.get("LOCALSR_RIFE_ROCM_FP16", "0") == "1"
+        else:
+            self.half = (
+                self.device.type == "mps" and os.environ.get("LOCALSR_RIFE_MPS_FP16", "0") == "1"
+            )
+        self._coreml_runner: Any = None
+        self._mlx_model: Any = None
+        self._mlx_dtype: Any = None
+        self._mlx_cached_second: tuple[tuple[int, int], np.ndarray, Any, Any] | None = None
+        if self.device.type == "mps":
+            if os.environ.get("LOCALSR_RIFE_COREML", "0") == "1":
+                self._coreml_runner = self._try_build_coreml(model)
+            if self._coreml_runner is None and os.environ.get("LOCALSR_RIFE_MLX", "1") != "0":
+                self._mlx_model, self._mlx_dtype = self._try_build_mlx(model)
+        # Keep PyTorch weights on CPU (~22 MB) while Core ML/MLX handles MPS so Metal doesn't hold two copies.
+        if self._coreml_runner is not None or self._mlx_model is not None:
+            self.model = model.eval()
+        else:
+            self.model = model.eval().to(self.device, torch.float16 if self.half else torch.float32)
+        # Cross-pair feature cache for consecutive video frames (A, B) -> (B, C) when
+        # multi-timestep reuse is active and frames fit comfortably in memory (<= 1440p).
+        self._cached_second: (
+            tuple[int, tuple[int, int], np.ndarray, torch.Tensor, torch.Tensor] | None
+        ) = None
+
+    @staticmethod
+    def _try_build_coreml(model: IFNet) -> Any:
+        try:
+            from .coreml_rife import CoreMLRifeRunner, coreml_rife_enabled
+
+            if not coreml_rife_enabled():
+                return None
+            return CoreMLRifeRunner(model)
+        except Exception as exc:
+            logger.warning("RIFE Core ML load fell back: %s", exc)
+            return None
+
+    @staticmethod
+    def _try_build_mlx(model: IFNet) -> tuple[Any, Any]:
+        try:
+            import mlx.core as mx
+
+            from .mlx_rife import MLX_CACHE_LIMIT, MLXIFNet, mlx_rife_enabled
+
+            if not mlx_rife_enabled() or not mx.is_available(mx.gpu):
+                return None, None
+            prev = mx.set_cache_limit(MLX_CACHE_LIMIT)
+            if prev < MLX_CACHE_LIMIT:
+                mx.set_cache_limit(prev)
+            dtype = (
+                mx.float16 if os.environ.get("LOCALSR_RIFE_MLX_FP16", "0") == "1" else mx.float32
+            )
+            return MLXIFNet.from_torch(model, dtype=dtype), dtype
+        except Exception as exc:
+            logger.warning("RIFE MLX load fell back to PyTorch MPS: %s", exc)
+            return None, None
+
+    def _clear_pair_cache(self) -> None:
+        self._cached_second = None
+        self._mlx_cached_second = None
+        if self._coreml_runner is not None:
+            self._coreml_runner.clear()
+        if self._mlx_model is not None:
+            try:
+                import mlx.core as mx
+
+                mx.clear_cache()
+            except Exception:
+                pass
 
     def _tensor(self, rgb: np.ndarray, padded: tuple[int, int]) -> torch.Tensor:
         raw = torch.from_numpy(np.ascontiguousarray(rgb[..., :3])).to(self.device)
@@ -163,6 +228,7 @@ class RifeSynthesizer:
                     "RIFE ran out of %s memory (attempt %d): %s", self.device, attempt + 1, error
                 )
             # Outside the handler: the failed attempt's tensors are freed by now.
+            self._clear_pair_cache()
             _empty_cache(self.device)
             if attempt == 1:
                 # An emptied cache was not enough: park the other models, once per job.
@@ -176,6 +242,10 @@ class RifeSynthesizer:
 
     def _move_to_cpu(self, height: int, width: int) -> None:
         """Run the rest of this job's interpolation on the CPU, in FP32, and say so."""
+        self._clear_pair_cache()
+        self._coreml_runner = None
+        self._mlx_model = None
+        self._mlx_dtype = None
         previous = self.device
         self.model = self.model.to("cpu", torch.float32)
         self.device = torch.device("cpu")
@@ -191,6 +261,92 @@ class RifeSynthesizer:
         if self.note_callback is not None:
             self.note_callback(message)
 
+    def _synthesize_mlx(
+        self,
+        first: np.ndarray,
+        second: np.ndarray,
+        timesteps: Sequence[float],
+        cancel_event: threading.Event | None,
+    ) -> list[np.ndarray]:
+        import mlx.core as mx
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("video job cancelled")
+        height, width = first.shape[:2]
+        scale = flow_scale_for(height, width)
+        multiple = max(_MODULO, int(_MODULO / scale))
+        padded = (math.ceil(height / multiple) * multiple, math.ceil(width / multiple) * multiple)
+        ph, pw = padded
+        scales = [level / scale for level in _SCALE_LIST]
+        cache_ok = height * width <= 2560 * 1440
+        mx_dtype = self._mlx_dtype
+
+        def _prep(rgb: np.ndarray):
+            arr = mx.array(np.ascontiguousarray(rgb[..., :3])).astype(mx_dtype)[None] * (
+                1.0 / 255.0
+            )
+            if (ph, pw) != (height, width):
+                arr = mx.pad(arr, [(0, 0), (0, ph - height), (0, pw - width), (0, 0)])
+            return arr
+
+        with mx.stream(mx.gpu):
+            cached = self._mlx_cached_second
+            img0 = f0 = None
+            if (
+                cache_ok
+                and cached is not None
+                and cached[0] == padded
+                and (
+                    first is cached[1]
+                    or (first.shape == cached[1].shape and np.array_equal(first, cached[1]))
+                )
+            ):
+                img0, f0 = cached[2], cached[3]
+            if img0 is None:
+                img0 = _prep(first)
+                f0 = self._mlx_model.encode(img0) if (cache_ok or len(timesteps) > 1) else None
+            img1 = _prep(second)
+            f1 = self._mlx_model.encode(img1) if (cache_ok or len(timesteps) > 1) else None
+            if cache_ok and f1 is not None:
+                mx.eval(img1, f1)
+                keep_second: tuple[tuple[int, int], np.ndarray, Any, Any] | None = (
+                    padded,
+                    second,
+                    img1,
+                    f1,
+                )
+            else:
+                keep_second = None
+
+            frames: list[np.ndarray] = []
+            if cache_ok:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("video job cancelled")
+                merged = self._mlx_model.forward(
+                    img0, img1, [float(t) for t in timesteps], scales, f0=f0, f1=f1
+                )
+                pix = mx.round(mx.clip(merged[:, :height, :width, :], 0.0, 1.0) * 255.0).astype(
+                    mx.uint8
+                )
+                mx.eval(pix)
+                out_np = np.array(pix)
+                frames = [np.ascontiguousarray(out_np[idx]) for idx in range(out_np.shape[0])]
+            else:
+                for step in timesteps:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("video job cancelled")
+                    merged = self._mlx_model.forward(
+                        img0, img1, [float(step)], scales, f0=f0, f1=f1
+                    )
+                    pix = mx.round(mx.clip(merged[0, :height, :width, :], 0.0, 1.0) * 255.0).astype(
+                        mx.uint8
+                    )
+                    mx.eval(pix)
+                    frames.append(np.ascontiguousarray(np.array(pix)))
+                    mx.clear_cache()
+        self._mlx_cached_second = keep_second
+        return frames
+
     @torch.inference_mode()
     def _synthesize(
         self,
@@ -199,29 +355,65 @@ class RifeSynthesizer:
         timesteps: Sequence[float],
         cancel_event: threading.Event | None = None,
     ) -> list[np.ndarray]:
+        if self._coreml_runner is not None and os.environ.get("LOCALSR_RIFE_COREML", "0") == "1":
+            height, width = first.shape[:2]
+            scale = flow_scale_for(height, width)
+            multiple = max(_MODULO, int(_MODULO / scale))
+            padded = (
+                math.ceil(height / multiple) * multiple,
+                math.ceil(width / multiple) * multiple,
+            )
+            scales = [level / scale for level in _SCALE_LIST]
+            return self._coreml_runner.synthesize_pair(
+                first, second, padded, scales, timesteps, cancel_event
+            )
+        if self._mlx_model is not None and os.environ.get("LOCALSR_RIFE_MLX", "1") != "0":
+            return self._synthesize_mlx(first, second, timesteps, cancel_event)
+        if next(self.model.parameters()).device != self.device:
+            self.model = self.model.to(self.device, torch.float16 if self.half else torch.float32)
         height, width = first.shape[:2]
         scale = flow_scale_for(height, width)
         multiple = max(_MODULO, int(_MODULO / scale))
         padded = (math.ceil(height / multiple) * multiple, math.ceil(width / multiple) * multiple)
-        img0, img1 = self._tensor(first, padded), self._tensor(second, padded)
         # For a single timestep (e.g. x2), let IFNet compute and release f0/f1 before the
         # final full-resolution warp instead of pinning 268 MB across the whole call at 4K.
         reuse_features = len(timesteps) > 1
-        f0 = self.model.encode(img0) if reuse_features else None
+        cache_ok = reuse_features and (height * width <= 2560 * 1440)
+        cached = getattr(self, "_cached_second", None)
+        img0: torch.Tensor | None = None
+        f0: torch.Tensor | None = None
+        if (
+            cache_ok
+            and cached is not None
+            and cached[1] == padded
+            and (
+                first is cached[2]
+                or (first.shape == cached[2].shape and np.array_equal(first, cached[2]))
+            )
+        ):
+            img0, f0 = cached[3], cached[4]
+        if img0 is None:
+            img0 = self._tensor(first, padded)
+            f0 = self.model.encode(img0) if reuse_features else None
+        img1 = self._tensor(second, padded)
         f1 = self.model.encode(img1) if reuse_features else None
         scales = [level / scale for level in _SCALE_LIST]
         frames = []
+        keep_second = (
+            (id(second), padded, second, img1, f1) if (cache_ok and f1 is not None) else None
+        )
         for idx, step in enumerate(timesteps):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             merged = self.model(img0, img1, float(step), scales, f0, f1)
-            if idx + 1 == len(timesteps):
+            if idx + 1 == len(timesteps) and keep_second is None:
                 # Drop pair tensors before materialising the output frame on CPU.
                 f0 = f1 = None
             pixels = merged.clamp_(0, 1).mul_(255).round_()[0, :, :height, :width].byte()
             del merged
             frames.append(np.ascontiguousarray(pixels.permute(1, 2, 0).cpu().numpy()))
             del pixels
+        self._cached_second = keep_second
         del img0, img1, f0, f1
         return frames
 

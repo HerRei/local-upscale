@@ -21,10 +21,7 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        xf = x.float()
-        return (xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + 1e-6)).type_as(
-            x
-        ) * self.weight
+        return F.rms_norm(x.float(), (x.shape[-1],), eps=1e-6).type_as(x) * self.weight
 
 
 class PatchEmbed(nn.Module):
@@ -72,7 +69,9 @@ def rotary_angles(side: int, half_head: int, train_side: int, device=None) -> tu
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     even, odd = x.unflatten(-1, (-1, 2)).unbind(-1)
     swapped = torch.stack((-odd, even), dim=-1).flatten(-2)
-    return (x * cos.to(x.dtype) + swapped * sin.to(x.dtype)).contiguous()
+    c = cos if cos.dtype == x.dtype else cos.to(x.dtype)
+    s = sin if sin.dtype == x.dtype else sin.to(x.dtype)
+    return (x * c + swapped * s).contiguous()
 
 
 class Rotary(nn.Module):
@@ -207,6 +206,10 @@ class LightningDiT(nn.Module):
         self.final_layer = FinalLayer(dim, channels)
         self.layer_norm = nn.LayerNorm(vision_dim)
         self.mlp_ca = VisionProjection(vision_dim, dim)
+        self._t1_cache: (
+            tuple[tuple[int, torch.device, torch.dtype, int], tuple[torch.Tensor, torch.Tensor]]
+            | None
+        ) = None
 
     def forward(self, x: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
         batch, _, height, width = x.shape
@@ -214,13 +217,26 @@ class LightningDiT(nn.Module):
         if height != width or height % 2:
             raise ValueError("VOSR DiT tiles must be square with even latent dimensions.")
         x = self.x_embedder(x)
-        c = self.t_embedder(torch.ones(batch, device=x.device))
-        cond = self.t_block(c)
+        t_param = self.t_embedder.mlp[0].weight
+        t_key = (batch, x.device, x.dtype, id(t_param))
+        cached_t = getattr(self, "_t1_cache", None)
+        if not torch.is_grad_enabled() and cached_t is not None and cached_t[0] == t_key:
+            c, cond = cached_t[1]
+        else:
+            c = self.t_embedder(torch.ones(batch, device=x.device))
+            cond = self.t_block(c)
+            if not torch.is_grad_enabled():
+                self._t1_cache = (t_key, (c, cond))
         z = self.mlp_ca(self.layer_norm(z))
-        rope = self.feat_rope
         if side != self.train_side:
             cos, sin = rotary_angles(side, self.half_head, self.train_side, x.device)
             rope = partial(rotate, cos=cos.to(x.dtype), sin=sin.to(x.dtype))
+        else:
+            rope = partial(
+                rotate,
+                cos=self.feat_rope.freqs_cos.to(x.dtype),
+                sin=self.feat_rope.freqs_sin.to(x.dtype),
+            )
         for block in self.blocks:
             x = block(x, cond, z, rope)
         x = self.final_layer(x, c).reshape(batch, side, side, 2, 2, self.channels)

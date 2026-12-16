@@ -19,6 +19,8 @@ engine_kind
 engine_version
 # Kandinsky VSR's tiny-model parity and window-blend tests use these public helpers.
 from_models
+from_torch_transformer
+from_vosr
 run_window
 blend_windows
 estimated_remaining_seconds
