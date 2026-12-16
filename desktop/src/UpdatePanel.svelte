@@ -1,20 +1,36 @@
 <script lang="ts">
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
   import { onMount } from 'svelte';
   import * as api from './lib/api';
   import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
+  import { engineErrorActions } from './lib/engines';
   import { modal } from './lib/modal';
-  import { updateDialogOpen, updateError, updateState } from './lib/updates';
+  import { normalizeUpdateError, updateDialogOpen, updateError, updateState } from './lib/updates';
   export let processing = false;
   /** A portable copy's data folder name, from the snapshot; the paragraph names it. */
   export let portableFolder = '';
+  export let onOpenPortableDownload: (url: string) => Promise<void> | void = (url) =>
+    api.openDownloadPage(url);
   let channel = 'beta';
   let working = false;
   let recoveryConfirmed = false;
+  let lastAttempt: 'check' | 'download' = 'check';
+  let linkError: unknown = null;
+  let dismissedUnreachableKey = '';
   const downloadLine = new SingleDownloadLine();
   $: status = $updateState;
   $: error = $updateError;
+  $: unreachable =
+    engineErrorActions(error) ??
+    (status.stage === 'error' ? engineErrorActions(status.message) : null);
+  $: unreachableKey = unreachable
+    ? `${unreachable.hosts.join('|')}|${unreachable.portableUrl}`
+    : '';
+  $: showUnreachable = Boolean(unreachable && unreachableKey !== dismissedUnreachableKey);
+  $: statusMessage =
+    status.stage === 'error' && engineErrorActions(status.message) ? '' : status.message;
   $: inProgress = working || ['checking', 'downloading', 'installing'].includes(status.stage);
   $: recoveryPending =
     Boolean(status.recovery_restart_required) ||
@@ -55,15 +71,18 @@
   function closePanel(): void {
     if (status.stage !== 'installing') updateDialogOpen.set(false);
   }
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>, attemptKind?: 'check' | 'download') {
     if (working) return;
+    if (attemptKind) lastAttempt = attemptKind;
     working = true;
+    dismissedUnreachableKey = '';
+    linkError = null;
     updateError.set('');
     try {
       await action();
       updateState.set(await api.updateStatus());
     } catch (e) {
-      updateError.set(String(e));
+      updateError.set(normalizeUpdateError(e));
       updateState.update((current) => ({
         ...current,
         stage:
@@ -75,6 +94,29 @@
       }));
     } finally {
       working = false;
+    }
+  }
+
+  function retryUnreachable(): void {
+    if (lastAttempt === 'download' || status.stage === 'available') {
+      void run(api.downloadUpdate, 'download');
+    } else {
+      void run(() => api.checkUpdate(channel), 'check');
+    }
+  }
+
+  function dismissUnreachable(): void {
+    dismissedUnreachableKey = unreachableKey;
+    linkError = null;
+    updateError.set('');
+  }
+
+  async function openPortable(url: string): Promise<void> {
+    linkError = null;
+    try {
+      await onOpenPortableDownload(url);
+    } catch (caught) {
+      linkError = caught;
     }
   }
 </script>
@@ -127,7 +169,7 @@
         LICENSE-EXCEPTIONS, and comes with no warranty. Corresponding source, build instructions and
         third-party notices are published with each download.
       </p>
-      <p role="status">{status.message}</p>
+      <p role="status">{statusMessage}</p>
       {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
         <p class="notes">{status.notes}</p>{/if}
       {#if status.stage === 'downloading'}<Progress
@@ -158,13 +200,42 @@
           >
         </div>
       {/if}
-      {#if error}<InlineMessage raw={error} />{/if}
+      {#if showUnreachable && unreachable}
+        <div class="update-unreachable">
+          <div class="update-unreachable-copy" role="alert">
+            <p class="update-unreachable-head">{unreachable.headline}</p>
+            <p class="update-unreachable-detail">{unreachable.detail}</p>
+          </div>
+          {#if linkError}
+            <OpenerFeedback error={linkError} kind="link" />
+          {/if}
+          <div class="update-unreachable-actions">
+            <button
+              type="button"
+              class="button primary compact"
+              disabled={inProgress || recoveryPending}
+              on:click={retryUnreachable}>Try again</button
+            >
+            <button
+              type="button"
+              class="button compact"
+              title={unreachable.portableTitle}
+              on:click={() => void openPortable(unreachable.portableUrl)}>Portable download</button
+            >
+            <button type="button" class="button compact" on:click={dismissUnreachable}
+              >Not now</button
+            >
+          </div>
+        </div>
+      {:else if error && !unreachable}<InlineMessage raw={error} />{/if}
       <div class="update-actions">
         {#if status.managed_by_store}<button
             class="button primary"
             disabled={processing || working}
             on:click={() => run(api.openStoreUpdates)}>Open Microsoft Store updates</button
           >
+        {:else if showUnreachable}
+          <!-- Try again, Portable download, and Not now sit in the unreachable block above. -->
         {:else if status.stage === 'downloading'}<button
             class="button"
             on:click={() => api.cancelUpdate().catch((e) => updateError.set(String(e)))}
@@ -186,12 +257,13 @@
         {:else if status.stage === 'available'}<button
             class="button primary"
             disabled={inProgress}
-            on:click={() => run(api.downloadUpdate)}>Download update · {sizeText}</button
+            on:click={() => run(api.downloadUpdate, 'download')}
+            >Download update · {sizeText}</button
           >
         {:else}<button
             class="button primary"
             disabled={!status.configured || inProgress || recoveryPending}
-            on:click={() => run(() => api.checkUpdate(channel))}
+            on:click={() => run(() => api.checkUpdate(channel), 'check')}
             >{working ? 'Checking…' : 'Check for updates'}</button
           >{/if}
         <button
@@ -274,5 +346,35 @@
     gap: 10px;
     line-height: 1.4;
     margin: var(--space-5) 0;
+  }
+  .update-unreachable {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid var(--danger-pill-border);
+    border-radius: var(--radius);
+    background: var(--danger-pill-bg);
+    margin: var(--space-4) 0 0;
+  }
+  .update-unreachable-copy {
+    display: grid;
+    gap: var(--space-1);
+  }
+  .update-unreachable-head,
+  .update-unreachable-detail {
+    margin: 0;
+    font-size: var(--text-md);
+    line-height: 1.4;
+  }
+  .update-unreachable-head {
+    color: var(--danger-text);
+  }
+  .update-unreachable-detail {
+    color: var(--secondary);
+  }
+  .update-unreachable-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
   }
 </style>

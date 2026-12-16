@@ -11498,6 +11498,16 @@ fn a_portable_copy_opens_the_download_page_at_its_section() {
         download_page_for(&AppPaths::portable_under(directory.path())),
         "https://localsr.com/download/#portable"
     );
+    assert!(is_allowed_download_page_url(
+        "https://localsr.com/download/#portable"
+    ));
+    assert!(is_allowed_download_page_url(
+        "https://localsr.com/download/"
+    ));
+    assert!(is_allowed_download_page_url("https://localsr.com/download"));
+    assert!(!is_allowed_download_page_url(
+        "https://example.com/download"
+    ));
 }
 
 mod kandinsky {

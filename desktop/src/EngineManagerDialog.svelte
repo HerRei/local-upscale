@@ -1,17 +1,21 @@
 <script lang="ts">
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
   import HelpTip from './HelpTip.svelte';
+  import * as api from './lib/api';
   import {
+    engineErrorActions,
     engineListRows,
     engineUsable,
     isGpuBackend,
     plainEngineError,
+    type EngineErrorActions,
     type EngineListRow,
   } from './lib/engines';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { formatBytes } from './lib/format';
   import { modal } from './lib/modal';
-  import type { EngineManagerSnapshot } from './lib/types';
+  import type { EngineManagerSnapshot, FeedUnreachableError } from './lib/types';
 
   export let engines: EngineManagerSnapshot;
   export let processing = false;
@@ -20,6 +24,7 @@
   export let errorMessage = '';
   export let errorBackend = '';
   export let errorAction: 'download' | 'use' | 'remove' | 'verify' | '' = '';
+  export let errorUnreachable: FeedUnreachableError | null = null;
   export let verifiedBackend = '';
   export let onClose: () => void;
   export let onRefreshCatalog: () => void;
@@ -29,6 +34,57 @@
   export let onVerify: (id: string) => void = () => {};
   export let onRemove: (id: string) => void;
   export let onImport: () => void;
+  export let onDismissError: (() => void) | undefined = undefined;
+  export let onOpenPortableDownload: (url: string) => Promise<void> | void = (url) =>
+    api.openDownloadPage(url);
+
+  let dismissedKeys: Record<string, string> = {};
+  let linkError: unknown = null;
+  let linkErrorScope = '';
+
+  function unreachableKey(actions: EngineErrorActions): string {
+    return `${actions.hosts.join('|')}|${actions.portableUrl}`;
+  }
+
+  function isDismissed(
+    dismissed: Record<string, string>,
+    scope: string,
+    actions: EngineErrorActions | null,
+  ): boolean {
+    return Boolean(actions && dismissed[scope] === unreachableKey(actions));
+  }
+
+  function dismissScope(scope: string, actions: EngineErrorActions): void {
+    dismissedKeys = { ...dismissedKeys, [scope]: unreachableKey(actions) };
+    if (linkErrorScope === scope) {
+      linkError = null;
+      linkErrorScope = '';
+    }
+    onDismissError?.();
+  }
+
+  function clearScopeDismissal(scope: string): void {
+    if (scope in dismissedKeys) {
+      const next = { ...dismissedKeys };
+      delete next[scope];
+      dismissedKeys = next;
+    }
+    if (linkErrorScope === scope) {
+      linkError = null;
+      linkErrorScope = '';
+    }
+  }
+
+  async function openPortable(url: string, scope: string): Promise<void> {
+    linkError = null;
+    linkErrorScope = scope;
+    try {
+      await onOpenPortableDownload(url);
+    } catch (caught) {
+      linkError = caught;
+      linkErrorScope = scope;
+    }
+  }
 
   $: rows = engineListRows(engines);
   $: download = engines.download;
@@ -38,19 +94,44 @@
     download.stage === 'handshaking';
   $: busy = actionBusy || downloadInProgress;
   $: lockClose = actionBusy || download.stage === 'installing' || download.stage === 'handshaking';
-  $: activeError =
-    errorMessage ||
-    (download.stage === 'error' && download.error ? plainEngineError(download.error) : '');
+  $: rawActiveError =
+    errorUnreachable ??
+    (errorMessage || (download.stage === 'error' && download.error ? download.error : ''));
+  $: activeUnreachable = engineErrorActions(rawActiveError);
+  $: activeError = errorMessage
+    ? activeUnreachable
+      ? plainEngineError(rawActiveError)
+      : errorMessage
+    : download.stage === 'error' && download.error
+      ? plainEngineError(download.error)
+      : '';
   $: failingBackend = errorMessage
     ? errorBackend
-    : download.stage === 'error' && download.error
-      ? download.backend
-      : '';
-  $: failingAction = errorMessage ? errorAction || 'download' : 'download';
+    : errorUnreachable
+      ? errorBackend
+      : download.stage === 'error' && download.error
+        ? download.backend
+        : '';
+  $: failingAction = errorMessage || errorUnreachable ? errorAction || 'download' : 'download';
   $: rowMatchedError = Boolean(
     activeError && failingBackend && rows.some((row) => row.backend === failingBackend),
   );
-  $: dialogError = activeError && !rowMatchedError ? activeError : '';
+  $: catalogUnreachableRaw = engines.catalog_error
+    ? engineErrorActions(engines.catalog_error)
+    : null;
+  $: catalogUnreachable =
+    catalogUnreachableRaw && !isDismissed(dismissedKeys, 'catalog', catalogUnreachableRaw)
+      ? catalogUnreachableRaw
+      : null;
+  $: dialogUnreachableRaw = !rowMatchedError ? activeUnreachable : null;
+  $: dialogUnreachable =
+    dialogUnreachableRaw &&
+    !isDismissed(dismissedKeys, 'dialog', dialogUnreachableRaw) &&
+    (!catalogUnreachable ||
+      unreachableKey(dialogUnreachableRaw) !== unreachableKey(catalogUnreachable))
+      ? dialogUnreachableRaw
+      : null;
+  $: dialogError = activeError && !rowMatchedError && !dialogUnreachableRaw ? activeError : '';
   const downloadLine = new SingleDownloadLine();
   $: downloadDetailText = downloadLine.update(
     download.stage === 'downloading' && Boolean(download.backend),
@@ -122,16 +203,64 @@
 
     {#if refreshingCatalog}
       <p class="engine-status-line" role="status">Checking available engines…</p>
-    {:else if engines.catalog_error}
+    {:else if catalogUnreachable}
+      <div class="download-error engine-unreachable-block">
+        <div class="engine-unreachable-copy" role="alert">
+          <p class="engine-unreachable-head">{catalogUnreachable.headline}</p>
+          <p class="engine-unreachable-detail">{catalogUnreachable.detail}</p>
+        </div>
+        {#if linkError && linkErrorScope === 'catalog'}
+          <OpenerFeedback error={linkError} kind="link" />
+        {/if}
+        <div class="engine-unreachable-actions">
+          <button
+            type="button"
+            class="button primary compact"
+            disabled={busy || processing}
+            on:click={() => {
+              clearScopeDismissal('catalog');
+              onRefreshCatalog();
+            }}>Try again</button
+          >
+          <button
+            type="button"
+            class="button compact"
+            title={catalogUnreachable.portableTitle}
+            on:click={() => void openPortable(catalogUnreachable.portableUrl, 'catalog')}
+            >Portable download</button
+          >
+          <button
+            type="button"
+            class="button compact"
+            on:click={() => dismissScope('catalog', catalogUnreachable)}>Not now</button
+          >
+        </div>
+      </div>
+    {:else if engines.catalog_error && !catalogUnreachableRaw}
       <p class="engine-error" role="alert">{plainEngineError(engines.catalog_error)}</p>
     {/if}
 
     <ul class="engine-list" aria-label="Available engines">
       {#each rows as row (row.backend)}
+        {@const rowScope = `row:${row.backend}`}
         {@const rowDownloading = downloadInProgress && download.backend === row.backend}
-        {@const rowError = !rowDownloading && failingBackend === row.backend ? activeError : ''}
-        {@const meta = rowMeta(row, rowError ? '' : verifiedBackend)}
-        <li class="engine-item" class:active={row.active}>
+        {@const rowUnreachableRaw =
+          !rowDownloading && failingBackend === row.backend && failingAction === 'download'
+            ? activeUnreachable
+            : null}
+        {@const rowUnreachableDismissed = isDismissed(dismissedKeys, rowScope, rowUnreachableRaw)}
+        {@const rowUnreachable =
+          rowUnreachableRaw && !rowUnreachableDismissed ? rowUnreachableRaw : null}
+        {@const rowError =
+          !rowDownloading && failingBackend === row.backend && !rowUnreachableRaw
+            ? activeError
+            : ''}
+        {@const meta = rowMeta(row, rowError || rowUnreachable ? '' : verifiedBackend)}
+        <li
+          class="engine-item"
+          class:active={row.active}
+          class:unreachable={Boolean(rowUnreachable)}
+        >
           <div class="engine-item-main">
             <div class="engine-item-head">
               <strong>{row.label}</strong>
@@ -163,6 +292,14 @@
                   Checking engine startup…
                 {/if}
               </p>
+            {:else if rowUnreachable}
+              <div class="download-error engine-unreachable-copy" role="alert">
+                <p class="engine-unreachable-head">{rowUnreachable.headline}</p>
+                <p class="engine-unreachable-detail">{rowUnreachable.detail}</p>
+              </div>
+              {#if linkError && linkErrorScope === rowScope}
+                <OpenerFeedback error={linkError} kind="link" />
+              {/if}
             {:else if rowError}
               <p class="download-error" role="alert">{rowError}</p>
             {:else if !row.unavailable && row.installedEntry?.awaiting_file_list}
@@ -185,13 +322,37 @@
                   >Cancel</button
                 >
               {/if}
+            {:else if rowUnreachable}
+              <button
+                type="button"
+                class={row.recommended ? 'button primary compact' : 'button compact'}
+                disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
+                on:click={() => {
+                  clearScopeDismissal(rowScope);
+                  onDownload(row.backend);
+                }}>Try again</button
+              >
+              <button
+                type="button"
+                class="button compact"
+                title={rowUnreachable.portableTitle}
+                on:click={() => void openPortable(rowUnreachable.portableUrl, rowScope)}
+                >Portable download</button
+              >
+              <button
+                type="button"
+                class="button compact"
+                on:click={() => dismissScope(rowScope, rowUnreachable)}>Not now</button
+              >
             {:else if !row.installed}
               <button
                 type="button"
                 class={row.recommended ? 'button primary compact' : 'button compact'}
                 disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
-                on:click={() => onDownload(row.backend)}
-                >{rowError ? 'Try again' : 'Download'}</button
+                on:click={() => {
+                  clearScopeDismissal(rowScope);
+                  onDownload(row.backend);
+                }}>{rowError ? 'Try again' : 'Download'}</button
               >
             {:else}
               {#if !row.unavailable && row.installedEntry?.awaiting_file_list}
@@ -255,7 +416,40 @@
       </div>
     {/if}
 
-    {#if dialogError}
+    {#if dialogUnreachable}
+      <div class="download-error engine-unreachable-block">
+        <div class="engine-unreachable-copy" role="alert">
+          <p class="engine-unreachable-head">{dialogUnreachable.headline}</p>
+          <p class="engine-unreachable-detail">{dialogUnreachable.detail}</p>
+        </div>
+        {#if linkError && linkErrorScope === 'dialog'}
+          <OpenerFeedback error={linkError} kind="link" />
+        {/if}
+        <div class="engine-unreachable-actions">
+          <button
+            type="button"
+            class="button primary compact"
+            disabled={busy || processing}
+            on:click={() => {
+              clearScopeDismissal('dialog');
+              onRefreshCatalog();
+            }}>Try again</button
+          >
+          <button
+            type="button"
+            class="button compact"
+            title={dialogUnreachable.portableTitle}
+            on:click={() => void openPortable(dialogUnreachable.portableUrl, 'dialog')}
+            >Portable download</button
+          >
+          <button
+            type="button"
+            class="button compact"
+            on:click={() => dismissScope('dialog', dialogUnreachable)}>Not now</button
+          >
+        </div>
+      </div>
+    {:else if dialogError}
       <p class="engine-error" role="alert">{dialogError}</p>
     {/if}
 

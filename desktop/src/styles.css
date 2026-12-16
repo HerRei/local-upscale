@@ -7156,6 +7156,43 @@ select {
 .engine-item.active {
   border-color: var(--accent);
 }
+.engine-item.unreachable {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.engine-item.unreachable .engine-item-main {
+  flex: 1 1 100%;
+}
+.engine-item.unreachable .engine-item-actions {
+  width: 100%;
+  flex-wrap: wrap;
+}
+.engine-unreachable-block {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+}
+.engine-unreachable-copy {
+  display: grid;
+  gap: var(--space-1);
+}
+.engine-unreachable-copy .engine-unreachable-head,
+.engine-unreachable-copy .engine-unreachable-detail {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+.engine-unreachable-copy .engine-unreachable-head {
+  color: var(--danger-text);
+}
+.engine-unreachable-copy .engine-unreachable-detail {
+  color: var(--secondary);
+}
+.engine-unreachable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
 .engine-item-main {
   min-width: 0;
   flex: 1;

@@ -5376,6 +5376,7 @@
     refreshEngineCatalogList,
     openEngineManager,
     closeEngineManager,
+    clearEngineError,
     downloadEngine,
     cancelEngineDownload,
     activateEngine,
@@ -8471,6 +8472,7 @@
     bind:updateNoticeVisible
     {engineOffer}
     engineError={$engineError.message}
+    engineUnreachable={$engineError.unreachable ?? null}
     linuxMenuBusy={$linuxMenuBusy}
     {booting}
     setupPending={settings.privacy_choice_made === false}
@@ -9031,8 +9033,10 @@
     errorMessage={$engineError.message}
     errorBackend={$engineError.backend}
     errorAction={$engineError.action}
+    errorUnreachable={$engineError.unreachable ?? null}
     verifiedBackend={$engineVerifiedBackend}
     onClose={closeEngineManager}
+    onDismissError={clearEngineError}
     onRefreshCatalog={() => void refreshEngineCatalogList()}
     onDownload={(backend) => void downloadEngine(backend)}
     onCancelDownload={() => void cancelEngineDownload()}
