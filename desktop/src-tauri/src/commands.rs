@@ -254,7 +254,10 @@ pub(crate) fn start_edit_checked(
                 state.grants.check_model_file(Path::new(path))?;
             }
             let model = crate::editing::custom_edit_model(&custom).ok_or_else(|| {
-                AppError::Validation("Choose your custom editing model files first.".into())
+                AppError::coded(
+                    "errors.host.chooseCustomEditFiles",
+                    "Choose your custom editing model files first.",
+                )
             })?;
             let mut files = std::collections::BTreeMap::new();
             for file in &model.files {
@@ -316,7 +319,10 @@ pub(crate) fn start_edit_checked(
         .find(|device| device.id == input.device)
         .cloned()
         .ok_or_else(|| {
-            AppError::Validation("The selected editing device is unavailable.".into())
+            AppError::coded(
+                "errors.host.editDeviceUnavailable",
+                "The selected editing device is unavailable.",
+            )
         })?;
     if device.is_integrated && device.id != "mps" && !model.cpu_only {
         return Err(AppError::Validation(
@@ -845,9 +851,9 @@ pub(crate) fn lightning_lora_path(state: &AppState, family: &str) -> AppResult<P
             AppError::Validation("Quick is not available for this edit model. Choose Best.".into())
         })?;
     crate::editing::addon_file(&model_root, addon).ok_or_else(|| {
-        AppError::Validation(
-            "Quick needs the Lightning file, which is not downloaded. Download it in the model library, or choose Best."
-                .into(),
+        AppError::coded(
+            "errors.host.editQuickNeedsLightning",
+            "Quick needs the Lightning file, which is not downloaded. Download it in the model library, or choose Best.",
         )
     })
 }
@@ -1061,11 +1067,18 @@ pub async fn choose_edit_references(
         return Ok(());
     };
     let extensions = photo_dialog_extensions();
+    let strings = state.native_strings_snapshot();
     let dialog = app
         .dialog()
         .file()
-        .set_title("Add reference images")
-        .add_filter("Photos", &extensions);
+        .set_title(strings.get(
+            "native.dialog.addReferenceImagesTitle",
+            "Add reference images",
+        ))
+        .add_filter(
+            strings.get("native.dialog.photosFilter", "Photos"),
+            &extensions,
+        );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -3312,6 +3325,22 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
     Ok(())
 }
 
+/// Store localized labels from the frontend for native menus, tray, dialogs, and notifications,
+/// then refresh the menu bar and system tray when anything changed.
+#[tauri::command]
+pub fn set_native_strings(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    strings: std::collections::HashMap<String, String>,
+) -> AppResult<()> {
+    let changed = lock(&state.native_strings)?.update(strings);
+    if changed {
+        crate::native_menu::reconcile(&app);
+        crate::tray::sync(&app);
+    }
+    Ok(())
+}
+
 /// Low priority for the work of this session, running and waiting jobs alike, without
 /// changing the saved default.
 #[tauri::command]
@@ -3543,7 +3572,10 @@ fn store_recipe(state: &AppState, recipe: Recipe) -> AppResult<()> {
             *existing = recipe;
         } else {
             if recipes.len() >= crate::types::MAX_RECIPES {
-                return Err(AppError::Validation("recipe limit reached".into()));
+                return Err(AppError::coded(
+                    "errors.host.recipeLimitReached",
+                    "recipe limit reached",
+                ));
             }
             recipes.push(recipe);
         }
@@ -3823,7 +3855,10 @@ pub async fn start_jobs(
             .installing
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(AppError::Validation("An update is being installed".into()));
+            return Err(AppError::coded(
+                "errors.host.updateInstalling",
+                "An update is being installed",
+            ));
         }
         let _scheduler = lock(&state.scheduler)?;
         start_jobs_at(&state, input, press)?;
@@ -3846,7 +3881,10 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         .installing
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        return Err(AppError::Validation("An update is being installed".into()));
+        return Err(AppError::coded(
+            "errors.host.updateInstalling",
+            "An update is being installed",
+        ));
     }
     let appending = input.append && lock(&state.database)?.has_inflight_jobs()?;
     let _ = state.reconcile_catalog_on_disk();
@@ -3877,19 +3915,24 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         let mut selected = Vec::new();
         for id in &input.media_ids {
             selected.push(database.get_media(id)?.ok_or_else(|| {
-                AppError::Validation("a selected media item no longer exists".into())
+                AppError::coded(
+                    "errors.host.mediaMissing",
+                    "a selected media item no longer exists",
+                )
             })?);
         }
         selected
     };
     if media.is_empty() {
-        return Err(AppError::Validation(
-            "choose at least one media item".into(),
+        return Err(AppError::coded(
+            "errors.host.chooseAtLeastOneMedia",
+            "choose at least one media item",
         ));
     }
     if !input.batch_mode && media.len() != 1 {
-        return Err(AppError::Validation(
-            "single mode accepts exactly one media item".into(),
+        return Err(AppError::coded(
+            "errors.host.singleModeOneMedia",
+            "single mode accepts exactly one media item",
         ));
     }
 
@@ -3918,8 +3961,9 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         }
         let wants_video = input.task == "video";
         if wants_video != (item.kind == "video") {
-            return Err(AppError::Validation(
-                "the chosen task does not match one or more media items".into(),
+            return Err(AppError::coded(
+                "errors.host.taskMediaMismatch",
+                "the chosen task does not match one or more media items",
             ));
         }
     }
@@ -3932,8 +3976,9 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         && input.video_clean_audio
         && media.iter().all(|item| !item.has_audio)
     {
-        return Err(AppError::Validation(
-            "Nothing to run: the selected video has no audio track.".into(),
+        return Err(AppError::coded(
+            "errors.host.videoNoAudio",
+            "Nothing to run: the selected video has no audio track.",
         ));
     }
     // A step that needs paint runs on the photos that have it. A photo left with nothing to run
@@ -4024,8 +4069,9 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         if let Some((_, _, message)) = skipped.first() {
             return Err(AppError::Validation(message.clone()));
         }
-        return Err(AppError::Validation(
-            "Paint over the marks on a photo first.".into(),
+        return Err(AppError::coded(
+            "errors.host.paintMarksFirst",
+            "Paint over the marks on a photo first.",
         ));
     }
     for (_, photo_input, photo_selection) in &mut runnable {
@@ -5225,7 +5271,10 @@ fn retry_job_checked(
         .installing
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        return Err(AppError::Validation("An update is being installed".into()));
+        return Err(AppError::coded(
+            "errors.host.updateInstalling",
+            "An update is being installed",
+        ));
     }
     ensure_not_moving_models(state)?;
     let cpu_device = options
@@ -5234,7 +5283,12 @@ fn retry_job_checked(
         .transpose()?;
     let source = lock(&state.database)?
         .job_for_cpu_retry(job_id)?
-        .ok_or_else(|| AppError::Validation("The failed job could not be found.".into()))?;
+        .ok_or_else(|| {
+            AppError::coded(
+                "errors.host.failedJobNotFound",
+                "The failed job could not be found.",
+            )
+        })?;
     if source.status != "failed" {
         return Err(AppError::Validation(
             if cpu_device.is_some() {
@@ -5264,25 +5318,33 @@ fn retry_job_checked(
         "job_request" => "output_path",
         "video_job_request" => "output_video_path",
         "edit_job_request" if cpu_device.is_some() => {
-            return Err(AppError::Validation("Image editing requires a GPU.".into()));
+            return Err(AppError::coded(
+                "errors.host.editRequiresGpu",
+                "Image editing requires a GPU.",
+            ));
         }
         "edit_job_request" => "output_path",
         _ => {
-            return Err(AppError::Validation(
-                "This job type cannot be retried.".into(),
+            return Err(AppError::coded(
+                "errors.host.jobTypeCannotRetry",
+                "This job type cannot be retried.",
             ));
         }
     };
-    let media = database
-        .get_media(&source.media_id)?
-        .ok_or_else(|| AppError::Validation("The source media item no longer exists.".into()))?;
+    let media = database.get_media(&source.media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.sourceMediaMissing",
+            "The source media item no longer exists.",
+        )
+    })?;
     if source.chained_from.is_none() {
         state.grants.check_media_input(Path::new(&media.path))?;
         if media.probe_status != "ready" || !media_source_available(&media) {
-            return Err(AppError::Validation(format!(
-                "{} is no longer available",
-                media.name
-            )));
+            return Err(AppError::coded_with(
+                "errors.host.mediaNotAvailable",
+                json!({ "name": media.name }),
+                format!("{} is no longer available", media.name),
+            ));
         }
     }
     let original_output = request["data"][output_key]
@@ -5772,13 +5834,17 @@ fn trial_candidates(
     prepare_start_input(state, &mut resolved, StartScope::Job)?;
     let base = &resolved;
     // The photo's own steps and the models they use, as Start queues the photo.
-    let media = lock(&state.database)?
-        .get_media(media_id)?
-        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let media = lock(&state.database)?.get_media(media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.selectedImageNotQueued",
+            "The selected image is no longer queued.",
+        )
+    })?;
     let photo = input_for_photo(state, base, &media, queue)?;
     if !photo_has_work(&photo) {
-        return Err(AppError::Validation(
-            "Paint over the marks on a photo first.".into(),
+        return Err(AppError::coded(
+            "errors.host.paintMarksFirst",
+            "Paint over the marks on a photo first.",
         ));
     }
     if let Some(target) = photo
@@ -5840,7 +5906,11 @@ fn trial_candidates(
             let name = crate::results::catalog_label(&catalog, model_id)
                 .unwrap_or_else(|| model.name.clone());
             if !model.installed {
-                return Err(AppError::Validation(format!("{name} is not installed.")));
+                return Err(AppError::coded_with(
+                    "errors.host.modelNotInstalled",
+                    json!({ "name": name }),
+                    format!("{name} is not installed."),
+                ));
             }
             if model.terms_acceptance_required {
                 return Err(AppError::Validation(format!(
@@ -5936,9 +6006,12 @@ fn admit_model_trials(
     let output_name_pattern = lock(&state.settings)?.output_name_pattern.clone();
     let trial_date = crate::name_pattern::local_date_yyyy_mm_dd();
     let candidates = trial_candidates(state, media_id, model_ids, base, true)?;
-    let media = lock(&state.database)?
-        .get_media(media_id)?
-        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let media = lock(&state.database)?.get_media(media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.selectedImageNotQueued",
+            "The selected image is no longer queued.",
+        )
+    })?;
     state.grants.check_media_input(Path::new(&media.path))?;
     if media.kind != "image" || media.probe_status != "ready" || !Path::new(&media.path).is_file() {
         return Err(AppError::Validation(
@@ -6038,9 +6111,12 @@ pub(crate) fn trial_estimate_items(
 ) -> AppResult<Vec<(Value, crate::types::MediaItem)>> {
     let candidates = trial_candidates(state, media_id, model_ids, base, false)?;
     let engine = lock(&state.engine)?.clone();
-    let media = lock(&state.database)?
-        .get_media(media_id)?
-        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let media = lock(&state.database)?.get_media(media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.selectedImageNotQueued",
+            "The selected image is no longer queued.",
+        )
+    })?;
     candidates
         .iter()
         .map(|candidate| {
@@ -6092,9 +6168,12 @@ pub fn estimate_model_trials(
     let capabilities = lock(&state.capabilities)?.clone();
     let blocked = crate::speed_probe::blocked(&state)?;
     let database = lock(&state.database)?;
-    let media = database
-        .get_media(&media_id)?
-        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let media = database.get_media(&media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.selectedImageNotQueued",
+            "The selected image is no longer queued.",
+        )
+    })?;
     // The work profile ignores paths and ids; these placeholders never run.
     let requests = candidates
         .iter()
@@ -6753,13 +6832,17 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
         .installing
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        return Err(AppError::Validation("An update is being installed".into()));
+        return Err(AppError::coded(
+            "errors.host.updateInstalling",
+            "An update is being installed",
+        ));
     }
 
     ensure_queue_idle(state)?;
     if lock(&state.runtime)?.worker != "ready" {
-        return Err(AppError::Validation(
-            "wait for the inference worker to become ready".into(),
+        return Err(AppError::coded(
+            "errors.host.waitWorkerReady",
+            "wait for the inference worker to become ready",
         ));
     }
     let engine = lock(&state.engine)?.clone();
@@ -7119,9 +7202,12 @@ pub fn benchmark_leaderboard_configured() -> bool {
 #[tauri::command]
 pub fn export_benchmark(state: State<'_, Arc<AppState>>, destination: String) -> AppResult<()> {
     let resolved = state.grants.check_export_file(Path::new(&destination))?;
-    let result = lock(&state.latest_benchmark)?
-        .clone()
-        .ok_or_else(|| AppError::Validation("run a benchmark before exporting it".into()))?;
+    let result = lock(&state.latest_benchmark)?.clone().ok_or_else(|| {
+        AppError::coded(
+            "errors.host.runBenchmarkBeforeExport",
+            "run a benchmark before exporting it",
+        )
+    })?;
     write_benchmark_export(&resolved, &serde_json::to_vec_pretty(&result)?)?;
     state.grants.consume_export_file(&resolved);
     Ok(())
@@ -7374,7 +7460,12 @@ fn request_latest_comparison(state: &AppState, media_id: String) -> AppResult<()
         }
         database
             .latest_completed_output_for_media(&media_id)?
-            .ok_or_else(|| AppError::Validation("this image has no completed output".into()))?
+            .ok_or_else(|| {
+                AppError::coded(
+                    "errors.host.imageNoCompletedOutput",
+                    "this image has no completed output",
+                )
+            })?
     };
     crate::results::ensure_not_linked(Path::new(&output))?;
     if !Path::new(&output).is_file() {
@@ -8319,8 +8410,9 @@ fn open_detached_coded(
 pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<()> {
     let authorized = authorized_result(&state, &path)?;
     if !is_openable_output(&authorized) && !crate::results::is_sequence_result(&authorized) {
-        return Err(AppError::Validation(
-            "this file type is not opened from LocalSR; use Reveal instead".into(),
+        return Err(AppError::coded(
+            "errors.host.fileTypeNotOpened",
+            "this file type is not opened from LocalSR; use Reveal instead",
         ));
     }
     let display = authorized.to_string_lossy().into_owned();
@@ -8637,7 +8729,11 @@ pub async fn save_result_as(
             .await
             .map_err(|error| AppError::Config(format!("could not check the result: {error}")))??;
 
-    let mut dialog = app.dialog().file().set_title("Save a copy");
+    let strings = state.native_strings_snapshot();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title(strings.get("native.dialog.saveCopyTitle", "Save a copy"));
     if let Some(file_name) = source.file_name().and_then(|value| value.to_str()) {
         dialog = dialog.set_file_name(file_name);
     }
@@ -8744,7 +8840,11 @@ pub async fn choose_external_ffmpeg(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
-    let title = "Select the FFmpeg program installed on this computer";
+    let strings = state.native_strings_snapshot();
+    let title = strings.get(
+        "native.dialog.chooseFfmpegTitle",
+        "Select the FFmpeg program installed on this computer",
+    );
     let picked = pick_program(app, title, &current).await?;
     if let Some(path) = &picked {
         state.programs.grant(path);
@@ -8762,7 +8862,12 @@ pub async fn choose_edit_runtime(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
-    let picked = pick_program(app, "Choose the sd-cli image editing runtime", "").await?;
+    let strings = state.native_strings_snapshot();
+    let title = strings.get(
+        "native.dialog.chooseEditRuntimeTitle",
+        "Choose the sd-cli image editing runtime",
+    );
+    let picked = pick_program(app, title, "").await?;
     if let Some(path) = &picked {
         state.edit_programs.grant(path);
     }
@@ -8794,11 +8899,15 @@ pub async fn choose_media_files(
     {
         extensions.extend_from_slice(FITS_EXTENSIONS);
     }
+    let strings = state.native_strings_snapshot();
     let dialog = app
         .dialog()
         .file()
-        .set_title("Add media")
-        .add_filter("Images and video", &extensions);
+        .set_title(strings.get("native.dialog.addMediaTitle", "Add media"))
+        .add_filter(
+            strings.get("native.dialog.addMediaFilter", "Images and video"),
+            &extensions,
+        );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -8828,7 +8937,9 @@ pub async fn choose_media_folder(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
-    let picked = pick_folder(app, "Add media folder", "").await?;
+    let strings = state.native_strings_snapshot();
+    let title = strings.get("native.dialog.addMediaFolderTitle", "Add media folder");
+    let picked = pick_folder(app, title, "").await?;
     if let Some(folder) = &picked {
         state.grants.grant_media_folder(folder);
         state
@@ -8850,12 +8961,19 @@ pub async fn import_image_sequence(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(());
     };
+    let strings = state.native_strings_snapshot();
     let picked = if first_frame {
         let dialog = app
             .dialog()
             .file()
-            .set_title("Choose the first frame of a sequence")
-            .add_filter("PNG or TIFF", &["png", "tif", "tiff"]);
+            .set_title(strings.get(
+                "native.dialog.sequenceFirstFrameTitle",
+                "Choose the first frame of a sequence",
+            ))
+            .add_filter(
+                strings.get("native.dialog.pngOrTiffFilter", "PNG or TIFF"),
+                &["png", "tif", "tiff"],
+            );
         tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
             .await
             .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?
@@ -8866,7 +8984,11 @@ pub async fn import_image_sequence(
             })
             .transpose()?
     } else {
-        pick_folder(app.clone(), "Choose an image sequence folder", "").await?
+        let title = strings.get(
+            "native.dialog.sequenceFolderTitle",
+            "Choose an image sequence folder",
+        );
+        pick_folder(app.clone(), title, "").await?
     };
     if let Some(path) = picked {
         let _scheduler = lock(&state.scheduler)?;
@@ -8976,10 +9098,17 @@ pub async fn choose_output_directory(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let title = if for_start == Some(true) {
-        "Choose where to save"
+        strings.get(
+            "native.dialog.chooseSaveFolderTitle",
+            "Choose where to save",
+        )
     } else {
-        "Choose output folder"
+        strings.get(
+            "native.dialog.chooseOutputFolderTitle",
+            "Choose output folder",
+        )
     };
     let picked = pick_folder(app, title, &current).await?;
     if let Some(folder) = &picked {
@@ -9236,7 +9365,12 @@ pub async fn choose_model_directory(
     } else {
         current
     };
-    let picked = pick_folder(app, "Choose model folder", &hint).await?;
+    let strings = state.native_strings_snapshot();
+    let title = strings.get(
+        "native.dialog.chooseModelFolderTitle",
+        "Choose model folder",
+    );
+    let picked = pick_folder(app, title, &hint).await?;
     if let Some(folder) = &picked {
         let engine_roots = crate::settings::state_engine_roots(&state);
         crate::settings::reject_engine_folder(folder, "model folder", &engine_roots)?;
@@ -9272,11 +9406,18 @@ pub async fn choose_custom_model(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let dialog = app
         .dialog()
         .file()
-        .set_title("Choose model checkpoint")
-        .add_filter("Model checkpoints", &["safetensors", "pth", "pt", "ckpt"]);
+        .set_title(strings.get(
+            "native.dialog.chooseCheckpointTitle",
+            "Choose model checkpoint",
+        ))
+        .add_filter(
+            strings.get("native.dialog.checkpointsFilter", "Model checkpoints"),
+            &["safetensors", "pth", "pt", "ckpt"],
+        );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -9804,18 +9945,27 @@ pub async fn choose_edit_model_file(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let title = match role.as_str() {
-        "diffusion" => "Choose diffusion model",
-        "text_encoder" => "Choose text encoder",
-        "vision" => "Choose vision projector",
-        "vae" => "Choose VAE",
+        "diffusion" => strings.get(
+            "native.dialog.chooseDiffusionModelTitle",
+            "Choose diffusion model",
+        ),
+        "text_encoder" => strings.get(
+            "native.dialog.chooseTextEncoderTitle",
+            "Choose text encoder",
+        ),
+        "vision" => strings.get(
+            "native.dialog.chooseVisionProjectorTitle",
+            "Choose vision projector",
+        ),
+        "vae" => strings.get("native.dialog.chooseVaeTitle", "Choose VAE"),
         _ => return Err(AppError::Validation("Unknown edit model file role.".into())),
     };
-    let dialog = app
-        .dialog()
-        .file()
-        .set_title(title)
-        .add_filter("Edit model weights", &["gguf", "safetensors"]);
+    let dialog = app.dialog().file().set_title(title).add_filter(
+        strings.get("native.dialog.editWeightsFilter", "Edit model weights"),
+        &["gguf", "safetensors"],
+    );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -9909,10 +10059,11 @@ pub async fn choose_benchmark_export(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let mut dialog = app
         .dialog()
         .file()
-        .set_title("Export benchmark")
+        .set_title(strings.get("native.dialog.exportBenchmarkTitle", "Export benchmark"))
         .set_file_name("localsr-benchmark-v3.json")
         .add_filter("JSON", &["json"]);
     if cfg!(target_os = "linux") {

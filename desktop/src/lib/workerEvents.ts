@@ -1,7 +1,9 @@
 import { formatDuration } from './format';
+import { translate, type MessageKey } from './i18n';
 import { stepName, type StepNameSettings } from './jobSteps';
 import { enhancesAtSameSize } from './photoBundles';
 import { modelDisplayName } from './modelNames';
+import { plainError } from './plainError';
 import { keptTilesText, keptVideoText } from './unfinished';
 import type {
   AppSnapshot,
@@ -320,7 +322,23 @@ function keptPart(snapshot: AppSnapshot, envelope: WorkerEnvelope): string {
   return keptTilesText(finished, Number(data.total_tiles ?? 0));
 }
 
-const DEFLICKERING_TITLE = 'De-flickering';
+function workerEventError(data: Record<string, unknown>, fallbackKey: MessageKey): string {
+  if (typeof data.error_code === 'string' && data.error_code) {
+    return plainError(
+      {
+        code: data.error_code,
+        params: data.error_params,
+        detail: typeof data.error_message === 'string' ? data.error_message : undefined,
+      },
+      translate(fallbackKey),
+    ).message;
+  }
+  return String(data.error_message ?? translate(fallbackKey));
+}
+
+function deflickeringTitle(): string {
+  return translate('workerStage.deflickering');
+}
 
 /**
  * De-flicker runs three frames behind the upscaler, one frame between two of its frames, so
@@ -329,7 +347,7 @@ const DEFLICKERING_TITLE = 'De-flickering';
  * would switch back and forth with every frame.
  */
 function framesNameTheStatus(runtime: RuntimeStatus): boolean {
-  return runtime.status_title !== DEFLICKERING_TITLE;
+  return runtime.status_title !== deflickeringTitle();
 }
 
 function previewUrlFromData(data: Record<string, unknown>): string {
@@ -395,7 +413,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         probe_status: 'failed',
         probe_stage: undefined,
         probe_started_at: undefined,
-        error: String(data.error_message ?? 'The media could not be opened.'),
+        error: workerEventError(data, 'errors.probe.cannotOpen'),
       }));
   }
 
@@ -641,26 +659,29 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       if (data.stage === 'deflickering') {
         // Between two upscaled frames: the progress and the estimate stay as they are.
         const eta = next.runtime.estimated_remaining_seconds;
-        next.runtime.status_title = DEFLICKERING_TITLE;
+        next.runtime.status_title = deflickeringTitle();
         next.runtime.status_detail = `Frame ${Number(data.completed ?? 0)} of ${Number(data.total ?? 0)}${eta > 0 ? ` · ETA ≈ ${formatDuration(eta)}` : ''}`;
         break;
       }
-      const labels: Record<string, string> = {
-        verifying_model: 'Checking model files',
-        external_decode: 'Converting the source with your FFmpeg',
-        external_encode: 'Encoding with your FFmpeg',
-        loading_audio_denoise: 'Loading audio model',
-        audio_denoise: 'Audio cleanup',
-        loading_model: 'Loading video model',
-        reading_frames: 'Reading video frames',
-        preparing_clip: 'Preparing clip',
-        encoding: 'Encoding clip',
-        enhancing: 'Enhancing clip',
-        decoding: 'Decoding enhanced clip',
-        finishing: 'Finishing clip',
-        saving: 'Saving video',
+      const labelKeys: Record<string, MessageKey> = {
+        verifying_model: 'workerStage.verifyingModel',
+        external_decode: 'workerStage.externalDecode',
+        external_encode: 'workerStage.externalEncode',
+        loading_audio_denoise: 'workerStage.loadingAudioDenoise',
+        audio_denoise: 'workerStage.audioDenoise',
+        loading_model: 'workerStage.loadingModel',
+        reading_frames: 'workerStage.readingFrames',
+        preparing_clip: 'workerStage.preparingClip',
+        encoding: 'workerStage.encoding',
+        enhancing: 'workerStage.enhancing',
+        decoding: 'workerStage.decoding',
+        finishing: 'workerStage.finishing',
+        saving: 'workerStage.saving',
       };
-      next.runtime.status_title = labels[String(data.stage)] ?? 'Processing video';
+      const stageKey = labelKeys[String(data.stage)];
+      next.runtime.status_title = stageKey
+        ? translate(stageKey)
+        : translate('workerStage.processingVideo');
       const count = Number(data.total ?? 0);
       const totalFrames = Number(data.total_frames ?? 0);
       // A newer phase can coalesce away the preceding frame-completed pulse.
@@ -682,7 +703,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         const completed = Number(data.completed ?? 0);
         if (count > 0 && totalFrames === 0)
           next.runtime.progress = Math.max(0, Math.min(100, (completed / count) * 100));
-        const chunkText = count > 0 ? `Chunk ${completed} of ${count}` : 'Cleaning speech audio';
+        const chunkText =
+          count > 0
+            ? `Chunk ${completed} of ${count}`
+            : translate('workerStage.cleaningSpeechAudio');
         next.runtime.status_detail =
           next.runtime.estimated_remaining_seconds > 0
             ? `${chunkText} · ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}`
@@ -691,10 +715,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       } else {
         if (data.stage === 'saving') {
           next.runtime.estimated_remaining_seconds = 0;
-          next.runtime.status_detail = 'Saving the result…';
+          next.runtime.status_detail = translate('workerStage.savingResult');
         } else if (data.stage === 'partial_finalizing') {
           next.runtime.estimated_remaining_seconds = 0;
-          next.runtime.status_detail = 'Saving the finished part…';
+          next.runtime.status_detail = translate('workerStage.savingFinishedPart');
         }
         next.runtime.throughput_unit = 'frames/s';
       }
@@ -849,7 +873,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.active_job_id = '';
       next.runtime.progress = 0;
       next.runtime.status_title = 'Benchmark failed';
-      next.runtime.status_detail = String(data.error_message ?? 'The benchmark could not finish.');
+      next.runtime.status_detail = workerEventError(data, 'errors.worker.benchmarkFailed');
       break;
     case 'result_picture_ready': {
       if (!eventJobId || eventJobId !== next.runtime.active_job_id) return snapshot;
@@ -945,7 +969,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.last_steps = null;
       next.runtime.result_preview_data_url = '';
       next.runtime.status_title = 'Could not finish';
-      next.runtime.status_detail = String(data.error_message ?? 'Unknown worker error.');
+      next.runtime.status_detail = workerEventError(data, 'errors.worker.unknown');
       break;
     case 'npu_preparing': {
       if (String(data.job_id ?? '') !== next.runtime.active_job_id) break;

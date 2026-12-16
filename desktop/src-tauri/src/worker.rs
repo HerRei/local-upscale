@@ -1126,9 +1126,12 @@ pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
     let encoded = serde_json::to_string(message)?;
     {
         let guard = lock(&state.worker.sender)?;
-        let sender = guard
-            .as_ref()
-            .ok_or_else(|| AppError::Worker("the inference engine is not ready".into()))?;
+        let sender = guard.as_ref().ok_or_else(|| {
+            AppError::coded(
+                "errors.host.engineNotReady",
+                "the inference engine is not ready",
+            )
+        })?;
         sender
             .send(encoded)
             .map_err(|_| AppError::Worker("the inference engine connection closed".into()))?;
@@ -2176,21 +2179,24 @@ fn handle_worker_envelope(
     match envelope.message_type.as_str() {
         "job_completed" | "video_job_completed" => {
             if let Some(body) = finished_notice(state, &envelope.data) {
-                let builder = app
-                    .notification()
-                    .builder()
-                    .title("LocalSR finished")
-                    .body(body);
+                let strings = state.native_strings_snapshot();
+                let title = strings.get("native.notification.finishedTitle", "LocalSR finished");
+                let builder = app.notification().builder().title(title).body(body);
                 let builder = with_completion_sound(state, builder);
                 let _ = builder.show();
             }
         }
         "job_failed" => {
-            let builder = app
-                .notification()
-                .builder()
-                .title("LocalSR could not finish")
-                .body("Open LocalSR to review the error and diagnostics.");
+            let strings = state.native_strings_snapshot();
+            let title = strings.get(
+                "native.notification.failedTitle",
+                "LocalSR could not finish",
+            );
+            let body = strings.get(
+                "native.notification.failedBody",
+                "Open LocalSR to review the error and diagnostics.",
+            );
+            let builder = app.notification().builder().title(title).body(body);
             let builder = with_completion_sound(state, builder);
             let _ = builder.show();
         }
@@ -4528,7 +4534,10 @@ pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::V
 /// restoring a backup or marking an engine is left to the next worker start.
 fn codec_helper_specification(state: &AppState) -> AppResult<WorkerCommand> {
     let run = lock(&state.worker.verified_run)?.clone().ok_or_else(|| {
-        AppError::Worker("The inference engine has not started yet. Try again shortly.".into())
+        AppError::coded(
+            "errors.host.engineNotStarted",
+            "The inference engine has not started yet. Try again shortly.",
+        )
     })?;
     if let Some(id) = &run.command.installed_engine_id {
         let next_root = &state.paths.next_root;
@@ -5576,28 +5585,51 @@ pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> 
         .get("notes_are_info")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let strings = state.native_strings_snapshot();
     if !notes_are_info && !skipped.is_empty() {
-        let subject = file_name.as_deref().unwrap_or("Your enhanced media");
+        let default_subject =
+            strings.get("native.notification.defaultSubject", "Your enhanced media");
+        let subject = file_name.as_deref().unwrap_or(default_subject);
         return Some(if skipped.len() == 1 {
-            format!(
-                "{subject}: done. {} was skipped: {}",
-                skipped[0].step, skipped[0].reason
+            strings.format(
+                "native.notification.doneSkippedOne",
+                "{{subject}}: done. {{step}} was skipped: {{reason}}",
+                &[
+                    ("subject", subject),
+                    ("step", skipped[0].step.as_str()),
+                    ("reason", skipped[0].reason.as_str()),
+                ],
             )
         } else {
-            format!(
-                "{subject}: done. {} fixes were skipped; the Outputs card lists them.",
-                skipped.len()
+            let count = skipped.len().to_string();
+            strings.format(
+                "native.notification.doneSkippedMany",
+                "{{subject}}: done. {{count}} fixes were skipped; the Outputs card lists them.",
+                &[("subject", subject), ("count", count.as_str())],
             )
         });
     }
     let base = match file_name {
-        Some(name) => format!("{name} is ready."),
-        None => "Your enhanced media is ready.".to_owned(),
+        Some(name) => strings.format(
+            "native.notification.fileReady",
+            "{{name}} is ready.",
+            &[("name", name.as_str())],
+        ),
+        None => strings
+            .get(
+                "native.notification.mediaReady",
+                "Your enhanced media is ready.",
+            )
+            .to_owned(),
     };
     Some(if string(data, "notes").is_empty() || notes_are_info {
         base
     } else {
-        format!("{base} A fix was skipped; open LocalSR for details.")
+        strings.format(
+            "native.notification.skippedSuffix",
+            "{{base}} A fix was skipped; open LocalSR for details.",
+            &[("base", base.as_str())],
+        )
     })
 }
 

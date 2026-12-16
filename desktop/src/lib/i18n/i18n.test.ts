@@ -31,7 +31,8 @@ import {
   translateFromCatalogs,
 } from './index';
 import type { ShippedLocale } from './detect';
-import { checkI18nCatalogs } from './catalogCheck';
+import { checkI18nCatalogs, syncModelCatalogCopy } from './catalogCheck';
+import { buildNativeStrings } from './nativeStrings';
 
 afterEach(() => {
   localStorage.removeItem('localsr.i18n.pseudo');
@@ -306,5 +307,104 @@ describe('locale catalogs integrity', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('fails when en.json modelCatalog.* differs from model-catalog.json or a catalog model lacks keys', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'localsr-i18n-catalog-sync-'));
+    try {
+      mkdirSync(join(dir, 'src/locales'), { recursive: true });
+      mkdirSync(join(dir, 'src-tauri/resources'), { recursive: true });
+      const en = {
+        'modelCatalog.span_photo_x4.description': 'Old description from en.json.',
+        'modelCatalog.span_photo_x4.role': 'Fast general photo upscaler',
+      };
+      const ctx = {
+        'modelCatalog.span_photo_x4.description':
+          "Full description paragraph for model 'SPAN' (span_photo_x4) in the Model library details pane.",
+        'modelCatalog.span_photo_x4.role':
+          "Short role subtitle for model 'SPAN' (span_photo_x4) in the Model library and picker.",
+      };
+      const pseudo = {
+        'modelCatalog.span_photo_x4.description': pseudoLocalize(
+          en['modelCatalog.span_photo_x4.description'],
+        ),
+        'modelCatalog.span_photo_x4.role': pseudoLocalize(en['modelCatalog.span_photo_x4.role']),
+      };
+      writeFileSync(join(dir, 'src/locales/en.json'), `${JSON.stringify(en, null, 2)}\n`);
+      writeFileSync(join(dir, 'src/locales/en.context.json'), `${JSON.stringify(ctx, null, 2)}\n`);
+      writeFileSync(join(dir, 'src/locales/pseudo.json'), `${JSON.stringify(pseudo, null, 2)}\n`);
+      writeFileSync(
+        join(dir, 'src/lib.ts'),
+        "const a = 'modelCatalog.span_photo_x4.description'; const b = 'modelCatalog.span_photo_x4.role';\n",
+      );
+      writeFileSync(
+        join(dir, 'src-tauri/resources/model-catalog.json'),
+        `${JSON.stringify(
+          {
+            models: [
+              {
+                model_id: 'span_photo_x4',
+                name: 'SPAN',
+                role: 'Fast general photo upscaler',
+                description: 'Updated description in model-catalog.json.',
+              },
+              {
+                model_id: 'new_model_x4',
+                name: 'New Model',
+                role: 'Brand new role',
+                description: 'Brand new description.',
+              },
+            ],
+            video_models: [],
+            interpolation_models: [],
+            audio_models: [],
+            photo_models: [],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+
+      const { errors } = checkI18nCatalogs(dir);
+      expect(errors.some((e) => e.includes('modelCatalog.span_photo_x4.description'))).toBe(true);
+      expect(errors.some((e) => e.includes('modelCatalog.new_model_x4.role'))).toBe(true);
+      expect(errors.some((e) => e.includes('modelCatalog.new_model_x4.description'))).toBe(true);
+
+      const synced = syncModelCatalogCopy(dir);
+      expect(synced.updated).toBe(3);
+      expect(checkI18nCatalogs(dir).errors).toEqual([]);
+      const updatedEn = JSON.parse(readFileSync(join(dir, 'src/locales/en.json'), 'utf8'));
+      expect(updatedEn['modelCatalog.span_photo_x4.description']).toBe(
+        'Updated description in model-catalog.json.',
+      );
+      expect(updatedEn['modelCatalog.new_model_x4.role']).toBe('Brand new role');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('native chrome strings bundle', () => {
+  it('produces exact English defaults and preserves placeholders in pseudo-locale', () => {
+    const enMap = buildNativeStrings('en');
+    expect(enMap['native.menu.file']).toBe('File');
+    expect(enMap['native.menu.startProcessing']).toBe('Start Processing');
+    expect(enMap['native.tray.waiting_one']).toBe('{{count}} file waiting');
+    expect(enMap['native.tray.waiting_other']).toBe('{{count}} files waiting');
+    expect(enMap['native.notification.fileReady']).toBe('{{name}} is ready.');
+    expect(enMap['native.dialog.quitTitle']).toBe('Quit before the run is finished?');
+    expect(enMap['statusBar.action.cancel']).toBe('Cancel');
+
+    const pseudoMap = buildNativeStrings('pseudo');
+    expect(Object.keys(pseudoMap)).toEqual(Object.keys(enMap));
+    for (const [key, value] of Object.entries(pseudoMap)) {
+      expect(value, key).toMatch(/^\[.+\]$/);
+    }
+    expect(pseudoMap['native.tray.waiting_one']).toContain('{{count}}');
+    expect(pseudoMap['native.tray.waiting_other']).toContain('{{count}}');
+    expect(pseudoMap['native.notification.fileReady']).toContain('{{name}}');
+    expect(pseudoMap['native.notification.doneSkippedOne']).toContain('{{subject}}');
+    expect(pseudoMap['native.notification.doneSkippedOne']).toContain('{{step}}');
+    expect(pseudoMap['native.notification.doneSkippedOne']).toContain('{{reason}}');
   });
 });

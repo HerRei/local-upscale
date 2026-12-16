@@ -1,9 +1,125 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PLURAL_SUFFIX = /^(.*)_(zero|one|two|few|many|other)$/;
 const PLACEHOLDER_RE = /\{\{(\w+)\}\}/g;
+const MODEL_CATALOG_SECTIONS = [
+  'models',
+  'video_models',
+  'interpolation_models',
+  'audio_models',
+  'photo_models',
+];
+const MODEL_CATALOG_FIELDS = /** @type {const} */ (['role', 'summary', 'description']);
+const MODEL_CATALOG_RESERVED_PREFIXES = [
+  'modelCatalog.variant.',
+  'modelCatalog.fix.',
+  'modelCatalog.step.',
+];
+
+/**
+ * @param {string} key
+ * @returns {boolean}
+ */
+function isPerModelCatalogKey(key) {
+  return (
+    key.startsWith('modelCatalog.') &&
+    !MODEL_CATALOG_RESERVED_PREFIXES.some((prefix) => key.startsWith(prefix))
+  );
+}
+
+/**
+ * @param {string} label
+ * @param {string} modelId
+ * @param {'role' | 'summary' | 'description'} field
+ * @returns {string}
+ */
+function modelCatalogContextDescription(label, modelId, field) {
+  if (field === 'role') {
+    return `Short role subtitle for model '${label}' (${modelId}) in the Model library and picker.`;
+  }
+  if (field === 'summary') {
+    return `Short row summary for model '${label}' (${modelId}) in the Model library and picker.`;
+  }
+  return `Full description paragraph for model '${label}' (${modelId}) in the Model library details pane.`;
+}
+
+/**
+ * Extract the expected `modelCatalog.<id>.<field>` entries from `src-tauri/resources/model-catalog.json`.
+ * @param {string} modelCatalogPath
+ * @returns {Map<string, { value: string, context: string }>}
+ */
+function readModelCatalogCopy(modelCatalogPath) {
+  const parsed = JSON.parse(readFileSync(modelCatalogPath, 'utf8'));
+  /** @type {Map<string, { value: string, context: string }>} */
+  const expected = new Map();
+  for (const section of MODEL_CATALOG_SECTIONS) {
+    const entries = Array.isArray(parsed?.[section]) ? parsed[section] : [];
+    for (const model of entries) {
+      const modelId = typeof model?.model_id === 'string' ? model.model_id.trim() : '';
+      if (!modelId) continue;
+      const label =
+        (typeof model?.name === 'string' && model.name.trim()) ||
+        (typeof model?.display_name === 'string' && model.display_name.trim()) ||
+        modelId;
+      for (const field of MODEL_CATALOG_FIELDS) {
+        const raw = typeof model?.[field] === 'string' ? model[field].trim() : '';
+        if (!raw) continue;
+        expected.set(`modelCatalog.${modelId}.${field}`, {
+          value: raw,
+          context: modelCatalogContextDescription(label, modelId, field),
+        });
+      }
+    }
+  }
+  return expected;
+}
+
+/**
+ * Sync `en.json`, `en.context.json`, and `pseudo.json` modelCatalog.* entries from
+ * `src-tauri/resources/model-catalog.json`.
+ * @param {string} desktopRoot
+ * @returns {{ updated: number, removed: number, totalKeys: number }}
+ */
+export function syncModelCatalogCopy(desktopRoot) {
+  const localesDir = resolve(desktopRoot, 'src/locales');
+  const modelCatalogPath = resolve(desktopRoot, 'src-tauri/resources/model-catalog.json');
+  const enPath = join(localesDir, 'en.json');
+  const contextPath = join(localesDir, 'en.context.json');
+  const pseudoPath = join(localesDir, 'pseudo.json');
+
+  const expected = readModelCatalogCopy(modelCatalogPath);
+  /** @type {Record<string, string>} */
+  const en = JSON.parse(readFileSync(enPath, 'utf8'));
+  /** @type {Record<string, string>} */
+  const context = JSON.parse(readFileSync(contextPath, 'utf8'));
+
+  let removed = 0;
+  for (const key of Object.keys(en)) {
+    if (isPerModelCatalogKey(key) && !expected.has(key)) {
+      delete en[key];
+      delete context[key];
+      removed += 1;
+    }
+  }
+
+  let updated = 0;
+  for (const [key, entry] of expected) {
+    if (en[key] !== entry.value || context[key] !== entry.context) {
+      updated += 1;
+    }
+    en[key] = entry.value;
+    context[key] = entry.context;
+  }
+
+  const pseudo = generatePseudoCatalog(en);
+  writeFileSync(enPath, formatSortedJson(en), 'utf8');
+  writeFileSync(contextPath, formatSortedJson(context), 'utf8');
+  writeFileSync(pseudoPath, formatSortedJson(pseudo), 'utf8');
+
+  return { updated, removed, totalKeys: Object.keys(en).length };
+}
 
 /** @type {Record<string, string>} */
 const PSEUDO_MAP = {
@@ -457,10 +573,51 @@ export function checkI18nCatalogs(desktopRoot) {
     }
   }
 
+  // Check modelCatalog.<id>.* entries stay in exact sync with src-tauri/resources/model-catalog.json.
+  const modelCatalogPath = resolve(desktopRoot, 'src-tauri/resources/model-catalog.json');
+  /** @type {Map<string, { value: string, context: string }> | null} */
+  let expectedModelCopy = null;
+  if (existsSync(modelCatalogPath)) {
+    try {
+      expectedModelCopy = readModelCatalogCopy(modelCatalogPath);
+    } catch (error) {
+      errors.push(`src-tauri/resources/model-catalog.json: could not parse (${errorMessage(error)})`);
+    }
+  } else if (enKeys.some(isPerModelCatalogKey)) {
+    errors.push(
+      'src-tauri/resources/model-catalog.json: missing model catalog required to validate modelCatalog.* keys',
+    );
+  }
+
+  if (expectedModelCopy) {
+    for (const [key, entry] of expectedModelCopy) {
+      if (!(key in en)) {
+        errors.push(
+          `src/locales/en.json: missing model catalog key "${key}" (run node scripts/i18n-check.mjs --write)`,
+        );
+      } else if (en[key] !== entry.value) {
+        errors.push(
+          `src/locales/en.json: model catalog value for "${key}" differs from src-tauri/resources/model-catalog.json (run node scripts/i18n-check.mjs --write)`,
+        );
+      }
+    }
+    for (const key of enKeys) {
+      if (isPerModelCatalogKey(key) && !expectedModelCopy.has(key)) {
+        errors.push(
+          `src/locales/en.json: stale model catalog key "${key}" not found in src-tauri/resources/model-catalog.json (run node scripts/i18n-check.mjs --write)`,
+        );
+      }
+    }
+  }
+
   // Check every key in en.json is referenced in desktop/src/.
   const sourceFiles = collectSourceFiles(srcDir);
   const allSource = sourceFiles.map((file) => readFileSync(file, 'utf8')).join('\n');
+  const hasDynamicModelCopy = allSource.includes('modelCatalog.');
   for (const key of enKeys) {
+    if (expectedModelCopy && expectedModelCopy.has(key) && hasDynamicModelCopy) {
+      continue;
+    }
     const pluralMatch = PLURAL_SUFFIX.exec(key);
     const lookupKey = pluralMatch && enPluralBases.has(pluralMatch[1]) ? pluralMatch[1] : key;
     const single = `'${lookupKey}'`;
@@ -485,7 +642,13 @@ function main() {
   const desktopRoot = resolve(scriptDir, '..');
   const args = new Set(process.argv.slice(2));
 
-  if (args.has('--write-pseudo')) {
+  if (args.has('--write')) {
+    const summary = syncModelCatalogCopy(desktopRoot);
+    console.log(
+      `Synced model catalog copy into en.json, en.context.json, and pseudo.json (${summary.updated} updated, ${summary.removed} removed, ${summary.totalKeys} total keys)`,
+    );
+    if (!args.has('--check')) return;
+  } else if (args.has('--write-pseudo')) {
     const localesDir = resolve(desktopRoot, 'src/locales');
     const en = JSON.parse(readFileSync(join(localesDir, 'en.json'), 'utf8'));
     const pseudo = generatePseudoCatalog(en);

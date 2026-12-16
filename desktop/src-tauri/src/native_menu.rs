@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -6,6 +7,7 @@ use tauri::{
     App, AppHandle, Emitter, Manager, Runtime,
 };
 
+use crate::native_strings::NativeStrings;
 use crate::types::Recipe;
 
 /// Pins with a shortcut: Cmd+3 to Cmd+9.
@@ -64,24 +66,50 @@ const NEXT_RESULT_ACCELERATOR: &str = "CmdOrCtrl+Alt+Right";
 
 /// The View menu names the two single-side views after what they show: the
 /// Original and the result, or the reference and Showing when both are results.
-fn comparison_labels(reference_is_result: bool) -> (&'static str, &'static str) {
+fn comparison_labels_with(reference_is_result: bool, strings: &NativeStrings) -> (String, String) {
     if reference_is_result {
-        ("Show Reference", "Show Showing Result")
+        (
+            strings
+                .get("native.menu.showReference", "Show Reference")
+                .to_owned(),
+            strings
+                .get("native.menu.showShowingResult", "Show Showing Result")
+                .to_owned(),
+        )
     } else {
-        ("Show Original", "Show Enhanced")
+        (
+            strings
+                .get("native.menu.showOriginal", "Show Original")
+                .to_owned(),
+            strings
+                .get("native.menu.showEnhanced", "Show Enhanced")
+                .to_owned(),
+        )
     }
 }
 
+#[cfg(test)]
+fn comparison_labels(reference_is_result: bool) -> (String, String) {
+    comparison_labels_with(reference_is_result, &NativeStrings::default())
+}
+
 /// Rename the two comparison items in place. Menu lookups by id only search
-/// one level, so each submenu is asked; a rebuilt menu starts with the
-/// Original names until the next comparison request.
+/// one level, so each submenu is asked; a rebuilt menu remembers the last state.
 pub fn set_comparison_labels(app: &AppHandle, reference_is_result: bool) {
+    let strings = if let Some(state) = app.try_state::<std::sync::Arc<crate::state::AppState>>() {
+        state
+            .compare_reference_is_result
+            .store(reference_is_result, Ordering::Relaxed);
+        state.native_strings_snapshot()
+    } else {
+        NativeStrings::default()
+    };
     let Some(menu) = app.menu() else { return };
     let Ok(items) = menu.items() else { return };
-    let (reference, showing) = comparison_labels(reference_is_result);
+    let (reference, showing) = comparison_labels_with(reference_is_result, &strings);
     for (id, label) in [
-        ("view.compare-original", reference),
-        ("view.compare-enhanced", showing),
+        ("view.compare-original", reference.as_str()),
+        ("view.compare-enhanced", showing.as_str()),
     ] {
         for submenu in items.iter().filter_map(|item| item.as_submenu()) {
             if let Some(item) = submenu.get(id).and_then(|item| item.as_menuitem().cloned()) {
@@ -93,31 +121,44 @@ pub fn set_comparison_labels(app: &AppHandle, reference_is_result: bool) {
 
 /// The File menu's start item adds to the queue while a job runs, and starts one otherwise
 /// (the window's button and Ctrl+R / Cmd+R follow the same rule).
-fn start_label(job_running: bool) -> &'static str {
+fn start_label_with(job_running: bool, strings: &NativeStrings) -> String {
     if job_running {
-        "Add to Queue"
+        strings
+            .get("native.menu.addToQueue", "Add to Queue")
+            .to_owned()
     } else {
-        "Start Processing"
+        strings
+            .get("native.menu.startProcessing", "Start Processing")
+            .to_owned()
     }
 }
 
-/// Rename the start item in place. Like the comparison items, a rebuilt menu starts with the
-/// idle name until the next queue change.
+#[cfg(test)]
+fn start_label(job_running: bool) -> String {
+    start_label_with(job_running, &NativeStrings::default())
+}
+
+/// Rename the start item in place.
 pub fn set_start_label<R: Runtime>(app: &AppHandle<R>, job_running: bool) {
+    let strings = app
+        .try_state::<std::sync::Arc<crate::state::AppState>>()
+        .map(|state| state.native_strings_snapshot())
+        .unwrap_or_default();
     let Some(menu) = app.menu() else { return };
     let Ok(items) = menu.items() else { return };
+    let label = start_label_with(job_running, &strings);
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
         if let Some(item) = submenu
             .get("file.start")
             .and_then(|item| item.as_menuitem().cloned())
         {
-            let _ = item.set_text(start_label(job_running));
+            let _ = item.set_text(label.as_str());
         }
     }
 }
 
 pub fn install<R: Runtime>(app: &App<R>, recipes: &[Recipe], pins: &[String]) -> tauri::Result<()> {
-    install_for_manager(app, recipes, pins)
+    install_for_manager(app, recipes, pins, &NativeStrings::default(), false, false)
 }
 
 pub fn rebuild<R: Runtime>(
@@ -125,15 +166,64 @@ pub fn rebuild<R: Runtime>(
     recipes: &[Recipe],
     pins: &[String],
 ) -> tauri::Result<()> {
-    install_for_manager(app, recipes, pins)
+    let (strings, job_running, reference_is_result) =
+        if let Some(state) = app.try_state::<std::sync::Arc<crate::state::AppState>>() {
+            let job_running = crate::state::lock(&state.runtime)
+                .map(|runtime| !runtime.active_job_id.is_empty())
+                .unwrap_or(false);
+            let reference_is_result = state.compare_reference_is_result.load(Ordering::Relaxed);
+            (
+                state.native_strings_snapshot(),
+                job_running,
+                reference_is_result,
+            )
+        } else {
+            (NativeStrings::default(), false, false)
+        };
+    rebuild_with(
+        app,
+        recipes,
+        pins,
+        &strings,
+        job_running,
+        reference_is_result,
+    )
+}
+
+pub fn rebuild_with<R: Runtime>(
+    app: &AppHandle<R>,
+    recipes: &[Recipe],
+    pins: &[String],
+    strings: &NativeStrings,
+    job_running: bool,
+    reference_is_result: bool,
+) -> tauri::Result<()> {
+    install_for_manager(
+        app,
+        recipes,
+        pins,
+        strings,
+        job_running,
+        reference_is_result,
+    )
 }
 
 fn install_for_manager<R: Runtime, M: Manager<R>>(
     manager: &M,
     recipes: &[Recipe],
     pins: &[String],
+    strings: &NativeStrings,
+    job_running: bool,
+    reference_is_result: bool,
 ) -> tauri::Result<()> {
-    let menu = build_menu(manager, recipes, pins)?;
+    let menu = build_menu(
+        manager,
+        recipes,
+        pins,
+        strings,
+        job_running,
+        reference_is_result,
+    )?;
     manager.app_handle().set_menu(menu)?;
     Ok(())
 }
@@ -166,7 +256,7 @@ enum LayoutEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SubmenuLayout {
-    title: &'static str,
+    title: String,
     items: Vec<LayoutEntry>,
 }
 
@@ -181,10 +271,18 @@ fn entry(id: &str, label: &str, accelerator: Option<&str>) -> LayoutEntry {
 /// Quick and Best, the first pins with Cmd+3 to Cmd+9 in pin order, and Browse Recipes.
 /// A recipe that is not pinned has no item; a pin that names no recipe or workflow is
 /// skipped and gives its shortcut to the next.
-fn presets_items(recipes: &[Recipe], pins: &[String]) -> Vec<LayoutEntry> {
+fn presets_items(recipes: &[Recipe], pins: &[String], strings: &NativeStrings) -> Vec<LayoutEntry> {
     let mut items = vec![
-        entry("preset.quick", "Quick Preset (Fast)", Some("CmdOrCtrl+1")),
-        entry("preset.best", "Best Quality Preset", Some("CmdOrCtrl+2")),
+        entry(
+            "preset.quick",
+            strings.get("native.menu.presetQuick", "Quick Preset (Fast)"),
+            Some("CmdOrCtrl+1"),
+        ),
+        entry(
+            "preset.best",
+            strings.get("native.menu.presetBest", "Best Quality Preset"),
+            Some("CmdOrCtrl+2"),
+        ),
         LayoutEntry::Separator,
     ];
     let pinned: Vec<LayoutEntry> = pins
@@ -211,91 +309,165 @@ fn presets_items(recipes: &[Recipe], pins: &[String]) -> Vec<LayoutEntry> {
     }
     items.push(entry(
         BROWSE_RECIPES_ID,
-        "Browse Recipes…",
+        strings.get("native.menu.browseRecipes", "Browse Recipes…"),
         Some(BROWSE_RECIPES_ACCELERATOR),
     ));
     items
 }
 
+#[cfg(test)]
 fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
-    menu_layout_for_platform(recipes, pins, cfg!(target_os = "macos"))
+    menu_layout_with(
+        recipes,
+        pins,
+        &NativeStrings::default(),
+        false,
+        false,
+        cfg!(target_os = "macos"),
+    )
 }
 
+#[cfg(test)]
 fn menu_layout_for_platform(
     recipes: &[Recipe],
     pins: &[String],
     macos: bool,
 ) -> Vec<SubmenuLayout> {
+    menu_layout_with(
+        recipes,
+        pins,
+        &NativeStrings::default(),
+        false,
+        false,
+        macos,
+    )
+}
+
+fn menu_layout_with(
+    recipes: &[Recipe],
+    pins: &[String],
+    strings: &NativeStrings,
+    job_running: bool,
+    reference_is_result: bool,
+    macos: bool,
+) -> Vec<SubmenuLayout> {
+    let start = start_label_with(job_running, strings);
+    let (compare_original, compare_enhanced) = comparison_labels_with(reference_is_result, strings);
     let mut file_items = vec![
-        entry("file.add-media", "Add Media…", Some("CmdOrCtrl+O")),
-        entry("file.add-folder", "Add Folder…", Some("CmdOrCtrl+Shift+O")),
+        entry(
+            "file.add-media",
+            strings.get("native.menu.addMedia", "Add Media…"),
+            Some("CmdOrCtrl+O"),
+        ),
+        entry(
+            "file.add-folder",
+            strings.get("native.menu.addFolder", "Add Folder…"),
+            Some("CmdOrCtrl+Shift+O"),
+        ),
         // A numbered PNG or TIFF sequence is one video: both open the host's own dialog.
         entry(
             "file.open-sequence-folder",
-            "Open Image Sequence Folder…",
+            strings.get(
+                "native.menu.openSequenceFolder",
+                "Open Image Sequence Folder…",
+            ),
             None,
         ),
         entry(
             "file.open-sequence-frame",
-            "Open Image Sequence from First Frame…",
+            strings.get(
+                "native.menu.openSequenceFrame",
+                "Open Image Sequence from First Frame…",
+            ),
             None,
         ),
         entry(
             "file.open-output",
-            "Open Output Folder",
+            strings.get("native.menu.openOutput", "Open Output Folder"),
             Some("CmdOrCtrl+E"),
         ),
         entry(
             "file.save-result-as",
-            "Save Result As…",
+            strings.get("native.menu.saveResultAs", "Save Result As…"),
             Some("CmdOrCtrl+Shift+S"),
         ),
         LayoutEntry::Separator,
-        entry("file.clear", "Clear Media Queue", None),
+        entry(
+            "file.clear",
+            strings.get("native.menu.clearQueue", "Clear Media Queue"),
+            None,
+        ),
         LayoutEntry::Separator,
-        entry("file.start", start_label(false), Some("CmdOrCtrl+R")),
+        entry("file.start", &start, Some("CmdOrCtrl+R")),
         // Queue-wide, as the footer's Cancel queue; "Cancel runs for this image"
         // is the per-image action in the window.
-        entry("file.cancel", "Cancel Queue", Some("CmdOrCtrl+.")),
+        entry(
+            "file.cancel",
+            strings.get("native.menu.cancelQueue", "Cancel Queue"),
+            Some("CmdOrCtrl+."),
+        ),
     ];
     if !macos {
         file_items.push(LayoutEntry::Separator);
-        file_items.push(entry(SETTINGS_ID, "Settings…", Some(SETTINGS_ACCELERATOR)));
+        file_items.push(entry(
+            SETTINGS_ID,
+            strings.get("native.menu.settings", "Settings…"),
+            Some(SETTINGS_ACCELERATOR),
+        ));
     }
 
     let view_items = vec![
-        entry("view.fit", "Fit to Window", Some("CmdOrCtrl+0")),
+        entry(
+            "view.fit",
+            strings.get("native.menu.fitToWindow", "Fit to Window"),
+            Some("CmdOrCtrl+0"),
+        ),
         entry(
             "view.actual",
-            "Actual Pixels (1:1)",
+            strings.get("native.menu.actualPixels", "Actual Pixels (1:1)"),
             Some("CmdOrCtrl+Alt+0"),
         ),
         LayoutEntry::Separator,
         // Same choices as the preview header's Original | Split | Enhanced switch.
-        entry("view.compare-original", "Show Original", None),
-        entry("view.compare-split", "Show Split Comparison", None),
-        entry("view.compare-enhanced", "Show Enhanced", None),
+        entry("view.compare-original", &compare_original, None),
+        entry(
+            "view.compare-split",
+            strings.get("native.menu.showSplit", "Show Split Comparison"),
+            None,
+        ),
+        entry("view.compare-enhanced", &compare_enhanced, None),
         // Older and newer saved result on the Showing side. Arrows, not brackets:
         // on Swiss German and German Mac keyboards brackets need Option already.
         entry(
             "view.previous-result",
-            "Previous Result",
+            strings.get("native.menu.previousResult", "Previous Result"),
             Some(PREVIOUS_RESULT_ACCELERATOR),
         ),
         entry(
             "view.next-result",
-            "Next Result",
+            strings.get("native.menu.nextResult", "Next Result"),
             Some(NEXT_RESULT_ACCELERATOR),
         ),
         LayoutEntry::Separator,
-        entry("view.models", "Models…", Some("CmdOrCtrl+Shift+M")),
+        entry(
+            "view.models",
+            strings.get("native.menu.models", "Models…"),
+            Some("CmdOrCtrl+Shift+M"),
+        ),
         LayoutEntry::Separator,
-        entry("view.refresh-hardware", "Refresh Hardware Status", None),
+        entry(
+            "view.refresh-hardware",
+            strings.get("native.menu.refreshHardware", "Refresh Hardware Status"),
+            None,
+        ),
         // A single ampersand is interpreted as a Windows mnemonic by the native
         // menu library and disappears on macOS, leaving an awkward double space.
         entry(
             "view.performance",
-            "Performance and Diagnostics…",
+            strings.get(
+                "native.menu.performanceDiagnostics",
+                "Performance and Diagnostics…",
+            ),
             Some("CmdOrCtrl+Shift+D"),
         ),
     ];
@@ -313,27 +485,61 @@ fn menu_layout_for_platform(
     }
 
     let mut help_items = vec![
-        entry("help.guide", "LocalSR User Guide", None),
-        entry(REPORT_PROBLEM_ID, "Report a problem…", None),
-        entry("help.github", "LocalSR on GitHub", None),
+        entry(
+            "help.guide",
+            strings.get("native.menu.userGuide", "LocalSR User Guide"),
+            None,
+        ),
+        entry(
+            REPORT_PROBLEM_ID,
+            strings.get("native.menu.reportProblem", "Report a problem…"),
+            None,
+        ),
+        entry(
+            "help.github",
+            strings.get("native.menu.github", "LocalSR on GitHub"),
+            None,
+        ),
     ];
     if !macos {
         help_items.push(LayoutEntry::Separator);
-        help_items.push(entry(update_items()[0], "Check for Updates…", None));
+        help_items.push(entry(
+            update_items()[0],
+            strings.get(
+                "settings.privacy.softwareUpdate.checkButton",
+                "Check for Updates…",
+            ),
+            None,
+        ));
         help_items.push(LayoutEntry::Separator);
-        help_items.push(entry(ABOUT_ID, "About LocalSR", None));
+        help_items.push(entry(
+            ABOUT_ID,
+            strings.get("about.title", "About LocalSR"),
+            None,
+        ));
     }
 
     let mut submenus = Vec::with_capacity(6);
     if macos {
         submenus.push(SubmenuLayout {
-            title: "LocalSR",
+            title: "LocalSR".into(),
             items: vec![
                 LayoutEntry::About,
                 LayoutEntry::Separator,
-                entry(SETTINGS_ID, "Settings…", Some(SETTINGS_ACCELERATOR)),
+                entry(
+                    SETTINGS_ID,
+                    strings.get("native.menu.settings", "Settings…"),
+                    Some(SETTINGS_ACCELERATOR),
+                ),
                 LayoutEntry::Separator,
-                entry(update_items()[0], "Check for Updates…", None),
+                entry(
+                    update_items()[0],
+                    strings.get(
+                        "settings.privacy.softwareUpdate.checkButton",
+                        "Check for Updates…",
+                    ),
+                    None,
+                ),
                 LayoutEntry::Separator,
                 LayoutEntry::Services,
                 LayoutEntry::Separator,
@@ -347,23 +553,23 @@ fn menu_layout_for_platform(
     }
     submenus.extend([
         SubmenuLayout {
-            title: "File",
+            title: strings.get("native.menu.file", "File").to_owned(),
             items: file_items,
         },
         SubmenuLayout {
-            title: "Presets",
-            items: presets_items(recipes, pins),
+            title: strings.get("native.menu.presets", "Presets").to_owned(),
+            items: presets_items(recipes, pins, strings),
         },
         SubmenuLayout {
-            title: "View",
+            title: strings.get("native.menu.view", "View").to_owned(),
             items: view_items,
         },
         SubmenuLayout {
-            title: "Window",
+            title: strings.get("native.menu.window", "Window").to_owned(),
             items: window_items,
         },
         SubmenuLayout {
-            title: "Help",
+            title: strings.get("native.menu.help", "Help").to_owned(),
             items: help_items,
         },
     ]);
@@ -371,24 +577,39 @@ fn menu_layout_for_platform(
 }
 
 /// The About panel's credits (macOS), with the portable copy's line first in one.
-fn about_credits(portable_copy: bool) -> String {
+fn about_credits_with(portable_copy: bool, strings: &NativeStrings) -> String {
+    let licence = strings.get("about.defaultLicenceLine", ABOUT_LICENCE_LINE);
     if portable_copy {
-        format!(
-            "{}\n\n{ABOUT_LICENCE_LINE}",
-            crate::portable_copy::about_line()
-        )
+        let default_portable = crate::portable_copy::about_line();
+        let portable = strings.get("native.about.portableLine", &default_portable);
+        format!("{portable}\n\n{licence}")
     } else {
-        ABOUT_LICENCE_LINE.into()
+        licence.to_owned()
     }
+}
+
+#[cfg(test)]
+fn about_credits(portable_copy: bool) -> String {
+    about_credits_with(portable_copy, &NativeStrings::default())
 }
 
 fn build_menu<R: Runtime, M: Manager<R>>(
     manager: &M,
     recipes: &[Recipe],
     pins: &[String],
+    strings: &NativeStrings,
+    job_running: bool,
+    reference_is_result: bool,
 ) -> tauri::Result<Menu<R>> {
     let mut menu_builder = MenuBuilder::new(manager);
-    for submenu in menu_layout(recipes, pins) {
+    for submenu in menu_layout_with(
+        recipes,
+        pins,
+        strings,
+        job_running,
+        reference_is_result,
+        cfg!(target_os = "macos"),
+    ) {
         let mut builder = SubmenuBuilder::new(manager, submenu.title);
         for item in submenu.items {
             builder = match item {
@@ -406,7 +627,10 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                 }
                 LayoutEntry::Separator => builder.separator(),
                 LayoutEntry::About => builder.about(Some(tauri::menu::AboutMetadata {
-                    credits: Some(about_credits(crate::portable_copy::current().is_some())),
+                    credits: Some(about_credits_with(
+                        crate::portable_copy::current().is_some(),
+                        strings,
+                    )),
                     ..Default::default()
                 })),
                 LayoutEntry::Services => builder.services(),
@@ -414,9 +638,12 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                 LayoutEntry::HideOthers => builder.hide_others(),
                 LayoutEntry::ShowAll => builder.show_all(),
                 LayoutEntry::Quit => {
-                    let quit = MenuItemBuilder::with_id("app.quit", "Quit LocalSR")
-                        .accelerator("CmdOrCtrl+Q")
-                        .build(manager)?;
+                    let quit = MenuItemBuilder::with_id(
+                        "app.quit",
+                        strings.get("native.menu.quit", "Quit LocalSR"),
+                    )
+                    .accelerator("CmdOrCtrl+Q")
+                    .build(manager)?;
                     builder.item(&quit)
                 }
                 LayoutEntry::Minimize => builder.minimize(),
@@ -430,8 +657,8 @@ fn build_menu<R: Runtime, M: Manager<R>>(
     menu_builder.build()
 }
 
-/// Rebuild the native menu so the saved recipes and pins stay current. The rebuild runs on
-/// the UI thread, so when several overlap, the last one shows the newest state.
+/// Rebuild the native menu so the saved recipes, pins, and active locale stay current.
+/// The rebuild runs on the UI thread, so when several overlap, the last one shows the newest state.
 pub fn reconcile(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -444,7 +671,19 @@ pub fn reconcile(app: &AppHandle) {
         let Ok(recipes) = crate::state::lock(&state.recipes).map(|recipes| recipes.clone()) else {
             return;
         };
-        if let Err(error) = rebuild(&handle, &recipes, &pins) {
+        let job_running = crate::state::lock(&state.runtime)
+            .map(|runtime| !runtime.active_job_id.is_empty())
+            .unwrap_or(false);
+        let reference_is_result = state.compare_reference_is_result.load(Ordering::Relaxed);
+        let strings = state.native_strings_snapshot();
+        if let Err(error) = rebuild_with(
+            &handle,
+            &recipes,
+            &pins,
+            &strings,
+            job_running,
+            reference_is_result,
+        ) {
             eprintln!("LocalSR: could not refresh the menu: {error}");
         }
     });
@@ -665,12 +904,60 @@ mod tests {
     fn comparison_menu_names_the_selected_reference_truthfully() {
         assert_eq!(
             super::comparison_labels(false),
-            ("Show Original", "Show Enhanced")
+            ("Show Original".to_owned(), "Show Enhanced".to_owned())
         );
         assert_eq!(
             super::comparison_labels(true),
-            ("Show Reference", "Show Showing Result")
+            (
+                "Show Reference".to_owned(),
+                "Show Showing Result".to_owned()
+            )
         );
+    }
+
+    #[test]
+    fn menu_layout_uses_localized_native_strings_when_supplied() {
+        let strings = NativeStrings::from_pairs(&[
+            ("native.menu.file", "Ablage"),
+            ("native.menu.addMedia", "Medien hinzufügen…"),
+            ("native.menu.addToQueue", "Zur Warteschlange hinzufügen"),
+            ("native.menu.showReference", "Referenz anzeigen"),
+            ("native.menu.showShowingResult", "Angezeigtes Ergebnis"),
+            ("native.menu.help", "Hilfe"),
+            ("about.title", "Über LocalSR"),
+        ]);
+        let layout = menu_layout_with(&[], &[], &strings, true, true, false);
+        let file = layout
+            .iter()
+            .find(|s| s.title == "Ablage")
+            .expect("File submenu");
+        assert!(file.items.contains(&entry(
+            "file.add-media",
+            "Medien hinzufügen…",
+            Some("CmdOrCtrl+O")
+        )));
+        assert!(file.items.contains(&entry(
+            "file.start",
+            "Zur Warteschlange hinzufügen",
+            Some("CmdOrCtrl+R")
+        )));
+        let view = layout
+            .iter()
+            .find(|s| s.title == "View")
+            .expect("View submenu");
+        assert!(view
+            .items
+            .contains(&entry("view.compare-original", "Referenz anzeigen", None)));
+        assert!(view.items.contains(&entry(
+            "view.compare-enhanced",
+            "Angezeigtes Ergebnis",
+            None
+        )));
+        let help = layout
+            .iter()
+            .find(|s| s.title == "Hilfe")
+            .expect("Help submenu");
+        assert!(help.items.contains(&entry(ABOUT_ID, "Über LocalSR", None)));
     }
 
     fn recipe(id: &str, name: &str) -> Recipe {

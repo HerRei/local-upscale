@@ -471,9 +471,16 @@ class PreviewFailed:
     generation: int = 0
     target_id: str = ""
     job_id: str = ""
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "preview_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
+        return json.dumps({"type": "preview_failed", "data": data})
 
 
 @dataclass
@@ -538,11 +545,17 @@ class MediaProbeFailed:
     error_message: str
     # "external_ffmpeg_required" when a user-installed FFmpeg would open the file.
     reason: str = ""
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
         data = asdict(self)
         if not data["reason"]:
             del data["reason"]  # Keep the wire format unchanged for ordinary failures.
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
         return json.dumps({"type": "media_probe_failed", "data": data})
 
 
@@ -716,11 +729,17 @@ class JobFailed:
     # The job failed for lack of disk space: the app stops the rest of the queue.
     disk_full: bool = False
     edit_plan_changed: bool = False
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
         data = asdict(self)
         if not self.edit_plan_changed:
             data.pop("edit_plan_changed")
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
         return json.dumps({"type": "job_failed", "data": data})
 
 
@@ -826,9 +845,16 @@ class BenchmarkFailed:
     # The GPU device was lost: the worker exits after this message and the app must
     # not hand it another job.
     restart_required: bool = False
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "benchmark_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
+        return json.dumps({"type": "benchmark_failed", "data": data})
 
 
 @dataclass
@@ -1394,9 +1420,16 @@ class PatchCompleted:
 class PatchFailed:
     patch_id: str
     error_message: str
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "patch_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
+        return json.dumps({"type": "patch_failed", "data": data})
 
 
 @dataclass

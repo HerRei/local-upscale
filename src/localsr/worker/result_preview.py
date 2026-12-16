@@ -315,6 +315,7 @@ def _render_large_result(data):
         return PreviewFailed(
             image_path=str(data.get("image_path", "")),
             error_message="The preview is taking too long. Your saved image is still available.",
+            error_code="errors.worker.previewTimeout",
         )
     except (OSError, ValueError, KeyError, TypeError) as error:
         return PreviewFailed(image_path=str(data.get("image_path", "")), error_message=str(error))
@@ -422,6 +423,7 @@ class ResultPreviewService:
                     image_path="",
                     error_message="That result's picture is no longer available.",
                     job_id=job_id,
+                    error_code="errors.worker.resultPictureUnavailable",
                 )
             )
             return
