@@ -386,28 +386,23 @@ def test_restore_kernels_mps_parity():
         )
 
 
-def test_cuda_fp16_gate_enables_fbcnn_on_sm75_with_kill_switch(monkeypatch):
-    from localsr.core.inference import resolve_precision
+def test_cuda_fbcnn_fp16_never_default_on_torch_2_15():
+    """On PyTorch 2.15, FBCNN FP16 lost its T4 win (-4.8%) and is not significant on L4."""
+    from localsr.core.inference import load_fp16_gate, resolve_precision
 
-    assert resolve_precision("auto", "cuda", "FBCNN", True, backend="cuda-sm75") == (
+    table = load_fp16_gate()
+    for backend in ("cuda-sm75", "cuda-sm89", "cuda-sm80", "cuda-sm120"):
+        assert "FBCNN" not in table.get(backend, {})
+        assert resolve_precision("auto", "cuda", "FBCNN", True, backend=backend) == (
+            torch.float32,
+            False,
+        )
+    # Explicit user fp16 request still honours half_supported.
+    assert resolve_precision("fp16", "cuda", "FBCNN", True, backend="cuda-sm75") == (
         torch.float16,
-        True,
-    )
-    # Unmeasured CUDA and ROCm backends stay FP32; NAFNet stays FP32 on sm_75.
-    assert resolve_precision("auto", "cuda", "FBCNN", True, backend="cuda-sm89") == (
-        torch.float32,
         False,
     )
     assert resolve_precision("auto", "cuda", "NAFNet", False, backend="cuda-sm75") == (
-        torch.float32,
-        False,
-    )
-    assert resolve_precision("fp32", "cuda", "FBCNN", True, backend="cuda-sm75") == (
-        torch.float32,
-        False,
-    )
-    monkeypatch.setenv("LOCALSR_DISABLE_CUDA_RESTORE_DEFAULTS", "1")
-    assert resolve_precision("auto", "cuda", "FBCNN", True, backend="cuda-sm75") == (
         torch.float32,
         False,
     )

@@ -1193,7 +1193,7 @@ def _entry_allows_fp16(entry: object, backend: str) -> bool:
     )
 
 
-# Switch to revert CUDA restoration defaults (FBCNN FP16 gate and VRAM-gated tile sizing)
+# Switch to revert CUDA restoration defaults (VRAM-gated tile sizing)
 # when re-measuring on a newer PyTorch release.
 DISABLE_CUDA_RESTORE_DEFAULTS_ENV = "LOCALSR_DISABLE_CUDA_RESTORE_DEFAULTS"
 _CUDA_RESTORE_DEFAULT_TILE = 128
@@ -1220,10 +1220,12 @@ def select_cuda_restoration_tile_size(
 ) -> int:
     """Select CUDA restoration tile size from measured free VRAM when using the 128 px default.
 
-    Verified on NVIDIA Tesla T4 (sm_75, real weights): FBCNN tile 256 (+37.9%, 430 MiB peak,
-    58.8 dB PSNR) and NAFNet tile 192 (+46.4%, 648 MiB peak, 46.5 dB PSNR). Never overrides
-    explicit non-128 user tile sizes, never applies to ROCm/MPS/CPU, and is gated by free VRAM
-    so 4-8 GB GPUs stay safe. Disable with ``LOCALSR_DISABLE_CUDA_RESTORE_DEFAULTS=1``.
+    Verified on PyTorch 2.15 real weights across NVIDIA T4 (sm_75) and L4 (sm_89): FBCNN
+    tile 256 (+37.4% T4 / +54.8% L4, <=442 MiB peak, 58.8 dB PSNR) and tile 192 (+36.6% T4 /
+    +59.3% L4, <=414 MiB peak, 58.5 dB PSNR), and NAFNet tile 192 (+45.2% T4 / +56.8% L4,
+    648 MiB peak, 46.5 dB PSNR). Never overrides explicit non-128 user tile sizes, never
+    applies to ROCm/MPS/CPU, and is gated by free VRAM so 4-8 GB GPUs stay safe. Disable with
+    ``LOCALSR_DISABLE_CUDA_RESTORE_DEFAULTS=1``.
     """
     if (
         cuda_restore_defaults_disabled()
@@ -1284,13 +1286,6 @@ def resolve_precision(
             backend_table = table.get(backend) if backend else None
             if isinstance(backend_table, Mapping):
                 canonical = _GATE_ARCH_ALIASES.get(architecture, architecture)
-                if (
-                    cuda_restore_defaults_disabled()
-                    and backend is not None
-                    and backend.startswith("cuda-")
-                    and canonical == "FBCNN"
-                ):
-                    return torch.float32, False
                 if backend != APPLE_FP16_BACKEND and canonical in _FP32_OFF_APPLE:
                     return torch.float32, False
                 entry = backend_table.get(architecture) or backend_table.get(canonical)

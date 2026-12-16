@@ -45,16 +45,5 @@
       "measured_on": "Apple M1 Pro",
       "date": "2026-11-27"
     }
-  },
-  "cuda-sm75": {
-    "FBCNN": {
-      "passed": true,
-      "min_psnr": 62.84,
-      "max_abs_error": 1,
-      "nan_inf": false,
-      "speedup": 2.04,
-      "measured_on": "NVIDIA Tesla T4 (sm_75)",
-      "date": "2026-12-15"
-    }
   }
 }
