@@ -47,8 +47,13 @@ def test_calibrated_version_accepts_its_own_scores_and_schema_two(sample):
 
 def test_server_page_uses_the_same_fixed_reference_sentence_as_the_app():
     app = Path("desktop/src/BenchmarkPanel.svelte").read_text()
+    en = json.loads(Path("desktop/src/locales/en.json").read_text())
+    score_help = (
+        en["benchmark.scoreHelp"].replace("{{ref}}", "1,000").replace("{{double}}", "2,000")
+    )
     text = "1,000 is a fixed reference score. A score of 2,000 means twice the speed on this test."
-    assert text in app
+    assert "benchmark.scoreHelp" in app
+    assert text in score_help
     assert text in lb.render_page([])
     assert "Apple M1 Pro" not in lb.render_page([])
 
