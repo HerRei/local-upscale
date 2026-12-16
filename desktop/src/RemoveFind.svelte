@@ -5,6 +5,7 @@
    * Paint over these.
    */
   import HelpTip from './HelpTip.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import Popover from './Popover.svelte';
   import type { RepairStroke } from './lib/maskPaint';
   import { regionStroke, stampCountsText } from './lib/textLines';
@@ -135,12 +136,15 @@
       {/if}
     {:else if status === 'failed' && message}
       {#if refused}
-        <p class="inline-warning" role="status">{message}</p>
+        <InlineMessage tone="warning" class="inline-warning" {message} />
       {:else}
-        <p class="inline-warning" role="status" title={message}>
-          Could not search this photo.
-          <button type="button" class="link-button" on:click={runFind}>Try again</button>
-        </p>
+        <InlineMessage
+          tone="warning"
+          class="inline-warning"
+          title={message}
+          message="Could not search this photo."
+          onTryAgain={runFind}
+        />
       {/if}
     {/if}
   {/if}

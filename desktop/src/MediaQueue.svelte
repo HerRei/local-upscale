@@ -10,6 +10,7 @@
     EMPTY_QUEUE_ROW,
     followAllowed,
     interruptedReason,
+    isRetryableQueueFailure,
     keepSameRows,
     liveQueueRow,
     plainFailureReason,
@@ -76,6 +77,7 @@
     removeMedia: (id: string) => Promise<void>;
     removeQueued?: ((jobId: string, mediaId: string) => Promise<void>) | undefined;
     reorderQueue?: ((jobIds: string[]) => Promise<string[]>) | undefined;
+    retryJob?: ((jobId: string) => Promise<void> | void) | undefined;
     /** Plan line for a row that keeps its own settings, shown in its `title` (W-25). */
     ownPlanLine?: ((media: MediaItem) => string) | undefined;
     clearMedia: () => void;
@@ -126,6 +128,7 @@
     removeMedia,
     removeQueued = undefined,
     reorderQueue = undefined,
+    retryJob = undefined,
     ownPlanLine = undefined,
     clearMedia,
   }: Props = $props();
@@ -647,6 +650,16 @@
     }
 
     if (event.key === 'ArrowRight' && target?.closest('.media-select')) {
+      const nextBtn =
+        rowEl.querySelector<HTMLButtonElement>('.row-retry') ??
+        rowEl.querySelector<HTMLButtonElement>('.remove');
+      if (nextBtn) {
+        event.preventDefault();
+        nextBtn.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowRight' && target?.closest('.row-retry')) {
       const removeBtn = rowEl.querySelector<HTMLButtonElement>('.remove');
       if (removeBtn) {
         event.preventDefault();
@@ -655,6 +668,16 @@
       return;
     }
     if (event.key === 'ArrowLeft' && target?.closest('.remove')) {
+      const prevBtn =
+        rowEl.querySelector<HTMLButtonElement>('.row-retry') ??
+        rowEl.querySelector<HTMLButtonElement>('.media-select');
+      if (prevBtn) {
+        event.preventDefault();
+        prevBtn.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft' && target?.closest('.row-retry')) {
       const selectBtn = rowEl.querySelector<HTMLButtonElement>('.media-select');
       if (selectBtn) {
         event.preventDefault();
@@ -847,32 +870,34 @@
                     title="Has its own settings"
                   ></span>{/if}<FileName name={media.name} /></strong
               >
-              <span
-                class:probe-error={media.probe_status === 'failed'}
-                title={probeError || undefined}
-                >{media.probe_status === 'pending'
-                  ? 'Preparing preview…'
-                  : media.probe_status === 'failed'
-                    ? probeError
+              {#if media.probe_status === 'failed'}<span
+                  class="queue-state failed probe-error row-badge"
+                  title={probeError || plainFailureReason(media.error) || undefined}
+                  ><Icon name="alert" size={12} />Can't open</span
+                >{:else}<span
+                  >{media.probe_status === 'pending'
+                    ? 'Preparing preview…'
                     : media.width
                       ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatDuration(media.duration_seconds)}` : ` · ${((media.width * media.height) / 1_000_000).toFixed(1)} MP`}`
                       : 'Preparing preview…'}</span
-              >
+                >{/if}
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
               {#if !inflight.has(media.id) && state.failed}<small
-                  class="queue-state failed"
+                  class="queue-state failed row-badge"
                   title={jobFailureSentence(state.failed.error_code, { name: media.name }) ||
                     plainFailureReason(state.failed.error) ||
                     undefined}
-                  >{state.failed.chained_from && state.failed.error === CHAINED_EDIT_FAILED
+                  ><Icon name="alert" size={12} />{state.failed.chained_from &&
+                  state.failed.error === CHAINED_EDIT_FAILED
                     ? CHAINED_EDIT_FAILED
-                    : 'Could not finish'}</small
+                    : 'Failed'}</small
                 >{#if state.chainedFailed}<small
-                    class="queue-state failed"
+                    class="queue-state failed row-badge"
                     title={plainFailureReason(state.chainedFailed.error) || CHAINED_EDIT_FAILED}
-                    >{state.chainedFailed.error === CHAINED_EDIT_FAILED
+                    ><Icon name="alert" size={12} />{state.chainedFailed.error ===
+                    CHAINED_EDIT_FAILED
                       ? CHAINED_EDIT_FAILED
-                      : 'Could not finish'}</small
+                      : 'Failed'}</small
                   >{/if}{:else if !inflight.has(media.id) && state.interrupted}<small
                   class="queue-state"
                   title={interruptedReason(state.interrupted.error)}>Interrupted</small
@@ -895,6 +920,16 @@
                 >{/if}
             </div>
           </button>
+          {#if !inflight.has(media.id) && state.failed && retryJob && !benchmarkRunning && isRetryableQueueFailure(state.failed)}<button
+              type="button"
+              class="link-button row-retry"
+              tabindex="-1"
+              title={`Try ${media.name} again`}
+              onclick={(event) => {
+                event.stopPropagation();
+                if (state.failed) void retryJob(state.failed.id);
+              }}>Try again</button
+            >{/if}
           <button
             type="button"
             class="remove"

@@ -31,7 +31,7 @@
     optionLabel,
   } from './lib/hardwareRoutes';
   import { tabFromKey } from './lib/keyboard';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { privacyCopy } from './lib/privacyCopy';
@@ -223,10 +223,6 @@
     if (!movingModels) onClose();
   }
 
-  function closeFromBackdrop(event: MouseEvent): void {
-    if (!movingModels && event.target === event.currentTarget) onClose();
-  }
-
   async function selectSection(next: SettingsSection): Promise<void> {
     if (section === next) return;
     section = next;
@@ -285,1190 +281,1175 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-<div class="modal-backdrop settings-backdrop" role="presentation" on:click={closeFromBackdrop}>
-  <div
-    class="sheet settings-sheet"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="settings-title"
-    tabindex="-1"
-    use:modal={requestClose}
-  >
-    <header class="sheet-head">
-      <h2 id="settings-title">{$t('settings.title')}</h2>
-    </header>
+<Dialog
+  variant="sheet"
+  backdropClass="settings-backdrop"
+  dialogClass="settings-sheet"
+  title={$t('settings.title')}
+  titleId="settings-title"
+  showCloseButton
+  closeLabel={$t('settings.close')}
+  closeOnScrim
+  canClose={!movingModels}
+  onClose={requestClose}
+>
+  <div class="settings-body">
+    <div
+      class="rail settings-rail"
+      role="tablist"
+      aria-orientation="vertical"
+      aria-label={$t('settings.sectionsAria')}
+    >
+      {#each sections as item, index}
+        <button
+          type="button"
+          class="rail-item"
+          class:active={section === item.id}
+          id={`settings-tab-${item.id}`}
+          role="tab"
+          aria-selected={section === item.id}
+          aria-controls={`settings-panel-${item.id}`}
+          tabindex={section === item.id ? 0 : -1}
+          data-autofocus={section === item.id && !focusTarget ? '' : undefined}
+          bind:this={tabButtons[index]}
+          on:click={() => void selectSection(item.id)}
+          on:keydown={(event) => void onTabKeydown(event, index)}>{item.label}</button
+        >
+      {/each}
+    </div>
 
-    <div class="settings-body">
-      <div
-        class="rail settings-rail"
-        role="tablist"
-        aria-orientation="vertical"
-        aria-label={$t('settings.sectionsAria')}
-      >
-        {#each sections as item, index}
-          <button
-            type="button"
-            class="rail-item"
-            class:active={section === item.id}
-            id={`settings-tab-${item.id}`}
-            role="tab"
-            aria-selected={section === item.id}
-            aria-controls={`settings-panel-${item.id}`}
-            tabindex={section === item.id ? 0 : -1}
-            data-autofocus={section === item.id && !focusTarget ? '' : undefined}
-            bind:this={tabButtons[index]}
-            on:click={() => void selectSection(item.id)}
-            on:keydown={(event) => void onTabKeydown(event, index)}>{item.label}</button
-          >
-        {/each}
-      </div>
+    <div
+      class="settings-panel"
+      bind:this={panelEl}
+      id={`settings-panel-${section}`}
+      role="tabpanel"
+      aria-labelledby={`settings-tab-${section}`}
+    >
+      {#if settingsLocked}
+        <p class="settings-lock-note" id="settings-lock-note" role="status">
+          {$t('settings.lockNote')}
+        </p>
+      {/if}
 
-      <div
-        class="settings-panel"
-        bind:this={panelEl}
-        id={`settings-panel-${section}`}
-        role="tabpanel"
-        aria-labelledby={`settings-tab-${section}`}
-      >
-        {#if settingsLocked}
-          <p class="settings-lock-note" id="settings-lock-note" role="status">
-            {$t('settings.lockNote')}
-          </p>
+      {#if section === 'general'}
+        <h3 class="settings-section-heading">{$t('settings.section.general')}</h3>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-language"
+              >{$t('settings.general.language.label')}</label
+            >
+            <p class="setting-desc" id="settings-language-desc">
+              {$t('settings.general.language.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-language"
+              aria-describedby="settings-language-desc"
+              value={languageValue}
+              on:change={onLanguageChange}
+            >
+              <option value="system">{$t('settings.general.language.system')}</option>
+              {#each languageOptions as option (option.id)}
+                <option value={option.id}>{option.nativeName}</option>
+              {/each}
+              {#if pseudoAvailable}
+                <option value="pseudo">Pseudo [Þšëüðö]</option>
+              {/if}
+            </select>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-menu-bar"
+              >{isMac
+                ? $t('settings.general.menuBar.labelMac')
+                : $t('settings.general.menuBar.labelTray')}</label
+            >
+            <p class="setting-desc" id="settings-menu-bar-desc">
+              {$t('settings.general.menuBar.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-menu-bar"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-menu-bar-desc"
+            checked={menuBarOn}
+            on:change={(event) => setPreference('show_in_menu_bar', event.currentTarget.checked)}
+          />
+        </div>
+
+        {#if isMac}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-menu-bar-mono"
+                >{$t('settings.general.menuBarMono.label')}</label
+              >
+              <p class="setting-desc" id="settings-menu-bar-mono-desc">
+                {$t('settings.general.menuBarMono.desc')}
+              </p>
+            </div>
+            <input
+              id="settings-menu-bar-mono"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-menu-bar-mono-desc"
+              disabled={!menuBarOn}
+              checked={settings.menu_bar_icon_monochrome ?? true}
+              on:change={(event) =>
+                setPreference('menu_bar_icon_monochrome', event.currentTarget.checked)}
+            />
+          </div>
         {/if}
 
-        {#if section === 'general'}
-          <h3 class="settings-section-heading">{$t('settings.section.general')}</h3>
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-language"
-                >{$t('settings.general.language.label')}</label
-              >
-              <p class="setting-desc" id="settings-language-desc">
-                {$t('settings.general.language.desc')}
-              </p>
-            </div>
-            <div class="setting-control">
-              <select
-                id="settings-language"
-                aria-describedby="settings-language-desc"
-                value={languageValue}
-                on:change={onLanguageChange}
-              >
-                <option value="system">{$t('settings.general.language.system')}</option>
-                {#each languageOptions as option (option.id)}
-                  <option value={option.id}>{option.nativeName}</option>
-                {/each}
-                {#if pseudoAvailable}
-                  <option value="pseudo">Pseudo [Þšëüðö]</option>
-                {/if}
-              </select>
-            </div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-notify-finish"
+              >{$t('settings.general.notifyFinish.label')}</label
+            >
+            <p class="setting-desc" id="settings-notify-finish-desc">
+              {$t('settings.general.notifyFinish.desc')}
+            </p>
           </div>
+          <input
+            id="settings-notify-finish"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-notify-finish-desc"
+            checked={notifyOn}
+            on:change={(event) => setPreference('notify_on_finish', event.currentTarget.checked)}
+          />
+        </div>
 
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-menu-bar"
-                >{isMac
-                  ? $t('settings.general.menuBar.labelMac')
-                  : $t('settings.general.menuBar.labelTray')}</label
-              >
-              <p class="setting-desc" id="settings-menu-bar-desc">
-                {$t('settings.general.menuBar.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-menu-bar"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-menu-bar-desc"
-              checked={menuBarOn}
-              on:change={(event) => setPreference('show_in_menu_bar', event.currentTarget.checked)}
-            />
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-completion-sound"
+              >{$t('settings.general.completionSound.label')}</label
+            >
+            <p class="setting-desc" id="settings-completion-sound-desc">
+              {notifyOn
+                ? $t('settings.general.completionSound.descOn')
+                : $t('settings.general.completionSound.descOff')}
+            </p>
           </div>
+          <input
+            id="settings-completion-sound"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-completion-sound-desc"
+            disabled={!notifyOn}
+            checked={settings.completion_sound ?? false}
+            on:change={(event) => setPreference('completion_sound', event.currentTarget.checked)}
+          />
+        </div>
 
-          {#if isMac}
-            <div class="setting-row">
-              <div class="setting-copy">
-                <label class="setting-label" for="settings-menu-bar-mono"
-                  >{$t('settings.general.menuBarMono.label')}</label
-                >
-                <p class="setting-desc" id="settings-menu-bar-mono-desc">
-                  {$t('settings.general.menuBarMono.desc')}
-                </p>
-              </div>
-              <input
-                id="settings-menu-bar-mono"
-                class="switch"
-                type="checkbox"
-                role="switch"
-                aria-describedby="settings-menu-bar-mono-desc"
-                disabled={!menuBarOn}
-                checked={settings.menu_bar_icon_monochrome ?? true}
-                on:change={(event) =>
-                  setPreference('menu_bar_icon_monochrome', event.currentTarget.checked)}
-              />
-            </div>
-          {/if}
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-notify-finish"
-                >{$t('settings.general.notifyFinish.label')}</label
-              >
-              <p class="setting-desc" id="settings-notify-finish-desc">
-                {$t('settings.general.notifyFinish.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-notify-finish"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-notify-finish-desc"
-              checked={notifyOn}
-              on:change={(event) => setPreference('notify_on_finish', event.currentTarget.checked)}
-            />
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-auto-content"
+              >{$t('settings.general.autoDetectContent.label')}</label
+            >
+            <p class="setting-desc" id="settings-auto-content-desc">
+              {$t('settings.general.autoDetectContent.desc')}
+            </p>
           </div>
+          <input
+            id="settings-auto-content"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-auto-content-desc"
+            checked={settings.auto_detect_content ?? true}
+            on:change={(event) => setPreference('auto_detect_content', event.currentTarget.checked)}
+          />
+        </div>
 
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-completion-sound"
-                >{$t('settings.general.completionSound.label')}</label
-              >
-              <p class="setting-desc" id="settings-completion-sound-desc">
-                {notifyOn
-                  ? $t('settings.general.completionSound.descOn')
-                  : $t('settings.general.completionSound.descOff')}
-              </p>
-            </div>
-            <input
-              id="settings-completion-sound"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-completion-sound-desc"
-              disabled={!notifyOn}
-              checked={settings.completion_sound ?? false}
-              on:change={(event) => setPreference('completion_sound', event.currentTarget.checked)}
-            />
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-preserve-metadata"
+              >{$t('settings.general.preserveMetadata.label')}</label
+            >
+            <p class="setting-desc" id="settings-preserve-metadata-desc">
+              {$t('settings.general.preserveMetadata.desc')}
+            </p>
           </div>
+          <input
+            id="settings-preserve-metadata"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby={lockDescribed('settings-preserve-metadata-desc')}
+            disabled={settingsLocked}
+            checked={settings.preserve_metadata}
+            on:change={(event) =>
+              updateSettings({ preserve_metadata: event.currentTarget.checked })}
+          />
+        </div>
 
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-auto-content"
-                >{$t('settings.general.autoDetectContent.label')}</label
-              >
-              <p class="setting-desc" id="settings-auto-content-desc">
-                {$t('settings.general.autoDetectContent.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-auto-content"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-auto-content-desc"
-              checked={settings.auto_detect_content ?? true}
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-open-output-finish"
+              >{$t('settings.general.openOutputOnFinish.label', { fileManager })}</label
+            >
+            <p class="setting-desc" id="settings-open-output-finish-desc">
+              {$t('settings.general.openOutputOnFinish.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-open-output-finish"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-open-output-finish-desc"
+            checked={settings.open_output_on_finish ?? false}
+            on:change={(event) =>
+              setPreference('open_output_on_finish', event.currentTarget.checked)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-live-preview"
+              >{$t('settings.general.livePreview.label')}</label
+            >
+            <p class="setting-desc" id="settings-live-preview-desc">
+              {$t('settings.general.livePreview.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-live-preview"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby={lockDescribed('settings-live-preview-desc')}
+            disabled={settingsLocked}
+            checked={settings.enable_live_preview}
+            on:change={(event) =>
+              updateSettings({ enable_live_preview: event.currentTarget.checked })}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-preview-patch"
+              >{$t('settings.general.previewPatch.label')}</label
+            >
+            <p class="setting-desc" id="settings-preview-patch-desc">
+              {$t('settings.general.previewPatch.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <!-- A stored `off` reads as When I click and `live` as Automatic: the window
+                 writes them once at start, and until then it shows what they now mean. -->
+            <select
+              id="settings-preview-patch"
+              aria-describedby="settings-preview-patch-desc"
+              value={settings.preview_patch === 'manual' || settings.preview_patch === 'off'
+                ? 'manual'
+                : 'auto'}
               on:change={(event) =>
-                setPreference('auto_detect_content', event.currentTarget.checked)}
-            />
+                setPreference(
+                  'preview_patch',
+                  event.currentTarget.value as NonNullable<UiSettings['preview_patch']>,
+                )}
+            >
+              <option value="auto">{$t('settings.general.previewPatch.auto')}</option>
+              <option value="manual">{$t('settings.general.previewPatch.manual')}</option>
+            </select>
           </div>
+        </div>
 
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-preserve-metadata"
-                >{$t('settings.general.preserveMetadata.label')}</label
-              >
-              <p class="setting-desc" id="settings-preserve-metadata-desc">
-                {$t('settings.general.preserveMetadata.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-preserve-metadata"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby={lockDescribed('settings-preserve-metadata-desc')}
-              disabled={settingsLocked}
-              checked={settings.preserve_metadata}
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-stopped-job-result"
+              >{$t('settings.general.stoppedJob.label')}</label
+            >
+            <p class="setting-desc" id="settings-stopped-job-result-desc">
+              {$t('settings.general.stoppedJob.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-stopped-job-result"
+              aria-describedby="settings-stopped-job-result-desc"
+              value={settings.stopped_job_result ?? 'ask'}
               on:change={(event) =>
-                updateSettings({ preserve_metadata: event.currentTarget.checked })}
-            />
+                setPreference(
+                  'stopped_job_result',
+                  event.currentTarget.value as NonNullable<UiSettings['stopped_job_result']>,
+                )}
+            >
+              <option value="ask">{$t('settings.general.stoppedJob.ask')}</option>
+              <option value="keep">{$t('settings.general.stoppedJob.keep')}</option>
+              <option value="discard">{$t('settings.general.stoppedJob.discard')}</option>
+            </select>
           </div>
+        </div>
 
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-open-output-finish"
-                >{$t('settings.general.openOutputOnFinish.label', { fileManager })}</label
-              >
-              <p class="setting-desc" id="settings-open-output-finish-desc">
-                {$t('settings.general.openOutputOnFinish.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-open-output-finish"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-open-output-finish-desc"
-              checked={settings.open_output_on_finish ?? false}
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-folder-frames"
+              >{$t('settings.general.folderFrames.label')}</label
+            >
+            <p class="setting-desc" id="settings-folder-frames-desc">
+              {$t('settings.general.folderFrames.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-folder-frames"
+              aria-describedby="settings-folder-frames-desc"
+              value={settings.folder_frames ?? 'ask'}
               on:change={(event) =>
-                setPreference('open_output_on_finish', event.currentTarget.checked)}
-            />
+                setPreference(
+                  'folder_frames',
+                  event.currentTarget.value as NonNullable<UiSettings['folder_frames']>,
+                )}
+            >
+              <option value="ask">{$t('settings.general.folderFrames.ask')}</option>
+              <option value="sequence">{$t('settings.general.folderFrames.sequence')}</option>
+              <option value="photos">{$t('settings.general.folderFrames.photos')}</option>
+            </select>
           </div>
+        </div>
 
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="setting-label" id="settings-integrations-label"
+              >{$t('settings.general.integrations.label')}</span
+            >
+            <p class="setting-desc" id="settings-integrations-desc">
+              {$t('settings.general.integrations.desc')}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="button"
+            aria-describedby="settings-integrations-desc"
+            on:click={onOpenIntegrations}>{$t('settings.general.integrations.manage')}</button
+          >
+        </div>
+
+        {#if showLinuxMenuRow}
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-live-preview"
-                >{$t('settings.general.livePreview.label')}</label
+              <span class="setting-label" id="settings-linux-menu-label"
+                >{$t('settings.general.linuxMenu.label')}</span
               >
-              <p class="setting-desc" id="settings-live-preview-desc">
-                {$t('settings.general.livePreview.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-live-preview"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby={lockDescribed('settings-live-preview-desc')}
-              disabled={settingsLocked}
-              checked={settings.enable_live_preview}
-              on:change={(event) =>
-                updateSettings({ enable_live_preview: event.currentTarget.checked })}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-preview-patch"
-                >{$t('settings.general.previewPatch.label')}</label
-              >
-              <p class="setting-desc" id="settings-preview-patch-desc">
-                {$t('settings.general.previewPatch.desc')}
-              </p>
-            </div>
-            <div class="setting-control">
-              <!-- A stored `off` reads as When I click and `live` as Automatic: the window
-                   writes them once at start, and until then it shows what they now mean. -->
-              <select
-                id="settings-preview-patch"
-                aria-describedby="settings-preview-patch-desc"
-                value={settings.preview_patch === 'manual' || settings.preview_patch === 'off'
-                  ? 'manual'
-                  : 'auto'}
-                on:change={(event) =>
-                  setPreference(
-                    'preview_patch',
-                    event.currentTarget.value as NonNullable<UiSettings['preview_patch']>,
-                  )}
-              >
-                <option value="auto">{$t('settings.general.previewPatch.auto')}</option>
-                <option value="manual">{$t('settings.general.previewPatch.manual')}</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-stopped-job-result"
-                >{$t('settings.general.stoppedJob.label')}</label
-              >
-              <p class="setting-desc" id="settings-stopped-job-result-desc">
-                {$t('settings.general.stoppedJob.desc')}
-              </p>
-            </div>
-            <div class="setting-control">
-              <select
-                id="settings-stopped-job-result"
-                aria-describedby="settings-stopped-job-result-desc"
-                value={settings.stopped_job_result ?? 'ask'}
-                on:change={(event) =>
-                  setPreference(
-                    'stopped_job_result',
-                    event.currentTarget.value as NonNullable<UiSettings['stopped_job_result']>,
-                  )}
-              >
-                <option value="ask">{$t('settings.general.stoppedJob.ask')}</option>
-                <option value="keep">{$t('settings.general.stoppedJob.keep')}</option>
-                <option value="discard">{$t('settings.general.stoppedJob.discard')}</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-folder-frames"
-                >{$t('settings.general.folderFrames.label')}</label
-              >
-              <p class="setting-desc" id="settings-folder-frames-desc">
-                {$t('settings.general.folderFrames.desc')}
-              </p>
-            </div>
-            <div class="setting-control">
-              <select
-                id="settings-folder-frames"
-                aria-describedby="settings-folder-frames-desc"
-                value={settings.folder_frames ?? 'ask'}
-                on:change={(event) =>
-                  setPreference(
-                    'folder_frames',
-                    event.currentTarget.value as NonNullable<UiSettings['folder_frames']>,
-                  )}
-              >
-                <option value="ask">{$t('settings.general.folderFrames.ask')}</option>
-                <option value="sequence">{$t('settings.general.folderFrames.sequence')}</option>
-                <option value="photos">{$t('settings.general.folderFrames.photos')}</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="setting-label" id="settings-integrations-label"
-                >{$t('settings.general.integrations.label')}</span
-              >
-              <p class="setting-desc" id="settings-integrations-desc">
-                {$t('settings.general.integrations.desc')}
+              <p class="setting-desc" id="settings-linux-menu-desc">
+                {$t('settings.general.linuxMenu.desc')}
               </p>
             </div>
             <button
               type="button"
               class="button"
-              aria-describedby="settings-integrations-desc"
-              on:click={onOpenIntegrations}>{$t('settings.general.integrations.manage')}</button
+              aria-describedby="settings-linux-menu-desc"
+              disabled={linuxMenuBusy}
+              on:click={() =>
+                void (linuxMenuInstalled ? onUninstallLinuxMenu() : onInstallLinuxMenu())}
+              >{linuxMenuInstalled
+                ? $t('settings.general.linuxMenu.remove')
+                : $t('settings.general.linuxMenu.add')}</button
             >
           </div>
+        {/if}
+      {:else if section === 'appearance'}
+        <h3 class="settings-section-heading">{$t('settings.section.appearance')}</h3>
+        <div class="setting-block settings-block">
+          <span class="setting-label" id="settings-theme-heading"
+            >{$t('settings.appearance.theme.label')}</span
+          >
+          <p class="setting-desc" id="settings-theme-desc">
+            {$t('settings.appearance.theme.desc')}
+          </p>
+          <ThemePicker
+            appearance={settings.appearance}
+            colourBlind={settings.colour_blind_palette}
+            labelledBy="settings-theme-heading"
+            on:choose={(event) => setPreference('appearance', event.detail)}
+          />
+        </div>
 
-          {#if showLinuxMenuRow}
-            <div class="setting-row">
-              <div class="setting-copy">
-                <span class="setting-label" id="settings-linux-menu-label"
-                  >{$t('settings.general.linuxMenu.label')}</span
-                >
-                <p class="setting-desc" id="settings-linux-menu-desc">
-                  {$t('settings.general.linuxMenu.desc')}
-                </p>
-              </div>
-              <button
-                type="button"
-                class="button"
-                aria-describedby="settings-linux-menu-desc"
-                disabled={linuxMenuBusy}
-                on:click={() =>
-                  void (linuxMenuInstalled ? onUninstallLinuxMenu() : onInstallLinuxMenu())}
-                >{linuxMenuInstalled
-                  ? $t('settings.general.linuxMenu.remove')
-                  : $t('settings.general.linuxMenu.add')}</button
+        {#if settings.appearance === 'christmas'}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-festive-snow"
+                >{$t('settings.appearance.festiveSnow.label')}</label
               >
+              <p class="setting-desc" id="settings-festive-snow-desc">
+                {$t('settings.appearance.festiveSnow.desc')}
+              </p>
             </div>
-          {/if}
-        {:else if section === 'appearance'}
-          <h3 class="settings-section-heading">{$t('settings.section.appearance')}</h3>
-          <div class="setting-block settings-block">
-            <span class="setting-label" id="settings-theme-heading"
-              >{$t('settings.appearance.theme.label')}</span
+            <input
+              id="settings-festive-snow"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-festive-snow-desc"
+              checked={settings.festive_snow ?? true}
+              on:change={(event) => setPreference('festive_snow', event.currentTarget.checked)}
+            />
+          </div>
+        {/if}
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-colour-blind"
+              >{$t('settings.appearance.colourBlind.label')}</label
             >
-            <p class="setting-desc" id="settings-theme-desc">
-              {$t('settings.appearance.theme.desc')}
+            <p class="setting-desc" id="settings-colour-blind-desc">
+              {$t('settings.appearance.colourBlind.desc')}
             </p>
-            <ThemePicker
-              appearance={settings.appearance}
-              colourBlind={settings.colour_blind_palette}
-              labelledBy="settings-theme-heading"
-              on:choose={(event) => setPreference('appearance', event.detail)}
-            />
           </div>
+          <input
+            id="settings-colour-blind"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-colour-blind-desc"
+            checked={settings.colour_blind_palette}
+            on:change={(event) =>
+              setPreference('colour_blind_palette', event.currentTarget.checked)}
+          />
+        </div>
 
-          {#if settings.appearance === 'christmas'}
-            <div class="setting-row">
-              <div class="setting-copy">
-                <label class="setting-label" for="settings-festive-snow"
-                  >{$t('settings.appearance.festiveSnow.label')}</label
-                >
-                <p class="setting-desc" id="settings-festive-snow-desc">
-                  {$t('settings.appearance.festiveSnow.desc')}
-                </p>
-              </div>
-              <input
-                id="settings-festive-snow"
-                class="switch"
-                type="checkbox"
-                role="switch"
-                aria-describedby="settings-festive-snow-desc"
-                checked={settings.festive_snow ?? true}
-                on:change={(event) => setPreference('festive_snow', event.currentTarget.checked)}
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-contrast"
+              >{$t('settings.appearance.contrast.label')}</label
+            >
+            <p class="setting-desc" id="settings-contrast-desc">
+              {$t('settings.appearance.contrast.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-contrast"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-contrast-desc"
+            checked={settings.contrast === 'high'}
+            on:change={(event) =>
+              setPreference('contrast', event.currentTarget.checked ? 'high' : 'system')}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-accent"
+              >{$t('settings.appearance.accent.label')}</label
+            >
+            <p class="setting-desc" id="settings-accent-desc">
+              {$t('settings.appearance.accent.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-accent"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-accent-desc"
+            checked={(settings.accent ?? 'system') === 'system'}
+            on:change={(event) =>
+              setPreference('accent', event.currentTarget.checked ? 'system' : 'localsr')}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-interface-scale"
+              >{$t('settings.appearance.scale.label')}</label
+            >
+            <p class="setting-desc" id="settings-interface-scale-desc">
+              {$t('settings.appearance.scale.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-interface-scale"
+              aria-describedby="settings-interface-scale-desc"
+              value={String(settings.interface_scale)}
+              on:change={(event) =>
+                setPreference(
+                  'interface_scale',
+                  Number(event.currentTarget.value) as UiSettings['interface_scale'],
+                )}
+            >
+              <option value="100">100%</option>
+              <option value="110">110%</option>
+              <option value="125">125%</option>
+              <option value="150">150%</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-interface-font"
+              >{$t('settings.appearance.font.label')}</label
+            >
+            <p class="setting-desc" id="settings-interface-font-desc">
+              {$t('settings.appearance.font.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-interface-font"
+              aria-describedby="settings-interface-font-desc"
+              value={settings.interface_font ?? 'plex'}
+              on:change={(event) =>
+                setPreference(
+                  'interface_font',
+                  event.currentTarget.value as NonNullable<UiSettings['interface_font']>,
+                )}
+            >
+              <option value="plex">{$t('settings.appearance.font.plex')}</option>
+              <option value="legible">{$t('settings.appearance.font.legible')}</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="label-with-tip">
+              <label class="setting-label" for="settings-viewer-background"
+                >{$t('settings.appearance.viewerBackground.label')}</label
+              >
+              <HelpTip
+                label={$t('settings.appearance.viewerBackground.label')}
+                text={$t('settings.appearance.viewerBackground.tip')}
               />
-            </div>
-          {/if}
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-colour-blind"
-                >{$t('settings.appearance.colourBlind.label')}</label
-              >
-              <p class="setting-desc" id="settings-colour-blind-desc">
-                {$t('settings.appearance.colourBlind.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-colour-blind"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-colour-blind-desc"
-              checked={settings.colour_blind_palette}
+            </span>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-viewer-background"
+              value={settings.viewer_background ?? 'checker'}
               on:change={(event) =>
-                setPreference('colour_blind_palette', event.currentTarget.checked)}
-            />
+                setPreference('viewer_background', event.currentTarget.value as ViewerBackground)}
+            >
+              {#each VIEWER_BACKGROUNDS as option}
+                <option value={option.id}>{backgroundLabel(option.id, $t)}</option>
+              {/each}
+            </select>
           </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-contrast"
-                >{$t('settings.appearance.contrast.label')}</label
-              >
-              <p class="setting-desc" id="settings-contrast-desc">
-                {$t('settings.appearance.contrast.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-contrast"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-contrast-desc"
-              checked={settings.contrast === 'high'}
-              on:change={(event) =>
-                setPreference('contrast', event.currentTarget.checked ? 'high' : 'system')}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-accent"
-                >{$t('settings.appearance.accent.label')}</label
-              >
-              <p class="setting-desc" id="settings-accent-desc">
-                {$t('settings.appearance.accent.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-accent"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-accent-desc"
-              checked={(settings.accent ?? 'system') === 'system'}
-              on:change={(event) =>
-                setPreference('accent', event.currentTarget.checked ? 'system' : 'localsr')}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-interface-scale"
-                >{$t('settings.appearance.scale.label')}</label
-              >
-              <p class="setting-desc" id="settings-interface-scale-desc">
-                {$t('settings.appearance.scale.desc')}
-              </p>
-            </div>
-            <div class="setting-control">
-              <select
-                id="settings-interface-scale"
-                aria-describedby="settings-interface-scale-desc"
-                value={String(settings.interface_scale)}
-                on:change={(event) =>
-                  setPreference(
-                    'interface_scale',
-                    Number(event.currentTarget.value) as UiSettings['interface_scale'],
-                  )}
-              >
-                <option value="100">100%</option>
-                <option value="110">110%</option>
-                <option value="125">125%</option>
-                <option value="150">150%</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-interface-font"
-                >{$t('settings.appearance.font.label')}</label
-              >
-              <p class="setting-desc" id="settings-interface-font-desc">
-                {$t('settings.appearance.font.desc')}
-              </p>
-            </div>
-            <div class="setting-control">
-              <select
-                id="settings-interface-font"
-                aria-describedby="settings-interface-font-desc"
-                value={settings.interface_font ?? 'plex'}
-                on:change={(event) =>
-                  setPreference(
-                    'interface_font',
-                    event.currentTarget.value as NonNullable<UiSettings['interface_font']>,
-                  )}
-              >
-                <option value="plex">{$t('settings.appearance.font.plex')}</option>
-                <option value="legible">{$t('settings.appearance.font.legible')}</option>
-              </select>
-            </div>
-          </div>
-
+        </div>
+      {:else if section === 'performance'}
+        <h3 class="settings-section-heading">{$t('settings.section.performance')}</h3>
+        <div class="setting-block settings-block">
           <div class="setting-row">
             <div class="setting-copy">
               <span class="label-with-tip">
-                <label class="setting-label" for="settings-viewer-background"
-                  >{$t('settings.appearance.viewerBackground.label')}</label
+                <label class="setting-label" for="settings-device"
+                  >{$t('settings.performance.hardware.label')}</label
                 >
-                <HelpTip
-                  label={$t('settings.appearance.viewerBackground.label')}
-                  text={$t('settings.appearance.viewerBackground.tip')}
-                />
+                <HelpTip label={$t('settings.performance.hardware.label')} text={hardwareHelpTip} />
               </span>
+              <p class="setting-desc" id="settings-hardware-desc">
+                {$t('settings.performance.hardware.desc')}
+              </p>
             </div>
             <div class="setting-control">
               <select
-                id="settings-viewer-background"
-                value={settings.viewer_background ?? 'checker'}
-                on:change={(event) =>
-                  setPreference('viewer_background', event.currentTarget.value as ViewerBackground)}
+                id="settings-device"
+                title={optionLabel(hardwareGroups, hardwareValue) || undefined}
+                aria-describedby={lockDescribed('settings-hardware-desc')}
+                disabled={settingsLocked}
+                data-autofocus={focusTarget === 'hardware' ? '' : undefined}
+                value={hardwareValue}
+                on:change={(event) => {
+                  devicePickedManually = true;
+                  updateSettings(hardwarePatch(event.currentTarget.value));
+                }}
               >
-                {#each VIEWER_BACKGROUNDS as option}
-                  <option value={option.id}>{backgroundLabel(option.id, $t)}</option>
+                {#each hardwareGroups as group}
+                  {#if group.options.length > 1}
+                    <optgroup label={group.name}>
+                      {#each group.options as option}
+                        <option value={option.id}>{option.label}</option>
+                      {/each}
+                    </optgroup>
+                  {:else}
+                    <option value={group.options[0].id}>{group.name}</option>
+                  {/if}
                 {/each}
               </select>
+              <button
+                type="button"
+                class="button"
+                disabled={refreshing}
+                on:click={() => void refresh()}
+                >{refreshing
+                  ? $t('settings.performance.hardware.refreshing')
+                  : refreshed
+                    ? $t('settings.performance.hardware.refreshed')
+                    : $t('settings.performance.hardware.refresh')}</button
+              >
             </div>
           </div>
-        {:else if section === 'performance'}
-          <h3 class="settings-section-heading">{$t('settings.section.performance')}</h3>
-          <div class="setting-block settings-block">
-            <div class="setting-row">
-              <div class="setting-copy">
-                <span class="label-with-tip">
-                  <label class="setting-label" for="settings-device"
-                    >{$t('settings.performance.hardware.label')}</label
-                  >
-                  <HelpTip
-                    label={$t('settings.performance.hardware.label')}
-                    text={hardwareHelpTip}
-                  />
-                </span>
-                <p class="setting-desc" id="settings-hardware-desc">
-                  {$t('settings.performance.hardware.desc')}
-                </p>
-              </div>
-              <div class="setting-control">
-                <select
-                  id="settings-device"
-                  title={optionLabel(hardwareGroups, hardwareValue) || undefined}
-                  aria-describedby={lockDescribed('settings-hardware-desc')}
-                  disabled={settingsLocked}
-                  data-autofocus={focusTarget === 'hardware' ? '' : undefined}
-                  value={hardwareValue}
-                  on:change={(event) => {
-                    devicePickedManually = true;
-                    updateSettings(hardwarePatch(event.currentTarget.value));
-                  }}
-                >
-                  {#each hardwareGroups as group}
-                    {#if group.options.length > 1}
-                      <optgroup label={group.name}>
-                        {#each group.options as option}
-                          <option value={option.id}>{option.label}</option>
-                        {/each}
-                      </optgroup>
-                    {:else}
-                      <option value={group.options[0].id}>{group.name}</option>
-                    {/if}
-                  {/each}
-                </select>
-                <button
-                  type="button"
-                  class="button"
-                  disabled={refreshing}
-                  on:click={() => void refresh()}
-                  >{refreshing
-                    ? $t('settings.performance.hardware.refreshing')
-                    : refreshed
-                      ? $t('settings.performance.hardware.refreshed')
-                      : $t('settings.performance.hardware.refresh')}</button
-                >
-              </div>
-            </div>
-            {#if onnxGpu && !npuSelected}
-              <p class="settings-note">
-                {settings.device_id.startsWith('directml:')
-                  ? $t('settings.performance.hardware.directmlNote')
-                  : $t('settings.performance.hardware.openvinoNote')}
-              </p>
-            {:else if npuSelected}
-              <p class="settings-note">{npuNoteText}</p>
-            {:else if cpuFaster}
-              <p class="settings-note">{cpuFaster}</p>
-            {/if}
-          </div>
-
-          {#if engines?.supported && !engines.managed_by_store}
-            <div class="setting-row">
-              <div class="setting-copy">
-                <span class="setting-label">{$t('settings.performance.engine.label')}</span>
-                <p class="setting-desc" id="settings-engine-desc">
-                  {$t('settings.performance.engine.desc')}
-                </p>
-              </div>
-              <div class="engine-value">
-                <span class="engine-active-label">{engineDisplayName(engines.active_backend)}</span>
-                {#if armLabsBuild}
-                  <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
-                {/if}
-                <button type="button" class="link-button" on:click={onOpenEngineManager}
-                  >{$t('settings.performance.engine.change')}</button
-                >
-              </div>
-            </div>
+          {#if onnxGpu && !npuSelected}
+            <p class="settings-note">
+              {settings.device_id.startsWith('directml:')
+                ? $t('settings.performance.hardware.directmlNote')
+                : $t('settings.performance.hardware.openvinoNote')}
+            </p>
+          {:else if npuSelected}
+            <p class="settings-note">{npuNoteText}</p>
+          {:else if cpuFaster}
+            <p class="settings-note">{cpuFaster}</p>
           {/if}
+        </div>
 
+        {#if engines?.supported && !engines.managed_by_store}
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-hardware-presets"
-                >{$t('settings.performance.hardwarePresets.label')}</label
-              >
-              <p class="setting-desc" id="settings-hardware-presets-desc">
-                {$t('settings.performance.hardwarePresets.desc')}
+              <span class="setting-label">{$t('settings.performance.engine.label')}</span>
+              <p class="setting-desc" id="settings-engine-desc">
+                {$t('settings.performance.engine.desc')}
               </p>
             </div>
-            <input
-              id="settings-hardware-presets"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-hardware-presets-desc"
-              checked={settings.hardware_aware_presets ?? true}
-              on:change={(event) =>
-                setPreference('hardware_aware_presets', event.currentTarget.checked)}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-video-webgl"
-                >{$t('settings.performance.videoWebgl.label')}</label
-              >
-              <p class="setting-desc" id="settings-video-webgl-desc">
-                {$t('settings.performance.videoWebgl.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-video-webgl"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-video-webgl-desc"
-              checked={settings.video_compare_webgl ?? true}
-              on:change={(event) =>
-                setPreference('video_compare_webgl', event.currentTarget.checked)}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-safe-memory"
-                >{$t('settings.performance.safeMemory.label')}</label
-              >
-              <p class="setting-desc" id="settings-safe-memory-desc">
-                {$t('settings.performance.safeMemory.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-safe-memory"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby={lockDescribed('settings-safe-memory-desc')}
-              disabled={settingsLocked}
-              checked={settings.safe_memory}
-              on:change={(event) => updateSettings({ safe_memory: event.currentTarget.checked })}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-low-priority"
-                >{$t('settings.performance.lowPriority.label')}</label
-              >
-              <p class="setting-desc" id="settings-low-priority-desc">
-                {#if isMac}
-                  {$t('settings.performance.lowPriority.descMac')}
-                {:else if platform === 'linux'}
-                  {$t('settings.performance.lowPriority.descLinux')}
-                {:else}
-                  {$t('settings.performance.lowPriority.descOther')}
-                {/if}
-              </p>
-            </div>
-            <input
-              id="settings-low-priority"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-low-priority-desc"
-              checked={Boolean(settings.low_priority)}
-              on:change={(event) => setPreference('low_priority', event.currentTarget.checked)}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-keep-awake"
-                >{$t('settings.performance.keepAwake.label')}</label
-              >
-              <p class="setting-desc" id="settings-keep-awake-desc">
-                {$t('settings.performance.keepAwake.descLine1')}
-                <br />{$t('settings.performance.keepAwake.descLine2')}
-              </p>
-            </div>
-            <input
-              id="settings-keep-awake"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-keep-awake-desc"
-              checked={settings.keep_awake ?? true}
-              on:change={(event) => setPreference('keep_awake', event.currentTarget.checked)}
-            />
-          </div>
-        {:else if section === 'benchmark'}
-          <h3 class="settings-section-heading">{$t('settings.section.benchmark')}</h3>
-          {#if snapshot}
-            <BenchmarkPanel
-              {snapshot}
-              tileMessage={benchmarkTile}
-              renders={benchmarkRenders}
-              running={benchmarkRunning}
-              busy={benchmarkBusy}
-              blockReason={benchmarkBlockReason}
-              error={benchmarkError}
-              downloadView={benchmarkDownloadView}
-              onRun={onRunBenchmark}
-              onCancel={onCancelBenchmark}
-              onExport={onExportBenchmark}
-              onFetchLeaderboard={onFetchBenchmarkLeaderboard}
-              onSubmitLeaderboard={onSubmitBenchmarkLeaderboard}
-            />
-          {:else}
-            <div class="setting-block">
-              <div class="setting-label">{$t('settings.benchmark.fallbackLabel')}</div>
-              <p class="setting-desc">
-                {$t('settings.benchmark.fallbackDesc')}
-              </p>
-            </div>
-          {/if}
-        {:else if section === 'storage'}
-          <h3 class="settings-section-heading">{$t('settings.section.storage')}</h3>
-          {#if portable}
-            <!-- Showing the folder changes nothing, so it is not locked while a job runs. -->
-            <div class="setting-block settings-block">
-              <span class="setting-label">{$t('settings.storage.dataFolder.label')}</span>
-              <p class="setting-desc" id="settings-data-folder-desc">
-                {$t('settings.storage.dataFolder.desc')}
-              </p>
-              <div class="directory-field">
-                <button
-                  type="button"
-                  class="directory-hit"
-                  title={revealLabel}
-                  aria-label={revealLabel}
-                  aria-describedby="settings-data-folder-desc"
-                  on:click={() => void revealDataFolder()}
-                ></button>
-                <div class="directory-text">
-                  <span class="directory-path"><FileName name={portable.data_directory} /></span>
-                </div>
-                <b>{$t('settings.storage.dataFolder.reveal')}</b>
-              </div>
-              {#if portable.free_bytes !== null}
-                <p class="settings-note">
-                  {$t('settings.storage.dataFolder.freeSpace', {
-                    size: formatBytes(portable.free_bytes),
-                  })}
-                </p>
+            <div class="engine-value">
+              <span class="engine-active-label">{engineDisplayName(engines.active_backend)}</span>
+              {#if armLabsBuild}
+                <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
               {/if}
+              <button type="button" class="link-button" on:click={onOpenEngineManager}
+                >{$t('settings.performance.engine.change')}</button
+              >
             </div>
-          {/if}
+          </div>
+        {/if}
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-hardware-presets"
+              >{$t('settings.performance.hardwarePresets.label')}</label
+            >
+            <p class="setting-desc" id="settings-hardware-presets-desc">
+              {$t('settings.performance.hardwarePresets.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-hardware-presets"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-hardware-presets-desc"
+            checked={settings.hardware_aware_presets ?? true}
+            on:change={(event) =>
+              setPreference('hardware_aware_presets', event.currentTarget.checked)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-video-webgl"
+              >{$t('settings.performance.videoWebgl.label')}</label
+            >
+            <p class="setting-desc" id="settings-video-webgl-desc">
+              {$t('settings.performance.videoWebgl.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-video-webgl"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-video-webgl-desc"
+            checked={settings.video_compare_webgl ?? true}
+            on:change={(event) => setPreference('video_compare_webgl', event.currentTarget.checked)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-safe-memory"
+              >{$t('settings.performance.safeMemory.label')}</label
+            >
+            <p class="setting-desc" id="settings-safe-memory-desc">
+              {$t('settings.performance.safeMemory.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-safe-memory"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby={lockDescribed('settings-safe-memory-desc')}
+            disabled={settingsLocked}
+            checked={settings.safe_memory}
+            on:change={(event) => updateSettings({ safe_memory: event.currentTarget.checked })}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-low-priority"
+              >{$t('settings.performance.lowPriority.label')}</label
+            >
+            <p class="setting-desc" id="settings-low-priority-desc">
+              {#if isMac}
+                {$t('settings.performance.lowPriority.descMac')}
+              {:else if platform === 'linux'}
+                {$t('settings.performance.lowPriority.descLinux')}
+              {:else}
+                {$t('settings.performance.lowPriority.descOther')}
+              {/if}
+            </p>
+          </div>
+          <input
+            id="settings-low-priority"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-low-priority-desc"
+            checked={Boolean(settings.low_priority)}
+            on:change={(event) => setPreference('low_priority', event.currentTarget.checked)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-keep-awake"
+              >{$t('settings.performance.keepAwake.label')}</label
+            >
+            <p class="setting-desc" id="settings-keep-awake-desc">
+              {$t('settings.performance.keepAwake.descLine1')}
+              <br />{$t('settings.performance.keepAwake.descLine2')}
+            </p>
+          </div>
+          <input
+            id="settings-keep-awake"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-keep-awake-desc"
+            checked={settings.keep_awake ?? true}
+            on:change={(event) => setPreference('keep_awake', event.currentTarget.checked)}
+          />
+        </div>
+      {:else if section === 'benchmark'}
+        <h3 class="settings-section-heading">{$t('settings.section.benchmark')}</h3>
+        {#if snapshot}
+          <BenchmarkPanel
+            {snapshot}
+            tileMessage={benchmarkTile}
+            renders={benchmarkRenders}
+            running={benchmarkRunning}
+            busy={benchmarkBusy}
+            blockReason={benchmarkBlockReason}
+            error={benchmarkError}
+            downloadView={benchmarkDownloadView}
+            onRun={onRunBenchmark}
+            onCancel={onCancelBenchmark}
+            onExport={onExportBenchmark}
+            onFetchLeaderboard={onFetchBenchmarkLeaderboard}
+            onSubmitLeaderboard={onSubmitBenchmarkLeaderboard}
+          />
+        {:else}
+          <div class="setting-block">
+            <div class="setting-label">{$t('settings.benchmark.fallbackLabel')}</div>
+            <p class="setting-desc">
+              {$t('settings.benchmark.fallbackDesc')}
+            </p>
+          </div>
+        {/if}
+      {:else if section === 'storage'}
+        <h3 class="settings-section-heading">{$t('settings.section.storage')}</h3>
+        {#if portable}
+          <!-- Showing the folder changes nothing, so it is not locked while a job runs. -->
           <div class="setting-block settings-block">
-            <span class="setting-label">{$t('settings.storage.modelFolder.label')}</span>
-            <p class="setting-desc" id="settings-model-folder-desc">
-              {portable
-                ? $t('settings.storage.modelFolder.descPortable')
-                : $t('settings.storage.modelFolder.desc')}
+            <span class="setting-label">{$t('settings.storage.dataFolder.label')}</span>
+            <p class="setting-desc" id="settings-data-folder-desc">
+              {$t('settings.storage.dataFolder.desc')}
             </p>
             <div class="directory-field">
               <button
                 type="button"
                 class="directory-hit"
-                disabled={settingsLocked || movingModels}
-                aria-label={$t('settings.storage.modelFolder.aria', {
-                  path:
-                    settings.model_directory ||
-                    defaultModelDirectory ||
-                    $t('settings.storage.modelFolder.defaultFolder'),
-                })}
-                aria-describedby={lockDescribed('settings-model-folder-desc')}
-                on:click={() => void chooseModelFolder()}
+                title={revealLabel}
+                aria-label={revealLabel}
+                aria-describedby="settings-data-folder-desc"
+                on:click={() => void revealDataFolder()}
               ></button>
               <div class="directory-text">
-                <span
-                  class="directory-path"
-                  title={movingModels
-                    ? modelMoveProgress
-                      ? $t('settings.storage.modelFolder.movingFiles', {
-                          moved: modelMoveProgress.moved_files,
-                          count: modelMoveProgress.total_files,
-                        })
-                      : $t('settings.storage.modelFolder.movingGeneric')
-                    : settings.model_directory ||
-                      defaultModelDirectory ||
-                      $t('settings.storage.modelFolder.defaultFolder')}
-                  >{movingModels
-                    ? modelMoveProgress
-                      ? $t('settings.storage.modelFolder.movingFiles', {
-                          moved: modelMoveProgress.moved_files,
-                          count: modelMoveProgress.total_files,
-                        })
-                      : $t('settings.storage.modelFolder.movingGeneric')
-                    : settings.model_directory ||
-                      defaultModelDirectory ||
-                      $t('settings.storage.modelFolder.defaultFolder')}</span
-                >
+                <span class="directory-path"><FileName name={portable.data_directory} /></span>
               </div>
-              <b
+              <b>{$t('settings.storage.dataFolder.reveal')}</b>
+            </div>
+            {#if portable.free_bytes !== null}
+              <p class="settings-note">
+                {$t('settings.storage.dataFolder.freeSpace', {
+                  size: formatBytes(portable.free_bytes),
+                })}
+              </p>
+            {/if}
+          </div>
+        {/if}
+        <div class="setting-block settings-block">
+          <span class="setting-label">{$t('settings.storage.modelFolder.label')}</span>
+          <p class="setting-desc" id="settings-model-folder-desc">
+            {portable
+              ? $t('settings.storage.modelFolder.descPortable')
+              : $t('settings.storage.modelFolder.desc')}
+          </p>
+          <div class="directory-field">
+            <button
+              type="button"
+              class="directory-hit"
+              disabled={settingsLocked || movingModels}
+              aria-label={$t('settings.storage.modelFolder.aria', {
+                path:
+                  settings.model_directory ||
+                  defaultModelDirectory ||
+                  $t('settings.storage.modelFolder.defaultFolder'),
+              })}
+              aria-describedby={lockDescribed('settings-model-folder-desc')}
+              on:click={() => void chooseModelFolder()}
+            ></button>
+            <div class="directory-text">
+              <span
+                class="directory-path"
+                title={movingModels
+                  ? modelMoveProgress
+                    ? $t('settings.storage.modelFolder.movingFiles', {
+                        moved: modelMoveProgress.moved_files,
+                        count: modelMoveProgress.total_files,
+                      })
+                    : $t('settings.storage.modelFolder.movingGeneric')
+                  : settings.model_directory ||
+                    defaultModelDirectory ||
+                    $t('settings.storage.modelFolder.defaultFolder')}
                 >{movingModels
                   ? modelMoveProgress
-                    ? `${Math.round(modelMoveProgress.progress)}%`
-                    : '0%'
-                  : $t('common.chooseEllipsis')}</b
+                    ? $t('settings.storage.modelFolder.movingFiles', {
+                        moved: modelMoveProgress.moved_files,
+                        count: modelMoveProgress.total_files,
+                      })
+                    : $t('settings.storage.modelFolder.movingGeneric')
+                  : settings.model_directory ||
+                    defaultModelDirectory ||
+                    $t('settings.storage.modelFolder.defaultFolder')}</span
               >
             </div>
-            {#if movingModels}
-              <Progress
-                class="download-progress"
-                gap="var(--space-3)"
-                value={(modelMoveProgress?.progress ?? 0) / 100}
-                label={$t('settings.storage.modelFolder.movingProgressAria')}
-              />
-            {:else if !modelDirectoryMissing && settings.model_directory}
-              <div class="eyebrow-actions">
-                <button
-                  type="button"
-                  class="link-button"
-                  disabled={settingsLocked}
-                  on:click={() => void resetModelFolder()}
-                  >{$t('settings.storage.modelFolder.reset')}</button
-                >
-              </div>
-            {/if}
+            <b
+              >{movingModels
+                ? modelMoveProgress
+                  ? `${Math.round(modelMoveProgress.progress)}%`
+                  : '0%'
+                : $t('common.chooseEllipsis')}</b
+            >
           </div>
-
-          <div class="setting-block settings-block">
-            <span class="setting-label">{$t('settings.storage.ffmpeg.label')}</span>
-            <p class="setting-desc" id="settings-ffmpeg-desc">
-              {system
-                ? $t('settings.storage.ffmpeg.descSystem', { system: system.label })
-                : $t('settings.storage.ffmpeg.descOther')}
-            </p>
-            <div class="directory-field">
-              <button
-                id="settings-ffmpeg"
-                type="button"
-                class="directory-hit"
-                disabled={settingsLocked}
-                data-autofocus={focusTarget === 'ffmpeg' ? '' : undefined}
-                aria-label={$t('settings.storage.ffmpeg.chooseAria')}
-                aria-describedby={lockDescribed('settings-ffmpeg-desc')}
-                on:click={() => void pickFFmpeg()}
-              ></button>
-              <div class="directory-text">
-                <span class="directory-path"
-                  ><FileName
-                    name={settings.external_ffmpeg_path ||
-                      (foundFfmpeg.length
-                        ? $t('settings.storage.ffmpeg.foundAuto', { path: foundFfmpeg[0] })
-                        : $t('settings.storage.ffmpeg.notUsed'))}
-                  /></span
-                >
-              </div>
-              <b>{$t('common.chooseEllipsis')}</b>
-            </div>
+          {#if movingModels}
+            <Progress
+              class="download-progress"
+              gap="var(--space-3)"
+              value={(modelMoveProgress?.progress ?? 0) / 100}
+              label={$t('settings.storage.modelFolder.movingProgressAria')}
+            />
+          {:else if !modelDirectoryMissing && settings.model_directory}
             <div class="eyebrow-actions">
               <button
                 type="button"
-                class="button"
+                class="link-button"
                 disabled={settingsLocked}
-                on:click={() => void findFFmpeg()}
-                >{$t('settings.storage.ffmpeg.findInstalled')}</button
+                on:click={() => void resetModelFolder()}
+                >{$t('settings.storage.modelFolder.reset')}</button
               >
-              {#if settings.external_ffmpeg_path}
-                <button
-                  type="button"
-                  class="link-button"
-                  disabled={settingsLocked}
-                  on:click={() => updateSettings({ external_ffmpeg_path: '' })}
-                  >{$t('settings.storage.ffmpeg.dontUse')}</button
-                >
-              {/if}
             </div>
-            {#if ffmpegNote}
-              <p class="settings-note" role="status">{ffmpegNote}</p>
+          {/if}
+        </div>
+
+        <div class="setting-block settings-block">
+          <span class="setting-label">{$t('settings.storage.ffmpeg.label')}</span>
+          <p class="setting-desc" id="settings-ffmpeg-desc">
+            {system
+              ? $t('settings.storage.ffmpeg.descSystem', { system: system.label })
+              : $t('settings.storage.ffmpeg.descOther')}
+          </p>
+          <div class="directory-field">
+            <button
+              id="settings-ffmpeg"
+              type="button"
+              class="directory-hit"
+              disabled={settingsLocked}
+              data-autofocus={focusTarget === 'ffmpeg' ? '' : undefined}
+              aria-label={$t('settings.storage.ffmpeg.chooseAria')}
+              aria-describedby={lockDescribed('settings-ffmpeg-desc')}
+              on:click={() => void pickFFmpeg()}
+            ></button>
+            <div class="directory-text">
+              <span class="directory-path"
+                ><FileName
+                  name={settings.external_ffmpeg_path ||
+                    (foundFfmpeg.length
+                      ? $t('settings.storage.ffmpeg.foundAuto', { path: foundFfmpeg[0] })
+                      : $t('settings.storage.ffmpeg.notUsed'))}
+                /></span
+              >
+            </div>
+            <b>{$t('common.chooseEllipsis')}</b>
+          </div>
+          <div class="eyebrow-actions">
+            <button
+              type="button"
+              class="button"
+              disabled={settingsLocked}
+              on:click={() => void findFFmpeg()}
+              >{$t('settings.storage.ffmpeg.findInstalled')}</button
+            >
+            {#if settings.external_ffmpeg_path}
+              <button
+                type="button"
+                class="link-button"
+                disabled={settingsLocked}
+                on:click={() => updateSettings({ external_ffmpeg_path: '' })}
+                >{$t('settings.storage.ffmpeg.dontUse')}</button
+              >
             {/if}
+          </div>
+          {#if ffmpegNote}
+            <p class="settings-note" role="status">{ffmpegNote}</p>
+          {/if}
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="setting-label"
+              >{$t('settings.storage.cache.label', {
+                size:
+                  cacheSize === null
+                    ? $t('settings.storage.cache.unavailable')
+                    : cacheSize === 0
+                      ? '0 B'
+                      : formatBytes(cacheSize),
+              })}</span
+            >
+            <p class="setting-desc" id="settings-cache-desc">
+              {$t('settings.storage.cache.desc')}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="button"
+            aria-describedby={lockDescribed('settings-cache-desc')}
+            disabled={cacheBusy || cacheSize === null || settingsLocked}
+            on:click={() => void clearCache()}>{$t('settings.storage.cache.clear')}</button
+          >
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-auto-cache"
+              >{$t('settings.storage.autoCache.label')}</label
+            >
+            <p class="setting-desc" id="settings-auto-cache-desc">
+              {$t('settings.storage.autoCache.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-auto-cache"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-auto-cache-desc"
+            checked={settings.auto_cache_cleanup ?? true}
+            on:change={(event) => setPreference('auto_cache_cleanup', event.currentTarget.checked)}
+          />
+        </div>
+      {:else if section === 'privacy'}
+        <h3 class="settings-section-heading">
+          {storeBuild ? $t('settings.section.privacy') : $t('settings.section.privacyAndUpdates')}
+        </h3>
+        {#if !storeBuild}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <span class="label-with-tip">
+                <label class="setting-label" for="settings-check-updates"
+                  >{$t('settings.privacy.checkUpdates.label')}</label
+                >
+                <HelpTip
+                  label={$t('settings.privacy.checkUpdates.label')}
+                  text={privacy.updateCheck.full}
+                />
+              </span>
+              <p class="setting-desc" id="settings-check-updates-desc">
+                {privacy.updateCheck.summary}
+              </p>
+            </div>
+            <input
+              id="settings-check-updates"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby={activeUpdateStatus.configured
+                ? 'settings-check-updates-desc'
+                : 'settings-check-updates-desc settings-no-feed'}
+              disabled={!activeUpdateStatus.configured}
+              checked={activeUpdateStatus.configured && (settings.check_updates_at_launch ?? true)}
+              on:change={(event) =>
+                setPreference('check_updates_at_launch', event.currentTarget.checked)}
+            />
           </div>
 
           <div class="setting-row">
             <div class="setting-copy">
-              <span class="setting-label"
-                >{$t('settings.storage.cache.label', {
-                  size:
-                    cacheSize === null
-                      ? $t('settings.storage.cache.unavailable')
-                      : cacheSize === 0
-                        ? '0 B'
-                        : formatBytes(cacheSize),
-                })}</span
+              <span class="label-with-tip">
+                <label class="setting-label" for="settings-anonymous-count"
+                  >{$t('settings.privacy.anonymousCount.label')}</label
+                >
+                <HelpTip
+                  label={$t('settings.privacy.anonymousCount.label')}
+                  text={privacy.anonymousCount.full}
+                />
+              </span>
+              <p class="setting-desc" id="settings-anonymous-count-desc">
+                {privacy.anonymousCount.summary}
+              </p>
+            </div>
+            <input
+              id="settings-anonymous-count"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby={activeUpdateStatus.configured
+                ? 'settings-anonymous-count-desc'
+                : 'settings-anonymous-count-desc settings-no-feed'}
+              disabled={!activeUpdateStatus.configured}
+              checked={activeUpdateStatus.configured && (settings.anonymous_update_count ?? false)}
+              on:change={(event) =>
+                setPreference('anonymous_update_count', event.currentTarget.checked)}
+            />
+          </div>
+          {#if !activeUpdateStatus.configured}
+            <p class="settings-note" id="settings-no-feed">
+              {$t('settings.privacy.noFeedNote')}
+            </p>
+          {/if}
+        {/if}
+
+        {#if !storeBuild}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-label" id="settings-software-update-label"
+                >{$t('settings.privacy.softwareUpdate.label')}</span
               >
-              <p class="setting-desc" id="settings-cache-desc">
-                {$t('settings.storage.cache.desc')}
+              <p class="setting-desc" id="settings-software-update-desc">
+                {portable
+                  ? $t('settings.privacy.softwareUpdate.descPortable')
+                  : $t('settings.privacy.softwareUpdate.descInstalled')}
               </p>
             </div>
             <button
               type="button"
               class="button"
-              aria-describedby={lockDescribed('settings-cache-desc')}
-              disabled={cacheBusy || cacheSize === null || settingsLocked}
-              on:click={() => void clearCache()}>{$t('settings.storage.cache.clear')}</button
+              aria-describedby="settings-software-update-desc"
+              on:click={onOpenUpdates}>{$t('settings.privacy.softwareUpdate.checkButton')}</button
             >
           </div>
+        {/if}
 
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-auto-cache"
-                >{$t('settings.storage.autoCache.label')}</label
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="label-with-tip">
+              <label class="setting-label" for="settings-crash-reports"
+                >{$t('settings.privacy.crashReports.label')}</label
               >
-              <p class="setting-desc" id="settings-auto-cache-desc">
-                {$t('settings.storage.autoCache.desc')}
-              </p>
-            </div>
-            <input
-              id="settings-auto-cache"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-auto-cache-desc"
-              checked={settings.auto_cache_cleanup ?? true}
-              on:change={(event) =>
-                setPreference('auto_cache_cleanup', event.currentTarget.checked)}
-            />
-          </div>
-        {:else if section === 'privacy'}
-          <h3 class="settings-section-heading">
-            {storeBuild ? $t('settings.section.privacy') : $t('settings.section.privacyAndUpdates')}
-          </h3>
-          {#if !storeBuild}
-            <div class="setting-row">
-              <div class="setting-copy">
-                <span class="label-with-tip">
-                  <label class="setting-label" for="settings-check-updates"
-                    >{$t('settings.privacy.checkUpdates.label')}</label
-                  >
-                  <HelpTip
-                    label={$t('settings.privacy.checkUpdates.label')}
-                    text={privacy.updateCheck.full}
-                  />
-                </span>
-                <p class="setting-desc" id="settings-check-updates-desc">
-                  {privacy.updateCheck.summary}
-                </p>
-              </div>
-              <input
-                id="settings-check-updates"
-                class="switch"
-                type="checkbox"
-                role="switch"
-                aria-describedby={activeUpdateStatus.configured
-                  ? 'settings-check-updates-desc'
-                  : 'settings-check-updates-desc settings-no-feed'}
-                disabled={!activeUpdateStatus.configured}
-                checked={activeUpdateStatus.configured &&
-                  (settings.check_updates_at_launch ?? true)}
-                on:change={(event) =>
-                  setPreference('check_updates_at_launch', event.currentTarget.checked)}
+              <HelpTip
+                label={$t('settings.privacy.crashReports.label')}
+                text={privacy.crashReports.full}
               />
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-copy">
-                <span class="label-with-tip">
-                  <label class="setting-label" for="settings-anonymous-count"
-                    >{$t('settings.privacy.anonymousCount.label')}</label
-                  >
-                  <HelpTip
-                    label={$t('settings.privacy.anonymousCount.label')}
-                    text={privacy.anonymousCount.full}
-                  />
-                </span>
-                <p class="setting-desc" id="settings-anonymous-count-desc">
-                  {privacy.anonymousCount.summary}
-                </p>
-              </div>
-              <input
-                id="settings-anonymous-count"
-                class="switch"
-                type="checkbox"
-                role="switch"
-                aria-describedby={activeUpdateStatus.configured
-                  ? 'settings-anonymous-count-desc'
-                  : 'settings-anonymous-count-desc settings-no-feed'}
-                disabled={!activeUpdateStatus.configured}
-                checked={activeUpdateStatus.configured &&
-                  (settings.anonymous_update_count ?? false)}
-                on:change={(event) =>
-                  setPreference('anonymous_update_count', event.currentTarget.checked)}
-              />
-            </div>
-            {#if !activeUpdateStatus.configured}
-              <p class="settings-note" id="settings-no-feed">
-                {$t('settings.privacy.noFeedNote')}
-              </p>
-            {/if}
-          {/if}
-
-          {#if !storeBuild}
-            <div class="setting-row">
-              <div class="setting-copy">
-                <span class="setting-label" id="settings-software-update-label"
-                  >{$t('settings.privacy.softwareUpdate.label')}</span
-                >
-                <p class="setting-desc" id="settings-software-update-desc">
-                  {portable
-                    ? $t('settings.privacy.softwareUpdate.descPortable')
-                    : $t('settings.privacy.softwareUpdate.descInstalled')}
-                </p>
-              </div>
-              <button
-                type="button"
-                class="button"
-                aria-describedby="settings-software-update-desc"
-                on:click={onOpenUpdates}>{$t('settings.privacy.softwareUpdate.checkButton')}</button
-              >
-            </div>
-          {/if}
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip">
-                <label class="setting-label" for="settings-crash-reports"
-                  >{$t('settings.privacy.crashReports.label')}</label
-                >
-                <HelpTip
-                  label={$t('settings.privacy.crashReports.label')}
-                  text={privacy.crashReports.full}
-                />
-              </span>
-              <p class="setting-desc" id="settings-crash-reports-desc">
-                {privacy.crashReports.summary}
-              </p>
-            </div>
-            <input
-              id="settings-crash-reports"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-crash-reports-desc"
-              checked={settings.crash_reports ?? false}
-              on:change={(event) => setPreference('crash_reports', event.currentTarget.checked)}
-            />
+            </span>
+            <p class="setting-desc" id="settings-crash-reports-desc">
+              {privacy.crashReports.summary}
+            </p>
           </div>
+          <input
+            id="settings-crash-reports"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-crash-reports-desc"
+            checked={settings.crash_reports ?? false}
+            on:change={(event) => setPreference('crash_reports', event.currentTarget.checked)}
+          />
+        </div>
 
-          {#if appVersion}
-            <div class="setting-row">
-              <div class="setting-copy">
-                <span class="setting-label">{$t('settings.privacy.version.label')}</span>
-              </div>
-              <div class="engine-value">
-                <span class="engine-active-label"
-                  >{appVersion}{#if armLabsBuild}{' '}· {$t(
-                      'settings.privacy.version.windowsArm',
-                    )}{/if}</span
-                >
-                {#if armLabsBuild}
-                  <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
-                {/if}
-              </div>
-            </div>
-          {/if}
-        {:else if section === 'labs' && labsShown}
-          <h3 class="settings-section-heading">{$t('settings.section.labs')}</h3>
+        {#if appVersion}
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-suggestions"
-                >{$t('settings.labs.suggestions.label')}</label
-              >
-              <p class="setting-desc" id="settings-suggestions-desc">
-                {$t('settings.labs.suggestions.desc')}
-              </p>
+              <span class="setting-label">{$t('settings.privacy.version.label')}</span>
             </div>
-            <input
-              id="settings-suggestions"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-label={$t('settings.labs.suggestions.label')}
-              aria-describedby="settings-suggestions-desc"
-              checked={settings.suggestions ?? false}
-              on:change={(event) => setPreference('suggestions', event.currentTarget.checked)}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
-              <label class="setting-label" for="settings-auto-recipe-open"
-                >{$t('settings.labs.autoRecipe.label')}</label
+            <div class="engine-value">
+              <span class="engine-active-label"
+                >{appVersion}{#if armLabsBuild}{' '}· {$t(
+                    'settings.privacy.version.windowsArm',
+                  )}{/if}</span
               >
-              <p class="setting-desc" id="settings-auto-recipe-open-desc">
-                {settings.suggestions
-                  ? $t('settings.labs.autoRecipe.descOn')
-                  : $t('settings.labs.autoRecipe.descOff')}
-              </p>
+              {#if armLabsBuild}
+                <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
+              {/if}
             </div>
-            <input
-              id="settings-auto-recipe-open"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-label={$t('settings.labs.autoRecipe.label')}
-              aria-describedby="settings-auto-recipe-open-desc"
-              disabled={!settings.suggestions}
-              checked={Boolean(settings.suggestions && settings.auto_recipe_on_open)}
-              on:change={(event) =>
-                setPreference('auto_recipe_on_open', event.currentTarget.checked)}
-            />
           </div>
         {/if}
-      </div>
-    </div>
+      {:else if section === 'labs' && labsShown}
+        <h3 class="settings-section-heading">{$t('settings.section.labs')}</h3>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-suggestions"
+              >{$t('settings.labs.suggestions.label')}</label
+            >
+            <p class="setting-desc" id="settings-suggestions-desc">
+              {$t('settings.labs.suggestions.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-suggestions"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-label={$t('settings.labs.suggestions.label')}
+            aria-describedby="settings-suggestions-desc"
+            checked={settings.suggestions ?? false}
+            on:change={(event) => setPreference('suggestions', event.currentTarget.checked)}
+          />
+        </div>
 
-    <div class="settings-footer">
-      {#if movingModels}
-        <span class="settings-footer-note" role="status">{$t('settings.footer.movingWait')}</span>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-auto-recipe-open"
+              >{$t('settings.labs.autoRecipe.label')}</label
+            >
+            <p class="setting-desc" id="settings-auto-recipe-open-desc">
+              {settings.suggestions
+                ? $t('settings.labs.autoRecipe.descOn')
+                : $t('settings.labs.autoRecipe.descOff')}
+            </p>
+          </div>
+          <input
+            id="settings-auto-recipe-open"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-label={$t('settings.labs.autoRecipe.label')}
+            aria-describedby="settings-auto-recipe-open-desc"
+            disabled={!settings.suggestions}
+            checked={Boolean(settings.suggestions && settings.auto_recipe_on_open)}
+            on:change={(event) => setPreference('auto_recipe_on_open', event.currentTarget.checked)}
+          />
+        </div>
       {/if}
-      <button type="button" class="button primary" disabled={movingModels} on:click={requestClose}
-        >{$t('settings.footer.done')}</button
-      >
     </div>
   </div>
-</div>
+
+  {#if movingModels}
+    <div class="settings-footer">
+      <span class="settings-footer-note" role="status">{$t('settings.footer.movingWait')}</span>
+    </div>
+  {/if}
+</Dialog>

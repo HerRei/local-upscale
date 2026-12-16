@@ -107,6 +107,53 @@ cases(
   ],
 );
 
+cases(
+  'safe memory fix offered (G-8)',
+  reasons.safeMemoryFixOffered,
+  {
+    settings: { task: 'upscale', safe_memory: false },
+    failedJobIdForRetry: 'failed',
+    lastFailureRaw: 'CUDA out of memory.',
+  },
+  [
+    ['offers on OOM upscale when safe memory is off', {}, true],
+    [
+      'offers on memory_at_start error code',
+      { lastFailureRaw: '', failedJob: { error_code: 'memory_at_start' } },
+      true,
+    ],
+    [
+      'omits when safe memory is already on',
+      { settings: { task: 'upscale', safe_memory: true } },
+      false,
+    ],
+    ['omits for edit jobs', { settings: { task: 'edit', safe_memory: false } }, false],
+    ['omits for non-memory failures', { lastFailureRaw: 'Folder is read-only.' }, false],
+  ],
+);
+
+cases(
+  'upscale at 2× fix offered (G-8)',
+  reasons.upscaleAt2xFixOffered,
+  {
+    settings: { task: 'upscale', output_scale: 4 },
+    selectedMedia: { kind: 'image' },
+    failedJobIdForRetry: 'failed',
+    lastFailureRaw: 'Out of memory while upscaling.',
+  },
+  [
+    ['offers on 4× photo OOM', {}, true],
+    [
+      'offers on WebP 16383 size limit failure',
+      { lastFailureRaw: 'Exceeds 16383 pixel limit' },
+      true,
+    ],
+    ['omits when already at 2×', { settings: { task: 'upscale', output_scale: 2 } }, false],
+    ['omits for video', { selectedMedia: { kind: 'video' } }, false],
+    ['omits for restore task', { settings: { task: 'denoise', output_scale: 4 } }, false],
+  ],
+);
+
 cases('formatted hardware note', reasons.formattedHardwareNote, { snapshot: runtime() }, [
   ['omits notes when idle', { snapshot: runtime({ hardware_note: 'The GPU slowed down.' }) }, ''],
   [

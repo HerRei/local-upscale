@@ -12,6 +12,41 @@ const FOCUSABLE =
 
 const open: HTMLElement[] = [];
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'checkbox',
+  'radio',
+  'range',
+  'button',
+  'submit',
+  'reset',
+  'hidden',
+  'file',
+  'color',
+]);
+
+/** Whether any editable text field inside a dialog currently holds non-empty typed input. */
+export function hasTypedInput(node: HTMLElement | null | undefined): boolean {
+  if (!node) return false;
+  for (const el of node.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    'input:not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly])',
+  )) {
+    if (el instanceof HTMLInputElement && NON_TEXT_INPUT_TYPES.has(el.type.toLowerCase())) {
+      continue;
+    }
+    if (el.value.trim().length > 0) return true;
+  }
+  return false;
+}
+
+/** Whether clicking the dialog scrim is allowed to dismiss this dialog (U27). */
+export function scrimDismissAllowed(
+  node: HTMLElement | null | undefined,
+  allowScrim: boolean,
+  blocked = false,
+): boolean {
+  return allowScrim && !blocked && !hasTypedInput(node);
+}
+
 export function modal(node: HTMLElement, close?: () => void) {
   let onEscape = close;
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -23,6 +58,7 @@ export function modal(node: HTMLElement, close?: () => void) {
   function onKeydown(event: KeyboardEvent): void {
     if (open[open.length - 1] !== node) return;
     if (event.key === 'Escape') {
+      if (event.defaultPrevented) return;
       event.preventDefault();
       onEscape?.();
       return;

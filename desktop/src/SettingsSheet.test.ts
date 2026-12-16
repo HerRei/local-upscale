@@ -687,7 +687,10 @@ describe('SettingsSheet', () => {
     expect(
       (screen.getByRole('button', { name: /^Model folder / }) as HTMLButtonElement).disabled,
     ).toBe(true);
-    expect((screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Close settings' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(screen.queryByRole('button', { name: /^Done$/ })).toBeNull();
     expect(screen.getByText('Wait for the model move to finish.')).toBeTruthy();
 
     api.detectExternalFFmpeg.mockRejectedValueOnce('The search was refused.');
@@ -754,7 +757,7 @@ describe('SettingsSheet', () => {
     expect(screen.queryByText('Engine')).toBeNull();
   });
 
-  it('cannot be closed by Esc, backdrop click, or Done while moving models, and resets scroll on section change', async () => {
+  it('cannot be closed by Esc, backdrop click, or close button while moving models, and resets scroll on section change', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     renderSheet({
@@ -767,9 +770,9 @@ describe('SettingsSheet', () => {
     await user.keyboard('{Escape}');
     const backdrop = document.querySelector('.settings-backdrop') as HTMLElement;
     await fireEvent.click(backdrop);
-    const done = screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement;
-    expect(done.disabled).toBe(true);
-    await user.click(done);
+    const closeBtn = screen.getByRole('button', { name: 'Close settings' }) as HTMLButtonElement;
+    expect(closeBtn.disabled).toBe(true);
+    await user.click(closeBtn);
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByText('Wait for the model move to finish.')).toBeTruthy();
 

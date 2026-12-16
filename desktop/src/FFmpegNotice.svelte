@@ -13,7 +13,7 @@
   } from './lib/api';
   import { INSTALL_COMMANDS } from './lib/ffmpeg';
   import { t } from './lib/i18n';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
 
   /** Why the notice opened: a video LocalSR cannot decode, or an H.264/HEVC export. */
   export let context: 'open' | 'export' = 'open';
@@ -111,52 +111,38 @@
       note = $t('ffmpeg.note.terminalFailed', { error: String(error) });
     }
   }
-
-  function closeFromBackdrop(event: MouseEvent): void {
-    if (event.target === event.currentTarget) onClose();
-  }
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-<div class="modal-backdrop" role="presentation" on:click={closeFromBackdrop}>
-  <div
-    class="modal ffmpeg-notice"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="ffmpeg-notice-title"
-    tabindex="-1"
-    use:modal={onClose}
-  >
-    <h2 id="ffmpeg-notice-title">{title}</h2>
-    {#if mediaNames.length}<p class="ffmpeg-files">{mediaNames.join(', ')}</p>{/if}
-    <p>
-      {#each bodyParts as part, index}{part}{#if index < bodyParts.length - 1}<code>{command}</code
-          >{/if}{/each}
-    </p>
-    <div class="ffmpeg-command">
-      <code>{command}</code>
-      <button class="button compact" on:click={copyCommand}
-        >{copied ? $t('common.copied') : $t('ffmpeg.copyCommand')}</button
-      >
-    </div>
-    {#if hintNote}<p class="ffmpeg-fineprint">{hintNote}</p>{/if}
-    <p class="ffmpeg-fineprint">{$t('ffmpeg.fineprint')}</p>
-    {#if note}<p class="ffmpeg-note" role="status">{note}</p>{/if}
-    <div class="modal-actions">
-      <button class="button" on:click={onClose}>{$t('common.notNow')}</button>
-      <button class="button" on:click={choose}>{$t('ffmpeg.action.choose')}</button>
-      <button class="button" disabled={busy} on:click={find}>{$t('ffmpeg.action.find')}</button>
-      {#if isTauri()}
-        <button class="button primary" on:click={runInTerminal}
-          >{$t('ffmpeg.action.installInTerminal')}</button
-        >
-      {:else}
-        <button
-          class="button primary"
-          on:click={() => openFfmpegDownloadPage().catch((error) => (note = String(error)))}
-          >{$t('ffmpeg.action.install')}</button
-        >
-      {/if}
-    </div>
+<Dialog dialogClass="ffmpeg-notice" titleId="ffmpeg-notice-title" closeOnScrim {onClose}>
+  <h2 id="ffmpeg-notice-title">{title}</h2>
+  {#if mediaNames.length}<p class="ffmpeg-files">{mediaNames.join(', ')}</p>{/if}
+  <p>
+    {#each bodyParts as part, index}{part}{#if index < bodyParts.length - 1}<code>{command}</code
+        >{/if}{/each}
+  </p>
+  <div class="ffmpeg-command">
+    <code>{command}</code>
+    <button class="button compact" on:click={copyCommand}
+      >{copied ? $t('common.copied') : $t('ffmpeg.copyCommand')}</button
+    >
   </div>
-</div>
+  {#if hintNote}<p class="ffmpeg-fineprint">{hintNote}</p>{/if}
+  <p class="ffmpeg-fineprint">{$t('ffmpeg.fineprint')}</p>
+  {#if note}<p class="ffmpeg-note" role="status">{note}</p>{/if}
+  <div class="modal-actions">
+    <button class="button" on:click={onClose}>{$t('common.notNow')}</button>
+    <button class="button" on:click={choose}>{$t('ffmpeg.action.choose')}</button>
+    <button class="button" disabled={busy} on:click={find}>{$t('ffmpeg.action.find')}</button>
+    {#if isTauri()}
+      <button class="button primary" on:click={runInTerminal}
+        >{$t('ffmpeg.action.installInTerminal')}</button
+      >
+    {:else}
+      <button
+        class="button primary"
+        on:click={() => openFfmpegDownloadPage().catch((error) => (note = String(error)))}
+        >{$t('ffmpeg.action.install')}</button
+      >
+    {/if}
+  </div>
+</Dialog>

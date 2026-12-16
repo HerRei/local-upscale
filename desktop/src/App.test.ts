@@ -221,6 +221,8 @@ const api = vi.hoisted(() => ({
   cancelJobs: vi.fn(async (_keepPartial?: boolean) => undefined),
   retryEngine: vi.fn(async (): Promise<void> => undefined),
   retryJobOnCpu: vi.fn(async (_jobId: string): Promise<void> => undefined),
+  retryJob: vi.fn(async (_jobId: string): Promise<void> => undefined),
+  retryJobWith: vi.fn(async (_jobId: string, _options: unknown): Promise<void> => undefined),
   startBenchmark: vi.fn(async () => undefined),
   exportBenchmark: vi.fn(async () => true),
   fetchBenchmarkLeaderboard: vi.fn(async () => ({
@@ -1919,6 +1921,7 @@ beforeEach(() => {
   api.approveUntrustedLaunchRequest.mockReset().mockResolvedValue([]);
   api.dismissUntrustedLaunchRequest.mockReset().mockResolvedValue(undefined);
   api.selectMedia.mockResolvedValue(undefined);
+  api.setMediaSettings.mockResolvedValue(undefined);
   api.saveSettings.mockResolvedValue(undefined);
   api.checkpointConsent.mockReset().mockResolvedValue(false);
   api.startJobs.mockResolvedValue(undefined);
@@ -1982,6 +1985,8 @@ beforeEach(() => {
   api.cancelJobsForMedia.mockReset().mockResolvedValue(undefined);
   api.retryEngine.mockReset().mockResolvedValue(undefined);
   api.retryJobOnCpu.mockReset().mockResolvedValue(undefined);
+  api.retryJob.mockReset().mockResolvedValue(undefined);
+  api.retryJobWith.mockReset().mockResolvedValue(undefined);
   api.saveResultAs.mockReset().mockResolvedValue({ name: 'Cliffs at dusk.png' });
   api.revealSavedCopy.mockReset().mockResolvedValue(undefined);
   api.listCrashReports.mockReset().mockResolvedValue([]);
@@ -4352,7 +4357,7 @@ describe('LocalSR desktop interface', () => {
     await user.click(within(settingsDialog).getByRole('tab', { name: 'Performance' }));
     const hardware = within(settingsDialog).getByLabelText('Hardware') as HTMLSelectElement;
     expect(hardware.selectedOptions[0]?.textContent).toBe('CPU');
-    await user.click(within(settingsDialog).getByRole('button', { name: 'Done' }));
+    await user.click(within(settingsDialog).getByRole('button', { name: 'Close settings' }));
     await user.click(screen.getByRole('button', { name: 'Upscale' }));
     await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
     expect(api.startJobs).toHaveBeenCalledWith(expect.objectContaining({ device: 'cpu' }));
@@ -4501,7 +4506,7 @@ describe('LocalSR desktop interface', () => {
     let failure = await screen.findByRole('alert', { name: 'Last error' });
     expect(failure.textContent).toContain('The output folder is not writable.');
     // Not a GPU's fault: the CPU would not help.
-    expect(within(failure).queryByRole('button', { name: 'Retry on CPU' })).toBeNull();
+    expect(within(failure).queryByRole('button', { name: 'Try again on CPU' })).toBeNull();
 
     const rejection =
       'RealESRGAN gives different results on Intel UHD Graphics 620 (DirectML) than on the CPU, so LocalSR does not use that GPU for this model. Select the CPU for it.';
@@ -4510,7 +4515,7 @@ describe('LocalSR desktop interface', () => {
     callback({ type: 'job_failed', data: { job_id: 'job-2', error_message: rejection } });
     failure = await screen.findByRole('alert', { name: 'Last error' });
     expect(failure.textContent).toContain('Select the CPU for it.');
-    await user.click(within(failure).getByRole('button', { name: 'Retry on CPU' }));
+    await user.click(within(failure).getByRole('button', { name: 'Try again on CPU' }));
     await waitFor(() => expect(api.retryJobOnCpu).toHaveBeenCalledWith('job-2'));
     // Must NOT change the app-wide hardware default or open Settings.
     expect(api.saveSettings).not.toHaveBeenCalledWith(
@@ -4566,23 +4571,62 @@ describe('LocalSR desktop interface', () => {
     }
     const failure = screen.getByRole('alert', { name: 'Last error' });
     expect(failure.textContent).toContain('device removed or reset');
-    expect(within(failure).getByRole('button', { name: 'Retry on CPU' })).toBeTruthy();
+    expect(within(failure).getByRole('button', { name: 'Try again on CPU' })).toBeTruthy();
     // The next job starts without it.
     callback({ type: 'job_started', data: { job_id: 'job-2' } });
     await waitFor(() => expect(screen.queryByRole('alert', { name: 'Last error' })).toBeNull());
   });
 
-  it('re-queues only the failed job on Retry on CPU without changing device_id or opening anything else', async () => {
+  it('re-queues only the failed job on Try again on CPU without changing device_id or opening anything else', async () => {
     const open = await mountWith(onTheGpu());
     await chooseTask(open, /^Upscale & restore$/);
     await failOnTheGpu();
     const failure = screen.getByRole('alert', { name: 'Last error' });
-    await open.click(within(failure).getByRole('button', { name: 'Retry on CPU' }));
+    await open.click(within(failure).getByRole('button', { name: 'Try again on CPU' }));
     await waitFor(() => expect(api.retryJobOnCpu).toHaveBeenCalledWith('job-1'));
     expect(api.saveSettings).not.toHaveBeenCalledWith(
       expect.objectContaining({ device_id: 'cpu' }),
     );
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('offers Try again with Safe memory and Upscale at 2× for an OOM 4× upscale and retries only that job', async () => {
+    const snapshot = readySnapshot([image('photo-1', true), image('photo-2', false)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    snapshot.settings.safe_memory = false;
+    snapshot.jobs = [
+      {
+        id: 'job-oom-1',
+        media_id: 'photo-1',
+        media_name: 'photo-1.png',
+        media_kind: 'image',
+        kind: 'upscale',
+        label: 'Upscale 4×',
+        status: 'failed',
+        progress: 0,
+        output_path: '',
+        error: 'CUDA out of memory while upscaling.',
+        created_at: 100,
+      },
+    ];
+    const user = await mountWith(snapshot);
+    const failure = await screen.findByRole('alert', { name: 'Last error' });
+    await user.click(within(failure).getByRole('button', { name: 'Try again with Safe memory' }));
+    await waitFor(() =>
+      expect(api.retryJobWith).toHaveBeenCalledWith('job-oom-1', { safe_memory: true }),
+    );
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ safe_memory: true }),
+    );
+
+    cleanup();
+    api.retryJobWith.mockClear();
+    const user2 = await mountWith(structuredClone(snapshot));
+    const failure2 = await screen.findByRole('alert', { name: 'Last error' });
+    await user2.click(within(failure2).getByRole('button', { name: 'Upscale at 2×' }));
+    await waitFor(() => expect(api.retryJobWith).toHaveBeenCalledWith('job-oom-1', { scale: 2 }));
+    expect(api.saveSettings).not.toHaveBeenCalledWith(expect.objectContaining({ output_scale: 2 }));
   });
 
   describe('Try again for an engine the host gave up on', () => {
@@ -4738,11 +4782,11 @@ describe('LocalSR desktop interface', () => {
     };
     snapshot.jobs = [failed];
     await mountWith(snapshot);
-    const label = screen.getByText('Could not finish');
-    expect(label.getAttribute('title')).toBe(failed.error);
-    // Sentence case: the row's state style capitalises single words, not this.
-    expect(label.classList.contains('failed')).toBe(true);
-    expect(screen.getAllByText('Could not finish')).toHaveLength(1);
+    const label = document.querySelector('.media-row .queue-state.failed') as HTMLElement;
+    expect(label?.textContent).toBe('Failed');
+    expect(label?.getAttribute('title')).toBe(failed.error);
+    expect(label?.classList.contains('failed')).toBe(true);
+    expect(document.querySelectorAll('.media-row .queue-state.failed')).toHaveLength(1);
 
     const later = structuredClone(snapshot);
     later.jobs = [
@@ -4759,7 +4803,9 @@ describe('LocalSR desktop interface', () => {
     api.refreshSnapshot.mockResolvedValue(later);
     const refresh = api.listenForStateChange.mock.calls[0][0] as () => void;
     refresh();
-    await waitFor(() => expect(screen.queryByText('Could not finish')).toBeNull());
+    await waitFor(() =>
+      expect(document.querySelector('.media-row .queue-state.failed')).toBeNull(),
+    );
   });
 
   it.each(['mps', 'directml:1', 'xpu:0'])(
@@ -10562,7 +10608,7 @@ describe('crash reports', () => {
       within(settingsDialog).getByRole('switch', { name: 'Offer to report crashes' }),
     );
     await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('crash_reports', false));
-    await user.click(within(settingsDialog).getByRole('button', { name: 'Done' }));
+    await user.click(within(settingsDialog).getByRole('button', { name: 'Close settings' }));
 
     nativeMenu?.('view.performance');
     const offDialog = await screen.findByRole('dialog', { name: 'Performance & Diagnostics' });
@@ -11621,7 +11667,8 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     expect(within(settingsDialog).getByText('47%')).toBeTruthy();
     expect(settingsDialog.querySelector('[role="progressbar"].download-progress')).toBeTruthy();
     expect(
-      (within(settingsDialog).getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled,
+      (within(settingsDialog).getByRole('button', { name: 'Close settings' }) as HTMLButtonElement)
+        .disabled,
     ).toBe(true);
     await user.keyboard('{Escape}');
     expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
@@ -11639,7 +11686,8 @@ describe('Model folder and Windows CPU GPU download notice', () => {
       ),
     );
     expect(
-      (within(settingsDialog).getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled,
+      (within(settingsDialog).getByRole('button', { name: 'Close settings' }) as HTMLButtonElement)
+        .disabled,
     ).toBe(false);
   });
 
@@ -12410,7 +12458,7 @@ describe('Settings sheet', () => {
     await chooseMenuItem('app.settings');
     const dialog = await screen.findByRole('dialog', { name: 'Settings' });
     expect(dialog).toBeTruthy();
-    await user.click(within(dialog).getByRole('button', { name: 'Done' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Close settings' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull());
   });
 
@@ -12622,7 +12670,7 @@ describe('Stopping a running job', () => {
     expect(api.setPreference).not.toHaveBeenCalled();
   });
 
-  it('falls back to Part of the video is finished when duration is unknown, and backdrop click keeps running', async () => {
+  it('falls back to Part of the video is finished when duration is unknown, blocks scrim dismiss, and Esc keeps running', async () => {
     const snap = runningVideoSnapshot({ total_frames: 0 });
     snap.media[0].duration_seconds = 0;
     snap.media[0].frame_count = 0;
@@ -12631,8 +12679,13 @@ describe('Stopping a running job', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Stop alpine-lake.mp4?' });
     expect(dialog.textContent).toContain('Part of the video is finished.');
 
+    // Decision dialog: scrim click does not dismiss (U27 / G-5a); Esc dismisses without cancelling.
     const backdrop = dialog.parentElement as HTMLElement;
+    await fireEvent.pointerDown(backdrop);
     await fireEvent.click(backdrop);
+    expect(screen.getByRole('dialog', { name: 'Stop alpine-lake.mp4?' })).toBeTruthy();
+
+    await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(api.cancelJobs).not.toHaveBeenCalled();
   });
@@ -13971,9 +14024,10 @@ describe('host job plan client in App', () => {
     planFetch.mock.mockRejectedValueOnce(new Error('host unavailable'));
 
     const user = await mountWith(snapshot);
-    const note = await screen.findByText('Could not work out the plan.');
-    expect(note.getAttribute('role')).toBe('status');
-    expect(note.getAttribute('title')).toBe('host unavailable');
+    const noteText = await screen.findByText('Could not work out the plan.');
+    const note = noteText.closest('[role="status"]');
+    expect(note?.getAttribute('role')).toBe('status');
+    expect(note?.getAttribute('title')).toBe('host unavailable');
 
     const startBtn = screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement;
     expect(startBtn.disabled).toBe(true);
@@ -21757,7 +21811,8 @@ describe('Remove objects', () => {
     );
     expect(note).toBeTruthy();
     const useMigan = within(foot()).getByRole('button', { name: 'Use MI-GAN' });
-    expect(useMigan.classList.contains('link-button')).toBe(true);
+    expect(useMigan.classList.contains('button')).toBe(true);
+    expect(useMigan.classList.contains('compact')).toBe(true);
 
     const start = document.querySelector<HTMLButtonElement>(
       '.status-actions button.primary.start',
@@ -22345,7 +22400,8 @@ describe('Find marks', () => {
     await user.click(trigger()!);
     await user.click(within(popover()).getByRole('button', { name: 'Find marks' }));
     const alert = await within(popover()).findByRole('alert');
-    expect(alert.textContent).toBe('Marks can be changed when the queue is done.');
+    expect(alert.textContent).toContain('Marks can be changed when the queue is done.');
+    expect(within(alert).getByRole('button', { name: 'Copy details' })).toBeTruthy();
     expect(within(popover()).getByRole('button', { name: 'Find marks' })).toBeTruthy();
   });
 });
@@ -24359,7 +24415,7 @@ describe('Status line and row state after stops and damaged batches', () => {
 
     // Queue row tooltip must also be the plain sentence, not raw ffmpeg stderr.
     const rowStatus = document.querySelector('.media-row .queue-state.failed') as HTMLElement;
-    expect(rowStatus?.textContent).toBe('Could not finish');
+    expect(rowStatus?.textContent).toBe('Failed');
     expect(rowStatus?.getAttribute('title')).not.toContain('[libx265');
     expect(rowStatus?.getAttribute('title')).toBe(
       'FFmpeg could not encode the video; try another codec or format.',
@@ -25574,7 +25630,9 @@ describe('DOM fingerprint', () => {
     };
     snapshot.jobs = [failed];
     await mountWith(snapshot);
-    await screen.findByText('Could not finish');
+    await waitFor(() =>
+      expect(document.querySelector('.media-row .queue-state.failed')).toBeTruthy(),
+    );
     await expectFingerprint('job-failed');
   });
 

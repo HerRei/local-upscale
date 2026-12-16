@@ -21,7 +21,7 @@
   } from './lib/editing';
   import type { Fit } from './lib/plan';
   import { formatBytes } from './lib/format';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import type { CapabilityInfo, CustomEditModel, DeviceInfo, EditModel } from './lib/types';
 
   export let initial: CustomEditModel | undefined = undefined;
@@ -255,163 +255,154 @@
   }
 </script>
 
-<div class="modal-backdrop" role="presentation">
-  <div
-    class="modal custom-edit-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="custom-edit-title"
-    tabindex="-1"
-    use:modal={() => {
-      if (!checking) close();
-    }}
-  >
-    <h2 id="custom-edit-title">Use your own edit model</h2>
-    <p>
-      You are responsible for the model's licence. LocalSR does not download or share it, and your
-      files stay where they are.
-    </p>
+<Dialog
+  dialogClass="custom-edit-modal"
+  titleId="custom-edit-title"
+  canClose={!checking}
+  onClose={close}
+>
+  <h2 id="custom-edit-title">Use your own edit model</h2>
+  <p>
+    You are responsible for the model's licence. LocalSR does not download or share it, and your
+    files stay where they are.
+  </p>
 
-    <div class="custom-edit-form">
-      <div class="field-row">
-        <span class="label-with-tip"
-          ><label for="custom-edit-family">Model family</label><HelpTip
-            label="Model family"
-            text={`Tells LocalSR how to run your files and sets defaults (${spec.defaultSteps} steps, CFG ${spec.cfgScale}).`}
-          /></span
-        >
-        <select
-          id="custom-edit-family"
-          bind:value={family}
-          disabled={checking}
-          on:change={() => {
-            errorMessage = '';
-            detectedNote = '';
-          }}
-        >
-          {#each CUSTOM_EDIT_FAMILIES as item (item.id)}
-            <option value={item.id}>{item.label}</option>
-          {/each}
-        </select>
-      </div>
-      {#if detectedNote}<p class="custom-edit-meta">{detectedNote}</p>{/if}
-
-      <div class="custom-edit-files">
-        <div class="custom-edit-file">
-          <div class="custom-edit-file-info">
-            <span class="custom-edit-role">Diffusion model</span>
-            <span class="custom-edit-path" title={diffusionPath || undefined}>
-              {diffusionPath ? fileName(diffusionPath) : 'No file chosen'}{#if sizes.diffusion}
-                {' · '}{formatBytes(sizes.diffusion)}
-              {/if}
-            </span>
-          </div>
-          <button
-            class="button"
-            type="button"
-            disabled={checking}
-            on:click={() => void pickFile('diffusion')}
-            >{diffusionPath ? 'Change…' : 'Choose…'}</button
-          >
-        </div>
-
-        <div class="custom-edit-file">
-          <div class="custom-edit-file-info">
-            <span class="custom-edit-role">Text encoder</span>
-            <span class="custom-edit-path" title={textEncoderPath || undefined}>
-              {textEncoderPath
-                ? fileName(textEncoderPath)
-                : 'No file chosen'}{#if sizes.text_encoder}
-                {' · '}{formatBytes(sizes.text_encoder)}
-              {/if}
-            </span>
-          </div>
-          <button
-            class="button"
-            type="button"
-            disabled={checking}
-            on:click={() => void pickFile('text_encoder')}
-            >{textEncoderPath ? 'Change…' : 'Choose…'}</button
-          >
-        </div>
-
-        {#if spec.needsVision}
-          <div class="custom-edit-file">
-            <div class="custom-edit-file-info">
-              <span class="custom-edit-role">Vision projector</span>
-              <span class="custom-edit-path" title={visionPath || undefined}>
-                {visionPath ? fileName(visionPath) : 'No file chosen'}{#if sizes.vision}
-                  {' · '}{formatBytes(sizes.vision)}
-                {/if}
-              </span>
-            </div>
-            <button
-              class="button"
-              type="button"
-              disabled={checking}
-              on:click={() => void pickFile('vision')}>{visionPath ? 'Change…' : 'Choose…'}</button
-            >
-          </div>
-        {/if}
-
-        <div class="custom-edit-file">
-          <div class="custom-edit-file-info">
-            <span class="custom-edit-role">VAE</span>
-            <span class="custom-edit-path" title={vaePath || undefined}>
-              {vaePath ? fileName(vaePath) : 'No file chosen'}{#if sizes.vae}
-                {' · '}{formatBytes(sizes.vae)}
-              {/if}
-            </span>
-          </div>
-          <button
-            class="button"
-            type="button"
-            disabled={checking}
-            on:click={() => void pickFile('vae')}>{vaePath ? 'Change…' : 'Choose…'}</button
-          >
-        </div>
-      </div>
-    </div>
-
-    {#if previewModel}
-      {#if previewFitLine}
-        <div class="fit" role="status">
-          <i class:warn={previewFitLine.warn}></i>{previewFitLine.text}
-        </div>
-      {:else if previewNeeds}
-        <p class="custom-edit-meta">
-          Estimated memory: {formatBytes(previewModel.total_size_bytes)} on disk · {previewNeeds.gb}
-          GB {previewNeeds.where === 'unified'
-            ? 'unified memory'
-            : previewNeeds.where === 'system'
-              ? 'system memory'
-              : 'GPU memory'}
-        </p>
-      {/if}
-    {/if}
-
-    {#if !editRuntime}
-      <p class="inline-warning" role="status">
-        Select the sd-cli editing runtime before checking the model.
-        <button class="link-button" type="button" on:click={() => void chooseRuntime()}
-          >Choose runtime…</button
-        >
-      </p>
-    {/if}
-
-    {#if errorMessage}
-      <p class="download-error" role="alert">{errorMessage}</p>
-    {/if}
-
-    <div class="modal-actions">
-      <button class="button" type="button" disabled={checking} on:click={close}>Cancel</button>
-      <button
-        class="button primary"
-        type="button"
-        disabled={checking || !allPicked || !editRuntime}
-        on:click={() => void checkAndSave()}
-        >{checking ? 'Checking model…' : 'Check and save'}</button
+  <div class="custom-edit-form">
+    <div class="field-row">
+      <span class="label-with-tip"
+        ><label for="custom-edit-family">Model family</label><HelpTip
+          label="Model family"
+          text={`Tells LocalSR how to run your files and sets defaults (${spec.defaultSteps} steps, CFG ${spec.cfgScale}).`}
+        /></span
       >
+      <select
+        id="custom-edit-family"
+        bind:value={family}
+        disabled={checking}
+        on:change={() => {
+          errorMessage = '';
+          detectedNote = '';
+        }}
+      >
+        {#each CUSTOM_EDIT_FAMILIES as item (item.id)}
+          <option value={item.id}>{item.label}</option>
+        {/each}
+      </select>
+    </div>
+    {#if detectedNote}<p class="custom-edit-meta">{detectedNote}</p>{/if}
+
+    <div class="custom-edit-files">
+      <div class="custom-edit-file">
+        <div class="custom-edit-file-info">
+          <span class="custom-edit-role">Diffusion model</span>
+          <span class="custom-edit-path" title={diffusionPath || undefined}>
+            {diffusionPath ? fileName(diffusionPath) : 'No file chosen'}{#if sizes.diffusion}
+              {' · '}{formatBytes(sizes.diffusion)}
+            {/if}
+          </span>
+        </div>
+        <button
+          class="button"
+          type="button"
+          disabled={checking}
+          on:click={() => void pickFile('diffusion')}
+          >{diffusionPath ? 'Change…' : 'Choose…'}</button
+        >
+      </div>
+
+      <div class="custom-edit-file">
+        <div class="custom-edit-file-info">
+          <span class="custom-edit-role">Text encoder</span>
+          <span class="custom-edit-path" title={textEncoderPath || undefined}>
+            {textEncoderPath ? fileName(textEncoderPath) : 'No file chosen'}{#if sizes.text_encoder}
+              {' · '}{formatBytes(sizes.text_encoder)}
+            {/if}
+          </span>
+        </div>
+        <button
+          class="button"
+          type="button"
+          disabled={checking}
+          on:click={() => void pickFile('text_encoder')}
+          >{textEncoderPath ? 'Change…' : 'Choose…'}</button
+        >
+      </div>
+
+      {#if spec.needsVision}
+        <div class="custom-edit-file">
+          <div class="custom-edit-file-info">
+            <span class="custom-edit-role">Vision projector</span>
+            <span class="custom-edit-path" title={visionPath || undefined}>
+              {visionPath ? fileName(visionPath) : 'No file chosen'}{#if sizes.vision}
+                {' · '}{formatBytes(sizes.vision)}
+              {/if}
+            </span>
+          </div>
+          <button
+            class="button"
+            type="button"
+            disabled={checking}
+            on:click={() => void pickFile('vision')}>{visionPath ? 'Change…' : 'Choose…'}</button
+          >
+        </div>
+      {/if}
+
+      <div class="custom-edit-file">
+        <div class="custom-edit-file-info">
+          <span class="custom-edit-role">VAE</span>
+          <span class="custom-edit-path" title={vaePath || undefined}>
+            {vaePath ? fileName(vaePath) : 'No file chosen'}{#if sizes.vae}
+              {' · '}{formatBytes(sizes.vae)}
+            {/if}
+          </span>
+        </div>
+        <button
+          class="button"
+          type="button"
+          disabled={checking}
+          on:click={() => void pickFile('vae')}>{vaePath ? 'Change…' : 'Choose…'}</button
+        >
+      </div>
     </div>
   </div>
-</div>
+
+  {#if previewModel}
+    {#if previewFitLine}
+      <div class="fit" role="status">
+        <i class:warn={previewFitLine.warn}></i>{previewFitLine.text}
+      </div>
+    {:else if previewNeeds}
+      <p class="custom-edit-meta">
+        Estimated memory: {formatBytes(previewModel.total_size_bytes)} on disk · {previewNeeds.gb}
+        GB {previewNeeds.where === 'unified'
+          ? 'unified memory'
+          : previewNeeds.where === 'system'
+            ? 'system memory'
+            : 'GPU memory'}
+      </p>
+    {/if}
+  {/if}
+
+  {#if !editRuntime}
+    <p class="inline-warning" role="status">
+      Select the sd-cli editing runtime before checking the model.
+      <button class="link-button" type="button" on:click={() => void chooseRuntime()}
+        >Choose runtime…</button
+      >
+    </p>
+  {/if}
+
+  {#if errorMessage}
+    <p class="download-error" role="alert">{errorMessage}</p>
+  {/if}
+
+  <div class="modal-actions">
+    <button class="button" type="button" disabled={checking} on:click={close}>Cancel</button>
+    <button
+      class="button primary"
+      type="button"
+      disabled={checking || !allPicked || !editRuntime}
+      on:click={() => void checkAndSave()}>{checking ? 'Checking model…' : 'Check and save'}</button
+    >
+  </div>
+</Dialog>

@@ -71,6 +71,17 @@ export function waitingOrder(jobs: JobRecord[]): Map<string, { i: number; n: num
 /** Host failure text for a chained upscale skipped because its edit failed (C10 / W-13). */
 export const CHAINED_EDIT_FAILED = 'Not started: the edit failed.';
 
+const RETRYABLE_QUEUE_ERROR_CODES = new Set(['source_changed', 'path_not_allowed', 'cannot_run']);
+
+/** Whether a failed queue row offers an inline `Try again` action (R2-7: only the three retryable codes). */
+export function isRetryableQueueFailure(
+  job: Pick<JobRecord, 'error_code' | 'chained_from' | 'error'> | undefined,
+): boolean {
+  if (!job?.error_code) return false;
+  if (job.chained_from && job.error === CHAINED_EDIT_FAILED) return false;
+  return RETRYABLE_QUEUE_ERROR_CODES.has(job.error_code);
+}
+
 /** Short row label for a chained upscale job (`Upscale 2× · after the edit`). */
 export function chainedUpscaleLabel(job: JobRecord): string {
   return `${job.label || 'Upscale'} · after the edit`;

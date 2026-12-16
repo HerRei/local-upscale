@@ -513,6 +513,7 @@
   "settings.appearance.viewerBackground.white": "White",
   "settings.benchmark.fallbackDesc": "Measures CPU, GPU, and Neural Engine throughput across LocalSR's upscaling and cleanup tasks.",
   "settings.benchmark.fallbackLabel": "Hardware benchmark",
+  "settings.close": "Close settings",
   "settings.footer.done": "Done",
   "settings.footer.movingWait": "Wait for the model move to finish.",
   "settings.general.autoDetectContent.desc": "Automatically guesses Photo, Illustration, Film, or Old video from metadata, filename, and a quick thumbnail scan when you open a file. Manual choices always win.",

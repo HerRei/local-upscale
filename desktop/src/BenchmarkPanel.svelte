@@ -17,7 +17,7 @@
   import BenchmarkStudio from './BenchmarkStudio.svelte';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { readBenchmarkRunPrefs, writeBenchmarkRunPrefs } from './lib/benchmarkPrefs';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import {
     boardVersionFor,
     buildLeaderboardSubmission,
@@ -1615,127 +1615,117 @@
 </div>
 
 {#if showUploadPrompt && summary}
-  <div class="modal-backdrop benchmark-upload-backdrop" role="presentation">
-    <div
-      class="modal benchmark-upload-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bench-upload-title"
-      aria-describedby="bench-upload-lead"
-      tabindex="-1"
-      use:modal={dontShare}
-    >
-      <h3 id="bench-upload-title">{$t('benchmark.share.dialogTitle')}</h3>
-      <p class="setting-desc" id="bench-upload-lead">
-        {submitFailure
-          ? $t('benchmark.share.dialogLeadRetry')
-          : $t('benchmark.share.dialogLeadFresh')}
-      </p>
+  <Dialog
+    backdropClass="benchmark-upload-backdrop"
+    dialogClass="benchmark-upload-dialog"
+    titleId="bench-upload-title"
+    describedBy="bench-upload-lead"
+    onClose={dontShare}
+  >
+    <h3 id="bench-upload-title">{$t('benchmark.share.dialogTitle')}</h3>
+    <p class="setting-desc" id="bench-upload-lead">
+      {submitFailure
+        ? $t('benchmark.share.dialogLeadRetry')
+        : $t('benchmark.share.dialogLeadFresh')}
+    </p>
 
-      {#if shareLoading}<p>{$t('benchmark.share.preparing')}</p>{:else if shareError}<p
-          role="alert"
-        >
-          {$t('benchmark.share.prepareFailed')}
-        </p>{/if}
-      {#if !shareLoading && !shareError}<div class="benchmark-share-sent">
-          <div class="setting-label">{$t('benchmark.share.whatIsSent')}</div>
-          <dl class="benchmark-share-list">
-            {#each shareLines as line (line.label)}
-              <dt>{line.label}</dt>
-              <dd>{line.value}</dd>
-            {/each}
-          </dl>
-          <div class="benchmark-payload-toggle">
-            <button
-              type="button"
-              class="link-button"
-              aria-expanded={inspectPayload}
-              on:click={() => (inspectPayload = !inspectPayload)}
-              >{inspectPayload ? '▾' : '▸'} {$t('benchmark.share.showExactData')}</button
-            >
-            {#if inspectPayload}
-              <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
-                >{copiedState === 'copied'
-                  ? $t('benchmark.feedback.copied')
-                  : $t('benchmark.share.copy')}</button
-              >
-            {/if}
-          </div>
-          {#if inspectPayload}
-            <pre
-              class="benchmark-payload-pre"
-              aria-label={$t('benchmark.share.exactDataAria')}>{submissionJson}</pre>
-          {/if}
-        </div>
-      {/if}
-      <p class="setting-desc benchmark-share-not-sent">
-        {$t('benchmark.share.notSent')}
-        <button type="button" class="link-button" on:click={() => void openPrivacy()}
-          >{$t('settings.section.privacy')}</button
-        >
-      </p>
-      {#if linkProblem?.where === 'dialog'}
-        <p class="benchmark-upload-notice" role="status">
-          {$t('benchmark.leaderboard.noBrowser')}
-          <button type="button" class="link-button" on:click={() => void copyLink()}
-            >{linkCopied
-              ? $t('benchmark.feedback.copied')
-              : $t('benchmark.leaderboard.copyLink')}</button
+    {#if shareLoading}<p>{$t('benchmark.share.preparing')}</p>{:else if shareError}<p role="alert">
+        {$t('benchmark.share.prepareFailed')}
+      </p>{/if}
+    {#if !shareLoading && !shareError}<div class="benchmark-share-sent">
+        <div class="setting-label">{$t('benchmark.share.whatIsSent')}</div>
+        <dl class="benchmark-share-list">
+          {#each shareLines as line (line.label)}
+            <dt>{line.label}</dt>
+            <dd>{line.value}</dd>
+          {/each}
+        </dl>
+        <div class="benchmark-payload-toggle">
+          <button
+            type="button"
+            class="link-button"
+            aria-expanded={inspectPayload}
+            on:click={() => (inspectPayload = !inspectPayload)}
+            >{inspectPayload ? '▾' : '▸'} {$t('benchmark.share.showExactData')}</button
           >
-        </p>
-      {/if}
-
-      {#if !summary.uploadEligible}
-        <p class="benchmark-upload-notice warn" role="alert">{summary.ineligibleReason}</p>
-      {/if}
-      {#if submitFailure}
-        <div class="benchmark-upload-notice warn" role="alert">
-          {submitFailureText(submitFailure.code, $t)}
-          {#if submitFailure.code === 'unreachable'}
-            <button
-              type="button"
-              class="link-button"
-              disabled={submitting}
-              on:click={() => void share()}>{$t('common.tryAgain')}</button
+          {#if inspectPayload}
+            <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
+              >{copiedState === 'copied'
+                ? $t('benchmark.feedback.copied')
+                : $t('benchmark.share.copy')}</button
             >
-          {:else if submitFailure.code === 'refused' && submitFailure.detail}
-            <button
-              type="button"
-              class="link-button"
-              aria-expanded={showFailureDetails}
-              on:click={() => (showFailureDetails = !showFailureDetails)}
-              >{$t('benchmark.share.details')}</button
-            >
-            {#if showFailureDetails}<div class="benchmark-failure-detail">
-                {submitFailure.detail}
-              </div>{/if}
           {/if}
         </div>
-      {/if}
-
-      <div class="benchmark-upload-actions">
-        <button
-          type="button"
-          class="button"
-          disabled={!summary.uploadEligible ||
-            submitting ||
-            shareLoading ||
-            shareError ||
-            !shareSpeeds ||
-            sharePreparedAt !== currentCompletedAt}
-          on:click={() => void share()}
-          >{submitting ? $t('benchmark.share.sharing') : $t('benchmark.share.shareButton')}</button
-        >
-        <button
-          type="button"
-          class="button"
-          data-autofocus
-          disabled={submitting}
-          on:click={dontShare}>{$t('benchmark.share.dontShare')}</button
-        >
+        {#if inspectPayload}
+          <pre
+            class="benchmark-payload-pre"
+            aria-label={$t('benchmark.share.exactDataAria')}>{submissionJson}</pre>
+        {/if}
       </div>
+    {/if}
+    <p class="setting-desc benchmark-share-not-sent">
+      {$t('benchmark.share.notSent')}
+      <button type="button" class="link-button" on:click={() => void openPrivacy()}
+        >{$t('settings.section.privacy')}</button
+      >
+    </p>
+    {#if linkProblem?.where === 'dialog'}
+      <p class="benchmark-upload-notice" role="status">
+        {$t('benchmark.leaderboard.noBrowser')}
+        <button type="button" class="link-button" on:click={() => void copyLink()}
+          >{linkCopied
+            ? $t('benchmark.feedback.copied')
+            : $t('benchmark.leaderboard.copyLink')}</button
+        >
+      </p>
+    {/if}
+
+    {#if !summary.uploadEligible}
+      <p class="benchmark-upload-notice warn" role="alert">{summary.ineligibleReason}</p>
+    {/if}
+    {#if submitFailure}
+      <div class="benchmark-upload-notice warn" role="alert">
+        {submitFailureText(submitFailure.code, $t)}
+        {#if submitFailure.code === 'unreachable'}
+          <button
+            type="button"
+            class="link-button"
+            disabled={submitting}
+            on:click={() => void share()}>{$t('common.tryAgain')}</button
+          >
+        {:else if submitFailure.code === 'refused' && submitFailure.detail}
+          <button
+            type="button"
+            class="link-button"
+            aria-expanded={showFailureDetails}
+            on:click={() => (showFailureDetails = !showFailureDetails)}
+            >{$t('benchmark.share.details')}</button
+          >
+          {#if showFailureDetails}<div class="benchmark-failure-detail">
+              {submitFailure.detail}
+            </div>{/if}
+        {/if}
+      </div>
+    {/if}
+
+    <div class="benchmark-upload-actions">
+      <button
+        type="button"
+        class="button"
+        disabled={!summary.uploadEligible ||
+          submitting ||
+          shareLoading ||
+          shareError ||
+          !shareSpeeds ||
+          sharePreparedAt !== currentCompletedAt}
+        on:click={() => void share()}
+        >{submitting ? $t('benchmark.share.sharing') : $t('benchmark.share.shareButton')}</button
+      >
+      <button type="button" class="button" data-autofocus disabled={submitting} on:click={dontShare}
+        >{$t('benchmark.share.dontShare')}</button
+      >
     </div>
-  </div>
+  </Dialog>
 {/if}
 
 <style>

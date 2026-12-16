@@ -221,20 +221,18 @@ it('requests the chosen video result and the original by job id', async () => {
   );
 });
 
-it('shows real playback errors in a .viewer-banner.error with a sibling Try again button', async () => {
+it('shows real playback errors in an overlaid InlineMessage with a Try again button', async () => {
   vi.mocked(api.prepareVideoComparison).mockRejectedValueOnce(new Error('ffmpeg exited 1'));
   const view = show();
   const banner = await waitFor(() => {
-    const el = view.container.querySelector('.viewer-banner.error');
+    const el = view.container.querySelector('.video-comparison-load-error.inline-message');
     if (!el) throw new Error('waiting for banner');
     return el as HTMLElement;
   });
   expect(banner.getAttribute('role')).toBe('alert');
-  const p = banner.querySelector('p');
   const btn = screen.getByRole('button', { name: 'Try again' });
-  expect(p?.textContent).toContain('Completed video comparison is unavailable:');
-  expect(p?.contains(btn)).toBe(false);
-  expect(btn.parentElement).toBe(banner);
+  expect(banner.textContent).toContain('Completed video comparison is unavailable:');
+  expect(banner.contains(btn)).toBe(true);
 });
 
 it('does not request video comparison or show a missing-file error for an image sequence folder', async () => {

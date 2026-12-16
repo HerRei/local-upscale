@@ -124,7 +124,8 @@ describe('Inputs list while a batch runs', () => {
     expect(text(2)?.getAttribute('title')).toBe('Running SPAN ×4');
     expect(text(3)?.textContent).toBe('Waiting · 1 of 1');
     expect(text(1)?.textContent).toBe('Done · 31 s');
-    expect(text(4)?.textContent).toBe('Could not finish');
+    expect(text(4)?.textContent).toBe('Failed');
+    expect(text(4)?.querySelector('svg')).toBeTruthy();
     expect(text(4)?.getAttribute('title')).toBe('boom');
   });
 
@@ -309,7 +310,8 @@ describe('row styles', () => {
       ),
     );
     const state = row(container, 1).querySelector('.queue-state.failed');
-    expect(state?.textContent).toBe('Could not finish');
+    expect(state?.textContent).toBe('Failed');
+    expect(state?.querySelector('svg')).toBeTruthy();
     expect(state?.getAttribute('title')).not.toContain('[libx265');
     expect(state?.getAttribute('title')).toBe(
       'FFmpeg could not encode the video; try another codec or format.',
@@ -637,7 +639,8 @@ describe('Inputs list with jobs of several kinds (EQ-3)', () => {
     ];
     const { container } = render(MediaQueue, props(jobs, 2));
     const failed = row(container, 1).querySelector('.queue-state.failed');
-    expect(failed?.textContent).toBe('Could not finish');
+    expect(failed?.textContent).toBe('Failed');
+    expect(failed?.querySelector('svg')).toBeTruthy();
     expect(failed?.getAttribute('title')).toBe(
       "There was not enough free memory when this job's turn came. Close other apps and try again, or choose a smaller model or size.",
     );
@@ -884,7 +887,7 @@ describe('W-13 chained upscale rows', () => {
 });
 
 describe('W-22 #7 and #14: probe error rows', () => {
-  it('an audio-only file has no Try again', () => {
+  it("an audio-only file has Can't open badge with plain reason in title and no Try again", () => {
     const audioOnly: MediaItem = {
       ...media(1),
       name: 'podcast.mp4',
@@ -898,12 +901,14 @@ describe('W-22 #7 and #14: probe error rows', () => {
     const { container } = render(MediaQueue, { ...props([], 1), items: [audioOnly] });
     const first = row(container, 1);
     const detail = first.querySelector('.media-copy > span');
-    expect(detail?.textContent).toBe('podcast.mp4 has no picture, only sound.');
+    expect(detail?.textContent).toBe("Can't open");
+    expect(detail?.querySelector('svg')).toBeTruthy();
+    expect(detail?.getAttribute('title')).toBe('podcast.mp4 has no picture, only sound.');
     expect(detail?.classList.contains('probe-error')).toBe(true);
     expect(first.querySelector('button')?.textContent).not.toContain('Try again');
   });
 
-  it('a video named .jpg says so', () => {
+  it("a video named .jpg shows Can't open badge with full reason in title", () => {
     const disguised: MediaItem = {
       ...media(1),
       name: 'holiday.jpg',
@@ -916,9 +921,39 @@ describe('W-22 #7 and #14: probe error rows', () => {
     };
     const { container } = render(MediaQueue, { ...props([], 1), items: [disguised] });
     const detail = row(container, 1).querySelector('.media-copy > span');
-    expect(detail?.textContent).toBe(
+    expect(detail?.textContent).toBe("Can't open");
+    expect(detail?.querySelector('svg')).toBeTruthy();
+    expect(detail?.getAttribute('title')).toBe(
       "holiday.jpg is a video with a picture's ending. Rename it to .mp4 or .mov and add it again.",
     );
     expect(detail?.classList.contains('probe-error')).toBe(true);
+  });
+
+  it('R2-7: offers row Try again only for source_changed, path_not_allowed, and cannot_run', async () => {
+    const retryJob = vi.fn();
+    const jobs = [
+      job(1, { id: 'j-src', status: 'failed', error_code: 'source_changed', error: 'changed' }),
+      job(2, { id: 'j-path', status: 'failed', error_code: 'path_not_allowed', error: 'path' }),
+      job(3, { id: 'j-cannot', status: 'failed', error_code: 'cannot_run', error: 'cannot' }),
+      job(4, { id: 'j-model', status: 'failed', error_code: 'model_missing', error: 'missing' }),
+      job(5, {
+        id: 'j-folder',
+        status: 'failed',
+        error_code: 'folder_not_writable',
+        error: 'readonly',
+      }),
+      job(6, { id: 'j-plain', status: 'failed', error: 'unexpected crash' }),
+    ];
+    const { container } = render(MediaQueue, { ...props(jobs, 6), retryJob });
+    for (const n of [1, 2, 3]) {
+      const btn = row(container, n).querySelector<HTMLButtonElement>('button.row-retry');
+      expect(btn?.textContent?.trim()).toBe('Try again');
+    }
+    for (const n of [4, 5, 6]) {
+      expect(row(container, n).querySelector('button.row-retry')).toBeNull();
+    }
+    await fireEvent.click(row(container, 2).querySelector<HTMLButtonElement>('button.row-retry')!);
+    expect(retryJob).toHaveBeenCalledTimes(1);
+    expect(retryJob).toHaveBeenCalledWith('j-path');
   });
 });

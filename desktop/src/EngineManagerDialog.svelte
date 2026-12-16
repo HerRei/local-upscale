@@ -15,7 +15,8 @@
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { formatBytes } from './lib/format';
   import { t, type Translator } from './lib/i18n';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import type { EngineManagerSnapshot, FeedUnreachableError } from './lib/types';
 
   export let engines: EngineManagerSnapshot;
@@ -169,307 +170,297 @@
   function handleClose(): void {
     if (!lockClose) onClose();
   }
-
-  function handleBackdrop(event: MouseEvent): void {
-    if (event.target === event.currentTarget) handleClose();
-  }
 </script>
 
-<div class="modal-backdrop" role="presentation" on:click={handleBackdrop}>
-  <div
-    class="modal engine-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="engine-dialog-title"
-    tabindex="-1"
-    use:modal={handleClose}
-  >
-    <h2 id="engine-dialog-title">{$t('settings.performance.engine.label')}</h2>
-    <p class="engine-intro">
-      {#if engines.recommendation.cuda_unavailable_reason}
-        {engines.recommendation.cuda_unavailable_reason}
-      {:else if engines.recommendation.adapter_name && isGpuBackend(engines.recommendation.backend)}
-        {$t('engine.dialog.detectedGpu', { name: engines.recommendation.adapter_name })}
-      {:else}
-        {$t('engine.dialog.intro')}
+<Dialog
+  dialogClass="engine-modal"
+  titleId="engine-dialog-title"
+  closeOnScrim
+  canClose={!lockClose}
+  onClose={handleClose}
+>
+  <h2 id="engine-dialog-title">{$t('settings.performance.engine.label')}</h2>
+  <p class="engine-intro">
+    {#if engines.recommendation.cuda_unavailable_reason}
+      {engines.recommendation.cuda_unavailable_reason}
+    {:else if engines.recommendation.adapter_name && isGpuBackend(engines.recommendation.backend)}
+      {$t('engine.dialog.detectedGpu', { name: engines.recommendation.adapter_name })}
+    {:else}
+      {$t('engine.dialog.intro')}
+    {/if}
+    <HelpTip label={$t('settings.performance.engine.label')} text={$t('engine.dialog.helpTip')} />
+  </p>
+
+  {#if processing}
+    <p class="inline-warning" role="status">{$t('engine.dialog.processingWarning')}</p>
+  {/if}
+
+  {#if refreshingCatalog}
+    <p class="engine-status-line" role="status">{$t('engine.dialog.checkingCatalog')}</p>
+  {:else if catalogUnreachable}
+    <div class="download-error engine-unreachable-block">
+      <div class="engine-unreachable-copy" role="alert">
+        <p class="engine-unreachable-head">{catalogUnreachable.headline}</p>
+        <p class="engine-unreachable-detail">{catalogUnreachable.detail}</p>
+      </div>
+      {#if linkError && linkErrorScope === 'catalog'}
+        <OpenerFeedback error={linkError} kind="link" />
       {/if}
-      <HelpTip label={$t('settings.performance.engine.label')} text={$t('engine.dialog.helpTip')} />
-    </p>
-
-    {#if processing}
-      <p class="inline-warning" role="status">{$t('engine.dialog.processingWarning')}</p>
-    {/if}
-
-    {#if refreshingCatalog}
-      <p class="engine-status-line" role="status">{$t('engine.dialog.checkingCatalog')}</p>
-    {:else if catalogUnreachable}
-      <div class="download-error engine-unreachable-block">
-        <div class="engine-unreachable-copy" role="alert">
-          <p class="engine-unreachable-head">{catalogUnreachable.headline}</p>
-          <p class="engine-unreachable-detail">{catalogUnreachable.detail}</p>
-        </div>
-        {#if linkError && linkErrorScope === 'catalog'}
-          <OpenerFeedback error={linkError} kind="link" />
-        {/if}
-        <div class="engine-unreachable-actions">
-          <button
-            type="button"
-            class="button primary compact"
-            disabled={busy || processing}
-            on:click={() => {
-              clearScopeDismissal('catalog');
-              onRefreshCatalog();
-            }}>{$t('common.tryAgain')}</button
-          >
-          <button
-            type="button"
-            class="button compact"
-            title={catalogUnreachable.portableTitle}
-            on:click={() => void openPortable(catalogUnreachable.portableUrl, 'catalog')}
-            >{$t('common.portableDownload')}</button
-          >
-          <button
-            type="button"
-            class="button compact"
-            on:click={() => dismissScope('catalog', catalogUnreachable)}
-            >{$t('common.notNow')}</button
-          >
-        </div>
-      </div>
-    {:else if engines.catalog_error && !catalogUnreachableRaw}
-      <p class="engine-error" role="alert">{plainEngineError(engines.catalog_error, $t)}</p>
-    {/if}
-
-    <ul class="engine-list" aria-label={$t('engine.dialog.availableListAria')}>
-      {#each rows as row (row.backend)}
-        {@const rowScope = `row:${row.backend}`}
-        {@const rowDownloading = downloadInProgress && download.backend === row.backend}
-        {@const rowUnreachableRaw =
-          !rowDownloading && failingBackend === row.backend && failingAction === 'download'
-            ? activeUnreachable
-            : null}
-        {@const rowUnreachableDismissed = isDismissed(dismissedKeys, rowScope, rowUnreachableRaw)}
-        {@const rowUnreachable =
-          rowUnreachableRaw && !rowUnreachableDismissed ? rowUnreachableRaw : null}
-        {@const rowError =
-          !rowDownloading && failingBackend === row.backend && !rowUnreachableRaw
-            ? activeError
-            : ''}
-        {@const meta = rowMeta(row, rowError || rowUnreachable ? '' : verifiedBackend, $t)}
-        <li
-          class="engine-item"
-          class:active={row.active}
-          class:unreachable={Boolean(rowUnreachable)}
+      <div class="engine-unreachable-actions">
+        <button
+          type="button"
+          class="button primary compact"
+          disabled={busy || processing}
+          on:click={() => {
+            clearScopeDismissal('catalog');
+            onRefreshCatalog();
+          }}>{$t('common.tryAgain')}</button
         >
-          <div class="engine-item-main">
-            <div class="engine-item-head">
-              <strong>{row.label}</strong>
-              {#if row.recommended}
-                <span class="engine-badge recommended">{$t('engine.badge.recommended')}</span>
-              {/if}
-              {#if row.active}
-                <span class="engine-badge active">{$t('engine.badge.active')}</span>
-              {/if}
+        <button
+          type="button"
+          class="button compact"
+          title={catalogUnreachable.portableTitle}
+          on:click={() => void openPortable(catalogUnreachable.portableUrl, 'catalog')}
+          >{$t('common.portableDownload')}</button
+        >
+        <button
+          type="button"
+          class="button compact"
+          on:click={() => dismissScope('catalog', catalogUnreachable)}>{$t('common.notNow')}</button
+        >
+      </div>
+    </div>
+  {:else if engines.catalog_error && !catalogUnreachableRaw}
+    <div class="engine-error">
+      <InlineMessage
+        raw={engines.catalog_error}
+        message={plainEngineError(engines.catalog_error, $t)}
+      />
+    </div>
+  {/if}
+
+  <ul class="engine-list" aria-label={$t('engine.dialog.availableListAria')}>
+    {#each rows as row (row.backend)}
+      {@const rowScope = `row:${row.backend}`}
+      {@const rowDownloading = downloadInProgress && download.backend === row.backend}
+      {@const rowUnreachableRaw =
+        !rowDownloading && failingBackend === row.backend && failingAction === 'download'
+          ? activeUnreachable
+          : null}
+      {@const rowUnreachableDismissed = isDismissed(dismissedKeys, rowScope, rowUnreachableRaw)}
+      {@const rowUnreachable =
+        rowUnreachableRaw && !rowUnreachableDismissed ? rowUnreachableRaw : null}
+      {@const rowError =
+        !rowDownloading && failingBackend === row.backend && !rowUnreachableRaw ? activeError : ''}
+      {@const meta = rowMeta(row, rowError || rowUnreachable ? '' : verifiedBackend, $t)}
+      <li class="engine-item" class:active={row.active} class:unreachable={Boolean(rowUnreachable)}>
+        <div class="engine-item-main">
+          <div class="engine-item-head">
+            <strong>{row.label}</strong>
+            {#if row.recommended}
+              <span class="engine-badge recommended">{$t('engine.badge.recommended')}</span>
+            {/if}
+            {#if row.active}
+              <span class="engine-badge active">{$t('engine.badge.active')}</span>
+            {/if}
+          </div>
+          {#if !rowDownloading && meta}
+            <div class="engine-item-meta">
+              <span>{meta}</span>
             </div>
-            {#if !rowDownloading && meta}
-              <div class="engine-item-meta">
-                <span>{meta}</span>
-              </div>
-            {/if}
-            {#if rowDownloading}
-              <Progress
-                class="download-progress"
-                gap="var(--space-3)"
-                value={download.downloaded / (download.total || 1)}
-                label={$t('engine.download.progressAria')}
-              />
-              <p class="engine-progress-label" role="status">
-                {#if download.stage === 'downloading'}
-                  {downloadDetailText || $t('common.downloadingEllipsis')}
-                {:else if download.stage === 'installing'}
-                  {$t('engine.download.unpacking')}
-                {:else}
-                  {$t('engine.download.checkingStartup')}
-                {/if}
-              </p>
-            {:else if rowUnreachable}
-              <div class="download-error engine-unreachable-copy" role="alert">
-                <p class="engine-unreachable-head">{rowUnreachable.headline}</p>
-                <p class="engine-unreachable-detail">{rowUnreachable.detail}</p>
-              </div>
-              {#if linkError && linkErrorScope === rowScope}
-                <OpenerFeedback error={linkError} kind="link" />
-              {/if}
-            {:else if rowError}
-              <p class="download-error" role="alert">{rowError}</p>
-            {:else if !row.unavailable && row.installedEntry?.awaiting_file_list}
-              <p class="engine-item-note">
-                {row.bundledRunsMeanwhile
-                  ? $t('engine.fileListNote.bundledRuns')
-                  : $t('engine.fileListNote.generic')}
-              </p>
-              {#if row.installedEntry.file_list_error}
-                <p class="download-error" role="alert">{row.installedEntry.file_list_error}</p>
-              {/if}
-            {/if}
-          </div>
-          <div class="engine-item-actions">
-            {#if rowDownloading}
+          {/if}
+          {#if rowDownloading}
+            <Progress
+              class="download-progress"
+              gap="var(--space-3)"
+              value={download.downloaded / (download.total || 1)}
+              label={$t('engine.download.progressAria')}
+            />
+            <p class="engine-progress-label" role="status">
               {#if download.stage === 'downloading'}
-                <button type="button" class="button compact" on:click={onCancelDownload}
-                  >{$t('statusBar.action.cancel')}</button
-                >
+                {downloadDetailText || $t('common.downloadingEllipsis')}
+              {:else if download.stage === 'installing'}
+                {$t('engine.download.unpacking')}
+              {:else}
+                {$t('engine.download.checkingStartup')}
               {/if}
-            {:else if rowUnreachable}
-              <button
-                type="button"
-                class={row.recommended ? 'button primary compact' : 'button compact'}
-                disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
-                on:click={() => {
-                  clearScopeDismissal(rowScope);
-                  onDownload(row.backend);
-                }}>{$t('common.tryAgain')}</button
-              >
-              <button
-                type="button"
-                class="button compact"
-                title={rowUnreachable.portableTitle}
-                on:click={() => void openPortable(rowUnreachable.portableUrl, rowScope)}
-                >{$t('common.portableDownload')}</button
-              >
-              <button
-                type="button"
-                class="button compact"
-                on:click={() => dismissScope(rowScope, rowUnreachable)}
-                >{$t('common.notNow')}</button
-              >
-            {:else if !row.installed}
-              <button
-                type="button"
-                class={row.recommended ? 'button primary compact' : 'button compact'}
-                disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
-                on:click={() => {
-                  clearScopeDismissal(rowScope);
-                  onDownload(row.backend);
-                }}>{rowError ? $t('common.tryAgain') : $t('common.download')}</button
-              >
-            {:else}
-              {#if !row.unavailable && row.installedEntry?.awaiting_file_list}
-                <button
-                  type="button"
-                  class="button compact"
-                  disabled={busy || processing || refreshingCatalog || !engines.configured}
-                  on:click={onRefreshCatalog}>{$t('engine.action.checkAgain')}</button
-                >
-                <button
-                  type="button"
-                  class="button compact"
-                  disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
-                  on:click={() => onDownload(row.backend)}
-                  >{rowError && failingAction === 'download'
-                    ? $t('common.tryAgain')
-                    : $t('common.download')}</button
-                >
-              {:else if !row.active && !row.unavailable}
-                <button
-                  type="button"
-                  class="button compact"
-                  disabled={busy || processing}
-                  on:click={() =>
-                    row.installedEntry?.needs_reinstall
-                      ? onDownload(row.backend)
-                      : onUse(row.backend)}
-                  >{rowError && failingAction === 'use'
-                    ? $t('common.tryAgain')
-                    : $t('engine.action.use')}</button
-                >
-              {/if}
-              {#if !row.unavailable && row.installedEntry && !row.bundled && engineUsable(row.installedEntry)}
-                {@const verifyId = row.installedEntry.id}
-                <button
-                  type="button"
-                  class="link-button"
-                  aria-label={$t('engine.action.verifyAria', { label: row.label })}
-                  disabled={busy || processing}
-                  on:click={() => onVerify(verifyId)}
-                  >{rowError && failingAction === 'verify'
-                    ? $t('common.tryAgain')
-                    : $t('engine.action.verify')}</button
-                >
-              {/if}
-              {#if row.removable && row.installedEntry}
-                {@const removeId = row.installedEntry.id}
-                <button
-                  type="button"
-                  class="link-button danger"
-                  disabled={busy || processing}
-                  on:click={() => onRemove(removeId)}
-                  >{rowError && failingAction === 'remove'
-                    ? $t('common.tryAgain')
-                    : $t('settings.general.linuxMenu.remove')}</button
-                >
-              {/if}
+            </p>
+          {:else if rowUnreachable}
+            <div class="download-error engine-unreachable-copy" role="alert">
+              <p class="engine-unreachable-head">{rowUnreachable.headline}</p>
+              <p class="engine-unreachable-detail">{rowUnreachable.detail}</p>
+            </div>
+            {#if linkError && linkErrorScope === rowScope}
+              <OpenerFeedback error={linkError} kind="link" />
             {/if}
-          </div>
-        </li>
-      {/each}
-    </ul>
-
-    {#if !engines.catalog.length && !refreshingCatalog && engines.configured}
-      <div class="engine-refresh-row">
-        <button type="button" class="link-button" disabled={busy} on:click={onRefreshCatalog}
-          >{$t('engine.action.refreshAvailable')}</button
-        >
-      </div>
-    {/if}
-
-    {#if dialogUnreachable}
-      <div class="download-error engine-unreachable-block">
-        <div class="engine-unreachable-copy" role="alert">
-          <p class="engine-unreachable-head">{dialogUnreachable.headline}</p>
-          <p class="engine-unreachable-detail">{dialogUnreachable.detail}</p>
+          {:else if rowError}
+            <p class="download-error" role="alert">{rowError}</p>
+          {:else if !row.unavailable && row.installedEntry?.awaiting_file_list}
+            <p class="engine-item-note">
+              {row.bundledRunsMeanwhile
+                ? $t('engine.fileListNote.bundledRuns')
+                : $t('engine.fileListNote.generic')}
+            </p>
+            {#if row.installedEntry.file_list_error}
+              <p class="download-error" role="alert">{row.installedEntry.file_list_error}</p>
+            {/if}
+          {/if}
         </div>
-        {#if linkError && linkErrorScope === 'dialog'}
-          <OpenerFeedback error={linkError} kind="link" />
-        {/if}
-        <div class="engine-unreachable-actions">
-          <button
-            type="button"
-            class="button primary compact"
-            disabled={busy || processing}
-            on:click={() => {
-              clearScopeDismissal('dialog');
-              onRefreshCatalog();
-            }}>{$t('common.tryAgain')}</button
-          >
-          <button
-            type="button"
-            class="button compact"
-            title={dialogUnreachable.portableTitle}
-            on:click={() => void openPortable(dialogUnreachable.portableUrl, 'dialog')}
-            >{$t('common.portableDownload')}</button
-          >
-          <button
-            type="button"
-            class="button compact"
-            on:click={() => dismissScope('dialog', dialogUnreachable)}>{$t('common.notNow')}</button
-          >
+        <div class="engine-item-actions">
+          {#if rowDownloading}
+            {#if download.stage === 'downloading'}
+              <button type="button" class="button compact" on:click={onCancelDownload}
+                >{$t('statusBar.action.cancel')}</button
+              >
+            {/if}
+          {:else if rowUnreachable}
+            <button
+              type="button"
+              class={row.recommended ? 'button primary compact' : 'button compact'}
+              disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
+              on:click={() => {
+                clearScopeDismissal(rowScope);
+                onDownload(row.backend);
+              }}>{$t('common.tryAgain')}</button
+            >
+            <button
+              type="button"
+              class="button compact"
+              title={rowUnreachable.portableTitle}
+              on:click={() => void openPortable(rowUnreachable.portableUrl, rowScope)}
+              >{$t('common.portableDownload')}</button
+            >
+            <button
+              type="button"
+              class="button compact"
+              on:click={() => dismissScope(rowScope, rowUnreachable)}>{$t('common.notNow')}</button
+            >
+          {:else if !row.installed}
+            <button
+              type="button"
+              class={row.recommended ? 'button primary compact' : 'button compact'}
+              disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
+              on:click={() => {
+                clearScopeDismissal(rowScope);
+                onDownload(row.backend);
+              }}>{rowError ? $t('common.tryAgain') : $t('common.download')}</button
+            >
+          {:else}
+            {#if !row.unavailable && row.installedEntry?.awaiting_file_list}
+              <button
+                type="button"
+                class="button compact"
+                disabled={busy || processing || refreshingCatalog || !engines.configured}
+                on:click={onRefreshCatalog}>{$t('engine.action.checkAgain')}</button
+              >
+              <button
+                type="button"
+                class="button compact"
+                disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
+                on:click={() => onDownload(row.backend)}
+                >{rowError && failingAction === 'download'
+                  ? $t('common.tryAgain')
+                  : $t('common.download')}</button
+              >
+            {:else if !row.active && !row.unavailable}
+              <button
+                type="button"
+                class="button compact"
+                disabled={busy || processing}
+                on:click={() =>
+                  row.installedEntry?.needs_reinstall
+                    ? onDownload(row.backend)
+                    : onUse(row.backend)}
+                >{rowError && failingAction === 'use'
+                  ? $t('common.tryAgain')
+                  : $t('engine.action.use')}</button
+              >
+            {/if}
+            {#if !row.unavailable && row.installedEntry && !row.bundled && engineUsable(row.installedEntry)}
+              {@const verifyId = row.installedEntry.id}
+              <button
+                type="button"
+                class="link-button"
+                aria-label={$t('engine.action.verifyAria', { label: row.label })}
+                disabled={busy || processing}
+                on:click={() => onVerify(verifyId)}
+                >{rowError && failingAction === 'verify'
+                  ? $t('common.tryAgain')
+                  : $t('engine.action.verify')}</button
+              >
+            {/if}
+            {#if row.removable && row.installedEntry}
+              {@const removeId = row.installedEntry.id}
+              <button
+                type="button"
+                class="link-button danger"
+                disabled={busy || processing}
+                on:click={() => onRemove(removeId)}
+                >{rowError && failingAction === 'remove'
+                  ? $t('common.tryAgain')
+                  : $t('settings.general.linuxMenu.remove')}</button
+              >
+            {/if}
+          {/if}
         </div>
-      </div>
-    {:else if dialogError}
-      <p class="engine-error" role="alert">{dialogError}</p>
-    {/if}
+      </li>
+    {/each}
+  </ul>
 
-    <div class="engine-dialog-footer">
-      <div class="engine-import-group">
-        <button type="button" class="button" disabled={busy || processing} on:click={onImport}
-          >{$t('engine.action.importFromFile')}</button
-        >
-        <HelpTip label={$t('engine.import.helpLabel')} text={$t('engine.import.helpTip')} />
-      </div>
-      <button type="button" class="button" disabled={lockClose} on:click={handleClose}
-        >{$t('common.close')}</button
+  {#if !engines.catalog.length && !refreshingCatalog && engines.configured}
+    <div class="engine-refresh-row">
+      <button type="button" class="link-button" disabled={busy} on:click={onRefreshCatalog}
+        >{$t('engine.action.refreshAvailable')}</button
       >
     </div>
+  {/if}
+
+  {#if dialogUnreachable}
+    <div class="download-error engine-unreachable-block">
+      <div class="engine-unreachable-copy" role="alert">
+        <p class="engine-unreachable-head">{dialogUnreachable.headline}</p>
+        <p class="engine-unreachable-detail">{dialogUnreachable.detail}</p>
+      </div>
+      {#if linkError && linkErrorScope === 'dialog'}
+        <OpenerFeedback error={linkError} kind="link" />
+      {/if}
+      <div class="engine-unreachable-actions">
+        <button
+          type="button"
+          class="button primary compact"
+          disabled={busy || processing}
+          on:click={() => {
+            clearScopeDismissal('dialog');
+            onRefreshCatalog();
+          }}>{$t('common.tryAgain')}</button
+        >
+        <button
+          type="button"
+          class="button compact"
+          title={dialogUnreachable.portableTitle}
+          on:click={() => void openPortable(dialogUnreachable.portableUrl, 'dialog')}
+          >{$t('common.portableDownload')}</button
+        >
+        <button
+          type="button"
+          class="button compact"
+          on:click={() => dismissScope('dialog', dialogUnreachable)}>{$t('common.notNow')}</button
+        >
+      </div>
+    </div>
+  {:else if dialogError}
+    <div class="engine-error"><InlineMessage raw={dialogError} /></div>
+  {/if}
+
+  <div class="engine-dialog-footer">
+    <div class="engine-import-group">
+      <button type="button" class="button" disabled={busy || processing} on:click={onImport}
+        >{$t('engine.action.importFromFile')}</button
+      >
+      <HelpTip label={$t('engine.import.helpLabel')} text={$t('engine.import.helpTip')} />
+    </div>
+    <button type="button" class="button" disabled={lockClose} on:click={handleClose}
+      >{$t('common.close')}</button
+    >
   </div>
-</div>
+</Dialog>

@@ -4,7 +4,7 @@
   import InlineMessage from './InlineMessage.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import { formatNumber, t } from './lib/i18n';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import { privacyCopy } from './lib/privacyCopy';
   import type { UiSettings } from './lib/types';
   import ThemePicker from './ThemePicker.svelte';
@@ -90,215 +90,200 @@
   }
 </script>
 
-<div class="modal-backdrop" role="presentation">
-  <div
-    class="modal setup-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="setup-title"
-    tabindex="-1"
-    use:modal
-  >
-    <div class="setup-head">
-      <h2 id="setup-title">{$t('common.welcomeToLocalSR')}</h2>
-      <span
-        class="setup-step"
-        aria-label={$t('setup.stepAria', {
-          step: formatNumber(step, { useGrouping: false }),
-          total: formatNumber(2, { useGrouping: false }),
-        })}
-        >{$t('setup.stepLabel', {
-          step: formatNumber(step, { useGrouping: false }),
-          total: formatNumber(2, { useGrouping: false }),
-        })}</span
-      >
-    </div>
-    {#if step === 1}
-      <h3 bind:this={heading} tabindex="-1">{$t('settings.section.privacy')}</h3>
-      <p class="setup-intro">{$t('setup.privacy.intro')}</p>
-      <section class="setup-section">
-        {#if showUpdateOptions}
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-check-updates"
-                  >{$t('settings.privacy.checkUpdates.label')}</label
-                ><HelpTip
-                  label={$t('settings.privacy.checkUpdates.label')}
-                  text={privacy.updateCheck.full}
-                /></span
-              >
-            </div>
-            <input
-              id="setup-check-updates"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={checkAtLaunch}
-            />
-          </div>
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-anonymous-count"
-                  >{$t('settings.privacy.anonymousCount.label')}</label
-                ><HelpTip
-                  label={$t('settings.privacy.anonymousCount.label')}
-                  text={privacy.anonymousCount.full}
-                /></span
-              >
-            </div>
-            <input
-              id="setup-anonymous-count"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={anonymousCount}
-            />
-          </div>
-        {/if}
+<Dialog dialogClass="setup-modal" titleId="setup-title">
+  <div class="setup-head">
+    <h2 id="setup-title">{$t('common.welcomeToLocalSR')}</h2>
+    <span
+      class="setup-step"
+      aria-label={$t('setup.stepAria', {
+        step: formatNumber(step, { useGrouping: false }),
+        total: formatNumber(2, { useGrouping: false }),
+      })}
+      >{$t('setup.stepLabel', {
+        step: formatNumber(step, { useGrouping: false }),
+        total: formatNumber(2, { useGrouping: false }),
+      })}</span
+    >
+  </div>
+  {#if step === 1}
+    <h3 bind:this={heading} tabindex="-1">{$t('settings.section.privacy')}</h3>
+    <p class="setup-intro">{$t('setup.privacy.intro')}</p>
+    <section class="setup-section">
+      {#if showUpdateOptions}
         <div class="setting-row">
           <div class="setting-copy">
             <span class="label-with-tip"
-              ><label class="setting-label" for="setup-crash-reports"
-                >{$t('settings.privacy.crashReports.label')}</label
+              ><label class="setting-label" for="setup-check-updates"
+                >{$t('settings.privacy.checkUpdates.label')}</label
               ><HelpTip
-                label={$t('settings.privacy.crashReports.label')}
-                text={privacy.crashReports.full}
+                label={$t('settings.privacy.checkUpdates.label')}
+                text={privacy.updateCheck.full}
               /></span
             >
           </div>
           <input
-            id="setup-crash-reports"
+            id="setup-check-updates"
             class="switch"
             type="checkbox"
             role="switch"
-            bind:checked={crashReports}
+            bind:checked={checkAtLaunch}
           />
         </div>
-      </section>
-      <div class="setup-footer">
-        <div class="setup-note-stack">
-          <p class="setup-note">
-            {$t('setup.privacy.note', {
-              section: storeBuild
-                ? $t('settings.section.privacy')
-                : $t('settings.section.privacyAndUpdates'),
-            })}
-            <button type="button" class="link-button" on:click={() => void openPrivacyLink()}
-              >{$t('setup.privacy.learnMore')}</button
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="label-with-tip"
+              ><label class="setting-label" for="setup-anonymous-count"
+                >{$t('settings.privacy.anonymousCount.label')}</label
+              ><HelpTip
+                label={$t('settings.privacy.anonymousCount.label')}
+                text={privacy.anonymousCount.full}
+              /></span
             >
-          </p>
-          {#if privacyLinkError}
-            <OpenerFeedback error={privacyLinkError} kind="link" />
-          {/if}
+          </div>
+          <input
+            id="setup-anonymous-count"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            bind:checked={anonymousCount}
+          />
         </div>
-        <div class="setup-buttons">
-          <button type="button" class="button primary" on:click={() => go(2)}
-            >{$t('setup.action.continue')}</button
-          >
-        </div>
-      </div>
-    {:else}
-      <h3 bind:this={heading} tabindex="-1">{$t('setup.lookAndFeel.heading')}</h3>
-      <span id="setup-theme-label" class="visually-hidden"
-        >{$t('settings.appearance.theme.label')}</span
-      >
-      <ThemePicker
-        {appearance}
-        {colourBlind}
-        labelledBy="setup-theme-label"
-        on:choose={(event) => {
-          appearance = event.detail;
-          preview();
-        }}
-      />
-      <div class="setting-row setup-appearance-toggle">
-        <label class="setting-label" for="setup-colour-blind"
-          >{$t('settings.appearance.colourBlind.label')}</label
-        ><input
-          id="setup-colour-blind"
-          class="switch"
-          type="checkbox"
-          role="switch"
-          bind:checked={colourBlind}
-          on:change={preview}
-        />
-      </div>
+      {/if}
       <div class="setting-row">
         <div class="setting-copy">
           <span class="label-with-tip"
-            ><label class="setting-label" for="setup-contrast"
-              >{$t('settings.appearance.contrast.label')}</label
+            ><label class="setting-label" for="setup-crash-reports"
+              >{$t('settings.privacy.crashReports.label')}</label
             ><HelpTip
-              label={$t('settings.appearance.contrast.label')}
-              text={$t('setup.contrast.tip')}
+              label={$t('settings.privacy.crashReports.label')}
+              text={privacy.crashReports.full}
             /></span
           >
         </div>
         <input
-          id="setup-contrast"
+          id="setup-crash-reports"
           class="switch"
           type="checkbox"
           role="switch"
-          checked={contrast === 'high'}
-          on:change={(event) => {
-            contrast = event.currentTarget.checked ? 'high' : 'system';
-            preview();
-          }}
+          bind:checked={crashReports}
         />
       </div>
-      <section class="setup-section">
-        {#if trayName !== null}<div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-menu-bar">{trayLabel}</label><HelpTip
-                  label={trayLabel}
-                  text={trayTip}
-                /></span
-              >
-            </div>
-            <input
-              id="setup-menu-bar"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={menuBar}
-            />
-          </div>{/if}
-        <div class="setting-row">
+    </section>
+    <div class="setup-footer">
+      <div class="setup-note-stack">
+        <p class="setup-note">
+          {$t('setup.privacy.note', {
+            section: storeBuild
+              ? $t('settings.section.privacy')
+              : $t('settings.section.privacyAndUpdates'),
+          })}
+          <button type="button" class="link-button" on:click={() => void openPrivacyLink()}
+            >{$t('setup.privacy.learnMore')}</button
+          >
+        </p>
+        {#if privacyLinkError}
+          <OpenerFeedback error={privacyLinkError} kind="link" />
+        {/if}
+      </div>
+      <div class="setup-buttons">
+        <button type="button" class="button primary" on:click={() => go(2)}
+          >{$t('setup.action.continue')}</button
+        >
+      </div>
+    </div>
+  {:else}
+    <h3 bind:this={heading} tabindex="-1">{$t('setup.lookAndFeel.heading')}</h3>
+    <span id="setup-theme-label" class="visually-hidden"
+      >{$t('settings.appearance.theme.label')}</span
+    >
+    <ThemePicker
+      {appearance}
+      {colourBlind}
+      labelledBy="setup-theme-label"
+      on:choose={(event) => {
+        appearance = event.detail;
+        preview();
+      }}
+    />
+    <div class="setting-row setup-appearance-toggle">
+      <label class="setting-label" for="setup-colour-blind"
+        >{$t('settings.appearance.colourBlind.label')}</label
+      ><input
+        id="setup-colour-blind"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        bind:checked={colourBlind}
+        on:change={preview}
+      />
+    </div>
+    <div class="setting-row">
+      <div class="setting-copy">
+        <span class="label-with-tip"
+          ><label class="setting-label" for="setup-contrast"
+            >{$t('settings.appearance.contrast.label')}</label
+          ><HelpTip
+            label={$t('settings.appearance.contrast.label')}
+            text={$t('setup.contrast.tip')}
+          /></span
+        >
+      </div>
+      <input
+        id="setup-contrast"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        checked={contrast === 'high'}
+        on:change={(event) => {
+          contrast = event.currentTarget.checked ? 'high' : 'system';
+          preview();
+        }}
+      />
+    </div>
+    <section class="setup-section">
+      {#if trayName !== null}<div class="setting-row">
           <div class="setting-copy">
             <span class="label-with-tip"
-              ><label class="setting-label" for="setup-sound">{$t('setup.sound.label')}</label
-              ><HelpTip label={$t('setup.sound.label')} text={$t('setup.sound.tip')} /></span
+              ><label class="setting-label" for="setup-menu-bar">{trayLabel}</label><HelpTip
+                label={trayLabel}
+                text={trayTip}
+              /></span
             >
           </div>
           <input
-            id="setup-sound"
+            id="setup-menu-bar"
             class="switch"
             type="checkbox"
             role="switch"
-            bind:checked={sound}
+            bind:checked={menuBar}
           />
-        </div>
-      </section>
-      {#if error}<div class="setup-error"><InlineMessage raw={error} /></div>{/if}
-      <div class="setup-footer">
-        <p class="setup-note">{$t('setup.lookAndFeel.note')}</p>
-        <div class="setup-buttons">
-          <button type="button" class="button" disabled={saving} on:click={() => go(1)}
-            >{$t('setup.action.back')}</button
-          ><button type="button" class="button primary" disabled={saving} on:click={finish}
-            >{saving ? $t('common.savingEllipsis') : $t('settings.footer.done')}</button
+        </div>{/if}
+      <div class="setting-row">
+        <div class="setting-copy">
+          <span class="label-with-tip"
+            ><label class="setting-label" for="setup-sound">{$t('setup.sound.label')}</label
+            ><HelpTip label={$t('setup.sound.label')} text={$t('setup.sound.tip')} /></span
           >
         </div>
+        <input id="setup-sound" class="switch" type="checkbox" role="switch" bind:checked={sound} />
       </div>
-    {/if}
-  </div>
-</div>
+    </section>
+    {#if error}<div class="setup-error"><InlineMessage raw={error} /></div>{/if}
+    <div class="setup-footer">
+      <p class="setup-note">{$t('setup.lookAndFeel.note')}</p>
+      <div class="setup-buttons">
+        <button type="button" class="button" disabled={saving} on:click={() => go(1)}
+          >{$t('setup.action.back')}</button
+        ><button type="button" class="button primary" disabled={saving} on:click={finish}
+          >{saving ? $t('common.savingEllipsis') : $t('settings.footer.done')}</button
+        >
+      </div>
+    </div>
+  {/if}
+</Dialog>
 
 <style>
-  .setup-modal {
+  :global(.modal.setup-modal) {
     width: min(600px, calc(100vw - 40px));
     padding: 20px 22px;
   }

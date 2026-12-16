@@ -924,14 +924,15 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     const longError = 'E'.repeat(300);
     await refuse(page, 'prepare_video_comparison', longError);
     await page.getByRole('button', { name: 'Try again' }).click();
-    const banner = page.locator('.viewer-banner.error');
+    const banner = page.locator('.viewer-inline-message');
     await expect(banner).toContainText(longError);
     const pane = await box(page.locator('.preview-pane'));
-    const pBox = await box(banner.locator('p'));
+    const textBox = await box(banner.locator('.im-text'));
+    const actionsBox = await box(banner.locator('.im-actions'));
     const btnBox = await box(banner.getByRole('button', { name: 'Try again' }));
     // 16 px right inset + 1 px banner border + 8 px right padding = 25 px.
-    expect(Math.round(pane.x + pane.width - (btnBox.x + btnBox.width))).toBe(25);
-    expect(pBox.x + pBox.width).toBeLessThanOrEqual(btnBox.x);
+    expect(Math.round(pane.x + pane.width - (actionsBox.x + actionsBox.width))).toBe(25);
+    expect(textBox.x + textBox.width).toBeLessThanOrEqual(btnBox.x);
   });
 });
 

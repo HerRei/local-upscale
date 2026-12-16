@@ -4,18 +4,27 @@ import { formatBytes } from './format';
 import { cpuHint } from './hardwareRoutes';
 import type { PlanState } from './jobPlanClient';
 import type { FfmpegPlatform } from './platform';
-import type { AppSnapshot, MediaItem, UiSettings } from './types';
+import type { AppSnapshot, JobRecord, MediaItem, UiSettings } from './types';
 import { formatEngineStatus } from './workerEvents';
 
 type ProbeMedia = Pick<MediaItem, 'name' | 'probe_status' | 'error'>;
 
+const MEMORY_FAILURE =
+  /\b(?:out of memory|not enough (?:free )?memory|memory limit|vram|oom|insufficient memory|allocat\w*[^.\n]*memory)\b/i;
+
+const SIZE_OR_MEMORY_FAILURE =
+  /\b(?:out of memory|not enough (?:free )?memory|memory limit|vram|oom|insufficient memory|allocat\w*[^.\n]*memory|too large|16383|output[^.\n]*too big|dimensions?[^.\n]*limit|exceeds[^.\n]*(?:size|dimension|pixel))\b/i;
+
 export function failedJobIdForRetry({
   lastFailureJobId,
+  selectedLatestJob,
   snapshot,
 }: {
   lastFailureJobId: string;
+  selectedLatestJob?: Pick<JobRecord, 'id' | 'status'>;
   snapshot: Pick<AppSnapshot, 'jobs'>;
 }) {
+  if (selectedLatestJob?.status === 'failed') return selectedLatestJob.id;
   return lastFailureJobId || snapshot.jobs.find((job) => job.status === 'failed')?.id || '';
 }
 
@@ -23,17 +32,69 @@ export function acceleratorFailure({
   settings,
   failedJobIdForRetry,
   lastFailureRaw,
+  failedJob,
 }: {
   settings: Pick<UiSettings, 'task' | 'device_id'>;
   failedJobIdForRetry: string;
   lastFailureRaw: string;
+  failedJob?: Pick<JobRecord, 'kind'>;
 }) {
   return (
     settings.task !== 'edit' &&
+    failedJob?.kind !== 'edit' &&
     settings.device_id !== 'cpu' &&
     Boolean(failedJobIdForRetry) &&
     /\b[GN]PU\b|graphics driver/.test(lastFailureRaw)
   );
+}
+
+/** Whether a failed job's message or code points to running out of memory (G-8). */
+export function memoryFailure(raw: string, errorCode?: JobRecord['error_code']): boolean {
+  return errorCode === 'memory_at_start' || MEMORY_FAILURE.test(raw);
+}
+
+/** Whether `Try again with Safe memory` can retry this single failed job (G-8 / K-2). */
+export function safeMemoryFixOffered({
+  settings,
+  failedJobIdForRetry,
+  lastFailureRaw,
+  failedJob,
+}: {
+  settings: Pick<UiSettings, 'task' | 'safe_memory'>;
+  failedJobIdForRetry: string;
+  lastFailureRaw: string;
+  failedJob?: Pick<JobRecord, 'kind' | 'error_code'>;
+}): boolean {
+  if (!failedJobIdForRetry) return false;
+  const isEdit = failedJob ? failedJob.kind === 'edit' : settings.task === 'edit';
+  if (isEdit) return false;
+  if (settings.safe_memory) return false;
+  return memoryFailure(lastFailureRaw, failedJob?.error_code);
+}
+
+/** Whether `Upscale at 2×` can retry this single failed photo upscale job (G-8 / K-2). */
+export function upscaleAt2xFixOffered({
+  settings,
+  selectedMedia,
+  failedJobIdForRetry,
+  lastFailureRaw,
+  failedJob,
+}: {
+  settings: Pick<UiSettings, 'task' | 'output_scale'>;
+  selectedMedia?: Pick<MediaItem, 'kind'>;
+  failedJobIdForRetry: string;
+  lastFailureRaw: string;
+  failedJob?: Pick<JobRecord, 'kind' | 'media_kind' | 'error_code' | 'label'>;
+}): boolean {
+  if (!failedJobIdForRetry) return false;
+  const isVideo = failedJob ? failedJob.media_kind === 'video' : selectedMedia?.kind === 'video';
+  if (isVideo) return false;
+  const isUpscale = failedJob?.kind ? failedJob.kind === 'upscale' : settings.task === 'upscale';
+  if (!isUpscale) return false;
+  const labelScale = /\b([234])×/.exec(failedJob?.label ?? '')?.[1];
+  const scale = labelScale ? Number(labelScale) : settings.output_scale;
+  if (!(scale > 2)) return false;
+  return failedJob?.error_code === 'memory_at_start' || SIZE_OR_MEMORY_FAILURE.test(lastFailureRaw);
 }
 
 export function formattedHardwareNote({ snapshot }: { snapshot: AppSnapshot }) {

@@ -7,7 +7,7 @@
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { engineErrorActions } from './lib/engines';
   import { formatNumber, t } from './lib/i18n';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import { normalizeUpdateError, updateDialogOpen, updateError, updateState } from './lib/updates';
   export let processing = false;
   /** A portable copy's data folder name, from the snapshot; the paragraph names it. */
@@ -130,166 +130,151 @@
 </script>
 
 {#if $updateDialogOpen}
-  <div class="update-backdrop">
-    <div
-      class="update-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="update-title"
-      tabindex="-1"
-      use:modal={closePanel}
-    >
-      <h2 id="update-title">{$t('settings.privacy.softwareUpdate.label')}</h2>
-      {#if status.managed_by_store}
-        <p>{$t('update.panel.storeIntro')}</p>
+  <Dialog
+    backdropClass="update-backdrop"
+    dialogClass="update-dialog"
+    titleId="update-title"
+    onClose={closePanel}
+  >
+    <h2 id="update-title">{$t('settings.privacy.softwareUpdate.label')}</h2>
+    {#if status.managed_by_store}
+      <p>{$t('update.panel.storeIntro')}</p>
+    {:else}
+      {#if status.portable}
+        <p>{$t('update.panel.portableIntro', { folder: portableFolder })}</p>
       {:else}
-        {#if status.portable}
-          <p>{$t('update.panel.portableIntro', { folder: portableFolder })}</p>
-        {:else}
-          <p>{$t('update.panel.installedIntro')}</p>
-        {/if}
-        <label for="update-channel">{$t('update.panel.releaseChannel')}</label>
-        <select
-          id="update-channel"
-          bind:value={channel}
-          on:change={() => run(api.discardUpdate)}
-          disabled={inProgress || status.stage === 'downloaded' || recoveryPending}
-          ><option value="stable">{$t('update.channel.stable')}</option><option value="beta"
-            >{$t('update.channel.beta')}</option
-          ></select
-        >
+        <p>{$t('update.panel.installedIntro')}</p>
       {/if}
-      {#if status.target}<p class="detail">
-          {status.portable
-            ? $t('update.panel.installedBuildPortable', { target: status.target })
-            : $t('update.panel.installedBuild', { target: status.target })}
-        </p>{/if}
-      <p class="detail">{$t('update.panel.licenceLine')}</p>
-      <p role="status">{statusMessage}</p>
-      {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
-        <p class="notes">{status.notes}</p>{/if}
-      {#if status.stage === 'downloading'}<Progress
-          value={status.downloaded / (status.size || 1)}
-          label={$t('update.downloadProgressAria')}
-        />
-        <p>{downloadDetailText || $t('common.downloadingEllipsis')}</p>{/if}
-      {#if processing}<p class="notice">
-          {status.managed_by_store
-            ? $t('update.panel.processingStoreNotice')
-            : $t('update.panel.processingNotice')}
-        </p>{/if}
-      {#if status.settings_recovery}
-        <div class="notice">
-          <strong>{$t('update.panel.recoveryHeading')}</strong>
-          <p>{$t('update.panel.recoveryBody')}</p>
-          <label
-            ><input type="checkbox" bind:checked={recoveryConfirmed} />
-            {$t('update.panel.recoveryConfirm')}</label
-          ><button
-            class="button"
-            disabled={processing || working || !recoveryConfirmed}
-            on:click={() => run(api.recoverUpdateSettings)}
-            >{$t('update.panel.recoveryButton')}</button
-          >
-        </div>
-      {/if}
-      {#if showUnreachable && unreachable}
-        <div class="update-unreachable">
-          <div class="update-unreachable-copy" role="alert">
-            <p class="update-unreachable-head">{unreachable.headline}</p>
-            <p class="update-unreachable-detail">{unreachable.detail}</p>
-          </div>
-          {#if linkError}
-            <OpenerFeedback error={linkError} kind="link" />
-          {/if}
-          <div class="update-unreachable-actions">
-            <button
-              type="button"
-              class="button primary compact"
-              disabled={inProgress || recoveryPending}
-              on:click={retryUnreachable}>{$t('common.tryAgain')}</button
-            >
-            <button
-              type="button"
-              class="button compact"
-              title={unreachable.portableTitle}
-              on:click={() => void openPortable(unreachable.portableUrl)}
-              >{$t('common.portableDownload')}</button
-            >
-            <button type="button" class="button compact" on:click={dismissUnreachable}
-              >{$t('common.notNow')}</button
-            >
-          </div>
-        </div>
-      {:else if error && !unreachable}<InlineMessage raw={error} />{/if}
-      <div class="update-actions">
-        {#if status.managed_by_store}<button
-            class="button primary"
-            disabled={processing || working}
-            on:click={() => run(api.openStoreUpdates)}>{$t('update.panel.openStoreUpdates')}</button
-          >
-        {:else if showUnreachable}
-          <!-- Try again, Portable download, and Not now sit in the unreachable block above. -->
-        {:else if status.stage === 'downloading'}<button
-            class="button"
-            on:click={() => api.cancelUpdate().catch((e) => updateError.set(String(e)))}
-            >{$t('statusBar.action.cancelDownload', { count: 1 })}</button
-          >
-        {:else if status.stage === 'downloaded'}<button
-            class="button"
-            disabled={inProgress}
-            on:click={() => run(api.discardUpdate)}>{$t('update.panel.discardDownload')}</button
-          ><button
-            class="button primary"
-            disabled={processing || inProgress || status.settings_recovery}
-            on:click={() => run(api.installUpdate)}>{$t('update.panel.installAndRestart')}</button
-          >
-        {:else if status.stage === 'available' && (status.managed_by_package_manager || status.portable)}<button
-            class="button primary"
-            on:click={() => run(api.openDownloadPage)}>{$t('common.openDownloadPage')}</button
-          >
-        {:else if status.stage === 'available'}<button
-            class="button primary"
-            disabled={inProgress}
-            on:click={() => run(api.downloadUpdate, 'download')}
-            >{$t('update.panel.downloadUpdateWithSize', { size: sizeText })}</button
-          >
-        {:else}<button
-            class="button primary"
-            disabled={!status.configured || inProgress || recoveryPending}
-            on:click={() => run(() => api.checkUpdate(channel), 'check')}
-            >{working ? $t('update.panel.checking') : $t('update.panel.checkForUpdates')}</button
-          >{/if}
-        <button
+      <label for="update-channel">{$t('update.panel.releaseChannel')}</label>
+      <select
+        id="update-channel"
+        bind:value={channel}
+        on:change={() => run(api.discardUpdate)}
+        disabled={inProgress || status.stage === 'downloaded' || recoveryPending}
+        ><option value="stable">{$t('update.channel.stable')}</option><option value="beta"
+          >{$t('update.channel.beta')}</option
+        ></select
+      >
+    {/if}
+    {#if status.target}<p class="detail">
+        {status.portable
+          ? $t('update.panel.installedBuildPortable', { target: status.target })
+          : $t('update.panel.installedBuild', { target: status.target })}
+      </p>{/if}
+    <p class="detail">{$t('update.panel.licenceLine')}</p>
+    <p role="status">{statusMessage}</p>
+    {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
+      <p class="notes">{status.notes}</p>{/if}
+    {#if status.stage === 'downloading'}<Progress
+        value={status.downloaded / (status.size || 1)}
+        label={$t('update.downloadProgressAria')}
+      />
+      <p>{downloadDetailText || $t('common.downloadingEllipsis')}</p>{/if}
+    {#if processing}<p class="notice">
+        {status.managed_by_store
+          ? $t('update.panel.processingStoreNotice')
+          : $t('update.panel.processingNotice')}
+      </p>{/if}
+    {#if status.settings_recovery}
+      <div class="notice">
+        <strong>{$t('update.panel.recoveryHeading')}</strong>
+        <p>{$t('update.panel.recoveryBody')}</p>
+        <label
+          ><input type="checkbox" bind:checked={recoveryConfirmed} />
+          {$t('update.panel.recoveryConfirm')}</label
+        ><button
           class="button"
-          disabled={status.stage === 'installing'}
-          on:click={() => updateDialogOpen.set(false)}>{$t('common.close')}</button
+          disabled={processing || working || !recoveryConfirmed}
+          on:click={() => run(api.recoverUpdateSettings)}
+          >{$t('update.panel.recoveryButton')}</button
         >
       </div>
+    {/if}
+    {#if showUnreachable && unreachable}
+      <div class="update-unreachable">
+        <div class="update-unreachable-copy" role="alert">
+          <p class="update-unreachable-head">{unreachable.headline}</p>
+          <p class="update-unreachable-detail">{unreachable.detail}</p>
+        </div>
+        {#if linkError}
+          <OpenerFeedback error={linkError} kind="link" />
+        {/if}
+        <div class="update-unreachable-actions">
+          <button
+            type="button"
+            class="button primary compact"
+            disabled={inProgress || recoveryPending}
+            on:click={retryUnreachable}>{$t('common.tryAgain')}</button
+          >
+          <button
+            type="button"
+            class="button compact"
+            title={unreachable.portableTitle}
+            on:click={() => void openPortable(unreachable.portableUrl)}
+            >{$t('common.portableDownload')}</button
+          >
+          <button type="button" class="button compact" on:click={dismissUnreachable}
+            >{$t('common.notNow')}</button
+          >
+        </div>
+      </div>
+    {:else if error && !unreachable}<InlineMessage raw={error} />{/if}
+    <div class="update-actions">
+      {#if status.managed_by_store}<button
+          class="button primary"
+          disabled={processing || working}
+          on:click={() => run(api.openStoreUpdates)}>{$t('update.panel.openStoreUpdates')}</button
+        >
+      {:else if showUnreachable}
+        <!-- Try again, Portable download, and Not now sit in the unreachable block above. -->
+      {:else if status.stage === 'downloading'}<button
+          class="button"
+          on:click={() => api.cancelUpdate().catch((e) => updateError.set(String(e)))}
+          >{$t('statusBar.action.cancelDownload', { count: 1 })}</button
+        >
+      {:else if status.stage === 'downloaded'}<button
+          class="button"
+          disabled={inProgress}
+          on:click={() => run(api.discardUpdate)}>{$t('update.panel.discardDownload')}</button
+        ><button
+          class="button primary"
+          disabled={processing || inProgress || status.settings_recovery}
+          on:click={() => run(api.installUpdate)}>{$t('update.panel.installAndRestart')}</button
+        >
+      {:else if status.stage === 'available' && (status.managed_by_package_manager || status.portable)}<button
+          class="button primary"
+          on:click={() => run(api.openDownloadPage)}>{$t('common.openDownloadPage')}</button
+        >
+      {:else if status.stage === 'available'}<button
+          class="button primary"
+          disabled={inProgress}
+          on:click={() => run(api.downloadUpdate, 'download')}
+          >{$t('update.panel.downloadUpdateWithSize', { size: sizeText })}</button
+        >
+      {:else}<button
+          class="button primary"
+          disabled={!status.configured || inProgress || recoveryPending}
+          on:click={() => run(() => api.checkUpdate(channel), 'check')}
+          >{working ? $t('update.panel.checking') : $t('update.panel.checkForUpdates')}</button
+        >{/if}
+      <button
+        class="button"
+        disabled={status.stage === 'installing'}
+        on:click={() => updateDialogOpen.set(false)}>{$t('common.close')}</button
+      >
     </div>
-  </div>
+  </Dialog>
 {/if}
 
 <style>
-  .update-backdrop {
-    position: fixed;
-    inset: 0;
+  :global(.modal-backdrop.update-backdrop) {
     z-index: 110;
-    background: var(--backdrop-strong);
-    display: grid;
-    place-items: center;
     padding: var(--space-7);
   }
   /* Matches the app's other dialogs (.modal in styles.css). */
-  .update-dialog {
+  :global(.modal.update-dialog) {
     width: min(560px, 100%);
     max-height: 85vh;
-    overflow: auto;
-    background: var(--dialog-bg);
-    padding: 20px;
-    border: 1px solid var(--surface-border);
-    border-radius: var(--radius-surface);
-    box-shadow: 0 24px 80px var(--shadow-modal);
     font-size: var(--text-lg);
   }
   h2 {
@@ -300,8 +285,9 @@
     margin: 14px 0 var(--space-3);
     font-size: var(--text-lg);
   }
-  p {
+  :global(.update-dialog) p {
     margin: 0 0 10px;
+    font-size: var(--text-lg);
     color: var(--secondary);
     line-height: 1.5;
   }
@@ -309,7 +295,7 @@
     display: block;
     margin-top: var(--space-5);
   }
-  .detail {
+  p.detail {
     font-size: var(--text-md);
     color: var(--dialog-muted-text);
   }
@@ -354,8 +340,8 @@
     display: grid;
     gap: var(--space-1);
   }
-  .update-unreachable-head,
-  .update-unreachable-detail {
+  p.update-unreachable-head,
+  p.update-unreachable-detail {
     margin: 0;
     font-size: var(--text-md);
     line-height: 1.4;

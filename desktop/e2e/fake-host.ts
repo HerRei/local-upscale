@@ -453,6 +453,22 @@ export interface Scenario {
     fail?: string;
     hold?: boolean;
   };
+  /** Pre-seeded failed jobs for testing G-2 row badges, R2-7 row retry, and G-8 fix buttons. */
+  failedJobs?: {
+    media: number;
+    id?: string;
+    kind?: 'upscale' | 'restore' | 'edit' | 'video';
+    error: string;
+    error_code?:
+      | 'memory_at_start'
+      | 'source_changed'
+      | 'path_not_allowed'
+      | 'model_missing'
+      | 'folder_not_writable'
+      | 'cannot_run';
+    scale?: number;
+    label?: string;
+  }[];
 }
 
 /** One event the fake host delivered to the window; a worker message's data without pixels. */
@@ -1766,6 +1782,31 @@ function hostScript(scenario: Scenario): void {
           created_at: 1794160000 + index,
         })),
       );
+    }
+    if (scenario.failedJobs?.length) {
+      for (const [index, entry] of scenario.failedJobs.entries()) {
+        const mediaId = `photo-${entry.media}`;
+        const mediaName = `Alpine lake ${entry.media}.jpg`;
+        s.jobs.push({
+          id: entry.id ?? `job-failed-${entry.media}`,
+          media_id: mediaId,
+          media_name: mediaName,
+          media_kind: 'image',
+          kind: entry.kind ?? 'upscale',
+          label: entry.label ?? (entry.scale ? `Upscale ${entry.scale}×` : ''),
+          status: 'failed',
+          progress: 0,
+          output_path: '',
+          error: entry.error,
+          ...(entry.error_code ? { error_code: entry.error_code } : {}),
+          created_at: 1794160000 + index,
+        });
+      }
+      const firstFailed = scenario.failedJobs[0];
+      if (!scenario.running && firstFailed) {
+        s.runtime.status_title = 'Could not finish';
+        s.runtime.status_detail = firstFailed.error;
+      }
     }
     if (scenario.lastSteps) {
       s.runtime.last_steps = {
@@ -3756,8 +3797,11 @@ function hostScript(scenario: Scenario): void {
         const requestedIds = Array.isArray(startInput.media_ids)
           ? (startInput.media_ids as string[])
           : ['photo-1'];
-        const format = String(startInput.output_format ?? snapshot.settings.output_format ?? 'png').toLowerCase();
-        const limit = format === 'webp' ? 16383 : format === 'jpg' || format === 'jpeg' ? 65500 : 65535;
+        const format = String(
+          startInput.output_format ?? snapshot.settings.output_format ?? 'png',
+        ).toLowerCase();
+        const limit =
+          format === 'webp' ? 16383 : format === 'jpg' || format === 'jpeg' ? 65500 : 65535;
         const limitSentence =
           format === 'webp'
             ? 'A WebP image holds at most 16383 pixels on a side.'
@@ -4410,6 +4454,7 @@ function hostScript(scenario: Scenario): void {
             status: 'queued',
             progress: 0,
             error: '',
+            error_code: undefined,
             created_at: 1794160000 + appended,
           };
           snapshot.jobs = [next, ...snapshot.jobs];

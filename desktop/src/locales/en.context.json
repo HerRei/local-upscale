@@ -513,6 +513,7 @@
   "settings.appearance.viewerBackground.white": "Viewer backdrop option name (solid white).",
   "settings.benchmark.fallbackDesc": "Fallback description shown in Settings > Benchmark when no app snapshot is loaded.",
   "settings.benchmark.fallbackLabel": "Fallback heading shown in Settings > Benchmark when no app snapshot is loaded.",
+  "settings.close": "Accessible label for the top-right close button in the Settings dialog header.",
   "settings.footer.done": "Primary button in the Settings dialog footer that closes Settings.",
   "settings.footer.movingWait": "Status note shown in the Settings footer while models are being moved to another folder.",
   "settings.general.autoDetectContent.desc": "Description under the Auto-detect content type toggle in Settings > General.",

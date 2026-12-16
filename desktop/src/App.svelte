@@ -1,5 +1,6 @@
 <script lang="ts">
   import StatusBar from './StatusBar.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
@@ -357,7 +358,7 @@
     suggestionHolds,
   } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
   import { groupedHardware } from './lib/hardwareRoutes';
   import type {
@@ -4004,13 +4005,48 @@
     outputDimensions,
     idleHardwareTag,
   });
-  $: failedJobIdForRetry = startReasons.failedJobIdForRetry({ lastFailureJobId, snapshot });
+  $: failedJobIdForRetry = startReasons.failedJobIdForRetry({
+    lastFailureJobId,
+    selectedLatestJob,
+    snapshot,
+  });
+  $: failedJobForRetry = failedJobIdForRetry
+    ? snapshot.jobs.find((job) => job.id === failedJobIdForRetry)
+    : undefined;
+  $: selectedFailedJob =
+    !snapshot.runtime.active_job_id &&
+    !outcomeFromOtherTask &&
+    selectedLatestJob?.status === 'failed'
+      ? selectedLatestJob
+      : undefined;
+  $: effectiveLastFailureRaw = failureBelongsElsewhere
+    ? (selectedFailedJob?.error ?? '')
+    : lastFailureRaw || (selectedFailedJob?.error ?? '');
+  $: effectiveLastFailure = failureBelongsElsewhere
+    ? selectedFailedJob
+      ? plainFailureReason(selectedFailedJob.error)
+      : ''
+    : lastFailure || (selectedFailedJob ? plainFailureReason(selectedFailedJob.error) : '');
   // A GPU or NPU that failed (a rejected check, a driver reset) can be retried once on the CPU;
   // editing needs a GPU, so it gets no such button.
   $: acceleratorFailure = startReasons.acceleratorFailure({
     settings,
     failedJobIdForRetry,
-    lastFailureRaw,
+    lastFailureRaw: effectiveLastFailureRaw,
+    failedJob: failedJobForRetry,
+  });
+  $: safeMemoryFixOffered = startReasons.safeMemoryFixOffered({
+    settings,
+    failedJobIdForRetry,
+    lastFailureRaw: effectiveLastFailureRaw,
+    failedJob: failedJobForRetry,
+  });
+  $: upscaleAt2xFixOffered = startReasons.upscaleAt2xFixOffered({
+    settings,
+    selectedMedia,
+    failedJobIdForRetry,
+    lastFailureRaw: effectiveLastFailureRaw,
+    failedJob: failedJobForRetry,
   });
   // What the engine said about the route (a check, a slow GPU, a partial CPU fallback): progress
   // ticks replace the detail line, so the note keeps its own line until the job ends.
@@ -5629,6 +5665,46 @@
       lastFailureRaw = '';
       lastFailureJobId = '';
       lastFailureMediaId = '';
+      if (api.isTauri()) await refresh();
+    });
+  }
+
+  /** Re-queue only the failed job with Safe memory enabled, without changing global settings (G-8). */
+  async function retryWithSafeMemory(): Promise<void> {
+    const jobId = failedJobIdForRetry;
+    if (!jobId) return;
+    await attempt('Could not retry with Safe memory', async () => {
+      await api.retryJobWith(jobId, { safe_memory: true });
+      lastFailureRaw = '';
+      lastFailureJobId = '';
+      lastFailureMediaId = '';
+      if (api.isTauri()) await refresh();
+    });
+  }
+
+  /** Re-queue only the failed upscale job at 2×, without changing global settings (G-8). */
+  async function retryAt2x(): Promise<void> {
+    const jobId = failedJobIdForRetry;
+    if (!jobId) return;
+    await attempt('Could not retry at 2×', async () => {
+      await api.retryJobWith(jobId, { scale: 2 });
+      lastFailureRaw = '';
+      lastFailureJobId = '';
+      lastFailureMediaId = '';
+      if (api.isTauri()) await refresh();
+    });
+  }
+
+  /** Re-queue a single retryable failed queue row by its job ID (R2-7). */
+  async function retrySingleJob(jobId: string): Promise<void> {
+    if (!jobId) return;
+    await attempt('Could not try again', async () => {
+      await api.retryJob(jobId);
+      if (jobId === lastFailureJobId) {
+        lastFailureRaw = '';
+        lastFailureJobId = '';
+        lastFailureMediaId = '';
+      }
       if (api.isTauri()) await refresh();
     });
   }
@@ -9612,10 +9688,6 @@
     await confirm?.run();
   }
 
-  function closeFromBackdrop(event: MouseEvent): void {
-    if (event.target === event.currentTarget) closeModal();
-  }
-
   function resetView(): void {
     previewPane?.resetView();
   }
@@ -9894,6 +9966,8 @@
     },
     chooseEditRuntime,
     retryOnCpu,
+    retryWithSafeMemory,
+    retryAt2x,
     chooseModelFolder,
     resetModelFolder,
     chooseInAdvanced,
@@ -9986,8 +10060,11 @@
     videoMemoryEngine,
     selectedMemory,
     outputDimensions,
-    lastFailure: failureBelongsElsewhere ? '' : lastFailure,
-    acceleratorFailure: !failureBelongsElsewhere && acceleratorFailure,
+    lastFailure: effectiveLastFailure,
+    lastFailureRaw: effectiveLastFailureRaw,
+    acceleratorFailure: Boolean(effectiveLastFailure) && acceleratorFailure,
+    safeMemoryFixOffered: Boolean(effectiveLastFailure) && safeMemoryFixOffered,
+    upscaleAt2xFixOffered: Boolean(effectiveLastFailure) && upscaleAt2xFixOffered,
     interpolationSupported,
     patchLink: patchLinkOffer,
     suggestionPreviewing: Boolean(suggestionPick && patchOn),
@@ -10249,6 +10326,7 @@
       {removeMedia}
       removeQueued={removeQueuedJob}
       reorderQueue={reorderQueueJobs}
+      retryJob={retrySingleJob}
       ownPlanLine={ownPlanLineFor}
       clearMedia={askClearMedia}
     />
@@ -10282,8 +10360,8 @@
         </div>
       {/snippet}
       {#if mainTab === 'compare'}
-        {#if compareRequestError}<div class="compare-request-error" role="alert">
-            {compareRequestError}
+        {#if compareRequestError}<div class="compare-request-error">
+            <InlineMessage raw={compareRequestError} />
           </div>{/if}
         <ComparePane
           items={compareItems}
@@ -10796,166 +10874,153 @@
 {/if}
 
 {#if folderQuestion}
-  <div class="modal-backdrop" role="presentation">
-    <div
-      class="modal folder-question-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="folder-question-title"
-      tabindex="-1"
-      use:modal={cancelFolderQuestion}
-      on:keydown={onFolderQuestionKeydown}
-    >
-      <h2 id="folder-question-title">{folderQuestion.count} numbered pictures</h2>
-      <p class="modal-message folder-question-range">
-        <FileName name={folderQuestion.first} /><span class="folder-question-sep" aria-hidden="true"
-          >…</span
-        ><FileName name={folderQuestion.last} />
-      </p>
-      <div class="folder-question-remember">
-        <label class="stop-dont-ask">
-          <input type="checkbox" bind:checked={folderQuestionRemember} />
-          <span>Do the same next time</span>
-        </label>
-        <HelpTip
-          label="Folders of numbered pictures"
-          text="You can change this in Settings > General > Folders of numbered pictures."
-        />
-      </div>
-      <div class="modal-actions">
-        <button type="button" class="button" on:click={cancelFolderQuestion}>Cancel</button>
-        <button
-          type="button"
-          class="button"
-          class:primary={folderQuestion.count < 24}
-          data-autofocus={folderQuestion.count < 24 ? '' : undefined}
-          on:click={() => void answerFolderQuestion('photos')}>{folderQuestion.count} photos</button
-        >
-        <button
-          type="button"
-          class="button"
-          class:primary={folderQuestion.count >= 24}
-          data-autofocus={folderQuestion.count >= 24 ? '' : undefined}
-          on:click={() => void answerFolderQuestion('sequence')}>One sequence</button
-        >
-      </div>
+  <Dialog
+    dialogClass="folder-question-modal"
+    titleId="folder-question-title"
+    onClose={cancelFolderQuestion}
+    onKeydown={onFolderQuestionKeydown}
+  >
+    <h2 id="folder-question-title">{folderQuestion.count} numbered pictures</h2>
+    <p class="modal-message folder-question-range">
+      <FileName name={folderQuestion.first} /><span class="folder-question-sep" aria-hidden="true"
+        >…</span
+      ><FileName name={folderQuestion.last} />
+    </p>
+    <div class="folder-question-remember">
+      <label class="stop-dont-ask">
+        <input type="checkbox" bind:checked={folderQuestionRemember} />
+        <span>Do the same next time</span>
+      </label>
+      <HelpTip
+        label="Folders of numbered pictures"
+        text="You can change this in Settings > General > Folders of numbered pictures."
+      />
     </div>
-  </div>
+    <div class="modal-actions">
+      <button type="button" class="button" on:click={cancelFolderQuestion}>Cancel</button>
+      <button
+        type="button"
+        class="button"
+        class:primary={folderQuestion.count < 24}
+        data-autofocus={folderQuestion.count < 24 ? '' : undefined}
+        on:click={() => void answerFolderQuestion('photos')}>{folderQuestion.count} photos</button
+      >
+      <button
+        type="button"
+        class="button"
+        class:primary={folderQuestion.count >= 24}
+        data-autofocus={folderQuestion.count >= 24 ? '' : undefined}
+        on:click={() => void answerFolderQuestion('sequence')}>One sequence</button
+      >
+    </div>
+  </Dialog>
 {/if}
 
 {#if modalTitle}
-  <div class="modal-backdrop" role="presentation" on:click={closeFromBackdrop}>
-    <div
-      class="modal"
-      class:performance-modal={modalKind === 'performance'}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="modal-title"
-      tabindex="-1"
-      bind:this={modalElement}
-      use:modal={closeModal}
-    >
-      <h2 id="modal-title">{modalTitle}</h2>
-      <p class="modal-message">{modalMessage}</p>
-      {#if modalDetails.length}
-        <ul class="modal-path-list" aria-label="Candidate photo paths">
-          {#each modalDetails as detail}
-            <li>{detail}</li>
-          {/each}
-        </ul>
-      {/if}
-      {#if modalKind === 'performance' && performanceDialogComponent}
-        <svelte:component
-          this={performanceDialogComponent}
-          {snapshot}
-          {settings}
-          {cancelling}
-          {downloadMap}
-          {activeDevice}
-          {shownEta}
-          crashReports={$crashReports}
-          {benchmarkScores}
-          {benchmarkSetup}
-          {benchmarkDownloadId}
-          {benchmarkError}
-          {benchmarkRemovalMessage}
-          {benchmarkAddedModels}
-          {benchmarkDownloadView}
-          {benchmarkInstalledPresets}
-          {benchmarkMissingPresets}
-          {benchmarkPresetModels}
-          {benchmarkRunning}
-          {benchmarkStartBlockReason}
-          {closeModal}
-          {openSettings}
-          {cancelWork}
-          {setBenchmarkAdded}
-          {reviewCrash}
-          {removeAllCrashes}
-          {runBenchmark}
-          {cancelBenchmarkDownload}
-          {removeBenchmarkModels}
-          {copyBenchmark}
-          {exportBenchmark}
-        />
-      {:else if modalKind === 'integrations' && integration}
-        <p class="integration-detail">
-          {$t('integrations.commandLabel')} <code>{integration.command_name}</code><br />{$t(
-            'integrations.platformLabel',
-            { platform: integration.platform },
-          )}
-        </p>
-      {:else if diagnostics}
-        <textarea readonly>{diagnostics}</textarea>
-      {:else if modalRawDetails}
-        <details class="modal-raw-details">
-          <summary>{$t('common.details')}</summary>
-          <pre>{modalRawDetails}</pre>
-        </details>
-      {/if}
-      <div class="modal-actions">
-        {#if modalRawDetails}<button
-            type="button"
-            class="link-button modal-copy-details"
-            on:click={() => void copyModalRawDetails()}
-            >{modalDetailsCopied ? $t('common.copied') : $t('common.copyDetails')}</button
-          >{/if}{#if modalKind === 'performance'}<button class="button" on:click={showReport}
-            >Report a problem…</button
-          ><button class="button" on:click={copyDiagnostics}>Copy diagnostics</button>{/if}
-        {#if modalKind === 'integrations' && integration}<button
-            class="button"
-            class:danger={integration.installed}
-            on:click={() => changeIntegrations(!integration?.installed)}
-            >{integration.installed
-              ? $t('integrations.remove')
-              : $t('integrations.install')}</button
-          >{/if}
-        {#if modalConfirm}
-          {#if modalConfirm.cancelLast}
-            <button
-              class={modalConfirm.primary ? 'button primary' : 'button danger'}
-              on:click={confirmModal}>{modalConfirm.label}</button
-            >
-            <button class="button" data-autofocus on:click={() => closeModal()}
-              >{$t('statusBar.action.cancel')}</button
-            >
-          {:else}
-            <button class="button" data-autofocus on:click={() => closeModal()}
-              >{$t('statusBar.action.cancel')}</button
-            >
-            <button
-              class={modalConfirm.primary ? 'button primary' : 'button danger'}
-              on:click={confirmModal}>{modalConfirm.label}</button
-            >
-          {/if}
-        {:else}
+  <Dialog
+    dialogClass={modalKind === 'performance' ? 'performance-modal' : ''}
+    titleId="modal-title"
+    bind:dialogEl={modalElement}
+    onClose={closeModal}
+  >
+    <h2 id="modal-title">{modalTitle}</h2>
+    <p class="modal-message">{modalMessage}</p>
+    {#if modalDetails.length}
+      <ul class="modal-path-list" aria-label="Candidate photo paths">
+        {#each modalDetails as detail}
+          <li>{detail}</li>
+        {/each}
+      </ul>
+    {/if}
+    {#if modalKind === 'performance' && performanceDialogComponent}
+      <svelte:component
+        this={performanceDialogComponent}
+        {snapshot}
+        {settings}
+        {cancelling}
+        {downloadMap}
+        {activeDevice}
+        {shownEta}
+        crashReports={$crashReports}
+        {benchmarkScores}
+        {benchmarkSetup}
+        {benchmarkDownloadId}
+        {benchmarkError}
+        {benchmarkRemovalMessage}
+        {benchmarkAddedModels}
+        {benchmarkDownloadView}
+        {benchmarkInstalledPresets}
+        {benchmarkMissingPresets}
+        {benchmarkPresetModels}
+        {benchmarkRunning}
+        {benchmarkStartBlockReason}
+        {closeModal}
+        {openSettings}
+        {cancelWork}
+        {setBenchmarkAdded}
+        {reviewCrash}
+        {removeAllCrashes}
+        {runBenchmark}
+        {cancelBenchmarkDownload}
+        {removeBenchmarkModels}
+        {copyBenchmark}
+        {exportBenchmark}
+      />
+    {:else if modalKind === 'integrations' && integration}
+      <p class="integration-detail">
+        {$t('integrations.commandLabel')} <code>{integration.command_name}</code><br />{$t(
+          'integrations.platformLabel',
+          { platform: integration.platform },
+        )}
+      </p>
+    {:else if diagnostics}
+      <textarea readonly>{diagnostics}</textarea>
+    {:else if modalRawDetails}
+      <details class="modal-raw-details">
+        <summary>{$t('common.details')}</summary>
+        <pre>{modalRawDetails}</pre>
+      </details>
+    {/if}
+    <div class="modal-actions">
+      {#if modalRawDetails}<button
+          type="button"
+          class="link-button modal-copy-details"
+          on:click={() => void copyModalRawDetails()}
+          >{modalDetailsCopied ? $t('common.copied') : $t('common.copyDetails')}</button
+        >{/if}{#if modalKind === 'performance'}<button class="button" on:click={showReport}
+          >Report a problem…</button
+        ><button class="button" on:click={copyDiagnostics}>Copy diagnostics</button>{/if}
+      {#if modalKind === 'integrations' && integration}<button
+          class="button"
+          class:danger={integration.installed}
+          on:click={() => changeIntegrations(!integration?.installed)}
+          >{integration.installed ? $t('integrations.remove') : $t('integrations.install')}</button
+        >{/if}
+      {#if modalConfirm}
+        {#if modalConfirm.cancelLast}
           <button
-            class="button primary"
-            data-autofocus={modalKind === 'message' ? '' : undefined}
-            on:click={closeModal}>{$t('common.ok')}</button
+            class={modalConfirm.primary ? 'button primary' : 'button danger'}
+            on:click={confirmModal}>{modalConfirm.label}</button
+          >
+          <button class="button" data-autofocus on:click={() => closeModal()}
+            >{$t('statusBar.action.cancel')}</button
+          >
+        {:else}
+          <button class="button" data-autofocus on:click={() => closeModal()}
+            >{$t('statusBar.action.cancel')}</button
+          >
+          <button
+            class={modalConfirm.primary ? 'button primary' : 'button danger'}
+            on:click={confirmModal}>{modalConfirm.label}</button
           >
         {/if}
-      </div>
+      {:else}
+        <button
+          class="button primary"
+          data-autofocus={modalKind === 'message' ? '' : undefined}
+          on:click={closeModal}>{$t('common.ok')}</button
+        >
+      {/if}
     </div>
-  </div>
+  </Dialog>
 {/if}

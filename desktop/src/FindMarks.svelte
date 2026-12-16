@@ -5,6 +5,7 @@
    * filled only when the job starts.
    */
   import HelpTip from './HelpTip.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import Popover from './Popover.svelte';
   import StepModelSelect from './StepModelSelect.svelte';
   import { countText, SENSITIVITY_STOPS, triggerText } from './lib/foundMarks';
@@ -131,8 +132,12 @@
   {#if found > 0 || painted > 0 || searched}
     <p class="fix-pop-note find-count">{countText(found, painted)}</p>
   {/if}
-  {#if warn}<p class="inline-warning">Many marks. Check them first.</p>{/if}
-  {#if status === 'failed' && message}<p class="inline-warning" role="alert">{message}</p>{/if}
+  {#if warn}<InlineMessage
+      tone="warning"
+      class="inline-warning"
+      message="Many marks. Check them first."
+    />{/if}
+  {#if status === 'failed' && message}<InlineMessage class="inline-warning" raw={message} />{/if}
   {#if found > 0 && !searching}
     <div class="fix-pop-change find-clear">
       <button
