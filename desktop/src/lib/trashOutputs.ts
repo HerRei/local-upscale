@@ -1,3 +1,4 @@
+import { formatNumber, translate, type Translator } from './i18n';
 import { isSequenceName } from './outputFormats';
 import type { FfmpegPlatform } from './platform';
 import type { JobRecord, MediaItem, ResultSummary } from './types';
@@ -40,9 +41,13 @@ function outputMatchesInputPath(inputPath: string, outputPath: string): boolean 
 /** File name for Trash labels and status messages, falling back to the path basename or model label. */
 export function outputDisplayName(
   result: Pick<ResultSummary, 'output_name' | 'output_path' | 'model_label'>,
+  tr: Translator = translate,
 ): string {
   return (
-    result.output_name || result.output_path.split(/[\\/]/).pop() || result.model_label || 'file'
+    result.output_name ||
+    result.output_path.split(/[\\/]/).pop() ||
+    result.model_label ||
+    tr('outputs.trash.fallbackFile')
   );
 }
 
@@ -55,6 +60,7 @@ export function resultTrashBlockReason(
   media: readonly Pick<MediaItem, 'id' | 'path'>[],
   jobs: readonly Pick<JobRecord, 'id' | 'media_id' | 'status' | 'chained_from'>[],
   activeBatchJobIds: readonly string[] = [],
+  tr: Translator = translate,
 ): string {
   const matchingMediaIds = new Set(
     media
@@ -69,10 +75,10 @@ export function resultTrashBlockReason(
         (job.chained_from === result.job_id || matchingMediaIds.has(job.media_id)),
     )
   ) {
-    return TRASH_IN_QUEUE_REASON;
+    return tr('outputs.trash.inQueueReason');
   }
   if (matchingMediaIds.size > 0) {
-    return TRASH_IN_INPUTS_REASON;
+    return tr('outputs.trash.inInputsReason');
   }
   return '';
 }
@@ -80,38 +86,64 @@ export function resultTrashBlockReason(
 export function trashErrorMessage(
   err: Pick<TrashErrorState, 'name' | 'kind'>,
   trash: string,
+  tr: Translator = translate,
 ): string {
   if (err.kind === 'no_trash') {
-    return `${err.name} was left where it is: this folder has no ${trash}.`;
+    return tr('outputs.trash.noTrashError', { name: err.name, trash });
   }
   if (err.kind === 'in_use') {
-    return `${err.name} is open in another app. Close it there and try again.`;
+    return tr('outputs.trash.inUseError', { name: err.name });
   }
-  return `LocalSR could not move ${err.name} to the ${trash}.`;
+  return tr('outputs.trash.genericError', { name: err.name, trash });
 }
 
-export function trashMoveOneStatus(name: string, trash: string): string {
-  return `Moved ${name} to the ${trash}.`;
+export function trashMoveOneStatus(
+  name: string,
+  trash: string,
+  tr: Translator = translate,
+): string {
+  return tr('outputs.trash.movedOne', { name, trash });
 }
 
-export function trashMoveAllStatus(moved: number, stayed: number, trash: string): string {
+export function trashMoveAllStatus(
+  moved: number,
+  stayed: number,
+  trash: string,
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   if (stayed > 0) {
-    return `Moved ${moved} of ${moved + stayed} to the ${trash}. ${stayed} could not be moved and are still listed.`;
+    return tr('outputs.trash.movedPartial', {
+      moved: fmtInt(moved),
+      total: fmtInt(moved + stayed),
+      stayed: fmtInt(stayed),
+      trash,
+    });
   }
   if (moved > 0) {
-    return `Moved ${moved} ${moved === 1 ? 'output' : 'outputs'} to the ${trash}.`;
+    return tr('outputs.trash.movedAll', {
+      count: moved,
+      formatted: fmtInt(moved),
+      trash,
+    });
   }
   return '';
 }
 
-export function trashMoveAllDialogTitle(count: number, trash: string): string {
-  return count === 1
-    ? `Move this output to the ${trash}?`
-    : `Move all ${count} outputs to the ${trash}?`;
+export function trashMoveAllDialogTitle(
+  count: number,
+  trash: string,
+  tr: Translator = translate,
+): string {
+  return tr('outputs.trash.confirmTitle', {
+    count,
+    formatted: formatNumber(count, { useGrouping: false }),
+    trash,
+  });
 }
 
-export function trashMoveAllDialogBody(trash: string): string {
-  return `The files leave their folders. You can put them back from the ${trash}. Originals are not touched.`;
+export function trashMoveAllDialogBody(trash: string, tr: Translator = translate): string {
+  return tr('outputs.trash.confirmBody', { trash });
 }
 
 /** ⌘⌫ on macOS, Delete on Windows and Linux. */

@@ -1,3 +1,4 @@
+import { formatNumber, translate, type Translator } from './i18n';
 import type { AppSnapshot, JobRecord } from './types';
 
 const positive = (value: number | null | undefined): value is number =>
@@ -9,6 +10,7 @@ const positive = (value: number | null | undefined): value is number =>
 export function queueTiming(
   snapshot: AppSnapshot,
   live?: { remaining: number | null; elapsed: number },
+  tr: Translator = translate,
 ) {
   const active = snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id);
   if (
@@ -63,7 +65,10 @@ export function queueTiming(
   return {
     currentSeconds,
     nextName: next.chained_from
-      ? `${next.media_name} · ${next.label || 'Upscale'} · after the edit`
+      ? tr('queue.timing.nextChained', {
+          media: next.media_name,
+          label: next.label || tr('statusBar.action.upscale'),
+        })
       : sameImage > 1 && next.model_label
         ? `${next.media_name} · ${next.model_label}`
         : next.media_name,
@@ -76,7 +81,12 @@ export function queueTiming(
 }
 
 /** "Running SwinIR · 2 queued": the active job first, then this image's queue. */
-export function queueModelState(jobs: JobRecord[], mediaId: string, activeJobId: string): string {
+export function queueModelState(
+  jobs: JobRecord[],
+  mediaId: string,
+  activeJobId: string,
+  tr: Translator = translate,
+): string {
   const inflight = jobs.filter(
     (job) =>
       job.media_id === mediaId &&
@@ -86,11 +96,22 @@ export function queueModelState(jobs: JobRecord[], mediaId: string, activeJobId:
     inflight.find((job) => job.id === activeJobId) ??
     inflight.find((job) => job.status !== 'queued');
   const queued = inflight.filter((job) => job.status === 'queued').length;
+  const fmtCount = formatNumber(queued, { useGrouping: false });
   if (active) {
+    const baseLabel = active.model_label || tr('queue.timing.modelFallback');
     const label = active.chained_from
-      ? `${active.model_label || 'model'} · after the edit`
-      : active.model_label || 'model';
-    return `${active.status === 'cancelling' ? 'Cancelling' : 'Running'} ${label}${queued ? ` · ${queued} queued` : ''}`;
+      ? tr('queue.row.chainedUpscale', { label: baseLabel })
+      : baseLabel;
+    if (active.status === 'cancelling') {
+      return queued
+        ? tr('queue.timing.cancellingModelQueued', { label, count: fmtCount })
+        : tr('queue.timing.cancellingModel', { label });
+    }
+    return queued
+      ? tr('queue.timing.runningModelQueued', { label, count: fmtCount })
+      : tr('queue.timing.runningModel', { label });
   }
-  return queued > 1 ? `${queued} queued` : 'queued';
+  return queued > 1
+    ? tr('queue.timing.queuedCount', { count: fmtCount })
+    : tr('queue.timing.queued');
 }

@@ -1,3 +1,4 @@
+import { formatNumber, translate, type Translator } from './i18n';
 import type { FoundMark, FoundSummary, MediaItem } from './types';
 import { clampPan, panBounds, type Point, type Size } from './viewport';
 
@@ -7,6 +8,26 @@ export const SENSITIVITY_STOPS = [
   { value: 0.35, label: 'Normal', title: 'The usual setting' },
   { value: 0.6, label: 'Thorough', title: 'Fainter marks too; check fine detail' },
 ] as const;
+
+export function sensitivityStops(tr: Translator = translate) {
+  return [
+    {
+      value: 0.15,
+      label: tr('paint.find.sensitivity.careful'),
+      title: tr('paint.findMarks.sensitivity.carefulTitle'),
+    },
+    {
+      value: 0.35,
+      label: tr('paint.find.sensitivity.normal'),
+      title: tr('paint.find.sensitivity.normalTitle'),
+    },
+    {
+      value: 0.6,
+      label: tr('paint.find.sensitivity.thorough'),
+      title: tr('paint.findMarks.sensitivity.thoroughTitle'),
+    },
+  ] as const;
+}
 
 export const DEFAULT_SENSITIVITY = 0.35;
 
@@ -71,16 +92,29 @@ export function marksCount(
 }
 
 /** The popover trigger: `Find…`, `1 mark`, `9 marks`, `Looking…` while a search runs. */
-export function triggerText(total: number, searching: boolean): string {
-  if (searching) return 'Looking…';
-  if (total <= 0) return 'Find…';
-  return total === 1 ? '1 mark' : `${total} marks`;
+export function triggerText(total: number, searching: boolean, tr: Translator = translate): string {
+  if (searching) return tr('paint.find.lookingEllipsis');
+  if (total <= 0) return tr('paint.find.findEllipsis');
+  return tr('paint.findMarks.markCount', {
+    count: total,
+    formatted: formatNumber(total, { useGrouping: false }),
+  });
 }
 
 /** The popover's count: `312 found · 3 painted by you`, `1 found`, `None found`. */
-export function countText(found: number, painted: number): string {
-  const first = found > 0 ? `${found} found` : 'None found';
-  return painted > 0 ? `${first} · ${painted} painted by you` : first;
+export function countText(found: number, painted: number, tr: Translator = translate): string {
+  const first =
+    found > 0
+      ? tr('paint.findMarks.foundCount', {
+          formatted: formatNumber(found, { useGrouping: false }),
+        })
+      : tr('paint.findMarks.noneFound');
+  return painted > 0
+    ? tr('paint.findMarks.foundAndPainted', {
+        first,
+        painted: formatNumber(painted, { useGrouping: false }),
+      })
+    : first;
 }
 
 /**

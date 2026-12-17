@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import BackgroundSwitch from './BackgroundSwitch.svelte';
+  import { formatNumber, t } from './lib/i18n';
   import type { ViewerBackground } from './lib/viewerBackground';
 
   /** `header`: readout + Fit + 1:1 in the viewer header. `hud`: canvas overlay. `bar`: video bar. */
@@ -12,7 +13,7 @@
   /** True while the header owns readout, Fit and 1:1; the HUD keeps only −, + and background. */
   export let headerActive = false;
   export let shown = false;
-  export let label = 'Preview zoom';
+  export let label = '';
   export let zoom: number;
   export let minZoom: number;
   export let maxZoom: number;
@@ -26,8 +27,13 @@
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
   export let stopEvents = true;
 
-  $: percent = Math.round(zoom * 100);
-  $: readoutTitle = showMaxTitle ? `Dynamic maximum ${Math.round(maxZoom * 100)}%` : undefined;
+  $: groupLabel = label || $t('viewer.hud.previewZoomAria');
+  $: percent = formatNumber(Math.round(zoom * 100), { useGrouping: false });
+  $: readoutTitle = showMaxTitle
+    ? $t('viewer.hud.dynamicMaxTitle', {
+        percent: formatNumber(Math.round(maxZoom * 100), { useGrouping: false }),
+      })
+    : undefined;
   $: isFit = Math.abs(zoom - 1) < 0.001;
   $: isActual = actualPixelZoom !== undefined && Math.abs(zoom - actualPixelZoom) < 0.001;
 
@@ -37,14 +43,14 @@
 </script>
 
 {#if placement === 'header'}
-  <div class="viewer-zoom-header" role="group" aria-label={label}>
+  <div class="viewer-zoom-header" role="group" aria-label={groupLabel}>
     <span class="zoom-readout" title={readoutTitle}>{percent}%</span>
-    <button type="button" class:active={isFit} on:click={onFit}>Fit</button>
+    <button type="button" class:active={isFit} on:click={onFit}>{$t('viewer.hud.fit')}</button>
     {#if onActualSize}
       <button
         type="button"
         class:active={isActual}
-        title="One source pixel per screen pixel"
+        title={$t('viewer.hud.actualPixelsTitle')}
         on:click={onActualSize}
       >
         1:1
@@ -52,20 +58,30 @@
     {/if}
   </div>
 {:else if placement === 'bar'}
-  <div class="zoom-hud zoom-hud-bar" role="group" aria-label={label}>
-    <button type="button" aria-label="Zoom out" disabled={zoom <= minZoom} on:click={onZoomOut}>
+  <div class="zoom-hud zoom-hud-bar" role="group" aria-label={groupLabel}>
+    <button
+      type="button"
+      aria-label={$t('viewer.hud.zoomOutAria')}
+      disabled={zoom <= minZoom}
+      on:click={onZoomOut}
+    >
       −
     </button>
     <span class="zoom-readout" title={readoutTitle}>{percent}%</span>
-    <button type="button" aria-label="Zoom in" disabled={zoom >= maxZoom} on:click={onZoomIn}>
+    <button
+      type="button"
+      aria-label={$t('viewer.hud.zoomInAria')}
+      disabled={zoom >= maxZoom}
+      on:click={onZoomIn}
+    >
       +
     </button>
-    <button type="button" class:active={isFit} on:click={onFit}>Fit</button>
+    <button type="button" class:active={isFit} on:click={onFit}>{$t('viewer.hud.fit')}</button>
     {#if onActualSize}
       <button
         type="button"
         class:active={isActual}
-        title="One source pixel per screen pixel"
+        title={$t('viewer.hud.actualPixelsTitle')}
         on:click={onActualSize}
       >
         1:1
@@ -79,35 +95,55 @@
     class:shown
     class:split-header={headerActive}
     role="group"
-    aria-label={label}
+    aria-label={groupLabel}
     on:pointerdown={stopIfNeeded}
     on:wheel={stopIfNeeded}
   >
     {#if headerActive}
-      <button type="button" aria-label="Zoom out" disabled={zoom <= minZoom} on:click={onZoomOut}>
+      <button
+        type="button"
+        aria-label={$t('viewer.hud.zoomOutAria')}
+        disabled={zoom <= minZoom}
+        on:click={onZoomOut}
+      >
         −
       </button>
-      <button type="button" aria-label="Zoom in" disabled={zoom >= maxZoom} on:click={onZoomIn}>
+      <button
+        type="button"
+        aria-label={$t('viewer.hud.zoomInAria')}
+        disabled={zoom >= maxZoom}
+        on:click={onZoomIn}
+      >
         +
       </button>
       <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
     {:else}
       <div class="zoom-hud-actions">
-        <button type="button" aria-label="Zoom out" disabled={zoom <= minZoom} on:click={onZoomOut}>
+        <button
+          type="button"
+          aria-label={$t('viewer.hud.zoomOutAria')}
+          disabled={zoom <= minZoom}
+          on:click={onZoomOut}
+        >
           −
         </button>
       </div>
       <span class="zoom-readout" title={readoutTitle}>{percent}%</span>
       <div class="zoom-hud-actions">
-        <button type="button" aria-label="Zoom in" disabled={zoom >= maxZoom} on:click={onZoomIn}>
+        <button
+          type="button"
+          aria-label={$t('viewer.hud.zoomInAria')}
+          disabled={zoom >= maxZoom}
+          on:click={onZoomIn}
+        >
           +
         </button>
-        <button type="button" class:active={isFit} on:click={onFit}>Fit</button>
+        <button type="button" class:active={isFit} on:click={onFit}>{$t('viewer.hud.fit')}</button>
         {#if onActualSize}
           <button
             type="button"
             class:active={isActual}
-            title="One source pixel per screen pixel"
+            title={$t('viewer.hud.actualPixelsTitle')}
             on:click={onActualSize}
           >
             1:1

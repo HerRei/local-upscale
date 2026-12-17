@@ -2,6 +2,8 @@
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   const dispatch = createEventDispatcher<{ compatibilityneeded: void }>();
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
+  import { formatNumber, t } from './lib/i18n';
+  import { toLowerCaseLocale } from './lib/i18n/format';
   import CropGuide from './CropGuide.svelte';
   import ViewerHud from './ViewerHud.svelte';
   import SplitHandle from './SplitHandle.svelte';
@@ -47,9 +49,10 @@
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
   export let peeking = false;
   /** Label shown for the result side (model name or "Result"). */
-  export let resultLabel = 'Result';
+  export let resultLabel = '';
   export let onCanvasPress: () => void = () => {};
   export let useWebgl = true;
+  $: effectiveResultLabel = resultLabel || $t('modelExample.resultFallback');
 
   /**
    * The section the preview runs (seconds), drawn on the timeline. Playback loops inside it. The
@@ -679,7 +682,7 @@
       stopCombinedClock();
       playing = false;
       if (!silent) {
-        playbackError = `Playback could not start. Retry the comparison or open the saved file: ${String(error)}`;
+        playbackError = $t('viewer.video.playbackStartError', { error: String(error) });
       }
     }
   }
@@ -1038,7 +1041,10 @@
     stopCombinedClock();
     stopCombinedSeekPaint();
     if (code === 3 || code === 4) dispatch('compatibilityneeded');
-    playbackError = `${single ? 'The' : which} video could not be loaded in this player (media error ${code}). Retry the comparison or open the saved file.`;
+    const formattedCode = formatNumber(code, { useGrouping: false });
+    playbackError = single
+      ? $t('viewer.video.singleMediaError', { code: formattedCode })
+      : $t('viewer.video.sideMediaError', { side: which, code: formattedCode });
   }
 
   onMount(() => {
@@ -1081,7 +1087,9 @@
 <div
   class="video-comparison"
   role="region"
-  aria-label={single ? 'Video playback' : 'Video before and after comparison'}
+  aria-label={single
+    ? $t('viewer.video.playbackRegionAria')
+    : $t('viewer.video.comparisonRegionAria')}
   on:pointerenter={() => (pointerOver = true)}
   on:pointerleave={() => (pointerOver = false)}
   on:pointerdown|stopPropagation
@@ -1095,7 +1103,7 @@
     class:panning={panning && panMoved}
     class:comparing
     role="application"
-    aria-label="Video comparison viewport · scroll to zoom, drag to pan"
+    aria-label={$t('viewer.video.viewportAria')}
     on:wheel={wheel}
     on:pointerdown={pointerDown}
     on:pointermove={pointerMove}
@@ -1165,7 +1173,7 @@
           syncCombinedAudio();
           scheduleCombinedClock();
         }}
-        on:error={(event) => mediaError(resultLabel, event)}
+        on:error={(event) => mediaError(effectiveResultLabel, event)}
       ></video>
       <audio
         class="compare-audio-source"
@@ -1190,7 +1198,7 @@
     >
       {#if useCombined && combined}
         {#key combinedGlFailed}
-          <canvas use:combinedCanvasAction aria-label="Original and enhanced video comparison"
+          <canvas use:combinedCanvasAction aria-label={$t('viewer.video.combinedCanvasAria')}
           ></canvas>
         {/key}
       {:else}
@@ -1214,7 +1222,7 @@
               }
             }}
             on:seeked={() => ensureSeekLanded('original')}
-            on:error={(event) => mediaError('Original', event)}
+            on:error={(event) => mediaError($t('modelExample.original'), event)}
           ></video>
         {/if}
         <div class="enhanced-clip" style={`clip-path: inset(0 0 0 ${clip}%)`}>
@@ -1266,7 +1274,7 @@
               }
             }}
             on:play={() => (playing = true)}
-            on:error={(event) => mediaError(resultLabel, event)}
+            on:error={(event) => mediaError(effectiveResultLabel, event)}
           ></video>
         </div>
       {/if}
@@ -1280,15 +1288,25 @@
         handleY={comparison.handleY}
         percent={Math.round(100 - comparison.enhancedPercent)}
         hidden={displayView !== 'split'}
-        ariaLabel="Video before and after comparison"
-        ariaValuetext={`${Math.round(100 - comparison.enhancedPercent)}% original, ${Math.round(comparison.enhancedPercent)}% ${resultLabel.toLowerCase()}`}
+        ariaLabel={$t('viewer.video.comparisonRegionAria')}
+        ariaValuetext={$t('viewer.video.dividerValueText', {
+          originalPercent: formatNumber(Math.round(100 - comparison.enhancedPercent), {
+            useGrouping: false,
+          }),
+          resultPercent: formatNumber(Math.round(comparison.enhancedPercent), {
+            useGrouping: false,
+          }),
+          resultLabel: toLowerCaseLocale(effectiveResultLabel),
+        })}
         onKeyDown={compareKeyDown}
       />
     {/if}
     {#if !single && displayView === 'split' && !peeking}
-      <CornerLabels left="Original" right={resultLabel} />
+      <CornerLabels left={$t('modelExample.original')} right={effectiveResultLabel} />
     {:else if !single && (displayView === 'original' || (peeking && displayView === 'enhanced'))}
-      <CornerLabels single={displayView === 'enhanced' ? resultLabel : 'Original'} />
+      <CornerLabels
+        single={displayView === 'enhanced' ? effectiveResultLabel : $t('modelExample.original')}
+      />
     {/if}
   </div>
   <div class="video-hud">
@@ -1297,7 +1315,9 @@
       currentTime={displayTime}
       duration={displayDuration}
       {playbackRate}
-      label={single ? 'video' : 'comparison'}
+      label={single
+        ? $t('viewer.video.defaultTargetVideo')
+        : $t('viewer.video.defaultTargetComparison')}
       toggle={togglePlayback}
       seek={seekDisplay}
       {nextRate}
@@ -1313,7 +1333,7 @@
     />
     <ViewerHud
       placement="bar"
-      label="Video zoom"
+      label={$t('viewer.video.zoomAria')}
       {zoom}
       minZoom={limits.min}
       maxZoom={limits.max}
@@ -1336,7 +1356,9 @@
     />
   {:else if (!single && !originalLoaded) || !enhancedLoaded || (useCombined && !combinedPainted)}
     <div class="video-loading" role="status">
-      <i aria-hidden="true"></i>{single ? 'Loading video…' : 'Loading video comparison…'}
+      <i aria-hidden="true"></i>{single
+        ? $t('viewer.video.loadingVideo')
+        : $t('viewer.video.loadingComparison')}
     </div>
   {/if}
 </div>

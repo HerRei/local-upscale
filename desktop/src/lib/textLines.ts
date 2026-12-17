@@ -1,3 +1,4 @@
+import { formatNumber, translate, type Translator } from './i18n';
 import type { RepairStroke } from './maskPaint';
 import type { FoundStamps, StampRegion, StepStageSelection, TextLines } from './types';
 import type { Size } from './viewport';
@@ -12,6 +13,26 @@ export const TEXT_SENSITIVITY_STOPS = [
     title: 'Fainter lettering too; patterns can be taken for text',
   },
 ] as const;
+
+export function textSensitivityStops(tr: Translator = translate) {
+  return [
+    {
+      value: 0.25,
+      label: tr('paint.find.sensitivity.careful'),
+      title: tr('paint.textFind.sensitivity.carefulTitle'),
+    },
+    {
+      value: 0.5,
+      label: tr('paint.find.sensitivity.normal'),
+      title: tr('paint.find.sensitivity.normalTitle'),
+    },
+    {
+      value: 0.75,
+      label: tr('paint.find.sensitivity.thorough'),
+      title: tr('paint.textFind.sensitivity.thoroughTitle'),
+    },
+  ] as const;
+}
 
 export const DEFAULT_TEXT_SENSITIVITY = 0.5;
 
@@ -139,9 +160,12 @@ export function failTextSearch(
 }
 
 /** Status text for the count of found lines: `12 lines`, `1 line`, `No text found`. */
-export function linesText(count: number): string {
-  if (count <= 0) return 'No text found';
-  return count === 1 ? '1 line' : `${count} lines`;
+export function linesText(count: number, tr: Translator = translate): string {
+  if (count <= 0) return tr('paint.textFind.noTextFound');
+  return tr('paint.textFind.lineCount', {
+    count,
+    formatted: formatNumber(count, { useGrouping: false }),
+  });
 }
 
 /** SVG path `d` for one line's corners `[x0, y0, x1, y1, ...]`, closed on the first corner. */
@@ -253,6 +277,7 @@ export function clearStampSearch(store: StampSearchStore, mediaId: string): Stam
 /** Result summary for Remove objects' Find popover: `1 date stamp · 3 lines of text`, `Nothing found`. */
 export function stampCountsText(
   regions: readonly (Pick<StampRegion, 'kind'> & { corners?: readonly number[] })[],
+  tr: Translator = translate,
 ): string {
   let dates = 0;
   let texts = 0;
@@ -260,10 +285,24 @@ export function stampCountsText(
     if (region.kind === 'date') dates += 1;
     else texts += 1;
   }
-  if (dates === 0 && texts === 0) return 'Nothing found';
+  if (dates === 0 && texts === 0) return tr('paint.removeFind.nothingFound');
   const parts: string[] = [];
-  if (dates > 0) parts.push(dates === 1 ? '1 date stamp' : `${dates} date stamps`);
-  if (texts > 0) parts.push(texts === 1 ? '1 line of text' : `${texts} lines of text`);
+  if (dates > 0) {
+    parts.push(
+      tr('paint.removeFind.dateStampCount', {
+        count: dates,
+        formatted: formatNumber(dates, { useGrouping: false }),
+      }),
+    );
+  }
+  if (texts > 0) {
+    parts.push(
+      tr('paint.removeFind.textLineCount', {
+        count: texts,
+        formatted: formatNumber(texts, { useGrouping: false }),
+      }),
+    );
+  }
   return parts.join(' · ');
 }
 

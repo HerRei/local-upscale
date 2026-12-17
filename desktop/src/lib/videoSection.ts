@@ -1,3 +1,5 @@
+import { formatNumber, translate, type Translator } from './i18n';
+
 /**
  * The section of a video that the preview runs: a range of seconds with its limits (one second at
  * least, a minute at most), snapped to frames where the frame rate is known. Pure; the window
@@ -151,8 +153,17 @@ export function sectionTime(seconds: number): string {
 }
 
 /** `Section 0:12.4 – 0:17.4 · 5.0 s` */
-export function sectionLabel(range: SectionRange): string {
-  return `Section ${sectionTime(range.start)} – ${sectionTime(range.end)} · ${(range.end - range.start).toFixed(1)} s`;
+export function sectionLabel(range: SectionRange, tr: Translator = translate): string {
+  const duration = formatNumber(Math.max(0, range.end - range.start), {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+    useGrouping: false,
+  });
+  return tr('viewer.section.label', {
+    start: sectionTime(range.start),
+    end: sectionTime(range.end),
+    duration,
+  });
 }
 
 /** The time of the whole job times the section's share of the video; null without an estimate. */

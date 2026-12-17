@@ -2,10 +2,9 @@
   import Icon from './Icon.svelte';
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import Progress from './Progress.svelte';
-  import { t } from './lib/i18n';
+  import { formatNumber, t } from './lib/i18n';
   import { tabFromKey } from './lib/keyboard';
   import {
-    CANNOT_REMOVE,
     CHAINED_EDIT_FAILED,
     EMPTY_QUEUE_ROW,
     followAllowed,
@@ -187,6 +186,7 @@
         activeJobId,
         batchJobIds,
         savingJobIds ? { savingJobIds } : undefined,
+        $t,
       ),
     );
     return keptRows;
@@ -278,7 +278,11 @@
     const order = resolved?.length ? resolved : nextJobIds;
     const pos = order.findIndex((id) => ownIds.has(id));
     if (media && pos >= 0) {
-      reorderStatus = `${media.name} is now ${pos + 1} of ${order.length} waiting.`;
+      reorderStatus = $t('queue.row.reorderStatus', {
+        name: media.name,
+        position: formatNumber(pos + 1, { useGrouping: false }),
+        total: formatNumber(order.length, { useGrouping: false }),
+      });
     }
     if (focusSelector) {
       focusedId = mediaId;
@@ -368,13 +372,19 @@
   );
   /** The active job's row with its live progress and step: the one row a tick changes. */
   const liveRow = $derived(
-    liveQueueRow(jobList, rows, activeJobId, {
-      progress: activeProgress,
-      steps: activeJobSteps,
-      stepNameSettings,
-      showProgressNumbers,
-      savingJobIds,
-    })?.state,
+    liveQueueRow(
+      jobList,
+      rows,
+      activeJobId,
+      {
+        progress: activeProgress,
+        steps: activeJobSteps,
+        stepNameSettings,
+        showProgressNumbers,
+        savingJobIds,
+      },
+      $t,
+    )?.state,
   );
   const rowState = (id: string): QueueRowState =>
     (id === activeMediaId ? liveRow : undefined) ?? rows.get(id) ?? EMPTY_QUEUE_ROW;
@@ -834,8 +844,8 @@
               type="button"
               class="drag-grip"
               tabindex="-1"
-              aria-label={`Move ${media.name}`}
-              title="Drag to change the order (Alt+↑ and Alt+↓)"
+              aria-label={$t('queue.row.moveAria', { name: media.name })}
+              title={$t('queue.row.dragTitle')}
               onpointerdown={(event) => startDrag(event, media.id)}
             >
               <Icon name="grip" size={12} />
@@ -869,21 +879,21 @@
                 {#if media.own_settings}<span
                     class="pick-mark own-settings-mark"
                     role="img"
-                    aria-label="Has its own settings"
-                    title="Has its own settings"
+                    aria-label={$t('queue.row.hasOwnSettings')}
+                    title={$t('queue.row.hasOwnSettings')}
                   ></span>{/if}<FileName name={media.name} />
               </strong>
               {#if media.probe_status === 'failed'}<span
                   class="queue-state failed probe-error row-badge"
                   title={probeError || plainFailureReason(media.error) || undefined}
                 >
-                  <Icon name="alert" size={12} />Can't open
+                  <Icon name="alert" size={12} />{$t('queue.row.cantOpen')}
                 </span>{:else}<span>
                   {media.probe_status === 'pending'
-                    ? 'Preparing preview…'
+                    ? $t('viewer.activity.preparingPreview')
                     : media.width
                       ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatDuration(media.duration_seconds)}` : ` · ${((media.width * media.height) / 1_000_000).toFixed(1)} MP`}`
-                      : 'Preparing preview…'}
+                      : $t('viewer.activity.preparingPreview')}
                 </span>{/if}
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
               {#if !inflight.has(media.id) && state.failed}<small
@@ -894,35 +904,37 @@
                 >
                   <Icon name="alert" size={12} />{state.failed.chained_from &&
                   state.failed.error === CHAINED_EDIT_FAILED
-                    ? CHAINED_EDIT_FAILED
-                    : 'Failed'}
+                    ? $t('queue.row.chainedEditFailed')
+                    : $t('modelLibrary.status.failed')}
                 </small>{#if state.chainedFailed}<small
                     class="queue-state failed row-badge"
-                    title={plainFailureReason(state.chainedFailed.error) || CHAINED_EDIT_FAILED}
+                    title={plainFailureReason(state.chainedFailed.error) ||
+                      $t('queue.row.chainedEditFailed')}
                   >
                     <Icon name="alert" size={12} />{state.chainedFailed.error ===
                     CHAINED_EDIT_FAILED
-                      ? CHAINED_EDIT_FAILED
-                      : 'Failed'}
+                      ? $t('queue.row.chainedEditFailed')
+                      : $t('modelLibrary.status.failed')}
                   </small>{/if}{:else if !inflight.has(media.id) && state.interrupted}<small
                   class="queue-state"
-                  title={interruptedReason(state.interrupted.error)}
+                  title={interruptedReason(state.interrupted.error, $t)}
                 >
-                  Interrupted
+                  {$t('queue.row.interrupted')}
                 </small>{:else if !inflight.has(media.id) && state.cancelled}<small
                   class="queue-state"
                   title={state.cancelled.error}
                 >
-                  Cancelled
+                  {$t('queue.row.cancelled')}
                 </small>{:else if !inflight.has(media.id) && media.skip_reason}<small
                   class="queue-state skipped"
                   title={media.skip_reason}
                 >
-                  Skipped
+                  {$t('performance.v3.skipped')}
                 </small>{/if}
               {#if run.lines.length}{#each run.lines as line, index (index)}<small
                     class="queue-state"
-                    class:waiting={line.text.startsWith('Waiting') || line.text.startsWith('and ')}
+                    class:waiting={line.waiting ??
+                      (line.text.startsWith('Waiting') || line.text.startsWith('and '))}
                     title={line.title || undefined}
                   >
                     {line.text}
@@ -934,7 +946,7 @@
                 </small>{:else if hasRunningQueue && run.kind === 'idle' && !state.failed && !state.interrupted && !state.cancelled && !media.skip_reason && media.probe_status !== 'failed' && !media.error}<small
                   class="queue-state unqueued"
                 >
-                  Not in the queue
+                  {$t('queue.row.notInQueue')}
                 </small>{/if}
             </div>
           </button>
@@ -942,13 +954,13 @@
               type="button"
               class="link-button row-retry"
               tabindex="-1"
-              title={`Try ${media.name} again`}
+              title={$t('queue.row.tryAgainTitle', { name: media.name })}
               onclick={(event) => {
                 event.stopPropagation();
                 if (state.failed) void retryJob(state.failed.id);
               }}
             >
-              Try again
+              {$t('common.tryAgain')}
             </button>{/if}
           <button
             type="button"
@@ -957,12 +969,12 @@
             tabindex="-1"
             aria-disabled={removeBlocked ? 'true' : undefined}
             title={removeBlocked
-              ? CANNOT_REMOVE
+              ? $t('queue.row.cannotRemoveRunning')
               : waitingJobId
-                ? 'Take out of the queue'
+                ? $t('queue.row.takeOutOfQueue')
                 : undefined}
-            aria-label={`Remove ${media.name}`}
-            {...removeBlocked ? { 'aria-description': CANNOT_REMOVE } : {}}
+            aria-label={$t('queue.row.removeAria', { name: media.name })}
+            {...removeBlocked ? { 'aria-description': $t('queue.row.cannotRemoveRunning') } : {}}
             onclick={(event) => {
               event.stopPropagation();
               if (waitingJobId && removeQueued) {
@@ -991,7 +1003,7 @@
             <Progress
               class="row-progress"
               edge="bottom"
-              label={`Progress of ${media.name}`}
+              label={$t('queue.row.progressAria', { name: media.name })}
               value={run.progress === null ? null : run.progress / 100}
             />
           {/if}
