@@ -665,24 +665,42 @@ _TRANSFORMER_FP32_MIB = {True: 4086, False: 15102}
 _BLOCK_FP32_MIB = {True: 81.5, False: 301.8}
 _OUTSIDE_BLOCKS_FP32_MIB = {True: 10.5, False: 11.4}
 _VAE_FP32_MIB = 320
-# CUDA FP32 activations + caching-allocator fragmentation for one 1024 px tile:
-# - resident: Kaggle T4 (sm_75, Q8, FP32, efficient SDPA, RC2 018664145) measured 7.404 GiB
-#   allocated / 9.932 GiB (10,170 MiB) reserved; 4086 + 320 + 5810 = 10,216 MiB, times 1.17 =
-#   11.67 GiB (covers 9.932 * 1.17 = 11.62 GiB and 9.932 * 1.15 + 0.25 = 11.67 GiB).
-# - whole_vae: same unbanded FP32 1024 px VAE peak (3,075 MiB live + allocator fragmentation),
-#   without non-direct Q8 copies -> 6.73 GiB Q8 (fits clean 8 GB Turing).
-# - savers / small: banded FP32 VAE meta live peaks (2,438 / 2,246 MiB) with allocator headroom
-#   -> 4.33 GiB / 3.13 GiB Q8.
-_FP32_CUDA_ACTIVATION_MIB = {
-    "resident": 5810,
-    "whole_vae": 5400,
-    "savers": 3300,
+# CUDA FP32 live decode activations and caching-allocator headroom for one 1024 px tile,
+# measured on Kaggle T4 (sm_75, Q8, FP32, efficient SDPA, l/080-rc2 382a272ac forced plans).
+# Every plan peaks in vae.decode (streamed transformer peaks at 0.93 GiB allocated); the live
+# part matches meta accounting (3075 / 2438 / 2246 MiB) and the allocator headroom is measured
+# reserved - allocated at the decode peak (2588 / 2470 / 1262 / 1112 MiB; resident keeps 2735
+# MiB so the resident estimate stays at 11.67 GiB, covering 9.932 GiB * 1.17 = 11.62 GiB).
+_FP32_CUDA_LIVE_ACTIVATION_MIB = {
+    "resident": 3075,
+    "whole_vae": 3075,
+    "savers": 2441,
     "small": 2249,
 }
-# Kaggle T4 (sm_75, Q8, emulated BF16, math SDPA, RC2 018664145) resident measured 11.092 GiB
-# allocated / 12.934 GiB (13,245 MiB) reserved: 4047 + 160 + 9038 = 13,245 MiB, times 1.17 =
-# 15.13 GiB (streamed plans already chunk attention and use direct_q8).
-_EMULATED_BF16_RESIDENT_ACTIVATION_MIB = 9038
+_FP32_CUDA_DECODE_HEADROOM_MIB = {
+    "resident": 2735,
+    "whole_vae": 2470,
+    "savers": 1262,
+    "small": 1112,
+}
+# CUDA emulated BF16 (math SDPA, e.g. forced LOCALSR_KANDINSKY_SR_CUDA_DTYPE=bf16 on sm_75):
+# - resident: Kaggle T4 (RC2 018664145) measured 11.092 GiB (11,358 MiB) alloc / 12.934 GiB
+#   (13,245 MiB) reserved -> 7,151 MiB live + 1,887 MiB allocator headroom = 15.13 GiB.
+# - whole_vae: Kaggle T4 (382a272ac re-check) measured 7.22 GiB (7,393 MiB) alloc / 8.959 GiB
+#   (9,174 MiB) reserved (9,335 MiB nvidia-smi) -> 7,061 MiB live + 1,781 MiB headroom = 10.48 GiB.
+# - savers / small: unmeasured on emulated BF16; scaled from whole_vae by _ACTIVATION_MIB ratios.
+_EMULATED_BF16_CUDA_LIVE_ACTIVATION_MIB = {
+    "resident": 7151,
+    "whole_vae": 7061,
+    "savers": 4263,
+    "small": 3558,
+}
+_EMULATED_BF16_CUDA_DECODE_HEADROOM_MIB = {
+    "resident": 1887,
+    "whole_vae": 1781,
+    "savers": 1075,
+    "small": 897,
+}
 # Allocator and kernel workspace on top of the live tensors: the resident Q8 plan counts 7033 MiB
 # and ran at an 8 GiB cap on ROCm with Diffusers' VAE tiling. This multiplier estimates
 # workspace on discrete GPUs; the Metal table below uses separate real-weight measurements.
@@ -756,10 +774,26 @@ def plan_need_bytes(
         return int((weights + 320 + _CPU_ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
     if is_cuda_fp32:
         return int(
-            (weights + _VAE_FP32_MIB + _FP32_CUDA_ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB
+            (
+                weights
+                + _VAE_FP32_MIB
+                + _FP32_CUDA_LIVE_ACTIVATION_MIB[activations]
+                + _FP32_CUDA_DECODE_HEADROOM_MIB[activations]
+            )
+            * _OVERHEAD
+            * _MIB
         )
-    if dtype == "bf16" and sdpa == "math" and activations == "resident":
-        return int((weights + _VAE_MIB + _EMULATED_BF16_RESIDENT_ACTIVATION_MIB) * _OVERHEAD * _MIB)
+    if device_kind == "cuda" and dtype == "bf16" and sdpa == "math":
+        return int(
+            (
+                weights
+                + _VAE_MIB
+                + _EMULATED_BF16_CUDA_LIVE_ACTIVATION_MIB[activations]
+                + _EMULATED_BF16_CUDA_DECODE_HEADROOM_MIB[activations]
+            )
+            * _OVERHEAD
+            * _MIB
+        )
     return int((weights + _VAE_MIB + _ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
 
 

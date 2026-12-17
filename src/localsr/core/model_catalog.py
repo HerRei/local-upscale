@@ -2631,8 +2631,10 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
             "Intel or OpenVINO devices, and not for video. "
             "Q8 weights, 4.4 GB: it needs a Mac with 16 GB of memory or a graphics card with "
-            "4 GB. Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, so about "
-            "1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 minutes at 4×."
+            "4 GB (6 GB on older NVIDIA cards without native BF16, such as GTX 16xx and "
+            "RTX 20xx). Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, "
+            "so about 1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 "
+            "minutes at 4×."
         ),
         summary="One-step diffusion for photos, Q8",
         family="kandinsky_imagesr_2",
@@ -2653,6 +2655,8 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         author="Kandinsky Lab",
         source_url="https://github.com/kandinskylab/kandinsky-image-sr",
         min_unified_memory_gb=16,
+        # 4 GB fits native-BF16 CUDA (sm_80+) and ROCm; non-native-BF16 CUDA runs FP32
+        # (smallest plan 4.40 GiB, needing a 6 GB card) and is enforced in kandinsky_sr.
         min_vram_gb=4,
         temporal_window=0,
         temporal_overlap=0,

@@ -39,10 +39,28 @@ WHOLE_VAE = lowmem.LowMemoryPlan(stream_blocks=True, attention_chunk=1024, direc
 SAVERS = lowmem.LowMemoryPlan(True, 1024, 128, True)
 SMALL = lowmem.LowMemoryPlan(True, 512, 64, True)
 
-# Measured Kaggle T4 (16 GB, sm_75, torch 2.15.0+cu132, RC2 018664145, ImageSR 2.0 Q8,
-# 512 -> 1024 x2, creativity 4) reserved peaks.
+# Measured Kaggle T4 (16 GB, sm_75, torch 2.15.0+cu132, ImageSR 2.0 Q8, 512 -> 1024 x2,
+# creativity 4) peaks:
+# - RC2 018664145 (resident): FP32 9.932 GiB reserved / 10303 MiB smi; emulated BF16 12.934 GiB reserved.
+# - l/080-rc2 382a272ac forced plans (FP32, efficient SDPA) and emulated-BF16 whole_vae re-check.
+MIB = 2**20
 T4_FP32_RESERVED_BYTES = int(9.932 * GIB)
 T4_EMULATED_BF16_RESERVED_BYTES = int(12.934 * GIB)
+T4_FP32_SMI_BYTES = {
+    "resident": 10303 * MIB,
+    "whole_vae": 6211 * MIB,
+    "savers": 4369 * MIB,
+    "small": 4011 * MIB,
+}
+T4_FP32_PLAN_RESERVED_BYTES = {
+    "resident": int(9.932 * GIB),
+    "whole_vae": int(5.906 * GIB),
+    "savers": int(4.107 * GIB),
+    "small": int(3.773 * GIB),
+}
+T4_EMULATED_BF16_WHOLE_VAE_RESERVED_BYTES = int(8.959 * GIB)
+T4_EMULATED_BF16_WHOLE_VAE_SMI_BYTES = 9335 * MIB
+MIN_SMI_MARGIN_BYTES = int(0.15 * GIB)
 
 
 def _patch_fake_gpu(
@@ -595,3 +613,290 @@ def test_image_job_run_into_cuda_oom_steps_down_reloads_and_adds_note(monkeypatc
     assert str(WHOLE_VAE) in completed[0].notes
     logs = [m.message for m in emitted if isinstance(m, LogMessage)]
     assert any("ran out of graphics memory" in line and "stepping down" in line for line in logs)
+
+
+# Task 184: decode-stage allocator headroom, emulated-BF16 whole_vae, 6/4 GB Turing planning
+
+
+def test_fp32_cuda_estimates_cover_t4_smi_peaks_with_margin():
+    for plan, activations in lowmem.PLAN_LADDER:
+        est = lowmem.plan_need_bytes(
+            plan,
+            activations,
+            quantized=True,
+            device_kind="cuda",
+            compute_dtype="fp32",
+            sdpa_kind="efficient",
+        )
+        assert est >= T4_FP32_SMI_BYTES[activations] + MIN_SMI_MARGIN_BYTES, (
+            f"{activations}: estimate {est / GIB:.3f} GiB does not cover "
+            f"smi {T4_FP32_SMI_BYTES[activations] / GIB:.3f} GiB + 0.15 GiB"
+        )
+        assert est >= T4_FP32_PLAN_RESERVED_BYTES[activations]
+
+    # Resident estimate stays at 11.67 GiB (not inflated by a global factor).
+    resident_est = lowmem.plan_need_bytes(
+        RESIDENT,
+        "resident",
+        quantized=True,
+        device_kind="cuda",
+        compute_dtype="fp32",
+        sdpa_kind="efficient",
+    )
+    assert resident_est == int((4086 + 320 + 5810) * lowmem._OVERHEAD * MIB)
+
+
+def test_emulated_bf16_estimates_cover_t4_whole_vae_and_scale_monotonically():
+    emulated_needs = {
+        activations: lowmem.plan_need_bytes(
+            plan,
+            activations,
+            quantized=True,
+            device_kind="cuda",
+            compute_dtype="bf16",
+            sdpa_kind="math",
+        )
+        for plan, activations in lowmem.PLAN_LADDER
+    }
+    assert emulated_needs["resident"] == int((4047 + 160 + 9038) * lowmem._OVERHEAD * MIB)
+    assert emulated_needs["whole_vae"] >= T4_EMULATED_BF16_WHOLE_VAE_RESERVED_BYTES
+    assert (
+        emulated_needs["whole_vae"] >= T4_EMULATED_BF16_WHOLE_VAE_SMI_BYTES + MIN_SMI_MARGIN_BYTES
+    )
+    # T4 16 GB (14.5 GiB free) still fits whole_vae when bf16 is forced.
+    assert emulated_needs["whole_vae"] < int(14.5 * GIB)
+
+    ordered = [emulated_needs[act] for _, act in lowmem.PLAN_LADDER]
+    assert ordered == sorted(ordered, reverse=True)
+    assert len(set(ordered)) == len(ordered)
+
+    # Emulated-BF16 savers/small are scaled well above native-BF16 estimates.
+    for plan, activations in lowmem.PLAN_LADDER[1:]:
+        native = lowmem.plan_need_bytes(
+            plan,
+            activations,
+            quantized=True,
+            device_kind="cuda",
+            compute_dtype="bf16",
+            sdpa_kind="flash",
+        )
+        assert emulated_needs[activations] > native
+
+    # Unquantized BF16 bundle under emulated BF16 also shrinks monotonically.
+    bf16_ordered = [
+        lowmem.plan_need_bytes(
+            plan,
+            activations,
+            quantized=False,
+            device_kind="cuda",
+            compute_dtype="bf16",
+            sdpa_kind="math",
+        )
+        for plan, activations in lowmem.PLAN_LADDER
+    ]
+    assert bf16_ordered == sorted(bf16_ordered, reverse=True)
+    assert len(set(bf16_ordered)) == len(bf16_ordered)
+
+
+def test_turing_tier_planning_16_12_8_6_4gb_and_catalog_text(monkeypatch, tmp_path):
+    _patch_fake_gpu(
+        monkeypatch,
+        hip=None,
+        devices={0: SimpleNamespace(major=7, minor=5, name="Tesla T4")},
+        emulated_bf16_devices={0},
+    )
+    monkeypatch.setattr(kandinsky_sr, "runtime_issue", lambda: None)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=12 * GIB)
+    )
+    monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
+
+    calls: list[dict] = []
+
+    def fake_load(*_args, **kwargs):
+        calls.append(kwargs)
+        p = StubPipeline()
+        p.low_memory = kwargs.get("plan")
+        p.vae_dtype = kwargs["vae_dtype"]
+        return p
+
+    monkeypatch.setattr(ksr_engine, "load_bundle", fake_load)
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+
+    # 16 / 12 / 8 / 6 GB Turing tiers (90% free VRAM, 16 GB host RAM / 11.2 GiB free):
+    # - 16 GB (14.5 GiB free) -> resident
+    # - 12 GB (10.5 GiB free) -> whole_vae
+    # - 8 GB (7.2 GiB free) -> whole_vae
+    # - 6 GB (5.4 GiB free) -> savers
+    # - busy 6 GB (4.5 GiB free) -> small
+    tier_expectations = [
+        (16, 14.5, RESIDENT),
+        (12, 10.5, WHOLE_VAE),
+        (8, 7.2, WHOLE_VAE),
+        (6, 5.4, SAVERS),
+        (6, 4.5, SMALL),
+    ]
+    for total_gb, free_gib, expected_plan in tier_expectations:
+        adm = kandinsky_sr.admit(
+            Q8,
+            "cuda:0",
+            "auto",
+            cuda_total=total_gb * GIB,
+            cuda_free=int(free_gib * GIB),
+            ram_free=int(11.2 * GIB),
+        )
+        assert adm.compute_dtype == torch.float32
+        monkeypatch.setattr(
+            kandinsky_sr,
+            "memory_reading",
+            lambda _d, held_bytes=0, f=free_gib: (int(f * GIB), f"{f:.1f} GB free on cuda:0"),
+        )
+        kandinsky_sr.load(_make_engine(), Q8, bundle_dir, adm)
+        assert calls[-1]["plan"] == (None if expected_plan.is_resident else expected_plan)
+
+        preview = {
+            r["model_id"]: r
+            for r in kandinsky_sr.preview_photo_plans(
+                "cuda:0",
+                total_ram=16 * GIB,
+                ram_free=int(11.2 * GIB),
+                device_total=total_gb * GIB,
+                device_free=int(free_gib * GIB),
+            )
+        }["kandinsky_imagesr_2_q8"]
+        assert preview["admitted"] is True
+        assert preview["plan"] == str(expected_plan)
+
+    # Busy 6 GB Turing (3.5 GiB free): card is big enough overall, but currently too busy.
+    with pytest.raises(kandinsky_sr.KandinskyRefused, match=r"4\.4 GB.*3\.5 GB"):
+        kandinsky_sr.admit(
+            Q8,
+            "cuda:0",
+            "auto",
+            cuda_total=6 * GIB,
+            cuda_free=int(3.5 * GIB),
+            ram_free=int(11.2 * GIB),
+        )
+    prev_busy_6 = {
+        r["model_id"]: r
+        for r in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=16 * GIB,
+            ram_free=int(11.2 * GIB),
+            device_total=6 * GIB,
+            device_free=int(3.5 * GIB),
+        )
+    }["kandinsky_imagesr_2_q8"]
+    assert prev_busy_6["admitted"] is False
+    assert prev_busy_6["reason_code"] == "busy_gpu"
+    assert prev_busy_6["required_bytes"] >= T4_FP32_SMI_BYTES["small"] + MIN_SMI_MARGIN_BYTES
+    assert prev_busy_6["available_bytes"] == int(3.5 * GIB)
+
+    # 4 GB Turing (4 GiB total, 3.5 GiB or even 4.0 GiB free): no FP32 plan fits -> refuse up front
+    # with needed vs available memory instead of starting a plan that OOMs.
+    for free_gib in (3.5, 4.0):
+        with pytest.raises(kandinsky_sr.KandinskyRefused, match=r"4\.\d GB.*4 GB"):
+            kandinsky_sr.admit(
+                Q8,
+                "cuda:0",
+                "auto",
+                cuda_total=4 * GIB,
+                cuda_free=int(free_gib * GIB),
+                ram_free=int(11.2 * GIB),
+            )
+    # Without cuda_total, admit still refuses via free-VRAM check with needed vs available memory.
+    with pytest.raises(kandinsky_sr.KandinskyRefused, match=r"4\.4 GB.*3\.5 GB"):
+        kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=int(3.5 * GIB), ram_free=int(11.2 * GIB))
+    prev_4gb = {
+        r["model_id"]: r
+        for r in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=16 * GIB,
+            ram_free=int(11.2 * GIB),
+            device_total=4 * GIB,
+            device_free=int(3.5 * GIB),
+        )
+    }["kandinsky_imagesr_2_q8"]
+    assert prev_4gb["admitted"] is False
+    assert prev_4gb["reason_code"] == "installed_gpu_too_small"
+    assert prev_4gb["required_bytes"] >= T4_FP32_SMI_BYTES["small"] + MIN_SMI_MARGIN_BYTES
+    assert prev_4gb["available_bytes"] == 4 * GIB
+
+    # Catalog hardware description states the 6 GB requirement for older NVIDIA cards without native BF16.
+    assert "6 GB" in Q8.description and "BF16" in Q8.description
+
+
+def test_native_bf16_rocm_mps_and_cpu_estimates_snapshot_unchanged(monkeypatch):
+    # Exact snapshot of native-BF16 CUDA (sm_80+) and ROCm (sdpa=None) Q8 estimates.
+    expected_bf16_q8 = {
+        "resident": int((4047 + 160 + 2826) * 1.17 * MIB),
+        "whole_vae": int((10.4 + 2 * 80.7 + 160 + 2562) * 1.17 * MIB),
+        "savers": int((10.4 + 2 * 80.7 + 160 + 1547) * 1.17 * MIB),
+        "small": int((10.4 + 2 * 80.7 + 160 + 1291) * 1.17 * MIB),
+    }
+    for sdpa_kind in ("flash", "efficient", None):
+        for plan, activations in lowmem.PLAN_LADDER:
+            assert (
+                lowmem.plan_need_bytes(
+                    plan,
+                    activations,
+                    quantized=True,
+                    device_kind="cuda",
+                    compute_dtype="bf16",
+                    sdpa_kind=sdpa_kind,
+                )
+                == expected_bf16_q8[activations]
+            )
+
+    # Exact snapshot of MPS Q8 estimates.
+    expected_mps_q8 = {
+        "resident": 9737 * MIB,
+        "whole_vae": 6144 * MIB,
+        "vaedec128": 4608 * MIB,
+        "small": 4096 * MIB,
+        "tiled": 3584 * MIB,
+    }
+    for plan, activations in lowmem.plan_ladder("mps", quantized=True):
+        assert (
+            lowmem.plan_need_bytes(plan, activations, quantized=True, device_kind="mps")
+            == expected_mps_q8[activations]
+        )
+
+    # Exact snapshot of CPU Q8 estimates.
+    expected_cpu_q8 = {
+        "resident": int((4047 + 39 + 320 + 3075) * 1.17 * MIB),
+        "savers": int((4047 + 39 + 320 + 2249) * 1.17 * MIB),
+    }
+    for plan, activations in lowmem.plan_ladder("cpu", quantized=True):
+        assert (
+            lowmem.plan_need_bytes(plan, activations, quantized=True, device_kind="cpu")
+            == expected_cpu_q8[activations]
+        )
+
+    # Native-BF16 4 GB card (Ampere sm_86, RTX 3050 4 GB) still admits Q8 on whole_vae (3.31 GiB).
+    _patch_fake_gpu(
+        monkeypatch, hip=None, devices={0: SimpleNamespace(major=8, minor=6, name="RTX 3050")}
+    )
+    monkeypatch.setattr(kandinsky_sr, "runtime_issue", lambda: None)
+    adm_3050 = kandinsky_sr.admit(
+        Q8,
+        "cuda:0",
+        "auto",
+        cuda_total=4 * GIB,
+        cuda_free=int(3.5 * GIB),
+        ram_free=int(11.2 * GIB),
+    )
+    assert adm_3050.compute_dtype == torch.bfloat16
+    prev_3050 = {
+        r["model_id"]: r
+        for r in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=16 * GIB,
+            ram_free=int(11.2 * GIB),
+            device_total=4 * GIB,
+            device_free=int(3.5 * GIB),
+        )
+    }["kandinsky_imagesr_2_q8"]
+    assert prev_3050["admitted"] is True
+    assert prev_3050["plan"] == str(WHOLE_VAE)
