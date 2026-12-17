@@ -226,14 +226,14 @@
   }
 
   function onWindowFocusIn(event: FocusEvent): void {
-    if (!open) return;
+    if (!open || pointerOnTrigger) return;
     const target = event.target;
     if (!(target instanceof Node)) return;
     if (surfaceEl?.contains(target) || target === triggerEl || inModal(target)) return;
     close(false);
   }
 
-  function onWindowPointerUp(): void {
+  function onWindowPointerEnd(): void {
     if (!usedPointer && !pointerOnTrigger) return;
     setTimeout(() => {
       usedPointer = false;
@@ -242,11 +242,10 @@
   }
 
   function onSurfaceFocusOut(event: FocusEvent): void {
-    if (!open) return;
+    if (!open || pointerOnTrigger) return;
     const next = event.relatedTarget;
     if (!(next instanceof Node)) return;
     if (surfaceEl?.contains(next) || inModal(next)) return;
-    if (next === triggerEl && pointerOnTrigger) return;
     close(false);
   }
 </script>
@@ -255,7 +254,8 @@
   on:click={onWindowClick}
   on:keydown={onWindowKeydown}
   on:focusin={onWindowFocusIn}
-  on:pointerup={onWindowPointerUp}
+  on:pointerup={onWindowPointerEnd}
+  on:pointercancel={onWindowPointerEnd}
 />
 
 {#if placement === 'row'}

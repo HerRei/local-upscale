@@ -629,7 +629,7 @@
                   : undefined}
                 on:click={() => applyAndClose(selectedItem)}
               >
-                {$t('recipes.action.apply')}
+                {$t('engine.action.use')}
               </button>
               <button
                 class="button"

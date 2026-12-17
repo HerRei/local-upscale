@@ -4339,16 +4339,16 @@
             </div>
           {/if}
           {#if !selectedStep}
+            {@const memoryText =
+              selected.vram_estimate_mb && total
+                ? $t('modelLibrary.fact.memoryOfTotal', {
+                    estimate: memoryLabel(selected),
+                    total: fmtInt(total),
+                  })
+                : memoryLabel(selected)}
             <div>
               <dt>{$t('benchmark.share.field.memory')}</dt>
-              <dd>
-                {selected.vram_estimate_mb && total
-                  ? $t('modelLibrary.fact.memoryOfTotal', {
-                      estimate: memoryLabel(selected),
-                      total: fmtInt(total),
-                    })
-                  : memoryLabel(selected)}
-              </dd>
+              <dd title={memoryText}>{memoryText}</dd>
             </div>
             <div>
               <dt>{$t('modelLibrary.fact.scale')}</dt>

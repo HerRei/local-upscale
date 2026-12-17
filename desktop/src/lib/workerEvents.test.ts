@@ -1945,4 +1945,38 @@ describe('F2 fast-job saving & silent idle reducer (F-2, F-4a)', () => {
     expect(photoState.runtime.status_detail).not.toContain('ETA');
     expect(photoState.runtime.estimated_remaining_seconds).toBe(0);
   });
+
+  it('clears the matching job running status in the same revision as job_completed (R5-11)', () => {
+    const base = demoSnapshot();
+    const job = {
+      id: 'job-fast-1',
+      media_id: 'media-1',
+      media_name: 'photo.jpg',
+      media_kind: 'image' as const,
+      kind: 'upscale' as const,
+      status: 'running' as const,
+      progress: 50,
+      model_id: 'localsr_quick_x4_v1',
+      model_label: 'LocalSR Photo S',
+      scale: 4,
+      output_path: '',
+      error: '',
+      created_at: 0,
+      elapsed_seconds: 0,
+    };
+    const runningState = {
+      ...base,
+      jobs: [job],
+      runtime: { ...base.runtime, active_job_id: 'job-fast-1' },
+    };
+    const done = applyWorkerEnvelope(runningState, {
+      type: 'job_completed',
+      data: { job_id: 'job-fast-1', output_path: '/out/fast.png' },
+    });
+    expect(done.runtime.active_job_id).toBe('');
+    expect(done.runtime.status_title).toBe('Complete');
+    expect(done.jobs[0].status).toBe('completed');
+    // Original snapshot array was not mutated.
+    expect(runningState.jobs[0].status).toBe('running');
+  });
 });

@@ -8,6 +8,7 @@ import { keptTilesText, keptVideoText } from './unfinished';
 import type {
   AppSnapshot,
   CatalogModel,
+  JobRecord,
   JobStep,
   MediaItem,
   ModelDownloadStatus,
@@ -15,6 +16,19 @@ import type {
   SavingResult,
   WorkerEnvelope,
 } from './types';
+
+function setJobStatus(
+  jobs: readonly JobRecord[],
+  jobId: string,
+  status: JobRecord['status'],
+): JobRecord[] | null {
+  if (!jobId) return null;
+  const idx = jobs.findIndex((job) => job.id === jobId);
+  if (idx < 0 || jobs[idx].status === status) return null;
+  const copy = jobs.slice();
+  copy[idx] = { ...copy[idx], status };
+  return copy;
+}
 
 const PLAIN_ROUTE_CONFIRMATION =
   /^[^\s,]+ runs on (?:the Neural Engine(?: and the GPU \(Core ML\))?|the GPU(?: \(Core ML\))?|(?:[^,;()]|\((?:R|TM|C)\))+(?:\s*\((?:iGPU|dGPU|DirectML|OpenVINO|QNN|NPU|Metal|CUDA|ROCm|XPU)\))*)\.$/;
@@ -296,6 +310,14 @@ export function applyWorkerEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvel
     if (!terminal) return snapshot;
     next = { ...snapshot, runtime: { ...snapshot.runtime } };
     removeSaving(next.runtime, id);
+    const terminalStatus: JobRecord['status'] =
+      envelope.type === 'job_cancelled'
+        ? 'cancelled'
+        : envelope.type === 'job_failed'
+          ? 'failed'
+          : 'completed';
+    const updatedOffscreenJobs = setJobStatus(next.jobs, id, terminalStatus);
+    if (updatedOffscreenJobs) next.jobs = updatedOffscreenJobs;
     if (envelope.type === 'job_completed') {
       // The result shown after the batch belongs to last_output_path.
       next.runtime.last_output_path = String(envelope.data.output_path ?? '');
@@ -990,7 +1012,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
     }
     case 'job_completed':
     case 'video_job_completed': {
-      const endedSaving = removeSaving(next.runtime, eventJobId || snapshot.runtime.active_job_id);
+      const completedId = eventJobId || snapshot.runtime.active_job_id;
+      const endedSaving = removeSaving(next.runtime, completedId);
+      const updatedJobs = setJobStatus(next.jobs, completedId, 'completed');
+      if (updatedJobs) next.jobs = updatedJobs;
       next.runtime.active_job_id = '';
       next.runtime.frames_processed = 0;
       next.runtime.total_frames = 0;
@@ -1024,8 +1049,11 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.estimated_remaining_seconds = 0;
       break;
     }
-    case 'job_cancelled':
-      removeSaving(next.runtime, eventJobId || snapshot.runtime.active_job_id);
+    case 'job_cancelled': {
+      const cancelledId = eventJobId || snapshot.runtime.active_job_id;
+      removeSaving(next.runtime, cancelledId);
+      const updatedJobs = setJobStatus(next.jobs, cancelledId, 'cancelled');
+      if (updatedJobs) next.jobs = updatedJobs;
       next.runtime.active_job_id = '';
       next.runtime.frames_processed = 0;
       next.runtime.total_frames = 0;
@@ -1040,8 +1068,12 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.status_title = translate('queue.row.cancelled');
       next.runtime.status_detail = translate('worker.detail.cancelledCleanup');
       break;
-    case 'job_failed':
-      removeSaving(next.runtime, eventJobId || snapshot.runtime.active_job_id);
+    }
+    case 'job_failed': {
+      const failedId = eventJobId || snapshot.runtime.active_job_id;
+      removeSaving(next.runtime, failedId);
+      const updatedJobs = setJobStatus(next.jobs, failedId, 'failed');
+      if (updatedJobs) next.jobs = updatedJobs;
       next.runtime.active_job_id = '';
       next.runtime.frames_processed = 0;
       next.runtime.total_frames = 0;
@@ -1056,6 +1088,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.status_title = translate('statusBar.status.couldNotFinish');
       next.runtime.status_detail = workerEventError(data, 'errors.worker.unknown');
       break;
+    }
     case 'npu_preparing': {
       if (String(data.job_id ?? '') !== next.runtime.active_job_id) break;
       const modelId = String(data.model_id ?? '');

@@ -628,7 +628,7 @@ cases(
     [
       'uses upscale for video with one clip',
       { startVerb: 'upscale', queueableMedia: media(1), settings: { task: 'video' } },
-      'upscale all 1',
+      'upscale 1 file',
     ],
     [
       'uses upscale for video with several clips',
@@ -926,5 +926,33 @@ cases(
       '',
     ],
     ['keeps the reason when nothing to run is inactive', { allBlockedCandidate: nothing }, nothing],
+  ],
+);
+
+cases(
+  'allPhrase singular vs plural (R5-12)',
+  reasons.allPhrase,
+  {
+    startVerb: 'upscale',
+    queueableMedia: [{ id: 'a' } as never],
+    settings: { task: 'upscale' as const },
+  },
+  [
+    ['uses singular file wording for 1 eligible upscale item', {}, 'upscale 1 file'],
+    [
+      'uses singular file wording for 1 eligible restore item',
+      { startVerb: 'restore', settings: { task: 'denoise' as const } },
+      'restore 1 file',
+    ],
+    [
+      'uses singular file wording for 1 eligible edit item',
+      { startVerb: 'edit', settings: { task: 'edit' as const } },
+      'edit 1 file',
+    ],
+    [
+      'uses all N wording for 2 eligible items',
+      { queueableMedia: [{ id: 'a' } as never, { id: 'b' } as never] },
+      'upscale all 2',
+    ],
   ],
 );

@@ -221,7 +221,12 @@ it('requests the chosen video result and the original by job id', async () => {
   );
 });
 
-it('shows real playback errors in an overlaid InlineMessage with a Try again button', async () => {
+it('shows real playback errors in an overlaid InlineMessage with a plain summary and Copy details', async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
   vi.mocked(api.prepareVideoComparison).mockRejectedValueOnce(new Error('ffmpeg exited 1'));
   const view = show();
   const banner = await waitFor(() => {
@@ -231,8 +236,43 @@ it('shows real playback errors in an overlaid InlineMessage with a Try again but
   });
   expect(banner.getAttribute('role')).toBe('alert');
   const btn = screen.getByRole('button', { name: 'Try again' });
-  expect(banner.textContent).toContain('Completed video comparison is unavailable:');
+  const copy = screen.getByRole('button', { name: 'Copy details' });
+  expect(banner.textContent).toContain('Completed video comparison is unavailable.');
+  expect(banner.textContent).not.toContain('Error:');
+  expect(banner.textContent).not.toContain('ffmpeg exited 1');
   expect(banner.contains(btn)).toBe(true);
+  expect(banner.contains(copy)).toBe(true);
+  await fireEvent.click(copy);
+  expect(writeText).toHaveBeenCalledWith(expect.stringContaining('ffmpeg exited 1'));
+});
+
+it('shows a plain summary for source video load errors and keeps the raw Error in Copy details', async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
+  vi.mocked(api.prepareVideoComparison).mockRejectedValueOnce(
+    new Error('No video playback fixture for this request'),
+  );
+  const view = render(PreviewPane, {
+    selectedMedia: video('a'),
+    resultPreview: '',
+    completedVideoOutput: '',
+    videoResultId: '',
+  });
+  const banner = await waitFor(() => {
+    const el = view.container.querySelector('.video-comparison-load-error.inline-message');
+    if (!el) throw new Error('waiting for banner');
+    return el as HTMLElement;
+  });
+  expect(banner.textContent).toContain('Video playback is unavailable.');
+  expect(banner.textContent).not.toContain('Error:');
+  expect(banner.textContent).not.toContain('No video playback fixture');
+  await fireEvent.click(screen.getByRole('button', { name: 'Copy details' }));
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringContaining('No video playback fixture for this request'),
+  );
 });
 
 it('does not request video comparison or show a missing-file error for an image sequence folder', async () => {
