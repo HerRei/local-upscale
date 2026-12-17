@@ -12,8 +12,8 @@ Partial translations are welcome. Any key you leave out (or leave empty) automat
 4. Your work autosaves in the browser. You can also click **Import a file** to continue from an existing JSON catalog.
 5. Click **Download `<lang>.json`** when you are ready (a partial translation is fine).
 6. Send the downloaded file in either of two ways:
-   - **GitHub web upload:** open [`desktop/src/locales/`](desktop/src/locales/), click **Add file** > **Upload files**, drop your `<lang>.json`, and open a pull request. Your first pull request asks you to agree to the contributor licence agreement ([`docs/legal/CLA.md`](docs/legal/CLA.md)); you keep your copyright.
-   - **Issue attachment:** put your `<lang>.json` inside a `.zip` archive and attach it to the translation issue on GitHub.
+   - **Easiest:** drag your `<lang>.json` into a comment on a LocalSR issue on GitHub (for example the translation issue for your language) and add the line "I agree to the LocalSR contributor licence agreement" ([`docs/legal/CLA.md`](docs/legal/CLA.md); you keep your copyright). A maintainer adds it to the app and credits you.
+   - **Pull request:** open [`desktop/src/locales/`](desktop/src/locales/), click **Add file** > **Upload files**, drop your `<lang>.json`, and open a pull request. Your first pull request asks you to agree to the same agreement.
 
 ## Where the translation files live
 
