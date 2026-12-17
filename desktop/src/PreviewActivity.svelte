@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import MediaIllustration from './MediaIllustration.svelte';
+  import { formatNumber, t, type MessageKey } from './lib/i18n';
   import type { MediaItem, SequenceProxyStatus } from './lib/types';
 
   export let media: MediaItem;
@@ -12,17 +13,17 @@
   export let onMake: (() => void) | undefined = undefined;
   const mountedAt = Date.now();
   let now = mountedAt;
-  const labels: Record<string, string> = {
-    opening: 'Opening file',
-    decoding_video: 'Reading the first video frame',
-    decoding_image: 'Reading image pixels',
-    converting_hdr: 'Converting HDR to an SDR preview',
-    preparing_preview: 'Creating preview',
+  const stageKeys: Record<string, MessageKey> = {
+    opening: 'viewer.activity.stage.opening',
+    decoding_video: 'viewer.activity.stage.decodingVideo',
+    decoding_image: 'viewer.activity.stage.decodingImage',
+    converting_hdr: 'viewer.activity.stage.convertingHdr',
+    preparing_preview: 'viewer.activity.stage.preparingPreview',
   };
   $: elapsed = Math.max(0, Math.floor((now - (media.probe_started_at ?? mountedAt)) / 1000));
   $: stage = loading
-    ? 'Creating preview'
-    : (labels[media.probe_stage ?? ''] ?? 'Waiting for the preview engine');
+    ? $t('viewer.activity.stage.preparingPreview')
+    : $t(stageKeys[media.probe_stage ?? ''] ?? 'viewer.activity.stage.waitingEngine');
   onMount(() => {
     if (sequenceProxy) return;
     const timer = setInterval(() => {
@@ -41,30 +42,44 @@
   >
     {#if sequenceProxy.state === 'making'}
       <span class="playback-spinner" aria-hidden="true"></span>
-      <span>Making a playback copy… {Math.round(sequenceProxy.progress)} %</span>
-      <button type="button" class="link-button" on:click={() => onStop?.()}>Stop</button>
+      <span>
+        {$t('viewer.activity.makingPlaybackCopy', {
+          percent: formatNumber(Math.round(sequenceProxy.progress), { useGrouping: false }),
+        })}
+      </span>
+      <button type="button" class="link-button" on:click={() => onStop?.()}>
+        {$t('common.stop')}
+      </button>
     {:else}
       <span
         title={sequenceProxy.state === 'failed' ? sequenceProxy.message || undefined : undefined}
       >
-        Shown by its first frame.
+        {$t('viewer.activity.shownFirstFrame')}
       </span>
       <button type="button" class="link-button" on:click={() => onMake?.()}>
-        Make a playback copy
+        {$t('viewer.activity.makePlaybackCopy')}
       </button>
     {/if}
   </div>
 {:else}
   <div class="canvas-empty preview-activity" class:over-picture={loading} aria-busy="true">
     {#if !loading}<MediaIllustration active />{/if}
-    <h2>{loading ? `Loading ${loading}…` : 'Preparing preview…'}</h2>
+    <h2>
+      {loading
+        ? $t('viewer.split.loadingSide', { label: loading })
+        : $t('viewer.activity.preparingPreview')}
+    </h2>
     {#if !loading}<p class="filename" title={media.name}>{media.name}</p>{/if}
     <div class="phase">
       <span class="activity-dot" aria-hidden="true"></span><span role="status">{stage}</span>
     </div>
-    {#if !loading}<p class="elapsed" aria-hidden="true">{elapsed} s elapsed</p>{/if}
+    {#if !loading}<p class="elapsed" aria-hidden="true">
+        {$t('viewer.activity.elapsed', {
+          seconds: formatNumber(elapsed, { useGrouping: false }),
+        })}
+      </p>{/if}
     {#if elapsed >= 15 && !loading}<p class="slow-file">
-        Large files and files stored in iCloud can take longer to open.
+        {$t('viewer.activity.slowFileNote')}
       </p>{/if}
   </div>
 {/if}

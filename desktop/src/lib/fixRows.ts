@@ -2,6 +2,7 @@ import { available } from './comingSoon';
 import { customModels } from './customModels';
 import { fitsFix } from './fixStages';
 import { formatBytes } from './format';
+import { formatNumber, translate, type Translator } from './i18n';
 import { displayName, fitFor, servesStep, type Fit, type PlanStage } from './plan';
 import { PHASES, STEPS, type FixStageKind, type StepDefinition } from './steps';
 import type {
@@ -577,6 +578,33 @@ export const REMOVE_METHODS: readonly { value: RemoveMethod; label: string; titl
   },
 ];
 
+export function removeMethods(
+  tr: Translator = translate,
+): readonly { value: RemoveMethod; label: string; title: string }[] {
+  return [
+    {
+      value: 'auto',
+      label: tr('settings.general.previewPatch.auto'),
+      title: tr('paint.removeFill.method.autoTitle'),
+    },
+    {
+      value: 'classic',
+      label: tr('paint.removeFill.method.classic'),
+      title: tr('paint.removeFill.method.classicTitle'),
+    },
+    {
+      value: 'gan',
+      label: 'MI-GAN',
+      title: tr('paint.removeFill.method.ganTitle'),
+    },
+    {
+      value: 'generative',
+      label: tr('paint.removeFill.method.generative'),
+      title: tr('paint.removeFill.method.generativeTitle'),
+    },
+  ];
+}
+
 /** The stored method, `auto` when the entry names none or an unknown one. */
 export function removeMethodOf(
   entry: { params?: Record<string, unknown> } | undefined,
@@ -601,10 +629,13 @@ export function generativeLimitPercent(limit: number): number {
 }
 
 /** Tooltip and Start block title when one painted object exceeds the Generative fill limit. */
-export function generativeTooLargeTitle(over: RemoveGenerativeLimit): string {
-  const share = generativeSharePercent(over.share);
-  const limit = generativeLimitPercent(over.limit);
-  return `One painted object covers ${share} % of the photo. Generative fills up to ${limit} %; above that it tends to invent something new. Paint less, or use MI-GAN.`;
+export function generativeTooLargeTitle(
+  over: RemoveGenerativeLimit,
+  tr: Translator = translate,
+): string {
+  const share = formatNumber(generativeSharePercent(over.share), { useGrouping: false });
+  const limit = formatNumber(generativeLimitPercent(over.limit), { useGrouping: false });
+  return tr('paint.removeFill.generativeTooLarge', { share, limit, model: 'MI-GAN' });
 }
 
 /** Why a fill method cannot be chosen, or ''. */

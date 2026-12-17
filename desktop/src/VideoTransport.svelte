@@ -1,12 +1,13 @@
 <script lang="ts">
   import { formatTimelineEnd } from './lib/format';
+  import { formatNumber, t } from './lib/i18n';
   import { formatMediaTime } from './lib/video-sync';
   import { sectionTime, type SectionRange } from './lib/videoSection';
   export let playing = false;
   export let currentTime = 0;
   export let duration = 0;
   export let playbackRate = 1;
-  export let label = 'comparison';
+  export let label = '';
   export let toggle: () => void;
   export let seek: (seconds: number) => void;
   export let nextRate: () => void;
@@ -130,16 +131,20 @@
     : duration > 0
       ? Math.min(100, (shownTime / duration) * 100)
       : 0;
+  $: targetLabel = label || $t('viewer.video.defaultTargetComparison');
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
 </script>
 
 <svelte:window on:pointerup={endScrub} on:pointercancel={endScrub} />
 
-<div class="video-transport" role="group" aria-label="Video playback controls">
+<div class="video-transport" role="group" aria-label={$t('viewer.video.controlsAria')}>
   <button
     type="button"
     class="transport-play"
-    title="Play or pause · Space"
-    aria-label={`${playing ? 'Pause' : 'Play'} ${label}`}
+    title={$t('viewer.video.playPauseTitle')}
+    aria-label={playing
+      ? $t('viewer.video.pauseLabel', { label: targetLabel })
+      : $t('viewer.video.playLabel', { label: targetLabel })}
     on:click={toggle}
   >
     {#if playing}
@@ -155,8 +160,8 @@
     <button
       type="button"
       class="transport-step"
-      title="Previous frame"
-      aria-label="Previous frame"
+      title={$t('viewer.video.previousFrame')}
+      aria-label={$t('viewer.video.previousFrame')}
       aria-disabled={frames > 0 && frame <= 0}
       on:click={() => step?.(-1)}
     >
@@ -167,8 +172,8 @@
     <button
       type="button"
       class="transport-step"
-      title="Next frame"
-      aria-label="Next frame"
+      title={$t('viewer.video.nextFrame')}
+      aria-label={$t('viewer.video.nextFrame')}
       aria-disabled={frames > 0 && frame >= frames - 1}
       on:click={() => step?.(1)}
     >
@@ -178,11 +183,16 @@
     </button>
   {/if}
   {#if counted}
-    <span class="transport-time">Frame {shownFrame + 1}</span>
+    <span class="transport-time">
+      {$t('viewer.video.frameLabel', { frame: fmtInt(shownFrame + 1) })}
+    </span>
     <input
       class="transport-scrubber"
-      aria-label="Video frame"
-      aria-valuetext={`Frame ${shownFrame + 1} of ${frames}`}
+      aria-label={$t('viewer.video.frameScrubberAria')}
+      aria-valuetext={$t('viewer.video.frameOf', {
+        frame: fmtInt(shownFrame + 1),
+        total: fmtInt(frames),
+      })}
       type="range"
       min="1"
       max={frames}
@@ -200,13 +210,15 @@
         seekFrame?.(index);
       }}
     />
-    <span class="transport-time">{frames} {frames === 1 ? 'frame' : 'frames'}</span>
+    <span class="transport-time">
+      {$t('unfinished.frameCount', { count: frames, formatted: fmtInt(frames) })}
+    </span>
   {:else}
     <span class="transport-time">{formatMediaTime(shownTime, fractional)}</span>
     <div class="transport-track" bind:this={track}>
       <input
         class="transport-scrubber"
-        aria-label="Video position"
+        aria-label={$t('viewer.video.positionScrubberAria')}
         type="range"
         min="0"
         max={duration || 0}
@@ -236,13 +248,17 @@
             class:dragging={dragging === handle}
             role="slider"
             tabindex="0"
-            aria-label={handle === 'start' ? 'Section start' : 'Section end'}
+            aria-label={handle === 'start'
+              ? $t('viewer.video.sectionStart')
+              : $t('viewer.video.sectionEnd')}
             aria-orientation="horizontal"
             aria-valuemin={0}
             aria-valuemax={duration}
             aria-valuenow={time}
             aria-valuetext={sectionTime(time)}
-            title={handle === 'start' ? 'Section start · I' : 'Section end · O'}
+            title={handle === 'start'
+              ? $t('viewer.video.sectionStartTitle')
+              : $t('viewer.video.sectionEndTitle')}
             style={`left:${place(time)}`}
             on:pointerdown={(event) => handleDown(event, handle)}
             on:pointermove={handleMove}
@@ -255,14 +271,19 @@
     </div>
     <span class="transport-time">{formatTimelineEnd(duration, fractional)}</span>
     {#if sequence && frames > 0}
-      <span class="transport-frame">frame {shownFrame + 1} of {frames}</span>
+      <span class="transport-frame">
+        {$t('viewer.video.frameOfLower', {
+          frame: fmtInt(shownFrame + 1),
+          total: fmtInt(frames),
+        })}
+      </span>
     {/if}
   {/if}
   <button
     type="button"
     class="transport-rate"
-    title="Playback speed"
-    aria-label="Playback speed"
+    title={$t('viewer.video.playbackSpeed')}
+    aria-label={$t('viewer.video.playbackSpeed')}
     on:click={nextRate}
   >
     {playbackRate}×
@@ -271,8 +292,8 @@
     <button
       type="button"
       class="transport-mark"
-      title="Start the section here (I)"
-      aria-label="Set section start"
+      title={$t('viewer.video.setSectionStartTitle')}
+      aria-label={$t('viewer.video.setSectionStartAria')}
       on:click={() => onSectionSet?.('start')}
     >
       [
@@ -280,8 +301,8 @@
     <button
       type="button"
       class="transport-mark"
-      title="End the section here (O)"
-      aria-label="Set section end"
+      title={$t('viewer.video.setSectionEndTitle')}
+      aria-label={$t('viewer.video.setSectionEndAria')}
       on:click={() => onSectionSet?.('end')}
     >
       ]

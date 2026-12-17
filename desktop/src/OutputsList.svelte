@@ -25,6 +25,7 @@
   import { editDimensions } from './lib/editing';
   import { followAllowed } from './lib/rowRun';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
+  import { formatNumber, t, type Translator } from './lib/i18n';
   import { needThumbnail } from './lib/needThumbnail';
   import { skippedFixLines } from './lib/results';
   import type { ComparePick, MediaItem, ResultSummary } from './lib/types';
@@ -61,8 +62,8 @@
   export let folded = new Set<string>();
 
   const platform = systemPlatform();
-  const trashWord = trashName(platform);
-  const revealLabel = resultActionLabels('', fileManagerName(platform)).reveal;
+  $: trashWord = trashName(platform, $t);
+  $: revealLabel = resultActionLabels('', fileManagerName(platform), $t).reveal;
   let inlineDetailsJobId = '';
 
   let rowOpenerFeedback: { jobId: string; error: unknown } | null = null;
@@ -146,18 +147,26 @@
   }
   $: slot = (pick: ComparePick) => picks.findIndex((entry) => pickKey(entry) === pickKey(pick)) + 1;
   const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  function qualityLabel(quality: string | undefined, tr: Translator): string {
+    if (!quality) return '';
+    if (quality === 'quick') return tr('benchmark.role.quick');
+    if (quality === 'best') return tr('benchmark.role.best');
+    if (quality === 'custom') return tr('outputs.quality.custom');
+    return capitalize(quality);
+  }
   /** What a result row says under its model: settings for an upscale, the edit size for an Edit. */
-  function detail(result: ResultSummary, source: MediaItem): string {
+  function detail(result: ResultSummary, source: MediaItem, tr: Translator): string {
     const [width, height] =
       result.kind === 'edit' && result.masked && source.width && source.height
         ? [source.width, source.height]
         : result.kind === 'edit' && result.max_dimension
           ? editDimensions(source.width, source.height, result.max_dimension)
           : [0, 0];
-    const unfinished = unfinishedLabel(result, source.duration_seconds, source.fps);
+    const unfinished = unfinishedLabel(result, source.duration_seconds, source.fps, tr);
     return [
       unfinished,
-      result.notes.includes('no model ran.') ? '' : capitalize(result.ui?.quality ?? ''),
+      result.notes.includes('no model ran.') ? '' : qualityLabel(result.ui?.quality, tr),
       result.scale ? `${result.scale}×` : '',
       width ? `${width} × ${height}` : '',
       result.kind !== 'video' ? imageFormatLabel(result.output_name || result.output_path) : '',
@@ -173,7 +182,7 @@
       result.kind !== 'video' && result.elapsed_seconds
         ? formatDuration(result.elapsed_seconds)
         : '',
-      result.available ? '' : 'File missing',
+      result.available ? '' : tr('compare.slot.fileMissing'),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -185,38 +194,38 @@
         ? `${result.prompt.slice(0, 120)}…`
         : result.prompt
       : '';
-  const editDetails = (result: ResultSummary | null) => {
+  const editDetails = (result: ResultSummary | null, tr: Translator) => {
     if (!result) return '';
     const refs = result.references ?? 0;
     return [
-      result.masked ? 'Mask' : '',
-      refs > 0 ? `${refs} ${refs === 1 ? 'reference' : 'references'}` : '',
+      result.masked ? tr('outputs.mask') : '',
+      refs > 0 ? tr('outputs.referenceCount', { count: refs, formatted: fmtInt(refs) }) : '',
     ]
       .filter(Boolean)
       .join(' · ');
   };
   /** What a click on a row does: it shows the result (or the original) in the centre. */
-  const rowTip = (result: ResultSummary | null) =>
+  const rowTip = (result: ResultSummary | null, tr: Translator) =>
     [
-      result ? 'Show this result' : 'Show the original',
+      result ? tr('compare.slot.showResultTitle') : tr('outputs.showOriginalTitle'),
       promptTip(result),
-      editDetails(result),
+      editDetails(result, tr),
       result?.kind === 'video' && result.elapsed_seconds
-        ? `Took ${formatDuration(result.elapsed_seconds)}`
+        ? tr('outputs.tookDuration', { duration: formatDuration(result.elapsed_seconds) })
         : '',
     ]
       .filter(Boolean)
       .join('\n');
-  const pickTip = (n: number, count: number, unavailable: boolean) =>
+  const pickTip = (n: number, count: number, unavailable: boolean, tr: Translator) =>
     n > 0
-      ? `Picked for Compare, slot ${n}`
+      ? tr('outputs.pickedSlotTitle', { slot: fmtInt(n) })
       : unavailable
-        ? 'File missing'
+        ? tr('compare.slot.fileMissing')
         : count >= MAX_SLOTS
-          ? 'Compare holds 4 at most. Unpick one first.'
-          : 'Pick for Compare';
+          ? tr('outputs.maxSlotsTitle')
+          : tr('outputs.pickForCompareTitle');
   $: media = groups.map((group) => group.media);
-  $: kindBlock = (pick: ComparePick) => pickKindBlock(picks, pick, media);
+  $: kindBlock = (pick: ComparePick) => pickKindBlock(picks, pick, media, $t);
   $: movableCount = groups.reduce(
     (count, group) =>
       count +
@@ -228,24 +237,24 @@
   $: outputMoreItems = ((): MoreMenuItem[] => [
     {
       id: 'clear-outputs',
-      label: 'Clear list',
+      label: $t('outputs.moreMenu.clearList'),
       disabled: queueRunning,
-      title: queueRunning ? 'Cannot clear the list while a queue runs.' : undefined,
+      title: queueRunning ? $t('shell.media.clearDisabledTitle') : undefined,
       onSelect: clearOutputs,
     },
     {
       id: 'trash-all-outputs',
       label:
         movableCount > 0
-          ? `Move all ${movableCount} to ${trashWord}…`
-          : `Move all to ${trashWord}…`,
+          ? $t('outputs.moreMenu.moveAllCount', { count: fmtInt(movableCount), trash: trashWord })
+          : $t('outputs.moreMenu.moveAll', { trash: trashWord }),
       danger: true,
       separatorBefore: true,
       disabled: queueRunning || movableCount === 0 || trashingAll,
       title: queueRunning
-        ? 'Cannot move outputs while a queue runs.'
+        ? $t('outputs.moreMenu.cannotMoveRunning')
         : movableCount === 0
-          ? `No listed outputs can be moved to the ${trashWord}.`
+          ? $t('outputs.moreMenu.noneMovable', { trash: trashWord })
           : undefined,
       onSelect: () => trashAllOutputs?.(),
     },
@@ -406,10 +415,10 @@
   }
 </script>
 
-{#if error}<EmptyState title="Could not load outputs" line={error} tone="error" />
+{#if error}<EmptyState title={$t('outputs.error.loadTitle')} line={error} tone="error" />
 {:else if groups.length === 0}<EmptyState
-    title="No results yet"
-    line="Results appear here as they finish."
+    title={$t('benchmark.leaderboard.noResults')}
+    line={$t('outputs.empty.line')}
   />
 {:else}
   <!-- The list only notes that the user is working in it; every action is on a button. -->
@@ -417,7 +426,7 @@
   <div
     class="media-list outputs-list"
     role="group"
-    aria-label="Outputs"
+    aria-label={$t('shell.media.outputsTab')}
     bind:this={listEl}
     on:wheel|passive={used}
     on:touchstart|passive={used}
@@ -429,12 +438,17 @@
         <button
           class="group-toggle"
           aria-expanded={!folded.has(group.media.id)}
-          title={folded.has(group.media.id) ? 'Show outputs' : 'Hide outputs'}
+          title={folded.has(group.media.id)
+            ? $t('outputs.group.showTitle')
+            : $t('outputs.group.hideTitle')}
           on:click={() => fold(group.media.id)}
         >
           <i class="chevron" class:closed={folded.has(group.media.id)} aria-hidden="true"
           ></i><strong><FileName name={group.media.name} /></strong><span>
-            {`${group.outputs.length} ${group.outputs.length === 1 ? 'output' : 'outputs'}`}
+            {$t('outputs.group.count', {
+              count: group.outputs.length,
+              formatted: fmtInt(group.outputs.length),
+            })}
           </span>
         </button>
       </div>
@@ -450,7 +464,7 @@
               type="button"
               tabindex={isStop ? 0 : -1}
               data-pick-key={key}
-              title={rowTip(entry.result)}
+              title={rowTip(entry.result, $t)}
               on:focus={() => (activeKey = key)}
               on:click={() => {
                 activeKey = key;
@@ -466,7 +480,7 @@
                 )}
               on:keyup={(event) => event.key === ' ' && event.preventDefault()}
             >
-              <span class="visually-hidden">Show </span>
+              <span class="visually-hidden">{$t('outputs.row.showPrefix')} </span>
               <div
                 class="thumb"
                 aria-hidden="true"
@@ -486,13 +500,13 @@
                   />{/if}
               </div>
               <div class="media-copy">
-                <strong>{entry.result?.model_label || 'Original'}</strong>
+                <strong>{entry.result?.model_label || $t('modelExample.original')}</strong>
                 <span>
                   {entry.result
-                    ? detail(entry.result, group.media)
+                    ? detail(entry.result, group.media, $t)
                     : `${group.media.width} × ${group.media.height}`}
                 </span>
-                {#each skippedFixLines(entry.result) as line}
+                {#each skippedFixLines(entry.result, $t) as line}
                   <span class="status-note">{line}</span>
                 {/each}
               </div>
@@ -525,7 +539,7 @@
                           revealResult,
                         )}
                     >
-                      Reveal
+                      {$t('settings.storage.dataFolder.reveal')}
                     </button>
                   {/if}
                   {#if openResult}
@@ -539,7 +553,7 @@
                           openResult,
                         )}
                     >
-                      Open
+                      {$t('outputs.row.open')}
                     </button>
                   {/if}
                 </div>
@@ -549,8 +563,11 @@
               {@const isMissing = entry.result.available === false}
               {@const blockReason = isMissing ? '' : (trashBlockReason?.(entry.result) ?? '')}
               {@const trashLabel = isMissing
-                ? 'Remove from list'
-                : `Move ${outputDisplayName(entry.result)} to the ${trashWord}`}
+                ? $t('outputs.row.removeFromList')
+                : $t('outputs.row.moveToTrash', {
+                    name: outputDisplayName(entry.result, $t),
+                    trash: trashWord,
+                  })}
               <span class="row-trash-wrap">
                 <button
                   class="icon-button row-trash"
@@ -577,9 +594,9 @@
               role="checkbox"
               tabindex={isStop ? 0 : -1}
               aria-checked={n > 0}
-              aria-label={`${entry.result?.model_label ?? 'Original'}, ${group.media.name}`}
+              aria-label={`${entry.result?.model_label ?? $t('modelExample.original')}, ${group.media.name}`}
               title={kindBlock(entry.pick) ||
-                pickTip(n, picks.length, entry.result?.available === false)}
+                pickTip(n, picks.length, entry.result?.available === false, $t)}
               disabled={Boolean(kindBlock(entry.pick)) ||
                 (!n && (picks.length >= MAX_SLOTS || entry.result?.available === false))}
               on:focus={() => (activeKey = key)}
@@ -596,7 +613,7 @@
             {@const revealTarget = revealTrashFolder ?? revealResult}
             <div class="row-trash-error">
               <InlineMessage
-                message={trashErrorMessage(trashError, trashWord)}
+                message={trashErrorMessage(trashError, trashWord, $t)}
                 raw={trashError.kind === 'error' ? trashError.raw : ''}
                 actionLabel={trashError.kind === 'no_trash' && revealTarget ? revealLabel : ''}
                 onAction={trashError.kind === 'no_trash' && revealTarget
@@ -628,11 +645,11 @@
   </div>
   <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
     {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}>
-        Compare these {picks.length}
-      </button>{/if}<MoreMenu label="More output actions" items={outputMoreItems} />
+        {$t('outputs.compareThese', { count: fmtInt(picks.length) })}
+      </button>{/if}<MoreMenu label={$t('outputs.moreMenu.aria')} items={outputMoreItems} />
     {#if picks.length}<span>
-        {picks.length} of 4 chosen ·
-        <button class="link-button" on:click={clearPicks}>Unpick all</button>
+        {$t('outputs.chosenOf', { count: fmtInt(picks.length) })} ·
+        <button class="link-button" on:click={clearPicks}>{$t('outputs.unpickAll')}</button>
       </span>{/if}
   </div>
 {/if}

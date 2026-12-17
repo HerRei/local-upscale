@@ -9,6 +9,7 @@
    * control it explains.
    */
   import { onDestroy, onMount, tick } from 'svelte';
+  import { t } from './lib/i18n';
 
   export let label: string;
   export let text: string;
@@ -213,7 +214,9 @@
   tabindex="-1"
   class="help-tip"
   class:warning={tone === 'warning'}
-  aria-label={tone === 'warning' ? `Warning: ${label}` : `About ${label}`}
+  aria-label={tone === 'warning'
+    ? $t('common.helpTip.warning', { label })
+    : $t('common.helpTip.about', { label })}
   aria-describedby={id}
   on:mouseenter={show}
   on:mouseleave={leave}

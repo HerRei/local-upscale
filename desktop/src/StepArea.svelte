@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { PAINT_CLOSED } from './lib/maskPaint';
+  import { t } from './lib/i18n';
   /* The line `Area` in the popover of a ticked row: the whole photo, or a painted part of it. */
   /** The open photo has paint for this step. */
   export let painted = false;
@@ -15,42 +15,46 @@
 </script>
 
 <div class="step-area">
-  <span class="area-key">Area</span>
+  <span class="area-key">{$t('paint.stepArea.label')}</span>
   <span class="area-value">
-    {painted ? (inverted ? 'Everything but the paint' : 'Painted') : 'Whole photo'}
+    {painted
+      ? inverted
+        ? $t('paint.stepArea.inverted')
+        : $t('paint.stepArea.painted')
+      : $t('paint.stepArea.wholePhoto')}
   </span>
   <span class="area-links">
     {#if painted}
       <button
         type="button"
         class="link-button"
-        title="Change the painted area"
+        title={$t('paint.stepArea.changeTitle')}
         disabled={!photoOpen || paintClosed}
         on:click={paint}
       >
-        Change
+        {$t('paint.stepArea.change')}
       </button><span class="area-sep" aria-hidden="true">·</span><button
         type="button"
         class="link-button"
-        title="Remove the area: the step works on the whole photo again"
+        title={$t('paint.stepArea.wholeTitle')}
         disabled={!photoOpen}
         on:click={whole}
       >
-        Whole photo
+        {$t('paint.stepArea.wholePhoto')}
       </button>
     {:else}
       <button
         type="button"
         class="link-button"
         title={paintClosed
-          ? PAINT_CLOSED
+          ? $t('paint.closed')
           : photoOpen
-            ? 'Paint where this step should work'
-            : 'Open a photo first.'}
+            ? $t('paint.stepArea.paintTitle')
+            : $t('modelLibrary.tryOn.openPhotoFirst')}
         disabled={!photoOpen || paintClosed}
         on:click={paint}
       >
-        Paint…
+        {$t('paint.stepArea.paintEllipsis')}
       </button>
     {/if}
   </span>

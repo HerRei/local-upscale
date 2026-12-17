@@ -1,6 +1,7 @@
 import * as api from './api';
 import { suggestedEntries } from './autopilot';
 import { formatBytes } from './format';
+import { translate, type MessageKey, type Translator } from './i18n';
 import { findDownloadModel, modelDisplayName } from './modelNames';
 import { displayName, FIX_LABELS, type PlanStage } from './plan';
 import { patchRequestKey, patchStepDone, type PatchPlanEntry } from './previewPatch';
@@ -414,31 +415,36 @@ export function suggestionModelNameFor(
   return name === 'a model' ? id : name;
 }
 
-export function patchCompareFor(input: {
-  patchBPick: PatchReplace | null;
-  patchBModel: CatalogModel | undefined;
-  patchBBundle: CatalogVideoModel | undefined;
-  patchBName: string;
-  getSlotStage: (fix: string) => PlanStage | undefined;
-  suggestionPick: SuggestionPick | null;
-  patchPlan: PatchPlanEntry[];
-  patchAnswerB: PatchState | null;
-  suggestionModelName: string;
-  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>;
-}): PatchCompare | null {
+export function patchCompareFor(
+  input: {
+    patchBPick: PatchReplace | null;
+    patchBModel: CatalogModel | undefined;
+    patchBBundle: CatalogVideoModel | undefined;
+    patchBName: string;
+    getSlotStage: (fix: string) => PlanStage | undefined;
+    suggestionPick: SuggestionPick | null;
+    patchPlan: PatchPlanEntry[];
+    patchAnswerB: PatchState | null;
+    suggestionModelName: string;
+    snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>;
+  },
+  tr: Translator = translate,
+): PatchCompare | null {
   if (input.patchBPick && (input.patchBModel || input.patchBBundle)) {
     const stage = input.getSlotStage(input.patchBPick.fix);
+    const fixLabel =
+      patchRowLabel(input.patchBPick.fix, tr) || FIX_LABELS[input.patchBPick.fix as FixKind];
     return {
       kind: 'model',
       label:
         input.patchBPick.fix === 'upscale'
-          ? 'Upscaler'
-          : `${FIX_LABELS[input.patchBPick.fix as FixKind]} model`,
+          ? tr('viewer.patch.upscaler')
+          : tr('viewer.patch.fixModel', { fix: fixLabel }),
       aName: stage?.model
         ? displayName(stage.model)
         : stage?.photoModel
           ? stage.photoModel.name.split(' — ')[0]
-          : 'Current',
+          : tr('viewer.patch.current'),
       bName: input.patchBName,
       fix: input.patchBPick.fix,
       modelId: input.patchBPick.model_id,
@@ -447,10 +453,10 @@ export function patchCompareFor(input: {
   if (input.suggestionPick) {
     return {
       kind: 'plan',
-      label: 'Plan',
-      groupLabel: 'Compare plans',
-      aName: 'As set',
-      bName: 'Suggested',
+      label: tr('viewer.patch.plan'),
+      groupLabel: tr('viewer.patch.comparePlansAria'),
+      aName: tr('viewer.patch.asSet'),
+      bName: tr('viewer.patch.suggested'),
       bEntries: suggestedEntries(
         input.patchPlan,
         input.patchAnswerB?.steps,
@@ -466,19 +472,25 @@ export function patchCompareFor(input: {
   return null;
 }
 
-const PATCH_ROW_LABELS: Record<string, string> = {
-  lowlight: 'Low light',
-  dereflect: 'Reflections',
-  upscale: 'Upscaler',
-  dehalo: 'Dehalo',
-  sharpen: 'Natural sharpen',
-  grain: 'Film grain',
-  faces: 'Faces',
-  text: 'Text',
+const PATCH_ROW_KEYS: Record<string, MessageKey> = {
+  lowlight: 'modelCatalog.step.lowlight',
+  dereflect: 'modelCatalog.step.dereflect',
+  upscale: 'viewer.patch.upscaler',
+  dehalo: 'modelCatalog.step.dehalo',
+  sharpen: 'modelCatalog.step.sharpen',
+  grain: 'modelCatalog.step.grain',
+  faces: 'benchmark.role.faces',
+  text: 'modelCatalog.step.text',
+  noise: 'benchmark.role.noise',
+  blur: 'benchmark.role.blur',
+  jpeg: 'modelCatalog.fix.jpeg',
+  colour: 'benchmark.role.colour',
 };
 
-export function patchRowLabel(key: string): string {
-  return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
+export function patchRowLabel(key: string, tr: Translator = translate): string {
+  const msgKey = PATCH_ROW_KEYS[key];
+  if (msgKey) return tr(msgKey);
+  return FIX_LABELS[key as FixKind] ?? '';
 }
 
 export function previewMediaReasonFor(
@@ -533,21 +545,24 @@ export function isSquareDisabled(input: {
   );
 }
 
-export function squareDisabledReasonFor(input: {
-  patchJobBusy: boolean;
-  previewMediaReason: string;
-  patchSequence: boolean;
-  patchPlan: readonly PatchPlanEntry[];
-  suggestionPick: SuggestionPick | null;
-}): string {
+export function squareDisabledReasonFor(
+  input: {
+    patchJobBusy: boolean;
+    previewMediaReason: string;
+    patchSequence: boolean;
+    patchPlan: readonly PatchPlanEntry[];
+    suggestionPick: SuggestionPick | null;
+  },
+  tr: Translator = translate,
+): string {
   return input.patchJobBusy
-    ? 'Available when the job finishes.'
+    ? tr('modelPicker.availableWhenFinished')
     : input.previewMediaReason
       ? input.previewMediaReason
       : input.patchSequence
-        ? 'Available when the playback copy is ready.'
+        ? tr('viewer.patch.playbackCopyReady')
         : input.patchPlan.length === 0 && !input.suggestionPick
-          ? 'Tick a tool or choose a larger size first.'
+          ? tr('viewer.patch.tickToolOrSize')
           : '';
 }
 
@@ -592,24 +607,27 @@ export function isSectionDisabled(input: {
   );
 }
 
-export function sectionDisabledReasonFor(input: {
-  otherJobBusy: boolean;
-  previewMediaReason: string;
-  sectionSequence: boolean;
-  previewVideoWaiting: boolean;
-  previewVideoReady: boolean;
-  hasNothingToRun: boolean;
-}): string {
+export function sectionDisabledReasonFor(
+  input: {
+    otherJobBusy: boolean;
+    previewMediaReason: string;
+    sectionSequence: boolean;
+    previewVideoWaiting: boolean;
+    previewVideoReady: boolean;
+    hasNothingToRun: boolean;
+  },
+  tr: Translator = translate,
+): string {
   return input.otherJobBusy || input.previewVideoWaiting
-    ? 'Available when the job finishes.'
+    ? tr('modelPicker.availableWhenFinished')
     : input.previewMediaReason
       ? input.previewMediaReason
       : input.sectionSequence
-        ? 'Available when the playback copy is ready.'
+        ? tr('viewer.patch.playbackCopyReady')
         : !input.previewVideoReady
-          ? 'Available once video playback loads.'
+          ? tr('viewer.patch.videoPlaybackLoads')
           : input.hasNothingToRun
-            ? 'Tick a fix or choose a larger size first.'
+            ? tr('viewer.patch.tickFixOrSize')
             : '';
 }
 
@@ -632,45 +650,48 @@ export function isFootPreviewDisabled(input: {
         : input.sectionDisabled;
 }
 
-export function footPreviewTitleFor(input: {
-  anyPreviewOn: boolean;
-  patchOn: boolean;
-  bothPreviewsOffered: boolean;
-  patchJobBusy: boolean;
-  otherJobBusy: boolean;
-  previewMediaReason: string;
-  squareOffered: boolean;
-  squareDisabled: boolean;
-  patchSequence: boolean;
-  selectedMediaKind: MediaItem['kind'] | undefined;
-  sectionOffer: boolean;
-  sectionDisabled: boolean;
-  sectionDisabledReason: string;
-}): string {
+export function footPreviewTitleFor(
+  input: {
+    anyPreviewOn: boolean;
+    patchOn: boolean;
+    bothPreviewsOffered: boolean;
+    patchJobBusy: boolean;
+    otherJobBusy: boolean;
+    previewMediaReason: string;
+    squareOffered: boolean;
+    squareDisabled: boolean;
+    patchSequence: boolean;
+    selectedMediaKind: MediaItem['kind'] | undefined;
+    sectionOffer: boolean;
+    sectionDisabled: boolean;
+    sectionDisabledReason: string;
+  },
+  tr: Translator = translate,
+): string {
   return input.anyPreviewOn
     ? input.patchOn
-      ? 'Close the one-square preview (P or Esc)'
-      : 'Close the preview (P or Esc)'
+      ? tr('viewer.patch.closeSquareTitle')
+      : tr('viewer.patch.closePreviewTitle')
     : input.bothPreviewsOffered
       ? input.patchJobBusy && input.otherJobBusy
-        ? 'Available when the job finishes.'
-        : input.previewMediaReason || 'Preview a square or a few seconds (P, ⇧P)'
+        ? tr('modelPicker.availableWhenFinished')
+        : input.previewMediaReason || tr('viewer.patch.bothTitle')
       : input.squareOffered
         ? input.squareDisabled
           ? input.patchJobBusy
-            ? 'Available when the job finishes.'
+            ? tr('modelPicker.availableWhenFinished')
             : input.previewMediaReason
               ? input.previewMediaReason
               : input.patchSequence
-                ? 'Available when the playback copy is ready.'
-                : 'Choose a larger size or tick a tool first.'
+                ? tr('viewer.patch.playbackCopyReady')
+                : tr('viewer.patch.chooseSizeOrTool')
           : input.selectedMediaKind === 'video'
-            ? 'Drag or place one square on this video frame to preview the final output (P)'
-            : 'Drag or place one square on this photo to preview the final output (P)'
+            ? tr('viewer.patch.dragSquareVideo')
+            : tr('viewer.patch.dragSquarePhoto')
         : input.sectionOffer
           ? input.sectionDisabled
             ? input.sectionDisabledReason
-            : 'Runs the plan on a few seconds of this video (P)'
+            : tr('viewer.patch.runsSectionTitle')
           : '';
 }
 

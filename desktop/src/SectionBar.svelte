@@ -8,6 +8,7 @@
   import HelpTip from './HelpTip.svelte';
   import StepChips from './StepChips.svelte';
   import { formatEta } from './lib/eta-display';
+  import { formatNumber, t } from './lib/i18n';
   import type { StepChip } from './lib/jobSteps';
   import {
     isCancelledSectionError,
@@ -25,13 +26,18 @@
   export let onStop: () => void = () => {};
   export let onClose: () => void = () => {};
 
-  const TIP =
-    'Runs your current settings on a short video clip where you set the start and end with I and O or by dragging the timeline markers, so you can check the result first. Start runs the whole video. Press Esc to close.';
-
-  const VIEWS = [
-    { id: 'original', label: 'Original', title: 'The video, with the marked part' },
-    { id: 'split', label: 'Split', title: 'Original left, result right · drag the divider' },
-    { id: 'enhanced', label: 'Result', title: 'Show only the result · hold M for the original' },
+  $: views = [
+    {
+      id: 'original',
+      label: $t('modelExample.original'),
+      title: $t('viewer.section.viewOriginalTitle'),
+    },
+    { id: 'split', label: $t('viewer.view.split'), title: $t('viewer.view.splitTitle') },
+    {
+      id: 'enhanced',
+      label: $t('modelExample.resultFallback'),
+      title: $t('viewer.view.resultTitle'),
+    },
   ] as const;
 
   $: effectivePhase = (
@@ -39,64 +45,77 @@
       ? { kind: 'ready', seconds: null }
       : phase
   ) as SectionPhase;
-  $: chips = VIEWS.map((entry): StepChip => ({ ...entry, pressed: entry.id === view }));
+  $: chips = views.map((entry): StepChip => ({ ...entry, pressed: entry.id === view }));
   $: eta =
     effectivePhase.kind === 'ready' || effectivePhase.kind === 'done'
       ? formatEta(effectivePhase.seconds ?? 0)
       : null;
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
 </script>
 
 <div
   class="patch-bar section-bar"
   role="group"
-  aria-label="Preview section"
+  aria-label={$t('statusBar.previewSection')}
   on:pointerdown|stopPropagation
   on:wheel|stopPropagation
 >
   <div class="patch-bar-line">
-    <span class="section-range">{sectionLabel(range)}</span>
+    <span class="section-range">{sectionLabel(range, $t)}</span>
     <span class="patch-bar-state" role="status">
       {#if effectivePhase.kind === 'empty'}
         {effectivePhase.reason}
       {:else if effectivePhase.kind === 'running'}
+        {@const runningEta = effectivePhase.seconds ? formatEta(effectivePhase.seconds) : null}
         <span class="patch-bar-running">
-          <span class="activity-dot" aria-hidden="true"></span>Frame {effectivePhase.frame} of {effectivePhase.frames}{effectivePhase.seconds
-            ? ` · ${formatEta(effectivePhase.seconds)} left`
-            : ''}
+          <span class="activity-dot" aria-hidden="true"></span>{runningEta
+            ? $t('viewer.section.frameProgressLeft', {
+                frame: fmtInt(effectivePhase.frame),
+                total: fmtInt(effectivePhase.frames),
+                eta: runningEta,
+              })
+            : $t('viewer.video.frameOf', {
+                frame: fmtInt(effectivePhase.frame),
+                total: fmtInt(effectivePhase.frames),
+              })}
         </span>
-        <button type="button" class="patch-action" on:click={onStop}>Stop</button>
+        <button type="button" class="patch-action" on:click={onStop}>{$t('common.stop')}</button>
       {:else if effectivePhase.kind === 'failed'}
-        <span title={effectivePhase.error || undefined}>Preview failed.</span>
+        <span title={effectivePhase.error || undefined}>{$t('viewer.section.failed')}</span>
         {#if effectivePhase.error}<span class="section-failure">{effectivePhase.error}</span>{/if}
-        <button type="button" class="patch-link" on:click={onRun}>Try again</button>
+        <button type="button" class="patch-link" on:click={onRun}>{$t('common.tryAgain')}</button>
       {:else if effectivePhase.kind === 'done'}
         <StepChips
           {chips}
-          label="Showing"
-          ariaLabel="Showing"
+          label={$t('viewer.section.showing')}
+          ariaLabel={$t('viewer.section.showing')}
           onSelect={(id) => onView(id as typeof view)}
         />
         {#if effectivePhase.stale}
-          <span>Out of date</span>
+          <span>{$t('viewer.section.outOfDate')}</span>
           <button type="button" class="patch-action" on:click={onRun}>
-            Preview again{eta ? ` · about ${eta}` : ''}
+            {eta
+              ? $t('viewer.section.previewAgainEta', { eta })
+              : $t('viewer.section.previewAgain')}
           </button>
         {/if}
       {:else}
         <button type="button" class="patch-action" on:click={onRun}>
           {effectivePhase.kind === 'ready' && effectivePhase.download
-            ? `Download ${effectivePhase.download}, then preview`
-            : `Preview${eta ? ` · about ${eta}` : ''}`}
+            ? $t('viewer.section.downloadThenPreview', { size: effectivePhase.download })
+            : eta
+              ? $t('viewer.section.previewEta', { eta })
+              : $t('statusBar.preview')}
         </button>
       {/if}
     </span>
     <span class="patch-bar-end">
-      <HelpTip label="Preview section" text={TIP} />
+      <HelpTip label={$t('statusBar.previewSection')} text={$t('viewer.section.tip')} />
       <button
         type="button"
         class="patch-bar-close"
-        aria-label="Close preview"
-        title="Close (Esc)"
+        aria-label={$t('viewer.section.closeAria')}
+        title={$t('viewer.section.closeTitle')}
         on:click={onClose}
       >
         ✕

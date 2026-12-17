@@ -4,6 +4,7 @@
  * written by macOS's own encoders, so they appear only when the engine announces them. So
  * does DNG, a Linear DNG for camera RAW photos (the engine announces it when it can write one).
  */
+import { translate, type Translator } from './i18n';
 import { activeStepStages, outputFormatKeepingAlpha } from './plan';
 import type { FfmpegPlatform } from './platform';
 import type { StepDefinition } from './steps';
@@ -275,14 +276,20 @@ export function isSequenceName(name: string): boolean {
 export function resultActionLabels(
   path: string,
   fileManager: string,
+  tr: Translator = translate,
 ): { open: string; reveal: string } {
-  const reveal = fileManager === 'Finder' ? 'Show in Finder' : 'Show in folder';
-  return isSequenceName(path) ? { open: 'Open folder', reveal } : { open: 'Open', reveal };
+  const reveal =
+    fileManager === 'Finder' ? tr('outputs.row.showInFinder') : tr('outputs.row.showInFolder');
+  return isSequenceName(path)
+    ? { open: tr('outputs.row.openFolder'), reveal }
+    : { open: tr('outputs.row.open'), reveal };
 }
 
 /** What the system calls its Trash: `Recycle Bin` on Windows, `Trash` on macOS and Linux. */
-export function trashName(platform: FfmpegPlatform): string {
-  return platform === 'windows' ? 'Recycle Bin' : 'Trash';
+export function trashName(platform: FfmpegPlatform, tr: Translator = translate): string {
+  return platform === 'windows'
+    ? tr('outputs.trash.nameWindows')
+    : tr('outputs.trash.nameMacLinux');
 }
 
 /**

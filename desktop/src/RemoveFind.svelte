@@ -7,6 +7,8 @@
   import HelpTip from './HelpTip.svelte';
   import InlineMessage from './InlineMessage.svelte';
   import Popover from './Popover.svelte';
+  import { formatBytes } from './lib/format';
+  import { t } from './lib/i18n';
   import type { RepairStroke } from './lib/maskPaint';
   import { regionStroke, stampCountsText } from './lib/textLines';
   import type { StampKind, StampRegion } from './lib/types';
@@ -40,8 +42,10 @@
     ...(findText ? (['text'] as const) : []),
   ] as StampKind[];
   $: detectorSizeLabel =
-    detectorSizeBytes > 0 ? `${(detectorSizeBytes / 1_000_000).toFixed(1)} MB` : '4.7 MB';
-  $: findLabel = detectorMissing ? `Download ${detectorSizeLabel} and find` : 'Find';
+    detectorSizeBytes > 0 ? formatBytes(detectorSizeBytes, 1) : formatBytes(4_700_000, 1);
+  $: findLabel = detectorMissing
+    ? $t('paint.removeFind.downloadAndFind', { size: detectorSizeLabel })
+    : $t('paint.removeFind.find');
   $: keptRegions = regions.filter((_, index) => !omitted.has(index));
 
   function runFind(): void {
@@ -62,14 +66,16 @@
 </script>
 
 <Popover
-  label="Find on this photo"
+  label={$t('paint.removeFind.label')}
   width={260}
   triggerClass="paint-action find-trigger"
-  triggerTitle="Find a date stamp or text to remove"
+  triggerTitle={$t('paint.removeFind.triggerTitle')}
   bind:open
 >
   <svelte:fragment slot="trigger">
-    <span class="find-trigger-text">{searching ? 'Looking…' : 'Find…'}</span><svg
+    <span class="find-trigger-text">
+      {searching ? $t('paint.find.lookingEllipsis') : $t('paint.find.findEllipsis')}
+    </span><svg
       class="pop-chevron"
       aria-hidden="true"
       xmlns="http://www.w3.org/2000/svg"
@@ -86,58 +92,58 @@
     </svg>
   </svelte:fragment>
   <div class="fix-pop-head find-head">
-    <span>Find on this photo</span><HelpTip
-      label="Find on this photo"
-      text="Finds the date a camera printed into the picture, and lines of text such as a caption on a scan. Nothing is removed until you paint over what was found and start. For your own photos."
+    <span>{$t('paint.removeFind.label')}</span><HelpTip
+      label={$t('paint.removeFind.label')}
+      text={$t('paint.removeFind.tip')}
     />
   </div>
   <div class="remove-find-kinds">
     <label class="remove-find-kind" for={dateId}>
       <input id={dateId} type="checkbox" bind:checked={findDate} data-autofocus="" />
-      <span>Date stamp</span>
+      <span>{$t('paint.mask.dateStamp')}</span>
     </label>
     <label class="remove-find-kind" for={textId}>
       <input id={textId} type="checkbox" bind:checked={findText} />
-      <span>Text</span>
+      <span>{$t('modelCatalog.step.text')}</span>
     </label>
-    <label class="remove-find-kind disabled" for={logosId} title="Coming in an update.">
-      <input id={logosId} type="checkbox" disabled title="Coming in an update." />
-      <span>Logos</span>
-      <span class="pill soon">Soon</span>
+    <label class="remove-find-kind disabled" for={logosId} title={$t('modelPicker.comingInUpdate')}>
+      <input id={logosId} type="checkbox" disabled title={$t('modelPicker.comingInUpdate')} />
+      <span>{$t('paint.removeFind.logos')}</span>
+      <span class="pill soon">{$t('modelLibrary.pill.soon')}</span>
     </label>
   </div>
   {#if searching}
     <div class="find-busy" role="status">
       <span class="find-spinner" aria-hidden="true"></span>
-      <span>Looking…</span>
-      <button type="button" class="link-button" on:click={stop}>Stop</button>
+      <span>{$t('paint.find.lookingEllipsis')}</span>
+      <button type="button" class="link-button" on:click={stop}>{$t('common.stop')}</button>
     </div>
   {:else}
     <button
       type="button"
       class="button find-go"
       disabled={selectedKinds.length === 0}
-      title={selectedKinds.length === 0 ? 'Choose Date stamp or Text first.' : undefined}
+      title={selectedKinds.length === 0 ? $t('paint.removeFind.chooseKindTitle') : undefined}
       on:click={runFind}
     >
       {findLabel}
     </button>
     {#if status === 'found'}
-      <p class="fix-pop-note find-count" role="status">{stampCountsText(regions)}</p>
+      <p class="fix-pop-note find-count" role="status">{stampCountsText(regions, $t)}</p>
       {#if regions.length > 0}
         <button
           type="button"
           class="button primary find-go"
           disabled={keptRegions.length === 0}
-          title={keptRegions.length === 0
-            ? 'Click an outline on the photo to include it.'
-            : undefined}
+          title={keptRegions.length === 0 ? $t('paint.removeFind.includeOutlineTitle') : undefined}
           on:click={handlePaintOver}
         >
-          Paint over these
+          {$t('paint.removeFind.paintOverThese')}
         </button>
         <div class="fix-pop-change find-clear">
-          <button type="button" class="link-button" on:click={clearFound}>Clear found</button>
+          <button type="button" class="link-button" on:click={clearFound}>
+            {$t('paint.removeFind.clearFound')}
+          </button>
         </div>
       {/if}
     {:else if status === 'failed' && message}
@@ -148,7 +154,7 @@
           tone="warning"
           class="inline-warning"
           title={message}
-          message="Could not search this photo."
+          message={$t('paint.removeFind.failed')}
           onTryAgain={runFind}
         />
       {/if}

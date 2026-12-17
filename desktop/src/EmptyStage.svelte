@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import EmptyState, { type EmptyStateAction } from './EmptyState.svelte';
+  import { t } from './lib/i18n';
   import { themeColor } from './lib/themeColor';
 
   export let addFiles: () => void;
@@ -82,8 +83,8 @@
   });
 
   $: actions = [
-    { label: 'Add files…', onClick: addFiles },
-    ...(addFolder ? [{ label: 'Add folder…', onClick: addFolder }] : []),
+    { label: $t('shell.media.addFiles'), onClick: addFiles },
+    ...(addFolder ? [{ label: $t('shell.media.addFolder'), onClick: addFolder }] : []),
   ] satisfies EmptyStateAction[];
 </script>
 
@@ -92,16 +93,16 @@
     <svg class="edge" aria-hidden="true"><rect width="100%" height="100%" rx="4" /></svg>
     <EmptyState
       size="dropzone"
-      title={dropping ? 'Drop to add' : 'Drop photos or videos here'}
-      line="Upscaled and restored on this computer."
+      title={dropping ? $t('viewer.empty.dropToAdd') : $t('viewer.empty.dropHere')}
+      line={$t('viewer.empty.tagline')}
       {actions}
-      quietAction={{ label: 'Start from a workflow…', onClick: openWorkflows }}
+      quietAction={{ label: $t('viewer.empty.startFromWorkflow'), onClick: openWorkflows }}
     >
       {#snippet picture()}
         <span class="shot" bind:this={shot}>
           <canvas bind:this={canvas}></canvas>
           <span class="divider" style={`left: ${dividerLeft}%`}></span>
-          <span class="chip before">Original</span>
+          <span class="chip before">{$t('modelExample.original')}</span>
           <span class="chip after">4×</span>
         </span>
       {/snippet}

@@ -5,6 +5,7 @@
    * sharp; a tinted rectangle shows through a mask made of them. The brush ring stays in screen
    * space so it keeps its line width at every zoom.
    */
+  import { formatNumber, t, type Translator } from './lib/i18n';
   import { addPoint, roomFor, strokeMode, strokePath, type RepairStroke } from './lib/maskPaint';
   import { linePath } from './lib/textLines';
   import type { FoundMark, StampRegion } from './lib/types';
@@ -76,9 +77,17 @@
       })()
     : '';
 
-  function regionLabel(region: StampRegion, index: number, omitted: boolean): string {
-    const kind = region.kind === 'date' ? 'Date stamp' : 'Text line';
-    return `${kind} ${index + 1}, ${omitted ? 'left out' : 'included'}`;
+  function regionLabel(
+    region: StampRegion,
+    index: number,
+    omitted: boolean,
+    tr: Translator,
+  ): string {
+    const kind = region.kind === 'date' ? tr('paint.mask.dateStamp') : tr('paint.mask.textLine');
+    const formattedIndex = formatNumber(index + 1, { useGrouping: false });
+    return omitted
+      ? tr('paint.mask.regionLeftOut', { kind, index: formattedIndex })
+      : tr('paint.mask.regionIncluded', { kind, index: formattedIndex });
   }
 
   function regionKeyDown(event: KeyboardEvent, index: number): void {
@@ -302,7 +311,7 @@
     viewBox={`0 0 ${image.width} ${image.height}`}
     preserveAspectRatio="none"
     role="group"
-    aria-label="Found regions"
+    aria-label={$t('paint.mask.foundRegionsAria')}
   >
     {#each foundRegions as region, index (index)}
       {@const omitted = omittedRegions.has(index)}
@@ -314,7 +323,7 @@
         role="button"
         tabindex={readonly ? -1 : 0}
         aria-pressed={!omitted}
-        aria-label={regionLabel(region, index, omitted)}
+        aria-label={regionLabel(region, index, omitted, $t)}
         on:click|stopPropagation={() => {
           if (!readonly) onToggleRegion(index);
         }}

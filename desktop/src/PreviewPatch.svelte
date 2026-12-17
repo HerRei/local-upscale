@@ -9,6 +9,7 @@
   import { afterUpdate, onDestroy } from 'svelte';
   import { claimHoldMHint } from './lib/holdMHint';
   import { cropStyle } from './lib/compareRegions';
+  import { activeLocale, formatNumber, t, translateTemplate } from './lib/i18n';
   import {
     matchedSteps,
     frameOnScreen,
@@ -74,7 +75,7 @@
   /** Expected patch duration in seconds from device speed estimates, for 8s+ ETA display. */
   export let expectedSeconds = 0;
   /** The panel's line for a plan with nothing in it. */
-  export let emptyReason = 'Nothing to run. Pick what to fix, or choose a larger size.';
+  export let emptyReason = '';
   /** The row that opened the preview on a page of its own (1024 px): the bar names it. */
   export let backTo = '';
   export let onBack: () => void = () => {};
@@ -316,7 +317,7 @@
   );
   $: runningText =
     current?.state === 'running' && nextIndex >= 0 && slotPlan[nextIndex]
-      ? formatRunningText(steps[nextIndex], slotPlan[nextIndex].name, elapsed)
+      ? formatRunningText(steps[nextIndex], slotPlan[nextIndex].name, elapsed, $t)
       : '';
   $: staleSeconds = current?.estimate_seconds
     ? Math.max(1, Math.round(current.estimate_seconds))
@@ -505,22 +506,41 @@
     return pct;
   })();
   $: activeStepOrdinal = Math.min(totalSteps, doneSteps + 1);
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   $: pctHeadline =
     totalSteps > 1
-      ? `Step ${activeStepOrdinal}/${totalSteps}${approxPercent !== null ? ` · ~${approxPercent}%` : ''}`
+      ? approxPercent !== null
+        ? $t('viewer.patch.stepHeadlinePercent', {
+            step: fmtInt(activeStepOrdinal),
+            total: fmtInt(totalSteps),
+            percent: fmtInt(approxPercent),
+          })
+        : $t('viewer.patch.stepHeadline', {
+            step: fmtInt(activeStepOrdinal),
+            total: fmtInt(totalSteps),
+          })
       : approxPercent !== null
-        ? `~${approxPercent}%`
-        : 'Working…';
+        ? `~${fmtInt(approxPercent)}%`
+        : $t('viewer.patch.working');
   $: timerText = formatClock(patchElapsed);
   // The estimate has run out: only the last step of the plan is the end of the work.
   $: etaText =
     etaRemaining !== null
-      ? `ETA ~${formatClock(etaRemaining)}`
+      ? $t('viewer.patch.etaRemaining', { time: formatClock(etaRemaining) })
       : etaOverran
         ? activeStepOrdinal >= totalSteps
-          ? 'Finishing…'
-          : 'Still working…'
+          ? $t('viewer.patch.finishing')
+          : $t('viewer.patch.stillWorking')
         : '';
+  $: holdMParts = (() => {
+    const template = translateTemplate(
+      pickedOriginal ? 'viewer.holdM.forResult' : 'viewer.holdM.forOriginal',
+      undefined,
+      $activeLocale,
+    );
+    const parts = template.split('{{key}}');
+    return { before: parts[0] ?? '', after: parts[1] ?? '' };
+  })();
   $: barDeterminate = progressDeterminate;
   $: barMax = progressMax;
   $: barVal = progressVal;
@@ -614,7 +634,8 @@
   $: barState = ((): SquareState => {
     if (loadingPhoto) return { kind: 'idle' };
     if (failed) return { kind: 'failed', error: current?.error ?? '' };
-    if (slotPlan.length === 0) return { kind: 'empty', reason: emptyReason };
+    if (slotPlan.length === 0)
+      return { kind: 'empty', reason: emptyReason || $t('viewer.patch.emptyReasonDefault') };
     if (missingIndex >= 0 && current?.state !== 'running') {
       return missingEntry?.needsPanel
         ? { kind: 'needsFile', name: missingEntry.name, openEnhance }
@@ -628,8 +649,8 @@
   const nameIn = (entries: readonly PatchPlanEntry[]) => (id: string) =>
     entries.find((entry) => entry.modelId === id)?.modelName ?? id;
 
-  $: aMark = compare && plan.length > 0 ? sideMark(patch, pending.a, nameIn(plan)) : '';
-  $: bMark = compare ? sideMark(patchB, pending.b, nameIn(bEntries)) : '';
+  $: aMark = compare && plan.length > 0 ? sideMark(patch, pending.a, nameIn(plan), $t) : '';
+  $: bMark = compare ? sideMark(patchB, pending.b, nameIn(bEntries), $t) : '';
   $: aComplete =
     !compare ||
     plan.length === 0 ||
@@ -689,7 +710,7 @@
         class:dragging={Boolean(frameDrag?.active)}
         class:unmeasured={!screenRect}
         role="group"
-        aria-label="Preview square"
+        aria-label={$t('viewer.patch.squareAria')}
         style={cropStyle(
           { ...shown, target_width: shown.width, target_height: shown.height },
           image,
@@ -716,7 +737,7 @@
         class="patch-handle-bar"
         class:dragging={Boolean(frameDrag?.active)}
         role="group"
-        aria-label="Preview square controls"
+        aria-label={$t('viewer.patch.controlsAria')}
         style={`left:${handlePos.x}px;top:${handlePos.y}px`}
         bind:this={pillEl}
         on:pointerdown|stopPropagation
@@ -725,8 +746,8 @@
           <button
             type="button"
             class="patch-status-btn patch-back-btn patch-back-icon"
-            aria-label={`Back to ${backTo}`}
-            title={`Back to ${backTo}`}
+            aria-label={$t('viewer.patch.backTo', { target: backTo })}
+            title={$t('viewer.patch.backTo', { target: backTo })}
             on:click={onBack}
           >
             <svg
@@ -749,8 +770,8 @@
           bind:this={handleEl}
           type="button"
           class="patch-move-handle"
-          aria-label="Drag handle to move preview square"
-          title="Drag handle to reposition preview square (or use arrow keys)"
+          aria-label={$t('viewer.patch.moveAria')}
+          title={$t('viewer.patch.moveTitle')}
           on:pointerdown={handlePointerDown}
           on:pointermove={handlePointerMove}
           on:pointerup={handlePointerUp}
@@ -765,7 +786,9 @@
             <circle cx="3" cy="9.5" r="1.15" />
             <circle cx="9" cy="9.5" r="1.15" />
           </svg>
-          <span>{frameDrag?.active ? 'Drop to place' : 'Move'}</span>
+          <span>
+            {frameDrag?.active ? $t('viewer.patch.dropToPlace') : $t('viewer.patch.move')}
+          </span>
         </button>
         <span class="patch-handle-sep" aria-hidden="true"></span>
         <button
@@ -775,20 +798,20 @@
           class:on={switchOn}
           aria-checked={switchOn}
           disabled={!endResultReady}
-          aria-label="Toggle enhanced preview"
+          aria-label={$t('viewer.patch.toggleAria')}
           title={!endResultReady
             ? patchComputing
-              ? 'Generating preview…'
-              : 'Preview not ready yet'
+              ? $t('viewer.patch.generatingTitle')
+              : $t('viewer.patch.notReadyTitle')
             : pickedOriginal
-              ? 'Show the result · hold M to peek'
-              : 'Show the original · hold M to peek'}
+              ? $t('viewer.patch.showResultPeekTitle')
+              : $t('viewer.patch.showOriginalPeekTitle')}
           on:click={togglePreviewResult}
         >
           <span class="patch-switch-track" aria-hidden="true">
             <span class="patch-switch-thumb"></span>
           </span>
-          <span class="patch-switch-label">{originalNow ? 'Off' : 'On'}</span>
+          <span class="patch-switch-label">{originalNow ? $t('common.off') : $t('common.on')}</span>
         </button>
         {#if compare}
           <span class="patch-handle-sep" aria-hidden="true"></span>
@@ -796,8 +819,8 @@
             bind:this={sideGroupEl}
             class="patch-side-group"
             role="group"
-            aria-label={compare.groupLabel ?? 'Compare models'}
-            title="Press X to flip"
+            aria-label={compare.groupLabel ?? $t('viewer.patch.compareModelsAria')}
+            title={$t('viewer.patch.flipTitle')}
           >
             <button
               bind:this={sideABtn}
@@ -833,11 +856,11 @@
               class="patch-status-btn patch-back-btn"
               disabled={!bReady}
               title={bReady
-                ? `Uses ${compare.bName} for the job`
-                : 'Available when both sides show their last step.'}
+                ? $t('viewer.patch.useBTitle', { name: compare.bName })
+                : $t('viewer.patch.useBDisabledTitle')}
               on:click={onUseB}
             >
-              Use B
+              {$t('viewer.patch.useB')}
             </button>
           {/if}
         {/if}
@@ -846,18 +869,18 @@
           <button
             type="button"
             class="patch-status-btn patch-back-btn"
-            title={`Back to ${backTo}`}
+            title={$t('viewer.patch.backTo', { target: backTo })}
             on:click={onBack}
           >
-            Back to {backTo}
+            {$t('viewer.patch.backTo', { target: backTo })}
           </button>
         {/if}
         <span class="patch-handle-sep" aria-hidden="true"></span>
         <button
           type="button"
           class="patch-close-btn"
-          aria-label="Close preview"
-          title="Close preview (P or Esc)"
+          aria-label={$t('viewer.section.closeAria')}
+          title={$t('viewer.patch.closeTitle')}
           on:click={onClose}
         >
           <svg
@@ -883,7 +906,7 @@
           class:with-notice={Boolean(compareEndedNotice)}
           role="status"
           aria-live="off"
-          aria-label="Previewing"
+          aria-label={$t('viewer.patch.previewingAria')}
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
@@ -892,7 +915,7 @@
           {/if}
           <Progress
             class="patch-progress"
-            label="Preview progress"
+            label={$t('viewer.patch.progressAria')}
             value={barDeterminate && barMax > 0 ? barVal / barMax : null}
           />
           {#if showLongRunHud}
@@ -906,7 +929,7 @@
         <div
           class="patch-status-pill"
           role="group"
-          aria-label="Preview update"
+          aria-label={$t('viewer.patch.updateAria')}
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
@@ -918,19 +941,23 @@
               onUpdate();
             }}
           >
-            Update preview{staleSeconds ? ` (~${staleSeconds}s)` : ''}
+            {staleSeconds
+              ? $t('viewer.patch.updateButtonEta', { seconds: fmtInt(staleSeconds) })
+              : $t('viewer.patch.updateButton')}
           </button>
         </div>
       {:else if barState.kind === 'missing'}
         <div
           class="patch-status-pill"
           role="group"
-          aria-label="Model download"
+          aria-label={$t('viewer.patch.modelDownloadAria')}
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
           <button type="button" class="patch-status-btn" on:click={onDownload}>
-            {downloadSize ? `Download ${downloadSize}` : 'Download model'}
+            {downloadSize
+              ? $t('viewer.patch.downloadSize', { size: downloadSize })
+              : $t('viewer.patch.downloadModel')}
           </button>
         </div>
       {:else if barState.kind === 'needsFile'}
@@ -940,10 +967,12 @@
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          <span class="patch-status-text">{barState.name} needs your file</span>
+          <span class="patch-status-text">
+            {$t('viewer.patch.needsYourFile', { name: barState.name })}
+          </span>
           {#if barState.openEnhance}
             <button type="button" class="patch-status-btn" on:click={onOpenEnhance}>
-              Open Enhance
+              {$t('viewer.patch.openEnhance')}
             </button>
           {/if}
         </div>
@@ -963,7 +992,7 @@
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          <span class="patch-status-text">{barState.error || 'Preview failed'}</span>
+          <span class="patch-status-text">{barState.error || $t('viewer.patch.failed')}</span>
           <button
             type="button"
             class="patch-status-btn"
@@ -972,7 +1001,7 @@
               onRetry();
             }}
           >
-            Retry
+            {$t('common.retry')}
           </button>
         </div>
       {:else if compareEndedNotice}
@@ -990,7 +1019,7 @@
           aria-hidden="true"
           style={`left:${statusPos.x}px;top:${statusPos.y}px;bottom:auto`}
         >
-          Hold <kbd>M</kbd> for the {pickedOriginal ? 'result' : 'original'}
+          {holdMParts.before}<kbd>M</kbd>{holdMParts.after}
         </div>
       {/if}
     {/if}
