@@ -3770,7 +3770,9 @@ class WorkerServer:
         overlap = min(overlap, max(0, int(getattr(engine, "max_temporal_overlap", overlap))))
         # An engine that blends the frames a chunk shares with the previous one (Kandinsky
         # VSR) returns them too; each chunk's last frames wait for that blend.
-        blends = bool(getattr(engine, "blends_context", False)) and overlap > 0
+        blends_context = bool(getattr(engine, "blends_context", False))
+        blends = blends_context and overlap > 0
+        backfill_tail = not blends_context
         memory.configure(
             memory.latest.output_width,
             memory.latest.output_height,
@@ -3855,7 +3857,7 @@ class WorkerServer:
                     [frame.rgb for frame in context + chunk],
                     resolution=resolution,
                     batch_size=window,
-                    temporal_overlap=len(context) if blends else overlap,
+                    temporal_overlap=len(context),
                     seed=42,
                     cancel_event=self.cancel_event,
                     progress_callback=report,
@@ -3965,6 +3967,9 @@ class WorkerServer:
             def all_frames():
                 emitted = 0
                 previous_tail = first_chunk[-overlap:] if overlap > 0 else []
+                recent_sources = (
+                    first_chunk[-(window - 1) :] if backfill_tail and window > 1 else []
+                )
                 first_chunk.clear()
                 held = take_tail(first_out, len(previous_tail)) if blends else []
                 # The frames of a finished window always go to the encoder: on Discard
@@ -3989,11 +3994,25 @@ class WorkerServer:
                     try:
                         if self.cancel_event.is_set():
                             raise InterruptedError()
-                        chunk = read_chunk(window - len(previous_tail))
+                        needed = window - len(previous_tail)
+                        chunk = read_chunk(needed)
                         if not chunk:
+                            recent_sources.clear()
                             output = held
                         else:
-                            output = process_chunk(chunk, list(previous_tail))
+                            if backfill_tail and len(chunk) < needed and recent_sources:
+                                # Backfill a short final window with earlier source frames so the
+                                # engine runs a full temporal window without exceeding its plan.
+                                context_len = min(len(recent_sources), window - len(chunk))
+                                context = recent_sources[-context_len:]
+                            else:
+                                context = list(previous_tail)
+                            if backfill_tail and window > 1:
+                                if len(chunk) < needed:
+                                    recent_sources.clear()
+                                else:
+                                    recent_sources = (recent_sources + chunk)[-(window - 1) :]
+                            output = process_chunk(chunk, context)
                             previous_tail = chunk[-overlap:] if overlap > 0 else []
                             if blends:
                                 held = take_tail(output, len(previous_tail))
