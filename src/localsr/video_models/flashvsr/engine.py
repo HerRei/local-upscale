@@ -1097,6 +1097,7 @@ class FlashVSREngine:
         step_callback: Callable[[int, int], None],
     ) -> np.ndarray:
         from localsr.core.cuda_precision import validate_model_output
+
         if n_pad > n_in:
             pad_tail = np.repeat(lq_tile_uint8[-1:], n_pad - n_in, axis=0)
             tile_frames = np.concatenate([lq_tile_uint8, pad_tail], axis=0)
