@@ -117,20 +117,26 @@
   }
   .about-tagline {
     margin: 0;
+    min-width: 0;
     color: var(--secondary);
     font-size: var(--text-md);
+    overflow-wrap: anywhere;
   }
   .about-credits {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
     gap: var(--space-4);
     margin: var(--space-5) 0;
     padding-left: calc(var(--space-7) + var(--space-5));
   }
   .about-credits p {
     margin: 0;
+    min-width: 0;
     color: var(--secondary);
     font-size: var(--text-md);
     line-height: var(--leading-text);
+    overflow-wrap: anywhere;
   }
   .about-links {
     display: flex;

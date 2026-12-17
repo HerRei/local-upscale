@@ -305,17 +305,21 @@
   }
   :global(.update-dialog) p {
     margin: 0 0 10px;
+    min-width: 0;
     font-size: var(--text-lg);
     color: var(--secondary);
     line-height: 1.5;
+    overflow-wrap: anywhere;
   }
   label {
     display: block;
     margin-top: var(--space-5);
   }
   p.detail {
+    min-width: 0;
     font-size: var(--text-md);
     color: var(--dialog-muted-text);
+    overflow-wrap: anywhere;
   }
   .notes {
     white-space: pre-wrap;

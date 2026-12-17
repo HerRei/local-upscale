@@ -957,13 +957,16 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     await refuse(page, 'prepare_video_comparison', longError);
     await page.getByRole('button', { name: 'Try again' }).click();
     const banner = page.locator('.viewer-inline-message');
-    await expect(banner).toContainText(longError);
+    await expect(banner).toContainText('Video playback is unavailable.');
+    await expect(banner).not.toContainText(longError);
+    await expect(banner.getByRole('button', { name: 'Copy details' })).toBeVisible();
     const pane = await box(page.locator('.preview-pane'));
     const textBox = await box(banner.locator('.im-text'));
     const actionsBox = await box(banner.locator('.im-actions'));
     const btnBox = await box(banner.getByRole('button', { name: 'Try again' }));
     // 16 px right inset + 1 px banner border + 8 px right padding = 25 px.
     expect(Math.round(pane.x + pane.width - (actionsBox.x + actionsBox.width))).toBe(25);
+    expect(textBox.x + textBox.width).toBeLessThanOrEqual(actionsBox.x);
     expect(textBox.x + textBox.width).toBeLessThanOrEqual(btnBox.x);
   });
 });
@@ -1421,7 +1424,9 @@ test.describe('D-7 Media tab header alignment and single-dimension Enhance facts
       const outputsBox = await box(tabs.getByRole('tab', { name: /^Outputs/ }));
 
       expect(inputsBox.x).toBeGreaterThanOrEqual(mediaBox.x);
-      expect(outputsBox.x + outputsBox.width).toBeLessThanOrEqual(mediaBox.x + mediaBox.width + 0.5);
+      expect(outputsBox.x + outputsBox.width).toBeLessThanOrEqual(
+        mediaBox.x + mediaBox.width + 0.5,
+      );
 
       if (isMac && cell.mediaTabs === 'inline') {
         expect(Math.round(headingBox.height)).toBe(52);
@@ -1430,7 +1435,9 @@ test.describe('D-7 Media tab header alignment and single-dimension Enhance facts
         expect(inputsBox.x).toBeGreaterThan(70);
         const enhanceHeading = page.getByRole('heading', { name: 'Enhance' });
         const inputsTab = tabs.getByRole('tab', { name: /^Inputs/ });
-        expect(Math.abs((await textBottom(inputsTab)) - (await textBottom(enhanceHeading)))).toBeLessThan(1.5);
+        expect(
+          Math.abs((await textBottom(inputsTab)) - (await textBottom(enhanceHeading))),
+        ).toBeLessThan(1.5);
       } else if (isMac && cell.mediaTabs === 'stacked') {
         const strip = await box(page.locator('.preview-header'));
         expect(tabsBox.y).toBeGreaterThanOrEqual(headingBox.y + strip.height);
@@ -1445,7 +1452,9 @@ test.describe('D-7 Media tab header alignment and single-dimension Enhance facts
     await openApp(page, ready);
     await expect(page.locator('.preview-header .header-size')).toHaveText('1600 × 1067');
     await expect(page.locator('.enhance-pane .pane-heading-facts')).toHaveText('JPEG');
-    await expect(page.locator('.enhance-pane .pane-heading-facts')).not.toContainText('1600 × 1067');
+    await expect(page.locator('.enhance-pane .pane-heading-facts')).not.toContainText(
+      '1600 × 1067',
+    );
 
     await openApp(page, {
       ...ready,
@@ -1453,7 +1462,11 @@ test.describe('D-7 Media tab header alignment and single-dimension Enhance facts
       fits: { name: 'M31.fits', bits: 32, linear: true, mono: true },
     });
     await expect(page.locator('.preview-header .header-size')).toHaveText('4144 × 2822');
-    await expect(page.locator('.enhance-pane .pane-heading-facts')).toHaveText('FITS · 32-bit · mono');
-    await expect(page.locator('.enhance-pane .pane-heading-facts')).not.toContainText('4144 × 2822');
+    await expect(page.locator('.enhance-pane .pane-heading-facts')).toHaveText(
+      'FITS · 32-bit · mono',
+    );
+    await expect(page.locator('.enhance-pane .pane-heading-facts')).not.toContainText(
+      '4144 × 2822',
+    );
   });
 });

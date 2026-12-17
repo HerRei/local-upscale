@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
+import { emit } from './fake-host';
 import { ready, withEdit, withOutputs } from './fixtures';
 
 // At the bottom of the stage live the zoom HUD, the result's label chip, the Original's label
@@ -298,8 +299,10 @@ test.describe('H-3b width x scale matrix (1000/1024/1100 x 100/110/125)', () => 
         let overlaps = false;
         for (let i = 0; i < kids.length; i++) {
           for (let j = i + 1; j < kids.length; j++) {
-            const ix = Math.min(kids[i].right, kids[j].right) - Math.max(kids[i].left, kids[j].left);
-            const iy = Math.min(kids[i].bottom, kids[j].bottom) - Math.max(kids[i].top, kids[j].top);
+            const ix =
+              Math.min(kids[i].right, kids[j].right) - Math.max(kids[i].left, kids[j].left);
+            const iy =
+              Math.min(kids[i].bottom, kids[j].bottom) - Math.max(kids[i].top, kids[j].top);
             if (ix > 1 && iy > 1) overlaps = true;
           }
         }
@@ -324,4 +327,150 @@ test.describe('H-3b width x scale matrix (1000/1024/1100 x 100/110/125)', () => 
       expect(clippedControls).toEqual([]);
     });
   }
+});
+
+test('Atkinson at 150% keeps Applies to and its help target clear of the scope control (R5-05)', async ({
+  page,
+}) => {
+  await openApp(page, {
+    ...ready,
+    photos: 2,
+    settings: { ...ready.settings, interface_font: 'legible', interface_scale: 150 },
+  });
+  await page.evaluate(() => document.fonts.ready);
+  await showPane(page, 'enhance');
+  const scopeRow = page.locator('.panel-row.scope-row');
+  await expect(scopeRow).toBeVisible();
+  const bounds = await scopeRow.evaluate((row) => {
+    const label = row.querySelector('.panel-label')!.getBoundingClientRect();
+    const tip = row.querySelector('.help-tip')!.getBoundingClientRect();
+    const sw = row.querySelector('.scope-switch')!.getBoundingClientRect();
+    return { labelRight: label.right, tipLeft: tip.left, tipRight: tip.right, switchLeft: sw.left };
+  });
+  expect(bounds.labelRight).toBeLessThanOrEqual(bounds.tipLeft + 1);
+  expect(bounds.tipRight).toBeLessThanOrEqual(bounds.switchLeft);
+});
+
+test('pseudo-locale at 1024 keeps Media footer, tab counts, Settings, About, Update, and FFmpeg free of horizontal overflow (R5-08, R5-09)', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('localsr.i18n.pseudo', '1');
+  });
+  await openApp(page, {
+    ...withEdit,
+    photos: 3,
+    update: '0.9.0',
+    settings: { ...withEdit.settings, language: 'pseudo', interface_scale: 125 },
+  });
+  await showPane(page, 'media');
+
+  // R5-08: Add folder stays clear of More and tab counts stay on the same line as their tab labels.
+  const mediaMetrics = await page.locator('.media-pane').evaluate((pane) => {
+    const tabs = [...pane.querySelectorAll('.pane-tabs [role="tab"]')].map((tab) => {
+      const count = tab.querySelector('.tab-count')?.getBoundingClientRect();
+      const firstText = [...tab.childNodes].find(
+        (n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
+      );
+      let labelRect: DOMRect | undefined;
+      if (firstText) {
+        const range = document.createRange();
+        range.selectNodeContents(firstText);
+        labelRect = range.getBoundingClientRect();
+      }
+      return {
+        labelBottom: labelRect?.bottom ?? 0,
+        countTop: count?.top ?? 0,
+        countSameLine: !labelRect || !count || count.top < labelRect.bottom - 1,
+      };
+    });
+    const actions = pane.querySelector('.media-actions')!;
+    const buttons = [...actions.querySelectorAll<HTMLElement>('button')];
+    const rects = buttons.map((b) => b.getBoundingClientRect());
+    let overlap = false;
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const ix =
+          Math.min(rects[i].right, rects[j].right) - Math.max(rects[i].left, rects[j].left);
+        const iy =
+          Math.min(rects[i].bottom, rects[j].bottom) - Math.max(rects[i].top, rects[j].top);
+        if (ix > 1 && iy > 1) overlap = true;
+      }
+    }
+    const overflow = buttons.some((b) => b.scrollWidth > b.clientWidth + 1);
+    return {
+      tabs,
+      overlap,
+      overflow,
+      actionsOverflow: actions.scrollWidth > actions.clientWidth + 1,
+    };
+  });
+  expect(mediaMetrics.tabs.every((t) => t.countSameLine)).toBe(true);
+  expect(mediaMetrics.overlap).toBe(false);
+  expect(mediaMetrics.overflow).toBe(false);
+  expect(mediaMetrics.actionsOverflow).toBe(false);
+
+  // R5-09: Settings General, About, Software update, FFmpeg notice, and Benchmark share have no horizontal overflow.
+  const noOverflow = async (loc: Locator) => {
+    await expect(loc).toBeVisible();
+    const metrics = await loc.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+  };
+
+  await page.locator('.top-settings-btn').click();
+  await noOverflow(page.locator('#settings-panel-general'));
+  await page.keyboard.press('Escape');
+
+  await emit(page, 'native-menu-action', 'open_about');
+  await noOverflow(page.locator('.modal.about-modal'));
+  await page.keyboard.press('Escape');
+
+  await emit(page, 'native-menu-action', 'app.updates');
+  await noOverflow(page.locator('.modal.update-dialog'));
+  await noOverflow(page.locator('.modal.update-dialog p.detail').last());
+  await page.keyboard.press('Escape');
+
+  await emit(page, 'worker-message', {
+    type: 'media_probe_failed',
+    data: {
+      reason: 'external_ffmpeg_required',
+      media_path: '/Users/demo/Pictures/clip.mov',
+    },
+  });
+  await noOverflow(page.locator('.modal.ffmpeg-notice'));
+  await page.keyboard.press('Escape');
+});
+
+test('pseudo-locale at 1024 keeps Benchmark share confirmation free of horizontal overflow (R5-09)', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('localsr.i18n.pseudo', '1');
+  });
+  await openApp(page, {
+    ...withOutputs,
+    worker: 'ready',
+    benchmark: 'finished',
+    leaderboard: { entries: [] },
+    settings: { ...withOutputs.settings, language: 'pseudo' },
+  });
+  await emit(page, 'native-menu-action', 'app.settings');
+  const settings = page.locator('.settings-sheet');
+  await expect(settings).toBeVisible();
+  await settings.locator('#settings-tab-benchmark').click();
+  await settings
+    .locator('.benchmark-share-btn, button')
+    .filter({ hasText: /~.*…|Šĥåŕë/ })
+    .first()
+    .click();
+  const dialog = page.locator('.modal.benchmark-upload-dialog');
+  await expect(dialog).toBeVisible();
+  const metrics = await dialog.evaluate((el) => ({
+    scrollWidth: el.scrollWidth,
+    clientWidth: el.clientWidth,
+  }));
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
 });

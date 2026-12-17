@@ -16,11 +16,7 @@
   import type { CompareVideoSlot } from './lib/types';
   import { SingleVideoCompareSync } from './lib/compare-video-sync';
   import { croppedBoxView, croppedSlotDraw, slotFrameSize } from './lib/compareVideoCrop';
-  import {
-    createCompareWebglRenderer,
-    isAppleWebKit,
-    type CompareWebglRenderer,
-  } from './lib/compareVideoWebgl';
+  import { createCompareWebglRenderer, type CompareWebglRenderer } from './lib/compareVideoWebgl';
   import VideoTransport from './VideoTransport.svelte';
   import ViewerHud, { VIEWER_HEADER_ZOOM_MIN_WIDTH } from './ViewerHud.svelte';
   import SplitHandle from './SplitHandle.svelte';
@@ -254,12 +250,6 @@
       width: combinedVideo.videoWidth || videoState.width || 1,
       height: combinedVideo.videoHeight || videoState.height || 1,
     };
-    // On macOS WKWebView, `combinedVideo` is backed by a GPU IOSurface and synchronous
-    // `drawImage(combinedVideo, ...)` blits all boxes from the same frame in ~0.05 ms,
-    // avoiding a 1684x1280+ off-DOM staging canvas allocation and full-atlas copy.
-    if (isAppleWebKit()) {
-      return { source: combinedVideo, frame };
-    }
     // Copy the live video element once into an offscreen staging canvas so every side
     // crops from the exact same decoded frame even when WebKit updates AVPlayer async.
     if (!stagingCanvas && typeof document !== 'undefined') {

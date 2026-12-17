@@ -143,9 +143,12 @@ async function measure(page: Page) {
   });
 }
 
-// A state is ready when its last visible element is there. State 22 runs with a failed row, so
-// wait for the media list to mount after the setup's job_failed emission settles.
-const READY: Record<string, string> = { '22-job-failed': 'Alpine lake 1.jpg' };
+// A state is ready when its recovery surface has rendered. State 22 seeds a failed OOM job,
+// so wait for its Safe memory recovery action to be visible before measuring contrast.
+const READY: Record<string, string> = {
+  '22-job-failed': 'Try again with Safe memory',
+  '23-download-failed': 'Download interrupted',
+};
 const PICKED = STATES.filter((s) => PICK.test(s.id));
 const ASSERT_ENABLED = new Set(['13-running', '22-job-failed']);
 

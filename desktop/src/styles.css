@@ -121,6 +121,7 @@
   /* Width factor stays 1 up to 125% (zero diff) and widens text-holding columns/popovers at 150%. */
   --col-scale: max(1, calc(var(--ui-scale) / 1.25));
   --panel-key-extra: calc(max(0, var(--ui-scale) - 1.25) * 100px);
+  --scope-key-extra: calc(max(0, var(--ui-scale) - 1.25) * 180px);
   --col-media: calc(clamp(232px, 21.6vw, 276px) * var(--col-scale));
   --col-enhance: calc(clamp(312px, 26.6vw, 340px) * var(--col-scale));
   --col-drawer: calc(360px * var(--col-scale));
@@ -1899,16 +1900,18 @@ select:focus-visible {
   width: 28px;
   min-width: 28px;
 }
-/* In narrow clamped Media columns (< 264 px), tighten foot button padding so labels stay on one line. */
+/* In narrow clamped Media columns (< 264 px), tighten foot button padding so English stays on one line while expanded text wraps cleanly without overflowing. */
 @container media (max-width: 263px) {
   .media-actions {
-    grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+    grid-template-columns: fit-content(45%) minmax(0, 1fr) auto;
     padding-inline: var(--space-4);
     gap: var(--space-2);
   }
   .media-actions .button:not(.more-trigger) {
+    min-width: 0;
     padding-inline: var(--space-3);
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 
@@ -2184,6 +2187,20 @@ select:focus-visible {
 .view-switch.pane-tabs button {
   font-size: var(--text-lg);
   font-weight: 600;
+}
+.media-pane .pane-heading {
+  min-width: 0;
+}
+.media-pane .view-switch.pane-tabs {
+  min-width: 0;
+  max-width: 100%;
+}
+.media-pane .view-switch.pane-tabs button {
+  min-width: 0;
+  white-space: nowrap;
+}
+.media-pane .tab-count {
+  white-space: nowrap;
 }
 .canvas-well {
   position: relative;
@@ -3194,6 +3211,9 @@ select:focus-visible {
   display: grid;
   grid-template-columns: calc(76px + var(--panel-key-extra)) minmax(0, 1fr);
   align-items: center;
+}
+.panel-row.scope-row {
+  grid-template-columns: calc(76px + var(--scope-key-extra)) minmax(0, 1fr);
 }
 .control-section > .panel-row + .panel-row {
   margin-top: var(--space-4);
@@ -4690,11 +4710,13 @@ select {
 .modal h2 {
   margin: 0 0 9px;
   font-size: calc(16px * var(--ui-scale));
+  overflow-wrap: anywhere;
 }
 .modal p {
   color: var(--secondary);
   font-size: var(--text-md);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 /* Messages can carry line breaks; paragraphs written in markup must not keep source indentation. */
 .modal p.modal-message {
@@ -6497,7 +6519,7 @@ select {
   justify-content: space-between;
   gap: var(--space-4);
   min-height: 30px;
-  padding: 0 10px;
+  padding: var(--space-1) 10px;
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -6507,9 +6529,11 @@ select {
 }
 .rail-item > span {
   min-inline-size: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .rail-item:hover {
   background: var(--row-hover);
@@ -6984,6 +7008,12 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.facts > div:is(:hover, :focus-within) dd {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .kv {
   margin: 0;
   padding: var(--space-2) 10px;
@@ -7062,6 +7092,12 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.row:is(:hover, :focus-visible) .row-fit span {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 .fit i.warn {
   background: var(--warning-strong);
@@ -7247,7 +7283,9 @@ select {
   background: var(--recess);
 }
 .ffmpeg-command code {
+  min-width: 0;
   font-size: var(--text-md);
+  overflow-wrap: anywhere;
 }
 .ffmpeg-notice .ffmpeg-fineprint {
   font-size: var(--text-sm);
@@ -7637,6 +7675,7 @@ select {
   font-size: calc(12.5px * var(--ui-scale));
   font-weight: 500;
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 label.setting-label {
   cursor: pointer;
@@ -7646,6 +7685,7 @@ label.setting-label {
   font-size: calc(11.5px * var(--ui-scale));
   line-height: 1.4;
   color: var(--secondary);
+  overflow-wrap: anywhere;
 }
 .setting-control {
   flex: none;
@@ -7929,6 +7969,7 @@ label.setting-label {
   background: var(--recess);
   color: var(--secondary);
   font-size: calc(11.5px * var(--ui-scale));
+  overflow-wrap: anywhere;
 }
 .settings-block .directory-field {
   margin-top: calc(var(--space-3) * var(--ui-scale));
@@ -7944,6 +7985,7 @@ label.setting-label {
   color: var(--secondary);
   font-size: calc(11.5px * var(--ui-scale));
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .settings-footer {
   display: flex;
@@ -9583,6 +9625,7 @@ label.setting-label {
 .benchmark-upload-dialog h3 {
   margin: 0;
   font-size: var(--text-xl);
+  overflow-wrap: anywhere;
 }
 .benchmark-upload-notice {
   margin: 0;
@@ -9592,6 +9635,7 @@ label.setting-label {
   background: var(--recess);
   font-size: var(--text-sm);
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 .benchmark-upload-notice.warn {
   border-color: var(--warning-border);
@@ -9700,15 +9744,18 @@ label.setting-label {
 }
 .benchmark-share-list {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
   gap: var(--space-2) var(--space-5);
   margin: 0;
   font-size: var(--text-sm);
 }
 .benchmark-share-list dt {
+  min-width: 0;
   color: var(--secondary);
+  overflow-wrap: anywhere;
 }
 .benchmark-share-list dd {
+  min-width: 0;
   margin: 0;
   color: var(--text);
   overflow-wrap: anywhere;

@@ -56,8 +56,14 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--space-3);
+    min-width: 0;
+    max-width: 100%;
     color: var(--secondary);
     font-size: var(--text-sm);
     line-height: var(--leading-ui);
+  }
+  .opener-feedback > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 </style>

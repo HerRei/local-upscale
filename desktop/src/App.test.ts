@@ -20192,7 +20192,7 @@ describe('Dust & scratches', () => {
 
   it('three photos, one painted, the tick alone: the all-button counts 1', async () => {
     await mountWith(same(ticked(scratchedSnapshot([0, 2, 0]))));
-    const all = await screen.findByRole('button', { name: 'Restore all 1' });
+    const all = await screen.findByRole('button', { name: 'Restore 1 file' });
     expect((all as HTMLButtonElement).disabled).toBe(false);
     const one = screen.getByRole('button', { name: 'Restore this one' }) as HTMLButtonElement;
     expect(one.disabled).toBe(true);

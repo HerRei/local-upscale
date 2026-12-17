@@ -720,6 +720,7 @@
   $: videoPlayerReady = Boolean(videoPlayer);
   let videoComparisonKey = '';
   let videoComparisonError = '';
+  let videoComparisonErrorRaw: unknown = '';
   const isDeferredPlayback = (error: unknown): boolean =>
     String(error).includes('current video is done');
   let disposed = false;
@@ -2443,6 +2444,7 @@
     videoComparison = null;
     videoWaiting = false;
     videoComparisonError = '';
+    videoComparisonErrorRaw = '';
     videoPreparationProgress = null;
     videoPreparation = false;
     if (!forceCompatible) playbackFallbackUsed = false;
@@ -2511,8 +2513,9 @@
         videoWaiting = true;
       } else {
         videoComparisonError = key.endsWith(':source')
-          ? $t('viewer.video.playbackUnavailable', { error: String(error) })
-          : $t('viewer.video.comparisonUnavailable', { error: String(error) });
+          ? $t('viewer.video.playbackUnavailable')
+          : $t('viewer.video.comparisonUnavailable');
+        videoComparisonErrorRaw = error;
       }
     } finally {
       if (requestId === videoRequestId) videoPreparation = false;
@@ -2533,6 +2536,7 @@
     videoComparisonError = videoComparisonKey.endsWith(':source')
       ? $t('viewer.video.stoppedPlaybackCopy')
       : $t('viewer.video.stoppedPlaybackCopyKept');
+    videoComparisonErrorRaw = '';
     if (request) void api.cancelVideoComparison(request).catch(() => {});
   }
 
@@ -3477,7 +3481,8 @@
         <InlineMessage
           class="viewer-inline-message video-comparison-load-error"
           overlay
-          raw={videoComparisonError}
+          message={videoComparisonError}
+          raw={videoComparisonErrorRaw}
           onTryAgain={() => void loadVideoComparison(videoComparisonKey)}
         />
       {/if}

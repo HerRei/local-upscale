@@ -457,6 +457,9 @@
           {@const key = pickKey(entry.pick)}
           {@const isStop = key === stopKey}
           {@const n = slot(entry.pick)}
+          {@const cardErr = entry.result
+            ? cardOpenerError(entry.result, rowOpenerFeedback, openerError)
+            : null}
           <!-- Rows read like the Inputs list; a click shows the result, the box at the end picks it. -->
           <div class="media-row" class:selected={shown !== null && pickKey(shown) === key}>
             <button
@@ -512,52 +515,33 @@
               </div>
               <span class="visually-hidden">, {group.media.name}</span>
             </button>
-            {#if entry.result && (revealResult || openResult || cardOpenerError(entry.result, rowOpenerFeedback, openerError))}
-              {@const cardErr = cardOpenerError(entry.result, rowOpenerFeedback, openerError)}
-              {#if cardErr}
-                <div class="row-opener-status">
-                  <OpenerFeedback
-                    error={cardErr}
-                    kind="file"
-                    onCopied={() => {
-                      if (rowOpenerFeedback?.jobId === entry.result?.job_id) {
-                        scheduleRowOpenerClear();
-                      }
-                    }}
-                  />
-                </div>
-              {:else if entry.result.available !== false}
-                <div class="row-opener-actions">
-                  {#if revealResult}
-                    <button
-                      type="button"
-                      class="link-button"
-                      on:click={() =>
-                        void runRowOpener(
-                          entry.result.job_id,
-                          entry.result.output_path,
-                          revealResult,
-                        )}
-                    >
-                      {$t('settings.storage.dataFolder.reveal')}
-                    </button>
-                  {/if}
-                  {#if openResult}
-                    <button
-                      type="button"
-                      class="link-button"
-                      on:click={() =>
-                        void runRowOpener(
-                          entry.result.job_id,
-                          entry.result.output_path,
-                          openResult,
-                        )}
-                    >
-                      {$t('outputs.row.open')}
-                    </button>
-                  {/if}
-                </div>
-              {/if}
+            {#if entry.result && !cardErr && (revealResult || openResult) && entry.result.available !== false}
+              <div class="row-opener-actions">
+                {#if revealResult}
+                  <button
+                    type="button"
+                    class="link-button"
+                    on:click={() =>
+                      void runRowOpener(
+                        entry.result.job_id,
+                        entry.result.output_path,
+                        revealResult,
+                      )}
+                  >
+                    {$t('settings.storage.dataFolder.reveal')}
+                  </button>
+                {/if}
+                {#if openResult}
+                  <button
+                    type="button"
+                    class="link-button"
+                    on:click={() =>
+                      void runRowOpener(entry.result.job_id, entry.result.output_path, openResult)}
+                  >
+                    {$t('outputs.row.open')}
+                  </button>
+                {/if}
+              </div>
             {/if}
             {#if entry.result}
               {@const isMissing = entry.result.available === false}
@@ -609,6 +593,19 @@
               {#if n}<b class="slot-number">{n}</b>{/if}
             </button>
           </div>
+          {#if entry.result && cardErr}
+            <div class="row-opener-status">
+              <OpenerFeedback
+                error={cardErr}
+                kind="file"
+                onCopied={() => {
+                  if (rowOpenerFeedback?.jobId === entry.result?.job_id) {
+                    scheduleRowOpenerClear();
+                  }
+                }}
+              />
+            </div>
+          {/if}
           {#if entry.result && trashError && trashError.jobId === entry.result.job_id && trashError.source !== 'statusbar'}
             {@const revealTarget = revealTrashFolder ?? revealResult}
             <div class="row-trash-error">
@@ -718,12 +715,20 @@
     white-space: normal;
     line-height: 1.35;
   }
-  .row-opener-actions,
-  .row-opener-status {
+  .row-opener-actions {
     display: flex;
     align-items: center;
     gap: var(--space-3);
     flex: none;
+  }
+  .row-opener-status {
+    min-width: 0;
+    padding: var(--space-1) 10px var(--space-2);
+  }
+  .row-opener-status :global(.opener-feedback) {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
   }
   /* Compact 24 × 24 icon button drawn over the end of the row beside the pick box so no text reflows (R9). */
   .row-trash-wrap {

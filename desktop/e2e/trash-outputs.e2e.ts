@@ -149,3 +149,58 @@ test.describe('#248 Move to Trash', () => {
     await expect.poll(async () => (await hostCalls(page, 'trash_result')).length).toBe(1);
   });
 });
+
+test.describe('Outputs opener error layout (R5-01)', () => {
+  test('Open failure places feedback below the selected row without hiding row controls or overflowing', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      finished: true,
+      pairs: true,
+      openNoHandler: true,
+    });
+    await showPane(page, 'media');
+    await page.getByRole('tab', { name: /^Outputs/ }).click();
+
+    const list = page.getByRole('group', { name: 'Outputs' });
+    const firstResult = list.locator('.media-row').nth(1);
+    await firstResult.locator('.media-select').click();
+    await expect(firstResult).toHaveClass(/selected/);
+
+    await page.locator('.status-bar').getByRole('button', { name: 'Open', exact: true }).click();
+
+    const feedback = list.locator('.row-opener-status');
+    await expect(feedback).toBeVisible();
+    const copyPath = feedback.getByRole('button', { name: 'Copy path' });
+    await expect(copyPath).toBeVisible();
+
+    const listOverflow = await list.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(listOverflow.scrollWidth).toBeLessThanOrEqual(listOverflow.clientWidth);
+
+    const listBox = (await list.boundingBox())!;
+    const rowBox = (await firstResult.boundingBox())!;
+    const selectBox = (await firstResult.locator('.media-select').boundingBox())!;
+    const pickBox = (await firstResult.locator('.pick-box').boundingBox())!;
+    const trashBox = (await firstResult.locator('.row-trash').boundingBox())!;
+    const feedbackBox = (await feedback.boundingBox())!;
+    const copyBox = (await copyPath.boundingBox())!;
+
+    // Row content and controls stay intact and inside the Outputs list.
+    expect(selectBox.width).toBeGreaterThan(80);
+    expect(pickBox.x).toBeGreaterThanOrEqual(listBox.x);
+    expect(pickBox.x + pickBox.width).toBeLessThanOrEqual(listBox.x + listBox.width + 1);
+    expect(trashBox.x).toBeGreaterThanOrEqual(listBox.x);
+    expect(trashBox.x + trashBox.width).toBeLessThanOrEqual(listBox.x + listBox.width + 1);
+
+    // Feedback sits below the row and Copy path stays inside the list.
+    expect(feedbackBox.y).toBeGreaterThanOrEqual(rowBox.y + rowBox.height - 1);
+    expect(feedbackBox.x + feedbackBox.width).toBeLessThanOrEqual(listBox.x + listBox.width + 1);
+    expect(copyBox.x).toBeGreaterThanOrEqual(listBox.x);
+    expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(listBox.x + listBox.width + 1);
+  });
+});
