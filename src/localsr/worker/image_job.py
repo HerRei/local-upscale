@@ -2804,6 +2804,7 @@ class ImageJobRunner:
             progress.update(index, total, tile_size)
 
         started_at = time.monotonic()
+        step_downs: list[dict[str, str]] = []
         try:
             self._log(f"Loading {kandinsky_sr.shown_name(model)}...")
             if is_vosr:
@@ -2832,34 +2833,78 @@ class ImageJobRunner:
                 dtype_name = str(network.dtype).removeprefix("torch.")
                 progress.work_finished()
             else:
-                network = kandinsky_sr.load(
-                    self.engine,
-                    model,
-                    directory,
-                    admission,
-                    cancel_event=self.cancel_event,
-                    status=status,
-                    log=self._log,
-                )
-                self._check_cancelled()
-                progress.tile_work_scale = kandinsky_sr.tile_work_scale(
-                    height,
-                    width,
-                    factor,
-                    network.tile_size,
-                    reduce_overlap=getattr(network, "uses_mlx", False),
-                )
-                _, total = kandinsky_sr.run_into(
-                    network,
-                    tensor,
-                    factor,
-                    creativity,
-                    writer.mmap,
-                    on_tile_started=started,
-                    on_tile_done=done,
-                    cancel_event=self.cancel_event,
-                )
-                dtype_name = admission.dtype_name
+                from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
+
+                forced_plan: Any = None
+                while True:
+                    network = kandinsky_sr.load(
+                        self.engine,
+                        model,
+                        directory,
+                        admission,
+                        cancel_event=self.cancel_event,
+                        status=status,
+                        log=self._log,
+                        forced_plan=forced_plan,
+                    )
+                    load_step_downs = getattr(network, "step_downs", None)
+                    if load_step_downs:
+                        step_downs.extend(load_step_downs)
+                    self._check_cancelled()
+                    progress.tile_work_scale = kandinsky_sr.tile_work_scale(
+                        height,
+                        width,
+                        factor,
+                        network.tile_size,
+                        reduce_overlap=getattr(network, "uses_mlx", False),
+                    )
+                    next_plan = None
+                    active_plan = getattr(network, "low_memory", None) or LowMemoryPlan()
+                    try:
+                        _, total = kandinsky_sr.run_into(
+                            network,
+                            tensor,
+                            factor,
+                            creativity,
+                            writer.mmap,
+                            on_tile_started=started,
+                            on_tile_done=done,
+                            cancel_event=self.cancel_event,
+                        )
+                        dtype_name = admission.dtype_name
+                        break
+                    except BaseException as error:
+                        if (
+                            step_downs
+                            or not is_out_of_memory(error)
+                            or admission.device.type != "cuda"
+                        ):
+                            raise
+                        candidate = kandinsky_sr.next_oom_step_down_plan(
+                            model,
+                            active_plan,
+                            admission,
+                            cancel_event=self.cancel_event,
+                        )
+                        if candidate is None:
+                            raise
+                        next_plan = candidate
+                    # Release GPU tensors outside the except frame before reloading lighter plan.
+                    del network
+                    self.engine.release_model(str(directory))
+                    kandinsky_sr.empty_device_cache(device)
+                    step_downs.append(
+                        {
+                            "from_plan": str(active_plan),
+                            "to_plan": str(next_plan),
+                            "reason": "out_of_memory",
+                        }
+                    )
+                    self._log(
+                        f"Kandinsky ImageSR ran out of graphics memory on plan {active_plan}; "
+                        f"stepping down to {next_plan} and retrying."
+                    )
+                    forced_plan = next_plan
         except InterruptedError as stop:
             finished = list(getattr(stop, "finished", []))
             if finished and self.keep_partial is not None and self.keep_partial():
@@ -2884,6 +2929,8 @@ class ImageJobRunner:
         self._register_writer(resources, writer, kept_writer)
         if getattr(network, "vae_tiled", False):
             self.engine.add_note(kandinsky_sr.VAE_TILES_NOTE)
+        if step_downs:
+            self.engine.add_note(kandinsky_sr.format_step_down_note(model, step_downs))
         creativity_note = f", creativity {creativity}," if creativity is not None else ""
         self._log(
             f"{kandinsky_sr.shown_name(model)} ran {total} tiles at x{factor}{creativity_note} "

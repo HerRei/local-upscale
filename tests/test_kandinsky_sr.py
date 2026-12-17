@@ -532,7 +532,9 @@ def test_a_gpu_needs_room_for_the_smallest_memory_plan():
     assert streamed.device == torch.device("cuda:0")
     admitted = kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
     assert admitted.compute_dtype == torch.bfloat16 and admitted.device == torch.device("cuda:0")
-    older = kandinsky_sr.admit(Q8, "cuda", "auto", cuda_free=10 * GIB, cuda_bf16=False)
+    older = kandinsky_sr.admit(
+        Q8, "cuda", "auto", cuda_free=10 * GIB, ram_free=16 * GIB, cuda_bf16=False
+    )
     # Kandinsky overflows in FP16, so CUDA without BF16 falls back to FP32.
     assert older.compute_dtype == torch.float32
     # The next photo of a batch: the engine holds the model, whose weights fill the GPU.

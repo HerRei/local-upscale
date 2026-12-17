@@ -184,10 +184,10 @@ def test_default_dtype_sm75_volta_pascal_fp32_and_overrides_and_unchanged_backen
         ki2i_engine._choose_compute_dtype(
             torch.device("cuda:0"), env={"LOCALSR_KANDINSKY_I2I_CUDA_DTYPE": "fp16"}
         )
-    # Kandinsky SR stays untouched (still keeps emulated bf16 on sm_75).
+    # Kandinsky SR follows the same Turing FP32 default (Task 182).
     ksr_q8 = PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_q8"]
     adm_sr = kandinsky_sr.admit(ksr_q8, "cuda:0", "auto", cuda_free=10 * GIB, ram_free=16 * GIB)
-    assert (adm_sr.compute_dtype, adm_sr.vae_dtype) == (torch.bfloat16, torch.bfloat16)
+    assert (adm_sr.compute_dtype, adm_sr.vae_dtype) == (torch.float32, torch.float32)
 
     # Volta sm_70 and Pascal sm_61: FP32 by default.
     for major, minor, name in ((7, 0, "Tesla V100"), (6, 1, "GTX 1080")):

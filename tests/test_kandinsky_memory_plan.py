@@ -72,6 +72,7 @@ def bundles(monkeypatch, tmp_path):
         calls.append(kwargs)
         pipeline = StubPipeline()
         pipeline.low_memory = kwargs.get("plan")
+        pipeline.vae_dtype = kwargs.get("vae_dtype", pipeline.vae_dtype)
         return pipeline
 
     def memory_reading(device, *, held_bytes=0):
@@ -192,7 +193,7 @@ def test_the_plan_is_chosen_from_the_reading_without_a_budget(bundles):
 def test_a_loaded_bundle_stays_while_its_plan_still_fits_and_reloads_when_not(bundles, monkeypatch):
     engine = make_engine()
     lines: list[str] = []
-    cuda = admission("cuda", torch.float32)  # the stub pipeline's dtypes
+    cuda = admission("cuda", torch.bfloat16)
     first = kandinsky_sr.load(engine, Q8, bundles.directory, cuda, log=lines.append)
     # The loaded bundle's own memory counts as free: it is what the plan decides about.
     held: list = []
@@ -221,7 +222,7 @@ def test_a_loaded_bundle_stays_while_its_plan_still_fits_and_reloads_when_not(bu
 
 def test_a_plan_change_frees_the_previous_bundle_before_loading(bundles, monkeypatch):
     engine = make_engine()
-    cuda = admission("cuda", torch.float32)
+    cuda = admission("cuda", torch.bfloat16)
     previous = weakref.ref(kandinsky_sr.load(engine, Q8, bundles.directory, cuda))
     assert previous() is not None
     original_load = E.load_bundle
@@ -517,7 +518,8 @@ def test_each_banded_plan_stays_within_the_measured_psnr(monkeypatch, activation
 
 def _runner(monkeypatch, kind: str):
     monkeypatch.setattr(kandinsky_sr, "verify_bundle", lambda model, supplied, **_: Path(supplied))
-    monkeypatch.setattr(kandinsky_sr, "admit", lambda *_a, **_k: admission(kind, torch.float32))
+    dtype = torch.float32 if kind == "cpu" else torch.bfloat16
+    monkeypatch.setattr(kandinsky_sr, "admit", lambda *_a, **_k: admission(kind, dtype))
     emitted: list = []
     adapter = SimpleNamespace(
         inspect=lambda _path: pytest.fail("a bundle is not inspected as a checkpoint"),

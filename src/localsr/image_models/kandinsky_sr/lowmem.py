@@ -658,6 +658,31 @@ _TRANSFORMER_MIB = {True: 4047, False: 7563}  # all weights on the device: Q8, B
 _BLOCK_MIB = {True: 80.7, False: 151.0}  # one of the 50 blocks
 _OUTSIDE_BLOCKS_MIB = 10.4
 _VAE_MIB = 160
+# Meta-verified FP32 weights on CUDA (Q8 keeps int8 weights + fp16 scales and expands only
+# unquantised layers by +39 MiB; the unquantised BF16 bundle doubles to 15,102 MiB; FLUX VAE
+# doubles from 160 to 320 MiB).
+_TRANSFORMER_FP32_MIB = {True: 4086, False: 15102}
+_BLOCK_FP32_MIB = {True: 81.5, False: 301.8}
+_OUTSIDE_BLOCKS_FP32_MIB = {True: 10.5, False: 11.4}
+_VAE_FP32_MIB = 320
+# CUDA FP32 activations + caching-allocator fragmentation for one 1024 px tile:
+# - resident: Kaggle T4 (sm_75, Q8, FP32, efficient SDPA, RC2 018664145) measured 7.404 GiB
+#   allocated / 9.932 GiB (10,170 MiB) reserved; 4086 + 320 + 5810 = 10,216 MiB, times 1.17 =
+#   11.67 GiB (covers 9.932 * 1.17 = 11.62 GiB and 9.932 * 1.15 + 0.25 = 11.67 GiB).
+# - whole_vae: same unbanded FP32 1024 px VAE peak (3,075 MiB live + allocator fragmentation),
+#   without non-direct Q8 copies -> 6.73 GiB Q8 (fits clean 8 GB Turing).
+# - savers / small: banded FP32 VAE meta live peaks (2,438 / 2,246 MiB) with allocator headroom
+#   -> 4.33 GiB / 3.13 GiB Q8.
+_FP32_CUDA_ACTIVATION_MIB = {
+    "resident": 5810,
+    "whole_vae": 5400,
+    "savers": 3300,
+    "small": 2249,
+}
+# Kaggle T4 (sm_75, Q8, emulated BF16, math SDPA, RC2 018664145) resident measured 11.092 GiB
+# allocated / 12.934 GiB (13,245 MiB) reserved: 4047 + 160 + 9038 = 13,245 MiB, times 1.17 =
+# 15.13 GiB (streamed plans already chunk attention and use direct_q8).
+_EMULATED_BF16_RESIDENT_ACTIVATION_MIB = 9038
 # Allocator and kernel workspace on top of the live tensors: the resident Q8 plan counts 7033 MiB
 # and ran at an 8 GiB cap on ROCm with Diffusers' VAE tiling. This multiplier estimates
 # workspace on discrete GPUs; the Metal table below uses separate real-weight measurements.
@@ -698,16 +723,29 @@ CPU_LADDER: tuple[tuple[LowMemoryPlan, str], ...] = (
 
 
 def plan_need_bytes(
-    plan: LowMemoryPlan, activations: str, *, quantized: bool, device_kind: str = "cuda"
+    plan: LowMemoryPlan,
+    activations: str,
+    *,
+    quantized: bool,
+    device_kind: str = "cuda",
+    compute_dtype: object = "bf16",
+    sdpa_kind: str | None = None,
 ) -> int:
     """Memory one tile needs under ``plan`` on ``device_kind`` (weights on the device, live
     tensors, margin)."""
+    from localsr.core.cuda_precision import normalize_compute_dtype, normalize_sdpa_kind
+
+    dtype = normalize_compute_dtype(compute_dtype)
+    sdpa = normalize_sdpa_kind(sdpa_kind)
+    is_cuda_fp32 = device_kind == "cuda" and dtype == "fp32"
 
     def transformer_weights(q8: bool) -> float:
         if plan.stream_blocks:
             slots = 2 if device_kind == "cuda" else 1
+            if is_cuda_fp32:
+                return _OUTSIDE_BLOCKS_FP32_MIB[q8] + slots * _BLOCK_FP32_MIB[q8]
             return _OUTSIDE_BLOCKS_MIB + slots * _BLOCK_MIB[q8]
-        return _TRANSFORMER_MIB[q8]
+        return _TRANSFORMER_FP32_MIB[q8] if is_cuda_fp32 else _TRANSFORMER_MIB[q8]
 
     weights = transformer_weights(quantized)
     if device_kind == "mps":
@@ -716,7 +754,28 @@ def plan_need_bytes(
     if device_kind == "cpu":
         weights += 39 if quantized else 0  # FP32 Q8 bundle's unquantized transformer tensors
         return int((weights + 320 + _CPU_ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
+    if is_cuda_fp32:
+        return int(
+            (weights + _VAE_FP32_MIB + _FP32_CUDA_ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB
+        )
+    if dtype == "bf16" and sdpa == "math" and activations == "resident":
+        return int((weights + _VAE_MIB + _EMULATED_BF16_RESIDENT_ACTIVATION_MIB) * _OVERHEAD * _MIB)
     return int((weights + _VAE_MIB + _ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
+
+
+def next_smaller_plan(
+    plan: LowMemoryPlan,
+    *,
+    device_kind: str = "cuda",
+    quantized: bool = True,
+) -> LowMemoryPlan | None:
+    """The next lighter plan in ``plan_ladder(device_kind, quantized=quantized)`` after
+    ``plan``, or None when already smallest."""
+    ladder = plan_ladder(device_kind, quantized=quantized)
+    for index, (entry, _activations) in enumerate(ladder):
+        if entry == plan:
+            return ladder[index + 1][0] if index + 1 < len(ladder) else None
+    return None
 
 
 def plan_ladder(device_kind: str, *, quantized: bool) -> list[tuple[LowMemoryPlan, str]]:
@@ -774,22 +833,68 @@ def plan_ladder(device_kind: str, *, quantized: bool) -> list[tuple[LowMemoryPla
     ]
 
 
+def _resident_need_bytes(
+    plan: LowMemoryPlan,
+    activations: str,
+    *,
+    quantized: bool,
+    resident_peak_bytes: int | None,
+    device_kind: str,
+    compute_dtype: object,
+    sdpa_kind: str | None,
+) -> int:
+    from localsr.core.cuda_precision import normalize_compute_dtype, normalize_sdpa_kind
+
+    dtype = normalize_compute_dtype(compute_dtype)
+    sdpa = normalize_sdpa_kind(sdpa_kind)
+    formula = plan_need_bytes(
+        plan,
+        activations,
+        quantized=quantized,
+        device_kind=device_kind,
+        compute_dtype=dtype,
+        sdpa_kind=sdpa,
+    )
+    if device_kind == "cuda" and (dtype == "fp32" or (dtype == "bf16" and sdpa == "math")):
+        return max(int(resident_peak_bytes or 0), formula)
+    if resident_peak_bytes:
+        return int(resident_peak_bytes)
+    return formula
+
+
 def choose_plan(
     free_bytes: int,
     *,
     quantized: bool,
     resident_peak_bytes: int | None = None,
     device_kind: str = "cuda",
+    compute_dtype: object = "bf16",
+    sdpa_kind: str | None = None,
 ) -> tuple[LowMemoryPlan | None, int]:
     """The first plan of the ladder for ``device_kind`` that fits ``free_bytes``, and what it
     needs; ``(None, need of the smallest plan)`` when none fits. The resident plan needs the
-    catalog's measured peak when one is given."""
+    catalog's measured peak when one is given (unless CUDA FP32 or emulated BF16 needs more)."""
     need = 0
     for plan, activations in plan_ladder(device_kind, quantized=quantized):
-        if plan.is_resident and resident_peak_bytes:
-            need = int(resident_peak_bytes)
+        if plan.is_resident:
+            need = _resident_need_bytes(
+                plan,
+                activations,
+                quantized=quantized,
+                resident_peak_bytes=resident_peak_bytes,
+                device_kind=device_kind,
+                compute_dtype=compute_dtype,
+                sdpa_kind=sdpa_kind,
+            )
         else:
-            need = plan_need_bytes(plan, activations, quantized=quantized, device_kind=device_kind)
+            need = plan_need_bytes(
+                plan,
+                activations,
+                quantized=quantized,
+                device_kind=device_kind,
+                compute_dtype=compute_dtype,
+                sdpa_kind=sdpa_kind,
+            )
         if free_bytes >= need:
             return plan, need
     return None, need
