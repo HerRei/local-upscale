@@ -80,6 +80,9 @@
     /** Plan line for a row that keeps its own settings, shown in its `title` (W-25). */
     ownPlanLine?: ((media: MediaItem) => string) | undefined;
     clearMedia: () => void;
+    /** When Start is enabled, moves keyboard focus directly to the primary Start button. */
+    onSkipToStart?: (() => void) | undefined;
+    skipToStartHref?: string;
   }
 
   let {
@@ -130,7 +133,11 @@
     retryJob = undefined,
     ownPlanLine = undefined,
     clearMedia,
+    onSkipToStart = undefined,
+    skipToStartHref = '#action-start',
   }: Props = $props();
+
+  let paneEl: HTMLElement | undefined = $state();
 
   let tab: 'inputs' | 'outputs' = $state('inputs');
   /** Inputs whose outputs the user hid, for the session. */
@@ -610,6 +617,44 @@
     tab = 'outputs';
   }
 
+  /** Moves keyboard focus to the selected Media row (or active Outputs row / tab fallback). */
+  export async function focusSelectedRow(): Promise<boolean> {
+    if (tab === 'inputs' && list.length) {
+      const selectedIdx = list.findIndex((media) => media.selected);
+      const targetIdx = selectedIdx >= 0 ? selectedIdx : activeRowIndex;
+      const targetMedia = list[targetIdx];
+      if (targetMedia) {
+        focusedId = targetMedia.id;
+        await revealRow(targetIdx);
+        await tick();
+        const button = listEl?.querySelector<HTMLButtonElement>(
+          `.media-row[data-media-id="${CSS.escape(targetMedia.id)}"] .media-select`,
+        );
+        if (button) {
+          button.focus();
+          return true;
+        }
+      }
+    }
+    if (tab === 'outputs') {
+      const outputButton = paneEl?.querySelector<HTMLButtonElement>(
+        '.outputs-list .media-select[tabindex="0"], .outputs-list .media-select',
+      );
+      if (outputButton) {
+        outputButton.focus();
+        return true;
+      }
+    }
+    const activeTab = paneEl?.querySelector<HTMLButtonElement>(
+      '[role="tablist"] [role="tab"][aria-selected="true"]',
+    );
+    if (activeTab) {
+      activeTab.focus();
+      return true;
+    }
+    return false;
+  }
+
   /** A picture that starts running scrolls into view; focus and selection stay where they are. */
   async function followWork(now: Set<string>): Promise<void> {
     const started = [...now].filter((id) => !runningIds.has(id));
@@ -731,7 +776,9 @@
 </script>
 
 <aside
+  bind:this={paneEl}
   class="media-pane pane"
+  role="region"
   aria-label={$t('shell.media.paneAria')}
   class:compact-hidden={compactHidden}
 >
@@ -1015,6 +1062,18 @@
           style:height="{padBottom}px"
         ></div>{/if}
     </div>
+    {#if onSkipToStart}
+      <a
+        href={skipToStartHref}
+        class="skip-to-start"
+        onclick={(event) => {
+          event.preventDefault();
+          onSkipToStart();
+        }}
+      >
+        {$t('shell.media.skipToStart')}
+      </a>
+    {/if}
   {/if}
 
   {#if list.length && tab === 'inputs'}

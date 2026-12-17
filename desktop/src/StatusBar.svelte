@@ -537,7 +537,7 @@
   })();
 </script>
 
-<footer class="status-bar">
+<div class="status-bar" role="region" aria-label={$t('shell.actions.paneAria')}>
   <div class="status-copy">
     {#if showingQueueSummary}
       <b class="status-check" aria-hidden="true"><Icon name="check" size={12} /></b>
@@ -793,6 +793,7 @@
           {actionThisOne}{askEllipsis}
         </button>
         <button
+          id={view.offerEditRest ? undefined : 'action-start'}
           type="button"
           class="button start"
           class:primary={!view.offerEditRest}
@@ -820,6 +821,7 @@
         </button>
         {#if view.offerEditRest}
           <button
+            id="action-start"
             type="button"
             class="button primary start"
             class:pressed={pressedButton === 'edit-rest'}
@@ -847,6 +849,7 @@
         {/if}
       {:else if view.canPrepare}
         <button
+          id="action-start"
           type="button"
           class="button primary start"
           class:pressed={pressedButton === 'prepare'}
@@ -865,6 +868,7 @@
         </button>
       {:else if view.startAfterOffer && (!view.batchLabel || view.queueSelection.length)}
         <button
+          id="action-start"
           type="button"
           class="button primary start"
           aria-pressed={Boolean(view.startAfterDownload)}
@@ -879,6 +883,7 @@
         </button>
       {:else if !view.batchLabel || view.queueSelection.length}
         <button
+          id="action-start"
           type="button"
           class="button primary start"
           class:pressed={pressedButton === 'start'}
@@ -899,4 +904,4 @@
       {/if}
     {/if}
   </div>
-</footer>
+</div>

@@ -4656,7 +4656,7 @@ describe('LocalSR desktop interface', () => {
 
     it('offers one button beside the disabled primary action and calls the command', async () => {
       const user = await mountStatus(givenUp());
-      const bar = within(document.querySelector('footer.status-bar') as HTMLElement);
+      const bar = within(document.querySelector('.status-bar') as HTMLElement);
       expect(bar.getByText(/Try again, or restart LocalSR\./)).toBeTruthy();
       expect((bar.getByRole('button', { name: /^Upscale$/ }) as HTMLButtonElement).disabled).toBe(
         true,
@@ -15574,7 +15574,7 @@ describe('Download status bar, Start, and failures', () => {
       type: 'download-started',
       data: { model_id: 'localsr_quick_x4_v1', total_bytes: 25_000_000 },
     });
-    const footer = document.querySelector('footer.status-bar') as HTMLElement;
+    const footer = document.querySelector('.status-bar') as HTMLElement;
     await waitFor(() =>
       expect(within(footer).getByRole('button', { name: 'Upscale when downloaded' })).toBeTruthy(),
     );

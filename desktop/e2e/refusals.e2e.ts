@@ -16,7 +16,7 @@ test.describe('a refused host call', () => {
     await refuse(page, 'add_media', 'unsupported media file type');
     await page.getByRole('button', { name: 'Add files…' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    const bar = page.locator('footer.status-bar');
+    const bar = page.locator('.status-bar');
     const alert = bar.getByRole('alert');
     await expect(alert).toContainText('Could not add files');
     await expect(alert).toContainText('unsupported media file type');
@@ -33,7 +33,7 @@ test.describe('a refused host call', () => {
     await refuse(page, 'add_folder', 'Permission denied (os error 13)');
     await page.getByRole('button', { name: 'Add folder…' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    const alert = page.locator('footer.status-bar').getByRole('alert');
+    const alert = page.locator('.status-bar').getByRole('alert');
     await expect(alert).toContainText('Could not add the folder');
     await expect(alert).toContainText('Permission denied');
   });
@@ -42,7 +42,7 @@ test.describe('a refused host call', () => {
     await refuse(page, 'select_media', 'media item not found');
     await page.getByRole('button', { name: /^Alpine lake 3\.jpg/ }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.locator('footer.status-bar').getByRole('alert')).toContainText(
+    await expect(page.locator('.status-bar').getByRole('alert')).toContainText(
       'Could not select the item',
     );
   });
@@ -51,7 +51,7 @@ test.describe('a refused host call', () => {
     await refuse(page, 'remove_media', 'wait for the current queue to finish');
     await page.getByRole('button', { name: 'Remove Alpine lake 3.jpg' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.locator('footer.status-bar').getByRole('alert')).toContainText(
+    await expect(page.locator('.status-bar').getByRole('alert')).toContainText(
       'Could not remove the item',
     );
     await expect(page.getByRole('button', { name: /^Alpine lake 3\.jpg/ })).toBeVisible();
@@ -61,11 +61,11 @@ test.describe('a refused host call', () => {
 test.describe('an engine the host gave up on', () => {
   test.beforeEach(async ({ page }) => {
     await openApp(page, { engineGivenUp: true });
-    await expect(page.locator('footer.status-bar')).toContainText('Try again, or restart LocalSR.');
+    await expect(page.locator('.status-bar')).toContainText('Try again, or restart LocalSR.');
   });
 
   test('Try again starts the engine and the button goes away', async ({ page }) => {
-    const bar = page.locator('footer.status-bar');
+    const bar = page.locator('.status-bar');
     await bar.getByRole('button', { name: 'Try again' }).click();
     await expect(bar).toContainText('Starting engine');
     await expect(bar.getByRole('button', { name: 'Try again' })).toHaveCount(0);
@@ -75,7 +75,7 @@ test.describe('an engine the host gave up on', () => {
     await refuse(page, 'retry_engine', 'the inference engine is not waiting to be tried again');
     await page.getByRole('button', { name: 'Try again' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    const bar = page.locator('footer.status-bar');
+    const bar = page.locator('.status-bar');
     const alert = bar.getByRole('alert');
     await expect(alert).toContainText('Could not restart the engine');
     await expect(alert).toContainText('not waiting to be tried again');

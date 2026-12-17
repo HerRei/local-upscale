@@ -138,7 +138,7 @@ test.describe('removing while a queue runs', () => {
     await expect(running).toHaveAttribute('title', sentence);
     await running.click({ force: true });
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.locator('footer.status-bar').getByRole('alert')).toContainText(sentence);
+    await expect(page.locator('.status-bar').getByRole('alert')).toContainText(sentence);
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' })).toBeEnabled();
     await page.getByRole('button', { name: 'More media actions' }).click();
     const clear = page.getByRole('menuitem', { name: 'Clear' });
@@ -166,7 +166,7 @@ test.describe('removing while a queue runs', () => {
     await refuse(page, 'remove_media', sentence);
     await page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.locator('footer.status-bar').getByRole('alert')).toContainText(sentence);
+    await expect(page.locator('.status-bar').getByRole('alert')).toContainText(sentence);
   });
 });
 
@@ -313,7 +313,7 @@ test('F-1b: drag-off starts nothing; click swaps to Cancel in same frame, invoke
   await page.setViewportSize({ width: 1380, height: 860 });
   await openApp(page, { ...ready, photos: 1, running: false, startRuns: true });
 
-  const bar = page.locator('footer.status-bar');
+  const bar = page.locator('.status-bar');
   const startBtn = bar.getByRole('button', { name: 'Upscale', exact: true });
   const box = (await startBtn.boundingBox())!;
 
@@ -346,7 +346,7 @@ test('F-1b: drag-off starts nothing; click swaps to Cancel in same frame, invoke
     );
     win.__TAURI_INTERNALS__.invoke = (cmd: string, args?: unknown) => {
       if (cmd === 'start_jobs') {
-        const cancelBtn = document.querySelector('footer.status-bar button.danger');
+        const cancelBtn = document.querySelector('.status-bar button.danger');
         win.__startOrder = {
           cancelVisibleAtInvoke: cancelBtn?.textContent?.trim() === 'Cancel',
           paintedBeforeInvoke: rafSeenAfterClick,
