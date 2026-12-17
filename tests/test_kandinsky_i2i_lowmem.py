@@ -817,15 +817,17 @@ def test_cuda_sdpa_attention_context_and_engine_wire_math_and_flash(monkeypatch,
     monkeypatch.setattr(ki2i_engine, "load_flux_vae", lambda *a, **kw: _SpyVAE())
     monkeypatch.setattr(ki2i_engine, "load_kandinsky_dit", lambda *a, **kw: _SpyDiT())
 
+    # Capability is not mocked here and compute_dtype is float32, so FlashAttention is not
+    # reported falsely: explicit math -> cuda-sdpa-math, unknown CUDA -> cuda-sdpa-auto.
     for setting, expected_backends, expected_kernel, expected_used in (
         (False, [SDPBackend.MATH], "cuda-sdpa-math", False),
         (
             True,
             [SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
-            "cuda-sdpa-flash",
-            True,
+            "cuda-sdpa-auto",
+            False,
         ),
-        (None, default_backends, "cuda-sdpa", False),
+        (None, default_backends, "cuda-sdpa-auto", False),
     ):
         for key in observed:
             observed[key].clear()

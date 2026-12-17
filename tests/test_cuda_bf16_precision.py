@@ -326,16 +326,20 @@ def test_kandinsky_i2i_dtype_matrix_never_picks_fp16(monkeypatch):
     )
     assert ki2i_engine._choose_compute_dtype(torch.device("cuda:0")) == torch.bfloat16
 
-    # sm_75 Turing (emulated bf16 only): never fp16; emulated bf16 by default, fp32 via switch
+    # sm_75 Turing (emulated bf16 only): never fp16; FP32 by default (emulated bf16 loses
+    # fused SDPA and OOMs at 1024 px on T4), bf16 still selectable via env override.
     _patch_fake_gpu(
         monkeypatch,
         hip=None,
         devices={0: SimpleNamespace(major=7, minor=5, name="Tesla T4")},
         emulated_bf16_devices={0},
     )
-    assert ki2i_engine._choose_compute_dtype(torch.device("cuda:0")) == torch.bfloat16
-    monkeypatch.setenv("LOCALSR_CUDA_NON_NATIVE_BF16", "fp32")
     assert ki2i_engine._choose_compute_dtype(torch.device("cuda:0")) == torch.float32
+    monkeypatch.setenv("LOCALSR_KANDINSKY_I2I_CUDA_DTYPE", "bf16")
+    assert ki2i_engine._choose_compute_dtype(torch.device("cuda:0")) == torch.bfloat16
+    monkeypatch.delenv("LOCALSR_KANDINSKY_I2I_CUDA_DTYPE")
+    monkeypatch.setenv("LOCALSR_CUDA_NON_NATIVE_BF16", "emulated")
+    assert ki2i_engine._choose_compute_dtype(torch.device("cuda:0")) == torch.bfloat16
     monkeypatch.delenv("LOCALSR_CUDA_NON_NATIVE_BF16")
 
     # sm_61 Pascal (no bf16 at all): falls back to fp32, NEVER fp16

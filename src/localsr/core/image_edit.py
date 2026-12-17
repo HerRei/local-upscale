@@ -1552,18 +1552,32 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                     extra_references=extra_references,
                 )
 
+            kandinsky_step_downs: list[dict[str, Any]] = []
+
             def _on_runtime_line(line: str) -> None:
                 tracker.feed(line)
                 if kandinsky_i2i and line.startswith(
                     (
                         "Kandinsky I2I memory plan:",
+                        "Kandinsky I2I compute dtype:",
                         "Kandinsky I2I attention kernel:",
+                        "Kandinsky I2I ran out of graphics memory",
                         "ROCm flash attention kernel failed",
+                        "CUDA flash attention kernel failed",
                         "Enabling VAE tiling",
                         "kandinsky_i2i_result:",
                     )
                 ):
                     emit(LogMessage(level="info", message=line))
+                    if line.startswith("kandinsky_i2i_result:"):
+                        try:
+                            payload = json.loads(line.split(":", 1)[1].strip())
+                        except (ValueError, TypeError):
+                            payload = None
+                        if isinstance(payload, dict) and isinstance(
+                            payload.get("step_downs"), list
+                        ):
+                            kandinsky_step_downs[:] = payload["step_downs"]
 
             run_guarded(
                 command,
@@ -1645,13 +1659,22 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 except OSError:
                     pass
                 raise
+        step_down_suffix = ""
+        if kandinsky_step_downs:
+            chain = [str(kandinsky_step_downs[0].get("from_plan", ""))]
+            chain.extend(str(entry.get("to_plan", "")) for entry in kandinsky_step_downs)
+            step_down_suffix = (
+                f" Kandinsky I2I stepped down its memory plan ({' -> '.join(chain)}) "
+                "to fit available graphics memory."
+            )
         emit(
             JobCompleted(
                 job_id,
                 elapsed_seconds=time.monotonic() - started,
                 output_path=str(output),
                 notes=placement_note(model, plan, device)
-                + (f" Lightning: {steps} steps." if addon else ""),
+                + (f" Lightning: {steps} steps." if addon else "")
+                + step_down_suffix,
                 # Where it ran is a fact, not a fix that was left out.
                 notes_are_info=True,
                 output_sha256=published_sha256 or "",
