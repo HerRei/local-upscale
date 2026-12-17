@@ -1,3 +1,5 @@
+import { translate, type Translator } from './i18n';
+
 export type NamePartKey = 'name' | 'task' | 'scale' | 'model' | 'date' | 'seed';
 
 export interface NamePartDefinition {
@@ -9,14 +11,48 @@ export interface NamePartDefinition {
 
 export const DEFAULT_NAME_PATTERN = '{name}_{task}_{scale}';
 
-export const NAME_PARTS: readonly NamePartDefinition[] = [
-  { key: 'name', token: '{name}', label: 'Name', tip: "The photo's name" },
-  { key: 'task', token: '{task}', label: 'Task', tip: 'What was done, like upscaled or edit' },
-  { key: 'scale', token: '{scale}', label: 'Scale', tip: 'The scale or size, like 4x' },
-  { key: 'model', token: '{model}', label: 'Model', tip: 'The model' },
-  { key: 'date', token: '{date}', label: 'Date', tip: 'The date, like 2026-12-08' },
-  { key: 'seed', token: '{seed}', label: 'Seed', tip: 'The Edit seed' },
-];
+export function nameParts(tr: Translator = translate): NamePartDefinition[] {
+  return [
+    {
+      key: 'name',
+      token: '{name}',
+      label: tr('output.name.label'),
+      tip: tr('output.name.partTip.name'),
+    },
+    {
+      key: 'task',
+      token: '{task}',
+      label: tr('enhance.panel.task.label'),
+      tip: tr('output.name.partTip.task'),
+    },
+    {
+      key: 'scale',
+      token: '{scale}',
+      label: tr('modelLibrary.fact.scale'),
+      tip: tr('output.name.partTip.scale'),
+    },
+    {
+      key: 'model',
+      token: '{model}',
+      label: tr('benchmark.task.defaultModel'),
+      tip: tr('output.name.partTip.model'),
+    },
+    {
+      key: 'date',
+      token: '{date}',
+      label: tr('output.name.part.date'),
+      tip: tr('output.name.partTip.date'),
+    },
+    {
+      key: 'seed',
+      token: '{seed}',
+      label: tr('output.name.part.seed'),
+      tip: tr('output.name.partTip.seed'),
+    },
+  ];
+}
+
+export const NAME_PARTS: readonly NamePartDefinition[] = nameParts();
 
 const KNOWN_KEYS = new Set<string>(NAME_PARTS.map((part) => part.key));
 

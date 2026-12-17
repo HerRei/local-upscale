@@ -14,13 +14,14 @@
     dereflectSizeFit,
     dereflectSizeName,
   } from './lib/dereflect';
-  import { EDIT_FIT_LABELS, editFamilyLabel, editVariantName } from './lib/editing';
+  import { EDIT_FIT_LABELS, editFamilyLabel, editFitLabel, editVariantName } from './lib/editing';
   import type { EnhancePanelActions } from './lib/enhancePanel';
-  import { mayBeUnstable } from './lib/fixStages';
+  import { fixShortName, mayBeUnstable } from './lib/fixStages';
+  import { t, type Translator } from './lib/i18n';
   import type { PlanState } from './lib/jobPlanClient';
   import {
-    FIT_LABELS,
     displayName,
+    fitLabel,
     frameRateChange,
     libraryModelsForTask,
     rightsAllowPreset,
@@ -30,6 +31,7 @@
   } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
   import { formatBytes } from './lib/format';
+  import { fixLabel } from './lib/modelCopy';
   import { pickerOptions, type PickerOption } from './lib/modelPicker';
   import { creativityLabel, creativityOf, photoModelUnavailable } from './lib/photoBundles';
   import type { VideoUnavailable } from './lib/videoEngines';
@@ -41,7 +43,7 @@
     smoothingNote,
     smoothingOf,
   } from './lib/fixRows';
-  import { FIX_NAMES, type FixStageKind } from './lib/steps';
+  import type { FixStageKind } from './lib/steps';
   import { marksCount } from './lib/foundMarks';
   import { scanChoice, scanOptions, scanRate } from './lib/stepRows';
   import type {
@@ -53,7 +55,7 @@
     ModelDownloadStatus,
     UiSettings,
   } from './lib/types';
-  import { FRAME_BY_FRAME_TIP, SEVERAL_FRAMES_TIP, videoModelShortName } from './lib/videoEngines';
+  import { frameByFrameTip, severalFramesTip, videoModelShortName } from './lib/videoEngines';
 
   export let snapshot: AppSnapshot;
   /** Row names as the plan line writes them; falls back to the host label. */
@@ -120,16 +122,16 @@
 
   $: reflectionSizes = dereflectModels(snapshot.edit);
   /** Reflections' note: its size and Labs, with the fit label when the size is heavy for this computer. */
-  function reflectionNote(model: NonNullable<PlanStage['editModel']>): string {
+  function reflectionNote(model: NonNullable<PlanStage['editModel']>, tr: Translator): string {
     const fit = dereflectSizeFit(
       model,
       snapshot.capabilities,
       dereflectDevice(snapshot.capabilities, settings.device_id),
     );
     return [
-      dereflectSizeName(model, reflectionSizes),
-      'Labs',
-      fit === 'heavy' || fit === 'too_heavy' ? EDIT_FIT_LABELS[fit] : '',
+      dereflectSizeName(model, reflectionSizes, tr),
+      tr('common.labs'),
+      fit === 'heavy' || fit === 'too_heavy' ? editFitLabel(fit, tr) : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -137,9 +139,13 @@
 
   $: scanSelected = scanChoice(settings);
   $: scanNote =
-    scanOptions(selectedMedia?.field_order, selectedMedia?.fps ?? 0, scanSelected).find(
-      (option) => option.value === scanSelected,
-    )?.label ?? '';
+    scanOptions(
+      selectedMedia?.field_order,
+      selectedMedia?.fps ?? 0,
+      scanSelected,
+      undefined,
+      $t,
+    ).find((option) => option.value === scanSelected)?.label ?? '';
   $: baseFps = scanRate(scanSelected, selectedMedia?.field_order, selectedMedia?.fps ?? 0);
 
   function openFromSheet(
@@ -154,28 +160,28 @@
 
 {#if upscalerListed && (onChooseUpscaleModel || onSelectUpscaleModel)}
   <div class="sheet-model-head">
-    <span class="eyebrow">Upscale model</span>
+    <span class="eyebrow">{$t('enhance.panel.model.upscaleHeading')}</span>
     {#if hasCustomModels && onResetModels}
       <button
         type="button"
         class="link-button"
         disabled={settingsLocked}
-        title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
+        title={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
         on:click={onResetModels}
       >
-        Reset to Auto
+        {$t('plan.sheet.resetToAuto')}
       </button>
     {/if}
   </div>
   <div class="sheet-model-row">
     <Popover
-      label="Upscale model options"
+      label={$t('enhance.panel.model.upscaleOptionsAria')}
       width={308}
       align="left"
       triggerClass="button compact sheet-model-trigger"
-      triggerLabel={`Upscale model, ${resolvedUpscaleName}`}
+      triggerLabel={$t('enhance.panel.model.upscaleTriggerAria', { name: resolvedUpscaleName })}
       triggerTitle={settingsLocked
-        ? 'Finish or cancel the run to change settings.'
+        ? $t('shell.enhance.lockedTitle')
         : (upscalerTitle ?? resolvedUpscaleName)}
       disabled={settingsLocked}
       let:close
@@ -197,13 +203,13 @@
           <path d="m6 9 6 6 6-6" />
         </svg>
       </svelte:fragment>
-      <div class="fix-pop-head">Upscale model</div>
+      <div class="fix-pop-head">{$t('enhance.panel.model.upscaleHeading')}</div>
       <ModelPicker
         showHead={false}
         options={upscalePickerOptions}
-        menuName="Upscale model"
+        menuName={$t('enhance.panel.model.upscaleHeading')}
         disabled={settingsLocked}
-        allModelsLabel={`All ${upscaleModelCount} models…`}
+        allModelsLabel={$t('enhance.fix.allModelsEllipsis', { count: upscaleModelCount })}
         onAllModels={() => {
           close(true);
           openFromSheet('primary');
@@ -217,12 +223,12 @@
   </div>
   <hr class="sheet-sep" />
 {/if}
-<span class="eyebrow">Plan</span>
+<span class="eyebrow">{$t('viewer.patch.plan')}</span>
 <div
   class="plan"
   class:movable={imageFixes.length > 1}
   role="list"
-  aria-label="Stages"
+  aria-label={$t('plan.sheet.stagesAria')}
   aria-busy={planState.status === 'loading' && !planState.first ? 'true' : undefined}
 >
   {#each plan as stage, index (`${stage.role}:${stage.fix ?? stage.kind}`)}
@@ -236,7 +242,7 @@
     {@const tryOthers = stage.role === 'primary' && canTryOthers}
     {@const name =
       stage.kind === 'repair'
-        ? marksValue(marksCount(selectedMedia))
+        ? marksValue(marksCount(selectedMedia), $t)
         : stage.model
           ? displayName(stage.model)
           : stage.videoModel
@@ -252,19 +258,19 @@
                     : stage.editModel
                       ? editFamilyLabel(stage.editModel.family)
                       : stage.missing
-                        ? 'No model for this fix'
+                        ? $t('recipes.step.noModelForFix')
                         : stage.custom !== undefined
                           ? (customModels(settings).find(
                               (model) => model.path === settings.custom_model_path,
-                            )?.name ?? 'Checkpoint')
+                            )?.name ?? $t('enhance.fix.checkpointFallback'))
                           : ''}
     <!-- Licenses live in the model library; only exceptions show here. -->
     {@const modelMeta =
       stage.kind === 'dereflect' && stage.editModel
-        ? reflectionNote(stage.editModel)
+        ? reflectionNote(stage.editModel, $t)
         : stage.editModel
-          ? `${editVariantName(stage.editModel)}${
-              editFit !== 'unknown' && editFit !== 'runs' ? ` · ${EDIT_FIT_LABELS[editFit]}` : ''
+          ? `${editVariantName(stage.editModel, $t)}${
+              editFit !== 'unknown' && editFit !== 'runs' ? ` · ${editFitLabel(editFit, $t)}` : ''
             }`
           : stage.model
             ? [
@@ -273,55 +279,65 @@
                     temporalDenoiseDetail(
                       settings.step_stages?.find((s) => s.step === 'temporal_denoise'),
                       stage.model,
+                      $t,
                     ))
                   : stage.kind === 'lowlight'
                     ? lowLightPercent(
                         lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')),
                       )
                     : '',
-                stage.remembered ? 'Your pick' : '',
-                stage.model.support_tier === 'labs' ? 'Labs' : '',
-                stage.model.commercial_use_allowed === false ? 'Non-commercial' : '',
+                stage.remembered ? $t('enhance.fix.yourPick') : '',
+                stage.model.support_tier === 'labs' ? $t('common.labs') : '',
+                stage.model.commercial_use_allowed === false
+                  ? $t('modelLibrary.rights.nonCommercial')
+                  : '',
                 ['heavy', 'too_heavy'].includes(
                   shownFit(stage.model, activeDevice, snapshot.capabilities.devices),
                 )
-                  ? FIT_LABELS[shownFit(stage.model, activeDevice, snapshot.capabilities.devices)]
+                  ? fitLabel(shownFit(stage.model, activeDevice, snapshot.capabilities.devices), $t)
                   : '',
               ]
                 .filter(Boolean)
                 .join(' · ')
             : stage.videoModel
-              ? 'Labs · several frames at once'
+              ? $t('plan.sheet.severalFramesMeta')
               : stage.photoModel
                 ? stage.photoModel.parameters?.includes('creativity')
-                  ? `Creativity ${creativityLabel(creativityOf(settings.primary_params))} · Labs`
-                  : 'Labs'
+                  ? $t('plan.sheet.creativityMeta', {
+                      level: creativityLabel(creativityOf(settings.primary_params)),
+                    })
+                  : $t('common.labs')
                 : stage.interpolationModel
                   ? [
-                      slowMotionName(settings)
-                        ? `${settings.video_interpolation === 'x4' ? 4 : 2}× slower`
+                      slowMotionName(settings, $t)
+                        ? $t('plan.sheet.slowerScale', {
+                            scale: settings.video_interpolation === 'x4' ? 4 : 2,
+                          })
                         : settings.video_interpolation && settings.video_interpolation !== 'off'
-                          ? frameRateChange(settings.video_interpolation, baseFps)
+                          ? frameRateChange(settings.video_interpolation, baseFps, $t)
                           : '',
                       settings.video_interpolation_order === 'before_upscale'
-                        ? 'before upscaling'
-                        : 'after upscaling',
-                      'Labs',
+                        ? $t('plan.sheet.beforeUpscaling')
+                        : $t('plan.sheet.afterUpscaling'),
+                      $t('common.labs'),
                     ]
                       .filter(Boolean)
                       .join(' · ')
                   : stage.audioModel
-                    ? stage.audioModel.summary || 'Audio cleanup'
+                    ? stage.audioModel.summary || $t('workerStage.audioDenoise')
                     : stage.kind === 'deinterlace'
                       ? scanNote
                       : stage.kind === 'stabilise'
                         ? smoothingNote(
                             smoothingOf(settings.step_stages?.find((s) => s.step === 'stabilise')),
+                            $t,
                           )
                         : stage.kind === 'temporal_denoise'
                           ? (stage.detail ??
                             temporalDenoiseDetail(
                               settings.step_stages?.find((s) => s.step === 'temporal_denoise'),
+                              undefined,
+                              $t,
                             ))
                           : (stage.detail ?? '')}
     <!-- The marks are what the user did; the model is a detail, said on the note line. -->
@@ -330,8 +346,8 @@
     {@const warning =
       stage.model && mayBeUnstable(stage.model)
         ? stage.role === 'fix'
-          ? 'Can add artifacts to sharp pictures and line art. Skipped if the result is unstable.'
-          : 'Can add artifacts to sharp pictures and line art.'
+          ? $t('enhance.fix.unstableWarning')
+          : $t('enhance.panel.model.unstableShort')
         : ''}
     {@const movable = stage.fix && imageFixes.length > 1}
     {@const fixIndex = stage.fix
@@ -347,17 +363,19 @@
             class="label-with-tip"
           >
             {stepNames[index] ?? stage.label}<HelpTip
-              label="Colour"
+              label={$t('benchmark.role.colour')}
               text={settings.task === 'video'
-                ? "Adds colour to black-and-white videos. Colours are the model's guess and carry from frame to frame so they stay steady."
-                : 'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.'}
+                ? $t('plan.sheet.colourVideoTip')
+                : $t('enhance.fix.colour.notePhoto')}
             />
           </span>{:else}{stepNames[index] ?? stage.label}{/if}
       </span>
       <div class="name" title={name || undefined}>{name}</div>
       <div class="plan-end">
         <span class="state" class:warn={stage.needsFile}>
-          {!stageDownload && stage.needsFile && !stage.installed ? 'Needs your file' : ''}
+          {!stageDownload && stage.needsFile && !stage.installed
+            ? $t('recipes.step.needsFile')
+            : ''}
         </span>
         {#if movable}
           <!-- Only the moves this fix can make, directly left of Change…. -->
@@ -366,8 +384,10 @@
                 class="move-button"
                 type="button"
                 disabled={settingsLocked}
-                title="Move earlier"
-                aria-label={`Move the ${FIX_NAMES[stage.fix!]} fix earlier`}
+                title={$t('plan.sheet.moveEarlier')}
+                aria-label={$t('plan.sheet.moveFixEarlierAria', {
+                  fix: fixShortName(stage.fix!, $t),
+                })}
                 on:click={() => void moveFix(stage.fix!, -1)}
               >
                 ↑
@@ -376,8 +396,10 @@
                 class="move-button"
                 type="button"
                 disabled={settingsLocked}
-                title="Move later"
-                aria-label={`Move the ${FIX_NAMES[stage.fix!]} fix later`}
+                title={$t('plan.sheet.moveLater')}
+                aria-label={$t('plan.sheet.moveFixLaterAria', {
+                  fix: fixShortName(stage.fix!, $t),
+                })}
                 on:click={() => void moveFix(stage.fix!, 1)}
               >
                 ↓
@@ -390,8 +412,8 @@
                 class="move-button"
                 type="button"
                 disabled={settingsLocked}
-                title="Interpolate after upscaling (faster)"
-                aria-label="Interpolate after upscaling"
+                title={$t('plan.sheet.interpAfterTitle')}
+                aria-label={$t('plan.sheet.interpAfterAria')}
                 on:click={() => updateSettings({ video_interpolation_order: 'after_upscale' })}
               >
                 ↓
@@ -399,8 +421,8 @@
                 class="move-button"
                 type="button"
                 disabled={settingsLocked}
-                title="Interpolate before upscaling (smoother, slower)"
-                aria-label="Interpolate before upscaling"
+                title={$t('plan.sheet.interpBeforeTitle')}
+                aria-label={$t('plan.sheet.interpBeforeAria')}
                 on:click={() => updateSettings({ video_interpolation_order: 'before_upscale' })}
               >
                 ↑
@@ -419,46 +441,50 @@
                 )
               : []}
           {@const fixCount = available(fixLibrary).length}
+          {@const fixName = fixLabel(stage.fix, $t)}
           {#if fixCount > 1 && pickFixModel}
-            {@const fixPickerOptions = pickerOptions({
-              models: fixLibrary,
-              quickId: presetFixModel?.(
-                stage.fix as Exclude<import('./lib/types').FixKind, 'faces'>,
-                'quick',
-              ),
-              bestId: presetFixModel?.(
-                stage.fix as Exclude<import('./lib/types').FixKind, 'faces'>,
-                'best',
-              ),
-              chosenId: stage.model?.model_id ?? (stage.custom !== undefined ? '__custom__' : ''),
-              own:
-                stage.custom !== undefined
-                  ? { id: '__custom__', name, line: 'Your own file' }
-                  : undefined,
-              device: activeDevice,
-              scale: 1,
-              blocked: (candidate) =>
-                rightsAllowPreset(candidate) ? '' : 'Not offered for a preset',
-              includeSoon: true,
-            })}
+            {@const fixPickerOptions = pickerOptions(
+              {
+                models: fixLibrary,
+                quickId: presetFixModel?.(
+                  stage.fix as Exclude<import('./lib/types').FixKind, 'faces'>,
+                  'quick',
+                ),
+                bestId: presetFixModel?.(
+                  stage.fix as Exclude<import('./lib/types').FixKind, 'faces'>,
+                  'best',
+                ),
+                chosenId: stage.model?.model_id ?? (stage.custom !== undefined ? '__custom__' : ''),
+                own:
+                  stage.custom !== undefined
+                    ? { id: '__custom__', name, line: $t('modelLibrary.own.label') }
+                    : undefined,
+                device: activeDevice,
+                scale: 1,
+                blocked: (candidate) =>
+                  rightsAllowPreset(candidate) ? '' : $t('enhance.fix.notOfferedForPreset'),
+                includeSoon: true,
+              },
+              $t,
+            )}
             <Popover
-              label={`${FIX_NAMES[stage.fix]} model options`}
+              label={$t('plan.sheet.fixOptionsAria', { fix: fixName })}
               width={280}
               triggerClass="link-button"
-              triggerTitle={settingsLocked
-                ? 'Finish or cancel the run to change settings.'
-                : undefined}
+              triggerTitle={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
               disabled={settingsLocked}
               let:close
             >
-              <svelte:fragment slot="trigger">{`All ${fixCount} models…`}</svelte:fragment>
-              <div class="fix-pop-head">{FIX_NAMES[stage.fix]}</div>
+              <svelte:fragment slot="trigger">
+                {$t('enhance.fix.allModelsEllipsis', { count: fixCount })}
+              </svelte:fragment>
+              <div class="fix-pop-head">{fixName}</div>
               <ModelPicker
                 showHead={false}
                 options={fixPickerOptions}
-                menuName={`Model for ${FIX_NAMES[stage.fix]}`}
+                menuName={$t('plan.sheet.modelForFixAria', { fix: fixName })}
                 disabled={settingsLocked}
-                allModelsLabel={`All ${fixCount} models…`}
+                allModelsLabel={$t('enhance.fix.allModelsEllipsis', { count: fixCount })}
                 onAllModels={() => {
                   close(true);
                   openFromSheet('fix', stage.fix);
@@ -482,10 +508,12 @@
               type="button"
               class="link-button"
               disabled={settingsLocked}
-              title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
+              title={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
               on:click={() => openFromSheet('fix', stage.fix)}
             >
-              {fixCount > 0 ? `All ${fixCount} models…` : 'Open in the library…'}
+              {fixCount > 0
+                ? $t('enhance.fix.allModelsEllipsis', { count: fixCount })
+                : $t('enhance.fix.openInLibraryEllipsis')}
             </button>
           {/if}
         {/if}
@@ -496,16 +524,16 @@
               class="link-button"
               type="button"
               aria-label={restoring
-                ? 'Try others on this photo (restoration models)'
-                : 'Try others on this photo (upscalers)'}
+                ? $t('plan.sheet.tryOthersRestoreAria')
+                : $t('plan.sheet.tryOthersUpscaleAria')}
               disabled={settingsLocked || !canOpenTrials}
-              title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
+              title={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
               on:click={() => openFromSheet('try', stage.fix)}
             >
-              Try others on this photo
+              {$t('enhance.panel.model.tryOthers')}
             </button><HelpTip
-              label="Try others"
-              text="Runs this photo once for each model you pick with the same settings. Each result saves to its own file, and Showing lets you flip between them."
+              label={$t('plan.sheet.tryOthersTipLabel')}
+              text={$t('plan.sheet.tryOthersTip')}
             />
           </span>
         </div>{/if}
@@ -519,11 +547,11 @@
               {#if settings.custom_model_path}<FileName
                   name={pathFileName(settings.custom_model_path)}
                   title={settings.custom_model_path}
-                />{:else}Safetensors is strongly recommended.{/if}
+                />{:else}{$t('enhance.panel.needsYou.safetensorsRecommended')}{/if}
             </span>{:else}{#if stage.videoModel}<span class="label-with-tip">
                 {meta}<HelpTip
-                  label="Video models"
-                  text={`${SEVERAL_FRAMES_TIP} ${FRAME_BY_FRAME_TIP}`}
+                  label={$t('plan.sheet.videoModelsTipLabel')}
+                  text={`${severalFramesTip($t)} ${frameByFrameTip($t)}`}
                 />
               </span>{:else}{meta}{/if}{#if meta && warning}{' · '}{/if}{#if warning}<span>
                 {warning}
@@ -533,7 +561,7 @@
   {/each}
 </div>
 <hr class="sheet-sep" />
-<span class="eyebrow">This run</span>
+<span class="eyebrow">{$t('recipes.field.thisRun')}</span>
 <RunSettings
   {settings}
   {selectedModel}

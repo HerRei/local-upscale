@@ -1,6 +1,7 @@
 import { tick } from 'svelte';
 import { get, readonly, writable } from 'svelte/store';
 import * as api from './api';
+import { translate } from './i18n';
 import { plainError } from './plainError';
 import type { PatchStepId } from './enhancePanel';
 import { TEXT_STEP } from './finishRows';
@@ -102,7 +103,11 @@ export function createPaintSession({
   onPatchOpener,
 }: PaintSessionOptions) {
   const noPaint = emptyHistory();
-  const editMaskTarget: PaintTarget = { kind: 'area', step: EDIT_MASK_STEP, label: 'Edit' };
+  const editMaskTarget: PaintTarget = {
+    kind: 'area',
+    step: EDIT_MASK_STEP,
+    label: translate('statusBar.action.edit'),
+  };
   const paintTarget = writable<PaintTarget | null>(null);
   const paintHistories = writable<Record<string, PaintHistory>>({});
   const paintBrush = writable(0);
@@ -255,7 +260,7 @@ export function createPaintSession({
       await api.setStepStrokes(photo.id, step, []);
       await refresh();
     } catch (error) {
-      reportError('Could not keep the marks', error);
+      reportError(translate('paint.session.saveMarksFailed'), error);
     }
   }
 
@@ -268,7 +273,7 @@ export function createPaintSession({
       if (!histories[key]) paintHistories.set({ ...histories, [key]: emptyHistory(strokes) });
     } catch (error) {
       void endPainting(false);
-      reportError('Could not open the marks', error);
+      reportError(translate('paint.session.openMarksFailed'), error);
     }
   }
 
@@ -391,7 +396,7 @@ export function createPaintSession({
         foundMask.set('');
         foundBoxes.set([]);
       }
-      reportError('Could not show the found marks', error);
+      reportError(translate('paint.session.loadFoundFailed'), error);
     }
   }
 
@@ -399,7 +404,7 @@ export function createPaintSession({
     try {
       await api.cancelFindMarks();
     } catch (error) {
-      reportError('Could not stop the search', error);
+      reportError(translate('paint.session.stopSearchFailed'), error);
     }
   }
 
@@ -410,7 +415,7 @@ export function createPaintSession({
       await api.clearFoundMarks(photo.id);
       await refresh();
     } catch (error) {
-      reportError('Could not take the marks off', error);
+      reportError(translate('paint.session.clearFoundFailed'), error);
     }
   }
 
@@ -433,7 +438,7 @@ export function createPaintSession({
     try {
       await api.cancelFindStamps();
     } catch (error) {
-      reportError('Could not stop the search', error);
+      reportError(translate('paint.session.stopSearchFailed'), error);
     }
   }
 
@@ -482,7 +487,7 @@ export function createPaintSession({
       await api.setStepStrokes(id, targetStep(target), history.strokes);
       await refresh();
     } catch (error) {
-      reportError('Could not keep the marks', error);
+      reportError(translate('paint.session.saveMarksFailed'), error);
     }
   }
 

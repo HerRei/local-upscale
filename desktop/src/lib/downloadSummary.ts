@@ -1,4 +1,5 @@
 import { DownloadDetail, type DownloadPhase } from './downloadProgress';
+import { translate, type Translator } from './i18n';
 import type { ModelDownloadStatus } from './types';
 
 export interface DownloadLine {
@@ -175,6 +176,7 @@ export class DownloadRun {
     now: number,
     name: (id: string) => string,
     size: (id: string) => number,
+    tr: Translator = translate,
   ): DownloadLine | null {
     const runEntries = [...this.entries.values()].filter(
       (entry) => entry.present || entry.completed,
@@ -227,9 +229,12 @@ export class DownloadRun {
     const clampedPercent = Math.max(0, Math.min(100, percent));
 
     const count = runEntries.length;
+    const singleName = count === 1 ? name(runEntries[0].modelId) : undefined;
     const title =
-      count === 1 ? `Downloading ${name(runEntries[0].modelId)}` : `Downloading ${count} models`;
-    const detail = this.runDetail.text(now);
+      count === 1
+        ? tr('download.summary.downloadingOne', { model: singleName! })
+        : tr('download.summary.downloadingMany', { count });
+    const detail = this.runDetail.text(now, tr);
     const currentSpeed = this.runDetail.speed(now);
     const speedLine = currentSpeed !== null && currentSpeed > 0 ? formatSpeed(currentSpeed) : '';
 
@@ -238,10 +243,12 @@ export class DownloadRun {
       const modelLines = runEntries.map((entry) => {
         const label = name(entry.modelId);
         if (entry.completed) return `${label} · 100%`;
-        if (entry.status.status === 'queued') return `${label} · waiting`;
-        if (entry.status.phase === 'preparing') return `${label} · Preparing for this Mac, once`;
-        if (entry.status.phase === 'verifying') return `${label} · verifying`;
-        if (entry.detail.isResuming()) return `${label} · Resuming…`;
+        if (entry.status.status === 'queued') return `${label} · ${tr('benchmark.speeds.waiting')}`;
+        if (entry.status.phase === 'preparing')
+          return `${label} · ${tr('download.phase.preparingMac')}`;
+        if (entry.status.phase === 'verifying')
+          return `${label} · ${tr('download.summary.verifyingLower')}`;
+        if (entry.detail.isResuming()) return `${label} · ${tr('common.resumingEllipsis')}`;
         const entryPercent =
           entry.totalBytes > 0
             ? Math.min(
@@ -265,7 +272,7 @@ export class DownloadRun {
     };
   }
 
-  detail(modelId: string, now: number): string {
-    return this.entries.get(modelId)?.detail.text(now) ?? '';
+  detail(modelId: string, now: number, tr: Translator = translate): string {
+    return this.entries.get(modelId)?.detail.text(now, tr) ?? '';
   }
 }

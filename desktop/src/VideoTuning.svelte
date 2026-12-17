@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import HelpTip from './HelpTip.svelte';
+  import { t } from './lib/i18n';
   import {
-    VSR_TUNING_SLIDERS,
     vsrAmountOf,
     vsrAutoOf,
+    vsrTuningSliders,
     type VsrTuningParam,
   } from './lib/videoEngines';
 
@@ -18,11 +19,9 @@
   export let onPreview: (params: Record<string, number | boolean> | null) => void = () => {};
   export let radioGroupKeydown: (event: KeyboardEvent) => void = () => {};
 
-  const TUNING_TIP =
-    'Automatic measures the clip and sets the four amounts scene by scene. By hand fixes them for the whole clip: Compression removes blocks, Detail brings back texture, Sharpen firms edges, Noise removes grain.';
-
   let drafts: Partial<Record<VsrTuningParam, number>> = {};
 
+  $: sliders = vsrTuningSliders($t);
   $: isAuto = vsrAutoOf(primaryParams);
   $: if (disabled || isAuto) clearDrafts();
 
@@ -56,7 +55,7 @@
       ...primaryParams,
       vsr_auto: false,
     };
-    for (const slider of VSR_TUNING_SLIDERS) {
+    for (const slider of sliders) {
       const value = drafts[slider.key];
       if (value !== undefined) nextPreview[slider.key] = Math.round(value) / 100;
     }
@@ -79,9 +78,9 @@
 
 <div class="panel-row tuning-row">
   <div class="panel-key tuning-key">
-    <span class="panel-label" id="video-tuning-label">Tuning</span><HelpTip
-      label="Tuning"
-      text={TUNING_TIP}
+    <span class="panel-label" id="video-tuning-label">{$t('videoTuning.label')}</span><HelpTip
+      label={$t('videoTuning.label')}
+      text={$t('videoTuning.tip')}
     />
   </div>
   <div class="seg-inline tuning-switch" role="radiogroup" aria-labelledby="video-tuning-label">
@@ -95,7 +94,7 @@
       on:keydown={radioGroupKeydown}
       on:click={() => setMode(true)}
     >
-      Automatic
+      {$t('settings.general.previewPatch.auto')}
     </button><button
       type="button"
       role="radio"
@@ -106,12 +105,12 @@
       on:keydown={radioGroupKeydown}
       on:click={() => setMode(false)}
     >
-      By hand
+      {$t('videoTuning.byHand')}
     </button>
   </div>
   {#if !isAuto}
     <div class="tuning-sliders">
-      {#each VSR_TUNING_SLIDERS as slider (slider.key)}
+      {#each sliders as slider (slider.key)}
         {@const pct = percentFor(primaryParams, drafts, slider.key)}
         <div class="range-row">
           <div class="range-head">

@@ -1,5 +1,5 @@
 import { formatDuration } from './format';
-import { translate, type MessageKey } from './i18n';
+import { translate, type MessageKey, type Translator } from './i18n';
 import { stepName, type StepNameSettings } from './jobSteps';
 import { enhancesAtSameSize } from './photoBundles';
 import { modelDisplayName } from './modelNames';
@@ -22,9 +22,25 @@ const PLAIN_ROUTE_CONFIRMATION =
 const NPU_PREPARING_MESSAGE =
   /^(?:(?:Preparing|Compiling|Converting) the model for .+?\((?:NPU|QNN)\)|(?:Preparing|Compiling|Converting) (?:the model|[A-Za-z0-9_-]+) for (?:the )?NPU)(?:\.|…|$)/;
 
-function activeJobModelName(snapshot: AppSnapshot): string {
+function activeJobModelName(snapshot: AppSnapshot, tr: Translator = translate): string {
   const first = jobModelsInOrder(snapshot)[0];
-  return first ? modelDisplayName(snapshot, first.model_id) : 'the model';
+  return first
+    ? modelDisplayName(snapshot, first.model_id, false, tr)
+    : tr('worker.detail.theModel');
+}
+
+function isNpuPreparingText(text: string, tr: Translator = translate): boolean {
+  if (text.endsWith('for the NPU…')) return true;
+  const template = tr('worker.detail.preparingNpu', { model: '\u0000' });
+  const [prefix, suffix] = template.split('\u0000');
+  return Boolean(prefix && text.startsWith(prefix) && (!suffix || text.endsWith(suffix)));
+}
+
+function isStepTitleText(title: string, tr: Translator = translate): boolean {
+  if (title.startsWith('Step ')) return true;
+  const template = tr('worker.detail.stepTitle', { step: '\u0000', total: 0, name: '' });
+  const prefix = template.split('\u0000')[0];
+  return Boolean(prefix && title.startsWith(prefix));
 }
 
 const ARCH_ALIASES: Record<string, string> = {
@@ -63,12 +79,16 @@ function jobModelsInOrder(snapshot: AppSnapshot): CatalogModel[] {
  * 1. Plain `<name> runs on <unit>.` confirmations are suppressed (`null`).
  * 2. Architecture names are replaced with the running job's matching model name (or `this model`).
  */
-export function formatEngineStatus(message: string, snapshot: AppSnapshot): string | null {
+export function formatEngineStatus(
+  message: string,
+  snapshot: AppSnapshot,
+  tr: Translator = translate,
+): string | null {
   const trimmed = message.trim();
   if (!trimmed) return '';
   if (PLAIN_ROUTE_CONFIRMATION.test(trimmed)) return null;
   if (NPU_PREPARING_MESSAGE.test(trimmed)) {
-    return `Preparing ${activeJobModelName(snapshot)} for the NPU…`;
+    return tr('worker.detail.preparingNpu', { model: activeJobModelName(snapshot, tr) });
   }
   const archSet = new Set<string>(['PLKSR', 'ESRGAN', 'NERVE', 'HEART']);
   for (const model of snapshot.catalog.models) {
@@ -90,11 +110,13 @@ export function formatEngineStatus(message: string, snapshot: AppSnapshot): stri
     const match = jobModels.find(
       (model) => canonicalArchitecture(model.architecture) === canonical,
     );
-    return match ? modelDisplayName(snapshot, match.model_id) : 'this model';
+    return match
+      ? modelDisplayName(snapshot, match.model_id, false, tr)
+      : tr('worker.detail.thisModel');
   });
   return replaced.replace(
     / runs on the GPU \(PyTorch\)\.$/,
-    ' runs on the GPU, not the Neural Engine.',
+    tr('worker.detail.runsOnGpuNotNeural'),
   );
 }
 /** The settings step names read: Kandinsky ImageSR at the same size is `Enhance`. */
@@ -299,8 +321,8 @@ function leaveBatch(runtime: AppSnapshot['runtime'], id: string, failed: boolean
   runtime.job_steps = [];
   // A failure stays on the status line until the next photo starts.
   if (failed) return;
-  runtime.status_title = 'Processing';
-  runtime.status_detail = 'Finishing the other photos of this batch.';
+  runtime.status_title = translate('statusBar.processing');
+  runtime.status_detail = translate('worker.detail.batchFinishingOthers');
 }
 
 /** What a stopped job kept, for the status line: "2 frames", "0:42", "12 of 40 tiles". */
@@ -347,7 +369,7 @@ function deflickeringTitle(): string {
  * would switch back and forth with every frame.
  */
 function framesNameTheStatus(runtime: RuntimeStatus): boolean {
-  return runtime.status_title !== deflickeringTitle();
+  return runtime.status_title !== deflickeringTitle() && runtime.status_title !== 'De-flickering';
 }
 
 function previewUrlFromData(data: Record<string, unknown>): string {
@@ -440,7 +462,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       'video_stage_progress',
     ].includes(envelope.type) &&
     (next.runtime.hardware_note.includes(' s so far;') ||
-      next.runtime.hardware_note.endsWith('for the NPU…'))
+      isNpuPreparingText(next.runtime.hardware_note))
   )
     next.runtime.hardware_note = '';
   switch (envelope.type) {
@@ -470,8 +492,8 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         next.runtime.can_keep_partial = data.can_keep_partial;
       next.runtime.active_job_id = String(data.job_id ?? '');
       next.runtime.video_memory = undefined;
-      next.runtime.status_title = 'Processing';
-      next.runtime.status_detail = 'Preparing the selected model.';
+      next.runtime.status_title = translate('statusBar.processing');
+      next.runtime.status_detail = translate('worker.detail.preparingSelected');
       next.runtime.progress = 0;
       next.runtime.elapsed_seconds = 0;
       next.runtime.estimated_remaining_seconds = 0;
@@ -520,11 +542,13 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       }
       next.runtime.status_title =
         count > 1
-          ? `Step ${index + 1} of ${count} · ${name}`
+          ? translate('worker.detail.stepTitle', { step: index + 1, total: count, name })
           : kind === 'edit'
-            ? 'Editing'
-            : 'Enhancing';
-      next.runtime.status_detail = `Preparing ${modelDisplayName(snapshot, modelId)}.`;
+            ? translate('native.tray.action.editing')
+            : translate('native.tray.action.enhancing');
+      next.runtime.status_detail = translate('worker.detail.preparingModel', {
+        model: modelDisplayName(snapshot, modelId),
+      });
       break;
     }
     case 'stage_completed': {
@@ -546,7 +570,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         ? activeJob.media_kind === 'video'
         : snapshot.settings.task === 'video';
       const name = stepName({ kind, fix }, stepSettings(snapshot), isVideo);
-      next.runtime.status_detail = `${name} done.`;
+      next.runtime.status_detail = translate('worker.detail.stageDone', { name });
       break;
     }
     case 'stage_result': {
@@ -589,13 +613,14 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       }
       // In a job of several stages the title keeps which one runs (two fixes can both be
       // "Restoring"); a one-stage job reads "Enhancing" as before.
-      if (data.unit === 'steps') next.runtime.status_title = 'Editing';
+      if (data.unit === 'steps')
+        next.runtime.status_title = translate('native.tray.action.editing');
       else if (
-        !next.runtime.status_title.startsWith('Step ') &&
+        !isStepTitleText(next.runtime.status_title) &&
         (!next.runtime.status_title.includes(' · stage ') ||
           next.runtime.status_title.endsWith(' 1/1'))
       )
-        next.runtime.status_title = 'Enhancing';
+        next.runtime.status_title = translate('native.tray.action.enhancing');
       // Editing names its phase; most of an edit happens outside the steps. A named phase (such
       // as writing the result) keeps its countdown too.
       {
@@ -604,12 +629,17 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         const remaining = isSavingDetail ? 0 : Number(data.estimated_remaining_seconds ?? 0);
         const eta = remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : '';
         next.runtime.status_detail = isSavingDetail
-          ? 'Saving the result…'
+          ? translate('workerStage.savingResult')
           : detail
             ? eta
               ? `${detail.replace(/\.$/, '')}${eta}`
               : detail
-            : `${Number(data.completed_tiles ?? 0)} of ${Number(data.total_tiles ?? 0)} ${data.unit === 'steps' ? 'steps' : 'tiles'}${eta}`;
+            : `${translate(
+                data.unit === 'steps'
+                  ? 'worker.detail.stepsProgress'
+                  : 'worker.detail.tilesProgress',
+                { done: Number(data.completed_tiles ?? 0), total: Number(data.total_tiles ?? 0) },
+              )}${eta}`;
         next.runtime.estimated_remaining_seconds = remaining;
       }
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);
@@ -636,8 +666,22 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.frames_processed = Math.max(next.runtime.frames_processed ?? 0, frame);
       next.runtime.progress = total > 0 ? (fraction / total) * 100 : 0;
       if (framesNameTheStatus(next.runtime)) {
-        next.runtime.status_title = 'Enhancing video';
-        next.runtime.status_detail = `Frame ${frame + 1} of ${total || '?'}${count > 1 && done > 0 ? ` · Tile ${Math.min(done, count)} / ${count}` : ''} · ${remaining > 0 ? `ETA ≈ ${formatDuration(remaining)}` : fraction > 0 ? 'Finishing frame' : 'ETA: measuring first tile…'}`;
+        next.runtime.status_title = translate('statusBar.status.enhancingVideo');
+        const framePart = translate('worker.detail.frameOf', {
+          frame: frame + 1,
+          total: total || '?',
+        });
+        const tilePart =
+          count > 1 && done > 0
+            ? ` · ${translate('worker.detail.tileOf', { done: Math.min(done, count), total: count })}`
+            : '';
+        const tailPart =
+          remaining > 0
+            ? `ETA ≈ ${formatDuration(remaining)}`
+            : fraction > 0
+              ? translate('worker.detail.finishingFrame')
+              : translate('worker.detail.measuringFirstTile');
+        next.runtime.status_detail = `${framePart}${tilePart} · ${tailPart}`;
       }
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);
       next.runtime.estimated_remaining_seconds = remaining;
@@ -660,7 +704,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         // Between two upscaled frames: the progress and the estimate stay as they are.
         const eta = next.runtime.estimated_remaining_seconds;
         next.runtime.status_title = deflickeringTitle();
-        next.runtime.status_detail = `Frame ${Number(data.completed ?? 0)} of ${Number(data.total ?? 0)}${eta > 0 ? ` · ETA ≈ ${formatDuration(eta)}` : ''}`;
+        next.runtime.status_detail = `${translate('worker.detail.frameOf', {
+          frame: Number(data.completed ?? 0),
+          total: Number(data.total ?? 0),
+        })}${eta > 0 ? ` · ETA ≈ ${formatDuration(eta)}` : ''}`;
         break;
       }
       const labelKeys: Record<string, MessageKey> = {
@@ -696,16 +743,19 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       const steps = count > 0 ? `${Number(data.completed ?? 0)} / ${count} · ` : '';
       const frames =
         totalFrames > 0
-          ? `From frame ${Number(data.frame_index ?? 0) + 1} of ${totalFrames} · `
+          ? `${translate('worker.detail.fromFrameOf', {
+              frame: Number(data.frame_index ?? 0) + 1,
+              total: totalFrames,
+            })} · `
           : '';
-      next.runtime.status_detail = `${steps}${frames}${next.runtime.estimated_remaining_seconds > 0 ? `ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}` : 'ETA: measuring first clip…'}`;
+      next.runtime.status_detail = `${steps}${frames}${next.runtime.estimated_remaining_seconds > 0 ? `ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}` : translate('worker.detail.measuringFirstClip')}`;
       if (data.stage === 'audio_denoise') {
         const completed = Number(data.completed ?? 0);
         if (count > 0 && totalFrames === 0)
           next.runtime.progress = Math.max(0, Math.min(100, (completed / count) * 100));
         const chunkText =
           count > 0
-            ? `Chunk ${completed} of ${count}`
+            ? translate('worker.detail.chunkOf', { done: completed, total: count })
             : translate('workerStage.cleaningSpeechAudio');
         next.runtime.status_detail =
           next.runtime.estimated_remaining_seconds > 0
@@ -735,8 +785,11 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         next.runtime.progress = Math.max(next.runtime.progress, floor);
       }
       if (framesNameTheStatus(next.runtime)) {
-        next.runtime.status_title = 'Enhancing video';
-        next.runtime.status_detail = `Frame ${frame + 1} of ${total || '?'} · ${next.runtime.estimated_remaining_seconds > 0 ? `ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}` : 'ETA: measuring first tile…'}`;
+        next.runtime.status_title = translate('statusBar.status.enhancingVideo');
+        next.runtime.status_detail = `${translate('worker.detail.frameOf', {
+          frame: frame + 1,
+          total: total || '?',
+        })} · ${next.runtime.estimated_remaining_seconds > 0 ? `ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}` : translate('worker.detail.measuringFirstTile')}`;
       }
       break;
     }
@@ -749,8 +802,11 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       const elapsed = Number(data.elapsed_seconds ?? 0);
       const remaining = Number(data.estimated_remaining_seconds ?? 0);
       if (framesNameTheStatus(next.runtime)) {
-        next.runtime.status_title = 'Enhancing video';
-        next.runtime.status_detail = `Frame ${done} of ${total || '?'}${remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : ''}`;
+        next.runtime.status_title = translate('statusBar.status.enhancingVideo');
+        next.runtime.status_detail = `${translate('worker.detail.frameOf', {
+          frame: done,
+          total: total || '?',
+        })}${remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : ''}`;
       }
       if (done > 0 && elapsed > 0) {
         next.runtime.elapsed_seconds = elapsed;
@@ -782,20 +838,32 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       // A route note from an ended job (one a killed engine never finished) is not this one's.
       next.runtime.hardware_note = '';
       next.runtime.video_memory = undefined;
-      next.runtime.status_title = 'Benchmark running';
+      next.runtime.status_title = translate('statusBar.status.benchmarkRunning');
       next.runtime.status_detail =
         String(data.workload_version ?? '').startsWith('localsr-benchmark-v2') ||
         String(data.workload_version ?? '').startsWith('localsr-benchmark-v3')
-          ? `Multi-device benchmark · ${Number(data.measured_frame_count ?? 0)} phases · warming up each device`
-          : `Warming up ${Number(data.warmup_count ?? 0)} iteration${Number(data.warmup_count ?? 0) === 1 ? '' : 's'} · then measuring ${Number(data.measured_frame_count ?? 0)} frames`;
+          ? translate('worker.benchmark.multiDeviceStart', {
+              phases: Number(data.measured_frame_count ?? 0),
+            })
+          : translate('worker.benchmark.warmup', {
+              count: Number(data.warmup_count ?? 0),
+              frames: Number(data.measured_frame_count ?? 0),
+            });
       next.runtime.progress = 0;
       break;
     case 'benchmark_progress':
       next.runtime.progress = Number(data.percentage ?? 0);
-      next.runtime.status_title = 'Benchmark running';
+      next.runtime.status_title = translate('statusBar.status.benchmarkRunning');
       next.runtime.status_detail = data.stage
-        ? `Phase ${String(data.stage).replace(':', ' · ')} · ${Number(data.completed_frames ?? 0)} of ${Number(data.total_frames ?? 0)}`
-        : `Measured ${Number(data.completed_frames ?? 0)} of ${Number(data.total_frames ?? 0)} frames`;
+        ? translate('worker.benchmark.phaseProgress', {
+            stage: String(data.stage).replace(':', ' · '),
+            done: Number(data.completed_frames ?? 0),
+            total: Number(data.total_frames ?? 0),
+          })
+        : translate('worker.benchmark.measuredFrames', {
+            done: Number(data.completed_frames ?? 0),
+            total: Number(data.total_frames ?? 0),
+          });
       break;
     case 'benchmark_stage_started':
     case 'benchmark_stage_progress':
@@ -805,17 +873,19 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       const completed = Number(data.completed_units ?? 0);
       const total = Number(data.total_units ?? 0);
       next.runtime.progress = Number(data.percentage ?? 0);
-      next.runtime.status_title = 'Benchmark running';
+      next.runtime.status_title = translate('statusBar.status.benchmarkRunning');
       next.runtime.status_detail =
         event === 'progress' && completed > 0
-          ? `${stage} · iteration ${completed}${total > 0 ? ` of ${total}` : ''}`
+          ? total > 0
+            ? translate('worker.benchmark.stageIterationOf', { stage, done: completed, total })
+            : translate('worker.benchmark.stageIteration', { stage, done: completed })
           : `${stage} · ${event}`;
       break;
     }
     case 'benchmark_completed':
       next.runtime.active_job_id = '';
       next.runtime.progress = 100;
-      next.runtime.status_title = 'Benchmark complete';
+      next.runtime.status_title = translate('statusBar.status.benchmarkComplete');
       if (typeof data.result === 'object' && data.result) {
         const result = {
           ...(data.result as unknown as NonNullable<AppSnapshot['latest_benchmark']>),
@@ -825,8 +895,11 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
           result.device_history = result.device_results ?? [];
           next.runtime.status_detail =
             result.recommended_device_name && result.recommended_device_seconds_per_input_mp != null
-              ? `Recommended: ${result.recommended_device_name} (${result.recommended_device_seconds_per_input_mp.toFixed(1)} s / input MP)`
-              : 'Benchmark complete · no device passed verification';
+              ? translate('worker.benchmark.recommended', {
+                  device: result.recommended_device_name,
+                  seconds: result.recommended_device_seconds_per_input_mp.toFixed(1),
+                })
+              : translate('worker.benchmark.noDevicePassed');
           next.runtime.elapsed_seconds =
             result.result_elapsed_seconds ?? result.total_elapsed_seconds;
           next.runtime.throughput = result.recommended_device_seconds_per_input_mp ?? 0;
@@ -847,32 +920,42 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
           ];
           next.runtime.status_detail =
             result.cv_percent == null
-              ? 'Measurements saved. Too few repetitions to assess consistency on this device.'
+              ? translate('worker.benchmark.tooFewReps')
               : result.stable
                 ? result.system_score != null
-                  ? `GPU score ${result.system_score.toFixed(2)} output MP/s · stable (${(result.cv_percent ?? 0).toFixed(1)}% spread)`
-                  : `CPU score ${(result.cpu_score ?? 0).toFixed(2)} output MP/s · stable (${(result.cv_percent ?? 0).toFixed(1)}% spread)`
-                : `Unstable run (${(result.cv_percent ?? 0).toFixed(1)}% spread) — close background apps and retry`;
+                  ? translate('worker.benchmark.gpuScore', {
+                      score: result.system_score.toFixed(2),
+                      cv: (result.cv_percent ?? 0).toFixed(1),
+                    })
+                  : translate('worker.benchmark.cpuScore', {
+                      score: (result.cpu_score ?? 0).toFixed(2),
+                      cv: (result.cv_percent ?? 0).toFixed(1),
+                    })
+                : translate('worker.benchmark.unstable', {
+                    cv: (result.cv_percent ?? 0).toFixed(1),
+                  });
           next.runtime.elapsed_seconds =
             result.result_elapsed_seconds ?? result.total_elapsed_seconds;
           next.runtime.throughput = result.system_score ?? result.cpu_score ?? 0;
           next.runtime.throughput_unit = 'output MP/s';
           next.runtime.thermal_status = result.thermal_state ?? next.runtime.thermal_status;
         } else {
-          next.runtime.status_detail = `Score ${result?.score.toFixed(2) ?? '—'} · local result saved`;
+          next.runtime.status_detail = translate('worker.benchmark.scoreLegacy', {
+            score: result?.score.toFixed(2) ?? '—',
+          });
         }
       }
       break;
     case 'benchmark_cancelled':
       next.runtime.active_job_id = '';
       next.runtime.progress = 0;
-      next.runtime.status_title = 'Benchmark cancelled';
-      next.runtime.status_detail = 'The benchmark score was discarded.';
+      next.runtime.status_title = translate('statusBar.status.benchmarkCancelled');
+      next.runtime.status_detail = translate('worker.benchmark.cancelledDetail');
       break;
     case 'benchmark_failed':
       next.runtime.active_job_id = '';
       next.runtime.progress = 0;
-      next.runtime.status_title = 'Benchmark failed';
+      next.runtime.status_title = translate('statusBar.status.benchmarkFailed');
       next.runtime.status_detail = workerEventError(data, 'errors.worker.benchmarkFailed');
       break;
     case 'result_picture_ready': {
@@ -926,11 +1009,13 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
           : '';
       next.runtime.progress = 100;
       if (data.partial) {
-        next.runtime.status_title = `Stopped, kept ${keptPart(next, envelope) || 'the finished part'}`;
+        next.runtime.status_title = translate('statusBar.status.stoppedKept', {
+          part: keptPart(next, envelope) || translate('worker.detail.theFinishedPart'),
+        });
       } else {
-        next.runtime.status_title = 'Complete';
+        next.runtime.status_title = translate('statusBar.status.complete');
       }
-      next.runtime.status_detail = String(data.notes || 'Saved.');
+      next.runtime.status_detail = String(data.notes || translate('statusBar.status.saved'));
       next.runtime.last_output_path = String(data.output_path ?? '');
       next.runtime.elapsed_seconds = Math.max(
         Number(data.inference_seconds ?? 0),
@@ -952,8 +1037,8 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.job_steps = [];
       next.runtime.last_steps = null;
       next.runtime.result_preview_data_url = '';
-      next.runtime.status_title = 'Cancelled';
-      next.runtime.status_detail = 'Temporary output was cleaned up.';
+      next.runtime.status_title = translate('queue.row.cancelled');
+      next.runtime.status_detail = translate('worker.detail.cancelledCleanup');
       break;
     case 'job_failed':
       removeSaving(next.runtime, eventJobId || snapshot.runtime.active_job_id);
@@ -968,14 +1053,14 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.job_steps = [];
       next.runtime.last_steps = null;
       next.runtime.result_preview_data_url = '';
-      next.runtime.status_title = 'Could not finish';
+      next.runtime.status_title = translate('statusBar.status.couldNotFinish');
       next.runtime.status_detail = workerEventError(data, 'errors.worker.unknown');
       break;
     case 'npu_preparing': {
       if (String(data.job_id ?? '') !== next.runtime.active_job_id) break;
       const modelId = String(data.model_id ?? '');
       const modelName = modelId ? modelDisplayName(next, modelId) : activeJobModelName(next);
-      next.runtime.status_detail = `Preparing ${modelName} for the NPU…`;
+      next.runtime.status_detail = translate('worker.detail.preparingNpu', { model: modelName });
       next.runtime.estimated_remaining_seconds = 0;
       next.runtime.hardware_note = '';
       break;
@@ -990,7 +1075,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       const formatted = formatEngineStatus(String(data.message ?? ''), next);
       if (formatted === null) break;
       next.runtime.status_detail = formatted;
-      if (formatted.endsWith('for the NPU…')) {
+      if (isNpuPreparingText(formatted)) {
         next.runtime.estimated_remaining_seconds = 0;
       }
       // The next progress tick replaces the detail line; the route note (a check, a GPU
@@ -1001,13 +1086,17 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       break;
     }
     case 'warning':
-      next.runtime.status_title = 'Warning';
-      next.runtime.status_detail = String(data.message ?? 'The engine reported a warning.');
+      next.runtime.status_title = translate('statusBar.status.warning');
+      next.runtime.status_detail = String(
+        data.message ?? translate('worker.detail.warningFallback'),
+      );
       break;
     case 'protocol_error':
       next.runtime.worker = 'failed';
-      next.runtime.status_title = 'Engine incompatible';
-      next.runtime.status_detail = String(data.message ?? 'Worker protocol mismatch.');
+      next.runtime.status_title = translate('statusBar.status.engineIncompatible');
+      next.runtime.status_detail = String(
+        data.message ?? translate('worker.detail.protocolMismatch'),
+      );
       break;
     case 'download-queued': {
       const modelId = String(data.model_id ?? '');

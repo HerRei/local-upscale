@@ -1,3 +1,5 @@
+import { translate, type MessageKey, type Translator } from './i18n';
+
 export type PromptCategory = 'reference' | 'restore' | 'light' | 'scene' | 'subject';
 
 export const PROMPT_CATEGORIES: { id: PromptCategory; label: string }[] = [
@@ -7,6 +9,20 @@ export const PROMPT_CATEGORIES: { id: PromptCategory; label: string }[] = [
   { id: 'subject', label: 'Subject' },
   { id: 'reference', label: 'Reference' },
 ];
+
+const CATEGORY_KEYS: Record<PromptCategory, MessageKey> = {
+  restore: 'statusBar.action.restore',
+  light: 'modelCatalog.variant.light',
+  scene: 'edit.prompts.category.scene',
+  subject: 'edit.prompts.category.subject',
+  reference: 'benchmark.tasks.reference',
+};
+
+export function promptCategories(
+  tr: Translator = translate,
+): { id: PromptCategory; label: string }[] {
+  return PROMPT_CATEGORIES.map((cat) => ({ id: cat.id, label: tr(CATEGORY_KEYS[cat.id]) }));
+}
 
 export interface PromptExample {
   title: string;
@@ -140,9 +156,121 @@ export const PROMPT_EXAMPLE_FAMILIES: string[] = [
   'kandinsky-5-i2i-lite',
 ];
 
-export function examplesFor(family: string | undefined, includeReferences = true): PromptExample[] {
+const EXAMPLE_KEYS: readonly {
+  category: PromptCategory;
+  titleKey: MessageKey;
+  promptKey: MessageKey;
+  noteKey?: MessageKey;
+}[] = [
+  {
+    category: 'restore',
+    titleKey: 'edit.prompts.example.scratchesDust.title',
+    promptKey: 'edit.prompts.example.scratchesDust.prompt',
+  },
+  {
+    category: 'restore',
+    titleKey: 'edit.prompts.example.removeObject.title',
+    promptKey: 'edit.prompts.example.removeObject.prompt',
+  },
+  {
+    category: 'restore',
+    titleKey: 'edit.prompts.example.removeGlare.title',
+    promptKey: 'edit.prompts.example.removeGlare.prompt',
+  },
+  {
+    category: 'light',
+    titleKey: 'edit.prompts.example.colouriseBw.title',
+    promptKey: 'edit.prompts.example.colouriseBw.prompt',
+    noteKey: 'edit.prompts.example.colouriseBw.note',
+  },
+  {
+    category: 'light',
+    titleKey: 'edit.prompts.example.goldenHour.title',
+    promptKey: 'edit.prompts.example.goldenHour.prompt',
+  },
+  {
+    category: 'light',
+    titleKey: 'edit.prompts.example.softenShadows.title',
+    promptKey: 'edit.prompts.example.softenShadows.prompt',
+  },
+  {
+    category: 'light',
+    titleKey: 'edit.prompts.example.filmLook.title',
+    promptKey: 'edit.prompts.example.filmLook.prompt',
+  },
+  {
+    category: 'scene',
+    titleKey: 'edit.prompts.example.replaceBg.title',
+    promptKey: 'edit.prompts.example.replaceBg.prompt',
+  },
+  {
+    category: 'scene',
+    titleKey: 'edit.prompts.example.portraitBlur.title',
+    promptKey: 'edit.prompts.example.portraitBlur.prompt',
+  },
+  {
+    category: 'scene',
+    titleKey: 'edit.prompts.example.replaceSky.title',
+    promptKey: 'edit.prompts.example.replaceSky.prompt',
+  },
+  {
+    category: 'scene',
+    titleKey: 'edit.prompts.example.seasonShift.title',
+    promptKey: 'edit.prompts.example.seasonShift.prompt',
+  },
+  {
+    category: 'subject',
+    titleKey: 'edit.prompts.example.changeClothing.title',
+    promptKey: 'edit.prompts.example.changeClothing.prompt',
+  },
+  {
+    category: 'subject',
+    titleKey: 'edit.prompts.example.naturalSmile.title',
+    promptKey: 'edit.prompts.example.naturalSmile.prompt',
+  },
+  {
+    category: 'subject',
+    titleKey: 'edit.prompts.example.productStudio.title',
+    promptKey: 'edit.prompts.example.productStudio.prompt',
+  },
+  {
+    category: 'reference',
+    titleKey: 'edit.prompts.example.skyFromImage2.title',
+    promptKey: 'edit.prompts.example.skyFromImage2.prompt',
+  },
+  {
+    category: 'reference',
+    titleKey: 'edit.prompts.example.wearIt.title',
+    promptKey: 'edit.prompts.example.wearIt.prompt',
+  },
+  {
+    category: 'reference',
+    titleKey: 'edit.prompts.example.placeObject.title',
+    promptKey: 'edit.prompts.example.placeObject.prompt',
+  },
+  {
+    category: 'reference',
+    titleKey: 'edit.prompts.example.borrowLook.title',
+    promptKey: 'edit.prompts.example.borrowLook.prompt',
+  },
+];
+
+export function promptExamplesList(tr: Translator = translate): PromptExample[] {
+  return EXAMPLE_KEYS.map((entry) => ({
+    title: tr(entry.titleKey),
+    category: entry.category,
+    prompt: tr(entry.promptKey),
+    ...(entry.noteKey ? { note: tr(entry.noteKey) } : {}),
+  }));
+}
+
+export function examplesFor(
+  family: string | undefined,
+  includeReferences = true,
+  tr: Translator = translate,
+): PromptExample[] {
   if (!family) return [];
-  return PROMPT_EXAMPLES.filter(
+  return promptExamplesList(tr).filter(
     (example) =>
       (includeReferences || example.category !== 'reference') &&
       (example.families ?? PROMPT_EXAMPLE_FAMILIES).includes(family),
@@ -212,6 +340,9 @@ export function keepForUndo(field: HTMLTextAreaElement, old: string): void {
   field.addEventListener('keydown', restore);
 }
 
-export function isExampleText(value: string): boolean {
-  return PROMPT_EXAMPLES.some((example) => splitSlot(example.prompt).text === value);
+export function isExampleText(value: string, tr: Translator = translate): boolean {
+  return (
+    PROMPT_EXAMPLES.some((example) => splitSlot(example.prompt).text === value) ||
+    promptExamplesList(tr).some((example) => splitSlot(example.prompt).text === value)
+  );
 }

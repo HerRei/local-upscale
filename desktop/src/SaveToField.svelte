@@ -1,5 +1,6 @@
 <script lang="ts">
   import HelpTip from './HelpTip.svelte';
+  import { t } from './lib/i18n';
   import type { UiSettings } from './lib/types';
 
   export let outputDirectory: string;
@@ -12,9 +13,9 @@
 <div class="save-to-field">
   <div class="field-row">
     <span class="label-with-tip">
-      <label for="save-to">Save to</label><HelpTip
-        label="Save to"
-        text="Next to each original puts every result in the folder of its photo or video. One folder collects all results in the folder below. Ask when I start opens a folder picker each time you start. Results get new names, existing files are never replaced, and originals stay untouched."
+      <label for="save-to">{$t('output.saveTo.label')}</label><HelpTip
+        label={$t('output.saveTo.label')}
+        text={$t('output.saveTo.tip')}
       />
     </span>
     <select
@@ -26,9 +27,9 @@
           output_location: event.currentTarget.value as UiSettings['output_location'],
         })}
     >
-      <option value="beside">Next to each original</option>
-      <option value="folder">One folder</option>
-      <option value="ask">Ask when I start</option>
+      <option value="beside">{$t('output.saveTo.beside')}</option>
+      <option value="folder">{$t('output.saveTo.folder')}</option>
+      <option value="ask">{$t('output.saveTo.ask')}</option>
     </select>
   </div>
   {#if (settings.output_location ?? 'folder') === 'folder'}
@@ -37,13 +38,17 @@
         type="button"
         class="directory-hit"
         {disabled}
-        aria-label={`Save to ${outputDirectory || 'Choose an output folder'}`}
+        aria-label={$t('output.saveTo.folderAria', {
+          folder: outputDirectory || $t('output.saveTo.chooseFolder'),
+        })}
         on:click={chooseOutput}
       ></button>
       <div class="directory-text">
-        <span class="directory-path">{outputDirectory || 'Choose an output folder'}</span>
+        <span class="directory-path">
+          {outputDirectory || $t('output.saveTo.chooseFolder')}
+        </span>
       </div>
-      <b>Choose…</b>
+      <b>{$t('common.chooseEllipsis')}</b>
     </div>
   {/if}
 </div>

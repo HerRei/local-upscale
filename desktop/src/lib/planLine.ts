@@ -1,5 +1,6 @@
 import { lowLightName, lowLightStrength, strengthLabel, strengthOf } from './fixRows';
-import { formatNumber, translate, type Translator } from './i18n';
+import { formatList, formatNumber, translate, type Translator } from './i18n';
+import { stepLabel } from './modelCopy';
 import { creativityNote } from './photoBundles';
 import { activeStepStages, type PlanStage } from './plan';
 import { STEPS, type StepDefinition } from './steps';
@@ -99,7 +100,7 @@ function stageStepName(
       const strength = amounts
         ? strengthOf(settings.fix_stages?.find((entry) => entry.fix === stage.fix))
         : 1;
-      return strength < 1 ? `${name} (${strengthLabel(strength).toLowerCase()})` : name;
+      return strength < 1 ? `${name} (${strengthLabel(strength, tr).toLowerCase()})` : name;
     }
     return stage.label;
   }
@@ -141,17 +142,17 @@ function stageStepName(
   }
   if (stage.kind === 'audio_denoise') return tr('modelCatalog.step.audioNoise');
   if (stage.kind === 'remove_background') return tr('modelCatalog.step.background');
-  if (stage.kind === 'deinterlace') return deinterlaceName(scanChoice(settings), fps);
+  if (stage.kind === 'deinterlace') return deinterlaceName(scanChoice(settings), fps, tr);
   if (stage.kind === 'stabilise') return tr('modelCatalog.step.stabilise');
   if (stage.kind === 'analog_cleanup') return tr('modelCatalog.step.analogCleanup');
   if (stage.kind === 'repair') return tr('modelCatalog.step.repair');
   if (stage.kind === 'dereflect') return tr('modelCatalog.step.dereflect');
   if (stage.kind === 'lowlight') {
     return amounts
-      ? lowLightName(lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')))
+      ? lowLightName(lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')), tr)
       : tr('modelCatalog.step.lowlight');
   }
-  return stage.label;
+  return stepLabel(stage.kind, tr) || stage.label;
 }
 
 /**
@@ -211,15 +212,16 @@ export function unpaintedStepsNote(
   usingTemporalVideo: boolean,
   maskedSteps: readonly string[],
   steps: readonly StepDefinition[] = STEPS,
+  tr: Translator = translate,
 ): string {
   const names = activeStepStages(settings, usingTemporalVideo, steps)
     .filter(({ step }) => step.requires_mask && !maskedSteps.includes(step.id))
-    .map(({ step }) => step.label);
+    .map(({ step }) => stepLabel(step.id, tr) || step.label);
   if (names.length === 0) return '';
   if (names.length === 1) {
-    return `${names[0]} needs a painted area and is skipped without one.`;
+    return tr('plan.unpaintedOne', { name: names[0] });
   }
-  return `${names.join(' and ')} need a painted area and are skipped without one.`;
+  return tr('plan.unpaintedMany', { names: formatList(names) });
 }
 
 /**
@@ -228,6 +230,7 @@ export function unpaintedStepsNote(
  */
 export function multiFramePhotoNote(
   media: Pick<MediaItem, 'kind' | 'name' | 'frame_count' | 'probe_status'> | undefined,
+  tr: Translator = translate,
 ): string {
   if (
     !media ||
@@ -237,5 +240,5 @@ export function multiFramePhotoNote(
   ) {
     return '';
   }
-  return `${media.name} has ${media.frame_count} frames or pages; only the first one is used.`;
+  return tr('plan.multiFramePhoto', { name: media.name, count: media.frame_count });
 }

@@ -2,6 +2,7 @@ import type { DownloadLine } from './downloadSummary';
 import type { EngineOffer } from './engines';
 import { formatBytes } from './format';
 import { cpuHint } from './hardwareRoutes';
+import { translate, type Translator } from './i18n';
 import type { PlanState } from './jobPlanClient';
 import type { FfmpegPlatform } from './platform';
 import type { AppSnapshot, JobRecord, MediaItem, UiSettings } from './types';
@@ -97,9 +98,12 @@ export function upscaleAt2xFixOffered({
   return failedJob?.error_code === 'memory_at_start' || SIZE_OR_MEMORY_FAILURE.test(lastFailureRaw);
 }
 
-export function formattedHardwareNote({ snapshot }: { snapshot: AppSnapshot }) {
+export function formattedHardwareNote(
+  { snapshot }: { snapshot: AppSnapshot },
+  tr: Translator = translate,
+) {
   return snapshot.runtime.active_job_id && snapshot.runtime.hardware_note
-    ? (formatEngineStatus(snapshot.runtime.hardware_note, snapshot) ?? '')
+    ? (formatEngineStatus(snapshot.runtime.hardware_note, snapshot, tr) ?? '')
     : '';
 }
 
@@ -123,29 +127,32 @@ export function cudaUnavailableReason({
   return snapshot.engines?.recommendation.cuda_unavailable_reason;
 }
 
-export function hardwareHint({
-  snapshot,
-  activeDownload,
-  preparing,
-  booting,
-  lastFailure,
-  downloadFailureLine,
-  cudaUnavailableReason,
-  engineOffer,
-  settings,
-  platform,
-}: {
-  snapshot: Pick<AppSnapshot, 'runtime' | 'capabilities' | 'gpu_download_notice' | 'build'>;
-  activeDownload: string;
-  preparing: boolean;
-  booting: boolean;
-  lastFailure: string;
-  downloadFailureLine: { title: string } | null;
-  cudaUnavailableReason: string | null | undefined;
-  engineOffer: Pick<EngineOffer, 'backend'> | null;
-  settings: Pick<UiSettings, 'task' | 'device_id'>;
-  platform: FfmpegPlatform;
-}) {
+export function hardwareHint(
+  {
+    snapshot,
+    activeDownload,
+    preparing,
+    booting,
+    lastFailure,
+    downloadFailureLine,
+    cudaUnavailableReason,
+    engineOffer,
+    settings,
+    platform,
+  }: {
+    snapshot: Pick<AppSnapshot, 'runtime' | 'capabilities' | 'gpu_download_notice' | 'build'>;
+    activeDownload: string;
+    preparing: boolean;
+    booting: boolean;
+    lastFailure: string;
+    downloadFailureLine: { title: string } | null;
+    cudaUnavailableReason: string | null | undefined;
+    engineOffer: Pick<EngineOffer, 'backend'> | null;
+    settings: Pick<UiSettings, 'task' | 'device_id'>;
+    platform: FfmpegPlatform;
+  },
+  tr: Translator = translate,
+) {
   return snapshot.runtime.worker === 'ready' &&
     !snapshot.runtime.active_job_id &&
     !activeDownload &&
@@ -153,7 +160,8 @@ export function hardwareHint({
     !booting &&
     !lastFailure &&
     !downloadFailureLine &&
-    snapshot.runtime.status_title !== 'Warning'
+    snapshot.runtime.status_title !== 'Warning' &&
+    snapshot.runtime.status_title !== tr('statusBar.status.warning')
     ? cudaUnavailableReason
       ? engineOffer || snapshot.gpu_download_notice
         ? null
@@ -168,103 +176,126 @@ export function unreadyMedia({ media }: { media: readonly MediaItem[] }) {
   return media.find((media) => media.probe_status !== 'ready');
 }
 
-export function preparingNote({ media }: { media: ProbeMedia }) {
+export function preparingNote({ media }: { media: ProbeMedia }, tr: Translator = translate) {
   return media.probe_status === 'failed'
-    ? `“${media.name}” cannot be processed: ${media.error}`
-    : `Preparing preview… Wait for “${media.name}” before starting.`;
+    ? tr('startReasons.preparingFailed', { name: media.name, error: media.error })
+    : tr('startReasons.preparingWait', { name: media.name });
 }
 
-export function incompatibleNote({
-  settings,
-  taskMedia,
-  snapshot,
-  queueableMedia,
-}: {
-  settings: Pick<UiSettings, 'task'>;
-  taskMedia: readonly MediaItem[];
-  snapshot: Pick<AppSnapshot, 'media'>;
-  queueableMedia: readonly MediaItem[];
-}) {
+export function incompatibleNote(
+  {
+    settings,
+    taskMedia,
+    snapshot,
+    queueableMedia,
+  }: {
+    settings: Pick<UiSettings, 'task'>;
+    taskMedia: readonly MediaItem[];
+    snapshot: Pick<AppSnapshot, 'media'>;
+    queueableMedia: readonly MediaItem[];
+  },
+  tr: Translator = translate,
+) {
   return settings.task && taskMedia.length < snapshot.media.length
-    ? `${queueableMedia.length} ${settings.task === 'video' ? 'video' : 'image'} item${queueableMedia.length === 1 ? '' : 's'} can be queued with this setup; select the other media type to configure it separately.`
+    ? tr(
+        settings.task === 'video'
+          ? 'startReasons.incompatibleVideos'
+          : 'startReasons.incompatibleImages',
+        { count: queueableMedia.length },
+      )
     : '';
 }
 
-export function scopeHint({
-  unreadyMedia,
-  settings,
-  queueableMedia,
-  runnableMedia,
-  incompatibleNote,
-  selectedMedia,
-  mediaMatchesTask,
-}: {
-  unreadyMedia: ProbeMedia | undefined;
-  settings: Pick<UiSettings, 'task' | 'batch_mode'>;
-  queueableMedia: readonly MediaItem[];
-  runnableMedia: readonly MediaItem[];
-  incompatibleNote: string;
-  selectedMedia: ProbeMedia | undefined;
-  mediaMatchesTask: boolean;
-}) {
+export function scopeHint(
+  {
+    unreadyMedia,
+    settings,
+    queueableMedia,
+    runnableMedia,
+    incompatibleNote,
+    selectedMedia,
+    mediaMatchesTask,
+  }: {
+    unreadyMedia: ProbeMedia | undefined;
+    settings: Pick<UiSettings, 'task' | 'batch_mode'>;
+    queueableMedia: readonly MediaItem[];
+    runnableMedia: readonly MediaItem[];
+    incompatibleNote: string;
+    selectedMedia: ProbeMedia | undefined;
+    mediaMatchesTask: boolean;
+  },
+  tr: Translator = translate,
+) {
   return unreadyMedia
-    ? preparingNote({ media: unreadyMedia })
+    ? preparingNote({ media: unreadyMedia }, tr)
     : settings.batch_mode
       ? queueableMedia.length === 0 && runnableMedia.length > 0
-        ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+        ? tr('startReasons.allAlreadyQueued', { count: runnableMedia.length })
         : incompatibleNote
       : selectedMedia && !mediaMatchesTask
-        ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
+        ? tr('startReasons.mismatch', {
+            name: selectedMedia.name,
+            task: settings.task || tr('startReasons.theChosenTask'),
+          })
         : '';
 }
 
-export function mismatchNote({
-  selectedMedia,
-  mediaMatchesTask,
-  settings,
-}: {
-  selectedMedia: ProbeMedia | undefined;
-  mediaMatchesTask: boolean;
-  settings: Pick<UiSettings, 'task'>;
-}) {
+export function mismatchNote(
+  {
+    selectedMedia,
+    mediaMatchesTask,
+    settings,
+  }: {
+    selectedMedia: ProbeMedia | undefined;
+    mediaMatchesTask: boolean;
+    settings: Pick<UiSettings, 'task'>;
+  },
+  tr: Translator = translate,
+) {
   return selectedMedia && !mediaMatchesTask
-    ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
+    ? tr('startReasons.mismatch', {
+        name: selectedMedia.name,
+        task: settings.task || tr('startReasons.theChosenTask'),
+      })
     : '';
 }
 
-export function singleHint({
-  planState,
-  sizeProblemQueue,
-  removeProblemQueue = '',
-  hasNothingToRun,
-  nothingToRunReason,
-  anyDownloadBlockingStart,
-  snapshot,
-  unreadyMedia,
-  mismatchNote,
-  queueableMedia,
-  runnableMedia,
-  canStart,
-  canPrepare,
-  incompatibleNote,
-}: {
-  planState: PlanState;
-  sizeProblemQueue: string;
-  removeProblemQueue?: string;
-  hasNothingToRun: boolean;
-  nothingToRunReason: string;
-  anyDownloadBlockingStart: boolean;
-  snapshot: Pick<AppSnapshot, 'media'>;
-  unreadyMedia: ProbeMedia | undefined;
-  mismatchNote: string;
-  queueableMedia: readonly MediaItem[];
-  runnableMedia: readonly MediaItem[];
-  canStart: boolean;
-  canPrepare: boolean;
-  incompatibleNote: string;
-}) {
+export function singleHint(
+  {
+    planState,
+    sizeProblemQueue,
+    removeProblemQueue = '',
+    hasNothingToRun,
+    nothingToRunReason,
+    anyDownloadBlockingStart,
+    snapshot,
+    unreadyMedia,
+    mismatchNote,
+    queueableMedia,
+    runnableMedia,
+    canStart,
+    canPrepare,
+    incompatibleNote,
+  }: {
+    planState: PlanState;
+    sizeProblemQueue: string;
+    removeProblemQueue?: string;
+    hasNothingToRun: boolean;
+    nothingToRunReason: string;
+    anyDownloadBlockingStart: boolean;
+    snapshot: Pick<AppSnapshot, 'media'>;
+    unreadyMedia: ProbeMedia | undefined;
+    mismatchNote: string;
+    queueableMedia: readonly MediaItem[];
+    runnableMedia: readonly MediaItem[];
+    canStart: boolean;
+    canPrepare: boolean;
+    incompatibleNote: string;
+  },
+  tr: Translator = translate,
+) {
   return planState.status === 'error'
-    ? 'Could not work out the plan. Try again.'
+    ? tr('startReasons.planError')
     : sizeProblemQueue
       ? sizeProblemQueue
       : removeProblemQueue
@@ -272,74 +303,80 @@ export function singleHint({
         : hasNothingToRun
           ? nothingToRunReason
           : anyDownloadBlockingStart
-            ? 'Wait for the download to finish.'
+            ? tr('startReasons.waitDownload')
             : snapshot.media.length < 2
               ? ''
               : unreadyMedia
-                ? preparingNote({ media: unreadyMedia })
+                ? preparingNote({ media: unreadyMedia }, tr)
                 : mismatchNote ||
                   (queueableMedia.length === 0 && runnableMedia.length > 0
-                    ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+                    ? tr('startReasons.allAlreadyQueued', { count: runnableMedia.length })
                     : canStart || canPrepare
                       ? incompatibleNote
                       : '');
 }
 
-export function oneTitle({
-  planState,
-  anyDownloadBlockingStart,
-  sizeProblemOne,
-  removeProblemOne = '',
-  oneUnready,
-  hasNothingToRun,
-  nothingToRunReason,
-  mismatchNote,
-  canPrepareOne,
-  downloads,
-}: {
-  planState: PlanState;
-  anyDownloadBlockingStart: boolean;
-  sizeProblemOne: string;
-  removeProblemOne?: string;
-  oneUnready: ProbeMedia | undefined;
-  hasNothingToRun: boolean;
-  nothingToRunReason: string;
-  mismatchNote: string;
-  canPrepareOne: boolean;
-  downloads: { bytes: number };
-}) {
+export function oneTitle(
+  {
+    planState,
+    anyDownloadBlockingStart,
+    sizeProblemOne,
+    removeProblemOne = '',
+    oneUnready,
+    hasNothingToRun,
+    nothingToRunReason,
+    mismatchNote,
+    canPrepareOne,
+    downloads,
+  }: {
+    planState: PlanState;
+    anyDownloadBlockingStart: boolean;
+    sizeProblemOne: string;
+    removeProblemOne?: string;
+    oneUnready: ProbeMedia | undefined;
+    hasNothingToRun: boolean;
+    nothingToRunReason: string;
+    mismatchNote: string;
+    canPrepareOne: boolean;
+    downloads: { bytes: number };
+  },
+  tr: Translator = translate,
+) {
   return planState.status === 'error'
-    ? 'Could not work out the plan. Try again.'
+    ? tr('startReasons.planError')
     : anyDownloadBlockingStart
-      ? 'Wait for the download to finish.'
+      ? tr('startReasons.waitDownload')
       : sizeProblemOne
         ? sizeProblemOne
         : removeProblemOne
           ? removeProblemOne
           : oneUnready
-            ? preparingNote({ media: oneUnready })
+            ? preparingNote({ media: oneUnready }, tr)
             : hasNothingToRun
               ? nothingToRunReason
               : mismatchNote ||
-                (canPrepareOne ? `Downloads ${formatBytes(downloads.bytes)} first.` : '');
+                (canPrepareOne
+                  ? tr('startReasons.downloadsFirst', { size: formatBytes(downloads.bytes) })
+                  : '');
 }
 
-export function skippedUnreadableNote({
-  snapshot,
-  unreadableTaskMedia,
-  queueableMedia,
-}: {
-  snapshot: Pick<AppSnapshot, 'media' | 'runtime'>;
-  unreadableTaskMedia: readonly MediaItem[];
-  queueableMedia: readonly MediaItem[];
-}) {
+export function skippedUnreadableNote(
+  {
+    snapshot,
+    unreadableTaskMedia,
+    queueableMedia,
+  }: {
+    snapshot: Pick<AppSnapshot, 'media' | 'runtime'>;
+    unreadableTaskMedia: readonly MediaItem[];
+    queueableMedia: readonly MediaItem[];
+  },
+  tr: Translator = translate,
+) {
   return snapshot.media.length > 1 &&
     !snapshot.runtime.active_job_id &&
     unreadableTaskMedia.length > 0 &&
     queueableMedia.length > 0
-    ? unreadableTaskMedia.length === 1
-      ? "1 file can't be read and is skipped."
-      : `${unreadableTaskMedia.length} files can't be read and are skipped.`
+    ? tr('startReasons.skippedUnreadable', { count: unreadableTaskMedia.length })
     : '';
 }
 
@@ -347,49 +384,52 @@ export function hasReadableTaskMedia({ taskMedia }: { taskMedia: readonly MediaI
   return taskMedia.some((media) => media.probe_status !== 'failed');
 }
 
-export function allTitle({
-  planState,
-  anyDownloadBlockingStart,
-  sizeProblemAll,
-  removeProblemAll = '',
-  allUnready,
-  queueHasNothingToRun,
-  hasReadableTaskMedia,
-  nothingToRunReason,
-  queueableMedia,
-  unreadableTaskMedia,
-  canStartAll,
-  canPrepareAll,
-  skippedUnreadableNote,
-  incompatibleNote,
-  settings,
-  runnableMedia,
-  editPaintedCount,
-  ownSettingsCount,
-  batchSkippedNote = '',
-}: {
-  planState: PlanState;
-  anyDownloadBlockingStart: boolean;
-  sizeProblemAll: string;
-  removeProblemAll?: string;
-  allUnready: ProbeMedia | undefined;
-  queueHasNothingToRun: boolean;
-  hasReadableTaskMedia: boolean;
-  nothingToRunReason: string;
-  queueableMedia: readonly MediaItem[];
-  unreadableTaskMedia: readonly MediaItem[];
-  canStartAll: boolean;
-  canPrepareAll: boolean;
-  skippedUnreadableNote: string;
-  incompatibleNote: string;
-  settings: Pick<UiSettings, 'task' | 'edit_seed'>;
-  runnableMedia: readonly MediaItem[];
-  editPaintedCount?: number;
-  /** Count of queued items keeping their own Enhance settings (W-25). */
-  ownSettingsCount?: number;
-  /** Note naming files Start will leave out (e.g. format size limit, W-26 L73). */
-  batchSkippedNote?: string;
-}) {
+export function allTitle(
+  {
+    planState,
+    anyDownloadBlockingStart,
+    sizeProblemAll,
+    removeProblemAll = '',
+    allUnready,
+    queueHasNothingToRun,
+    hasReadableTaskMedia,
+    nothingToRunReason,
+    queueableMedia,
+    unreadableTaskMedia,
+    canStartAll,
+    canPrepareAll,
+    skippedUnreadableNote,
+    incompatibleNote,
+    settings,
+    runnableMedia,
+    editPaintedCount,
+    ownSettingsCount,
+    batchSkippedNote = '',
+  }: {
+    planState: PlanState;
+    anyDownloadBlockingStart: boolean;
+    sizeProblemAll: string;
+    removeProblemAll?: string;
+    allUnready: ProbeMedia | undefined;
+    queueHasNothingToRun: boolean;
+    hasReadableTaskMedia: boolean;
+    nothingToRunReason: string;
+    queueableMedia: readonly MediaItem[];
+    unreadableTaskMedia: readonly MediaItem[];
+    canStartAll: boolean;
+    canPrepareAll: boolean;
+    skippedUnreadableNote: string;
+    incompatibleNote: string;
+    settings: Pick<UiSettings, 'task' | 'edit_seed'>;
+    runnableMedia: readonly MediaItem[];
+    editPaintedCount?: number;
+    /** Count of queued items keeping their own Enhance settings (W-25). */
+    ownSettingsCount?: number;
+    /** Note naming files Start will leave out (e.g. format size limit, W-26 L73). */
+    batchSkippedNote?: string;
+  },
+  tr: Translator = translate,
+) {
   const painted =
     editPaintedCount ?? queueableMedia.filter((media) => (media.step_areas?.edit ?? 0) > 0).length;
   const ownCount =
@@ -399,151 +439,179 @@ export function allTitle({
       : 0);
   const ownNote =
     settings.task !== 'edit' && ownCount > 0 && queueableMedia.length > 0
-      ? `${ownCount} of ${queueableMedia.length} have their own settings.`
+      ? tr('startReasons.ownSettingsCount', { own: ownCount, total: queueableMedia.length })
       : '';
-  const readyBase =
-    batchSkippedNote ||
-    skippedUnreadableNote ||
-    incompatibleNote ||
-    (settings.task === 'edit'
-      ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.${painted > 0 ? ` ${painted} of them have a painted area and change only there.` : ''}`
-      : '');
+  const editPaintedNote =
+    painted > 0 ? tr('startReasons.editBatchPainted', { count: painted }) : '';
+  const editBatchTitle =
+    settings.task === 'edit'
+      ? [
+          tr('startReasons.editBatchTitle', {
+            count: queueableMedia.length,
+            seed: settings.edit_seed,
+          }),
+          editPaintedNote,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : '';
+  const readyBase = batchSkippedNote || skippedUnreadableNote || incompatibleNote || editBatchTitle;
   const readyTitle = [readyBase, ownNote].filter(Boolean).join(' ');
   return planState.status === 'error'
-    ? 'Could not work out the plan. Try again.'
+    ? tr('startReasons.planError')
     : anyDownloadBlockingStart
-      ? 'Wait for the download to finish.'
+      ? tr('startReasons.waitDownload')
       : sizeProblemAll
         ? sizeProblemAll
         : removeProblemAll
           ? removeProblemAll
           : allUnready
-            ? preparingNote({ media: allUnready })
+            ? preparingNote({ media: allUnready }, tr)
             : queueHasNothingToRun && hasReadableTaskMedia
               ? nothingToRunReason
               : !queueableMedia.length && unreadableTaskMedia.length
-                ? preparingNote({ media: unreadableTaskMedia[0] })
+                ? preparingNote({ media: unreadableTaskMedia[0] }, tr)
                 : queueHasNothingToRun
                   ? nothingToRunReason
                   : canStartAll || canPrepareAll
                     ? readyTitle
                     : queueableMedia.length === 0 && runnableMedia.length > 0
-                      ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+                      ? tr('startReasons.allAlreadyQueued', { count: runnableMedia.length })
                       : '';
 }
 
-export function allPhrase({
-  startVerb,
-  queueableMedia,
-  settings,
-}: {
-  startVerb: string;
-  queueableMedia: readonly MediaItem[];
-  settings: Pick<UiSettings, 'task'>;
-}) {
+export function allPhrase(
+  {
+    startVerb,
+    queueableMedia,
+    settings,
+  }: {
+    startVerb: string;
+    queueableMedia: readonly MediaItem[];
+    settings: Pick<UiSettings, 'task'>;
+  },
+  tr: Translator = translate,
+) {
+  const count = queueableMedia.length;
   const verb = startVerb === 'start video' ? 'upscale' : startVerb;
   void settings;
-  return `${verb} all ${queueableMedia.length}`;
+  if (verb === 'edit' || verb === tr('startReasons.verbEdit')) {
+    return tr('startReasons.allPhraseEdit', { count });
+  }
+  if (verb === 'restore' || verb === tr('startReasons.verbRestore')) {
+    return tr('startReasons.allPhraseRestore', { count });
+  }
+  if (verb === 'upscale' || verb === tr('startReasons.verbUpscale')) {
+    return tr('startReasons.allPhraseUpscale', { count });
+  }
+  return `${verb} all ${count}`;
 }
 
-export function lockReason({ cancelling }: { cancelling: boolean }) {
-  return cancelling
-    ? 'Stopping your queue… Controls unlock when processing has stopped and temporary output is removed.'
-    : 'Finish or cancel the run to change settings.';
+export function lockReason({ cancelling }: { cancelling: boolean }, tr: Translator = translate) {
+  return cancelling ? tr('startReasons.lockStopping') : tr('shell.enhance.lockedTitle');
 }
 
-export function headBlockReason({
-  snapshot,
-  movingModels,
-  anyDownloadBlockingStart,
-  planState,
-  settings,
-}: {
-  snapshot: Pick<AppSnapshot, 'runtime'>;
-  movingModels: boolean;
-  anyDownloadBlockingStart: boolean;
-  planState: PlanState;
-  settings: Pick<UiSettings, 'task'>;
-}) {
+export function headBlockReason(
+  {
+    snapshot,
+    movingModels,
+    anyDownloadBlockingStart,
+    planState,
+    settings,
+  }: {
+    snapshot: Pick<AppSnapshot, 'runtime'>;
+    movingModels: boolean;
+    anyDownloadBlockingStart: boolean;
+    planState: PlanState;
+    settings: Pick<UiSettings, 'task'>;
+  },
+  tr: Translator = translate,
+) {
   return snapshot.runtime.active_job_id
-    ? 'Wait for the current job to finish.'
+    ? tr('startReasons.waitCurrentJob')
     : movingModels
-      ? 'Wait for models to finish moving.'
+      ? tr('startReasons.waitMovingModels')
       : anyDownloadBlockingStart
-        ? 'Wait for the download to finish.'
+        ? tr('startReasons.waitDownload')
         : planState.status === 'error'
-          ? 'Could not work out the plan. Try again.'
+          ? tr('startReasons.planError')
           : planState.status === 'loading' && planState.first
-            ? 'Working out the plan…'
+            ? tr('enhance.panel.plan.workingOut')
             : snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
-              ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
+              ? snapshot.runtime.status_detail?.trim() || tr('startReasons.engineCouldNotStart')
               : !settings.task
-                ? 'Choose a task before starting.'
+                ? tr('startReasons.chooseTask')
                 : '';
 }
 
-export function tailBlockReason({
-  editBlockReason,
-  editReferenceReason,
-  videoFormatBlockReason,
-  settings,
-  editInstructionReady,
-  modelReady,
-  fixesReady,
-  interpolationReady,
-  stepsReady,
-}: {
-  editBlockReason: string;
-  editReferenceReason: string;
-  videoFormatBlockReason: string;
-  settings: Pick<UiSettings, 'task'>;
-  editInstructionReady: boolean;
-  modelReady: boolean;
-  fixesReady: boolean;
-  interpolationReady: boolean;
-  stepsReady: boolean;
-}) {
+export function tailBlockReason(
+  {
+    editBlockReason,
+    editReferenceReason,
+    videoFormatBlockReason,
+    settings,
+    editInstructionReady,
+    modelReady,
+    fixesReady,
+    interpolationReady,
+    stepsReady,
+  }: {
+    editBlockReason: string;
+    editReferenceReason: string;
+    videoFormatBlockReason: string;
+    settings: Pick<UiSettings, 'task'>;
+    editInstructionReady: boolean;
+    modelReady: boolean;
+    fixesReady: boolean;
+    interpolationReady: boolean;
+    stepsReady: boolean;
+  },
+  tr: Translator = translate,
+) {
   return (
     editBlockReason ||
     editReferenceReason ||
     videoFormatBlockReason ||
     (settings.task === 'edit' && !editInstructionReady
-      ? 'Write what to change first.'
+      ? tr('startReasons.writePromptFirst')
       : !modelReady || !fixesReady || !interpolationReady || !stepsReady
-        ? 'Choose or download the required models before starting.'
-        : 'The current settings are not ready to start.')
+        ? tr('startReasons.chooseModels')
+        : tr('startReasons.notReady'))
   );
 }
 
-export function startBlockReason({
-  headBlockReason,
-  queueSelection,
-  hasNothingToRun,
-  settings,
-  hasReadableTaskMedia,
-  selectedMedia,
-  nothingToRunReason,
-  unreadableTaskMedia,
-  unreadyMedia,
-  scopeHint,
-  sizeProblemQueue,
-  removeProblemQueue = '',
-  tailBlockReason,
-}: {
-  headBlockReason: string;
-  queueSelection: readonly MediaItem[];
-  hasNothingToRun: boolean;
-  settings: Pick<UiSettings, 'batch_mode'>;
-  hasReadableTaskMedia: boolean;
-  selectedMedia: ProbeMedia | undefined;
-  nothingToRunReason: string;
-  unreadableTaskMedia: readonly MediaItem[];
-  unreadyMedia: ProbeMedia | undefined;
-  scopeHint: string;
-  sizeProblemQueue: string;
-  removeProblemQueue?: string;
-  tailBlockReason: string;
-}) {
+export function startBlockReason(
+  {
+    headBlockReason,
+    queueSelection,
+    hasNothingToRun,
+    settings,
+    hasReadableTaskMedia,
+    selectedMedia,
+    nothingToRunReason,
+    unreadableTaskMedia,
+    unreadyMedia,
+    scopeHint,
+    sizeProblemQueue,
+    removeProblemQueue = '',
+    tailBlockReason,
+  }: {
+    headBlockReason: string;
+    queueSelection: readonly MediaItem[];
+    hasNothingToRun: boolean;
+    settings: Pick<UiSettings, 'batch_mode'>;
+    hasReadableTaskMedia: boolean;
+    selectedMedia: ProbeMedia | undefined;
+    nothingToRunReason: string;
+    unreadableTaskMedia: readonly MediaItem[];
+    unreadyMedia: ProbeMedia | undefined;
+    scopeHint: string;
+    sizeProblemQueue: string;
+    removeProblemQueue?: string;
+    tailBlockReason: string;
+  },
+  tr: Translator = translate,
+) {
   return (
     headBlockReason ||
     (!queueSelection.length
@@ -551,8 +619,8 @@ export function startBlockReason({
         (settings.batch_mode ? hasReadableTaskMedia : selectedMedia?.probe_status !== 'failed')
         ? nothingToRunReason
         : unreadableTaskMedia.length
-          ? preparingNote({ media: unreadableTaskMedia[0] })
-          : 'Select a compatible item before starting.'
+          ? preparingNote({ media: unreadableTaskMedia[0] }, tr)
+          : tr('startReasons.selectCompatible')
       : unreadyMedia
         ? scopeHint
         : sizeProblemQueue ||
@@ -561,41 +629,44 @@ export function startBlockReason({
   );
 }
 
-export function allBlockReason({
-  headBlockReason,
-  queueableMedia,
-  queueHasNothingToRun,
-  hasReadableTaskMedia,
-  nothingToRunReason,
-  unreadableTaskMedia,
-  allUnready,
-  sizeProblemAll,
-  removeProblemAll = '',
-  tailBlockReason,
-}: {
-  headBlockReason: string;
-  queueableMedia: readonly MediaItem[];
-  queueHasNothingToRun: boolean;
-  hasReadableTaskMedia: boolean;
-  nothingToRunReason: string;
-  unreadableTaskMedia: readonly MediaItem[];
-  allUnready: ProbeMedia | undefined;
-  sizeProblemAll: string;
-  removeProblemAll?: string;
-  tailBlockReason: string;
-}) {
+export function allBlockReason(
+  {
+    headBlockReason,
+    queueableMedia,
+    queueHasNothingToRun,
+    hasReadableTaskMedia,
+    nothingToRunReason,
+    unreadableTaskMedia,
+    allUnready,
+    sizeProblemAll,
+    removeProblemAll = '',
+    tailBlockReason,
+  }: {
+    headBlockReason: string;
+    queueableMedia: readonly MediaItem[];
+    queueHasNothingToRun: boolean;
+    hasReadableTaskMedia: boolean;
+    nothingToRunReason: string;
+    unreadableTaskMedia: readonly MediaItem[];
+    allUnready: ProbeMedia | undefined;
+    sizeProblemAll: string;
+    removeProblemAll?: string;
+    tailBlockReason: string;
+  },
+  tr: Translator = translate,
+) {
   return (
     headBlockReason ||
     (!queueableMedia.length
       ? queueHasNothingToRun && hasReadableTaskMedia
         ? nothingToRunReason
         : unreadableTaskMedia.length
-          ? preparingNote({ media: unreadableTaskMedia[0] })
+          ? preparingNote({ media: unreadableTaskMedia[0] }, tr)
           : queueHasNothingToRun
             ? nothingToRunReason
-            : 'Select a compatible item before starting.'
+            : tr('startReasons.selectCompatible')
       : allUnready
-        ? preparingNote({ media: allUnready })
+        ? preparingNote({ media: allUnready }, tr)
         : sizeProblemAll ||
           removeProblemAll ||
           (queueHasNothingToRun ? nothingToRunReason : tailBlockReason))

@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { translate, type Translator } from './i18n';
 import type { SpeedProbeProgress } from './types';
 
 /** The host runs one probe at a time; remember which control started it. */
@@ -11,10 +12,15 @@ export const measurementOutcome = writable<{ scope: string; progress: SpeedProbe
 export function partialMeasurement(
   progress: SpeedProbeProgress | undefined,
   name: (id: string) => string,
+  tr: Translator = translate,
 ): string {
   if (!progress || progress.state !== 'done') return '';
   const missing = progress.items.find((item) => item.state === 'missing');
   if (!missing) return '';
   const measured = progress.items.filter((item) => item.state === 'measured').length;
-  return `${measured} of ${progress.items.length} models measured today. ${name(missing.model_id)} is not downloaded, so its time stays an estimate.`;
+  return tr('estimate.improve.partialTooltip', {
+    measured,
+    total: progress.items.length,
+    model: name(missing.model_id),
+  });
 }

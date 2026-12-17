@@ -7,10 +7,11 @@
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
   import * as api from './lib/api';
+  import { t } from './lib/i18n';
   import {
     DEFAULT_NAME_PATTERN,
-    NAME_PARTS,
     insertPart,
+    nameParts,
     removePart,
     usedParts,
     type NamePartKey,
@@ -22,10 +23,7 @@
   export let mediaId: string | null = null;
   export let disabled = false;
 
-  const NAME_TIP =
-    "The file name each result gets. Automatic adds what was done to the photo's name, as in Cliffs_upscaled_4x.png.\n\n" +
-    "Change… builds your own name from parts: the photo's name, the task, the scale, the model, the date and, for edits, the seed. What you type between the parts is kept.\n\n" +
-    'A name that is already taken gets a number at the end. Nothing is ever replaced.';
+  $: parts = nameParts($t);
 
   const exampleId = `name-example-${++nextExampleId}`;
 
@@ -200,33 +198,41 @@
       type="button"
       class="directory-hit"
       {disabled}
-      aria-label={`Name: ${closedExample || 'Automatic'}. Change`}
+      aria-label={$t('output.name.changeAria', {
+        example: closedExample || $t('settings.general.previewPatch.auto'),
+      })}
       on:click={openEditor}
     ></button>
     <div class="directory-text">
       <span class="label-with-tip">
-        <small>Name</small><HelpTip label="Name" text={NAME_TIP} />{#if savedPattern}<span
-            class="name-mode"
-          >
-            Custom
+        <small>{$t('output.name.label')}</small><HelpTip
+          label={$t('output.name.label')}
+          text={$t('output.name.tip')}
+        />{#if savedPattern}<span class="name-mode">
+            {$t('modelLibrary.context.custom')}
           </span>{/if}
       </span><span class="directory-path name"><FileName name={closedExample} /></span>
     </div>
-    <b>Change…</b>
+    <b>{$t('settings.performance.engine.change')}</b>
   </div>
 {:else}
   <div class="name-editor">
     <div class="name-editor-head">
       <span class="label-with-tip">
-        <small>Name</small><HelpTip label="Name" text={NAME_TIP} />
+        <small>{$t('output.name.label')}</small><HelpTip
+          label={$t('output.name.label')}
+          text={$t('output.name.tip')}
+        />
       </span>
-      <button type="button" class="link-button" on:click={closeEditor}>Done</button>
+      <button type="button" class="link-button" on:click={closeEditor}>
+        {$t('settings.footer.done')}
+      </button>
     </div>
     <input
       bind:this={patternInput}
       type="text"
       class="name-pattern"
-      aria-label="Name pattern"
+      aria-label={$t('output.name.patternAria')}
       aria-invalid={errorMessage ? 'true' : undefined}
       aria-describedby={exampleId}
       placeholder={DEFAULT_NAME_PATTERN}
@@ -239,14 +245,14 @@
         }
       }}
     />
-    <div class="name-parts" role="group" aria-label="Parts">
-      {#each NAME_PARTS as part (part.key)}
+    <div class="name-parts" role="group" aria-label={$t('output.name.partsAria')}>
+      {#each parts as part (part.key)}
         {@const pressed = used.has(part.key)}
         <button
           type="button"
           class="name-part"
           aria-pressed={pressed}
-          title={pressed ? `Take ${part.label} out of the name` : part.tip}
+          title={pressed ? $t('output.name.removePartTitle', { part: part.label }) : part.tip}
           on:click={() => void togglePart(part.key)}
         >
           {part.label}
@@ -260,10 +266,10 @@
       <button
         type="button"
         class="link-button"
-        title="Use the automatic names again"
+        title={$t('output.name.resetTitle')}
         on:click={resetToAutomatic}
       >
-        Automatic
+        {$t('settings.general.previewPatch.auto')}
       </button>
     </p>
   </div>

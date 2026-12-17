@@ -5,6 +5,7 @@
  */
 import * as api from './api';
 import { formatBytes } from './format';
+import { translate } from './i18n';
 import { plainError } from './plainError';
 import { measurementAnnouncement } from './improveEstimate';
 import { stageTargets, type PendingDownloads, type StageTarget } from './plan';
@@ -240,7 +241,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
       ? ''
       : run?.failure ||
           (job && ['failed', 'interrupted'].includes(job.status)
-            ? job.error || 'The preview did not finish.'
+            ? job.error || translate('sectionPreview.didNotFinish')
             : '');
   }
 
@@ -332,7 +333,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     // Models that are not downloaded yet come first, as they do for Start.
     if (deps.getCanPrepare()) {
       const targets = deps.getDownloads().stages.flatMap((stage) => stageTargets(stage));
-      if (!(await deps.downloadModels(targets, 'preview'))) return;
+      if (!(await deps.downloadModels(targets, translate('startReasons.verbPreview')))) return;
       await deps.waitForPlan();
       // Another file, task or job meanwhile: the click is not for this any more.
       if (
@@ -386,7 +387,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     try {
       await cancelJobsForMedia(media);
     } catch (error) {
-      deps.reportError('Could not stop the preview', error);
+      deps.reportError(translate('sectionPreview.stopFailed'), error);
     }
   }
 

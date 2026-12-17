@@ -13,6 +13,7 @@
     editSizeFor,
     editVramOptions,
   } from './lib/editing';
+  import { t, type Translator } from './lib/i18n';
   import type {
     CapabilityInfo,
     EditModel,
@@ -42,13 +43,10 @@
   export let liveAvailableRam = 0;
   export let mediaId: string | null = null;
 
-  const EXPERT_TIP =
-    'Where the parts of the edit model run and how much GPU memory an edit may take. Automatic suits almost every computer; change these when an edit is slow or runs out of memory.';
-
-  const PLACEMENT_OPTIONS: { value: EditPlacement; label: string }[] = [
-    { value: 'auto', label: 'Automatic' },
-    { value: 'gpu', label: 'GPU' },
-    { value: 'cpu', label: 'CPU' },
+  $: placementOptions = [
+    { value: 'auto' as EditPlacement, label: $t('settings.general.previewPatch.auto') },
+    { value: 'gpu' as EditPlacement, label: 'GPU' },
+    { value: 'cpu' as EditPlacement, label: 'CPU' },
   ];
 
   let advanced = false;
@@ -60,7 +58,7 @@
 
   $: device = editingDevice ?? editDevice(capabilities, settings);
   $: expert = editExpert(settings, editModel, device, features);
-  $: expertChanges = editExpertChanges(expert);
+  $: expertChanges = editExpertChanges(expert, $t);
   $: quick = speed === 'lightning' && Boolean(addon);
   $: quickSteps = addon?.default_steps ?? 4;
   $: editRecommended = editRecommendedSize(
@@ -87,21 +85,25 @@
   $: isMac = device?.id === 'mps';
   // A CPU-only bundle (Mage-Flow) runs on the CPU on every computer: its parts stay there.
   $: cpuOnly = editRunsOnCpu(editModel);
-  $: vramOptions = editVramOptions(device);
+  $: vramOptions = editVramOptions(device, $t);
   $: displayedTextEncoder = cpuOnly ? ('cpu' as const) : expert.textEncoder;
   $: displayedVae = cpuOnly ? ('cpu' as const) : expert.vae;
   $: expertSummary = cpuOnly
-    ? ['Runs on the CPU', ...expertChanges].join(' · ')
+    ? [$t('edit.expert.runsOnCpu'), ...expertChanges].join(' · ')
     : expertChanges.length
       ? expertChanges.join(' · ')
-      : 'Automatic';
+      : $t('settings.general.previewPatch.auto');
 
-  function editSizeEnding(item: (typeof sizeAssessments)[number]): string {
-    if (item.size <= editRecommended) return ' · longest edge';
-    if (expert.allowAnySize) return ' · may not fit';
-    if (isMac) return ' · needs more memory';
-    if (item.system.exceedsTotal || item.system.exceedsShare) return ' · needs more system memory';
-    return ' · needs more GPU memory';
+  function editSizeOptionLabel(item: (typeof sizeAssessments)[number], tr: Translator): string {
+    if (item.size <= editRecommended) {
+      return tr('edit.advanced.sizeLongestEdge', { px: item.size });
+    }
+    if (expert.allowAnySize) return tr('edit.advanced.sizeMayNotFit', { px: item.size });
+    if (isMac) return tr('edit.advanced.sizeNeedsMoreMemory', { px: item.size });
+    if (item.system.exceedsTotal || item.system.exceedsShare) {
+      return tr('edit.advanced.sizeNeedsMoreSystemMemory', { px: item.size });
+    }
+    return tr('edit.advanced.sizeNeedsMoreGpuMemory', { px: item.size });
   }
 
   async function openExpert(): Promise<void> {
@@ -153,7 +155,7 @@
 
 <section class="control-section">
   <button class="disclosure" on:click={() => (advanced = !advanced)}>
-    <span>Advanced</span><b aria-hidden="true">
+    <span>{$t('edit.advanced.heading')}</span><b aria-hidden="true">
       <svg
         viewBox="0 0 12 12"
         width="10"
@@ -166,15 +168,15 @@
       >
         <path d={advanced ? 'M3 7.5 6 4.5 9 7.5' : 'M3 4.5 6 7.5 9 4.5'} />
       </svg>
-    </b><small>Size, steps, seed</small>
+    </b><small>{$t('edit.advanced.summary')}</small>
   </button>
   {#if advanced}
     <div class="advanced-controls">
       <div class="field-row">
         <span class="label-with-tip">
-          <label for="edit-size">Edit size</label><HelpTip
-            label="Edit size"
-            text="Scales the photo down to this longest edge before editing and gives the result that size, where larger sizes keep more detail and need more memory. Expert unlocks larger sizes."
+          <label for="edit-size">{$t('modelLibrary.fact.editSize')}</label><HelpTip
+            label={$t('modelLibrary.fact.editSize')}
+            text={$t('edit.advanced.sizeTip')}
           />
         </span><select
           id="edit-size"
@@ -184,9 +186,9 @@
         >
           {#if editMemoryPreview !== undefined}
             <option value={0}>
-              Automatic{editMemoryPreview?.plan && !settings.edit_max_dimension
-                ? ` · ${editMemoryPreview.plan.max_dimension} px`
-                : ''}
+              {editMemoryPreview?.plan && !settings.edit_max_dimension
+                ? $t('edit.advanced.sizeAutoWithPx', { px: editMemoryPreview.plan.max_dimension })
+                : $t('settings.general.previewPatch.auto')}
             </option>
             {#each [512, 768, 1024] as size (size)}
               <option
@@ -202,27 +204,27 @@
                 value={item.size}
                 disabled={!expert.allowAnySize && item.size > editRecommended}
               >
-                {item.size} px{editSizeEnding(item)}
+                {editSizeOptionLabel(item, $t)}
               </option>{/each}
           {/if}
         </select>
       </div>
       <div class="field-grid">
         <div>
-          <label for="edit-steps">Steps</label><HelpTip
-            label="Steps"
-            text={`How many passes the model makes, from 1 to 60. More steps take longer, and switching models resets to that model's default.${
-              addon
-                ? ` Lightning always runs ${quickSteps} steps, so turn Lightning off to use this number.`
-                : ''
-            }`}
+          <label for="edit-steps">{$t('recipes.stepsAria')}</label><HelpTip
+            label={$t('recipes.stepsAria')}
+            text={addon
+              ? `${$t('edit.advanced.stepsTipBase')} ${$t('edit.advanced.stepsTipLightning', { steps: quickSteps })}`
+              : $t('edit.advanced.stepsTipBase')}
           /><input
             id="edit-steps"
             type="number"
             min="1"
             max="60"
             disabled={quick}
-            title={quick ? `Lightning always runs ${quickSteps} steps.` : undefined}
+            title={quick
+              ? $t('edit.advanced.stepsLightningTitle', { steps: quickSteps })
+              : undefined}
             value={quick ? quickSteps : settings.edit_steps || editModel?.default_steps || 40}
             on:change={(event) =>
               updateSettings({
@@ -234,9 +236,9 @@
           />
         </div>
         <div>
-          <label for="edit-seed">Seed</label><HelpTip
-            label="Seed"
-            text="Starting number for the model's random choices. Pick another number for a different version of the same edit. A batch uses this seed for every photo."
+          <label for="edit-seed">{$t('output.name.part.seed')}</label><HelpTip
+            label={$t('output.name.part.seed')}
+            text={$t('edit.advanced.seedTip')}
           /><input
             id="edit-seed"
             type="number"
@@ -254,9 +256,13 @@
         </div>
       </div>
       <p class="model-description">
-        {#if quick}Lightning runs {quickSteps} steps.{:else if editModel}{`${editModel.name} is tuned for ${editModel.default_steps} steps.`}{:else}More
-          steps take longer.{/if}
-        The same seed with the same prompt and image repeats a result.
+        {#if quick}{$t('edit.advanced.descLightning', {
+            steps: quickSteps,
+          })}{:else if editModel}{$t('edit.advanced.descTuned', {
+            model: editModel.name,
+            steps: editModel.default_steps,
+          })}{:else}{$t('edit.advanced.descDefault')}{/if}
+        {$t('edit.advanced.descRepeat')}
       </p>
       <SaveDestination
         outputDirectory={settings.output_directory}
@@ -286,12 +292,15 @@
                   type="button"
                   class="directory-hit"
                   aria-expanded="false"
-                  aria-label={`Expert: ${expertSummary}. Change`}
+                  aria-label={$t('edit.expert.changeAria', { summary: expertSummary })}
                   on:click={openExpert}
                 ></button>
                 <div class="directory-text">
                   <span class="label-with-tip">
-                    <small>Expert</small><HelpTip label="Expert" text={EXPERT_TIP} />
+                    <small>{$t('edit.expert.label')}</small><HelpTip
+                      label={$t('edit.expert.label')}
+                      text={$t('edit.expert.tip')}
+                    />
                   </span><span
                     class="directory-path expert-summary"
                     class:changed={expertChanges.length > 0}
@@ -299,7 +308,7 @@
                     {expertSummary}
                   </span>
                 </div>
-                <b>Change…</b>
+                <b>{$t('settings.performance.engine.change')}</b>
               </div>
             {:else}
               <!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -315,7 +324,10 @@
               >
                 <div class="name-editor-head">
                   <span class="label-with-tip">
-                    <small>Expert</small><HelpTip label="Expert" text={EXPERT_TIP} />
+                    <small>{$t('edit.expert.label')}</small><HelpTip
+                      label={$t('edit.expert.label')}
+                      text={$t('edit.expert.tip')}
+                    />
                   </span>
                   <button
                     bind:this={expertDone}
@@ -324,21 +336,21 @@
                     class="link-button"
                     on:click={closeExpert}
                   >
-                    Done
+                    {$t('settings.footer.done')}
                   </button>
                 </div>
                 <div class="expert-grid">
                   <div class="expert-row">
                     <span class="label-with-tip">
                       <span class="field-label" id="edit-text-encoder-label">
-                        Text encoder
+                        {$t('customEditModel.role.textEncoder')}
                       </span><HelpTip
-                        label="Text encoder"
+                        label={$t('customEditModel.role.textEncoder')}
                         text={cpuOnly
-                          ? 'Reads your prompt. Mage-Flow runs on the CPU, so the text encoder stays there.'
+                          ? $t('edit.expert.textEncoderCpuTip')
                           : isMac
-                            ? 'Reads your prompt. Automatic keeps it on the CPU to save memory, and GPU is faster when the Mac has enough free memory.'
-                            : 'Reads your prompt. Automatic puts it on the GPU when it fits and falls back to the CPU when memory is tight. CPU saves GPU memory at a slower speed.'}
+                            ? $t('edit.expert.textEncoderMacTip')
+                            : $t('edit.expert.textEncoderGpuTip')}
                       />
                     </span>
                     <div
@@ -347,9 +359,9 @@
                       class="seg-inline placement"
                       role="radiogroup"
                       aria-labelledby="edit-text-encoder-label"
-                      title={cpuOnly ? 'Mage-Flow runs on the CPU on every computer.' : undefined}
+                      title={cpuOnly ? $t('edit.expert.mageFlowCpuTitle') : undefined}
                     >
-                      {#each PLACEMENT_OPTIONS as option (option.value)}
+                      {#each placementOptions as option (option.value)}
                         {@const chosen = displayedTextEncoder === option.value}
                         <button
                           type="button"
@@ -358,9 +370,7 @@
                           tabindex={chosen ? 0 : -1}
                           class:active={chosen}
                           disabled={cpuOnly}
-                          title={cpuOnly
-                            ? 'Mage-Flow runs on the CPU on every computer.'
-                            : undefined}
+                          title={cpuOnly ? $t('edit.expert.mageFlowCpuTitle') : undefined}
                           on:keydown={placementKeydown}
                           on:click={() => updateSettings({ edit_text_encoder: option.value })}
                         >
@@ -374,10 +384,10 @@
                       <span class="field-label" id="edit-vae-label">VAE</span><HelpTip
                         label="VAE"
                         text={cpuOnly
-                          ? 'Encodes the photo and decodes the result. Mage-Flow runs on the CPU, so the VAE stays there.'
+                          ? $t('edit.expert.vaeCpuTip')
                           : isMac
-                            ? 'Encodes the photo and decodes the result. Automatic keeps it on the CPU to save memory, and GPU is faster when enough memory is free.'
-                            : 'Encodes the photo and decodes the result. Automatic uses the GPU when it fits, which helps most at large sizes, and CPU saves GPU memory.'}
+                            ? $t('edit.expert.vaeMacTip')
+                            : $t('edit.expert.vaeGpuTip')}
                       />
                     </span>
                     <div
@@ -385,9 +395,9 @@
                       class="seg-inline placement"
                       role="radiogroup"
                       aria-labelledby="edit-vae-label"
-                      title={cpuOnly ? 'Mage-Flow runs on the CPU on every computer.' : undefined}
+                      title={cpuOnly ? $t('edit.expert.mageFlowCpuTitle') : undefined}
                     >
-                      {#each PLACEMENT_OPTIONS as option (option.value)}
+                      {#each placementOptions as option (option.value)}
                         {@const chosen = displayedVae === option.value}
                         <button
                           type="button"
@@ -396,9 +406,7 @@
                           tabindex={chosen ? 0 : -1}
                           class:active={chosen}
                           disabled={cpuOnly}
-                          title={cpuOnly
-                            ? 'Mage-Flow runs on the CPU on every computer.'
-                            : undefined}
+                          title={cpuOnly ? $t('edit.expert.mageFlowCpuTitle') : undefined}
                           on:keydown={placementKeydown}
                           on:click={() => updateSettings({ edit_vae: option.value })}
                         >
@@ -410,9 +418,11 @@
                   {#if hasExpert && !isMac && !cpuOnly}
                     <div class="expert-row">
                       <span class="label-with-tip">
-                        <label for="edit-vram-limit">GPU memory</label><HelpTip
-                          label="GPU memory"
-                          text="Caps how much graphics memory an edit can take, where Automatic uses what is free and keeps at least 1 GB back for the screen and other apps."
+                        <label for="edit-vram-limit">
+                          {$t('enhance.fix.memoryKindGpu')}
+                        </label><HelpTip
+                          label={$t('enhance.fix.memoryKindGpu')}
+                          text={$t('edit.expert.vramTip')}
                         />
                       </span><select
                         id="edit-vram-limit"
@@ -443,10 +453,11 @@
                                 : { edit_allow_any_size: false },
                             );
                           }}
-                        /> Allow any edit size
+                        />
+                        {$t('edit.expert.allowAnySizeLabel')}
                       </label><HelpTip
-                        label="Allow any edit size"
-                        text="Unlocks Edit sizes above what LocalSR recommends for this computer, where running short of memory slows the edit down a lot or stops it with an out-of-memory error."
+                        label={$t('edit.expert.allowAnySizeLabel')}
+                        text={$t('edit.expert.allowAnySizeTip')}
                       />
                     </div>
                     <div class="check-line">
@@ -459,10 +470,11 @@
                             updateSettings({
                               edit_allow_over_minimum: event.currentTarget.checked,
                             })}
-                        /> Allow models larger than the GPU
+                        />
+                        {$t('edit.expert.allowOverMinLabel')}
                       </label><HelpTip
-                        label="Allow models larger than the GPU"
-                        text="Unlocks edit models larger than the GPU, using the smallest edit size with the text encoder and VAE on the CPU. It may be very slow or fail with an out-of-memory error. On Windows with an NVIDIA card, the driver can borrow system memory."
+                        label={$t('edit.expert.allowOverMinLabel')}
+                        text={$t('edit.expert.allowOverMinTip')}
                       />
                     </div>
                   </div>
@@ -482,7 +494,7 @@
                         edit_allow_over_minimum: false,
                       })}
                   >
-                    Reset to automatic
+                    {$t('edit.expert.reset')}
                   </button>
                 </p>
               </div>

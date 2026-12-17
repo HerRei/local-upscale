@@ -3,6 +3,7 @@ import { editSpeed } from './editing';
 import { ANALOG_CLEANUP_DEF, ANALOG_CLEANUP_STEP, TEMPORAL_DEFAULT } from './fixRows';
 import { formatBytes } from './format';
 import { rankUpscalersForHardware } from './hardwarePreset';
+import { translate, type MessageKey, type Translator } from './i18n';
 import { hidesVideoSteps } from './videoEngines';
 import { targetLabel, targetOnlyResizes } from './targetSize';
 import {
@@ -164,6 +165,17 @@ export const FIT_LABELS: Record<Fit, string> = {
   unknown: '',
 };
 
+const FIT_LABEL_KEYS: Partial<Record<Fit, MessageKey>> = {
+  runs: 'modelLibrary.fit.runs',
+  heavy: 'modelLibrary.fit.heavy',
+  too_heavy: 'modelLibrary.fit.tooHeavy',
+};
+
+export function fitLabel(fit: Fit, tr: Translator = translate): string {
+  const key = FIT_LABEL_KEYS[fit];
+  return key ? tr(key) : '';
+}
+
 export interface PlanStage {
   kind:
     | 'deblock'
@@ -323,6 +335,10 @@ export function stepStagesReady(stages: readonly PlanStage[]): boolean {
 /** What the output line adds when a step's transparent background forces PNG. */
 export const ALPHA_FORMAT_NOTE = 'Saved as PNG to keep the transparent background.';
 
+export function alphaFormatNote(tr: Translator = translate): string {
+  return tr('plan.alphaFormatNote');
+}
+
 /**
  * The format a job saves in: one that keeps the alpha a step sets (PNG, TIFF, WebP), or
  * PNG in place of any other.
@@ -360,13 +376,14 @@ export function outputBitDepthFor(
 export function temporalDenoiseDetail(
   selection: StepStageSelection | undefined,
   model?: CatalogModel,
+  tr: Translator = translate,
 ): string {
   const raw = selection?.params?.strength;
   const amount =
     typeof raw === 'number' && Number.isFinite(raw)
       ? Math.min(100, Math.max(5, Math.round(raw)))
       : TEMPORAL_DEFAULT;
-  return `${amount}% · ${model ? displayName(model) : 'Standard'}`;
+  return `${amount}% · ${model ? displayName(model) : tr('enhance.stepModel.standard')}`;
 }
 
 /**
@@ -860,21 +877,35 @@ export function resultFps(target: Exclude<InterpolationTarget, 'off'>, fps: numb
 }
 
 /** The plan row's name for an interpolation target. */
-export function interpolationLabel(target: Exclude<InterpolationTarget, 'off'>): string {
+export function interpolationLabel(
+  target: Exclude<InterpolationTarget, 'off'>,
+  tr: Translator = translate,
+): string {
   const [multiplier, rate] = INTERPOLATION_RATES[target];
-  return multiplier ? `Interpolate ${multiplier}×` : `Interpolate to ${rate} fps`;
+  return multiplier
+    ? tr('plan.interpolateScale', { scale: multiplier })
+    : tr('plan.interpolateFps', { fps: rate });
 }
 
 /**
  * The frame rate a target gives a source, as the worker computes it. A fixed rate
  * at or below the source rate leaves the video unchanged.
  */
-export function frameRateChange(target: Exclude<InterpolationTarget, 'off'>, fps: number): string {
+export function frameRateChange(
+  target: Exclude<InterpolationTarget, 'off'>,
+  fps: number,
+  tr: Translator = translate,
+): string {
   if (!(fps > 0)) return '';
   const [multiplier, rate] = INTERPOLATION_RATES[target];
   const format = (value: number) => String(Number(value.toFixed(3)));
-  if (!multiplier && fps >= rate * 0.99) return `Already ${format(fps)} fps · kept as it is`;
-  return `${format(fps)} → ${format(multiplier ? fps * multiplier : rate)} fps`;
+  if (!multiplier && fps >= rate * 0.99) {
+    return tr('plan.frameRateKept', { fps: format(fps) });
+  }
+  return tr('plan.frameRateChange', {
+    from: format(fps),
+    to: format(multiplier ? fps * multiplier : rate),
+  });
 }
 
 export interface PendingDownloads {
@@ -1093,6 +1124,7 @@ export function skippedPinNotice(
   pins: Record<string, string> = {},
   videoTask: 'upscale' | 'denoise' = 'upscale',
   device?: DeviceInfo,
+  tr: Translator = translate,
 ): string | undefined {
   const restoring = task === 'denoise' || (task === 'video' && videoTask === 'denoise');
   if (restoring || !device) return undefined;
@@ -1106,7 +1138,10 @@ export function skippedPinNotice(
   if (!pinned || fitFor(pinned, device) !== 'too_heavy') return undefined;
   const replacement = choosePresetModel(snapshot, task, quality, content, pins, videoTask, device);
   if (!replacement || replacement.model_id === pinned.model_id) return undefined;
-  return `${displayName(pinned)} won’t fit here. Using ${displayName(replacement)} for this job.`;
+  return tr('plan.skippedPin', {
+    pinned: displayName(pinned),
+    replacement: displayName(replacement),
+  });
 }
 
 /** Download size for a preset, counting each model once. */
@@ -1115,6 +1150,7 @@ export function presetDownload(
   current: AppSnapshot,
   ui: UiSettings,
   device?: DeviceInfo,
+  tr: Translator = translate,
 ): string {
   const task = ui.task;
   if (!task || task === 'edit') return '';
@@ -1146,7 +1182,7 @@ export function presetDownload(
     (total, model) => total + (model.installed ? 0 : model.size_bytes),
     0,
   );
-  return bytes ? `${formatBytes(bytes)} download` : '';
+  return bytes ? tr('enhance.fix.downloadSize', { size: formatBytes(bytes) }) : '';
 }
 
 export function supportsHdrPreservation(

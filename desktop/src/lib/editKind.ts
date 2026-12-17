@@ -4,6 +4,7 @@
  */
 import { editFamilyLabel, editModelFits, recommendAnyEditModel } from './editing';
 import { formatBytes } from './format';
+import { translate, type Translator } from './i18n';
 import type { CapabilityInfo, DeviceInfo, EditKindRule, EditModel } from './types';
 
 const UNCHANGED_CLAUSE_RE = /\bkeep\b[^.!?]*\bunchanged\b/gi;
@@ -60,17 +61,17 @@ export interface EditKindHint {
   actionLabel: string;
 }
 
-function hintTip(kind: string, familyName: string, currentName: string): string {
+function hintTip(kind: string, familyName: string, currentName: string, tr: Translator): string {
   if (kind === 'remove') {
-    return `For taking things out of a picture, ${familyName} did better than ${currentName} in our blind comparison.`;
+    return tr('edit.kind.tipRemove', { family: familyName, current: currentName });
   }
   if (kind === 'restyle') {
-    return `For changing the whole picture, ${familyName} did better than ${currentName} in our blind comparison.`;
+    return tr('edit.kind.tipRestyle', { family: familyName, current: currentName });
   }
   if (kind === 'light') {
-    return `For light and mood, ${familyName} did better than ${currentName} in our blind comparison.`;
+    return tr('edit.kind.tipLight', { family: familyName, current: currentName });
   }
-  return `For this kind of edit, ${familyName} did better than ${currentName} in our blind comparison.`;
+  return tr('edit.kind.tipDefault', { family: familyName, current: currentName });
 }
 
 function bundleSizeBytes(model: EditModel): number {
@@ -82,16 +83,19 @@ function bundleSizeBytes(model: EditModel): number {
  * whose preferred family differs from the chosen catalog model, and a size of that family fits
  * this computer. Returns null for custom models or whenever no fitting size exists.
  */
-export function editHint(params: {
-  enabled: boolean;
-  instruction: string;
-  kinds: readonly EditKindRule[] | undefined;
-  models: readonly EditModel[];
-  currentModel: EditModel | undefined;
-  capabilities: CapabilityInfo;
-  device: DeviceInfo | undefined;
-  quickFor?: (model: EditModel) => boolean;
-}): EditKindHint | null {
+export function editHint(
+  params: {
+    enabled: boolean;
+    instruction: string;
+    kinds: readonly EditKindRule[] | undefined;
+    models: readonly EditModel[];
+    currentModel: EditModel | undefined;
+    capabilities: CapabilityInfo;
+    device: DeviceInfo | undefined;
+    quickFor?: (model: EditModel) => boolean;
+  },
+  tr: Translator = translate,
+): EditKindHint | null {
   const { enabled, instruction, kinds, models, currentModel, capabilities, device, quickFor } =
     params;
   if (!enabled || !currentModel || currentModel.model_id === '__custom__' || !device) return null;
@@ -106,13 +110,15 @@ export function editHint(params: {
   const currentName = editFamilyLabel(currentModel.family);
   const bytes = bundleSizeBytes(candidate);
   const actionLabel =
-    !candidate.installed && bytes > 0 ? `Use it · ${formatBytes(bytes)}` : 'Use it';
+    !candidate.installed && bytes > 0
+      ? tr('edit.kind.actionUseDownload', { size: formatBytes(bytes) })
+      : tr('edit.kind.actionUse');
   return {
     kind: match.kind,
     family: candidate.family,
     familyName,
     model: candidate,
-    tip: hintTip(match.kind, familyName, currentName),
+    tip: hintTip(match.kind, familyName, currentName, tr),
     actionLabel,
   };
 }

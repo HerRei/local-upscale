@@ -1,4 +1,5 @@
 import { formatBytes } from './format';
+import { translate, type Translator } from './i18n';
 
 const GIB = 1024 ** 3;
 const GB_DECIMAL = 1000 ** 3;
@@ -130,54 +131,84 @@ export interface RefusalPresentation {
  * Shared SPEC §6 refusal wording: one sentence for the limit and one for the next working action.
  * Never invents a second rule set; callers pass the admitted alternative resolved by the planner.
  */
-export function formatRefusal(input: RefusalInput): RefusalPresentation {
+export function formatRefusal(
+  input: RefusalInput,
+  tr: Translator = translate,
+): RefusalPresentation {
   switch (input.kind) {
     case 'gpu_too_small': {
       const [needed, card] = formatMemoryPair(input.neededBytes, input.cardBytes);
       return {
-        message: `${input.model} needs ${needed} GB of GPU memory. This card has ${card} GB. Use ${input.alternative}.`,
+        message: tr('refusal.gpuTooSmall', {
+          model: input.model,
+          needed,
+          card,
+          alternative: input.alternative,
+        }),
       };
     }
     case 'busy_gpu': {
       const [needed, free] = formatMemoryPair(input.neededBytes, input.freeBytes);
       return {
-        message: `${input.model} needs ${needed} GB of free GPU memory. ${free} GB is free now. Use ${input.alternative}.`,
+        message: tr('refusal.busyGpu', {
+          model: input.model,
+          needed,
+          free,
+          alternative: input.alternative,
+        }),
       };
     }
     case 'busy_mac': {
       const [needed, free] = formatMemoryPair(input.neededBytes, input.freeBytes);
       return {
-        message: `${input.model} needs ${needed} GB of free memory on this Mac. ${free} GB is free now. Use ${input.alternative}.`,
+        message: tr('refusal.busyMac', {
+          model: input.model,
+          needed,
+          free,
+          alternative: input.alternative,
+        }),
       };
     }
     case 'host_shortage': {
       const [needed, free] = formatMemoryPair(input.neededBytes, input.freeBytes);
       return {
-        message: `${input.model} needs ${needed} GB of free RAM. ${free} GB is free now. Use ${input.alternative}.`,
+        message: tr('refusal.hostShortage', {
+          model: input.model,
+          needed,
+          free,
+          alternative: input.alternative,
+        }),
       };
     }
     case 'photo_method_unavailable':
       return {
-        message: `Redraw isn’t available here. Use Faithful with ${input.model}.`,
+        message: tr('refusal.photoMethodUnavailable', { model: input.model }),
       };
     case 'lower_size_passes':
       return {
-        message: `${input.sizePx} px won’t fit right now. Use ${input.smallerPx} px.`,
+        message: tr('refusal.lowerSizePasses', {
+          sizePx: input.sizePx,
+          smallerPx: input.smallerPx,
+        }),
       };
     case 'missing_disk_space': {
       const [needed, free] = formatDiskPair(input.neededBytes, input.freeBytes);
       return {
-        message: `This download needs ${needed} GB of disk space. ${free} GB is free. Use ${input.alternative}.`,
+        message: tr('refusal.missingDiskSpace', {
+          needed,
+          free,
+          alternative: input.alternative,
+        }),
       };
     }
     case 'memory_changed_at_start':
       return {
-        message: `There’s less free memory now. Use ${input.alternative}.`,
+        message: tr('refusal.memoryChangedAtStart', { alternative: input.alternative }),
       };
     case 'no_route':
       return {
-        message: 'No model fits right now. Close other apps and check again.',
-        actionLabel: 'Check again',
+        message: tr('refusal.noRoute'),
+        actionLabel: tr('engine.action.checkAgain'),
       };
   }
 }
@@ -231,15 +262,26 @@ export function resolveNextWorkingAction(
 }
 
 /** Format an alternative label with its download size when a download is needed (SPEC §6). */
-export function formatDownloadAlternative(modelName: string, missingBytes: number): string {
-  return missingBytes > 0 ? `Download ${modelName} · ${formatBytes(missingBytes)}` : modelName;
+export function formatDownloadAlternative(
+  modelName: string,
+  missingBytes: number,
+  tr: Translator = translate,
+): string {
+  return missingBytes > 0
+    ? tr('refusal.downloadAlternative', { model: modelName, size: formatBytes(missingBytes) })
+    : modelName;
 }
 
 /** Standard SPEC §6 alternative phrases by task. */
 export const ALTERNATIVE_COPY = {
-  videoBaseline: (model: string) => `Per frame with ${model}`,
-  photoBaseline: (model: string) => `Faithful with ${model}`,
-  editAtSize: (model: string, sizePx: number) => `${model} at ${sizePx} px`,
-  continueWithout: (step: string) => `Continue without ${step}`,
-  useWorkingTask: (task: string) => `Use ${task}`,
+  videoBaseline: (model: string, tr: Translator = translate) =>
+    tr('refusal.alt.videoBaseline', { model }),
+  photoBaseline: (model: string, tr: Translator = translate) =>
+    tr('refusal.alt.photoBaseline', { model }),
+  editAtSize: (model: string, sizePx: number, tr: Translator = translate) =>
+    tr('refusal.alt.editAtSize', { model, sizePx }),
+  continueWithout: (step: string, tr: Translator = translate) =>
+    tr('refusal.alt.continueWithout', { step }),
+  useWorkingTask: (task: string, tr: Translator = translate) =>
+    tr('refusal.alt.useWorkingTask', { task }),
 } as const;

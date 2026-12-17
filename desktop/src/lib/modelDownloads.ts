@@ -3,6 +3,7 @@ import { get, writable } from 'svelte/store';
 import * as api from './api';
 import type { DownloadFailure } from './downloadProgress';
 import { DownloadRun } from './downloadSummary';
+import { translate } from './i18n';
 import { findDownloadModel, modelDisplayName, modelDownloadSize } from './modelNames';
 import { errorMessageText } from './plainError';
 import { withKeptBytes, type StageTarget } from './plan';
@@ -361,7 +362,9 @@ export function createModelDownloads({
     clearStartAfterDownload(modelId);
     inflightDownloads.delete(modelId);
     cancelledDownloads.add(modelId);
-    await attempt('Could not cancel the download', () => api.cancelDownload(modelId));
+    await attempt(translate('download.summary.cancelErrorTitle'), () =>
+      api.cancelDownload(modelId),
+    );
   }
 
   async function cancelAllDownloads(): Promise<void> {
@@ -399,8 +402,8 @@ export function createModelDownloads({
     }
     accepted ??= hasAcceptedTerms(target.model_id);
     if (target.terms_acceptance_required && !accepted) {
-      reportError('Review the model terms', '', {
-        message: 'Confirm the model-specific license before downloading.',
+      reportError(translate('download.summary.reviewTermsTitle'), '', {
+        message: translate('download.summary.reviewTermsBody'),
       });
       return;
     }
@@ -440,7 +443,7 @@ export function createModelDownloads({
       }
       downloadErrors.update((errors) => ({ ...errors, [target.model_id]: message }));
       if (!target.automated_download_allowed) {
-        reportError('Import failed', error);
+        reportError(translate('download.summary.importFailedTitle'), error);
         return;
       }
       recordDownloadFailure(target.model_id, error, fromLibrary);
@@ -496,7 +499,9 @@ export function createModelDownloads({
         keptDownloadBytes.update((bytes) =>
           withKeptBytes(bytes, id, message.data.downloaded_bytes),
         );
-        const errorMessage = String(message.data.error_message ?? 'Download failed.');
+        const errorMessage = String(
+          message.data.error_message ?? translate('download.summary.failedFallback'),
+        );
         const snapshot = getSnapshot();
         downloadErrors.update((errors) => ({ ...errors, [id]: errorMessage }));
         downloadFailures.update((failures) => ({

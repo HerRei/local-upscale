@@ -1,5 +1,6 @@
 import { available, comingSoon } from './comingSoon';
 import { REMOVE_STEP, REPAIR_STEP } from './fixRows';
+import { translate, type Translator } from './i18n';
 import { displayName, optionalStepModel, type PlanStage, servesStep } from './plan';
 import { STEPS, type StepDefinition } from './steps';
 import type { CatalogModel, ScanChoice, StepStageSelection, UiSettings } from './types';
@@ -21,6 +22,24 @@ export const STEP_MODEL_TIPS = {
   deinterlace:
     'Standard weaves the two fields with motion in mind. A model rebuilds the missing lines and removes more combing on fast motion.',
 } as const;
+
+export function stepModelTip(
+  step: keyof typeof STEP_MODEL_TIPS,
+  tr: Translator = translate,
+): string {
+  switch (step) {
+    case 'temporal_denoise':
+      return tr('enhance.stepModel.tip.temporalDenoise');
+    case 'deflicker':
+      return tr('enhance.stepModel.tip.deflicker');
+    case 'repair':
+      return tr('enhance.stepModel.tip.repair');
+    case 'text':
+      return tr('enhance.stepModel.tip.text');
+    case 'deinterlace':
+      return tr('enhance.stepModel.tip.deinterlace');
+  }
+}
 
 /**
  * Catalog models serving a step's `model_task`: available models by display name,
@@ -284,10 +303,16 @@ export function formatRate(fps: number): string {
 }
 
 /** The plan line's name of the step; without a known rate a doubled rate reads `2×`. */
-export function deinterlaceName(choice: ScanChoice, fps: number | undefined): string {
-  if (choice === 'film:auto') return 'Inverse telecine';
-  if (!choice.startsWith('field:')) return 'Deinterlace';
-  return fps && fps > 0 ? `Deinterlace to ${formatRate(fps * 2)} fps` : 'Deinterlace 2×';
+export function deinterlaceName(
+  choice: ScanChoice,
+  fps: number | undefined,
+  tr: Translator = translate,
+): string {
+  if (choice === 'film:auto') return tr('enhance.stepRows.inverseTelecine');
+  if (!choice.startsWith('field:')) return tr('modelCatalog.step.deinterlace');
+  return fps && fps > 0
+    ? tr('enhance.stepRows.deinterlaceToFps', { fps: formatRate(fps * 2) })
+    : tr('enhance.stepRows.deinterlace2x');
 }
 
 export interface ScanOption {
@@ -301,21 +326,25 @@ export function scanOptions(
   fps: number,
   choice: ScanChoice,
   features: readonly string[] = [],
+  tr: Translator = translate,
 ): ScanOption[] {
   const known = fps > 0;
   const at = (rate: number) => (known ? ` · ${formatRate(rate)} fps` : '');
   const options: ScanOption[] = [
     {
       value: 'auto',
-      label: fieldOrder === 'tff' || fieldOrder === 'bff' ? 'Automatic · interlaced' : 'Automatic',
+      label:
+        fieldOrder === 'tff' || fieldOrder === 'bff'
+          ? tr('enhance.stepRows.scan.autoInterlaced')
+          : tr('settings.general.previewPatch.auto'),
       group: '',
     },
     {
       value: 'field:auto',
       label:
         fieldOrder === 'progressive' || !known
-          ? 'Double rate'
-          : `Double rate · ${formatRate(fps * 2)} fps`,
+          ? tr('enhance.stepRows.scan.doubleRate')
+          : tr('enhance.stepRows.scan.doubleRateFps', { fps: formatRate(fps * 2) }),
       group: '',
     },
   ];
@@ -325,28 +354,36 @@ export function scanOptions(
   if ((listed && isFilmRate(fps)) || choice === 'film:auto') {
     options.push({
       value: 'film:auto',
-      label: isFilmRate(fps) ? `Film · ${formatRate((fps * 4) / 5)} fps` : 'Film',
+      label: isFilmRate(fps)
+        ? tr('enhance.stepRows.scan.filmFps', { fps: formatRate((fps * 4) / 5) })
+        : tr('enhance.stepRows.scan.film'),
       group: '',
     });
   }
   if (listed || choice === 'detect:auto') {
-    options.push({ value: 'detect:auto', label: 'Find out when it starts', group: '' });
+    options.push({ value: 'detect:auto', label: tr('enhance.stepRows.scan.findOut'), group: '' });
   }
   for (const [parity, name] of [
-    ['tff', 'Top field first'],
-    ['bff', 'Bottom field first'],
+    ['tff', tr('enhance.stepRows.scan.topFieldFirst')],
+    ['bff', tr('enhance.stepRows.scan.bottomFieldFirst')],
   ] as const) {
     options.push(
       { value: `frame:${parity}`, label: `${name}${at(fps)}`, group: 'hand' },
       {
         value: `field:${parity}`,
-        label: known ? `${name}${at(fps * 2)}` : `${name} · double rate`,
+        label: known
+          ? `${name}${at(fps * 2)}`
+          : tr('enhance.stepRows.scan.parityDoubleRate', { name }),
         group: 'hand',
       },
     );
   }
   if (choice === 'frame:auto') {
-    options.push({ value: choice, label: `Deinterlace${at(fps)}`, group: '' });
+    options.push({
+      value: choice,
+      label: `${tr('modelCatalog.step.deinterlace')}${at(fps)}`,
+      group: '',
+    });
   }
   return options;
 }
@@ -378,22 +415,24 @@ export function removeFillModel(
  * another photo of the start has: the plan lists the step only for the open photo, and the
  * download is asked once for every painted photo. Undefined when it is not needed.
  */
-export function startRepairStage(o: {
-  model: CatalogModel | undefined;
-  ticked: boolean;
-  /** A photo that Start would send has marks. */
-  startMarked: boolean;
-  plan: readonly PlanStage[];
-}): PlanStage | undefined {
+export function startRepairStage(
+  o: {
+    model: CatalogModel | undefined;
+    ticked: boolean;
+    /** A photo that Start would send has marks. */
+    startMarked: boolean;
+    plan: readonly PlanStage[];
+  },
+  tr: Translator = translate,
+): PlanStage | undefined {
   const { model } = o;
   if (!model || model.installed || !o.ticked || !o.startMarked) return undefined;
   if (o.plan.some((stage) => stage.kind === REPAIR_STEP)) return undefined;
-  const step = STEPS.find((candidate) => candidate.id === REPAIR_STEP);
   return {
     kind: 'repair',
     role: 'step',
     remembered: false,
-    label: step?.label ?? 'Dust & scratches',
+    label: tr('modelCatalog.step.repair'),
     model,
     installed: false,
     canDownload: model.automated_download_allowed,
@@ -420,6 +459,7 @@ export interface SequenceRateOption {
 export function sequenceRateOptions(
   fps: number,
   override: number | null | undefined,
+  tr: Translator = translate,
 ): SequenceRateOption[] {
   const stored = override != null && override > 0 ? override : null;
   const near = (rate: number, other: number) => Math.abs(rate - other) < 0.0005;
@@ -433,8 +473,8 @@ export function sequenceRateOptions(
       value: null,
       label:
         stored === null && fps > 0
-          ? `From the sequence · ${formatRate(fps)} fps`
-          : 'From the sequence',
+          ? tr('enhance.stepRows.sequence.fromSequenceFps', { fps: formatRate(fps) })
+          : tr('enhance.stepRows.sequence.fromSequence'),
     },
     ...rates.map((rate) => ({ value: rate, label: `${formatRate(rate)} fps` })),
   ];
