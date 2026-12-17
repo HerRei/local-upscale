@@ -45,6 +45,7 @@ from localsr.core.kandinsky_i2i_memory import (
     VAE_MID_ATTENTION_CHUNK,
     I2IMemoryPlan,
     choose_plan,
+    next_smaller_plan,
     plan_ladder,
     resident_stream_text,
 )
@@ -244,6 +245,134 @@ def sdpa_attention_context(
         yield False
 
 
+def _cuda_compute_capability(
+    device: torch.device,
+    *,
+    torch_module: Any = None,
+) -> tuple[int, int] | None:
+    """Return ``(major, minor)`` for a CUDA device, or ``None`` when unavailable."""
+    mod = torch if torch_module is None else torch_module
+    if _device_backend(device, torch_module=mod) != "cuda":
+        return None
+    cuda = getattr(mod, "cuda", None)
+    if cuda is None:
+        return None
+    idx = device.index
+    if idx is None:
+        try:
+            idx = cuda.current_device()
+        except (RuntimeError, AssertionError, AttributeError, TypeError):
+            idx = 0
+    get_props = getattr(cuda, "get_device_properties", None)
+    if callable(get_props):
+        try:
+            props = get_props(idx)
+            major = getattr(props, "major", None)
+            minor = getattr(props, "minor", None)
+            if major is not None and minor is not None:
+                return int(major), int(minor)
+        except (RuntimeError, AssertionError, AttributeError, TypeError):
+            pass
+    get_cap = getattr(cuda, "get_device_capability", None)
+    if callable(get_cap):
+        try:
+            cap = get_cap(idx)
+            if isinstance(cap, tuple) and len(cap) >= 2:
+                return int(cap[0]), int(cap[1])
+        except (RuntimeError, AssertionError, AttributeError, TypeError):
+            pass
+    return None
+
+
+def resolve_cuda_sdpa_backend(
+    device: torch.device,
+    compute_dtype: torch.dtype,
+    *,
+    use_flash_attention: bool | None = True,
+    torch_module: Any = None,
+) -> str:
+    """Return the CUDA SDPA backend that will actually run: ``flash``, ``efficient``, ``math``, or ``auto``.
+
+    When running on a live, unmocked NVIDIA CUDA device, queries PyTorch's
+    ``can_use_flash_attention`` / ``can_use_efficient_attention`` inside
+    ``sdpa_attention_context``. Otherwise infers from CUDA compute capability and dtype, or
+    returns ``"auto"`` when capability cannot be determined.
+    """
+    if use_flash_attention is False:
+        return "math"
+    mod = torch if torch_module is None else torch_module
+    if _device_backend(device, torch_module=mod) != "cuda":
+        return "auto"
+
+    # Live PyTorch capability probe on real unmocked NVIDIA CUDA builds only.
+    cuda = getattr(mod, "cuda", None)
+    if (
+        torch_module is None
+        and getattr(getattr(mod, "version", None), "cuda", None)
+        and getattr(getattr(cuda, "is_available", None), "__module__", "") == "torch.cuda"
+        and getattr(getattr(cuda, "get_device_properties", None), "__module__", "") == "torch.cuda"
+    ):
+        try:
+            if mod.cuda.is_available():
+                from torch.nn.attention import (
+                    SDPAParams,
+                    can_use_efficient_attention,
+                    can_use_flash_attention,
+                )
+
+                with sdpa_attention_context(
+                    device, use_flash_attention=use_flash_attention, torch_module=mod
+                ):
+                    probe = mod.empty((1, 1, 16, 128), device=device, dtype=compute_dtype)
+                    if probe.device.type == "cuda":
+                        params = SDPAParams(probe, probe, probe, None, 0.0, False)
+                        if mod.backends.cuda.flash_sdp_enabled() and can_use_flash_attention(
+                            params
+                        ):
+                            return "flash"
+                        if mod.backends.cuda.mem_efficient_sdp_enabled() and (
+                            can_use_efficient_attention(params)
+                        ):
+                            return "efficient"
+                        return "math"
+        except (RuntimeError, AssertionError, AttributeError, TypeError, ImportError):
+            pass
+
+    cap = _cuda_compute_capability(device, torch_module=mod)
+    if cap is None:
+        return "auto"
+    major, _minor = cap
+    if use_flash_attention is True:
+        allow_flash = True
+        allow_efficient = True
+    else:
+        cuda_backends = getattr(getattr(mod, "backends", None), "cuda", None)
+        allow_flash = bool(getattr(cuda_backends, "flash_sdp_enabled", lambda: True)())
+        allow_efficient = bool(getattr(cuda_backends, "mem_efficient_sdp_enabled", lambda: True)())
+
+    dtype_name = str(compute_dtype).removeprefix("torch.").lower()
+    if dtype_name == "bfloat16":
+        # FlashAttention-2 and CUTLASS memory-efficient attention require sm_80+ for BF16;
+        # Turing (sm_75) and older silently fall back to math SDPA.
+        if major >= 8 and allow_flash:
+            return "flash"
+        if major >= 8 and allow_efficient:
+            return "efficient"
+        return "math"
+    if dtype_name == "float16":
+        if major >= 8 and allow_flash:
+            return "flash"
+        if major >= 5 and allow_efficient:
+            return "efficient"
+        return "math"
+    if dtype_name == "float32":
+        # FlashAttention-2 never supports FP32; CUTLASS efficient attention supports FP32 on sm_50+.
+        if major >= 5 and allow_efficient:
+            return "efficient"
+        return "math"
+    return "auto"
+
+
 def estimate_vae_decode_bytes(width: int, height: int) -> int:
     """Estimated transient device memory needed for an untiled FLUX VAE decode."""
     pixels = max(1, int(width)) * max(1, int(height))
@@ -337,13 +466,17 @@ def _choose_compute_dtype(
         return torch.float32
     if device.type == "cuda":
         # Kandinsky I2I overflows to a constant black image in FP16 (measured on T4 sm_75,
-        # 15 Dec 2026), so never fall back to FP16 on GPUs without native BF16.
+        # 15 Dec 2026), so never fall back to FP16 on GPUs without native BF16. On CUDA GPUs
+        # without native BF16 (Turing sm_75, Volta, Pascal), emulated BF16 also loses fused
+        # SDPA and OOMs on a 16 GB T4 at 1024 px while FP32 runs efficient SDPA faster (711 s
+        # vs 1113 s) and fits resident (10.24 GiB reserved). ROCm keeps its existing policy.
         from localsr.core.cuda_precision import choose_cuda_bf16_dtype
 
+        is_rocm = _device_backend(device, torch_module=torch_module) == "rocm"
         return choose_cuda_bf16_dtype(
             device,
             fp16_safe=False,
-            allow_emulated_bf16=True,
+            allow_emulated_bf16=is_rocm,
             env_var=KANDINSKY_I2I_CUDA_DTYPE_ENV,
             env=env,
             torch_module=torch_module,
@@ -837,104 +970,70 @@ def _predict_velocity(
     return pred
 
 
-@torch.no_grad()
-def run_two_phase_edit(
+def _available_stream_host_ram() -> int:
+    from localsr.core.edit_memory import read_host_memory, reserve_for
+
+    host = read_host_memory(False)
+    return max(0, host.free_ram - reserve_for(host.total_ram))
+
+
+def _run_two_phase_edit_attempt(
     *,
     image_path: str | Path,
     output_path: str | Path,
     prompt: str,
     files: dict[str, Any],
     device: str,
-    steps: int = 28,
-    cfg_scale: float = 3.5,
-    seed: int = 42,
-    width: int = 1024,
-    height: int = 1024,
-    negative_prompt: str = "",
-    quantize_dit_int8: bool = True,
-    stream_text_encoder: bool = False,
-    stream_dit_blocks: bool = False,
-    vae_tiling: bool = False,
-    memory_plan: str | None = None,
-    allocator_budget_bytes: int = 0,
-    scratch_dir: str | Path | None = None,
-    use_flash_attention: bool | None = None,
-    cancel_event: threading.Event | None = None,
-    on_log: Callable[[str], None] | None = None,
-    on_empty_cache: Callable[[str], None] | None = None,
-    qwen_config: Qwen2_5_VLConfig | None = None,
-    clip_config: CLIPTextConfig | None = None,
-    dit_config: dict[str, Any] | None = None,
-    vae_config: dict[str, Any] | None = None,
+    torch_device: torch.device,
+    compute_dtype: torch.dtype,
+    backend: str,
+    sdpa_kind: str | None,
+    selected_plan: I2IMemoryPlan | None,
+    cuda_cap_fraction: float | None,
+    started: float,
+    steps: int,
+    cfg_scale: float,
+    seed: int,
+    width: int,
+    height: int,
+    negative_prompt: str,
+    quantize_dit_int8: bool,
+    stream_text_encoder: bool,
+    stream_dit_blocks: bool,
+    vae_tiling: bool,
+    scratch_dir: str | Path | None,
+    use_flash_attention: bool | None,
+    cancel_event: threading.Event | None,
+    log: Callable[[str], None],
+    on_empty_cache: Callable[[str], None] | None,
+    qwen_config: Qwen2_5_VLConfig | None,
+    clip_config: CLIPTextConfig | None,
+    dit_config: dict[str, Any] | None,
+    vae_config: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Run a full two-phase Kandinsky 5.0 I2I Lite edit and save the RGB PNG result."""
-    log = on_log or (lambda _line: None)
-    torch_device = torch.device(device)
-    compute_dtype = _choose_compute_dtype(torch_device)
-    started = time.monotonic()
-    selected_plan: I2IMemoryPlan | None = None
-    cuda_cap_fraction: float | None = None
     applied_cuda_cap = False
     edge = max(width, height)
-    backend = _device_backend(torch_device)
-    effective_plan = "auto" if memory_plan is None and allocator_budget_bytes > 0 else memory_plan
-    if effective_plan == "auto":
-        if torch_device.type == "cuda":
-            available, total = torch.cuda.mem_get_info(torch_device)
-            stream_text_encoder = stream_text_encoder or resident_stream_text(
-                available, total, allocator_budget_bytes
-            )
-            if allocator_budget_bytes:
-                cuda_cap_fraction = min(1.0, allocator_budget_bytes / total)
-                available = min(available, allocator_budget_bytes)
-        elif allocator_budget_bytes:
-            available = allocator_budget_bytes
-        else:
-            raise ValueError(
-                "Automatic Kandinsky I2I memory planning requires a measured GPU budget."
-            )
-        selected_plan = choose_plan(available, edge, backend=backend)
-        if torch_device.type == "cuda" and selected_plan.block_slots:
-            from localsr.core.edit_memory import read_host_memory, reserve_for
-
-            host = read_host_memory(False)
-            available_host = max(0, host.free_ram - reserve_for(host.total_ram))
-            if available_host < HOST_STREAM_NEED_BYTES:
-                raise MemoryError(
-                    f"Only {available_host / GIB:.2f} GiB host RAM is available for editing after "
-                    f"the system reserve. Kandinsky I2I needs {HOST_STREAM_NEED_BYTES / GIB:.2f} GiB."
-                )
-    elif effective_plan is not None:
-        selected_plan = next((plan for plan in plan_ladder() if plan.name == effective_plan), None)
-        if selected_plan is None:
-            raise ValueError(f"Unknown Kandinsky I2I memory plan {effective_plan!r}.")
-        if torch_device.type == "cuda" and allocator_budget_bytes:
-            available, total = torch.cuda.mem_get_info(torch_device)
-            stream_text_encoder = stream_text_encoder or resident_stream_text(
-                available, total, allocator_budget_bytes
-            )
-            cuda_cap_fraction = min(1.0, allocator_budget_bytes / total)
     if selected_plan is not None:
         stream_dit_blocks = stream_dit_blocks or bool(selected_plan.block_slots)
         vae_tiling = False
         if stream_dit_blocks:
             stream_text_encoder = True
         log(f"Kandinsky I2I memory plan: {selected_plan.name}")
+    dtype_name = str(compute_dtype).removeprefix("torch.")
+    log(f"Kandinsky I2I compute dtype: {dtype_name}")
     tight_text = bool(selected_plan and selected_plan.tight_text)
     vae_tile_edge = selected_plan.vae_tile_for(edge) if selected_plan else 0
     vae_band_rows = (
         selected_plan.vae_band_rows if selected_plan and not vae_tile_edge and edge >= 512 else 0
     )
 
-    # Resolve attention backend: ROCm uses lane 56's AOTriton rule; CUDA honors explicit
-    # math (False) and flash (True) while keeping PyTorch default dispatch on None.
+    # Resolve attention backend: ROCm uses lane 56's AOTriton rule; CUDA reports the backend
+    # PyTorch actually selects for this GPU and dtype (or "cuda-sdpa-auto" when unknown).
     flash_fallback_reason: str | None = None
     added_rocm_env: dict[str, str] = {}
     sdpa_use_flash: bool | None
     if backend == "rocm":
-        flash_enabled = resolve_i2i_flash_attention(
-            torch_device, use_flash_attention=use_flash_attention
-        )
+        flash_enabled = sdpa_kind == "flash"
         sdpa_use_flash = True if flash_enabled else False
         added_rocm_env = configure_rocm_env_for_device(
             torch_device.type, torch_device.index, model="kandinsky_i2i"
@@ -951,15 +1050,9 @@ def run_two_phase_edit(
             )
     elif backend == "cuda":
         sdpa_use_flash = use_flash_attention
-        flash_enabled = use_flash_attention is True
-        if use_flash_attention is False:
-            attention_kernel = "cuda-sdpa-math"
-        elif use_flash_attention is True:
-            attention_kernel = "cuda-sdpa-flash"
-        else:
-            attention_kernel = rocm_sdpa_kernel_name(
-                torch_device.type, torch_device.index, torch_module=torch
-            )
+        resolved_cuda_sdpa = sdpa_kind or "auto"
+        flash_enabled = resolved_cuda_sdpa == "flash"
+        attention_kernel = f"cuda-sdpa-{resolved_cuda_sdpa}"
     else:
         flash_enabled = False
         sdpa_use_flash = None
@@ -1326,6 +1419,7 @@ def run_two_phase_edit(
             "median_step_seconds": float(np.median(step_times)) if step_times else 0.0,
             "used_flash_attention": bool(flash_enabled),
             "attention_kernel": attention_kernel,
+            "compute_dtype": dtype_name,
             "flash_fallback_reason": flash_fallback_reason,
             "memory_plan": selected_plan.name if selected_plan else None,
             "vae_tiled": bool(vae_tiled),
@@ -1359,3 +1453,175 @@ def run_two_phase_edit(
                 torch.cuda.set_per_process_memory_fraction(1.0, torch_device)
         if ROCM_AOTRITON_ENV in added_rocm_env:
             os.environ.pop(ROCM_AOTRITON_ENV, None)
+
+
+@torch.no_grad()
+def run_two_phase_edit(
+    *,
+    image_path: str | Path,
+    output_path: str | Path,
+    prompt: str,
+    files: dict[str, Any],
+    device: str,
+    steps: int = 28,
+    cfg_scale: float = 3.5,
+    seed: int = 42,
+    width: int = 1024,
+    height: int = 1024,
+    negative_prompt: str = "",
+    quantize_dit_int8: bool = True,
+    stream_text_encoder: bool = False,
+    stream_dit_blocks: bool = False,
+    vae_tiling: bool = False,
+    memory_plan: str | None = None,
+    allocator_budget_bytes: int = 0,
+    scratch_dir: str | Path | None = None,
+    use_flash_attention: bool | None = None,
+    cancel_event: threading.Event | None = None,
+    on_log: Callable[[str], None] | None = None,
+    on_empty_cache: Callable[[str], None] | None = None,
+    qwen_config: Qwen2_5_VLConfig | None = None,
+    clip_config: CLIPTextConfig | None = None,
+    dit_config: dict[str, Any] | None = None,
+    vae_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run a full two-phase Kandinsky 5.0 I2I Lite edit and save the RGB PNG result."""
+    log = on_log or (lambda _line: None)
+    torch_device = torch.device(device)
+    compute_dtype = _choose_compute_dtype(torch_device)
+    started = time.monotonic()
+    selected_plan: I2IMemoryPlan | None = None
+    cuda_cap_fraction: float | None = None
+    edge = max(width, height)
+    backend = _device_backend(torch_device)
+
+    # Resolve SDPA kind before memory planning so resident/streamed estimates match the
+    # compute dtype and attention kernel that will actually execute on this GPU.
+    sdpa_kind: str | None
+    if backend == "rocm":
+        sdpa_kind = (
+            "flash"
+            if resolve_i2i_flash_attention(torch_device, use_flash_attention=use_flash_attention)
+            else "math"
+        )
+    elif backend == "cuda":
+        sdpa_kind = resolve_cuda_sdpa_backend(
+            torch_device,
+            compute_dtype,
+            use_flash_attention=use_flash_attention,
+        )
+    else:
+        sdpa_kind = None
+
+    effective_plan = "auto" if memory_plan is None and allocator_budget_bytes > 0 else memory_plan
+    if effective_plan == "auto":
+        if torch_device.type == "cuda":
+            available, total = torch.cuda.mem_get_info(torch_device)
+            stream_text_encoder = stream_text_encoder or resident_stream_text(
+                available, total, allocator_budget_bytes
+            )
+            if allocator_budget_bytes:
+                cuda_cap_fraction = min(1.0, allocator_budget_bytes / total)
+                available = min(available, allocator_budget_bytes)
+        elif allocator_budget_bytes:
+            available = allocator_budget_bytes
+        else:
+            raise ValueError(
+                "Automatic Kandinsky I2I memory planning requires a measured GPU budget."
+            )
+        selected_plan = choose_plan(
+            available,
+            edge,
+            backend=backend,
+            compute_dtype=compute_dtype,
+            sdpa_kind=sdpa_kind,
+        )
+        if torch_device.type == "cuda" and selected_plan.block_slots:
+            available_host = _available_stream_host_ram()
+            if available_host < HOST_STREAM_NEED_BYTES:
+                raise MemoryError(
+                    f"Only {available_host / GIB:.2f} GiB host RAM is available for editing after "
+                    f"the system reserve. Kandinsky I2I needs {HOST_STREAM_NEED_BYTES / GIB:.2f} GiB."
+                )
+    elif effective_plan is not None:
+        selected_plan = next((plan for plan in plan_ladder() if plan.name == effective_plan), None)
+        if selected_plan is None:
+            raise ValueError(f"Unknown Kandinsky I2I memory plan {effective_plan!r}.")
+        if torch_device.type == "cuda" and allocator_budget_bytes:
+            available, total = torch.cuda.mem_get_info(torch_device)
+            stream_text_encoder = stream_text_encoder or resident_stream_text(
+                available, total, allocator_budget_bytes
+            )
+            cuda_cap_fraction = min(1.0, allocator_budget_bytes / total)
+
+    step_downs: list[dict[str, object]] = []
+    attempt_plan = selected_plan
+    while True:
+        next_plan: I2IMemoryPlan | None = None
+        try:
+            result = _run_two_phase_edit_attempt(
+                image_path=image_path,
+                output_path=output_path,
+                prompt=prompt,
+                files=files,
+                device=device,
+                torch_device=torch_device,
+                compute_dtype=compute_dtype,
+                backend=backend,
+                sdpa_kind=sdpa_kind,
+                selected_plan=attempt_plan,
+                cuda_cap_fraction=cuda_cap_fraction,
+                started=started,
+                steps=steps,
+                cfg_scale=cfg_scale,
+                seed=seed,
+                width=width,
+                height=height,
+                negative_prompt=negative_prompt,
+                quantize_dit_int8=quantize_dit_int8,
+                stream_text_encoder=stream_text_encoder,
+                stream_dit_blocks=stream_dit_blocks,
+                vae_tiling=vae_tiling,
+                scratch_dir=scratch_dir,
+                use_flash_attention=use_flash_attention,
+                cancel_event=cancel_event,
+                log=log,
+                on_empty_cache=on_empty_cache,
+                qwen_config=qwen_config,
+                clip_config=clip_config,
+                dit_config=dit_config,
+                vae_config=vae_config,
+            )
+            result["step_downs"] = list(step_downs)
+            return result
+        except BaseException as error:
+            if (
+                torch_device.type != "cuda"
+                or not _is_oom(error)
+                or attempt_plan is None
+                or step_downs
+                or (cancel_event is not None and cancel_event.is_set())
+            ):
+                raise
+            candidate = next_smaller_plan(attempt_plan)
+            if candidate is None:
+                raise
+            if candidate.block_slots and _available_stream_host_ram() < HOST_STREAM_NEED_BYTES:
+                raise
+            next_plan = candidate
+        # Outside the except block so error/__traceback__ frames cannot pin GPU tensors.
+        assert attempt_plan is not None and next_plan is not None
+        gc.collect()
+        _flush_cache(device, "oom_step_down", on_empty_cache)
+        step_downs.append(
+            {
+                "from_plan": attempt_plan.name,
+                "to_plan": next_plan.name,
+                "reason": "out_of_memory",
+            }
+        )
+        log(
+            f"Kandinsky I2I ran out of graphics memory on plan {attempt_plan.name}; "
+            f"stepping down to {next_plan.name} and retrying."
+        )
+        attempt_plan = next_plan
