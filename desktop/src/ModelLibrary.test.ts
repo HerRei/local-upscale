@@ -181,6 +181,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
 
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B · Q4_0' })).toBeTruthy();
+    expect(within(detail).getByText(/8 GB Mac: 512 px when about 5\.5 GB is free\./)).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'Apache-2.0 ↗' }));

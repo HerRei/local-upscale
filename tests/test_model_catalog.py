@@ -867,7 +867,8 @@ def test_no_catalog_text_promises_apple_hardware_unconditionally():
     )
     qualified_re = re.compile(
         r"\b(?:CUDA|ROCm|NVIDIA|AMD|CPU|Vulkan|DirectML|OpenVINO|"
-        r"graphics\s+(?:card|memory)|on\s+a\s+Mac|Measured\s+on)\b",
+        r"graphics\s+(?:card|memory)|on\s+a\s+Mac|Measured\s+on|"
+        r"\d+\s*GB\s+(?:Apple\s+silicon\s+)?Macs?)\b",
         re.IGNORECASE,
     )
 

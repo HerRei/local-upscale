@@ -204,8 +204,8 @@ def build_edit_manifest() -> dict:
     }
 
 
-def encoded_edit_manifest() -> str:
-    return json.dumps(build_edit_manifest(), indent=2) + "\n"
+def encoded_edit_manifest(manifest: dict | None = None) -> str:
+    return json.dumps(build_edit_manifest() if manifest is None else manifest, indent=2) + "\n"
 
 
 def _write_or_check(target: Path, content: str, *, check: bool, label: str) -> int:
@@ -229,7 +229,9 @@ def _write_or_check(target: Path, content: str, *, check: bool, label: str) -> i
     return 0
 
 
-def check_en_catalog_sync(manifest: dict, en_path: Path) -> list[str]:
+def check_en_catalog_sync(
+    manifest: dict, en_path: Path, edit_manifest: dict | None = None
+) -> list[str]:
     """Return drift errors between exported model catalog copy and desktop `en.json`."""
     try:
         en_data = json.loads(en_path.read_text(encoding="utf-8"))
@@ -243,6 +245,15 @@ def check_en_catalog_sync(manifest: dict, en_path: Path) -> list[str]:
     expected: dict[str, str] = {}
     for section in _MODEL_CATALOG_SECTIONS:
         for entry in manifest.get(section, ()):
+            model_id = str(entry.get("model_id", "")).strip()
+            if not model_id:
+                continue
+            for field in _MODEL_CATALOG_FIELDS:
+                raw = entry.get(field)
+                if isinstance(raw, str) and raw.strip():
+                    expected[f"modelCatalog.{model_id}.{field}"] = raw.strip()
+    if edit_manifest is not None:
+        for entry in edit_manifest.get("models", ()):
             model_id = str(entry.get("model_id", "")).strip()
             if not model_id:
                 continue
@@ -293,6 +304,7 @@ def main() -> int:
     )
 
     manifest = build_manifest()
+    edit_manifest = build_edit_manifest()
     if _write_or_check(
         args.output,
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
@@ -301,7 +313,10 @@ def main() -> int:
     ):
         return 1
     if _write_or_check(
-        edit_output, encoded_edit_manifest(), check=args.check, label="edit catalog"
+        edit_output,
+        encoded_edit_manifest(edit_manifest),
+        check=args.check,
+        label="edit catalog",
     ):
         return 1
     if args.check:
@@ -313,7 +328,7 @@ def main() -> int:
             else None
         )
         if en_locale is not None:
-            sync_errors = check_en_catalog_sync(manifest, en_locale)
+            sync_errors = check_en_catalog_sync(manifest, en_locale, edit_manifest)
             if sync_errors:
                 for error in sync_errors:
                     print(error, file=sys.stderr)

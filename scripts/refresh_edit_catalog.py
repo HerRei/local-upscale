@@ -25,6 +25,7 @@ from localsr.core.edit_memory import (  # noqa: E402
     KANDINSKY_I2I_INT8_RESIDENT_BYTES,
     KANDINSKY_I2I_MIN_VRAM_GB,
     MAC_TIERS,
+    MEASURED_UNIFIED_8GB_NEED,
     MEASURED_UNIFIED_PEAKS,
     activation_memory,
     estimate_edit_memory,
@@ -65,6 +66,9 @@ def unified_tier(model: dict, addon: dict | None = None) -> int:
             if needed + reserve <= 0.70 * tier * GIB and sampling <= 0.60 * tier * GIB:
                 return tier
         raise ValueError(f"no Mac tier holds {model['model_id']}")
+    need_8gb = MEASURED_UNIFIED_8GB_NEED.get(model["model_id"])
+    if need_8gb is not None and need_8gb + reserve_for(8 * GIB, unified=True) <= 0.70 * 8 * GIB:
+        return 8
     diffusion = next(f["size_bytes"] for f in model["files"] if f["role"] == "diffusion")
     vae = next((f["size_bytes"] for f in model["files"] if f["role"] == "vae"), 0)
     measured = model["model_id"] in MEASURED_UNIFIED_PEAKS
@@ -396,19 +400,22 @@ def live_edit_cases(models: list[dict]) -> list[dict]:
         free,
         gpu=0,
         *,
+        free_bytes=None,
         target="",
         size=0,
         quick=True,
         pressure="low",
         include_all=False,
     ):
+        free_ram = int(free * GIB) if free_bytes is None else free_bytes
         memory = EditMemory(
             host * GIB,
-            int(free * GIB),
+            free_ram,
             gpu_total=gpu * GIB,
             gpu_free=int(min(gpu - 0.5, gpu * 0.90) * GIB) if gpu else 0,
             unified=device == "mps",
             pressure=pressure,
+            obtainable_ram=free_ram if device == "mps" else None,
         )
         candidates = [
             {
@@ -465,8 +472,11 @@ def live_edit_cases(models: list[dict]) -> list[dict]:
     ample = EditMemory(8 * GIB, 8 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
     plan = plan_edit(flux, ample)
     exact = (plan.required_ram + plan.reserve_ram) / GIB
+    mac8_boundary = MEASURED_UNIFIED_8GB_NEED[flux["model_id"]] + reserve_for(8 * GIB, unified=True)
     cases.extend(
         [
+            case("Mac 8 exact boundary", "mps", 8, 0, free_bytes=mac8_boundary),
+            case("Mac 8 one byte short", "mps", 8, 0, free_bytes=mac8_boundary - 1),
             case("PC 8 at 70 percent", "cuda:0", 8, 5.6, 4),
             case("PC 8 one byte short", "cuda:0", 8, exact - 1 / GIB, 4, target=flux["model_id"]),
             case("PC 8 exact reserve", "cuda:0", 8, exact, 4, target=flux["model_id"]),
@@ -745,25 +755,26 @@ def main():
                 "split_files/vae/flux2-vae.safetensors",
             ),
         ]
-        models.append(
-            {
-                "model_id": f"flux2_klein_4b_{quant.lower()}",
-                "name": f"FLUX.2 klein 4B · {quant}",
-                "family": "flux2-klein-4b",
-                "quantization": quant,
-                "files": files,
-                "default_steps": 4,
-                "cfg_scale": 1.0,
-                "author": "Black Forest Labs",
-                "license_name": "Apache-2.0",
-                "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",
-                "source_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
-                "commercial_use_allowed": True,
-                "attribution_required": True,
-                "terms_acceptance_required": False,
-                "automated_download_allowed": True,
-            }
-        )
+        entry = {
+            "model_id": f"flux2_klein_4b_{quant.lower()}",
+            "name": f"FLUX.2 klein 4B · {quant}",
+            "family": "flux2-klein-4b",
+            "quantization": quant,
+            "files": files,
+            "default_steps": 4,
+            "cfg_scale": 1.0,
+            "author": "Black Forest Labs",
+            "license_name": "Apache-2.0",
+            "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",
+            "source_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+            "commercial_use_allowed": True,
+            "attribution_required": True,
+            "terms_acceptance_required": False,
+            "automated_download_allowed": True,
+        }
+        if quant == "Q4_0":
+            entry["description"] = "8 GB Mac: 512 px when about 5.5 GB is free."
+        models.append(entry)
     # Mage-Flow-Edit-Turbo: 4B, 4-step editor (MIT via Comfy-Org repack and community
     # Q6_K GGUF; Q5_K and lower produce lattice artifacts). Uses Qwen3-VL-4B-Instruct
     # (Apache-2.0) for text and reference image conditioning.

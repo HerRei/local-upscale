@@ -154,6 +154,8 @@ pub struct EditModel {
     pub task: Option<String>,
     pub name: String,
     pub family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub quantization: String,
     /// Optional runtime identifier (e.g. `kandinsky5_i2i`); absent means native `sd-cli`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -912,6 +914,7 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         task: None,
         name: "Your edit model".into(),
         family: spec.id.into(),
+        description: None,
         quantization: "Custom".into(),
         runtime: None,
         support_tier: None,
