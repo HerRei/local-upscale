@@ -438,6 +438,9 @@ def _run_single_mode(args: argparse.Namespace, lr_dir: Path) -> None:
         _apply_sim_free_cap(sim_gib, args.device)
 
     dev = torch.device(args.device)
+    # The full mode reaches this line before anything touched CUDA (the sim modes initialise it in
+    # _apply_sim_free_cap); reset_peak_memory_stats then fails with "Invalid device argument".
+    torch.cuda.init()
     torch.cuda.reset_peak_memory_stats(dev)
     t0 = time.perf_counter()
     if args.mode == "sim16_before":
