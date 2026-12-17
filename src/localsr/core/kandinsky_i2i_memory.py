@@ -3,6 +3,13 @@
 import sys
 from dataclasses import dataclass
 
+from localsr.core.cuda_precision import (
+    normalize_compute_dtype as _normalize_compute_dtype,
+)
+from localsr.core.cuda_precision import (
+    normalize_sdpa_kind as _normalize_sdpa_kind,
+)
+
 GIB = 1024**3
 HOST_STREAM_NEED_BYTES = 5 * GIB
 HOST_STREAM_LIMIT_BYTES = 6 * GIB
@@ -27,32 +34,6 @@ DIT_VISUAL_BLOCK_BYTES = 158_731_264
 DIT_VISUAL_BLOCK_FP32_BYTES = 158_773_248
 VAE_WEIGHTS_BYTES = 167_639_366
 MATH_SDPA_BYTES_PER_ELEMENT = 9
-
-
-def _normalize_compute_dtype(compute_dtype: object = "bf16") -> str:
-    if compute_dtype is None:
-        return "bf16"
-    token = str(compute_dtype).removeprefix("torch.").strip().lower()
-    if token in {"fp32", "float32"}:
-        return "fp32"
-    if token in {"fp16", "float16"}:
-        return "fp16"
-    return "bf16"
-
-
-def _normalize_sdpa_kind(sdpa_kind: str | None) -> str | None:
-    if not sdpa_kind:
-        return None
-    token = sdpa_kind.strip().lower()
-    if token == "auto" or token.endswith("-auto"):
-        return None
-    if "math" in token:
-        return "math"
-    if "flash" in token:
-        return "flash"
-    if "efficient" in token:
-        return "efficient"
-    return None
 
 
 @dataclass(frozen=True)

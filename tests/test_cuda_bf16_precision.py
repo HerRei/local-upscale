@@ -270,7 +270,8 @@ def test_kandinsky_sr_dtype_matrix_never_picks_fp16_on_cuda(monkeypatch):
     adm = kandinsky_sr.admit(KSR_Q8, "cuda:0", "auto", cuda_free=10 * GIB, ram_free=16 * GIB)
     assert (adm.compute_dtype, adm.vae_dtype) == (torch.bfloat16, torch.bfloat16)
 
-    # sm_75 Turing (emulated bf16 only): never fp16; keeps emulated bf16 by default, fp32 via switch
+    # sm_75 Turing (emulated bf16 only): never fp16; FP32 by default (emulated bf16 uses 3 GiB
+    # more VRAM and is 1.6x slower on T4), bf16 still selectable via env override.
     _patch_fake_gpu(
         monkeypatch,
         hip=None,
@@ -280,12 +281,21 @@ def test_kandinsky_sr_dtype_matrix_never_picks_fp16_on_cuda(monkeypatch):
     assert cuda_supports_native_bf16("cuda:0") is False
     adm_t4 = kandinsky_sr.admit(KSR_Q8, "cuda:0", "auto", cuda_free=10 * GIB, ram_free=16 * GIB)
     assert adm_t4.compute_dtype != torch.float16
-    assert (adm_t4.compute_dtype, adm_t4.vae_dtype) == (torch.bfloat16, torch.bfloat16)
-    monkeypatch.setenv("LOCALSR_CUDA_NON_NATIVE_BF16", "fp32")
-    adm_t4_fp32 = kandinsky_sr.admit(
+    assert (adm_t4.compute_dtype, adm_t4.vae_dtype) == (torch.float32, torch.float32)
+    monkeypatch.setenv("LOCALSR_KANDINSKY_SR_CUDA_DTYPE", "bf16")
+    adm_t4_bf16 = kandinsky_sr.admit(
         KSR_Q8, "cuda:0", "auto", cuda_free=10 * GIB, ram_free=16 * GIB
     )
-    assert (adm_t4_fp32.compute_dtype, adm_t4_fp32.vae_dtype) == (torch.float32, torch.float32)
+    assert (adm_t4_bf16.compute_dtype, adm_t4_bf16.vae_dtype) == (torch.bfloat16, torch.bfloat16)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_SR_CUDA_DTYPE")
+    monkeypatch.setenv("LOCALSR_CUDA_NON_NATIVE_BF16", "emulated")
+    adm_t4_emulated = kandinsky_sr.admit(
+        KSR_Q8, "cuda:0", "auto", cuda_free=10 * GIB, ram_free=16 * GIB
+    )
+    assert (adm_t4_emulated.compute_dtype, adm_t4_emulated.vae_dtype) == (
+        torch.bfloat16,
+        torch.bfloat16,
+    )
     monkeypatch.delenv("LOCALSR_CUDA_NON_NATIVE_BF16")
 
     # sm_61 Pascal (no bf16 at all): falls back to fp32, NEVER fp16

@@ -152,8 +152,8 @@ def _cuda_index(device: str) -> int:
     return torch.cuda.current_device() if index is None else index
 
 
-# Per-engine CUDA/ROCm non-native BF16 override (default: keep emulated BF16 where available,
-# else FP32; never FP16 because Kandinsky overflows in FP16).
+# Per-engine CUDA/ROCm non-native BF16 override (default: FP32 on non-native-BF16 CUDA,
+# ROCm keeps its existing policy; never FP16 because Kandinsky overflows in FP16).
 KANDINSKY_SR_CUDA_DTYPE_ENV = "LOCALSR_KANDINSKY_SR_CUDA_DTYPE"
 
 
@@ -170,22 +170,43 @@ def _resolve_dtypes(
     if precision == "fp32":
         return ("fp32", "fp32")
     # Kandinsky overflows to constant black in FP16 (measured on T4 sm_75, 15 Dec 2026),
-    # so CUDA/ROCm never falls back to FP16: native BF16 where available, else emulated BF16
-    # (or FP32 via env switch / when the GPU has no BF16 at all, e.g. Pascal sm_61).
+    # so CUDA/ROCm never falls back to FP16. On CUDA GPUs without native BF16 (Turing sm_75,
+    # Volta, Pascal), emulated BF16 loses fused SDPA and uses 3 GiB more VRAM while running
+    # 1.6x slower than FP32 on T4, so CUDA defaults to FP32 (bf16 still selectable via env).
     if cuda_bf16 is not None:
         return ("bf16", "bf16") if cuda_bf16 else ("fp32", "fp32")
     import torch
 
     from localsr.core.cuda_precision import choose_cuda_bf16_dtype
 
+    is_rocm = bool(getattr(torch.version, "hip", None))
     chosen = choose_cuda_bf16_dtype(
         device,
         fp16_safe=False,
-        allow_emulated_bf16=True,
+        allow_emulated_bf16=is_rocm,
         env_var=KANDINSKY_SR_CUDA_DTYPE_ENV,
     )
     name = "bf16" if chosen == torch.bfloat16 else "fp32"
     return (name, name)
+
+
+def _resolve_cuda_sdpa_kind(
+    kind: str,
+    device: str,
+    compute_dtype: object,
+    *,
+    cuda_bf16: bool | None = None,
+) -> str | None:
+    if kind != "cuda" or cuda_bf16 is True:
+        return None
+    import torch
+
+    from localsr.core.cuda_precision import normalize_compute_dtype, resolve_cuda_sdpa_backend
+    from localsr.image_models.kandinsky_sr.engine import COMPUTE_DTYPES
+
+    dtype = COMPUTE_DTYPES.get(normalize_compute_dtype(compute_dtype), torch.bfloat16)
+    backend = resolve_cuda_sdpa_backend(torch.device(device), dtype, use_flash_attention=None)
+    return None if backend == "auto" else backend
 
 
 def empty_device_cache(device: str) -> None:
@@ -211,8 +232,26 @@ def bundle_weights_bytes(model: CatalogPhotoModel) -> int:
     return sum(file.size_bytes for file in model.files)
 
 
-def bundle_peak_bytes(model: CatalogPhotoModel, device_kind: str) -> int:
+def bundle_peak_bytes(
+    model: CatalogPhotoModel,
+    device_kind: str,
+    *,
+    compute_dtype: object = None,
+    sdpa_kind: str | None = None,
+) -> int:
     """Measured peak memory for ``model`` on ``device_kind``."""
+    if device_kind == "cuda" and compute_dtype is not None:
+        from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan, _resident_need_bytes
+
+        return _resident_need_bytes(
+            LowMemoryPlan(),
+            "resident",
+            quantized=model.quantized,
+            resident_peak_bytes=model.peak_vram_bytes,
+            device_kind="cuda",
+            compute_dtype=compute_dtype,
+            sdpa_kind=sdpa_kind,
+        )
     return model.peak_vram_bytes if device_kind == "cuda" else model.peak_memory_bytes
 
 
@@ -274,7 +313,8 @@ def can_keep_resident(
             free_memory = int(psutil.virtual_memory().available)
 
     resident = bundle_weights_bytes(model)
-    peak = bundle_peak_bytes(model, kind)
+    sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, compute_name, cuda_bf16=cuda_bf16)
+    peak = bundle_peak_bytes(model, kind, compute_dtype=compute_name, sdpa_kind=sdpa_kind)
     required_free = max(max(0, peak - resident), max(0, int(preprocess_peak_bytes)))
     if free_memory < required_free:
         return False
@@ -360,6 +400,7 @@ def admit(
             "minutes on a fast CPU. Choose an Apple, NVIDIA or AMD graphics device."
         )
     ram = int(psutil.virtual_memory().total) if total_ram is None else int(total_ram)
+    resolved_dtypes: tuple[str, str] | None = None
     if kind == "mps":
         # A Mac sold as 16 GB reports 16 GiB.
         if ram < model.min_unified_memory_gb * GIB:
@@ -408,13 +449,27 @@ def admit(
             if ram_free is None
             else int(ram_free)
         )
-        choose_memory_plan(model, device, budget, reason, host_free=available_host)
+        resolved_dtypes = _resolve_dtypes(
+            kind, device, precision, model.quantized, cuda_bf16=cuda_bf16
+        )
+        sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, resolved_dtypes[0], cuda_bf16=cuda_bf16)
+        choose_memory_plan(
+            model,
+            device,
+            budget,
+            reason,
+            host_free=available_host,
+            compute_dtype=resolved_dtypes[0],
+            sdpa_kind=sdpa_kind,
+        )
     elif kind == "cpu" and ram < model.peak_memory_bytes + 2 * GIB:
         raise KandinskyRefused(
             f"{shown_name(model)} needs about {(model.peak_memory_bytes + 2 * GIB) / GIB:.0f} GB of "
             f"memory on the CPU; this computer has {ram / GIB:.0f} GB."
         )
-    compute, vae = _resolve_dtypes(kind, device, precision, model.quantized, cuda_bf16=cuda_bf16)
+    compute, vae = resolved_dtypes or _resolve_dtypes(
+        kind, device, precision, model.quantized, cuda_bf16=cuda_bf16
+    )
     return Admission(
         device=torch.device(device),
         compute_dtype=COMPUTE_DTYPES[compute],
@@ -585,6 +640,8 @@ def choose_memory_plan(
     reason: str,
     *,
     host_free: int | None = None,
+    compute_dtype: object = "bf16",
+    sdpa_kind: str | None = None,
 ) -> MemoryChoice:
     """The first plan of the device's ladder (lowmem.py) that fits ``budget`` bytes and, for
     streamed CUDA/ROCm plans, host RAM. Refuses when telemetry is unavailable (``budget is None``)
@@ -592,6 +649,7 @@ def choose_memory_plan(
     import psutil
 
     from localsr.image_models.kandinsky_sr.lowmem import (
+        _resident_need_bytes,
         choose_plan,
         plan_ladder,
         plan_need_bytes,
@@ -600,7 +658,14 @@ def choose_memory_plan(
     kind = device.split(":", 1)[0]
     peak = _resident_peak(model, kind)
     ladder = plan_ladder(kind, quantized=model.quantized)
-    resident_need = peak or plan_need_bytes(*ladder[0], quantized=model.quantized, device_kind=kind)
+    resident_need = _resident_need_bytes(
+        *ladder[0],
+        quantized=model.quantized,
+        resident_peak_bytes=peak,
+        device_kind=kind,
+        compute_dtype=compute_dtype,
+        sdpa_kind=sdpa_kind,
+    )
     if budget is None:
         raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
     if kind == "cuda" and model.quantized:
@@ -619,7 +684,12 @@ def choose_memory_plan(
                     and candidate.vae_band_rows is None
                 ):
                     stream_need = plan_need_bytes(
-                        candidate, activations, quantized=True, device_kind=kind
+                        candidate,
+                        activations,
+                        quantized=True,
+                        device_kind=kind,
+                        compute_dtype=compute_dtype,
+                        sdpa_kind=sdpa_kind,
                     )
                     if budget >= stream_need and available_host >= stream_host_need_bytes(
                         quantized=True
@@ -627,7 +697,12 @@ def choose_memory_plan(
                         return MemoryChoice(candidate, stream_need, resident_need, reason)
                     break
     plan, need = choose_plan(
-        budget, quantized=model.quantized, resident_peak_bytes=peak, device_kind=kind
+        budget,
+        quantized=model.quantized,
+        resident_peak_bytes=peak,
+        device_kind=kind,
+        compute_dtype=compute_dtype,
+        sdpa_kind=sdpa_kind,
     )
     if plan is None:
         if kind == "cuda":
@@ -943,9 +1018,24 @@ def preview_photo_plans(
             )
             continue
 
+        if kind == "cuda":
+            import torch
+
+            if torch.cuda.is_available():
+                compute_name, _ = _resolve_dtypes(kind, device, precision, model.quantized)
+            else:
+                compute_name, _ = _dtypes(kind, precision, model.quantized)
+        else:
+            compute_name, _ = _dtypes(kind, precision, model.quantized)
+        sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, compute_name)
         peak = _resident_peak(model, kind)
         plan, need = choose_plan(
-            budget, quantized=model.quantized, resident_peak_bytes=peak, device_kind=kind
+            budget,
+            quantized=model.quantized,
+            resident_peak_bytes=peak,
+            device_kind=kind,
+            compute_dtype=compute_name,
+            sdpa_kind=sdpa_kind,
         )
         if plan is None:
             reason_code = (
@@ -982,7 +1072,6 @@ def preview_photo_plans(
                     )
                 )
                 continue
-        compute_name, _ = _dtypes(kind, precision, model.quantized)
         use_mlx = compute_name == "bf16" and _use_mlx(model, device, budget)
         uses_host_ram = bool(kind == "cuda" and plan.stream_blocks)
         runs_in_parts = bool(plan.stream_blocks and not use_mlx)
@@ -1103,6 +1192,86 @@ def _use_mlx(model: CatalogPhotoModel, device: str, budget: int | None) -> bool:
     )
 
 
+def next_oom_step_down_plan(
+    model: CatalogPhotoModel,
+    current_plan: Any,
+    admission: Admission,
+    *,
+    host_free: int | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Any | None:
+    """Next lighter CUDA memory plan after an OOM on ``current_plan``, or ``None`` if unavailable."""
+    if admission.device.type != "cuda":
+        return None
+    if cancel_event is not None and cancel_event.is_set():
+        return None
+    from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan, next_smaller_plan
+
+    active = LowMemoryPlan() if current_plan is None else current_plan
+    candidate = next_smaller_plan(active, device_kind="cuda", quantized=model.quantized)
+    if candidate is None:
+        return None
+    if candidate.stream_blocks:
+        import psutil
+
+        available_host = (
+            int(psutil.virtual_memory().available) if host_free is None else int(host_free)
+        )
+        if available_host < stream_host_need_bytes(quantized=model.quantized):
+            return None
+    return candidate
+
+
+def format_step_down_note(model: CatalogPhotoModel, step_downs: list[dict[str, str]]) -> str:
+    """Job note summarising a CUDA OOM plan step-down chain."""
+    chain = [str(step_downs[0].get("from_plan", ""))]
+    chain.extend(str(entry.get("to_plan", "")) for entry in step_downs)
+    return (
+        f"{shown_name(model)} stepped down its memory plan ({' -> '.join(chain)}) "
+        "to fit available graphics memory."
+    )
+
+
+def _choice_for_plan(
+    model: CatalogPhotoModel,
+    device: str,
+    plan: Any,
+    reason: str,
+    *,
+    compute_dtype: object,
+    sdpa_kind: str | None,
+) -> MemoryChoice:
+    from localsr.image_models.kandinsky_sr.lowmem import (
+        _resident_need_bytes,
+        plan_ladder,
+        plan_need_bytes,
+    )
+
+    kind = device.split(":", 1)[0]
+    peak = _resident_peak(model, kind)
+    ladder = plan_ladder(kind, quantized=model.quantized)
+    resident_need = _resident_need_bytes(
+        *ladder[0],
+        quantized=model.quantized,
+        resident_peak_bytes=peak,
+        device_kind=kind,
+        compute_dtype=compute_dtype,
+        sdpa_kind=sdpa_kind,
+    )
+    if plan.is_resident:
+        return MemoryChoice(plan, resident_need, resident_need, reason)
+    activations = next((act for entry, act in ladder if entry == plan), "small")
+    need = plan_need_bytes(
+        plan,
+        activations,
+        quantized=model.quantized,
+        device_kind=kind,
+        compute_dtype=compute_dtype,
+        sdpa_kind=sdpa_kind,
+    )
+    return MemoryChoice(plan, need, resident_need, reason)
+
+
 def load(
     engine: Any,
     model: CatalogPhotoModel,
@@ -1113,6 +1282,7 @@ def load(
     status: Callable[[str], None] | None = None,
     memory_budget: int | None = None,
     log: Callable[[str], None] | None = None,
+    forced_plan: Any = None,
 ):
     """The loaded bundle under the memory plan the device's memory allows (lowmem.py): the
     engine's cached one when it runs on the same device and dtype with that plan, else a fresh
@@ -1121,6 +1291,7 @@ def load(
     can stand in for a smaller GPU; ``log`` gets the plan and why."""
     import torch
 
+    from localsr.core.memory_errors import is_out_of_memory
     from localsr.core.rocm_env import configure_rocm_env_for_device
     from localsr.image_models.kandinsky_sr.engine import load_bundle, load_mlx_bundle
     from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
@@ -1156,8 +1327,31 @@ def load(
         host_free = int(psutil.virtual_memory().available) + (
             held_host_bytes(cached[0]) if cached is not None else 0
         )
-    choice = choose_memory_plan(model, device, budget, reason, host_free=host_free)
-    use_mlx = admission.dtype_name == "bfloat16" and _use_mlx(model, device, budget)
+    sdpa_kind = _resolve_cuda_sdpa_kind(admission.device.type, device, admission.compute_dtype)
+    if forced_plan is not None:
+        choice = _choice_for_plan(
+            model,
+            device,
+            forced_plan,
+            reason,
+            compute_dtype=admission.compute_dtype,
+            sdpa_kind=sdpa_kind,
+        )
+    else:
+        choice = choose_memory_plan(
+            model,
+            device,
+            budget,
+            reason,
+            host_free=host_free,
+            compute_dtype=admission.compute_dtype,
+            sdpa_kind=sdpa_kind,
+        )
+    use_mlx = (
+        forced_plan is None
+        and admission.dtype_name == "bfloat16"
+        and _use_mlx(model, device, budget)
+    )
     if cached is not None:
         cached_mlx = getattr(cached[0], "uses_mlx", False)
         plan_matches = (getattr(cached[0], "low_memory", None) or LowMemoryPlan()) == choice.plan
@@ -1209,24 +1403,73 @@ def load(
             )
             return pipeline
 
-    if log is not None:
-        log(choice.sentence(model))
-    pipeline = _bounded(
-        f"Loading {shown_name(model)}",
-        LOAD_SECONDS,
-        lambda: load_bundle(
-            transformer_path,
-            vae_path,
-            quantized=model.quantized,
-            device=admission.device,
+    step_downs: list[dict[str, str]] = []
+    attempt_choice = choice
+    while True:
+        if log is not None:
+            log(attempt_choice.sentence(model))
+        next_plan = None
+        try:
+            pipeline = _bounded(
+                f"Loading {shown_name(model)}",
+                LOAD_SECONDS,
+                lambda p=attempt_choice.plan: load_bundle(
+                    transformer_path,
+                    vae_path,
+                    quantized=model.quantized,
+                    device=admission.device,
+                    compute_dtype=admission.compute_dtype,
+                    vae_dtype=admission.vae_dtype,
+                    cancel_event=cancel_event,
+                    plan=None if p.is_resident else p,
+                ),
+                cancel_event,
+                status,
+            )
+            break
+        except BaseException as error:
+            if (
+                forced_plan is not None
+                or step_downs
+                or not is_out_of_memory(error)
+                or admission.device.type != "cuda"
+            ):
+                raise
+            candidate = next_oom_step_down_plan(
+                model,
+                attempt_choice.plan,
+                admission,
+                host_free=host_free,
+                cancel_event=cancel_event,
+            )
+            if candidate is None:
+                raise
+            next_plan = candidate
+        # Outside the except block so error/__traceback__ frames cannot pin GPU tensors.
+        assert next_plan is not None
+        empty_device_cache(device)
+        step_downs.append(
+            {
+                "from_plan": str(attempt_choice.plan),
+                "to_plan": str(next_plan),
+                "reason": "out_of_memory",
+            }
+        )
+        if log is not None:
+            log(
+                f"Kandinsky ImageSR ran out of graphics memory on plan {attempt_choice.plan}; "
+                f"stepping down to {next_plan} and retrying."
+            )
+        attempt_choice = _choice_for_plan(
+            model,
+            device,
+            next_plan,
+            reason,
             compute_dtype=admission.compute_dtype,
-            vae_dtype=admission.vae_dtype,
-            cancel_event=cancel_event,
-            plan=None if choice.plan.is_resident else choice.plan,
-        ),
-        cancel_event,
-        status,
-    )
+            sdpa_kind=sdpa_kind,
+        )
+    if step_downs:
+        pipeline.step_downs = list(step_downs)
     engine.keep_loaded(
         key, pipeline, admission.device, admission.compute_dtype, admission.backend_id
     )

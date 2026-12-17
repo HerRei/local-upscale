@@ -67,6 +67,175 @@ def _is_hip(mod: Any) -> bool:
     return bool(getattr(getattr(mod, "version", None), "hip", None))
 
 
+def normalize_compute_dtype(compute_dtype: object = "bf16") -> str:
+    """Normalise a dtype name or ``torch.dtype`` to ``"fp32"``, ``"fp16"``, or ``"bf16"``."""
+    if compute_dtype is None:
+        return "bf16"
+    token = str(compute_dtype).removeprefix("torch.").strip().lower()
+    if token in {"fp32", "float32"}:
+        return "fp32"
+    if token in {"fp16", "float16"}:
+        return "fp16"
+    return "bf16"
+
+
+def normalize_sdpa_kind(sdpa_kind: str | None) -> str | None:
+    """Normalise an SDPA backend label to ``"math"``, ``"flash"``, ``"efficient"``, or ``None``."""
+    if not sdpa_kind:
+        return None
+    token = sdpa_kind.strip().lower()
+    if token == "auto" or token.endswith("-auto"):
+        return None
+    if "math" in token:
+        return "math"
+    if "flash" in token:
+        return "flash"
+    if "efficient" in token:
+        return "efficient"
+    return None
+
+
+def cuda_compute_capability(
+    device: str | Any,
+    *,
+    torch_module: Any = None,
+) -> tuple[int, int] | None:
+    """Return ``(major, minor)`` for an NVIDIA CUDA device, or ``None`` when unavailable."""
+    mod = _torch_mod(torch_module)
+    dev = mod.device(device)
+    if dev.type != "cuda" or _is_hip(mod):
+        return None
+    cuda = getattr(mod, "cuda", None)
+    if cuda is None:
+        return None
+    idx = dev.index
+    if idx is None:
+        try:
+            idx = cuda.current_device()
+        except (RuntimeError, AssertionError, AttributeError, TypeError):
+            idx = 0
+    get_props = getattr(cuda, "get_device_properties", None)
+    if callable(get_props):
+        try:
+            props = get_props(idx)
+            major = getattr(props, "major", None)
+            minor = getattr(props, "minor", None)
+            if major is not None and minor is not None:
+                return int(major), int(minor)
+        except (RuntimeError, AssertionError, AttributeError, TypeError):
+            pass
+    get_cap = getattr(cuda, "get_device_capability", None)
+    if callable(get_cap):
+        try:
+            cap = get_cap(idx)
+            if isinstance(cap, tuple) and len(cap) >= 2:
+                return int(cap[0]), int(cap[1])
+        except (RuntimeError, AssertionError, AttributeError, TypeError):
+            pass
+    return None
+
+
+def _cuda_sdpa_probe_context(use_flash_attention: bool | None):
+    import contextlib
+
+    if use_flash_attention is None:
+        return contextlib.nullcontext()
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    if use_flash_attention is False:
+        return sdpa_kernel(SDPBackend.MATH)
+    return sdpa_kernel(
+        [SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
+        set_priority=True,
+    )
+
+
+def resolve_cuda_sdpa_backend(
+    device: str | Any,
+    compute_dtype: Any,
+    *,
+    use_flash_attention: bool | None = None,
+    torch_module: Any = None,
+) -> str:
+    """Return the CUDA SDPA backend that will actually run: ``flash``, ``efficient``, ``math``, or ``auto``.
+
+    On a live, unmocked NVIDIA CUDA build, queries PyTorch's ``can_use_flash_attention`` /
+    ``can_use_efficient_attention``. Otherwise infers from CUDA compute capability and dtype, or
+    returns ``"auto"`` when capability cannot be determined or on ROCm/non-CUDA devices.
+    """
+    if use_flash_attention is False:
+        return "math"
+    mod = _torch_mod(torch_module)
+    dev = mod.device(device)
+    if dev.type != "cuda" or _is_hip(mod):
+        return "auto"
+
+    cuda = getattr(mod, "cuda", None)
+    if (
+        torch_module is None
+        and getattr(getattr(mod, "version", None), "cuda", None)
+        and getattr(getattr(cuda, "is_available", None), "__module__", "") == "torch.cuda"
+        and getattr(getattr(cuda, "get_device_properties", None), "__module__", "") == "torch.cuda"
+    ):
+        try:
+            if mod.cuda.is_available():
+                from torch.nn.attention import (
+                    SDPAParams,
+                    can_use_efficient_attention,
+                    can_use_flash_attention,
+                )
+
+                with _cuda_sdpa_probe_context(use_flash_attention):
+                    probe = mod.empty((1, 1, 16, 128), device=dev, dtype=compute_dtype)
+                    if probe.device.type == "cuda":
+                        params = SDPAParams(probe, probe, probe, None, 0.0, False)
+                        if mod.backends.cuda.flash_sdp_enabled() and can_use_flash_attention(
+                            params
+                        ):
+                            return "flash"
+                        if mod.backends.cuda.mem_efficient_sdp_enabled() and (
+                            can_use_efficient_attention(params)
+                        ):
+                            return "efficient"
+                        return "math"
+        except (RuntimeError, AssertionError, AttributeError, TypeError, ImportError):
+            pass
+
+    cap = cuda_compute_capability(dev, torch_module=mod)
+    if cap is None:
+        return "auto"
+    major, _minor = cap
+    if use_flash_attention is True:
+        allow_flash = True
+        allow_efficient = True
+    else:
+        cuda_backends = getattr(getattr(mod, "backends", None), "cuda", None)
+        allow_flash = bool(getattr(cuda_backends, "flash_sdp_enabled", lambda: True)())
+        allow_efficient = bool(getattr(cuda_backends, "mem_efficient_sdp_enabled", lambda: True)())
+
+    dtype_name = normalize_compute_dtype(compute_dtype)
+    if dtype_name == "bf16":
+        # FlashAttention-2 and CUTLASS memory-efficient attention require sm_80+ for BF16;
+        # Turing (sm_75) and older silently fall back to math SDPA.
+        if major >= 8 and allow_flash:
+            return "flash"
+        if major >= 8 and allow_efficient:
+            return "efficient"
+        return "math"
+    if dtype_name == "fp16":
+        if major >= 8 and allow_flash:
+            return "flash"
+        if major >= 5 and allow_efficient:
+            return "efficient"
+        return "math"
+    if dtype_name == "fp32":
+        # FlashAttention-2 never supports FP32; CUTLASS efficient attention supports FP32 on sm_50+.
+        if major >= 5 and allow_efficient:
+            return "efficient"
+        return "math"
+    return "auto"
+
+
 def _call_is_bf16_supported(mod: Any, *, including_emulation: bool) -> bool:
     try:
         return bool(mod.cuda.is_bf16_supported(including_emulation=including_emulation))

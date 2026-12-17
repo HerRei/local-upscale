@@ -1049,7 +1049,17 @@ class WorkerServer:
         admission = kandinsky_sr.admit(photo_model, device, precision)
         # Obey lane 131/141/144 plans: only prewarm in memory when resident or MLX fits cleanly.
         budget, reason = kandinsky_sr.memory_reading(str(admission.device))
-        choice = kandinsky_sr.choose_memory_plan(photo_model, str(admission.device), budget, reason)
+        sdpa_kind = kandinsky_sr._resolve_cuda_sdpa_kind(
+            admission.device.type, str(admission.device), admission.compute_dtype
+        )
+        choice = kandinsky_sr.choose_memory_plan(
+            photo_model,
+            str(admission.device),
+            budget,
+            reason,
+            compute_dtype=admission.compute_dtype,
+            sdpa_kind=sdpa_kind,
+        )
         if not choice.plan.is_resident and not (
             admission.dtype_name == "bfloat16"
             and kandinsky_sr._use_mlx(photo_model, str(admission.device), budget)
