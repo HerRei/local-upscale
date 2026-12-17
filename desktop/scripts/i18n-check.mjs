@@ -1,9 +1,18 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  PLACEHOLDER_SPLIT_RE,
+  PLURAL_SUFFIX_RE,
+  collectPluralBases,
+  compareKeys,
+  extractPlaceholders,
+  formatSortedJson,
+  getEnReferenceKey,
+  getPluralCategories,
+} from './i18n-rules.mjs';
+import { generateTranslatePageHtml } from './make-translate-page.mjs';
 
-const PLURAL_SUFFIX = /^(.*)_(zero|one|two|few|many|other)$/;
-const PLACEHOLDER_RE = /\{\{(\w+)\}\}/g;
 const MODEL_CATALOG_SECTIONS = [
   'models',
   'video_models',
@@ -178,14 +187,13 @@ const PSEUDO_MAP = {
 };
 
 const PAD_CHARS = '~åëïöü';
-const PLACEHOLDER_SPLIT = /(\{\{\w+\}\})/g;
 
 /**
  * @param {string} text
  * @returns {string}
  */
 export function pseudoLocalize(text) {
-  const parts = text.split(PLACEHOLDER_SPLIT);
+  const parts = text.split(PLACEHOLDER_SPLIT_RE);
   let visibleChars = 0;
   const transformed = parts
     .map((/** @type {string} */ part) => {
@@ -314,32 +322,6 @@ export function findDuplicateJsonKeys(raw) {
 }
 
 /**
- * @param {string} value
- * @returns {string[]}
- */
-function extractPlaceholders(value) {
-  /** @type {Set<string>} */
-  const names = new Set();
-  for (const match of value.matchAll(PLACEHOLDER_RE)) {
-    names.add(match[1]);
-  }
-  return [...names].sort();
-}
-
-/**
- * @param {Record<string, string>} obj
- * @returns {string}
- */
-function formatSortedJson(obj) {
-  /** @type {Record<string, string>} */
-  const sorted = {};
-  for (const key of Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
-    sorted[key] = obj[key];
-  }
-  return `${JSON.stringify(sorted, null, 2)}\n`;
-}
-
-/**
  * @param {string} dir
  * @param {string[]} [out]
  * @returns {string[]}
@@ -368,7 +350,7 @@ function collectSourceFiles(dir, out = []) {
 export function generatePseudoCatalog(en) {
   /** @type {Record<string, string>} */
   const pseudo = {};
-  for (const key of Object.keys(en).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+  for (const key of Object.keys(en).sort(compareKeys)) {
     pseudo[key] = pseudoLocalize(en[key]);
   }
   return pseudo;
@@ -453,12 +435,7 @@ export function checkI18nCatalogs(desktopRoot) {
   }
 
   const enKeys = Object.keys(en);
-  /** @type {Set<string>} */
-  const enPluralBases = new Set();
-  for (const key of enKeys) {
-    const match = PLURAL_SUFFIX.exec(key);
-    if (match && match[2] === 'other') enPluralBases.add(match[1]);
-  }
+  const enPluralBases = collectPluralBases(en);
 
   // Check en.context.json matches en.json 1:1 with non-empty descriptions.
   if (context) {
@@ -510,11 +487,8 @@ export function checkI18nCatalogs(desktopRoot) {
     if (!localeCatalog) continue;
     checkedLocales.push(locale);
 
-    /** @type {string[]} */
-    let requiredCategories;
-    try {
-      requiredCategories = new Intl.PluralRules(locale).resolvedOptions().pluralCategories;
-    } catch {
+    const requiredCategories = getPluralCategories(locale);
+    if (!requiredCategories) {
       errors.push(`src/locales/${filename}: "${locale}" is not a valid BCP 47 locale tag`);
       continue;
     }
@@ -523,7 +497,7 @@ export function checkI18nCatalogs(desktopRoot) {
     const seenPluralBases = new Set();
 
     for (const [entryKey, value] of Object.entries(localeCatalog)) {
-      const pluralMatch = PLURAL_SUFFIX.exec(entryKey);
+      const pluralMatch = PLURAL_SUFFIX_RE.exec(entryKey);
       if (pluralMatch) {
         const [, base, cat] = pluralMatch;
         if (enPluralBases.has(base)) {
@@ -543,12 +517,7 @@ export function checkI18nCatalogs(desktopRoot) {
       }
 
       // Placeholder parity against en.json (or base_other for extra plural categories).
-      const enReferenceKey =
-        entryKey in en
-          ? entryKey
-          : pluralMatch && `${pluralMatch[1]}_other` in en
-            ? `${pluralMatch[1]}_other`
-            : null;
+      const enReferenceKey = getEnReferenceKey(en, enPluralBases, entryKey);
       if (enReferenceKey && value !== '') {
         const expectedPh = extractPlaceholders(en[enReferenceKey]);
         const actualPh = extractPlaceholders(value);
@@ -618,7 +587,7 @@ export function checkI18nCatalogs(desktopRoot) {
     if (expectedModelCopy && expectedModelCopy.has(key) && hasDynamicModelCopy) {
       continue;
     }
-    const pluralMatch = PLURAL_SUFFIX.exec(key);
+    const pluralMatch = PLURAL_SUFFIX_RE.exec(key);
     const lookupKey = pluralMatch && enPluralBases.has(pluralMatch[1]) ? pluralMatch[1] : key;
     const single = `'${lookupKey}'`;
     const dbl = `"${lookupKey}"`;
@@ -632,6 +601,23 @@ export function checkI18nCatalogs(desktopRoot) {
     ) {
       errors.push(`src/locales/en.json: unused key "${key}" (no reference found in desktop/src/)`);
     }
+  }
+
+  // Check committed standalone translation page stays in sync with locale catalogs.
+  const translatePagePath = resolve(desktopRoot, '../translate/LocalSR-translate.html');
+  const hasPackageManifest = existsSync(resolve(desktopRoot, 'package.json'));
+  if (existsSync(translatePagePath)) {
+    const actualHtml = readFileSync(translatePagePath, 'utf8');
+    const expectedHtml = generateTranslatePageHtml(desktopRoot);
+    if (actualHtml !== expectedHtml) {
+      errors.push(
+        '../translate/LocalSR-translate.html: out of date with locale catalogs; run npm run i18n:translate-page',
+      );
+    }
+  } else if (hasPackageManifest) {
+    errors.push(
+      '../translate/LocalSR-translate.html: missing generated translation page; run npm run i18n:translate-page',
+    );
   }
 
   return { errors, locales: checkedLocales, keyCount: enKeys.length };
