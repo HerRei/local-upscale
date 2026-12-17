@@ -11,12 +11,14 @@ from __future__ import annotations
 import gc
 import logging
 import math
+import mmap
 import os
 import re
 import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -41,6 +43,17 @@ BUDGET_FRACTION = 0.85
 FLOAT16_CANVAS_ELEMENTS = 150_000_000
 MEMMAP_CANVAS_BYTES = 256 * 1024 * 1024
 MPS_CACHE_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
+GIB = 1024**3
+MAC_COMPACT_FREE_BYTES = 5 * GIB
+MAC_COMPACT_METAL_BYTES = int(5.3 * GIB)
+# The dense 37-frame planner needs about 9 GiB for its minimum multi-tile geometry.
+MAC_RESIDENT_FREE_BYTES = 9 * GIB
+MAC_COMPACT_CACHE_BYTES = 64 * 1024**2
+MAC_COMPACT_TILE = (512, 384)
+MAC_COMPACT_LARGE_OUTPUT_TILE = (384, 384)
+MAC_COMPACT_WINDOW = 13
+MAC_COMPACT_STANDARD_OUTPUT = (1920, 1080)
+MAC_COMPACT_OUTPUT = (3842, 2160)
 
 # FlashVSR outputs 8n - 3 frames when fed 8n + 1 frames (n >= 3).
 # Window 37 + 4 repeated tail frames = 41 = 8*5 + 1, yielding 37 outputs with
@@ -119,6 +132,67 @@ class FlashVSRTilePlan:
     tiles: tuple[FlashVSRTile, ...]
 
 
+@dataclass(frozen=True)
+class FlashVSRMacPlan:
+    max_temporal_window: int
+    quantization_bits: int | None
+    budget_bytes: int
+    metal_limit_bytes: int | None = None
+
+
+def mac_memory_snapshot() -> tuple[int, int]:
+    """Read the app's reclaimable memory and the Metal working-set ceiling."""
+    total, available = _system_memory()
+    recommended, _ = _mps_memory(total, available)
+    return available, recommended
+
+
+def plan_mac_memory(
+    device: str, *, available_bytes: int, working_set_bytes: int
+) -> FlashVSRMacPlan:
+    """Choose the MLX plan before loading weights, using current unified memory."""
+    if device not in {"mps", "mlx"}:
+        raise ValueError(f"FlashVSR's Mac memory planner cannot use {device!r}.")
+    usable = min(available_bytes, working_set_bytes)
+    if usable < MAC_COMPACT_FREE_BYTES:
+        free_hundredths = usable * 100 // GIB
+        free_gb = f"{free_hundredths / 100:.2f}".rstrip("0").rstrip(".")
+        raise RuntimeError(
+            "FlashVSR v1.1 needs 5 GB of free memory on this Mac. "
+            f"{free_gb} GB is free now. Use Per frame with Real-ESRGAN."
+        )
+    budget = min(available_bytes, int(working_set_bytes * BUDGET_FRACTION))
+    if budget >= MAC_RESIDENT_FREE_BYTES:
+        return FlashVSRMacPlan(MAX_TEMPORAL_WINDOW, None, budget)
+    return FlashVSRMacPlan(
+        MAC_COMPACT_WINDOW,
+        4,
+        MAC_COMPACT_FREE_BYTES,
+        min(working_set_bytes, MAC_COMPACT_METAL_BYTES),
+    )
+
+
+@contextmanager
+def _mlx_limits(cache_limit: int, memory_limit: int | None = None):
+    import mlx.core as mx
+
+    previous_cache = mx.set_cache_limit(cache_limit)
+    previous_memory = None
+    try:
+        if previous_cache < cache_limit:
+            mx.set_cache_limit(previous_cache)
+        if memory_limit is not None:
+            previous_memory = mx.set_memory_limit(memory_limit)
+            if previous_memory < memory_limit:
+                mx.set_memory_limit(previous_memory)
+        yield
+    finally:
+        if previous_memory is not None:
+            mx.set_memory_limit(previous_memory)
+        mx.set_cache_limit(previous_cache)
+        mx.clear_cache()
+
+
 def ceil_multiple(value: int, multiple: int = SPATIAL_MULTIPLE) -> int:
     if value <= 0:
         raise ValueError(f"Dimension must be positive, got {value}")
@@ -139,9 +213,7 @@ def padded_frame_count(n_frames: int) -> int:
 
 def mps_recommended_working_set_bytes() -> int:
     """Return Apple Silicon recommended GPU working set using hardware.py."""
-    total_ram, available_ram = _system_memory()
-    recommended, _free = _mps_memory(total_ram, available_ram)
-    return int(recommended)
+    return mac_memory_snapshot()[1]
 
 
 def rocm_free_memory_bytes(device: str = "cuda") -> int:
@@ -582,6 +654,20 @@ def output_size(in_width: int, in_height: int, resolution: int) -> tuple[int, in
     return max(2, int(in_width * ratio) // 2 * 2), max(2, int(in_height * ratio) // 2 * 2)
 
 
+def compact_mac_output_issue(in_width: int, in_height: int, resolution: int) -> str | None:
+    """Only admit the compact plan's measured output envelope and recommend a target that fits."""
+    out_width, out_height = output_size(in_width, in_height, resolution)
+    long_edge, short_edge = MAC_COMPACT_OUTPUT
+    if max(out_width, out_height) <= long_edge and min(out_width, out_height) <= short_edge:
+        return None
+    detail = f"{min(out_width, out_height)} px won’t fit right now."
+    for target in (short_edge, 1440, 1080, 720, 512, 256):
+        width, height = output_size(in_width, in_height, target)
+        if max(width, height) <= long_edge:
+            return f"{detail} Use {target} px."
+    return f"{detail} Use Per frame with Real-ESRGAN."
+
+
 def model_size(in_width: int, in_height: int, out_width: int, out_height: int) -> tuple[int, int]:
     """The size FlashVSR runs at: the output itself up to 4x, beyond that 4x.
 
@@ -765,6 +851,13 @@ class _BlendAccumulator:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
+    def reclaim_file_pages(self) -> None:
+        """Make completed blend writes reclaimable before the next Metal dispatch."""
+        for buffer in (self.canvas, self.weight_sum):
+            if isinstance(buffer, np.memmap):
+                buffer.flush()
+                buffer._mmap.madvise(mmap.MADV_DONTNEED)
+
     def close(self) -> None:
         for attr in ("canvas", "weight_sum"):
             arr = getattr(self, attr, None)
@@ -855,19 +948,27 @@ class FlashVSREngine:
                 )
             self.dtype: Any = mlx_dtype_name
             self._mlx_dtype = getattr(mx, mlx_dtype_name)
-            self.pipeline: Any = FlashVSRTinyPipeline.from_pretrained(
-                self.bundle_dir,
-                dtype=mlx_dtype_name,
+            available, working_set = mac_memory_snapshot()
+            plan = plan_mac_memory("mps", available_bytes=available, working_set_bytes=working_set)
+            self._mac_plan = plan
+            self.max_temporal_window = plan.max_temporal_window
+            cache_bytes = (
+                MAC_COMPACT_CACHE_BYTES if plan.quantization_bits else MPS_CACHE_LIMIT_BYTES
             )
-            # Materialize every weight and precomputed tensor on the constructing
-            # thread so WorkerServer's bounded_preparation helper thread never
-            # leaves lazy MLX ops bound to a thread-local stream.
-            to_eval: list[Any] = [self.pipeline.dit.parameters(), self.pipeline.dit.freqs]
-            if self.pipeline.TCDecoder is not None:
-                to_eval.append(self.pipeline.TCDecoder.parameters())
-            if self.pipeline.prompt_emb_posi is not None:
-                to_eval.append(self.pipeline.prompt_emb_posi)
-            mx.eval(*to_eval)
+            with _mlx_limits(cache_bytes, plan.metal_limit_bytes):
+                self.pipeline: Any = FlashVSRTinyPipeline.from_pretrained(
+                    self.bundle_dir,
+                    dtype=mlx_dtype_name,
+                    quantization_bits=plan.quantization_bits,
+                    stage_weights=plan.quantization_bits is not None,
+                )
+                # Finish lazy operations on the preparation thread before the worker uses them.
+                to_eval: list[Any] = [self.pipeline.dit.parameters(), self.pipeline.dit.freqs]
+                if self.pipeline.TCDecoder is not None:
+                    to_eval.append(self.pipeline.TCDecoder.parameters())
+                if self.pipeline.prompt_emb_posi is not None:
+                    to_eval.append(self.pipeline.prompt_emb_posi)
+                mx.eval(*to_eval)
         else:
             import torch
 
@@ -974,8 +1075,28 @@ class FlashVSREngine:
         step_callback: Callable[[int, int], None],
     ) -> np.ndarray:
         """Run FlashVSRTinyPipeline on one (n_in, tile_h, tile_w, 3) uint8 tile."""
-        from localsr.core.cuda_precision import validate_model_output
+        if getattr(self, "_backend", "mps") == "mps" and not getattr(
+            self, "_numpy_stub_arrays", False
+        ):
+            plan = getattr(self, "_mac_plan", None)
+            if plan is not None and plan.quantization_bits is not None:
+                cache_bytes, memory_bytes = MAC_COMPACT_CACHE_BYTES, plan.metal_limit_bytes
+            else:
+                cache_bytes, memory_bytes = MPS_CACHE_LIMIT_BYTES, None
+            with _mlx_limits(cache_bytes, memory_bytes):
+                return self._run_tile_arrays(lq_tile_uint8, n_in, n_pad, tile, seed, step_callback)
+        return self._run_tile_arrays(lq_tile_uint8, n_in, n_pad, tile, seed, step_callback)
 
+    def _run_tile_arrays(
+        self,
+        lq_tile_uint8: np.ndarray,
+        n_in: int,
+        n_pad: int,
+        tile: FlashVSRTile,
+        seed: int,
+        step_callback: Callable[[int, int], None],
+    ) -> np.ndarray:
+        from localsr.core.cuda_precision import validate_model_output
         if n_pad > n_in:
             pad_tail = np.repeat(lq_tile_uint8[-1:], n_pad - n_in, axis=0)
             tile_frames = np.concatenate([lq_tile_uint8, pad_tail], axis=0)
@@ -988,7 +1109,6 @@ class FlashVSREngine:
         use_gpu_io = backend in ("rocm", "cuda") and getattr(self, "_torch_gpu_io", False)
         single_tile_u8 = bool(getattr(self, "_single_tile_u8", False))
 
-        prev_cache_limit: int | None = None
         if getattr(self, "_numpy_stub_arrays", False):
             # (T, H, W, 3) uint8 -> (1, 3, T, H, W) float32 in [-1, 1]
             lq_np = np.transpose(tile_frames, (3, 0, 1, 2)).astype(np.float32)
@@ -1034,78 +1154,66 @@ class FlashVSREngine:
             lq_np /= 127.5
             lq_np -= 1.0
             lq_np = lq_np[None, ...]
-            # MLX defaults its buffer cache limit to ~95% of RAM (~60 GiB on a 64 GiB Mac),
-            # keeping freed stage buffers pinned alongside subsequent stages unless bounded.
-            prev_cache_limit = mx.set_cache_limit(MPS_CACHE_LIMIT_BYTES)
-            if prev_cache_limit < MPS_CACHE_LIMIT_BYTES:
-                mx.set_cache_limit(prev_cache_limit)
             mlx_dtype = getattr(self, "_mlx_dtype", mx.bfloat16)
             lq_arr = mx.array(lq_np, dtype=mx.float32).astype(mlx_dtype)
             mx.eval(lq_arr)
             del lq_np
 
-        try:
-            out_tensor = self.pipeline(
-                height=tile.height,
-                width=tile.width,
-                num_frames=n_pad,
-                seed=seed,
-                LQ_video=lq_arr,
-                is_full_block=False,
-                if_buffer=True,
-                topk_ratio=topk_ratio,
-                kv_ratio=3.0,
-                local_range=11,
-                color_fix=True,
-                progress_callback=step_callback,
-            )
+        out_tensor = self.pipeline(
+            height=tile.height,
+            width=tile.width,
+            num_frames=n_pad,
+            seed=seed,
+            LQ_video=lq_arr,
+            is_full_block=False,
+            if_buffer=True,
+            topk_ratio=topk_ratio,
+            kv_ratio=3.0,
+            local_range=11,
+            color_fix=True,
+            progress_callback=step_callback,
+        )
 
-            if isinstance(out_tensor, np.ndarray):
-                arr = out_tensor[:, :n_in, :, :].astype(np.float32)
-            elif backend in ("rocm", "cuda"):
-                import torch
+        if isinstance(out_tensor, np.ndarray):
+            arr = out_tensor[:, :n_in, :, :].astype(np.float32)
+        elif backend in ("rocm", "cuda"):
+            import torch
 
-                sliced = out_tensor[:, :n_in, :, :]
-                if use_gpu_io:
-                    if not bool(torch.isfinite(sliced).all().item()):
-                        raise RuntimeError(
-                            "FlashVSR produced non-finite output (NaN or Inf), likely due to numerical overflow."
-                        )
-                    res_hwc = (
-                        sliced.detach()
-                        .permute(1, 2, 3, 0)
-                        .float()
-                        .add_(1.0)
-                        .mul_(127.5)
-                        .clamp_(0.0, 255.0)
+            sliced = out_tensor[:, :n_in, :, :]
+            if use_gpu_io:
+                if not bool(torch.isfinite(sliced).all().item()):
+                    raise RuntimeError(
+                        "FlashVSR produced non-finite output (NaN or Inf), likely due to numerical overflow."
                     )
-                    if single_tile_u8:
-                        arr = res_hwc.round_().to(torch.uint8).cpu().numpy()
-                    else:
-                        arr = res_hwc.cpu().numpy()
-                    del res_hwc
+                res_hwc = (
+                    sliced.detach()
+                    .permute(1, 2, 3, 0)
+                    .float()
+                    .add_(1.0)
+                    .mul_(127.5)
+                    .clamp_(0.0, 255.0)
+                )
+                if single_tile_u8:
+                    arr = res_hwc.round_().to(torch.uint8).cpu().numpy()
                 else:
-                    arr = sliced.detach().to(device="cpu", dtype=torch.float32).numpy()
-                del out_tensor, sliced, lq_arr
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-                if use_gpu_io:
-                    validate_model_output(arr, source=lq_tile_uint8, label="FlashVSR")
-                    return arr
+                    arr = res_hwc.cpu().numpy()
+                del res_hwc
             else:
-                import mlx.core as mx
+                arr = sliced.detach().to(device="cpu", dtype=torch.float32).numpy()
+            del out_tensor, sliced, lq_arr
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            if use_gpu_io:
+                validate_model_output(arr, source=lq_tile_uint8, label="FlashVSR")
+                return arr
+        else:
+            import mlx.core as mx
 
-                sliced = out_tensor[:, :n_in, :, :]
-                mx.eval(sliced)
-                arr = np.asarray(sliced.astype(mx.float32))
-                del out_tensor, sliced, lq_arr
-                mx.clear_cache()
-        finally:
-            if prev_cache_limit is not None:
-                import mlx.core as mx
-
-                mx.set_cache_limit(prev_cache_limit)
-                mx.clear_cache()
+            sliced = out_tensor[:, :n_in, :, :]
+            mx.eval(sliced)
+            arr = np.asarray(sliced.astype(mx.float32))
+            del out_tensor, sliced, lq_arr
+            mx.clear_cache()
 
         # (3, T, H, W) in [-1, 1] -> (T, H, W, 3) in [0, 255]
         arr = np.array(np.transpose(arr, (1, 2, 3, 0)), dtype=np.float32, copy=True)
@@ -1155,14 +1263,37 @@ class FlashVSREngine:
         n_pad = padded_frame_count(n_in)
         final_w, final_h = output_size(in_w, in_h, resolution)
         out_w, out_h = model_size(in_w, in_h, final_w, final_h)
+        mac_plan = getattr(self, "_mac_plan", None)
+        compact_mac = mac_plan is not None and mac_plan.quantization_bits is not None
+        budget_bytes = getattr(self, "_budget_bytes_override", None)
+        tile_size = getattr(self, "_tile_size_override", None)
+        if mac_plan is not None:
+            budget_bytes = mac_plan.budget_bytes if budget_bytes is None else budget_bytes
+            if compact_mac:
+                if issue := compact_mac_output_issue(in_w, in_h, resolution):
+                    raise RuntimeError(issue)
+                if n_in > mac_plan.max_temporal_window:
+                    raise ValueError(
+                        f"FlashVSR needs windows of {mac_plan.max_temporal_window} frames "
+                        "or fewer with the free memory on this Mac."
+                    )
+                if tile_size is None:
+                    long_edge, short_edge = MAC_COMPACT_STANDARD_OUTPUT
+                    if max(final_w, final_h) > long_edge or min(final_w, final_h) > short_edge:
+                        max_w, max_h = MAC_COMPACT_LARGE_OUTPUT_TILE
+                    else:
+                        max_w, max_h = (
+                            MAC_COMPACT_TILE if out_w >= out_h else MAC_COMPACT_TILE[::-1]
+                        )
+                    tile_size = min(max_w, ceil_multiple(out_w)), min(max_h, ceil_multiple(out_h))
         plan = plan_tiles(
             out_w,
             out_h,
             n_frames=n_in,
             backend=getattr(self, "_backend", "mps"),
             device=getattr(self, "device", "mps"),
-            budget_bytes=getattr(self, "_budget_bytes_override", None),
-            tile_size_override=getattr(self, "_tile_size_override", None),
+            budget_bytes=budget_bytes,
+            tile_size_override=tile_size,
         )
 
         resample = getattr(self, "_upscale_resample", Image.Resampling.BICUBIC)
@@ -1253,6 +1384,8 @@ class FlashVSREngine:
                         ).astype(canvas_dtype)
                     acc.weight_sum[y0:y1, x0:x1] += w_crop
                 del tile_out
+                if compact_mac and use_memmap:
+                    acc.reclaim_file_pages()
 
                 if tile_callback is not None and vis_w > 0 and vis_h > 0:
                     tile_callback(
