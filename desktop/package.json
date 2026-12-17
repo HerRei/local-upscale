@@ -11,6 +11,7 @@
     "build": "svelte-check --tsconfig ./tsconfig.json && npm run build:frontend",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "i18n:check": "node scripts/i18n-check.mjs",
+    "i18n:translate-page": "node scripts/make-translate-page.mjs",
     "depsets": "node scripts/depsets.cjs src/App.svelte",
     "knip": "knip --no-progress",
     "test": "vitest run --testTimeout=20000",

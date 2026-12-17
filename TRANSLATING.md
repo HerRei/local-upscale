@@ -4,6 +4,17 @@ Thank you for helping bring LocalSR to more languages. You do not need to be a d
 
 Partial translations are welcome. Any key you leave out (or leave empty) automatically falls back to English in the app, so you can translate one section at a time and open a pull request whenever you are ready.
 
+## Easiest way (no git or code editor needed)
+
+1. Open [`translate/LocalSR-translate.html`](translate/LocalSR-translate.html) on GitHub and click **Download raw file** to save it to your computer.
+2. Double-click the downloaded `LocalSR-translate.html` file to open it in your browser (Chrome, Edge, Firefox, or Safari). It runs completely offline.
+3. Pick your language at the top (for example Simplified Chinese `zh-CN`, German `de`, or choose **Other language** and enter a BCP 47 tag). Start with the **Start here** group, which covers the main window, Settings, first launch, and errors.
+4. Your work autosaves in the browser. You can also click **Import a file** to continue from an existing JSON catalog.
+5. Click **Download `<lang>.json`** when you are ready (a partial translation is fine).
+6. Send the downloaded file in either of two ways:
+   - **GitHub web upload:** open [`desktop/src/locales/`](desktop/src/locales/), click **Add file** > **Upload files**, drop your `<lang>.json`, and open a pull request. Your first pull request asks you to agree to the contributor licence agreement ([`docs/legal/CLA.md`](docs/legal/CLA.md)); you keep your copyright.
+   - **Issue attachment:** put your `<lang>.json` inside a `.zip` archive and attach it to the translation issue on GitHub.
+
 ## Where the translation files live
 
 All desktop app catalogs are in [`desktop/src/locales/`](desktop/src/locales/):
