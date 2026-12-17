@@ -3928,7 +3928,7 @@
             {$t('modelLibrary.edit.sizeDescription', {
               summary: editFamilySummary(selectedEdit.family, $t),
               variant: editVariantName(selectedEdit, $t),
-            })}
+            })}{#if selectedEdit.description}{' '}{modelDescription(selectedEdit, $t)}{/if}
           {/if}
         </p>
         <dl class="facts">

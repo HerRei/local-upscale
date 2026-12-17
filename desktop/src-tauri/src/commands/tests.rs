@@ -7732,6 +7732,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         task: None,
         name: "Qwen Image Edit 2511".into(),
         family: "qwen-image-edit-2511".into(),
+        description: None,
         quantization: "Q2_K".into(),
         runtime: None,
         support_tier: None,

@@ -55,16 +55,19 @@ function modelCatalogContextDescription(label, modelId, field) {
 }
 
 /**
- * Extract the expected `modelCatalog.<id>.<field>` entries from `src-tauri/resources/model-catalog.json`.
+ * Extract the expected `modelCatalog.<id>.<field>` entries from
+ * `src-tauri/resources/model-catalog.json` and (when present)
+ * `src-tauri/resources/edit-catalog.json`.
  * @param {string} modelCatalogPath
+ * @param {string} [editCatalogPath]
  * @returns {Map<string, { value: string, context: string }>}
  */
-function readModelCatalogCopy(modelCatalogPath) {
+function readModelCatalogCopy(modelCatalogPath, editCatalogPath) {
   const parsed = JSON.parse(readFileSync(modelCatalogPath, 'utf8'));
   /** @type {Map<string, { value: string, context: string }>} */
   const expected = new Map();
-  for (const section of MODEL_CATALOG_SECTIONS) {
-    const entries = Array.isArray(parsed?.[section]) ? parsed[section] : [];
+  /** @param {Array<Record<string, unknown>>} entries */
+  const collectEntries = (entries) => {
     for (const model of entries) {
       const modelId = typeof model?.model_id === 'string' ? model.model_id.trim() : '';
       if (!modelId) continue;
@@ -81,24 +84,38 @@ function readModelCatalogCopy(modelCatalogPath) {
         });
       }
     }
+  };
+  for (const section of MODEL_CATALOG_SECTIONS) {
+    const entries = Array.isArray(parsed?.[section]) ? parsed[section] : [];
+    collectEntries(entries);
+  }
+  if (editCatalogPath && existsSync(editCatalogPath)) {
+    const editParsed = JSON.parse(readFileSync(editCatalogPath, 'utf8'));
+    const editEntries = Array.isArray(editParsed)
+      ? editParsed
+      : Array.isArray(editParsed?.models)
+        ? editParsed.models
+        : [];
+    collectEntries(editEntries);
   }
   return expected;
 }
 
 /**
  * Sync `en.json`, `en.context.json`, and `pseudo.json` modelCatalog.* entries from
- * `src-tauri/resources/model-catalog.json`.
+ * `src-tauri/resources/model-catalog.json` and `src-tauri/resources/edit-catalog.json`.
  * @param {string} desktopRoot
  * @returns {{ updated: number, removed: number, totalKeys: number }}
  */
 export function syncModelCatalogCopy(desktopRoot) {
   const localesDir = resolve(desktopRoot, 'src/locales');
   const modelCatalogPath = resolve(desktopRoot, 'src-tauri/resources/model-catalog.json');
+  const editCatalogPath = resolve(desktopRoot, 'src-tauri/resources/edit-catalog.json');
   const enPath = join(localesDir, 'en.json');
   const contextPath = join(localesDir, 'en.context.json');
   const pseudoPath = join(localesDir, 'pseudo.json');
 
-  const expected = readModelCatalogCopy(modelCatalogPath);
+  const expected = readModelCatalogCopy(modelCatalogPath, editCatalogPath);
   /** @type {Record<string, string>} */
   const en = JSON.parse(readFileSync(enPath, 'utf8'));
   /** @type {Record<string, string>} */
@@ -542,13 +559,15 @@ export function checkI18nCatalogs(desktopRoot) {
     }
   }
 
-  // Check modelCatalog.<id>.* entries stay in exact sync with src-tauri/resources/model-catalog.json.
+  // Check modelCatalog.<id>.* entries stay in exact sync with src-tauri/resources/model-catalog.json
+  // and src-tauri/resources/edit-catalog.json.
   const modelCatalogPath = resolve(desktopRoot, 'src-tauri/resources/model-catalog.json');
+  const editCatalogPath = resolve(desktopRoot, 'src-tauri/resources/edit-catalog.json');
   /** @type {Map<string, { value: string, context: string }> | null} */
   let expectedModelCopy = null;
   if (existsSync(modelCatalogPath)) {
     try {
-      expectedModelCopy = readModelCatalogCopy(modelCatalogPath);
+      expectedModelCopy = readModelCatalogCopy(modelCatalogPath, editCatalogPath);
     } catch (error) {
       errors.push(`src-tauri/resources/model-catalog.json: could not parse (${errorMessage(error)})`);
     }

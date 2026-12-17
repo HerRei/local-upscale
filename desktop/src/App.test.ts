@@ -1080,26 +1080,40 @@ describe('Edit task', () => {
     );
   });
 
-  it('leaves the editor unselected on an 8 GB Mac', async () => {
-    const snapshot = editSnapshot(8);
-    snapshot.engine!.features.push('edit_memory_preview');
+  it('admits FLUX.2 klein Q4_0 on an 8 GB Mac when 5.5 GiB is free and refuses below it', async () => {
+    const admitted = editSnapshot(8);
+    admitted.engine!.features.push('edit_memory_preview');
     api.previewEditMemory.mockImplementation(async (device) => ({
       device,
       busy: false,
-      results: editMemoryCases.live.find((entry) => entry.name === 'Mac 8')!
+      results: editMemoryCases.live.find((entry) => entry.name === 'Mac 8 exact boundary')!
         .results as import('./lib/editing').EditMemoryPreview[],
     }));
-    const user = await mountWith(snapshot);
-    await chooseTask(user, /^Edit$/);
-    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    const userAdmitted = await mountWith(admitted);
+    await chooseTask(userAdmitted, /^Edit$/);
+    await userAdmitted.type(screen.getByLabelText('What to change'), 'Add snow');
+    expect(screen.getByRole('button', { name: 'Edit model, FLUX.2 klein 4B' })).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    cleanup();
+    const refused = editSnapshot(8);
+    refused.engine!.features.push('edit_memory_preview');
+    api.previewEditMemory.mockImplementation(async (device) => ({
+      device,
+      busy: false,
+      results: editMemoryCases.live.find((entry) => entry.name === 'Mac 8 one byte short')!
+        .results as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const userRefused = await mountWith(refused);
+    await chooseTask(userRefused, /^Edit$/);
+    await userRefused.type(screen.getByLabelText('What to change'), 'Add snow');
     expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ')).toContain(
-      'Edit needs 16 GB of memory on this Mac. Use Fix.',
+      'Edit needs about 5.5 GB free on this Mac. About 5.4 GB is free now.',
     );
     expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
     expect(api.startEdit).not.toHaveBeenCalled();
-    expect(api.saveSettings).not.toHaveBeenCalledWith(
-      expect.objectContaining({ edit_model_id: 'flux2_klein_4b_q4_0' }),
-    );
   });
 
   it('sends Mage-Flow to CPU while the selected accelerator remains DirectML', async () => {

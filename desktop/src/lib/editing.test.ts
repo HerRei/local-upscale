@@ -654,10 +654,14 @@ describe('Quick quality and the Lightning add-on', () => {
     },
   );
 
-  it('leaves the recommendation empty when no model fits', () => {
+  it('recommends FLUX.2 klein Q4_0 on an 8 GB Mac and leaves the pick empty when nothing fits', () => {
     const capabilities = demoSnapshot().capabilities;
     capabilities.system_ram_total = 8 * EDIT_GIB;
-    expect(recommendAnyEditModel(entries, capabilities, gpu('mps', 8))).toBeUndefined();
+    expect(recommendAnyEditModel(entries, capabilities, gpu('mps', 8))?.model_id).toBe(
+      'flux2_klein_4b_q4_0',
+    );
+    capabilities.system_ram_total = 4 * EDIT_GIB;
+    expect(recommendAnyEditModel(entries, capabilities, gpu('mps', 4))).toBeUndefined();
     expect(recommendAnyEditModel(entries, capabilities, undefined)).toBeUndefined();
   });
 

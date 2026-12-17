@@ -3542,3 +3542,159 @@ def test_cpu_only_edit_pins_performance_core_threads_on_apple_silicon(monkeypatc
         (512, 512),
     )
     assert "--threads" not in cmd_off
+
+
+def test_flux2_q4_8gb_mac_admits_at_exact_5_5_gib_boundary_and_refuses_one_byte_below(tmp_path):
+    from localsr.core.edit_memory import EditAdmissionError
+
+    flux = model("Q4_0", "flux2-klein-4b")
+    boundary = 5_905_580_032
+    assert boundary == int(5.5 * GIB)
+
+    at_boundary = EditMemory(
+        8 * GIB, boundary, unified=True, pressure="low", obtainable_ram=boundary
+    )
+    plan = plan_edit(flux, at_boundary, 512)
+    assert plan == EditPlan(
+        required_ram=int(3.5 * GIB),
+        reserve_ram=2 * GIB,
+        gpu_budget=int(3.5 * GIB),
+        max_dimension=512,
+        process_limit=4 * GIB,
+        text_encoder="cpu",
+        vae="gpu",
+        offload=True,
+    )
+
+    files = {entry["role"]: tmp_path / entry["filename"] for entry in flux["files"]}
+    cmd = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        flux,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Put a red knitted scarf around the dog's neck.",
+        plan,
+        "mps",
+        4,
+        42,
+        (448, 512),
+    )
+    assert cmd[cmd.index("--backend") + 1] == "diffusion=MTL0,te=cpu,vae=MTL0"
+    assert cmd[cmd.index("--max-vram") + 1] == "3.50"
+    assert cmd[cmd.index("--vae-tile-size") + 1] == "256"
+    assert "--offload-to-cpu" in cmd
+
+    # Admission stays monotonic above 5.5 GiB free on an 8 GiB Mac.
+    for free_gib in (5.6, 6.0, 7.0):
+        free = int(free_gib * GIB)
+        roomy = EditMemory(8 * GIB, free, unified=True, pressure="low", obtainable_ram=free)
+        assert plan_edit(flux, roomy, 512) == plan
+
+    below = EditMemory(
+        8 * GIB, boundary - 1, unified=True, pressure="low", obtainable_ram=boundary - 1
+    )
+    with pytest.raises(EditAdmissionError) as exc_info:
+        plan_edit(flux, below, 512)
+    assert exc_info.value.reason == "host_memory"
+    assert exc_info.value.required_bytes == boundary
+    assert str(exc_info.value) == (
+        "Edit needs about 5.5 GB free on this Mac. About 5.4 GB is free now."
+    )
+
+
+@pytest.mark.parametrize("pressure", ["high", "critical"])
+def test_flux2_q4_8gb_mac_refuses_high_and_critical_pressure(pressure):
+    from localsr.core.edit_memory import EditAdmissionError
+
+    flux = model("Q4_0", "flux2-klein-4b")
+    free = int(7.5 * GIB)
+    mem = EditMemory(8 * GIB, free, unified=True, pressure=pressure, obtainable_ram=free)
+    with pytest.raises(EditAdmissionError) as exc_info:
+        plan_edit(flux, mem, 512)
+    assert exc_info.value.reason == "pressure"
+
+
+def test_flux2_q4_8gb_mac_process_limit_stops_runaway_before_swap_thrash():
+    flux = model("Q4_0", "flux2-klein-4b")
+    boundary = 5_905_580_032
+    mem = EditMemory(8 * GIB, boundary, unified=True, pressure="low", obtainable_ram=boundary)
+    plan = plan_edit(flux, mem, 512)
+    assert plan.process_limit == 4 * GIB
+    # Measured peak with 3 extra reference images is 2.99 GB (~2.78 GiB): continues cleanly.
+    check_edit_pressure(mem, plan, 0, int(2.99 * 10**9))
+    # Runaway job exceeding 4.0 GiB stops well before the old 6.9 GiB limit and swap thrash.
+    with pytest.raises(MemoryError, match=r"more than its 4\.0 GiB limit"):
+        check_edit_pressure(mem, plan, 0, plan.process_limit + 1)
+
+
+def test_flux2_q4_16gb_mac_plan_command_and_thresholds_are_unchanged(tmp_path):
+    from localsr.core.edit_memory import EditAdmissionError
+
+    flux = model("Q4_0", "flux2-klein-4b")
+    expected_required = 4_847_922_846
+    expected_reserve = 2 * GIB
+    expected_boundary = expected_required + expected_reserve
+    assert expected_boundary == 6_995_406_494
+
+    mac_16 = EditMemory(16 * GIB, 10 * GIB, unified=True, pressure="low", obtainable_ram=10 * GIB)
+    plan = plan_edit(flux, mac_16, 512)
+    assert plan == EditPlan(
+        required_ram=expected_required,
+        reserve_ram=expected_reserve,
+        gpu_budget=expected_required,
+        max_dimension=512,
+        process_limit=7_433_871_016,
+        text_encoder="gpu",
+        vae="gpu",
+        offload=True,
+    )
+
+    files = {entry["role"]: tmp_path / entry["filename"] for entry in flux["files"]}
+    cmd = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        flux,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Put a red knitted scarf around the dog's neck.",
+        plan,
+        "mps",
+        4,
+        42,
+        (448, 512),
+    )
+    assert cmd[cmd.index("--backend") + 1] == "diffusion=MTL0,te=MTL0,vae=MTL0"
+    assert cmd[cmd.index("--max-vram") + 1] == "4.51"
+    assert cmd[cmd.index("--vae-tile-size") + 1] == "256"
+    assert "--offload-to-cpu" in cmd
+
+    at_16_boundary = EditMemory(
+        16 * GIB,
+        expected_boundary,
+        unified=True,
+        pressure="low",
+        obtainable_ram=expected_boundary,
+    )
+    assert plan_edit(flux, at_16_boundary, 512) == plan
+
+    below_16_boundary = EditMemory(
+        16 * GIB,
+        expected_boundary - 1,
+        unified=True,
+        pressure="low",
+        obtainable_ram=expected_boundary - 1,
+    )
+    with pytest.raises(EditAdmissionError) as exc_info:
+        plan_edit(flux, below_16_boundary, 512)
+    assert exc_info.value.reason == "host_memory"
+    assert exc_info.value.required_bytes == expected_boundary
+
+
+def test_flux2_q4_catalog_values_and_mage_flow_floor():
+    by_id = {entry["model_id"]: entry for entry in image_edit.edit_catalog()}
+    flux_q4 = by_id["flux2_klein_4b_q4_0"]
+    assert flux_q4["min_unified_memory_gb"] == 8
+    assert flux_q4["description"] == "8 GB Mac: 512 px when about 5.5 GB is free."
+    assert by_id["flux2_klein_4b_q8_0"]["min_unified_memory_gb"] == 16
+    assert by_id["mage_flow_edit_turbo_q6_k"]["min_unified_memory_gb"] == 16

@@ -1364,6 +1364,7 @@
   "modelCatalog.fix.jpeg": "Full fix label for JPEG artifact removal (e.g. in Model library header and trial hints).",
   "modelCatalog.flashvsr_v11.description": "Full description paragraph for model 'FlashVSR v1.1 — Labs' (flashvsr_v11) in the Model library details pane.",
   "modelCatalog.flashvsr_v11.summary": "Short row summary for model 'FlashVSR v1.1 — Labs' (flashvsr_v11) in the Model library and picker.",
+  "modelCatalog.flux2_klein_4b_q4_0.description": "Full description paragraph for model 'FLUX.2 klein 4B · Q4_0' (flux2_klein_4b_q4_0) in the Model library details pane.",
   "modelCatalog.hat_l_x4_imagenet.description": "Full description paragraph for model 'HAT-L ×4 ImageNet — Large' (hat_l_x4_imagenet) in the Model library details pane.",
   "modelCatalog.hat_l_x4_imagenet.role": "Short role subtitle for model 'HAT-L ×4 ImageNet — Large' (hat_l_x4_imagenet) in the Model library and picker.",
   "modelCatalog.hat_s_x4.description": "Full description paragraph for model 'HAT-S ×4 — Slim' (hat_s_x4) in the Model library details pane.",

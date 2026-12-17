@@ -172,6 +172,30 @@ MEASURED_UNIFIED_PEAKS = {
 }
 MEASURED_MARGIN = 1.02
 
+# Measured on a 16 GB M1 Pro under the 8 GB simulation (real weights, rc2 382a272ac,
+# 17 Dec 2026): FLUX.2 klein 4B Q4_0 at 512 px with text encoder on CPU, VAE on Metal,
+# --offload-to-cpu, --max-vram 3.50 and 256 px VAE tiles peaked at 2.83 GB (2.97-2.99 GB
+# with the maximum 3 extra reference images, about +150 MB), with no swap growth and
+# 42.69 dB vs the 16 GB path. 3.5 GiB already covers up to 3 references (plan_edit does
+# not add a separate per-reference surcharge because preview_edit_memory does not carry
+# reference counts over the worker IPC protocol, and 3.5 GiB leaves >700 MB over the 3-ref
+# peak); with the 2 GiB Mac reserve admission needs 5.5 GiB (5,905,580,032 B) free.
+MAC_8GB_LIMIT_BYTES = 8 * GIB
+MEASURED_UNIFIED_8GB_NEED: dict[str, int] = {
+    "flux2_klein_4b_q4_0": int(3.5 * GIB),
+}
+# Tightened process_limit for the 8 GB unified tier: the standard total_bytes * 1.1 +
+# activations allows 6.92 GiB on an 8 GiB Mac, well past swap thrash. 4.0 GiB leaves
+# >1.3 GB above the measured 2.99 GB 3-reference peak while stopping a runaway editor
+# with half of RAM still left to macOS.
+UNIFIED_8GB_PROCESS_LIMIT = 4 * GIB
+
+
+def _unified_8gb_need(model: dict, memory: EditMemory, limit: int) -> int | None:
+    if not memory.unified or memory.total_ram > MAC_8GB_LIMIT_BYTES or limit > 512:
+        return None
+    return MEASURED_UNIFIED_8GB_NEED.get(model.get("model_id", ""))
+
 
 def lora_size(model: dict) -> int:
     """Bytes of the speed LoRA a run applies, 0 for a run without one."""
@@ -406,6 +430,18 @@ def _choose_unified_placement(
 ) -> tuple[str, str, bool, int]:
     unified_cap = min(int(memory.total_ram * 0.60), memory.free_ram - reserve)
     if text_encoder != "gpu" and vae != "gpu":
+        need_8gb = _unified_8gb_need(model, memory, limit)
+        if need_8gb is not None:
+            vae_cap = min(int(memory.total_ram * 0.60), need_8gb)
+            vae_place = (
+                "gpu"
+                if _unified_staged_gpu_enabled()
+                and model.get("family") in UNIFIED_STAGED_GPU_FAMILIES
+                and vae == "auto"
+                and vae_bytes + activations <= vae_cap
+                else "cpu"
+            )
+            return "cpu", vae_place, True, need_8gb
         required = estimate_edit_memory(model, True, limit)
         if _unified_staged_gpu_enabled() and model.get("family") in UNIFIED_STAGED_GPU_FAMILIES:
             # With --offload-to-cpu, sd-cli executes text encoding, VAE encode, DiT, and
@@ -649,6 +685,12 @@ def _plan_unified_for_limit(
         text_encoder,
         vae,
     )
+    if (
+        _unified_8gb_need(model, memory, limit) is not None
+        and text_encoder != "gpu"
+        and vae != "gpu"
+    ):
+        process_limit = min(process_limit, max(required, UNIFIED_8GB_PROCESS_LIMIT))
     # Metal may wire well over half of unified memory; stay under Apple's
     # recommended working set with room for the encoders and the OS.
     budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)

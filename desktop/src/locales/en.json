@@ -1364,6 +1364,7 @@
   "modelCatalog.fix.jpeg": "JPEG artifacts",
   "modelCatalog.flashvsr_v11.description": "Experimental one-step diffusion video upscaling (Tiny pipeline) for Apple silicon (MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take hours. Needs 16 GB unified or 12 GB GPU memory. SDR output only.",
   "modelCatalog.flashvsr_v11.summary": "Video upscaling in one diffusion step",
+  "modelCatalog.flux2_klein_4b_q4_0.description": "8 GB Mac: 512 px when about 5.5 GB is free.",
   "modelCatalog.hat_l_x4_imagenet.description": "The largest official HAT variant. Highest cost; intended for capable hardware.",
   "modelCatalog.hat_l_x4_imagenet.role": "Clean photos, closest to the source",
   "modelCatalog.hat_s_x4.description": "The lightest official HAT variant. Fits laptops and smaller GPUs, but takes about seven times as long as Real-ESRGAN ×4.",
