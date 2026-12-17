@@ -351,7 +351,7 @@ def test_temporal_multiple_chunks_and_short_tail(tmp_path, monkeypatch):
 
     class Engine(IdentityEngine):
         def process_frames(self, frames, **kwargs):
-            calls.append(len(frames))
+            calls.append((len(frames), kwargs["temporal_overlap"]))
             return frames
 
     worker = SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None)
@@ -365,9 +365,9 @@ def test_temporal_multiple_chunks_and_short_tail(tmp_path, monkeypatch):
         },
         lambda *_: Engine(),
     )
-    assert max(calls) == 9  # one model window, including context
-    assert calls[-1] == 3  # one fresh frame plus two frames of context
-    assert sum(calls) - 2 * (len(calls) - 1) == 73
+    assert max(count for count, _ in calls) == 9  # one model window, including context
+    assert calls[-1] == (9, 8)  # one fresh frame backfilled with eight frames of context
+    assert sum(count - ctx for count, ctx in calls) == 73
     assert timestamps(output) == pytest.approx(timestamps(source), abs=0.001)
 
 
@@ -664,7 +664,7 @@ def test_cuda_seedvr2_worker_uses_the_planned_temporal_window(tmp_path, monkeypa
         adaptive_temporal_window = True
 
         def process_frames(self, frames, **kwargs):
-            received.append((len(frames), kwargs["batch_size"]))
+            received.append((len(frames), kwargs["batch_size"], kwargs["temporal_overlap"]))
             return super().process_frames(frames, **kwargs)
 
     def build(*_args, **options):
@@ -685,4 +685,4 @@ def test_cuda_seedvr2_worker_uses_the_planned_temporal_window(tmp_path, monkeypa
         },
         build,
     )
-    assert received == [(9, 9), (1, 9)]
+    assert received == [(9, 9, 0), (9, 9, 8)]
