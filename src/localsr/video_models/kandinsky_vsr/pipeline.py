@@ -1792,6 +1792,34 @@ def decode_tiled(
     return output
 
 
+GFX906_DECODE_INVALID_ERROR = (
+    "Kandinsky VSR decode produced an invalid frame on this AMD card; "
+    "try again or choose another model"
+)
+_GFX906_DECODE_CONSTANT_EPS = 1e-3
+
+
+def _gfx906_bad_decoded_tile_reason(decoded: torch.Tensor, tile_latents: Any) -> str | None:
+    """Return a reason if a gfx906 native-decoded tile has non-finite values or collapsed to a
+    constant while its refined latents are not constant; otherwise None."""
+    if not bool(torch.isfinite(decoded).all()):
+        return "non-finite values"
+    lo, hi = torch.aminmax(decoded)
+    span = float((hi - lo).item())
+    if span < _GFX906_DECODE_CONSTANT_EPS:
+        latents_t = (
+            tile_latents
+            if isinstance(tile_latents, torch.Tensor)
+            else tile_latents.to(torch.device("cpu"))
+        )
+        latent_std = (
+            float(latents_t.float().std(correction=0).item()) if latents_t.numel() > 1 else 0.0
+        )
+        if latent_std > _GFX906_DECODE_CONSTANT_EPS:
+            return f"constant output (span {span:.2e} from latents std {latent_std:.2e})"
+    return None
+
+
 def decode_window(
     vae: nn.Module,
     refined: list[torch.Tensor],
@@ -1832,38 +1860,60 @@ def decode_window(
     gfx906_native = is_rocm_gfx906(device.type, device.index, torch_module=torch)
     active_decode_tile = decode_tile
     oom_retried = False
+
+    def _decode_one_tile(tile_latents_in: Any) -> torch.Tensor:
+        nonlocal active_decode_tile, oom_retried
+        try:
+            return decode_tiled(vae, tile_latents_in.to(device), segment, active_decode_tile)[
+                0
+            ].permute(1, 0, 2, 3)
+        except (RuntimeError, MemoryError) as error:
+            if not gfx906_native or oom_retried or not is_out_of_memory(error):
+                raise
+            smaller = next_smaller_native_decode_tile(
+                active_decode_tile, tile_hw=tile_latents_in.shape[-2:]
+            )
+            if smaller is None:
+                raise
+            error = error.with_traceback(None)
+            release_cached(device)
+            logger.warning(
+                "Kandinsky VSR 2.0 native Conv3d decode on gfx906 ran out of graphics "
+                "memory at decode_tile=%s; retrying once with decode_tile=%d "
+                "(MIOpen remains disabled).",
+                active_decode_tile,
+                smaller,
+            )
+            active_decode_tile = smaller
+            oom_retried = True
+            return decode_tiled(vae, tile_latents_in.to(device), segment, active_decode_tile)[
+                0
+            ].permute(1, 0, 2, 3)
+
     with native_conv3d_decode_context(device):
         for index, (top, left) in enumerate(tiles):
             tick("decoding", index, len(tiles))
             if top * scale > band.top:
                 hand_over(top * scale)
             tile_latents = refined[index]
-            try:
-                decoded = decode_tiled(vae, tile_latents.to(device), segment, active_decode_tile)[
-                    0
-                ].permute(1, 0, 2, 3)
-            except (RuntimeError, MemoryError) as error:
-                if not gfx906_native or oom_retried or not is_out_of_memory(error):
-                    raise
-                smaller = next_smaller_native_decode_tile(
-                    active_decode_tile, tile_hw=tile_latents.shape[-2:]
-                )
-                if smaller is None:
-                    raise
-                error = error.with_traceback(None)
-                release_cached(device)
-                logger.warning(
-                    "Kandinsky VSR 2.0 native Conv3d decode on gfx906 ran out of graphics "
-                    "memory at decode_tile=%s; retrying once with decode_tile=%d "
-                    "(MIOpen remains disabled).",
-                    active_decode_tile,
-                    smaller,
-                )
-                active_decode_tile = smaller
-                oom_retried = True
-                decoded = decode_tiled(vae, tile_latents.to(device), segment, active_decode_tile)[
-                    0
-                ].permute(1, 0, 2, 3)
+            decoded = _decode_one_tile(tile_latents)
+            if gfx906_native:
+                bad_reason = _gfx906_bad_decoded_tile_reason(decoded, tile_latents)
+                if bad_reason is not None:
+                    logger.warning(
+                        "Kandinsky VSR 2.0 native Conv3d decode on gfx906 produced an "
+                        "invalid tile %d/%d (%s); retrying that tile once.",
+                        index + 1,
+                        len(tiles),
+                        bad_reason,
+                    )
+                    del decoded
+                    release_cached(device)
+                    decoded = _decode_one_tile(tile_latents)
+                    retry_reason = _gfx906_bad_decoded_tile_reason(decoded, tile_latents)
+                    if retry_reason is not None:
+                        del decoded
+                        raise RuntimeError(GFX906_DECODE_INVALID_ERROR)
             refined[index] = None
             decoded.mul_(hann)
             band.add(top * scale, left * scale, decoded)

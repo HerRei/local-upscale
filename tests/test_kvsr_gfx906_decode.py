@@ -242,46 +242,83 @@ def test_native_conv3d_vol2col_model_matches_radeon_vii_calibration():
     assert plans.native_conv3d_vol2col_bytes(14, 5) < plans.native_conv3d_vol2col_bytes(16, 5)
     assert plans.native_conv3d_vol2col_bytes(16, 5) < plans.native_conv3d_vol2col_bytes(20, 5)
 
-    # Calibrated to Radeon VII's 13.94 GiB reserved at STAGED (decode_tile=20).
-    staged_20_need = plans.plan_need_bytes(plans.STAGED, "cuda", 2, native_conv3d_decode=True)
-    assert 13.9 * GIB <= staged_20_need <= 14.5 * GIB
+    # Calibrated to both Radeon VII measured reserved peaks (RESULTS-vii18-20.md):
+    # tile 14 -> 10.18 GiB, tile 20 -> 13.94 GiB (each within 0.2 GiB).
+    staged_14 = replace(plans.STAGED, decode_tile=14)
+    staged_14_gib = plans.plan_need_bytes(staged_14, "cuda", 2, native_conv3d_decode=True) / GIB
+    staged_20_gib = plans.plan_need_bytes(plans.STAGED, "cuda", 2, native_conv3d_decode=True) / GIB
+    assert abs(staged_14_gib - 10.18) <= 0.2, f"tile 14 model {staged_14_gib:.3f} GiB != 10.18"
+    assert abs(staged_20_gib - 13.94) <= 0.2, f"tile 20 model {staged_20_gib:.3f} GiB != 13.94"
 
     # Non-gfx906 estimate for STAGED is unchanged.
     assert plans.plan_need_bytes(plans.STAGED, "cuda", 2) < 10.0 * GIB
 
 
 @pytest.mark.parametrize("scale", [2, 4])
-def test_16gb_gfx906_decode_tile_choice_stays_under_target_and_picks_largest_fitting(scale):
-    budget_16gb = int(14.5 * GIB)
-    target = plans.GFX906_NATIVE_DECODE_TARGET_BYTES
-    assert target <= 10 * GIB
+def test_16gb_gfx906_keeps_decode_tile_20_at_15_965_gib_free(scale, caplog):
+    # 10 GiB target is dropped in favour of tile-20 + 1.0 GiB margin.
+    assert not hasattr(plans, "GFX906_NATIVE_DECODE_TARGET_BYTES")
+    assert plans.GFX906_NATIVE_DECODE_MARGIN_BYTES == GIB
 
-    adapted = plans.choose_native_decode_tile(plans.STAGED, scale, budget_16gb)
+    vii_free = int(15.965 * GIB)
+    with caplog.at_level(logging.WARNING, logger=plans.__name__):
+        adapted = plans.choose_native_decode_tile(plans.STAGED, scale, vii_free)
+        picked, picked_need = plans.choose_plan(
+            vii_free,
+            "cuda",
+            scale,
+            host_free_bytes=int(1.5 * GIB),
+            native_conv3d_decode=True,
+        )
+
     assert adapted is not None
-    assert 0 < adapted.decode_tile < plans.STAGED.decode_tile
-    need = plans.plan_need_bytes(adapted, "cuda", scale, native_conv3d_decode=True)
-    assert need <= target
+    assert adapted.decode_tile == 20
+    assert picked is not None
+    assert picked.name == "staged"
+    assert picked.decode_tile == 20
+    assert picked_need + plans.GFX906_NATIVE_DECODE_MARGIN_BYTES <= vii_free
+    assert caplog.records == []
 
-    # Next larger tile candidate above the chosen tile must exceed the target.
+
+@pytest.mark.parametrize("scale", [2, 4])
+def test_gfx906_steps_down_decode_tile_and_logs_once_at_12_gib_free(scale, caplog):
+    tight_free = 12 * GIB
+    margin = plans.GFX906_NATIVE_DECODE_MARGIN_BYTES
+
+    with caplog.at_level(logging.WARNING, logger=plans.__name__):
+        adapted = plans.choose_native_decode_tile(plans.STAGED, scale, tight_free)
+
+    assert adapted is not None
+    assert 0 < adapted.decode_tile < 20
+    need = plans.plan_need_bytes(adapted, "cuda", scale, native_conv3d_decode=True)
+    assert need + margin <= tight_free
+    # Next larger tile candidate above the chosen tile must exceed the free - margin budget.
     larger_candidates = [t for t in plans._NATIVE_CONV3D_DECODE_TILES if t > adapted.decode_tile]
     assert larger_candidates
     next_larger = min(larger_candidates)
     larger_plan = replace(plans.STAGED, decode_tile=next_larger, decode_short_side=0)
-    assert plans.plan_need_bytes(larger_plan, "cuda", scale, native_conv3d_decode=True) > target
-
-    # Under tight host RAM where stream plans do not fit, choose_plan on 16 GB gfx906 picks
-    # the smaller-tile staged plan (<= 10 GiB) instead of 14 GiB short-tiled or dt=20 staged.
-    picked, picked_need = plans.choose_plan(
-        budget_16gb,
-        "cuda",
-        scale,
-        host_free_bytes=int(1.5 * GIB),
-        native_conv3d_decode=True,
+    assert (
+        plans.plan_need_bytes(larger_plan, "cuda", scale, native_conv3d_decode=True) + margin
+        > tight_free
     )
+    assert len(caplog.records) == 1
+    assert f"decode_tile={adapted.decode_tile}" in caplog.records[0].message
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=plans.__name__):
+        picked, picked_need = plans.choose_plan(
+            tight_free,
+            "cuda",
+            scale,
+            host_free_bytes=int(1.5 * GIB),
+            native_conv3d_decode=True,
+        )
     assert picked is not None
     assert picked.name == "staged"
     assert picked.decode_tile == adapted.decode_tile
-    assert picked_need <= target
+    assert picked_need + margin <= tight_free
+    assert len(caplog.records) == 1
+    assert f"decode_tile={picked.decode_tile}" in caplog.records[0].message
 
 
 @pytest.mark.parametrize("scale", [2, 4])
@@ -331,7 +368,9 @@ def test_non_gfx906_plans_and_needs_are_snapshot_identical(scale):
     assert plans.choose_plan(7 * 10**9, "mps", 2)[0] is plans.MAC_STAGED
 
 
-def test_engine_init_on_mocked_gfx906_uses_native_plan_while_gfx1200_keeps_default(monkeypatch):
+def test_engine_init_on_mocked_gfx906_uses_native_plan_while_gfx1200_keeps_default(
+    monkeypatch, caplog
+):
     files = {role: Path(role) for role in kvsr_engine.ROLES}
     monkeypatch.setattr(kvsr_engine, "resolve_device", lambda d: torch.device(d))
     monkeypatch.setattr(
@@ -348,30 +387,44 @@ def test_engine_init_on_mocked_gfx906_uses_native_plan_while_gfx1200_keeps_defau
         ),
     )
 
-    # Mocked 16 GB gfx906 with tight host RAM picks staged with smaller decode_tile (<= 10 GiB).
+    # Mocked 16 GB gfx906 (15.965 GiB free) with tight host RAM keeps staged decode_tile=20.
     _patch_fake_gpu(
         monkeypatch,
         hip="7.2.0",
         devices={0: SimpleNamespace(major=9, minor=0, gcnArchName="gfx906:sramecc+:xnack-")},
     )
-    eng_906 = KandinskyVSREngine(
-        "",
-        "cuda:0",
-        "bf16",
-        files=files,
-        model_scale=2,
-        free_bytes=int(14.5 * GIB),
-        host_free_bytes=int(1.5 * GIB),
-    )
+    with caplog.at_level(logging.WARNING, logger=plans.__name__):
+        eng_906 = KandinskyVSREngine(
+            "",
+            "cuda:0",
+            "bf16",
+            files=files,
+            model_scale=2,
+            free_bytes=int(15.965 * GIB),
+            host_free_bytes=int(1.5 * GIB),
+        )
     assert eng_906.plan.name == "staged"
-    assert 0 < eng_906.plan.decode_tile < plans.STAGED.decode_tile
-    assert (
-        plans.plan_need_bytes(eng_906.plan, "cuda", 2, native_conv3d_decode=True)
-        <= plans.GFX906_NATIVE_DECODE_TARGET_BYTES
-    )
+    assert eng_906.plan.decode_tile == 20
+    assert caplog.records == []
 
-    # Explicit STAGED (decode_tile=20) on gfx906 refuses when free VRAM is below its ~14 GiB need.
-    with pytest.raises(TemporalEngineUnavailable, match="needs about 14"):
+    # At 12 GiB free on gfx906, engine steps down decode_tile and logs once.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=plans.__name__):
+        eng_906_tight = KandinskyVSREngine(
+            "",
+            "cuda:0",
+            "bf16",
+            files=files,
+            model_scale=2,
+            free_bytes=12 * GIB,
+            host_free_bytes=int(1.5 * GIB),
+        )
+    assert eng_906_tight.plan.name == "staged"
+    assert 0 < eng_906_tight.plan.decode_tile < 20
+    assert len(caplog.records) == 1
+
+    # Explicit STAGED (decode_tile=20) on gfx906 refuses when free VRAM is below its 13.94 GiB need.
+    with pytest.raises(TemporalEngineUnavailable, match=r"needs about 13\.9"):
         KandinskyVSREngine(
             "",
             "cuda:0",
@@ -404,8 +457,9 @@ def test_engine_init_on_mocked_gfx906_uses_native_plan_while_gfx1200_keeps_defau
 # ----- 3. OOM fallback on gfx906 retries once with a smaller tile, never silent MIOpen -------
 
 
+@pytest.mark.parametrize("initial_tile", [20, 14])
 def test_gfx906_decode_oom_retries_once_with_smaller_tile_and_keeps_cudnn_disabled(
-    monkeypatch, caplog
+    monkeypatch, caplog, initial_tile
 ):
     _patch_fake_gpu(
         monkeypatch,
@@ -435,7 +489,7 @@ def test_gfx906_decode_oom_retries_once_with_smaller_tile_and_keeps_cudnn_disabl
             window=window,
             device=torch.device("cuda:0"),
             segment=4,
-            decode_tile=14,
+            decode_tile=initial_tile,
             tick=lambda *_a: None,
         )
 
@@ -443,7 +497,7 @@ def test_gfx906_decode_oom_retries_once_with_smaller_tile_and_keeps_cudnn_disabl
     assert len(attempts) == 2
     first_tile, first_cudnn = attempts[0]
     retry_tile, retry_cudnn = attempts[1]
-    assert first_tile == 14
+    assert first_tile == initial_tile
     assert isinstance(retry_tile, int) and 0 < retry_tile < first_tile
     # Both initial attempt and retry stay on native Conv3d (cudnn disabled); never silent MIOpen.
     assert first_cudnn is False and retry_cudnn is False
@@ -539,3 +593,195 @@ def test_gfx906_next_smaller_plan_steps_down_decode_tile_when_ladder_exhausted()
 
     # Non-gfx906 still returns None from STAGED under tight host RAM (unchanged).
     assert plans.next_smaller_plan(plans.STAGED, "cuda", 2, host_free_bytes=int(1.5 * GIB)) is None
+
+
+# ----- 4. Bad-output guard on gfx906 native decode path only --------------------------------
+
+_EXPECTED_INVALID_MSG = (
+    "Kandinsky VSR decode produced an invalid frame on this AMD card; "
+    "try again or choose another model"
+)
+
+
+def _varying_latents(h: int = 8, w: int = 8) -> torch.Tensor:
+    g = torch.Generator("cpu").manual_seed(7)
+    return torch.randn(1, 4, 2, h, w, generator=g)
+
+
+def _varying_pixels(count: int = 5, h: int = 8, w: int = 8) -> torch.Tensor:
+    g = torch.Generator("cpu").manual_seed(11)
+    return torch.empty(1, 3, count, h * kp.SPATIAL_FACTOR, w * kp.SPATIAL_FACTOR).uniform_(
+        -0.8, 0.8, generator=g
+    )
+
+
+@pytest.mark.parametrize("bad_kind", ["nan", "constant"])
+def test_gfx906_bad_output_guard_retries_once_and_recovers(monkeypatch, caplog, bad_kind):
+    _patch_fake_gpu(
+        monkeypatch,
+        hip="7.2.0",
+        devices={0: SimpleNamespace(major=9, minor=0, gcnArchName="gfx906:sramecc+:xnack-")},
+    )
+    monkeypatch.setattr(torch.backends.cudnn, "enabled", True)
+    monkeypatch.setattr(kp, "release_cached", lambda _dev: None)
+
+    good = _varying_pixels()
+    calls: list[bool] = []
+
+    def flaky_decode_tiled(_vae, latents, _segment, _piece):
+        calls.append(bool(torch.backends.cudnn.enabled))
+        if len(calls) == 1:
+            h, w = latents.shape[-2:]
+            out = torch.full((1, 3, 5, h * kp.SPATIAL_FACTOR, w * kp.SPATIAL_FACTOR), -1.0)
+            if bad_kind == "nan":
+                out[0, 0, 0, 0, 0] = float("nan")
+            return out
+        return good.clone()
+
+    monkeypatch.setattr(kp, "decode_tiled", flaky_decode_tiled)
+    with caplog.at_level(logging.WARNING, logger=kp.__name__):
+        out = kp.decode_window(
+            vae=None,
+            refined=[_CpuTile(_varying_latents())],
+            window=_prepared_window(count=5, h=8, w=8),
+            device=torch.device("cuda:0"),
+            segment=4,
+            decode_tile=20,
+            tick=lambda *_a: None,
+        )
+
+    assert calls == [False, False]
+    assert len(caplog.records) == 1
+    assert out.shape == (5, 128, 128, 3)
+    assert int(out.max()) > int(out.min())
+    assert torch.backends.cudnn.enabled is True
+
+
+@pytest.mark.parametrize("bad_kind", ["nan", "constant"])
+def test_gfx906_bad_output_guard_retries_once_then_raises(monkeypatch, caplog, bad_kind):
+    _patch_fake_gpu(
+        monkeypatch,
+        hip="7.2.0",
+        devices={0: SimpleNamespace(major=9, minor=0, gcnArchName="gfx906:sramecc+:xnack-")},
+    )
+    monkeypatch.setattr(torch.backends.cudnn, "enabled", True)
+    monkeypatch.setattr(kp, "release_cached", lambda _dev: None)
+
+    calls: list[bool] = []
+
+    def always_bad(_vae, latents, _segment, _piece):
+        calls.append(bool(torch.backends.cudnn.enabled))
+        h, w = latents.shape[-2:]
+        out = torch.full((1, 3, 5, h * kp.SPATIAL_FACTOR, w * kp.SPATIAL_FACTOR), -1.0)
+        if bad_kind == "nan":
+            out[0, 0, 0, 0, 0] = float("nan")
+        return out
+
+    monkeypatch.setattr(kp, "decode_tiled", always_bad)
+    with (
+        caplog.at_level(logging.WARNING, logger=kp.__name__),
+        pytest.raises(RuntimeError, match=f"^{_EXPECTED_INVALID_MSG}$"),
+    ):
+        kp.decode_window(
+            vae=None,
+            refined=[_CpuTile(_varying_latents())],
+            window=_prepared_window(count=5, h=8, w=8),
+            device=torch.device("cuda:0"),
+            segment=4,
+            decode_tile=20,
+            tick=lambda *_a: None,
+        )
+
+    assert calls == [False, False]
+    assert len(caplog.records) == 1
+    assert torch.backends.cudnn.enabled is True
+
+
+def test_gfx906_bad_output_guard_allows_constant_tile_from_constant_latents(monkeypatch, caplog):
+    _patch_fake_gpu(
+        monkeypatch,
+        hip="7.2.0",
+        devices={0: SimpleNamespace(major=9, minor=0, gcnArchName="gfx906:sramecc+:xnack-")},
+    )
+    monkeypatch.setattr(torch.backends.cudnn, "enabled", True)
+
+    calls = 0
+
+    def const_decode_tiled(_vae, latents, _segment, _piece):
+        nonlocal calls
+        calls += 1
+        h, w = latents.shape[-2:]
+        return torch.full((1, 3, 5, h * kp.SPATIAL_FACTOR, w * kp.SPATIAL_FACTOR), -1.0)
+
+    monkeypatch.setattr(kp, "decode_tiled", const_decode_tiled)
+    with caplog.at_level(logging.WARNING, logger=kp.__name__):
+        out = kp.decode_window(
+            vae=None,
+            refined=[_CpuTile(torch.full((1, 4, 2, 8, 8), 0.25))],
+            window=_prepared_window(count=5, h=8, w=8),
+            device=torch.device("cuda:0"),
+            segment=4,
+            decode_tile=20,
+            tick=lambda *_a: None,
+        )
+
+    assert calls == 1
+    assert caplog.records == []
+    assert out.shape == (5, 128, 128, 3)
+
+
+@pytest.mark.parametrize(
+    ("label", "device_str", "hip", "props"),
+    [
+        (
+            "rocm-gfx1200",
+            "cuda:0",
+            "7.2.0",
+            SimpleNamespace(major=12, minor=0, gcnArchName="gfx1200"),
+        ),
+        ("cuda-sm89", "cuda:0", None, SimpleNamespace(major=8, minor=9, name="NVIDIA L4")),
+        ("mps", "mps", None, None),
+        ("cpu", "cpu", None, None),
+    ],
+)
+def test_non_gfx906_never_runs_bad_output_guard(monkeypatch, caplog, label, device_str, hip, props):
+    if props is not None:
+        _patch_fake_gpu(monkeypatch, hip=hip, devices={0: props})
+    monkeypatch.setattr(torch.backends.cudnn, "enabled", True)
+
+    guard_calls: list[object] = []
+    if hasattr(kp, "_gfx906_bad_decoded_tile_reason"):
+        orig_guard = kp._gfx906_bad_decoded_tile_reason
+
+        def spy_guard(*args, **kwargs):
+            guard_calls.append(args)
+            return orig_guard(*args, **kwargs)
+
+        monkeypatch.setattr(kp, "_gfx906_bad_decoded_tile_reason", spy_guard)
+
+    decode_calls = 0
+
+    def bad_decode_tiled(_vae, latents, _segment, _piece):
+        nonlocal decode_calls
+        decode_calls += 1
+        h, w = latents.shape[-2:]
+        out = torch.full((1, 3, 5, h * kp.SPATIAL_FACTOR, w * kp.SPATIAL_FACTOR), -1.0)
+        out[0, 0, 0, 0, 0] = float("nan")
+        return out
+
+    monkeypatch.setattr(kp, "decode_tiled", bad_decode_tiled)
+    with caplog.at_level(logging.WARNING, logger=kp.__name__):
+        out = kp.decode_window(
+            vae=None,
+            refined=[_CpuTile(_varying_latents())],
+            window=_prepared_window(count=5, h=8, w=8),
+            device=torch.device(device_str),
+            segment=4,
+            decode_tile=20,
+            tick=lambda *_a: None,
+        )
+
+    assert decode_calls == 1, label
+    assert guard_calls == [], label
+    assert caplog.records == [], label
+    assert out.shape == (5, 128, 128, 3)
