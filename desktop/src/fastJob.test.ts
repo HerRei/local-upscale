@@ -264,7 +264,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     await vi.advanceTimersByTimeAsync(499);
     await tick();
 
-    const bar = document.querySelector('footer.status-bar') as HTMLElement;
+    const bar = document.querySelector('.status-bar') as HTMLElement;
     expect(bar.querySelector('[role="progressbar"]')).toBeNull();
     expect(bar.textContent).not.toContain('42%');
     expect(bar.textContent).not.toMatch(/ETA|left/);
@@ -347,7 +347,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     // At 299 ms: NOT Saving… yet, Cancel still enabled, no file actions.
     await vi.advanceTimersByTimeAsync(299);
     await tick();
-    const bar = document.querySelector('footer.status-bar') as HTMLElement;
+    const bar = document.querySelector('.status-bar') as HTMLElement;
     expect(bar.querySelector('.status-copy strong')?.textContent).not.toBe('Saving…');
     const cancelBtn = screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement;
     expect(cancelBtn.disabled).toBe(false);
@@ -379,7 +379,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     render(App);
     await flushMicrotasks();
 
-    const bar = document.querySelector('footer.status-bar') as HTMLElement;
+    const bar = document.querySelector('.status-bar') as HTMLElement;
     expect(bar.textContent).not.toMatch(/Starting engine|inference process is loading/i);
 
     const emit = api.getWorkerHandler()!;

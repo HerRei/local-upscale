@@ -31,9 +31,14 @@
     hasOpenModalDialog,
     isShortcutBlockedTarget,
     isTextFieldTarget,
+    nextWorkspacePane,
+    PANE_ORDER,
+    paneCycleDirectionFromKey,
     radioGroupKeydown,
     tabFromKey,
     undoRedoFromKey,
+    type PaneCycleDirection,
+    type WorkspacePane,
   } from './lib/keyboard';
   import {
     effectiveSettings,
@@ -657,7 +662,119 @@
     }
   }
 
+  function focusPrimaryStart(): void {
+    const start =
+      document.querySelector<HTMLButtonElement>(
+        '.status-bar button.primary.start:not(:disabled)',
+      ) ?? document.querySelector<HTMLButtonElement>('.status-bar button.start:not(:disabled)');
+    start?.focus();
+  }
+
+  function activeWorkspacePane(): WorkspacePane | null {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!(active instanceof Element)) return null;
+    if (active.closest('.media-pane')) return 'media';
+    if (active.closest('.main-area')) return 'viewer';
+    if (active.closest('.enhance-pane')) return 'enhance';
+    if (active.closest('.status-bar')) return 'actions';
+    return null;
+  }
+
+  async function focusWorkspacePane(pane: WorkspacePane): Promise<boolean> {
+    if (pane === 'media') {
+      if (photoFocus) return false;
+      if (
+        mainTab === 'compare' &&
+        layout.compareMediaToggle &&
+        compareMediaHidden &&
+        (!compactLayout || page !== 'media')
+      ) {
+        return false;
+      }
+      if (layout.mode === 'single' && page !== 'media') {
+        page = 'media';
+        await tick();
+      } else if (layout.mode === 'drawer' && page === 'enhance') {
+        page = 'preview';
+        await tick();
+      }
+      return (await mediaQueue?.focusSelectedRow()) ?? false;
+    }
+
+    if (pane === 'viewer') {
+      if (
+        (layout.mode === 'single' && page !== 'preview') ||
+        (layout.mode === 'drawer' && page === 'enhance')
+      ) {
+        page = 'preview';
+        await tick();
+      }
+      const previewTab = mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)');
+      if (previewTab) {
+        previewTab.focus();
+        return true;
+      }
+      const fallback = document.querySelector<HTMLElement>('.main-area button:not(:disabled)');
+      if (fallback) {
+        fallback.focus();
+        return true;
+      }
+      return false;
+    }
+
+    if (pane === 'enhance') {
+      if (photoFocus) return false;
+      if (layout.mode !== 'wide' && page !== 'enhance') {
+        page = 'enhance';
+        await tick();
+      }
+      const enhancePane = document.querySelector('.enhance-pane');
+      const target =
+        enhancePane?.querySelector<HTMLElement>(
+          '.task-switch button[role="radio"][aria-checked="true"]:not(:disabled)',
+        ) ??
+        enhancePane?.querySelector<HTMLElement>(
+          '.task-switch button[role="radio"]:not(:disabled)',
+        ) ??
+        enhancePane?.querySelector<HTMLElement>('.inspector-scroll') ??
+        enhancePane?.querySelector<HTMLElement>('button:not(:disabled)');
+      if (target) {
+        target.focus();
+        return true;
+      }
+      return false;
+    }
+
+    const actionsPane = document.querySelector('.status-bar');
+    const target =
+      actionsPane?.querySelector<HTMLElement>('button.primary.start:not(:disabled)') ??
+      actionsPane?.querySelector<HTMLElement>('button.start:not(:disabled)') ??
+      actionsPane?.querySelector<HTMLElement>('button.primary:not(:disabled)') ??
+      actionsPane?.querySelector<HTMLElement>('button.danger:not(:disabled)') ??
+      actionsPane?.querySelector<HTMLElement>('button:not(:disabled)');
+    if (target) {
+      target.focus();
+      return true;
+    }
+    return false;
+  }
+
+  async function cycleWorkspacePane(direction: PaneCycleDirection): Promise<void> {
+    let candidate = nextWorkspacePane(activeWorkspacePane(), direction);
+    for (let attempt = 0; attempt < PANE_ORDER.length; attempt += 1) {
+      if (await focusWorkspacePane(candidate)) return;
+      candidate = nextWorkspacePane(candidate, direction);
+    }
+  }
+
   function appShortcutKeyDown(event: KeyboardEvent): void {
+    const paneDirection = paneCycleDirectionFromKey(event);
+    if (paneDirection) {
+      if (event.defaultPrevented || event.repeat || hasOpenModalDialog()) return;
+      event.preventDefault();
+      void cycleWorkspacePane(paneDirection);
+      return;
+    }
     const undoRedo = undoRedoFromKey(event, systemPlatform());
     if (undoRedo) {
       if (
@@ -2474,6 +2591,17 @@
   $: canStartRest = !snapshot.runtime.active_job_id && queueReady && allReady(editBatchLeft);
   // One item is no batch to count.
   $: batchLabel = settings.batch_mode && snapshot.media.length > 1;
+  $: primaryStartEnabled =
+    !snapshot.runtime.active_job_id &&
+    !optimisticRun &&
+    !preparing &&
+    (scopeChoice
+      ? offerEditRest
+        ? canStartRest
+        : canStartAll || canPrepareAll
+      : canPrepare ||
+        (startAfterOffer && (!batchLabel || queueSelection.length > 0)) ||
+        ((!batchLabel || queueSelection.length > 0) && canStart));
   // Adding while jobs run (EQ-2). A press queues what the panel says now behind the running
   // job; the jobs already in the queue keep what they were queued with.
   $: queueTask = (
@@ -10602,9 +10730,15 @@
       retryJob={retrySingleJob}
       ownPlanLine={ownPlanLineFor}
       clearMedia={askClearMedia}
+      onSkipToStart={primaryStartEnabled ? focusPrimaryStart : undefined}
     />
 
-    <div class="main-area" class:compact-hidden={page !== 'preview'}>
+    <div
+      class="main-area"
+      role="region"
+      aria-label={$t('shell.viewer.paneAria')}
+      class:compact-hidden={page !== 'preview'}
+    >
       {#snippet paneTabs()}
         <div
           bind:this={mainTabs}

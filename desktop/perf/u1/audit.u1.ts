@@ -26,6 +26,7 @@ const EXPECTED_AXE_CASES = 58;
 const BLOCKING_IMPACTS = new Set(['critical', 'serious']);
 const ZERO_VIOLATION_RULES = new Set([
   'aria-allowed-attr',
+  'aria-allowed-role',
   'label-content-name-mismatch',
   'aria-required-children',
   'aria-prohibited-attr',
@@ -109,6 +110,47 @@ for (const spec of STATES) {
           ),
           `axe violations in ${spec.id} (${run.theme})`,
         ).toEqual([]);
+        const regionCheck = await page.evaluate(() => {
+          const nameOf = (el: Element): string => {
+            const direct = el.getAttribute('aria-label')?.trim();
+            if (direct) return direct;
+            const labelledBy = el.getAttribute('aria-labelledby');
+            if (labelledBy) {
+              return labelledBy
+                .split(/\s+/)
+                .map((id) => document.getElementById(id)?.textContent?.trim() ?? '')
+                .filter(Boolean)
+                .join(' ');
+            }
+            return '';
+          };
+          const unnamed = Array.from(document.querySelectorAll('[role="region"]'))
+            .filter((el) => !nameOf(el))
+            .map((el) => `${el.tagName.toLowerCase()}.${el.className}`);
+          const panes = [
+            ['.media-pane', 'Media'],
+            ['.main-area', 'Viewer'],
+            ['.enhance-pane', 'Enhance'],
+            ['.status-bar', 'Actions'],
+          ].map(([selector, expected]) => {
+            const el = document.querySelector(selector);
+            return {
+              selector,
+              expected,
+              role: el?.getAttribute('role') ?? null,
+              name: el ? nameOf(el) : null,
+            };
+          });
+          return { unnamed, panes };
+        });
+        expect(
+          regionCheck.unnamed,
+          `unnamed role="region" elements in ${spec.id} (${run.theme})`,
+        ).toEqual([]);
+        for (const pane of regionCheck.panes) {
+          expect(pane.role, `${pane.selector} role in ${spec.id}`).toBe('region');
+          expect(pane.name, `${pane.selector} accessible name in ${spec.id}`).toBe(pane.expected);
+        }
       }
     });
   }

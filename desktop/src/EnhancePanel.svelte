@@ -1465,6 +1465,7 @@
 
 <aside
   class="enhance-pane pane"
+  role="region"
   aria-label={$t('shell.enhance.paneAria')}
   class:compact-hidden={page !== 'enhance'}
 >

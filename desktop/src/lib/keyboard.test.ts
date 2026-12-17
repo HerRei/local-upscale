@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 
 import { expect, it, vi } from 'vitest';
-import { isTextFieldTarget, radioGroupKeydown, tabFromKey, undoRedoFromKey } from './keyboard';
+import {
+  isTextFieldTarget,
+  nextWorkspacePane,
+  paneCycleDirectionFromKey,
+  radioGroupKeydown,
+  tabFromKey,
+  undoRedoFromKey,
+} from './keyboard';
 
 it('supports arrow, Home and End navigation between tabs', () => {
   expect(tabFromKey('ArrowRight', 0, 2)).toBe(1);
@@ -92,4 +99,34 @@ it('identifies text fields while allowing checkboxes and sliders', () => {
   expect(isTextFieldTarget(checkbox)).toBe(false);
   expect(isTextFieldTarget(range)).toBe(false);
   expect(isTextFieldTarget(button)).toBe(false);
+});
+
+it('maps F6 and Shift+F6 to pane cycling while ignoring Ctrl+F6 and other modifiers', () => {
+  const key = (init: Partial<KeyboardEvent> & { key: string }) => ({
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...init,
+  });
+
+  expect(paneCycleDirectionFromKey(key({ key: 'F6' }))).toBe(1);
+  expect(paneCycleDirectionFromKey(key({ key: 'F6', shiftKey: true }))).toBe(-1);
+  expect(paneCycleDirectionFromKey(key({ key: 'F6', ctrlKey: true }))).toBeNull();
+  expect(paneCycleDirectionFromKey(key({ key: 'F6', metaKey: true }))).toBeNull();
+  expect(paneCycleDirectionFromKey(key({ key: 'F6', altKey: true }))).toBeNull();
+  expect(paneCycleDirectionFromKey(key({ key: 'F5' }))).toBeNull();
+});
+
+it('cycles workspace panes in Media -> Viewer -> Enhance -> Actions order and wraps', () => {
+  expect(nextWorkspacePane(null, 1)).toBe('media');
+  expect(nextWorkspacePane(null, -1)).toBe('actions');
+  expect(nextWorkspacePane('media', 1)).toBe('viewer');
+  expect(nextWorkspacePane('viewer', 1)).toBe('enhance');
+  expect(nextWorkspacePane('enhance', 1)).toBe('actions');
+  expect(nextWorkspacePane('actions', 1)).toBe('media');
+  expect(nextWorkspacePane('media', -1)).toBe('actions');
+  expect(nextWorkspacePane('actions', -1)).toBe('enhance');
+  expect(nextWorkspacePane('enhance', -1)).toBe('viewer');
+  expect(nextWorkspacePane('viewer', -1)).toBe('media');
 });

@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { isCompactLayout, openApp, openUpscalerLibrary, showPane } from './app';
+import { hostCalls } from './fake-host';
 import { dusty, noisyClip, ready, withOutputs } from './fixtures';
 
 // Safari, and so WebKit on macOS, skips buttons and checkboxes with a plain Tab
@@ -487,5 +488,149 @@ test.describe('Enhance panel Undo/Redo (W-09)', () => {
     await page.keyboard.press('Control+Shift+Z');
     await expect(noise).toBeChecked();
     await expect(page.locator('.status-bar [role="status"]')).toContainText('Redone: Noise');
+  });
+});
+
+test.describe('pane cycling, skip link, and U26 Tab guard (R5-04)', () => {
+  test('Skip to Start link moves focus from the selected Media row to Start without starting a job, and is absent when Start is disabled', async ({
+    page,
+    browserName,
+  }) => {
+    await openApp(page, { ...withOutputs, worker: 'ready', startRuns: true });
+    const row = page.locator('.media-list .media-row.selected .media-select');
+    await expect(row).toBeVisible();
+    await row.focus();
+
+    await page.keyboard.press(tabKey(browserName));
+    const skipLink = page.getByRole('link', { name: 'Skip to Start' });
+    await expect(skipLink).toBeFocused();
+    await expect(skipLink).toBeVisible();
+    const box = await skipLink.boundingBox();
+    expect(box, 'Skip to Start link has visible dimensions when focused').not.toBeNull();
+    expect(box!.width).toBeGreaterThan(20);
+    expect(box!.height).toBeGreaterThanOrEqual(24);
+    expect(await hasFocusRing(skipLink)).toBe(true);
+
+    await page.keyboard.press('Enter');
+    const actionsRegion = page.getByRole('region', { name: 'Actions', exact: true });
+    const primaryStart = actionsRegion.getByRole('button', { name: 'Upscale all 2', exact: true });
+    await expect(primaryStart).toBeFocused();
+    await page.waitForTimeout(100);
+    expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
+
+    // Not rendered when Start is disabled.
+    await openApp(page, { ...withOutputs, worker: 'unavailable' });
+    await expect(page.locator('.media-list .media-row.selected .media-select')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Skip to Start' })).toHaveCount(0);
+  });
+
+  test('F6 and Shift+F6 cycle Media, Viewer, Enhance, and Actions regions, ignore Ctrl+F6, and stay inactive while a modal is open', async ({
+    page,
+  }) => {
+    await openApp(page, { ...withOutputs, worker: 'ready' });
+    for (const regionName of ['Media', 'Viewer', 'Enhance', 'Actions']) {
+      await expect(page.getByRole('region', { name: regionName, exact: true })).toBeVisible();
+    }
+
+    const selectedRow = page.locator('.media-list .media-row.selected .media-select');
+    const previewTab = tabsNamed(page, 'Main pane').getByRole('tab', { name: 'Preview' });
+    const checkedTask = page
+      .getByRole('radiogroup', { name: 'Task' })
+      .locator('[role="radio"][aria-checked="true"]');
+    const primaryStart = page
+      .getByRole('region', { name: 'Actions', exact: true })
+      .locator('button.primary.start');
+
+    // Shift+F6 from the selected row focuses primary Start (1 press).
+    await selectedRow.focus();
+    await page.keyboard.press('Shift+F6');
+    await expect(primaryStart).toBeFocused();
+
+    // F6 four times from the selected row visits Viewer -> Enhance -> Actions -> Media.
+    await selectedRow.focus();
+    await page.keyboard.press('F6');
+    await expect(previewTab).toBeFocused();
+    await page.keyboard.press('F6');
+    await expect(checkedTask).toBeFocused();
+    await page.keyboard.press('F6');
+    await expect(primaryStart).toBeFocused();
+    await page.keyboard.press('F6');
+    await expect(selectedRow).toBeFocused();
+
+    // Ctrl+F6 is reserved by macOS and must not cycle panes.
+    await page.keyboard.press('Control+F6');
+    await expect(selectedRow).toBeFocused();
+
+    // F6 does nothing while a modal is open.
+    await page.getByRole('button', { name: 'Settings' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('F6');
+    const inDialogAfterF6 = await dialog.evaluate((node) => node.contains(document.activeElement));
+    expect(inDialogAfterF6).toBe(true);
+    await page.keyboard.press('Shift+F6');
+    const inDialogAfterShiftF6 = await dialog.evaluate((node) =>
+      node.contains(document.activeElement),
+    );
+    expect(inDialogAfterShiftF6).toBe(true);
+  });
+
+  test('plain Tab from the selected Media row to Start stays within 27 stops with no positive tabindex and DOM-ordered focus', async ({
+    page,
+    browserName,
+  }) => {
+    await openApp(page, { ...withOutputs, worker: 'ready' });
+    const selectedRow = page.locator('.media-list .media-row.selected .media-select');
+    await selectedRow.focus();
+
+    const positiveTabindexCount = await page.evaluate(
+      () =>
+        Array.from(document.querySelectorAll<HTMLElement>('[tabindex]')).filter(
+          (el) => el.tabIndex > 0,
+        ).length,
+    );
+    expect(positiveTabindexCount).toBe(0);
+
+    const key = tabKey(browserName);
+    await page.evaluate(() => {
+      (window as unknown as { __tabWalk?: Element[] }).__tabWalk = document.activeElement
+        ? [document.activeElement]
+        : [];
+    });
+
+    let presses = 0;
+    let reachedStart = false;
+    for (; presses < 60; presses++) {
+      const atStart = await page.evaluate(() => {
+        const el = document.activeElement;
+        return Boolean(el?.closest('.status-bar') && el.matches('button.start'));
+      });
+      if (atStart) {
+        reachedStart = true;
+        break;
+      }
+      await page.keyboard.press(key);
+      await page.evaluate(() => {
+        if (document.activeElement) {
+          (window as unknown as { __tabWalk: Element[] }).__tabWalk.push(document.activeElement);
+        }
+      });
+    }
+
+    const domOrderViolations = await page.evaluate(() => {
+      const walk = (window as unknown as { __tabWalk: Element[] }).__tabWalk;
+      const outOfOrder: string[] = [];
+      for (let i = 1; i < walk.length; i++) {
+        const pos = walk[i - 1].compareDocumentPosition(walk[i]);
+        if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+          outOfOrder.push(`${i}: ${walk[i - 1].tagName} -> ${walk[i].tagName}`);
+        }
+      }
+      return outOfOrder;
+    });
+
+    expect(reachedStart).toBe(true);
+    expect(presses).toBeLessThanOrEqual(27);
+    expect(domOrderViolations).toEqual([]);
   });
 });

@@ -1303,6 +1303,7 @@ select:focus-visible {
   background: var(--panel);
 }
 .media-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   container-type: inline-size;
@@ -1899,6 +1900,44 @@ select:focus-visible {
 .media-actions .more-trigger {
   width: 28px;
   min-width: 28px;
+}
+.skip-to-start {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.skip-to-start:focus-visible {
+  left: var(--space-4);
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  max-width: 440px;
+  height: auto;
+  min-height: 28px;
+  margin-inline: auto;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 500;
+  text-decoration: none;
+  text-align: center;
+  overflow: visible;
+  clip-path: none;
+  white-space: normal;
+  pointer-events: auto;
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 /* In narrow clamped Media columns (< 264 px), tighten foot button padding so English stays on one line while expanded text wraps cleanly without overflowing. */
 @container media (max-width: 263px) {

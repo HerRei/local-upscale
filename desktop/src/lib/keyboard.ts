@@ -88,3 +88,31 @@ export function isShortcutBlockedTarget(target: EventTarget | null): boolean {
   if (hasOpenModalDialog()) return true;
   return false;
 }
+
+export type PaneCycleDirection = 1 | -1;
+
+export const PANE_ORDER = ['media', 'viewer', 'enhance', 'actions'] as const;
+export type WorkspacePane = (typeof PANE_ORDER)[number];
+
+/**
+ * Maps a keydown event to F6 / Shift+F6 pane cycling.
+ * Ctrl+F6 is intentionally excluded because macOS reserves it.
+ */
+export function paneCycleDirectionFromKey(
+  event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>,
+): PaneCycleDirection | null {
+  if (event.key !== 'F6' || event.ctrlKey || event.metaKey || event.altKey) return null;
+  return event.shiftKey ? -1 : 1;
+}
+
+/** Returns the next pane in Media -> Viewer -> Enhance -> Actions cycle order. */
+export function nextWorkspacePane(
+  current: WorkspacePane | null,
+  direction: PaneCycleDirection,
+): WorkspacePane {
+  if (current === null) {
+    return direction === 1 ? PANE_ORDER[0] : PANE_ORDER[PANE_ORDER.length - 1];
+  }
+  const index = PANE_ORDER.indexOf(current);
+  return PANE_ORDER[(index + direction + PANE_ORDER.length) % PANE_ORDER.length];
+}

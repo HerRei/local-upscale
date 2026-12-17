@@ -126,7 +126,7 @@ test.describe('the save of a photo', () => {
     await openApp(page, { ...ready, photos: 2, running: true, saving: { hold: true } });
     await playSave(page);
 
-    const bar = page.locator('footer.status-bar');
+    const bar = page.locator('.status-bar');
     // After 300 ms from write start, status bar shows Saving… and Cancel all stays enabled with its tooltip.
     await expect(bar.locator('.status-copy strong')).toHaveText('Saving…');
     const cancelAll = bar.getByRole('button', { name: 'Cancel all' });
@@ -158,7 +158,7 @@ test.describe('the save of a photo', () => {
     await openApp(page, { ...ready, photos: 1, running: true, saving: { hold: true } });
     await playSave(page);
 
-    const bar = page.locator('footer.status-bar');
+    const bar = page.locator('.status-bar');
     await expect(bar.locator('.status-copy strong')).toHaveText('Saving…');
     const cancel = bar.getByRole('button', { name: 'Cancel', exact: true });
     await expect(cancel).toBeDisabled();

@@ -32,7 +32,7 @@ test.describe('a failed drop while the Clear question is open', () => {
     await expect(dialog).toContainText('Clear all 2 items');
     await refuse(page, 'add_media', 'The file type is not supported.');
     await dropFiles(page, ['/fixture/bad.xyz']);
-    const alert = page.locator('footer.status-bar').getByRole('alert');
+    const alert = page.locator('.status-bar').getByRole('alert');
     await expect(alert).toContainText('Could not add dropped files');
     await expect(alert).toContainText('The file type is not supported.');
     await expect(dialog).toContainText('Clear all 2 items');
@@ -61,7 +61,7 @@ test.describe('the Clear question', () => {
     await refuse(page, 'clear_media', 'wait for the current queue to finish before changing media');
     await clearButton(dialogOf(page)).click();
     await expect(dialogOf(page)).toHaveCount(0);
-    const alert = page.locator('footer.status-bar').getByRole('alert');
+    const alert = page.locator('.status-bar').getByRole('alert');
     await expect(alert).toContainText('Could not clear the list');
     await expect(alert).toContainText('wait for the current queue');
   });
@@ -94,7 +94,7 @@ test.describe('dialog keyboard behaviour', () => {
     await start.focus();
     await page.keyboard.press('Enter');
     await expect(dialogOf(page)).toHaveCount(0);
-    const bar = page.locator('footer.status-bar');
+    const bar = page.locator('.status-bar');
     await expect(bar.getByRole('alert')).toContainText('Could not start');
     const detailsBtn = bar.getByRole('button', { name: 'Details', exact: true });
     await detailsBtn.focus();
@@ -558,7 +558,7 @@ test.describe('no OK-only raw error dialogs (G-4)', () => {
     await expect(dialogOf(page)).toHaveCount(0);
 
     // Level 2 status-bar alert strips the raw `Error:` prefix and offers `Details`.
-    const bar = page.locator('footer.status-bar');
+    const bar = page.locator('.status-bar');
     const alert = bar.getByRole('alert');
     await expect(alert).toBeVisible();
     await expect(alert).toContainText('Could not start');
