@@ -245,9 +245,12 @@ describe('per-model availability and library helpers', () => {
       'SeedVR2 needs 8 GB of GPU memory. This GPU has 4 GB.',
     );
     const onMac8 = videoAvailability(shipped, macEngine, mac(8), 'mps');
-    expect(ids(onMac8)).toHaveLength(shipped.length);
-    expect(videoUnavailableSummary(shipped, onMac8, 'mps')).toBe(
-      'SeedVR2 needs 16 GB of memory. This Mac has 8 GB.',
+    expect(ids(onMac8)).toHaveLength(shipped.length - 1);
+    expect(onMac8.flashvsr_v11).toBeUndefined();
+    const onMac4 = videoAvailability(shipped, macEngine, mac(4), 'mps');
+    expect(ids(onMac4)).toHaveLength(shipped.length);
+    expect(videoUnavailableSummary(shipped, onMac4, 'mps')).toBe(
+      'FlashVSR needs 8 GB of memory. This Mac has 4 GB.',
     );
 
     const byId = Object.fromEntries(shipped.map((model) => [model.model_id, model]));

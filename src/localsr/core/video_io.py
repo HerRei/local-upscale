@@ -440,12 +440,20 @@ def no_video_stream_message(path: str | Path, container: av.container.InputConta
     return f"{name} has no video."
 
 
+# 5% tolerance keeps SAR-corrected and cropped 4K/1080p outputs (e.g. 3838x2160, 1918x1080)
+# in their memory tier without pulling lower tiers (1440p, 900p, 720p) down.
+_4K_THREAD_CAP_PIXELS = int(3840 * 2160 * 0.95)
+_1080P_THREAD_CAP_PIXELS = int(1920 * 1080 * 0.95)
+
+
 def _effective_codec_threads(requested: int, width: int, height: int) -> int:
     """Cap FFmpeg frame-threading so 4K codecs do not spawn 10-16+ full-frame thread buffers."""
     if requested > 0:
         return min(8, int(requested))
     pixels = max(0, int(width)) * max(0, int(height))
-    limit = 4 if pixels >= 3840 * 2160 else (6 if pixels >= 1920 * 1080 else 8)
+    limit = (
+        4 if pixels >= _4K_THREAD_CAP_PIXELS else (6 if pixels >= _1080P_THREAD_CAP_PIXELS else 8)
+    )
     return max(1, min(limit, os.cpu_count() or limit))
 
 
@@ -1809,7 +1817,7 @@ def _encode_video(
         crf=crf,
         hdr=bool(hdr_format),
         threads=effective_threads
-        if (encoder_threads > 0 or int(width) * int(height) >= 1920 * 1080)
+        if (encoder_threads > 0 or int(width) * int(height) >= _1080P_THREAD_CAP_PIXELS)
         else 0,
         fast=fast,
         video_bit_depth=video_bit_depth,

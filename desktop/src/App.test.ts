@@ -3838,12 +3838,12 @@ describe('LocalSR desktop interface', () => {
       true,
     ],
     [
-      'a Mac with 8 GB',
+      'a Mac with 4 GB',
       'mps',
-      8,
+      4,
       true,
-      'Needs 16 GB memory',
-      /^FlashVSR needs 16 GB of memory\. This Mac has 8 GB\.$/,
+      'Needs 8 GB memory',
+      /^FlashVSR needs 8 GB of memory\. This Mac has 4 GB\.$/,
       false,
     ],
     [
@@ -4000,7 +4000,7 @@ describe('LocalSR desktop interface', () => {
   });
 
   it('marks an unavailable video model in the library and says why', async () => {
-    const snapshot = flashSnapshot(8);
+    const snapshot = flashSnapshot(4);
     snapshot.catalog.video_models.forEach((model) => (model.installed = false));
     const user = await mountWith(snapshot);
     expect(document.querySelectorAll('.model-output-note')).toHaveLength(0);
@@ -4016,13 +4016,13 @@ describe('LocalSR desktop interface', () => {
     const kandinskyRow = within(library).getByRole('button', {
       name: /^Kandinsky VSR 2\.0 — Labs/,
     });
-    expect(within(row).getByText('Needs 16 GB memory')).toBeTruthy();
+    expect(within(row).getByText('Needs 8 GB memory')).toBeTruthy();
     expect(within(seed3bRow).getByText('Needs 16 GB memory')).toBeTruthy();
     expect(within(seed7bRow).getByText('Needs 24 GB memory')).toBeTruthy();
     expect(within(kandinskyRow).getByText('Unavailable')).toBeTruthy();
     await user.click(row);
     expect(
-      within(library).getByText('FlashVSR needs 16 GB of memory. This Mac has 8 GB.'),
+      within(library).getByText('FlashVSR needs 8 GB of memory. This Mac has 4 GB.'),
     ).toBeTruthy();
     expect(within(library).getByText('FlashVSR')).toBeTruthy();
   });

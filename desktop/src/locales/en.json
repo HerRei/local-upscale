@@ -1362,7 +1362,7 @@
   "modelCatalog.fbcnn_color.description": "Official blind JPEG artifact-removal checkpoint. This is a 1× restoration model, not a super-resolution model, and can be chained before upscaling.",
   "modelCatalog.fbcnn_color.role": "JPEG blocks, before enlarging",
   "modelCatalog.fix.jpeg": "JPEG artifacts",
-  "modelCatalog.flashvsr_v11.description": "Experimental one-step diffusion video upscaling (Tiny pipeline) for Apple silicon (MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take hours. Needs 16 GB unified or 12 GB GPU memory. SDR output only.",
+  "modelCatalog.flashvsr_v11.description": "Experimental one-step diffusion video upscaling (Tiny pipeline) for Apple silicon (MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take hours. Needs 8 GB unified or 12 GB GPU memory. FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p and 720p inputs up to 2160p but is much slower than on 16 GB: about two to three minutes per 2160p frame on an M1 Pro. SDR output only.",
   "modelCatalog.flashvsr_v11.summary": "Video upscaling in one diffusion step",
   "modelCatalog.hat_l_x4_imagenet.description": "The largest official HAT variant. Highest cost; intended for capable hardware.",
   "modelCatalog.hat_l_x4_imagenet.role": "Clean photos, closest to the source",

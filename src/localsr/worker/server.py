@@ -4013,7 +4013,7 @@ class WorkerServer:
                                 else:
                                     recent_sources = (recent_sources + chunk)[-(window - 1) :]
                             output = process_chunk(chunk, context)
-                            previous_tail = chunk[-overlap:] if overlap > 0 else []
+                            previous_tail = (context + chunk)[-overlap:] if overlap > 0 else []
                             if blends:
                                 held = take_tail(output, len(previous_tail))
                     except InterruptedError:
@@ -4045,17 +4045,24 @@ class WorkerServer:
                 del frames[start:]
                 return tail
 
+            video_codec = str(data.get("video_codec", "av1"))
+            encoder_threads = (
+                int(engine.encoder_threads_for(video_codec, int(out_width), int(out_height)))
+                if hasattr(engine, "encoder_threads_for")
+                else 0
+            )
             written_path = encode_video(
                 all_frames(),
                 output_path,
                 fps=float(fps),
                 container_format=str(data.get("container", "mp4")),
-                video_codec=str(data.get("video_codec", "av1")),
+                video_codec=video_codec,
                 automatic_codec=bool(data.get("_automatic_codec", False)),
                 note_callback=export_notes.append,
                 crf=int(data.get("crf", 18)),
                 width=int(out_width),
                 height=int(out_height),
+                encoder_threads=encoder_threads,
                 audio_source=effective_audio_source if data.get("fps") is None else None,
                 subtitle_source=(
                     raw_audio_source if data.get("fps") is None and reencode_audio else None
