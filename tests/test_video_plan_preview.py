@@ -107,11 +107,22 @@ def test_video_plan_preview_matches_spec_defaults_table_and_never_defaults_7b():
             == "seedvr2_3b"
         )
 
-    # Mac tiers: 8 GB none; 16/24/32/36 GB Flash / 3B Q4 (never FP8); 48/64 GB Flash / Full.
+    # Mac tiers: 8 GB FlashVSR only; 16/24/32/36 GB Flash / 3B Q4 (never FP8); 48/64 GB Flash / Full.
     p_mac8 = _previews_for("mps", ram_gb=8, free_ram_gb=5.33)
+    by_id_mac8 = {p.model_id: p for p in p_mac8}
+    assert by_id_mac8["flashvsr_v11"].admitted is True
+    assert by_id_mac8["seedvr2_3b_q4"].reason_code == "mac_too_small"
     assert (
-        choose_video_bundle_from_preview(p_mac8, "best", device_id="mps", total_ram_bytes=8 * GIB)
-        is None
+        choose_video_bundle_from_preview(
+            p_mac8, "quick", device_id="mps", total_ram_bytes=8 * GIB
+        ).model_id
+        == "flashvsr_v11"
+    )
+    assert (
+        choose_video_bundle_from_preview(
+            p_mac8, "best", device_id="mps", total_ram_bytes=8 * GIB
+        ).model_id
+        == "flashvsr_v11"
     )
     for ram in (16, 24, 32, 36):
         p_mac = _previews_for("mps", ram_gb=ram, free_ram_gb=ram * 0.7)

@@ -54,6 +54,8 @@ MAC_COMPACT_LARGE_OUTPUT_TILE = (384, 384)
 MAC_COMPACT_WINDOW = 13
 MAC_COMPACT_STANDARD_OUTPUT = (1920, 1080)
 MAC_COMPACT_OUTPUT = (3842, 2160)
+# Measured on M1 Pro (13 frames, 3838x2160 AV1): lp=2 peaks at 1.24 GB vs 1.59 GB (lp=3) / 1.92 GB (lp=4).
+MAC_COMPACT_AV1_LARGE_OUTPUT_THREADS = 2
 
 # FlashVSR outputs 8n - 3 frames when fed 8n + 1 frames (n >= 3).
 # Window 37 + 4 repeated tail frames = 41 = 8*5 + 1, yielding 37 outputs with
@@ -654,6 +656,18 @@ def output_size(in_width: int, in_height: int, resolution: int) -> tuple[int, in
     return max(2, int(in_width * ratio) // 2 * 2), max(2, int(in_height * ratio) // 2 * 2)
 
 
+def compact_mac_encoder_threads(
+    plan: FlashVSRMacPlan | None, video_codec: str, width: int, height: int
+) -> int:
+    """Cap in-process SVT-AV1 threads above 1080p on the compact Mac plan to stay under 1.5 GB."""
+    if plan is None or plan.quantization_bits is None or video_codec.strip().lower() != "av1":
+        return 0
+    long_edge, short_edge = MAC_COMPACT_STANDARD_OUTPUT
+    if max(width, height) > long_edge or min(width, height) > short_edge:
+        return MAC_COMPACT_AV1_LARGE_OUTPUT_THREADS
+    return 0
+
+
 def compact_mac_output_issue(in_width: int, in_height: int, resolution: int) -> str | None:
     """Only admit the compact plan's measured output envelope and recommend a target that fits."""
     out_width, out_height = output_size(in_width, in_height, resolution)
@@ -1064,6 +1078,11 @@ class FlashVSREngine:
 
     def close(self) -> None:
         self.release()
+
+    def encoder_threads_for(self, video_codec: str, width: int, height: int) -> int:
+        return compact_mac_encoder_threads(
+            getattr(self, "_mac_plan", None), video_codec, width, height
+        )
 
     def _run_tile(
         self,

@@ -393,9 +393,12 @@ describe('SPEC Delivery checks row D: 84 profiles and presentation invariants', 
         }
       } else if (profile.backend === 'mps') {
         expect(bestVideo?.model_id ?? '', profile.id).not.toBe('seedvr2_3b_fp8');
-        if (profile.ramGb < 16) {
+        if (profile.ramGb < 8) {
           expect(quickVideo, profile.id).toBeUndefined();
           expect(bestVideo, profile.id).toBeUndefined();
+        } else if (profile.ramGb < 16) {
+          expect(quickVideo?.model_id, profile.id).toBe('flashvsr_v11');
+          expect(bestVideo?.model_id, profile.id).toBe('flashvsr_v11');
         } else if (profile.ramGb < 48) {
           expect(quickVideo?.model_id, profile.id).toBe('flashvsr_v11');
           expect(bestVideo?.model_id, profile.id).toBe('seedvr2_3b_q4');
