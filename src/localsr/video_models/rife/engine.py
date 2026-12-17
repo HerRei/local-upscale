@@ -29,7 +29,15 @@ import torch.nn.functional as F
 from localsr.core.memory_errors import is_device_out_of_memory
 from localsr.core.rocm_env import configure_rocm_env_for_device
 
-from .ifnet import IFNet
+from .ifnet import (
+    RIFE_VECTORIZED_CUDA_DEFAULT,
+    RIFE_VECTORIZED_ENV,
+    RIFE_VECTORIZED_MPS_DEFAULT,
+    IFNet,
+    clear_grid_cache,
+    compile_ifnet_regional,
+    should_vectorize_rife,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +159,9 @@ class RifeSynthesizer:
         self._compile_attempted = False
         self._compile_disabled = False
         self._shape_fallback_logged = False
+        self._vectorized: bool | None = None
+        self._vectorized_signature: tuple[str, int, int, torch.dtype] | None = None
+        self._vectorized_oom_disabled = False
         self.device = torch_device_for(device_str)
         configure_rocm_env_for_device(
             self.device.type, getattr(self.device, "index", None), torch_module=torch, model="rife"
@@ -286,6 +297,12 @@ class RifeSynthesizer:
                 )
             # Outside the handler: the failed attempt's tensors are freed by now.
             self._clear_pair_cache()
+            clear_grid_cache()
+            if self._vectorized:
+                self._vectorized = False
+                self._vectorized_oom_disabled = True
+                if hasattr(self.model, "vectorized"):
+                    self.model.vectorized = False
             _empty_cache(self.device)
             if attempt == 1:
                 # An emptied cache was not enough: park the other models, once per job.
@@ -300,8 +317,42 @@ class RifeSynthesizer:
     def configure_for_job(self, expected_frames: int | None) -> None:
         """Record the current job's expected synthesized frame count for compile thresholding."""
         self._expected_frames = expected_frames
+        self._vectorized = None
+        self._vectorized_signature = None
+        self._vectorized_oom_disabled = False
         if self._compiled_model is None and not self._compile_disabled:
             self._compile_attempted = False
+
+    def _select_vectorized(self, padded: tuple[int, int], dtype: torch.dtype) -> bool:
+        """Choose vectorized vs per-plane execution once per job/shape from frame size & memory."""
+        if self._vectorized_oom_disabled:
+            self._vectorized = False
+            if hasattr(self.model, "vectorized"):
+                self.model.vectorized = False
+            return False
+        signature = (str(self.device), padded[0], padded[1], dtype)
+        if self._vectorized is None or self._vectorized_signature != signature:
+            enabled, reason = should_vectorize_rife(
+                self.device,
+                padded[0],
+                padded[1],
+                dtype=dtype,
+                env=self._compile_env,
+            )
+            self._vectorized = enabled
+            self._vectorized_signature = signature
+            logger.debug(
+                "RIFE execution path for %dx%d (%s, %s): %s (%s)",
+                padded[1],
+                padded[0],
+                self.device,
+                dtype,
+                "vectorized" if enabled else "per-plane",
+                reason,
+            )
+        if hasattr(self.model, "vectorized"):
+            self.model.vectorized = self._vectorized
+        return self._vectorized
 
     def maybe_compile_for_shape(
         self,
@@ -373,7 +424,8 @@ class RifeSynthesizer:
             dummy1 = torch.zeros((1, 3, padded[0], padded[1]), device=self.device, dtype=dtype)
             f0 = self.model.encode(dummy0) if reuse_features else None
             f1 = self.model.encode(dummy1) if reuse_features else None
-            out = mod(dummy0, dummy1, 0.5, scales, f0, f1)
+            step_tensor = torch.tensor([[[[0.5]]]], device=self.device, dtype=dtype)
+            out = mod(dummy0, dummy1, step_tensor, scales, f0, f1)
             if self.device.type == "cuda":
                 torch.cuda.synchronize(self.device)
             return out
@@ -399,6 +451,7 @@ class RifeSynthesizer:
     def _move_to_cpu(self, height: int, width: int) -> None:
         """Run the rest of this job's interpolation on the CPU, in FP32, and say so."""
         self._clear_pair_cache()
+        clear_grid_cache()
         self._coreml_runner = None
         self._mlx_model = None
         self._mlx_dtype = None
@@ -406,6 +459,9 @@ class RifeSynthesizer:
         self._compiled_model = None
         self._compiled_signature = None
         self._compile_disabled = True
+        self._vectorized = None
+        self._vectorized_signature = None
+        self._vectorized_oom_disabled = False
         self.model = self.model.to("cpu", torch.float32)
         self.device = torch.device("cpu")
         self.half = False
@@ -534,6 +590,8 @@ class RifeSynthesizer:
         scale = flow_scale_for(height, width)
         multiple = max(_MODULO, int(_MODULO / scale))
         padded = (math.ceil(height / multiple) * multiple, math.ceil(width / multiple) * multiple)
+        compute_dtype = torch.float16 if self.half else torch.float32
+        self._select_vectorized(padded, compute_dtype)
         # For a single timestep (e.g. x2), let IFNet compute and release f0/f1 before the
         # final full-resolution warp instead of pinning 268 MB across the whole call at 4K.
         reuse_features = len(timesteps) > 1
@@ -577,12 +635,21 @@ class RifeSynthesizer:
         keep_second = (
             (id(second), padded, second, img1, f1) if (cache_ok and f1 is not None) else None
         )
-        for idx, step in enumerate(timesteps):
+        step_tensors = (
+            torch.tensor([float(s) for s in timesteps], dtype=img0.dtype, device=self.device).view(
+                -1, 1, 1, 1, 1
+            )
+            if timesteps
+            else None
+        )
+        for idx, _step in enumerate(timesteps):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
+            assert step_tensors is not None
+            step_tensor = step_tensors[idx]
             if use_compiled:
                 try:
-                    merged = self._compiled_model(img0, img1, float(step), scales, f0, f1)
+                    merged = self._compiled_model(img0, img1, step_tensor, scales, f0, f1)
                 except RuntimeError as error:
                     if is_device_out_of_memory(error):
                         raise
@@ -593,9 +660,9 @@ class RifeSynthesizer:
                     self._compiled_signature = None
                     self._compile_disabled = True
                     use_compiled = False
-                    merged = self.model(img0, img1, float(step), scales, f0, f1)
+                    merged = self.model(img0, img1, step_tensor, scales, f0, f1)
             else:
-                merged = self.model(img0, img1, float(step), scales, f0, f1)
+                merged = self.model(img0, img1, step_tensor, scales, f0, f1)
             if idx + 1 == len(timesteps) and keep_second is None:
                 # Drop pair tensors before materialising the output frame on CPU.
                 f0 = f1 = None
@@ -614,8 +681,13 @@ __all__ = [
     "RIFE_COMPILE_MIN_FRAMES_WARM",
     "RIFE_CUDA_COMPILE_DEFAULT",
     "RIFE_CUDA_COMPILE_MODE",
+    "RIFE_VECTORIZED_CUDA_DEFAULT",
+    "RIFE_VECTORIZED_ENV",
+    "RIFE_VECTORIZED_MPS_DEFAULT",
     "RifeSynthesizer",
+    "compile_ifnet_regional",
     "flow_scale_for",
     "should_compile_rife",
+    "should_vectorize_rife",
     "torch_device_for",
 ]

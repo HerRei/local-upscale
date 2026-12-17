@@ -85,7 +85,7 @@ def test_manifests_run_from_source_without_torch_or_downloads(kit, tmp_path):
             assert all(len(file.sha256) == 64 for file in kit.files_for(case.engine, case.model))
         if name == "rtxpro6000":
             assert manifest.minutes <= 90
-            assert len(manifest.cases) <= 6
+            assert len(manifest.cases) <= 8
         else:
             from scripts.cuda_kit.plan import ENGINES
 

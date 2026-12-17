@@ -464,6 +464,11 @@ def verify_variant_applied(
         elif key == "codec" and val is not None:
             if applied_details.get("codec_applied") != val:
                 missing.append(f"codec={val} was not applied")
+        elif key == "vectorized" and val is not None:
+            if applied_details.get("vectorized_applied") != val:
+                missing.append(
+                    f"vectorized={val} expected, active={applied_details.get('vectorized_applied')!r}"
+                )
 
     if missing:
         raise VariantNotAppliedError(
@@ -924,11 +929,24 @@ def _image_engine(case, options, bundle, device, frames):
 
 
 def _rife(case, options, bundle, device, frames):
-    from localsr.video_models.rife.engine import RifeSynthesizer, _load_state
+    from localsr.video_models.rife.engine import (
+        RIFE_COMPILE_ENV,
+        RIFE_VECTORIZED_ENV,
+        RifeSynthesizer,
+        _load_state,
+        compile_ifnet_regional,
+    )
 
+    os.environ[RIFE_COMPILE_ENV] = "eager"
+    applied: dict = {}
+    if "vectorized" in options:
+        vec = bool(options["vectorized"])
+        os.environ[RIFE_VECTORIZED_ENV] = "1" if vec else "0"
+        applied["vectorized_applied"] = vec
+    else:
+        os.environ.pop(RIFE_VECTORIZED_ENV, None)
     checkpoint = bundle / files_for(case.engine, case.model)[0].filename
     rife = RifeSynthesizer(checkpoint, str(device))
-    applied: dict = {}
     if options.get("precision", "auto") != "auto":
         compute = dtype(options)
         rife.model.to(dtype=compute)
@@ -940,7 +958,11 @@ def _rife(case, options, bundle, device, frames):
     if options.get("channels_last"):
         rife.model.to(memory_format=torch.channels_last)
         applied["channels_last_applied"] = True
-    rife.model = compile_model(rife.model, options, applied=applied)
+    compile_mode = options.get("compile", "eager")
+    if compile_mode == "regional":
+        applied["compiled_blocks"] = compile_ifnet_regional(rife.model, mode="default")
+    else:
+        rife.model = compile_model(rife.model, options, applied=applied)
 
     def run(clock):
         clock.mark("interpolation")
@@ -950,7 +972,10 @@ def _rife(case, options, bundle, device, frames):
             for out in rife.synthesize(a, b, [0.5])
         ]
 
-    run.observed = lambda: {"compute_dtype": "torch.float16" if rife.half else "torch.float32"}
+    run.observed = lambda: {
+        "compute_dtype": "torch.float16" if rife.half else "torch.float32",
+        "vectorized": bool(rife._vectorized) if rife._vectorized is not None else False,
+    }
     run.applied = lambda: dict(applied)
     return run
 

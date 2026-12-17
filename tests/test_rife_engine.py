@@ -228,14 +228,26 @@ def test_the_forward_never_stacks_more_than_four_full_resolution_planes(monkeypa
 
     monkeypatch.setattr(torch, "cat", recording(torch.cat))
     monkeypatch.setattr(torch, "stack", recording(torch.stack))
+    scales = [level / 0.5 for level in (16, 8, 4, 2, 1)]
     with torch.inference_mode():
         model(
             torch.rand(1, 3, height, width),
             torch.rand(1, 3, height, width),
             0.5,
-            [level / 0.5 for level in (16, 8, 4, 2, 1)],
+            scales,
+            vectorized=False,
         )
     assert 0 < widest <= 4
+    widest = 0
+    with torch.inference_mode():
+        model(
+            torch.rand(1, 3, height, width),
+            torch.rand(1, 3, height, width),
+            0.5,
+            scales,
+            vectorized=True,
+        )
+    assert widest <= 4
 
 
 class _OutOfMemoryOnce:

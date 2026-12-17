@@ -222,7 +222,7 @@ def run_rife_variant(args: argparse.Namespace, variant: str) -> dict[str, Any]:
     use_fp16 = variant in ("fp16", "batched_fp16", "compile_fp16")
     dtype = torch.float16 if (use_fp16 and device.type != "cpu") else torch.float32
     os.environ["LOCALSR_RIFE_MLX"] = "0"
-    os.environ["LOCALSR_RIFE_BATCHED_IFNET"] = (
+    os.environ["LOCALSR_RIFE_VECTORIZED"] = (
         "0" if variant in ("baseline", "fp16", "miopen_fast") else "1"
     )
 
