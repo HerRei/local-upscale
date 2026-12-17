@@ -1,3 +1,5 @@
+import { translate, type Translator } from './i18n';
+import { fixLabel as localizedFixLabel, stepLabel as localizedStepLabel } from './modelCopy';
 import { STEPS } from './steps';
 import type { EnhanceSettings, FixKind, FixStageSelection, StepStageSelection } from './types';
 
@@ -32,31 +34,20 @@ export interface PushOptions {
   label?: string;
 }
 
-const FIX_LABELS: Record<Exclude<FixKind, 'faces'>, string> = {
-  jpeg: 'JPEG artifacts',
-  noise: 'Noise',
-  blur: 'Blur',
-  colour: 'Colour',
-};
+function historyFixLabel(fix: string, tr: Translator): string {
+  if (fix === 'jpeg' || fix === 'noise' || fix === 'blur' || fix === 'colour') {
+    return localizedFixLabel(fix as FixKind, tr);
+  }
+  return fix;
+}
 
-const STEP_LABELS: Record<string, string> = {
-  deinterlace: 'Scan',
-  stabilise: 'Stabilise',
-  raw_denoise: 'RAW noise',
-  remove: 'Remove objects',
-  repair: 'Dust & scratches',
-  dereflect: 'Reflections',
-  lowlight: 'Low light',
-  remove_background: 'Remove background',
-  dehalo: 'Dehalo',
-  sharpen: 'Natural sharpen',
-  temporal_denoise: 'Temporal denoise',
-  analog_cleanup: 'VHS clean-up',
-  text: 'Text',
-  grain: 'Film grain',
-  sdr_to_hdr: 'SDR to HDR',
-  faces: 'Faces',
-};
+function historyStepLabel(id: string, tr: Translator): string {
+  const known = STEPS.find((step) => step.id === id);
+  if (known || id === 'faces') {
+    return localizedStepLabel(id, tr) || known?.label || id;
+  }
+  return id;
+}
 
 export function createHistory(): SettingsHistory {
   return { past: [], future: [] };
@@ -101,10 +92,6 @@ function sameScope(a: SettingsScope, b: SettingsScope): boolean {
   );
 }
 
-function stepLabel(id: string): string {
-  return STEP_LABELS[id] ?? STEPS.find((step) => step.id === id)?.label ?? id;
-}
-
 function mapFixes(stages: readonly FixStageSelection[]): Map<string, FixStageSelection> {
   return new Map(stages.map((stage) => [stage.fix, stage]));
 }
@@ -120,7 +107,11 @@ interface ChangeSummary {
   signature: string;
 }
 
-function analyzeChange(before: EnhanceSettings, after: EnhanceSettings): ChangeSummary {
+function analyzeChange(
+  before: EnhanceSettings,
+  after: EnhanceSettings,
+  tr: Translator = translate,
+): ChangeSummary {
   const labels: string[] = [];
   const tags: string[] = [];
   const add = (label: string, tag: string): void => {
@@ -137,8 +128,8 @@ function analyzeChange(before: EnhanceSettings, after: EnhanceSettings): ChangeS
     before.output_scale !== after.output_scale ||
     canonical(before.target_size ?? null) !== canonical(after.target_size ?? null);
 
-  if (contentChanged) add('Content', 'content');
-  if (sizeChanged) add('Size', 'size');
+  if (contentChanged) add(tr('enhance.panel.content.label'), 'content');
+  if (sizeChanged) add(tr('modelLibrary.kv.size'), 'size');
 
   // Fix stages: ignore pure automatic model_id updates triggered by Content or Preset switches.
   const beforeFixes = mapFixes(before.fix_stages);
@@ -157,8 +148,7 @@ function analyzeChange(before: EnhanceSettings, after: EnhanceSettings): ChangeS
       (modelChanged && !contentChanged && !qualityPresetChanged)
     ) {
       if (presenceChanged) fixStructureChanged = true;
-      const label = FIX_LABELS[fix as Exclude<FixKind, 'faces'>] ?? fix;
-      add(label, `fix:${fix}`);
+      add(historyFixLabel(fix, tr), `fix:${fix}`);
     }
   }
   if (
@@ -166,7 +156,7 @@ function analyzeChange(before: EnhanceSettings, after: EnhanceSettings): ChangeS
     before.fix_stages.length === after.fix_stages.length &&
     before.fix_stages.some((stage, index) => stage.fix !== after.fix_stages[index]?.fix)
   ) {
-    add('settings', 'fix-order');
+    add(tr('app.history.settings'), 'fix-order');
   }
 
   // Step stages (Finish, Scan, Stabilise, Low light, etc.).
@@ -177,7 +167,7 @@ function analyzeChange(before: EnhanceSettings, after: EnhanceSettings): ChangeS
     const prev = beforeSteps.get(id);
     const next = afterSteps.get(id);
     if (canonical(prev ?? null) !== canonical(next ?? null)) {
-      add(stepLabel(id), `step:${id}`);
+      add(historyStepLabel(id, tr), `step:${id}`);
     }
   }
 
@@ -190,17 +180,17 @@ function analyzeChange(before: EnhanceSettings, after: EnhanceSettings): ChangeS
       (key) => canonical(beforeParams[key]) !== canonical(afterParams[key]),
     );
     if (changedKeys.length > 0 && changedKeys.every((key) => key === 'creativity')) {
-      add('Creativity', 'param:creativity');
+      add(tr('enhance.creativity.label'), 'param:creativity');
     } else if (changedKeys.length > 0 && changedKeys.every((key) => key.startsWith('vsr_'))) {
-      add('Tuning', 'param:vsr');
+      add(tr('videoTuning.label'), 'param:vsr');
     } else {
-      add('Model', 'param:other');
+      add(tr('benchmark.task.defaultModel'), 'param:other');
     }
   }
 
   // Preset switch (Quick <-> Best).
   if (qualityPresetChanged) {
-    add('Preset', 'preset');
+    add(tr('performance.v3.defaultPresetLabel'), 'preset');
   }
 
   // Direct model picks / pins when not already accounted for by Content, Preset, Size, or Restore fix.
@@ -218,7 +208,7 @@ function analyzeChange(before: EnhanceSettings, after: EnhanceSettings): ChangeS
     !sizeChanged &&
     !explainedByRestoreFix
   ) {
-    add('Model', 'model');
+    add(tr('benchmark.task.defaultModel'), 'model');
   }
 
   return {
@@ -231,9 +221,13 @@ function analyzeChange(before: EnhanceSettings, after: EnhanceSettings): ChangeS
  * Names the Enhance panel row that changed between `before` and `after` (`Noise`, `Size`,
  * `Content`, etc.), or `settings` when several rows changed.
  */
-export function describeChange(before: EnhanceSettings, after: EnhanceSettings): string {
-  const { labels } = analyzeChange(before, after);
-  return labels.length === 1 ? labels[0] : 'settings';
+export function describeChange(
+  before: EnhanceSettings,
+  after: EnhanceSettings,
+  tr: Translator = translate,
+): string {
+  const { labels } = analyzeChange(before, after, tr);
+  return labels.length === 1 ? labels[0] : tr('app.history.settings');
 }
 
 export function push(
@@ -287,7 +281,10 @@ export function push(
   };
 }
 
-export function undo(history: SettingsHistory): HistoryStepResult | null {
+export function undo(
+  history: SettingsHistory,
+  tr: Translator = translate,
+): HistoryStepResult | null {
   if (history.past.length === 0) return null;
   const entry = history.past[history.past.length - 1];
   return {
@@ -297,11 +294,14 @@ export function undo(history: SettingsHistory): HistoryStepResult | null {
     },
     scope: entry.scope,
     settings: normalizeEnhance(entry.before),
-    label: entry.label ?? describeChange(entry.before, entry.after),
+    label: entry.label ?? describeChange(entry.before, entry.after, tr),
   };
 }
 
-export function redo(history: SettingsHistory): HistoryStepResult | null {
+export function redo(
+  history: SettingsHistory,
+  tr: Translator = translate,
+): HistoryStepResult | null {
   if (history.future.length === 0) return null;
   const [entry, ...rest] = history.future;
   return {
@@ -311,7 +311,7 @@ export function redo(history: SettingsHistory): HistoryStepResult | null {
     },
     scope: entry.scope,
     settings: normalizeEnhance(entry.after),
-    label: entry.label ?? describeChange(entry.before, entry.after),
+    label: entry.label ?? describeChange(entry.before, entry.after, tr),
   };
 }
 

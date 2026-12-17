@@ -2,6 +2,7 @@ import { writable, type Readable } from 'svelte/store';
 import { isTauri, planJob, type HostPlanStage, type PlanJobOptions } from './api';
 import { available } from './comingSoon';
 import { EDIT_LIGHTNING_FEATURE, editSpeedAddon } from './editing';
+import { translate } from './i18n';
 import { effectiveSettings } from './ownSettings';
 import { isRestoreTask, resolvePlan, type PlanStage } from './plan';
 import type { AppSnapshot, MediaItem, UiSettings } from './types';
@@ -319,7 +320,7 @@ export function createPlanClient(fetchStages: PlanFetcher = fetchPlan): {
         fetchStages(req.snapshot, req.settings, req.options),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            reject(new Error('Could not work out the plan in time.'));
+            reject(new Error(translate('startReasons.planTimeout')));
           }, PLAN_TIMEOUT_MS);
         }),
       ]);

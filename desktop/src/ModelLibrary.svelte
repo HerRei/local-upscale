@@ -1164,7 +1164,7 @@
     frames = false,
   ): TimeCell | undefined => {
     if (!estimate) return undefined;
-    const formatted = timeText(estimate, { form: 'cell', frames, modelName: modelLabel });
+    const formatted = timeText(estimate, { form: 'cell', frames, modelName: modelLabel }, $t);
     const basis = [frames ? $t('modelLibrary.time.perFrame') : '', formatted.label]
       .filter(Boolean)
       .join(' · ');
@@ -1186,7 +1186,7 @@
       ? {
           cell,
           job: frames ? $t('modelLibrary.time.perFrame') : $t('modelLibrary.time.thisModel'),
-          basisText: timeText(estimate, { form: 'cell', frames, modelName: modelLabel }).title,
+          basisText: timeText(estimate, { form: 'cell', frames, modelName: modelLabel }, $t).title,
         }
       : undefined;
   };
@@ -1571,7 +1571,7 @@
 
   function modelLabel(modelId: string): string {
     if (modelId === '__custom__' && customEdit) return customEdit.name;
-    return modelDisplayName(snapshot, modelId, true);
+    return modelDisplayName(snapshot, modelId, true, $t);
   }
 
   function selectByModelId(modelId: string): void {
@@ -3290,7 +3290,7 @@
           </p>
           {#if trialIds.length && trialEstimates.length === trialIds.length}
             {#if trialAnswer}
-              {@const text = timeText(trialAnswer, { form: 'line' })}
+              {@const text = timeText(trialAnswer, { form: 'line' }, $t)}
               {@const visualTime = `${text.text}${text.label ? ` · ${text.label}` : ''}`}
               {#if trialMedia && trialBase && snapshot.engine?.features.includes('speed_probe_v1')}
                 {@const trialScope = {
@@ -3468,7 +3468,7 @@
             {@render improveModel(selectedVideo.model_id)}
           {:else if hostTimes.has(selectedVideo.model_id)}
             <p class="time-basis">
-              {timeText(null, { form: 'cell', deviceName: device?.name }).title}
+              {timeText(null, { form: 'cell', deviceName: device?.name }, $t).title}
             </p>
             {@render improveModel(selectedVideo.model_id)}
           {/if}
@@ -3547,7 +3547,7 @@
             {@render improveModel(selectedVideo.model_id)}
           {:else if hostTimes.has(selectedVideo.model_id)}
             <p class="time-basis">
-              {timeText(null, { form: 'cell', deviceName: device?.name }).title}
+              {timeText(null, { form: 'cell', deviceName: device?.name }, $t).title}
             </p>
             {@render improveModel(selectedVideo.model_id)}
           {/if}
@@ -4382,11 +4382,15 @@
         {#if (!selectedStep || rating.cell || hostTimes.has(selected.model_id)) && fitOf(selected) !== 'too_heavy'}
           <p class="time-basis">
             {hostTimesSupported
-              ? timeText(hostTimes.get(selected.model_id), {
-                  form: 'cell',
-                  modelName: modelLabel,
-                  deviceName: device?.name,
-                }).title
+              ? timeText(
+                  hostTimes.get(selected.model_id),
+                  {
+                    form: 'cell',
+                    modelName: modelLabel,
+                    deviceName: device?.name,
+                  },
+                  $t,
+                ).title
               : timeBasisText(
                   rating.time,
                   line?.unit ?? device?.name ?? $t('modelLibrary.device.thisDevice'),

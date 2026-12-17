@@ -1,6 +1,7 @@
 import type { DownloadFailure } from './downloadProgress';
 import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
+import { translate, type Translator } from './i18n';
 import type { AreaFacts, PaintBounds } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
 import {
@@ -80,9 +81,9 @@ export function inputFolder(path: string): string {
   return trimmed.slice(0, index);
 }
 
-function outputFolderName(directory: string): string {
+function outputFolderName(directory: string, tr: Translator): string {
   const trimmed = directory.trim().replace(/[\\/]+$/, '');
-  if (!trimmed) return directory.trim() ? '/' : 'choose a folder';
+  if (!trimmed) return directory.trim() ? '/' : tr('enhance.outputSummary.chooseFolder');
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] || trimmed;
 }
@@ -134,6 +135,7 @@ function outputFolder(
     runBusy?: boolean;
     activeAskFolder?: string;
   } = {},
+  tr: Translator = translate,
 ): string {
   if (options.includeFolder === false) return '';
   const mode = settings.output_location ?? 'folder';
@@ -144,10 +146,10 @@ function outputFolder(
         ? options.activeAskFolder || settings.output_directory
         : settings.output_directory;
   return mode === 'ask' && !options.runBusy
-    ? 'asks at start'
+    ? tr('enhance.outputSummary.asksAtStart')
     : mode === 'beside' && !destination
-      ? 'next to each original'
-      : outputFolderName(destination);
+      ? tr('enhance.outputSummary.nextToEachOriginal')
+      : outputFolderName(destination, tr);
 }
 
 /** One-line summary for the Output row in the Enhance panel foot. */
@@ -175,12 +177,16 @@ export function outputSummary(
     /** SDR to HDR is chosen: the line names the HDR format after the codec. */
     sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
+  tr: Translator = translate,
 ): string {
-  const folder = outputFolder(settings, options);
+  const folder = outputFolder(settings, options, tr);
   if (settings.task === 'video') {
     const container = containerLabel(settings.video_container);
     const codec = settings.video_codec ?? 'auto';
-    const codecName = VIDEO_CODEC_NAMES[codec] ?? codec.toUpperCase();
+    const codecName =
+      codec === 'auto'
+        ? tr('settings.general.previewPatch.auto')
+        : (VIDEO_CODEC_NAMES[codec] ?? codec.toUpperCase());
     const crf =
       codec === 'ffv1' ||
       codec === 'prores' ||
@@ -195,7 +201,11 @@ export function outputSummary(
         : options.sdrToHdr === 'hlg'
           ? 'HLG'
           : '';
-    const audio = options.audioDisabled ? '' : options.slowMotion ? 'no sound' : '';
+    const audio = options.audioDisabled
+      ? ''
+      : options.slowMotion
+        ? tr('enhance.outputSummary.noSound')
+        : '';
     const depth = options.highDepth && !options.preservingHdr ? '10-bit' : '';
     return [container, codecName, depth, hdr, crf, audio, folder].filter(Boolean).join(' · ');
   }
@@ -210,7 +220,7 @@ export function outputSummary(
   const chosenName =
     PHOTO_FORMAT_NAMES[settings.output_format] ?? settings.output_format.toUpperCase();
   const formatPart = alphaReplaced
-    ? `${format}, not ${chosenName}`
+    ? tr('enhance.outputSummary.formatNotChosen', { saved: format, chosen: chosenName })
     : imageQualityName(saved)
       ? `${format} ${settings.jpeg_quality}`
       : format;
@@ -220,7 +230,9 @@ export function outputSummary(
     options.steps,
   );
   const depth = photoDepth.shown && photoDepth.resolved === 16 ? '16-bit' : '';
-  const transparent = setsAlpha(settings, options.steps) ? 'transparent' : '';
+  const transparent = setsAlpha(settings, options.steps)
+    ? tr('enhance.outputSummary.transparent')
+    : '';
   const shownFolder = alphaReplaced ? '' : folder;
   return [formatPart, depth, transparent, shownFolder].filter(Boolean).join(' · ');
 }
@@ -270,28 +282,31 @@ export const AUDIO_CLEANED_NOTE = 'Audio is cleaned and saved as AAC.';
 export function outputTitle(
   settings: UiSettings,
   options: Parameters<typeof outputSummary>[1] = {},
+  tr: Translator = translate,
 ): string {
-  const summary = outputSummary(settings, options);
+  const summary = outputSummary(settings, options, tr);
   const audioCleaned =
     settings.task === 'video' &&
     Boolean(settings.video_clean_audio) &&
     !options.audioDisabled &&
     !options.slowMotion;
-  const audioNote = audioCleaned ? AUDIO_CLEANED_NOTE : '';
+  const audioNote = audioCleaned ? tr('enhance.outputSummary.audioCleanedNote') : '';
   if (settings.output_location === 'beside') {
     const base = options.besideFolder
-      ? `Saved next to the original, in ${options.besideFolder}`
-      : 'Saved next to each original';
+      ? tr('enhance.outputSummary.savedNextToIn', { folder: options.besideFolder })
+      : tr('enhance.outputSummary.savedNextToEach');
     return [base, audioNote].filter(Boolean).join(' · ');
   }
   if (settings.task === 'video') return [summary, audioNote].filter(Boolean).join(' · ');
   const saved = savedPhotoFormat(settings, options.steps);
-  if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
+  if (savesAsTiff(saved, options.photoName)) {
+    return `${summary} · ${tr('enhance.outputSummary.notRawNote')}`;
+  }
   if (savesFitsAsTiff(saved, options.photoName, options.sourceFormat)) {
-    return `${summary} · ${NOT_FITS_NOTE}`;
+    return `${summary} · ${tr('enhance.outputSummary.notFitsNote')}`;
   }
   if (saved !== settings.output_format) {
-    return [summary, outputFolder(settings, options), ALPHA_FORMAT_NOTE]
+    return [summary, outputFolder(settings, options, tr), ALPHA_FORMAT_NOTE]
       .filter(Boolean)
       .join(' · ');
   }

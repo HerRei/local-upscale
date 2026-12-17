@@ -93,17 +93,46 @@ export const VSR_TUNING_DEFAULTS = {
 
 export type VsrTuningParam = keyof typeof VSR_TUNING_DEFAULTS;
 
+export function vsrTuningSliders(tr: Translator = translate): {
+  key: VsrTuningParam;
+  id: string;
+  label: string;
+  defaultValue: number;
+}[] {
+  return [
+    {
+      key: 'vsr_compression',
+      id: 'vsr-compression',
+      label: tr('modelCatalog.step.compression'),
+      defaultValue: 0.4,
+    },
+    {
+      key: 'vsr_detail',
+      id: 'vsr-detail',
+      label: tr('modelExample.view.detail'),
+      defaultValue: 0.5,
+    },
+    {
+      key: 'vsr_sharpen',
+      id: 'vsr-sharpen',
+      label: tr('videoTuning.sharpen'),
+      defaultValue: 0.3,
+    },
+    {
+      key: 'vsr_noise',
+      id: 'vsr-noise',
+      label: tr('benchmark.role.noise'),
+      defaultValue: 0.2,
+    },
+  ];
+}
+
 export const VSR_TUNING_SLIDERS: readonly {
   key: VsrTuningParam;
   id: string;
   label: string;
   defaultValue: number;
-}[] = [
-  { key: 'vsr_compression', id: 'vsr-compression', label: 'Compression', defaultValue: 0.4 },
-  { key: 'vsr_detail', id: 'vsr-detail', label: 'Detail', defaultValue: 0.5 },
-  { key: 'vsr_sharpen', id: 'vsr-sharpen', label: 'Sharpen', defaultValue: 0.3 },
-  { key: 'vsr_noise', id: 'vsr-noise', label: 'Noise', defaultValue: 0.2 },
-];
+}[] = vsrTuningSliders();
 
 /** Whether a multi-frame video model keeps Motion & timing and Clean up & detail visible (C7). */
 export function keepsSteps(model: Pick<CatalogVideoModel, 'keeps_steps'> | undefined): boolean {

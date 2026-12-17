@@ -206,6 +206,7 @@
     flushTargetSizeDraft,
     formatLimitFact,
     formatLimitSentence,
+    isFormatLimitProblem,
     scaleFormatProblem,
     targetDimensions,
     targetProblem,
@@ -268,11 +269,12 @@
     chooseFixModel,
     fitsFix,
     fixQuality,
+    fixShortName,
     fixSlot,
     moveFixStage,
     toggleFixStage,
   } from './lib/fixStages';
-  import { FIX_NAMES, MULTI_FIX_FEATURE, stepFeature } from './lib/steps';
+  import { MULTI_FIX_FEATURE, stepFeature } from './lib/steps';
   import {
     applyWorkerEnvelope,
     resultPreviewForSelectedMedia,
@@ -559,11 +561,14 @@
       has_audio: media?.has_audio,
       framing_rounding: framingRounding(result),
       pick,
-      media_name: media?.name ?? 'Image',
-      label: pick.kind === 'original' ? 'Original' : result?.model_label || 'Earlier result',
+      media_name: media?.name ?? $t('app.compare.imageFallback'),
+      label:
+        pick.kind === 'original'
+          ? $t('modelExample.original')
+          : result?.model_label || $t('app.compare.earlierResult'),
       meta: result
         ? [
-            result.partial ? 'Unfinished' : '',
+            result.partial ? $t('unfinished.label') : '',
             result.ui?.quality,
             result.scale ? `${result.scale}×` : '',
             result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
@@ -574,7 +579,7 @@
       details: result
         ? resultDetails(result, slot?.width, slot?.height, compareHardware)
         : media?.width && media?.height
-          ? [`Size: ${media.width} × ${media.height}`]
+          ? [$t('app.compare.sizeDetail', { width: media.width, height: media.height })]
           : [],
       unfinished: unfinishedMark(result, {
         duration: media?.duration_seconds,
@@ -816,8 +821,12 @@
     // Keep a newly skipped step in the viewer corner for 4 s before the next step's label.
     for (let index = 0; index < active.length; index += 1) {
       if (active[index].state === 'skipped' && trackedStepStates[index] !== 'skipped') {
-        const name = stepName(active[index], currentSettings, isVideo);
-        skippedStepLabel = `Step ${index + 1} of ${active.length} · ${name} skipped`;
+        const name = stepName(active[index], currentSettings, isVideo, $t);
+        skippedStepLabel = $t('app.status.stepSkipped', {
+          step: index + 1,
+          total: active.length,
+          name,
+        });
         if (skippedStepTimer) clearTimeout(skippedStepTimer);
         skippedStepTimer = setTimeout(() => {
           skippedStepTimer = undefined;
@@ -1078,7 +1087,10 @@
    *  changed meanwhile, so nothing started: the status line asks for Start instead. */
   let downloadedNote = '';
   const isMac = typeof navigator !== 'undefined' && systemPlatform() === 'macos';
-  const trashWord = typeof navigator !== 'undefined' ? trashName(systemPlatform()) : 'Trash';
+  $: trashWord =
+    typeof navigator !== 'undefined'
+      ? trashName(systemPlatform(), $t)
+      : $t('outputs.trash.nameMacLinux');
   let libraryOpen = false;
   let libraryContext: {
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try';
@@ -1094,7 +1106,7 @@
   let performanceDialogComponent: typeof import('./PerformanceDialog.svelte').default | null = null;
 
   function createLazyDialog<T>(
-    name: string,
+    name: () => string,
     load: () => Promise<{ default: T }>,
     assign: (component: T) => void,
     onFail: () => void,
@@ -1112,7 +1124,7 @@
         .catch((error) => {
           pending = null;
           onFail();
-          showDetailsDialog(`Could not open ${name}`, error);
+          showDetailsDialog($t('app.error.openNamed', { name: name() }), error);
           return false;
         });
       return pending;
@@ -1120,25 +1132,25 @@
   }
 
   const ensureModelLibrary = createLazyDialog(
-    'Model library',
+    () => $t('modelLibrary.title'),
     () => import('./ModelLibrary.svelte'),
     (component) => (modelLibraryComponent = component),
     () => (libraryOpen = false),
   );
   const ensureRecipesLibrary = createLazyDialog(
-    'Recipes',
+    () => $t('recipes.title'),
     () => import('./RecipesLibrary.svelte'),
     (component) => (recipesLibraryComponent = component),
     () => (recipesLibraryOpen = false),
   );
   const ensureSettingsSheet = createLazyDialog(
-    'Settings',
+    () => $t('settings.title'),
     () => import('./SettingsSheet.svelte'),
     (component) => (settingsSheetComponent = component),
     () => (settingsOpen = false),
   );
   const ensurePerformanceDialog = createLazyDialog(
-    'Performance & Diagnostics',
+    () => $t('app.diagnostics.modalTitle'),
     () => import('./PerformanceDialog.svelte'),
     (component) => (performanceDialogComponent = component),
     () => {},
@@ -1164,7 +1176,7 @@
       cacheSize = await api.getCacheSize();
     } catch (error) {
       cacheSize = null;
-      reportError('Could not read the cache', error);
+      reportError($t('app.cache.readFailed'), error);
     }
   }
 
@@ -1172,11 +1184,8 @@
   async function askClearCache(): Promise<void> {
     if (clearingCache) return;
     const size = cacheSize ? ` (${formatBytes(cacheSize)})` : '';
-    showModal(
-      'Clear the model cache?',
-      `This deletes the compiled model copies${size}. Your models, settings and results stay. Each model starts more slowly once, while its copy is rebuilt.`,
-    );
-    modalConfirm = { label: 'Clear cache', run: clearCache };
+    showModal($t('app.cache.clearConfirmTitle'), $t('app.cache.clearConfirmBody', { size }));
+    modalConfirm = { label: $t('settings.storage.cache.clear'), run: clearCache };
   }
 
   const requestedThumbnails = new Set<string>();
@@ -1203,7 +1212,7 @@
       compareRevision += 1;
       await refresh();
     } catch (error) {
-      reportError('Could not clear the cache', error);
+      reportError($t('app.cache.clearFailed'), error);
     } finally {
       clearingCache = false;
     }
@@ -1226,6 +1235,7 @@
   $: cancelling =
     requestingCancel ||
     snapshot.runtime.status_title === 'Cancelling' ||
+    snapshot.runtime.status_title === $t('native.tray.action.cancelling') ||
     (activeJobRow
       ? activeJobRow.status === 'cancelling'
       : snapshot.jobs.some((job) => job.status === 'cancelling'));
@@ -1238,10 +1248,10 @@
       ? stopCannotKeep.text
       : '') ||
     (keepingStoppedPart
-      ? 'Finishing the current step and saving the finished part…'
+      ? $t('app.stop.savingFinishedPart')
       : stoppingJobs > 1
-        ? `Stopping ${stoppingJobs} photos; waiting for the engine.`
-        : 'Waiting for the engine to stop.');
+        ? $t('app.stop.stoppingPhotos', { count: stoppingJobs })
+        : $t('app.stop.waitingEngine'));
   let stopWasOn = false;
   /** Jobs that ended as a kept, unfinished result in this session. */
   const keptJobIds = new Set<string>();
@@ -1286,7 +1296,9 @@
       ).length;
       stoppedNote =
         stoppedJobIds.size > 0
-          ? `Stopped. ${finished} of ${own.length} finished${kept ? `, ${kept} kept unfinished` : ''}.`
+          ? kept
+            ? $t('app.status.stoppedSummaryKept', { finished, total: own.length, kept })
+            : $t('app.status.stoppedSummary', { finished, total: own.length })
           : '';
     }
     stopWasOn = now;
@@ -1466,9 +1478,12 @@
       ? editModels.find((model) => model.model_id === nextEditPreview?.model_id)
       : undefined;
   $: editAlternativeText = editSizeAlternative
-    ? `Use ${editSizeAlternative} px`
+    ? $t('app.edit.altSize', { px: editSizeAlternative })
     : editAlternativeModel && nextEditPreview?.plan
-      ? `Use ${editAlternativeModel.name} at ${nextEditPreview.plan.max_dimension} px`
+      ? $t('app.edit.altModelAtSize', {
+          model: editAlternativeModel.name,
+          px: nextEditPreview.plan.max_dimension,
+        })
       : '';
   function useEditAlternative(): void {
     if (editSizeAlternative) {
@@ -1557,15 +1572,15 @@
             snapshot.capabilities.system_ram_total,
           )
         : !editingDevice
-          ? 'Editing needs Apple Silicon or a CUDA/ROCm GPU; none was detected.'
+          ? $t('app.edit.blockNoGpu')
           : !editSupported
-            ? 'This engine cannot edit yet. Update LocalSR.'
+            ? $t('app.edit.blockEngineCannotEdit')
             : !editRuntime && editModel?.runtime !== 'kandinsky5_i2i'
-              ? 'The editing runtime is missing from this build.'
+              ? $t('app.edit.blockMissingRuntime')
               : !editModel
-                ? 'Choose an editing model.'
+                ? $t('app.edit.blockChooseModel')
                 : settings.edit_model_id === '__custom__' && !editModel.installed
-                  ? 'Choose your custom edit model files again under Change….'
+                  ? $t('app.edit.blockChooseCustomAgain')
                   : (editFit === 'too_heavy' && !editOverMinimum) ||
                       (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
                     ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
@@ -1584,24 +1599,25 @@
     totalRam: number,
   ): string {
     if (!supported || (!runtime && model?.runtime !== 'kandinsky5_i2i'))
-      return 'Editing isn’t available in this build. Use Fix.';
+      return $t('app.edit.blockNotAvailableBuild');
     if (model?.model_id === '__custom__' && !model.installed)
-      return 'Choose your custom edit model files again under Change….';
-    if (busy) return active ? '' : 'Checks memory when this job starts';
-    if (!requestKey) return 'Can’t check memory. Use Fix.';
-    if (status === 'checking' || editCheckedKey !== requestKey) return 'Checking memory…';
+      return $t('app.edit.blockChooseCustomAgain');
+    if (busy) return active ? '' : $t('app.edit.blockChecksAtStart');
+    if (!requestKey) return $t('app.edit.blockCannotCheckMemory');
+    if (status === 'checking' || editCheckedKey !== requestKey)
+      return $t('app.edit.blockCheckingMemory');
     if (active) return '';
     if (
       status === 'unknown' ||
       (previews?.length && previews.every((entry) => entry.reason === 'unknown_memory'))
     )
-      return 'Can’t check memory. Use Fix.';
+      return $t('app.edit.blockCannotCheckMemory');
     if (
       !previews?.length &&
       model &&
       (model.max_references ?? 0) < (snapshot.edit.references?.length ?? 0)
     )
-      return 'Choose an editor that supports these references, or remove the extra references.';
+      return $t('app.edit.blockRefsUnsupported');
     const first =
       preferred ??
       previews?.find((entry) => entry.automatic && entry.smaller_size) ??
@@ -1609,14 +1625,15 @@
       previews?.find((entry) => entry.reason === 'mac_minimum') ??
       previews?.[0];
     if (alternative && first?.smaller_size) return first.message;
-    if (alternative && model) return `${model.name} won’t fit right now. ${first?.message ?? ''}`;
+    if (alternative && model)
+      return $t('app.edit.blockWontFit', { model: model.name, message: first?.message ?? '' });
     if (first?.reason === 'runtime') return first.message;
     if (first?.reason === 'mac_minimum') {
       const minimum = previews
         ?.filter((entry) => entry.reason === 'mac_minimum')
         .reduce((floor, entry) => Math.min(floor, entry.required_bytes), Infinity);
       if (minimum && Number.isFinite(minimum))
-        return `Edit needs ${minimum / 1024 ** 3} GB of memory on this Mac. Use Fix.`;
+        return $t('app.edit.blockMacMinimum', { gb: minimum / 1024 ** 3 });
     }
     if (
       first?.reason === 'host_memory' &&
@@ -1624,24 +1641,25 @@
       first.device === 'cpu' &&
       first.required_bytes > totalRam
     )
-      return first.message.replace(/ About [^.]+(?:\.\d+)? GB is free now\.$/, ' Use Fix.');
-    return [first?.message, 'Close other apps and check again, or use Fix.']
-      .filter(Boolean)
-      .join(' ');
+      return first.message.replace(
+        / About [^.]+(?:\.\d+)? GB is free now\.$/,
+        ` ${$t('app.edit.useFix')}`,
+      );
+    return [first?.message, $t('app.edit.blockCloseOtherApps')].filter(Boolean).join(' ');
   }
 
   $: editPlanNote =
     hasEditPreview && activeEditPreview?.plan
       ? runBusy
-        ? 'Checks memory when this job starts'
+        ? $t('app.edit.blockChecksAtStart')
         : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
-          ? `Using ${editSizeShown} px to fit the memory available.`
+          ? $t('app.edit.planUsingSize', { px: editSizeShown })
           : editRunsOnCpu(editModel)
-            ? 'This edit runs on the CPU and may take a few minutes.'
+            ? $t('app.edit.planCpuSlow')
             : activeEditPreview.device.startsWith('cuda') &&
                 activeEditPreview.plan.offload &&
                 editModel?.quantization === 'Q2_K'
-              ? 'Uses RAM as well as GPU memory · slower'
+              ? $t('app.edit.planOffloadSlower')
               : ''
       : '';
   function editBlockMemoryMessage(
@@ -1649,14 +1667,17 @@
     device: DeviceInfo,
     sysState?: ReturnType<typeof editSystemMemoryState>,
   ): string {
-    return editBlockMemoryText({
-      model,
-      device,
-      capabilities: snapshot.capabilities,
-      editModels,
-      expert: editExpertState,
-      sysState,
-    });
+    return editBlockMemoryText(
+      {
+        model,
+        device,
+        capabilities: snapshot.capabilities,
+        editModels,
+        expert: editExpertState,
+        sysState,
+      },
+      $t,
+    );
   }
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editReferences = snapshot.edit.references ?? [];
@@ -1824,8 +1845,8 @@
   $: sizeProblem = sizeTarget ? $targetSizeDraftProblem || sizeProblemOne || sizeProblemQueue : '';
   $: sizeResult = sizeTarget
     ? sizeProblem
-      ? 'Invalid size'
-      : targetResult(sizeTarget, sizePhotos)
+      ? $t('enhance.targetSize.invalid')
+      : targetResult(sizeTarget, sizePhotos, $t)
     : selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
       ? restoring
         ? `${selectedMedia.width} × ${selectedMedia.height}`
@@ -1863,14 +1884,14 @@
       preservingHdr,
       sourceHdr: Boolean(selectedMedia?.hdr_format),
     })
-      ? highDepthBlockReason(settings)
+      ? highDepthBlockReason(settings, $t)
       : null;
   $: videoSequenceHdrConflict =
     preservingHdr &&
     (settings.video_container === 'sequence' ||
       settings.video_codec === 'png16' ||
       settings.video_codec === 'tiff16')
-      ? 'Image sequence export supports SDR only.'
+      ? $t('app.video.sequenceSdrOnly')
       : null;
   $: videoFormatBlockReason = videoSequenceHdrConflict || videoHighDepthConflict || '';
   $: licenseReviewModel =
@@ -1906,17 +1927,21 @@
   // Downloads own the status line while no job runs; when a job runs, an extra line names them.
   $: downloadStatus = downloadRun.line(
     downloadNow,
-    (id) => modelDisplayName(snapshot, id),
+    (id) => modelDisplayName(snapshot, id, false, $t),
     (id) => modelDownloadSize(snapshot, id),
+    $t,
   );
   $: downloadDetailText = downloadStatus
-    ? [downloadStatus.detail, preparing && preparingThen ? `then ${preparingThen}` : '']
+    ? [
+        downloadStatus.detail,
+        preparing && preparingThen ? $t('startReasons.thenAction', { action: preparingThen }) : '',
+      ]
         .filter(Boolean)
         .join(' · ')
     : preparing
       ? [
           preparingTotalBytes > 0 ? formatBytes(preparingTotalBytes) : '',
-          preparingThen ? `then ${preparingThen}` : '',
+          preparingThen ? $t('startReasons.thenAction', { action: preparingThen }) : '',
         ]
           .filter(Boolean)
           .join(' · ')
@@ -1926,7 +1951,7 @@
       ? Object.fromEntries(
           activeDownloads.map((item) => [
             item.model_id,
-            downloadRun.detail(item.model_id, downloadNow),
+            downloadRun.detail(item.model_id, downloadNow, $t),
           ]),
         )
       : ({} as Record<string, string>);
@@ -1936,9 +1961,15 @@
   $: benchmarkQuickModel = choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {});
   $: benchmarkBestModel = choosePresetModel(snapshot, 'upscale', 'best', 'photo', {});
   $: benchmarkPresetModels = [
-    benchmarkQuickModel ? { preset: 'quick', label: 'Quick', model: benchmarkQuickModel } : null,
+    benchmarkQuickModel
+      ? { preset: 'quick', label: $t('benchmark.role.quick'), model: benchmarkQuickModel }
+      : null,
     benchmarkBestModel && benchmarkBestModel.model_id !== benchmarkQuickModel?.model_id
-      ? { preset: 'best', label: 'Best Quality', model: benchmarkBestModel }
+      ? {
+          preset: 'best',
+          label: $t('app.benchmark.presetBestQuality'),
+          model: benchmarkBestModel,
+        }
       : null,
   ].filter(
     (
@@ -1953,18 +1984,18 @@
   $: benchmarkMissingPresets = benchmarkPresetModels.filter((entry) => !entry.model.installed);
   $: benchmarkStartBlockReason =
     snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
-      ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
+      ? snapshot.runtime.status_detail?.trim() || $t('startReasons.engineCouldNotStart')
       : snapshot.runtime.worker !== 'ready'
-        ? 'Waiting for the inference engine to become ready.'
+        ? $t('app.benchmark.blockWaitingEngine')
         : (snapshot.runtime.active_job_id && !benchmarkRunning) ||
             startingJob ||
             movingModels ||
             preparing
-          ? 'Finish or cancel the current work before benchmarking.'
+          ? $t('app.benchmark.blockWork')
           : activeDownload
-            ? 'Wait for the current model download to finish before benchmarking.'
+            ? $t('app.benchmark.blockDownload')
             : !benchmarkPresetModels.length
-              ? 'The benchmark preset models are unavailable in this catalog.'
+              ? $t('app.benchmark.blockModelsUnavailable')
               : '';
   $: benchmarkAddedModels = benchmarkAddedIds.flatMap((id) => {
     const model = snapshot.catalog.models.find((item) => item.model_id === id && item.installed);
@@ -2031,10 +2062,10 @@
   $: queueHasNothingToRun = hasNothingToRun && !(paintOnlyWork && runnableMedia.length > 0);
   $: nothingToRunReason =
     settings.task === 'video'
-      ? 'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.'
+      ? $t('app.nothingToRun.video')
       : paintOnlyWork
-        ? 'Nothing to run. Paint over the marks first, or pick another fix.'
-        : 'Nothing to run. Pick what to fix, or choose a larger size.';
+        ? $t('app.nothingToRun.paintMarks')
+        : $t('app.nothingToRun.photo');
   $: modelReady =
     settings.task === 'edit'
       ? editReady
@@ -2099,28 +2130,37 @@
   // When the job is not of the task the panel shows, the label starts with the job's kind.
   $: jobKindWord =
     activeJob?.kind === 'edit'
-      ? 'Edit'
+      ? $t('statusBar.action.edit')
       : activeJob?.kind === 'restore'
-        ? 'Restore'
+        ? $t('statusBar.action.restore')
         : activeJob?.kind === 'upscale'
-          ? 'Upscale'
+          ? $t('statusBar.action.upscale')
           : '';
   $: jobIsOtherTask = Boolean(activeJob?.kind) && queueTask !== activeJob?.kind;
   $: viewerStepLabel =
     activeJobMediaId && selectedMedia?.id === activeJobMediaId
       ? activeJobSteps.length >= 2
         ? (jobIsOtherTask && jobKindWord ? `${jobKindWord} · ` : '') +
-          (skippedStepLabel || stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo))
+          (skippedStepLabel || stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo, $t))
         : jobIsOtherTask && activeJob?.kind === 'edit'
-          ? 'Edit'
+          ? $t('statusBar.action.edit')
           : ''
       : '';
   $: activeStepTitle =
     snapshot.runtime.active_job_id &&
     activeJobSteps.length >= 2 &&
     !snapshot.runtime.status_title.startsWith('Step ') &&
-    ['Processing', 'Enhancing', ''].includes(snapshot.runtime.status_title)
-      ? stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo)
+    !snapshot.runtime.status_title.startsWith(
+      $t('worker.detail.stepTitle', { step: '\u0000', total: 0, name: '' }).split('\u0000')[0],
+    ) &&
+    [
+      'Processing',
+      'Enhancing',
+      '',
+      $t('statusBar.processing'),
+      $t('native.tray.action.enhancing'),
+    ].includes(snapshot.runtime.status_title)
+      ? stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo, $t)
       : '';
   $: taskMedia = settings.task
     ? snapshot.media.filter((media) => (settings.task === 'video') === (media.kind === 'video'))
@@ -2145,25 +2185,25 @@
   $: jobWhat = activeJob?.kind
     ? activeJob.kind === 'edit'
       ? activeJob.label
-        ? `Edit "${activeJob.label}"`
-        : 'Edit'
+        ? $t('app.edit.jobLabel', { label: activeJob.label })
+        : $t('statusBar.action.edit')
       : (activeJob.model_name ?? activeJob.model_label ?? '')
     : '';
   $: activityModel = jobWhat
     ? jobWhat
     : settings.task === 'edit'
-      ? (editModel?.name ?? 'Editing model')
+      ? (editModel?.name ?? $t('app.edit.modelFallback'))
       : noRestoreModel
         ? (plan.find((s) => s.interpolationModel)?.interpolationModel?.name ??
           plan.find((s) => s.audioModel)?.audioModel?.name ??
           (settings.task !== 'video'
-            ? (plan.find((s) => s.role === 'step')?.label ?? 'Model')
+            ? (plan.find((s) => s.role === 'step')?.label ?? $t('benchmark.task.defaultModel'))
             : settings.deflicker
-              ? 'De-flicker'
-              : 'Video'))
+              ? $t('modelCatalog.step.deflicker')
+              : $t('recipes.media.video')))
         : usingTemporalVideo
-          ? (selectedVideoModel?.name ?? 'Video model')
-          : (selectedModel?.name ?? 'Model');
+          ? (selectedVideoModel?.name ?? $t('app.video.modelFallback'))
+          : (selectedModel?.name ?? $t('benchmark.task.defaultModel'));
   $: activityDetail =
     cancelling && snapshot.runtime.active_job_id
       ? stoppingDetail
@@ -2172,7 +2212,7 @@
             activityModel,
             runningStatusDetail,
             selectedMedia?.hdr_format && selectedMedia.id === activeJobMediaId
-              ? 'SDR display preview'
+              ? $t('app.output.sdrDisplayPreview')
               : '',
           ]
             .filter(Boolean)
@@ -2206,7 +2246,8 @@
     interpolationReady &&
     audioReady &&
     stepsReady &&
-    snapshot.runtime.status_title !== 'Cancelling';
+    snapshot.runtime.status_title !== 'Cancelling' &&
+    snapshot.runtime.status_title !== $t('native.tray.action.cancelling');
   $: savedFormatForSize = savedPhotoFormat(settings);
   function photoSizeRefusal(
     media: MediaItem,
@@ -2220,20 +2261,26 @@
     if (!itemTarget) {
       const itemRestoring = isRestoreTask(itemSettings);
       const effScale = itemRestoring ? 1 : Math.max(1, itemSettings.output_scale);
-      const full = scaleFormatProblem(effScale, itemFormat, [media.width, media.height]);
+      const full = scaleFormatProblem(
+        effScale,
+        itemFormat,
+        [media.width, media.height],
+        undefined,
+        $t,
+      );
       if (!full) return null;
       return {
         full,
-        short: full.includes('holds at most') ? formatLimitFact(itemFormat) : full,
+        short: isFormatLimitProblem(full, itemFormat, $t) ? formatLimitFact(itemFormat, $t) : full,
         format: itemFormat,
       };
     }
     if (draftProblem) return { full: draftProblem, short: draftProblem, format: itemFormat };
-    const full = targetProblem(itemTarget, itemFormat, [media.width, media.height]);
+    const full = targetProblem(itemTarget, itemFormat, [media.width, media.height], $t);
     if (!full) return null;
     return {
       full,
-      short: full.includes('holds at most') ? formatLimitFact(itemFormat) : full,
+      short: isFormatLimitProblem(full, itemFormat, $t) ? formatLimitFact(itemFormat, $t) : full,
       format: itemFormat,
     };
   }
@@ -2267,8 +2314,8 @@
     // when at least one photo fits, keep Upscale all enabled and leave the oversize ones out.
     if (refused.length >= readyImages.length) {
       const first = refused[0];
-      const problemAll = first.full.includes('holds at most')
-        ? formatLimitSentence(first.format)
+      const problemAll = isFormatLimitProblem(first.full, first.format, $t)
+        ? formatLimitSentence(first.format, $t)
         : first.full;
       return { problemAll, skippedIds: new Set(), skippedReasons: [] };
     }
@@ -2286,6 +2333,7 @@
     settings.task,
     restoring,
     settings.output_scale,
+    $t,
   );
   $: sizeProblemAll = batchSizeCheck.problemAll;
   $: sizeProblemQueue =
@@ -2299,6 +2347,7 @@
           settings.task,
           restoring,
           settings.output_scale,
+          $t,
         );
   $: removeGenerativeActive =
     (settings.task === 'upscale' || settings.task === 'denoise') &&
@@ -2315,21 +2364,21 @@
   $: removeGenBlockOne = firstRemoveGenerative(removeGenerativeActive, selectedOnly);
   $: removeGenBlockAll = firstRemoveGenerative(removeGenerativeActive, queueableMedia);
   $: removeProblemQueue = removeGenBlockQueue?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockQueue.remove_generative)
+    ? generativeTooLargeTitle(removeGenBlockQueue.remove_generative, $t)
     : '';
   $: removeProblemOne = removeGenBlockOne?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockOne.remove_generative)
+    ? generativeTooLargeTitle(removeGenBlockOne.remove_generative, $t)
     : '';
   $: removeProblemAll = removeGenBlockAll?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockAll.remove_generative)
+    ? generativeTooLargeTitle(removeGenBlockAll.remove_generative, $t)
     : '';
   $: removeGenFootMedia = scopeChoice
     ? (removeGenBlockAll ?? removeGenBlockOne)
     : removeGenBlockQueue;
   $: removeGenerativeNote = removeGenFootMedia
     ? scopeChoice || queueSelection.length > 1
-      ? `${removeGenFootMedia.name}: the painted area is too large for Generative.`
-      : 'Remove objects: the painted area is too large for Generative.'
+      ? $t('app.queue.removeGenTooLargeNamed', { name: removeGenFootMedia.name })
+      : $t('app.queue.removeGenTooLarge')
     : '';
   $: canQueue = queueReady && !sizeProblemQueue && !removeProblemQueue && allReady(queueSelection);
   $: canStart = !snapshot.runtime.active_job_id && canQueue;
@@ -2517,7 +2566,7 @@
     addCandidates.some((media) => media.id === selectedMedia?.id)
       ? selectedMedia
       : null;
-  $: addLabel = addLabels(taskMedia.length, addCandidates.length, Boolean(addOpen));
+  $: addLabel = addLabels(taskMedia.length, addCandidates.length, Boolean(addOpen), $t);
   $: addNeeds =
     queueReady || cancelling
       ? ''
@@ -2525,7 +2574,7 @@
         editReferenceReason ||
         videoFormatBlockReason ||
         (!modelReady || !fixesReady || !interpolationReady || !stepsReady
-          ? 'Needs a download. Add it when the queue is done.'
+          ? $t('app.queue.needsDownload')
           : '');
   $: addSizeProblem = targetSizeProblemFor(
     sizeTarget,
@@ -2535,30 +2584,25 @@
     settings.task,
     restoring,
     settings.output_scale,
+    $t,
   );
   $: addReady = queueReady && !addSizeProblem && allReady(addCandidates);
-  $: addEnabledTitle =
-    'Queues this behind the running job, with the settings as they are now. Jobs already in the queue keep theirs.';
+  $: addEnabledTitle = $t('app.queue.addEnabledTitle');
   /** Why a press would add nothing; `forOpen` for the open file's button. First match wins. */
   function addReason(forOpen: boolean): string {
-    if (cancelling) return 'The queue is being cancelled.';
-    if (settings.task === 'edit' && !editInstructionReady) return 'Type what to change first.';
+    if (cancelling) return $t('app.queue.addQueueCancelling');
+    if (settings.task === 'edit' && !editInstructionReady)
+      return $t('app.queue.addTypePromptFirst');
     const open = selectedMedia && mediaMatchesTask ? queueMatches.get(selectedMedia.id) : null;
     if (forOpen && open)
       return settings.task === 'edit'
-        ? 'This edit is already in the queue.'
-        : 'This file is already in the queue with these settings.';
-    if (!forOpen && addCandidates.length === 0)
-      return 'Everything here is already in the queue. Change a setting or add files.';
-    if (addNeeds === 'Needs a download. Add it when the queue is done.') return addNeeds;
+        ? $t('app.queue.addEditAlreadyInQueue')
+        : $t('app.queue.addAlreadyInQueue');
+    if (!forOpen && addCandidates.length === 0) return $t('app.queue.addEverythingQueued');
+    if (addNeeds === $t('app.queue.needsDownload')) return addNeeds;
     if (!addOpen && !forOpen && addCandidates.length)
-      return startBlockReason || 'The current settings are not ready to start.';
-    return (
-      addSizeProblem ||
-      addNeeds ||
-      startBlockReason ||
-      'The current settings are not ready to start.'
-    );
+      return startBlockReason || $t('startReasons.notReady');
+    return addSizeProblem || addNeeds || startBlockReason || $t('startReasons.notReady');
   }
   $: canAddOpen = Boolean(addOpen) && addReady && !startingJob;
   $: canAddMore = addCandidates.length > 0 && addReady && !startingJob;
@@ -2576,7 +2620,7 @@
   ];
   $: askAddNote =
     settings.output_location === 'ask'
-      ? ` Saves to ${snapshot.runtime.active_ask_output_directory || settings.output_directory}.`
+      ? ` ${$t('app.queue.addSavesTo', { folder: snapshot.runtime.active_ask_output_directory || settings.output_directory })}`
       : '';
   $: addSingleTitle =
     (void addReasonDeps, canAddOpen ? addEnabledTitle + askAddNote : addReason(true));
@@ -2901,9 +2945,12 @@
       ? { width: showingSide.width, height: showingSide.height }
       : null;
   $: comparisonNote = showingFramed
-    ? `${showingSide?.label} has a different framing from the original, so it is shown on its own.`
+    ? $t('app.compare.differentFramingOriginal', { showing: showingSide?.label ?? '' })
     : againstFramed
-      ? `${againstSide?.label} has a different framing, so it cannot share a split with ${showingSide?.label}.`
+      ? $t('app.compare.differentFramingAgainst', {
+          against: againstSide?.label ?? '',
+          showing: showingSide?.label ?? '',
+        })
       : '';
   $: referenceIsResult = Boolean(pairShown && againstSide && !singleFrame);
   $: savingEntryForSelected =
@@ -2919,8 +2966,8 @@
     if (!savingEntryForSelected) return '';
     const job = snapshot.jobs.find((entry) => entry.id === savingEntryForSelected?.job_id);
     if (job?.model_name) return job.model_name;
-    if (job?.model_id) return modelDisplayName(snapshot, job.model_id);
-    return 'Result';
+    if (job?.model_id) return modelDisplayName(snapshot, job.model_id, false, $t);
+    return $t('modelExample.resultFallback');
   })();
   $: resultPreview = savingEntryForSelected
     ? savingEntryForSelected.preview_url
@@ -2942,8 +2989,9 @@
           : ''
       : '';
   $: pairLoadingLabel = loadingTarget
-    ? stepShowingLabel(loadingTarget, activeLastSteps, stepNameSettings) ||
-      (resultRows.find((row) => row.job_id === loadingTarget)?.model_label ?? 'result')
+    ? stepShowingLabel(loadingTarget, activeLastSteps, stepNameSettings, $t) ||
+      (resultRows.find((row) => row.job_id === loadingTarget)?.model_label ??
+        $t('viewer.showingAltFallback'))
     : '';
   $: shownLastSteps =
     pairShown &&
@@ -2967,7 +3015,7 @@
       settings.output_scale
     : 0;
   $: viewerStepChips = shownLastSteps
-    ? resultStepChips(shownLastSteps, choice.showing, stepNameSettings, lastStepsScale)
+    ? resultStepChips(shownLastSteps, choice.showing, stepNameSettings, lastStepsScale, $t)
     : [];
   // A stopped job's kept result is marked Unfinished wherever it shows. A photo's finished
   // tiles are measured in pixels of its saved file, which the decoded side reports.
@@ -2987,7 +3035,9 @@
     resultPreview,
     referenceIsResult,
     referencePreview: referenceIsResult && againstSide?.state === 'ready' ? againstSide.src : '',
-    referenceLabel: referenceIsResult ? (againstSide?.label ?? 'Original') : 'Original',
+    referenceLabel: referenceIsResult
+      ? (againstSide?.label ?? $t('modelExample.original'))
+      : $t('modelExample.original'),
     // Without a result list the newest result is shown on its own terms, not as the
     // chosen side, which then still reads Original.
     showingLabel: savingEntryForSelected
@@ -3029,7 +3079,7 @@
           resultPreview: '',
           referenceIsResult: false,
           referencePreview: '',
-          referenceLabel: 'Original',
+          referenceLabel: $t('modelExample.original'),
           showingLabel: '',
           showingWidth: 0,
           showingHeight: 0,
@@ -3263,23 +3313,30 @@
     patchActive &&
     !usingTemporalVideo &&
     Boolean(settings.step_stages?.some((stage) => stage.step === 'stabilise'))
-      ? 'Stabilise crops moving edges in Preview section and full video exports.'
+      ? $t('app.patch.stabilisePreviewNote')
       : stabilisedVideoResult && !patchActive
-        ? 'Stabilise crops moving edges, so open Compare for side-by-side video views.'
+        ? $t('app.patch.stabiliseCompareNote')
         : '';
   $: videoResultId = completedVideoOutput ? videoChoice.showing : '';
   $: outputDimensions = selectedMedia
     ? settings.task === 'edit'
-      ? `${(editMasked ? [selectedMedia.width, selectedMedia.height] : editDimensions(selectedMedia.width, selectedMedia.height, editSizeShown)).join(' × ')} · edited`
+      ? $t('app.output.edited', {
+          dims: (editMasked
+            ? [selectedMedia.width, selectedMedia.height]
+            : editDimensions(selectedMedia.width, selectedMedia.height, editSizeShown)
+          ).join(' × '),
+        })
       : restoring
-        ? `${selectedMedia.width} × ${selectedMedia.height} · original size`
+        ? $t('app.output.originalSize', {
+            dims: `${selectedMedia.width} × ${selectedMedia.height}`,
+          })
         : sizeTarget &&
             selectedMedia.kind === 'image' &&
             selectedMedia.width > 0 &&
             selectedMedia.height > 0
           ? sizeProblem
-            ? 'Invalid size'
-            : targetDimensions(sizeTarget, selectedMedia.width, selectedMedia.height)
+            ? $t('enhance.targetSize.invalid')
+            : targetDimensions(sizeTarget, selectedMedia.width, selectedMedia.height, $t)
           : usingTemporalVideo &&
               settings.video_target_resolution &&
               selectedMedia.width > 0 &&
@@ -3315,8 +3372,8 @@
         presetDevice,
       )
     : undefined;
-  $: quickDownload = presetDownload('quick', snapshot, settings, presetDevice);
-  $: bestDownload = presetDownload('best', snapshot, settings, presetDevice);
+  $: quickDownload = presetDownload('quick', snapshot, settings, presetDevice, $t);
+  $: bestDownload = presetDownload('best', snapshot, settings, presetDevice, $t);
   // Settings saved before the model library exist without a quality; infer it
   // from the selection so Quick/Best light up correctly after an update.
   $: activeQuality = ((): Quality => {
@@ -3387,7 +3444,7 @@
     if (!media.own_settings || settings.task === 'edit') return '';
     const itemSettings = effectiveSettings(sharedSettings, media);
     const stages = itemPlanStages(media);
-    return planLine(stages, itemSettings, media).join(' → ');
+    return planLine(stages, itemSettings, media, {}, $t).join(' → ');
   }
   $: allHasOwnSettings =
     settings.task !== 'edit' && queueableMedia.some((media) => Boolean(media.own_settings));
@@ -3417,8 +3474,8 @@
       if (blockedStage) {
         blockedReasons.push(
           blockedStage.needsFile
-            ? `${blockedStage.label} needs its model file.`
-            : `${blockedStage.label} is not available here.`,
+            ? $t('app.plan.stageNeedsFile', { stage: blockedStage.label })
+            : $t('app.plan.stageUnavailable', { stage: blockedStage.label }),
         );
         continue;
       }
@@ -3448,7 +3505,8 @@
     Boolean(settings.task) &&
     allQueuePlanInfo.runnableCount > 0 &&
     allDownloads.stages.length === 0 &&
-    snapshot.runtime.status_title !== 'Cancelling';
+    snapshot.runtime.status_title !== 'Cancelling' &&
+    snapshot.runtime.status_title !== $t('native.tray.action.cancelling');
   $: allOwnPrepareReady =
     !snapshot.runtime.active_job_id &&
     !activeDownload &&
@@ -3471,7 +3529,7 @@
       : settings.task === 'video'
         ? 'video'
         : 'photo';
-    return skippedNote(reasons, noun);
+    return skippedNote(reasons, noun, $t);
   })();
   $: chainedUpscaleStages =
     settings.task === 'edit' && settings.then_upscale
@@ -3496,7 +3554,7 @@
       : '';
   $: queueEndSummary =
     queueSummarySig && queueSummarySig !== dismissedQueueSummarySig
-      ? queueSummary(snapshot.runtime.queue_summary)
+      ? queueSummary(snapshot.runtime.queue_summary, $t)
       : '';
   $: holdFootEstimateCleared = Boolean(queueEndSummary);
   function dismissQueueEndSummary(): void {
@@ -3679,7 +3737,7 @@
     await tick();
     if (startIntent() === wanted && canStart)
       await start(undefined, [], undefined, undefined, false, chosen);
-    else downloadedNote = 'Downloaded. Press Start.';
+    else downloadedNote = $t('app.status.downloadedPressStart');
   }
   $: neededDownloadModelIds = new Set<string>([
     ...downloads.stages.flatMap((stage) => stageTargets(stage).map((target) => target.model_id)),
@@ -3705,7 +3763,10 @@
     return {
       modelId: first.modelId,
       title: copy.title,
-      detail: moreCount > 0 ? `${copy.detail} ${moreCount} more failed.` : copy.detail,
+      detail:
+        moreCount > 0
+          ? $t('app.status.moreFailed', { detail: copy.detail, count: moreCount })
+          : copy.detail,
       tooltip: failures
         .map((entry) => entry.message)
         .filter(Boolean)
@@ -3756,13 +3817,13 @@
   $: startVerb =
     settings.task === 'video'
       ? restoring
-        ? 'restore'
-        : 'upscale'
+        ? $t('startReasons.verbRestore')
+        : $t('startReasons.verbUpscale')
       : settings.task === 'denoise' || (chosenPhotoModel && settings.output_scale === 1)
-        ? 'restore'
+        ? $t('startReasons.verbRestore')
         : settings.task === 'edit'
-          ? 'edit'
-          : 'upscale';
+          ? $t('startReasons.verbEdit')
+          : $t('startReasons.verbUpscale');
   $: activeDevice = snapshot.capabilities.devices.find(
     (device) => device.id === settings.device_id,
   );
@@ -3793,19 +3854,25 @@
     excludeJobIds: sectionJobIds,
   });
   $: completedMediaId = statusText.completedMediaId({ lastCompletedMediaId, snapshot });
-  $: completeBelongsElsewhere = statusText.completeBelongsElsewhere({
-    snapshot,
-    selectedOutputPath,
-    selectedMedia,
-    completedMediaId,
-  });
-  $: idleHardwareTag = statusText.idleHardwareTag({
-    settings,
-    editingDevice,
-    plan,
-    snapshot,
-    activeDevice,
-  });
+  $: completeBelongsElsewhere = statusText.completeBelongsElsewhere(
+    {
+      snapshot,
+      selectedOutputPath,
+      selectedMedia,
+      completedMediaId,
+    },
+    $t,
+  );
+  $: idleHardwareTag = statusText.idleHardwareTag(
+    {
+      settings,
+      editingDevice,
+      plan,
+      snapshot,
+      activeDevice,
+    },
+    $t,
+  );
   // The last failure also stands above Advanced, next to the setting that can fix it. It stays
   // until the next job starts, also while the engine restarts after it (a driver reset) and
   // the status line moves on to "Starting engine" and "Ready".
@@ -3815,7 +3882,7 @@
     lastFailureRaw = '';
     lastFailureJobId = '';
     lastFailureMediaId = '';
-  } else if (snapshot.runtime.status_title === 'Could not finish') {
+  } else if (statusText.isCouldNotFinishTitle(snapshot.runtime.status_title, $t)) {
     lastFailureRaw = snapshot.runtime.status_detail;
   }
   $: lastFailure = plainFailureReason(lastFailureRaw);
@@ -3901,7 +3968,7 @@
   ) {
     resumedQueueNote = '';
   }
-  $: batchFailureTitle = statusText.batchFailureTitle({ snapshot });
+  $: batchFailureTitle = statusText.batchFailureTitle({ snapshot }, $t);
   $: selectedPinned = statusText.selectedPinned({ selectedMedia, videoChoice, pairChoices });
   $: selectedCancelled = statusText.selectedCancelled({
     snapshot,
@@ -3910,24 +3977,30 @@
     outcomeFromOtherTask,
   });
   $: latestJobFailed = statusText.latestJobFailed({ snapshot, selectedLatestJob, pairChoices });
-  $: selectedFailed = statusText.selectedFailed({
-    latestJobFailed,
-    outcomeFromOtherTask,
-    snapshot,
-    batchFailureTitle,
-  });
-  $: selectedInterrupted = statusText.selectedInterrupted({
-    snapshot,
-    selectedLatestJob,
-    selectedPinned,
-    outcomeFromOtherTask,
-  });
+  $: selectedFailed = statusText.selectedFailed(
+    {
+      latestJobFailed,
+      outcomeFromOtherTask,
+      snapshot,
+      batchFailureTitle,
+    },
+    $t,
+  );
+  $: selectedInterrupted = statusText.selectedInterrupted(
+    {
+      snapshot,
+      selectedLatestJob,
+      selectedPinned,
+      outcomeFromOtherTask,
+    },
+    $t,
+  );
   $: runtimeIsSectionOutcome = Boolean(
     !snapshot.runtime.active_job_id &&
     ((snapshot.runtime.last_output_path &&
       sectionOutputPaths.has(snapshot.runtime.last_output_path)) ||
       (lastFailureJobId && sectionJobIds.has(lastFailureJobId)) ||
-      (snapshot.runtime.status_title === 'Complete' &&
+      (statusText.isCompleteTitle(snapshot.runtime.status_title, $t) &&
         !selectedOutputPath &&
         selectedMedia &&
         snapshot.jobs.some(
@@ -3938,49 +4011,61 @@
         ))),
   );
   $: statusOutcomeElsewhere =
-    statusText.statusOutcomeElsewhere({
-      completeBelongsElsewhere,
-      snapshot,
-      failureBelongsElsewhere,
+    statusText.statusOutcomeElsewhere(
+      {
+        completeBelongsElsewhere,
+        snapshot,
+        failureBelongsElsewhere,
+        selectedCancelled,
+      },
+      $t,
+    ) ||
+    (runtimeIsSectionOutcome && statusText.outcomeTitleOnRuntime({ snapshot }, $t));
+  $: selectedKeptTitle = statusText.selectedKeptTitle(
+    {
+      selectedOutputPath,
+      outcomeFromOtherTask,
+      videoResult,
+      showingRow,
+      selectedLatestJob,
+    },
+    $t,
+  );
+  $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot }, $t);
+  $: rawEffectiveStatusTitle = statusText.effectiveStatusTitle(
+    {
       selectedCancelled,
-    }) ||
-    (runtimeIsSectionOutcome && statusText.outcomeTitleOnRuntime({ snapshot }));
-  $: selectedKeptTitle = statusText.selectedKeptTitle({
-    selectedOutputPath,
-    outcomeFromOtherTask,
-    videoResult,
-    showingRow,
-    selectedLatestJob,
-  });
-  $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot });
-  $: rawEffectiveStatusTitle = statusText.effectiveStatusTitle({
-    selectedCancelled,
-    selectedInterrupted,
-    selectedFailed,
-    batchFailureTitle,
-    snapshot,
-    outcomeFromOtherTask,
-    outcomeTitleOnRuntime,
-    selectedKeptTitle,
-    statusOutcomeElsewhere,
-    selectedOutputPath,
-  });
-  $: rawEffectiveStatusDetail = statusText.effectiveStatusDetail({
-    selectedCancelled,
-    selectedLatestJob,
-    selectedInterrupted,
-    selectedFailed,
-    snapshot,
-    outcomeFromOtherTask,
-    outcomeTitleOnRuntime,
-    batchFailureTitle,
-    selectedOutputPath,
-    runningStatusDetail,
-    statusOutcomeElsewhere,
-    showingRow,
-    videoResult,
-    effectiveStatusTitle: rawEffectiveStatusTitle,
-  });
+      selectedInterrupted,
+      selectedFailed,
+      batchFailureTitle,
+      snapshot,
+      outcomeFromOtherTask,
+      outcomeTitleOnRuntime,
+      selectedKeptTitle,
+      statusOutcomeElsewhere,
+      selectedOutputPath,
+    },
+    $t,
+  );
+  $: rawEffectiveStatusDetail = statusText.effectiveStatusDetail(
+    {
+      selectedCancelled,
+      selectedLatestJob,
+      selectedInterrupted,
+      selectedFailed,
+      snapshot,
+      outcomeFromOtherTask,
+      outcomeTitleOnRuntime,
+      batchFailureTitle,
+      selectedOutputPath,
+      runningStatusDetail,
+      statusOutcomeElsewhere,
+      showingRow,
+      videoResult,
+      effectiveStatusTitle: rawEffectiveStatusTitle,
+    },
+    $t,
+  );
   $: silentEngineStartup =
     engineBooting &&
     !startingEngine &&
@@ -3992,31 +4077,40 @@
   $: effectiveStatusTitle =
     silentEngineStartup &&
     (rawEffectiveStatusTitle === 'Starting engine' ||
+      rawEffectiveStatusTitle === $t('statusBar.status.startingEngine') ||
       rawEffectiveStatusTitle === 'Checking engine' ||
-      rawEffectiveStatusTitle === snapshot.runtime.status_title)
-      ? 'Ready'
+      rawEffectiveStatusTitle === $t('statusBar.status.checkingEngine') ||
+      rawEffectiveStatusTitle === snapshot.runtime.status_title ||
+      rawEffectiveStatusTitle ===
+        statusText.translateRuntimeTitle(snapshot.runtime.status_title, $t))
+      ? $t('statusBar.status.ready')
       : rawEffectiveStatusTitle;
   $: effectiveStatusDetail =
     silentEngineStartup &&
     (rawEffectiveStatusDetail === 'The inference process is loading.' ||
       rawEffectiveStatusDetail === 'Negotiating a compatible inference protocol.' ||
-      rawEffectiveStatusDetail === snapshot.runtime.status_detail)
+      rawEffectiveStatusDetail === snapshot.runtime.status_detail ||
+      rawEffectiveStatusDetail ===
+        statusText.translateRuntimeDetail(snapshot.runtime.status_detail, $t))
       ? ''
       : rawEffectiveStatusDetail;
   // A finished job keeps its own message while its result is selected.
-  $: idleSummary = statusText.idleSummary({
-    selectedMedia,
-    effectiveStatusTitle,
-    selectedOutputPath,
-    activeDownload,
-    preparing,
-    booting,
-    sizeProblem,
-    canStart,
-    canPrepare,
-    outputDimensions,
-    idleHardwareTag,
-  });
+  $: idleSummary = statusText.idleSummary(
+    {
+      selectedMedia,
+      effectiveStatusTitle,
+      selectedOutputPath,
+      activeDownload,
+      preparing,
+      booting,
+      sizeProblem,
+      canStart,
+      canPrepare,
+      outputDimensions,
+      idleHardwareTag,
+    },
+    $t,
+  );
   $: failedJobIdForRetry = startReasons.failedJobIdForRetry({
     lastFailureJobId,
     selectedLatestJob,
@@ -4062,149 +4156,182 @@
   });
   // What the engine said about the route (a check, a slow GPU, a partial CPU fallback): progress
   // ticks replace the detail line, so the note keeps its own line until the job ends.
-  $: formattedHardwareNote = startReasons.formattedHardwareNote({ snapshot });
+  $: formattedHardwareNote = startReasons.formattedHardwareNote({ snapshot }, $t);
   $: hardwareNote = startReasons.hardwareNote({ formattedHardwareNote, snapshot });
   // The idle status line can explain an incompatible CUDA engine or a CPU-only run.
   $: cudaUnavailableReason = startReasons.cudaUnavailableReason({ snapshot });
-  $: hardwareHint = startReasons.hardwareHint({
-    snapshot,
-    activeDownload,
-    preparing,
-    booting,
-    lastFailure,
-    downloadFailureLine,
-    cudaUnavailableReason,
-    engineOffer,
-    settings,
-    get platform() {
-      return detectPlatform();
+  $: hardwareHint = startReasons.hardwareHint(
+    {
+      snapshot,
+      activeDownload,
+      preparing,
+      booting,
+      lastFailure,
+      downloadFailureLine,
+      cudaUnavailableReason,
+      engineOffer,
+      settings,
+      get platform() {
+        return detectPlatform();
+      },
     },
-  });
+    $t,
+  );
   $: unreadyMedia = startReasons.unreadyMedia({ media: queueSelection });
-  const preparingNote = (media: MediaItem): string => startReasons.preparingNote({ media });
-  $: incompatibleNote = startReasons.incompatibleNote({
-    settings,
-    taskMedia,
-    snapshot,
-    queueableMedia,
-  });
+  const preparingNote = (media: MediaItem): string => startReasons.preparingNote({ media }, $t);
+  $: incompatibleNote = startReasons.incompatibleNote(
+    {
+      settings,
+      taskMedia,
+      snapshot,
+      queueableMedia,
+    },
+    $t,
+  );
   // What the choice alone does not say; empty when there is nothing to explain.
-  $: scopeHint = startReasons.scopeHint({
-    unreadyMedia,
-    settings,
-    queueableMedia,
-    runnableMedia,
-    incompatibleNote,
-    selectedMedia,
-    mediaMatchesTask,
-  });
-  $: mismatchNote = startReasons.mismatchNote({ selectedMedia, mediaMatchesTask, settings });
+  $: scopeHint = startReasons.scopeHint(
+    {
+      unreadyMedia,
+      settings,
+      queueableMedia,
+      runnableMedia,
+      incompatibleNote,
+      selectedMedia,
+      mediaMatchesTask,
+    },
+    $t,
+  );
+  $: mismatchNote = startReasons.mismatchNote({ selectedMedia, mediaMatchesTask, settings }, $t);
   // The lone start button of several inputs says what limits it; with a choice of two
   // buttons each carries its own note.
-  $: singleHint = startReasons.singleHint({
-    planState: $planState,
-    sizeProblemQueue,
-    removeProblemQueue,
-    hasNothingToRun,
-    nothingToRunReason,
-    anyDownloadBlockingStart,
-    snapshot,
-    unreadyMedia,
-    mismatchNote,
-    queueableMedia,
-    runnableMedia,
-    canStart,
-    canPrepare,
-    incompatibleNote,
-  });
+  $: singleHint = startReasons.singleHint(
+    {
+      planState: $planState,
+      sizeProblemQueue,
+      removeProblemQueue,
+      hasNothingToRun,
+      nothingToRunReason,
+      anyDownloadBlockingStart,
+      snapshot,
+      unreadyMedia,
+      mismatchNote,
+      queueableMedia,
+      runnableMedia,
+      canStart,
+      canPrepare,
+      incompatibleNote,
+    },
+    $t,
+  );
   $: oneUnready = startReasons.unreadyMedia({ media: selectedOnly });
   $: allUnready = startReasons.unreadyMedia({ media: queueableMedia });
-  $: oneTitle = startReasons.oneTitle({
-    planState: $planState,
-    anyDownloadBlockingStart,
-    sizeProblemOne,
-    removeProblemOne,
-    oneUnready,
-    hasNothingToRun,
-    nothingToRunReason,
-    mismatchNote,
-    canPrepareOne,
-    downloads,
-  });
-  $: skippedUnreadableNote = startReasons.skippedUnreadableNote({
-    snapshot,
-    unreadableTaskMedia,
-    queueableMedia,
-  });
+  $: oneTitle = startReasons.oneTitle(
+    {
+      planState: $planState,
+      anyDownloadBlockingStart,
+      sizeProblemOne,
+      removeProblemOne,
+      oneUnready,
+      hasNothingToRun,
+      nothingToRunReason,
+      mismatchNote,
+      canPrepareOne,
+      downloads,
+    },
+    $t,
+  );
+  $: skippedUnreadableNote = startReasons.skippedUnreadableNote(
+    {
+      snapshot,
+      unreadableTaskMedia,
+      queueableMedia,
+    },
+    $t,
+  );
   $: hasReadableTaskMedia = startReasons.hasReadableTaskMedia({ taskMedia });
-  $: allTitle = startReasons.allTitle({
-    planState: $planState,
-    anyDownloadBlockingStart,
-    sizeProblemAll,
-    removeProblemAll,
-    allUnready,
-    queueHasNothingToRun,
-    hasReadableTaskMedia,
-    nothingToRunReason,
-    queueableMedia,
-    unreadableTaskMedia,
-    canStartAll,
-    canPrepareAll,
-    skippedUnreadableNote,
-    incompatibleNote,
-    settings,
-    runnableMedia,
-    editPaintedCount: editQueueablePaintedCount,
-    batchSkippedNote,
-  });
+  $: allTitle = startReasons.allTitle(
+    {
+      planState: $planState,
+      anyDownloadBlockingStart,
+      sizeProblemAll,
+      removeProblemAll,
+      allUnready,
+      queueHasNothingToRun,
+      hasReadableTaskMedia,
+      nothingToRunReason,
+      queueableMedia,
+      unreadableTaskMedia,
+      canStartAll,
+      canPrepareAll,
+      skippedUnreadableNote,
+      incompatibleNote,
+      settings,
+      runnableMedia,
+      editPaintedCount: editQueueablePaintedCount,
+      batchSkippedNote,
+    },
+    $t,
+  );
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
-  $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings });
-  $: lockReason = startReasons.lockReason({ cancelling });
-  $: headBlockReason = startReasons.headBlockReason({
-    snapshot,
-    movingModels,
-    anyDownloadBlockingStart,
-    planState: $planState,
-    settings,
-  });
-  $: tailBlockReason = startReasons.tailBlockReason({
-    editBlockReason,
-    editReferenceReason,
-    videoFormatBlockReason,
-    settings,
-    editInstructionReady,
-    modelReady,
-    fixesReady,
-    interpolationReady,
-    stepsReady,
-  });
-  $: startBlockReason = startReasons.startBlockReason({
-    headBlockReason,
-    queueSelection,
-    hasNothingToRun,
-    settings,
-    hasReadableTaskMedia,
-    selectedMedia,
-    nothingToRunReason,
-    unreadableTaskMedia,
-    unreadyMedia,
-    scopeHint,
-    sizeProblemQueue,
-    removeProblemQueue,
-    tailBlockReason,
-  });
-  $: allBlockReason = startReasons.allBlockReason({
-    headBlockReason,
-    queueableMedia,
-    queueHasNothingToRun,
-    hasReadableTaskMedia,
-    nothingToRunReason,
-    unreadableTaskMedia,
-    allUnready,
-    sizeProblemAll,
-    removeProblemAll,
-    tailBlockReason,
-  });
+  $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings }, $t);
+  $: lockReason = startReasons.lockReason({ cancelling }, $t);
+  $: headBlockReason = startReasons.headBlockReason(
+    {
+      snapshot,
+      movingModels,
+      anyDownloadBlockingStart,
+      planState: $planState,
+      settings,
+    },
+    $t,
+  );
+  $: tailBlockReason = startReasons.tailBlockReason(
+    {
+      editBlockReason,
+      editReferenceReason,
+      videoFormatBlockReason,
+      settings,
+      editInstructionReady,
+      modelReady,
+      fixesReady,
+      interpolationReady,
+      stepsReady,
+    },
+    $t,
+  );
+  $: startBlockReason = startReasons.startBlockReason(
+    {
+      headBlockReason,
+      queueSelection,
+      hasNothingToRun,
+      settings,
+      hasReadableTaskMedia,
+      selectedMedia,
+      nothingToRunReason,
+      unreadableTaskMedia,
+      unreadyMedia,
+      scopeHint,
+      sizeProblemQueue,
+      removeProblemQueue,
+      tailBlockReason,
+    },
+    $t,
+  );
+  $: allBlockReason = startReasons.allBlockReason(
+    {
+      headBlockReason,
+      queueableMedia,
+      queueHasNothingToRun,
+      hasReadableTaskMedia,
+      nothingToRunReason,
+      unreadableTaskMedia,
+      allUnready,
+      sizeProblemAll,
+      removeProblemAll,
+      tailBlockReason,
+    },
+    $t,
+  );
   // Show why the all-button is disabled in the status bar whenever nothing runs and the reason
   // is not already shown in the status detail or panel foot (e.g. another photo in the batch
   // exceeds the output format limit while a smaller photo is selected).
@@ -4239,7 +4366,8 @@
     !booting &&
     !(
       snapshot.runtime.worker === 'unavailable' &&
-      snapshot.runtime.status_title === 'Interface preview'
+      (snapshot.runtime.status_title === 'Interface preview' ||
+        snapshot.runtime.status_title === $t('statusBar.status.interfacePreview'))
     ) &&
     !startingJob &&
     !startingEngine &&
@@ -4322,7 +4450,9 @@
                 .length
             : 0);
         if (resumedCount > 0) {
-          resumedQueueNote = `Continuing ${jobCountText(resumedCount)} from before LocalSR closed.`;
+          resumedQueueNote = $t('app.queue.continuing', {
+            jobs: jobCountText(resumedCount, $t),
+          });
         }
         normalizeLoadedSettings();
         if (snapshot.settings.task && snapshot.settings.task !== 'video') {
@@ -4389,8 +4519,8 @@
           subscribe(() =>
             api.listenForSecondCopy((copy) =>
               showModal(
-                'Only one LocalSR can run at a time',
-                `You started another copy from ${copy.other_path}. This window belongs to the copy in ${copy.own_path}, which has its own settings and models. Quit it to use the other one.`,
+                $t('app.secondCopy.title'),
+                $t('app.secondCopy.body', { other: copy.other_path, own: copy.own_path }),
               ),
             ),
           ),
@@ -4426,7 +4556,7 @@
         if (!disposed) await consumeLaunchIntents();
       } catch (error) {
         document.documentElement.classList.remove('theme-loading');
-        if (!disposed) showDetailsDialog('Could not start LocalSR', error);
+        if (!disposed) showDetailsDialog($t('app.error.startApp'), error);
       } finally {
         booting = false;
       }
@@ -4627,12 +4757,12 @@
       const failedCount = new Set(batchRunFailures.map((entry) => entry.id)).size;
       const firstReason =
         batchRunFailures.find((entry) => entry.reason)?.reason ||
-        'One or more items could not be saved.';
+        $t('statusBar.status.batchSomeNotSaved');
       snapshot = {
         ...snapshot,
         runtime: {
           ...snapshot.runtime,
-          status_title: `${failedCount} of ${total} could not be saved`,
+          status_title: $t('statusBar.status.batchFailedTitle', { failed: failedCount, total }),
           status_detail: firstReason,
         },
       };
@@ -4733,9 +4863,7 @@
       return;
     }
     if (message.type === 'live_preview_warning') {
-      livePreviewWarning = String(
-        message.data.message ?? 'A sampled enhanced preview could not be displayed.',
-      );
+      livePreviewWarning = String(message.data.message ?? $t('app.preview.sampledFailed'));
       return;
     }
 
@@ -5182,11 +5310,13 @@
     if (key !== lastAutoContentKey) {
       lastAutoContentKey = key;
       if (apContent) {
-        applyAutoContent(selectedMedia.id, apContent, 'Detected by Suggest');
+        applyAutoContent(selectedMedia.id, apContent, $t('app.content.detectedBySuggest'));
       } else {
-        const meta = guessContentFromMetadata(selectedMedia, {
-          models: snapshot.catalog.models,
-        });
+        const meta = guessContentFromMetadata(
+          selectedMedia,
+          { models: snapshot.catalog.models },
+          $t,
+        );
         applyAutoContent(selectedMedia.id, meta.content, meta.reason);
         if (meta.confidence === 'default' && selectedMedia.preview_data_url) {
           const pxKey = `${selectedMedia.id}|${selectedMedia.preview_data_url.slice(0, 96)}`;
@@ -5302,10 +5432,14 @@
     });
     // Keep the keyboard on the fix that moved: the same way if it can go on, else back.
     await tick();
-    const ways = offset < 0 ? ['earlier', 'later'] : ['later', 'earlier'];
+    const ways = offset < 0 ? (['earlier', 'later'] as const) : (['later', 'earlier'] as const);
     for (const way of ways) {
+      const label = $t(
+        way === 'earlier' ? 'plan.sheet.moveFixEarlierAria' : 'plan.sheet.moveFixLaterAria',
+        { fix: fixShortName(fix, $t) },
+      );
       const button = document.querySelector<HTMLButtonElement>(
-        `button[aria-label="Move the ${FIX_NAMES[fix]} fix ${way}"]`,
+        `button[aria-label="${label.replace(/"/g, '\\"')}"]`,
       );
       if (button) {
         button.focus();
@@ -5456,7 +5590,7 @@
       closeLibrary();
       await refresh();
     } catch (error) {
-      reportError('Could not run these models', error);
+      reportError($t('app.error.runModels'), error);
     } finally {
       startingJob = false;
     }
@@ -5516,7 +5650,7 @@
         setBenchmarkAdded(benchmarkAddedIds.filter((id) => id !== model.model_id));
       await refresh();
     } catch (error) {
-      reportError('Could not remove the model', error);
+      reportError($t('app.error.removeModel'), error);
     }
   }
 
@@ -5570,7 +5704,7 @@
     await planClient.settled();
     await tick();
     if (startIntent() !== pressedFor) {
-      downloadedNote = 'Downloaded. Press Start.';
+      downloadedNote = $t('app.status.downloadedPressStart');
       return;
     }
     if (forBatch ? canStartAll : canStart) {
@@ -5678,7 +5812,7 @@
   async function retryOnCpu(): Promise<void> {
     const jobId = failedJobIdForRetry;
     if (!jobId) return;
-    await attempt('Could not retry on CPU', async () => {
+    await attempt($t('app.error.retryOnCpu'), async () => {
       await api.retryJobOnCpu(jobId);
       lastFailureRaw = '';
       lastFailureJobId = '';
@@ -5691,7 +5825,7 @@
   async function retryWithSafeMemory(): Promise<void> {
     const jobId = failedJobIdForRetry;
     if (!jobId) return;
-    await attempt('Could not retry with Safe memory', async () => {
+    await attempt($t('app.error.retrySafeMemory'), async () => {
       await api.retryJobWith(jobId, { safe_memory: true });
       lastFailureRaw = '';
       lastFailureJobId = '';
@@ -5704,7 +5838,7 @@
   async function retryAt2x(): Promise<void> {
     const jobId = failedJobIdForRetry;
     if (!jobId) return;
-    await attempt('Could not retry at 2×', async () => {
+    await attempt($t('app.error.retryAt2x'), async () => {
       await api.retryJobWith(jobId, { scale: 2 });
       lastFailureRaw = '';
       lastFailureJobId = '';
@@ -5716,7 +5850,7 @@
   /** Re-queue a single retryable failed queue row by its job ID (R2-7). */
   async function retrySingleJob(jobId: string): Promise<void> {
     if (!jobId) return;
-    await attempt('Could not try again', async () => {
+    await attempt($t('app.error.retryGeneric'), async () => {
       await api.retryJob(jobId);
       if (jobId === lastFailureJobId) {
         lastFailureRaw = '';
@@ -5756,7 +5890,7 @@
     if (api.isTauri()) {
       const saved = api
         .setMediaSettings(mediaId, next)
-        .catch((error) => reportError('Could not save settings', error));
+        .catch((error) => reportError($t('app.error.saveSettings'), error));
       pendingSettingsSaves.add(saved);
       void saved.then(() => pendingSettingsSaves.delete(saved));
     }
@@ -5803,14 +5937,14 @@
     if (!selectedMedia.own_settings) return;
     settingsHistory = pruneMedia(settingsHistory, selectedMedia.id);
     persistMediaSettings(selectedMedia.id, null);
-    notePanelStatus(sharedAgainStatus(selectedMedia.name));
+    notePanelStatus(sharedAgainStatus(selectedMedia.name, $t));
   }
 
   function stepPanelHistory(direction: 'undo' | 'redo'): boolean {
     let history = settingsHistory;
     while (true) {
       const result =
-        direction === 'undo' ? undoSettingsHistory(history) : redoSettingsHistory(history);
+        direction === 'undo' ? undoSettingsHistory(history, $t) : redoSettingsHistory(history, $t);
       if (!result) {
         settingsHistory = history;
         return false;
@@ -5826,7 +5960,11 @@
         settingsHistory = history;
         updateSettings(result.settings, { recordHistory: false });
       }
-      notePanelStatus(`${direction === 'undo' ? 'Undone' : 'Redone'}: ${result.label}`);
+      notePanelStatus(
+        $t(direction === 'undo' ? 'app.history.undone' : 'app.history.redone', {
+          label: result.label,
+        }),
+      );
       return true;
     }
   }
@@ -5877,7 +6015,7 @@
         .then(() => {
           if (snapshot.settings.suggestions) scheduleRefresh();
         })
-        .catch((error) => reportError('Could not save settings', error));
+        .catch((error) => reportError($t('app.error.saveSettings'), error));
       pendingSettingsSaves.add(saved);
       void saved.then(() => pendingSettingsSaves.delete(saved));
     }
@@ -5904,7 +6042,7 @@
     if ('low_priority' in patch) {
       void api
         .setRunLowPriority(Boolean(patch.low_priority))
-        .catch((error) => reportError('Could not change the priority', error));
+        .catch((error) => reportError($t('app.error.changePriority'), error));
     }
     sessionChoice = next;
     if (
@@ -5925,7 +6063,7 @@
     if ('low_priority' in sessionChoice) {
       void api
         .setRunLowPriority(Boolean(snapshot.settings.low_priority))
-        .catch((error) => reportError('Could not change the priority', error));
+        .catch((error) => reportError($t('app.error.changePriority'), error));
     }
     sessionChoice = {};
   }
@@ -5997,7 +6135,7 @@
         themeForRefresh(snapshot.settings);
       }
     } catch (error) {
-      reportError('Could not save settings', error);
+      reportError($t('app.error.saveSettings'), error);
     } finally {
       scheduleRefresh();
       if (name === 'crash_reports') void refreshCrashReports();
@@ -6197,7 +6335,7 @@
     } catch (error) {
       if (selecting?.id === id) selecting = undefined;
       if (snapshot.media.find((media) => media.selected)?.id === id) showSelected(before);
-      reportError('Could not select the item', error);
+      reportError($t('app.error.selectItem'), error);
       // `before` is what the window showed, which an earlier click may have guessed: the
       // host says what is selected.
       void refresh();
@@ -6336,7 +6474,7 @@
     try {
       await api.chooseEditReferences();
     } catch (error) {
-      reportError('Could not add reference images', error);
+      reportError($t('app.error.addReferences'), error);
       return;
     }
     await refresh();
@@ -6347,7 +6485,7 @@
     try {
       await api.removeEditReferences(ids);
     } catch (error) {
-      reportError('Could not remove reference images', error);
+      reportError($t('app.error.removeReferences'), error);
       return;
     }
     await refresh();
@@ -6359,7 +6497,7 @@
       try {
         await api.addEditReferences(paths);
       } catch (error) {
-        reportError('Could not add reference images', error);
+        reportError($t('app.error.addReferences'), error);
         return;
       }
       await refresh();
@@ -6378,7 +6516,9 @@
           } else if ('media_ids' in reply) {
             addedFromFolders ||= reply.media_ids.length > 0;
             if (reply.results_left_out) {
-              folderScanNote = `${reply.results_left_out} LocalSR results in this folder were left out.`;
+              folderScanNote = $t('app.folderScan.resultsLeftOut', {
+                count: reply.results_left_out,
+              });
             }
           }
         } catch (folderError) {
@@ -6398,7 +6538,7 @@
         await api.addMedia(filePaths, false);
       }
     } catch (error) {
-      reportError('Could not add dropped files', error);
+      reportError($t('app.error.addDroppedFiles'), error);
       return;
     }
     if (questions.length) {
@@ -6417,8 +6557,8 @@
   async function addFiles(replace = false): Promise<void> {
     clearActionError();
     if (!api.isTauri()) {
-      reportError('Desktop runtime required', '', {
-        message: 'Run “npm run tauri dev” to choose local media.',
+      reportError($t('app.error.desktopRuntimeTitle'), '', {
+        message: $t('app.error.desktopRuntimeBody'),
       });
       return;
     }
@@ -6428,7 +6568,7 @@
       if (!paths.length) return;
       await api.addMedia(paths, replace);
     } catch (error) {
-      reportError('Could not add files', error);
+      reportError($t('app.error.addFiles'), error);
       return;
     }
     if (!duringRun && !runBusy) {
@@ -6486,7 +6626,7 @@
     try {
       const added = await api.addFolderAs(current.folder, mode, remember);
       folderScanNote = added.results_left_out
-        ? `${added.results_left_out} LocalSR results in this folder were left out.`
+        ? $t('app.folderScan.resultsLeftOut', { count: added.results_left_out })
         : '';
       if (mode === 'photos' && added.media_ids.length > 0 && !duringRun && !runBusy) {
         await api.saveSettings(
@@ -6501,7 +6641,7 @@
         );
       }
     } catch (error) {
-      reportError('Could not add the folder', error);
+      reportError($t('app.error.addFolder'), error);
       return;
     }
     if (!duringRun && !runBusy) {
@@ -6523,7 +6663,7 @@
         return;
       }
       folderScanNote = folder.resultsLeftOut
-        ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
+        ? $t('app.folderScan.resultsLeftOut', { count: folder.resultsLeftOut })
         : '';
       if (folder.mediaIds) {
         if (!folder.mediaIds.length) return;
@@ -6559,7 +6699,7 @@
         }
       }
     } catch (error) {
-      reportError('Could not add the folder', error);
+      reportError($t('app.error.addFolder'), error);
       return;
     }
     if (!duringRun && !runBusy) {
@@ -6574,15 +6714,15 @@
   async function openImageSequence(firstFrame: boolean): Promise<void> {
     clearActionError();
     if (!snapshot.engine?.features.includes(SEQUENCE_INPUT_FEATURE)) {
-      reportError('Could not open the image sequence', '', {
-        message: 'This engine cannot open image sequences. Update LocalSR.',
+      reportError($t('app.error.openSequence'), '', {
+        message: $t('app.error.openSequenceUnsupported'),
       });
       return;
     }
     try {
       await api.importImageSequence(firstFrame);
     } catch (error) {
-      reportError('Could not open the image sequence', error);
+      reportError($t('app.error.openSequence'), error);
       return;
     }
     mainTab = 'preview';
@@ -6597,7 +6737,7 @@
     try {
       await api.setImageSequenceFps(mediaId, fps);
     } catch (error) {
-      reportError('Could not set the rate', error);
+      reportError($t('app.error.setRate'), error);
     }
     await refresh();
   }
@@ -6608,7 +6748,7 @@
       const path = await api.chooseOutputDirectory(settings.output_directory);
       if (path) updateSettings({ output_directory: path });
     } catch (error) {
-      reportError('Could not choose the folder', error);
+      reportError($t('app.error.chooseFolder'), error);
     }
   }
 
@@ -6623,7 +6763,7 @@
       await api.setModelDirectory(path);
       await refresh();
     } catch (error) {
-      reportError('Could not move the model folder', error);
+      reportError($t('app.error.moveModelFolder'), error);
     } finally {
       movingModels = false;
       modelMoveProgress = null;
@@ -6640,7 +6780,7 @@
       await api.resetModelDirectory();
       await refresh();
     } catch (error) {
-      reportError('Could not reset the model folder', error);
+      reportError($t('app.error.resetModelFolder'), error);
     } finally {
       movingModels = false;
       modelMoveProgress = null;
@@ -6725,7 +6865,7 @@
     } catch (error) {
       if (request === consentRequest && settings.custom_model_path === path) {
         updateSettings({ allow_unsafe_pickle_model: false });
-        reportError('Could not save checkpoint confirmation', error);
+        reportError($t('app.error.saveCheckpointConsent'), error);
       }
     }
   }
@@ -6764,7 +6904,7 @@
   async function chooseCustomModel(): Promise<void> {
     clearActionError();
     const path = await api.chooseCustomModel().catch((error) => {
-      reportError('Could not choose the model', error);
+      reportError($t('app.error.chooseModel'), error);
       return null;
     });
     if (path) selectCustomModel(path);
@@ -6927,21 +7067,23 @@
   /** A preset, recipe or workflow changes the settings, which a run locks: nothing of it is
    *  applied then (not even which recipe Update would save to), and the lock says why. */
   function refusedWhileLocked(): boolean {
-    if (settingsLocked) reportError('Settings are locked', '', { message: lockReason });
+    if (settingsLocked)
+      reportError($t('app.error.settingsLockedTitle'), '', { message: lockReason });
     return settingsLocked;
   }
 
   function applyPreset(kind: 'quick' | 'best', preserveSize = false): void {
     if (refusedWhileLocked()) return;
     if (settings.task === 'edit') {
-      reportError('No Quick or Best here', '', {
-        message:
-          'Edit has no Quick or Best presets. Use Lightning under the prompt when the model offers it.',
+      reportError($t('app.error.noPresetForEditTitle'), '', {
+        message: $t('app.error.noPresetForEditBody'),
       });
       return;
     }
     if (!settings.task) {
-      reportError('Choose a task', '', { message: 'Choose a task before applying a preset.' });
+      reportError($t('app.error.chooseTaskTitle'), '', {
+        message: $t('app.error.chooseTaskBody'),
+      });
       return;
     }
     upscalerBeforeSameSize = '';
@@ -7017,8 +7159,8 @@
       const results = await refreshEditMemory();
       const result = results?.find((entry) => entry.model_id === target.model_id);
       if (!result?.plan) {
-        reportError('Could not check the edit download', '', {
-          message: result?.message || 'Can’t check memory. Use Fix.',
+        reportError($t('app.edit.checkDownloadFailed'), '', {
+          message: result?.message || $t('app.edit.blockCannotCheckMemory'),
         });
         return;
       }
@@ -7229,11 +7371,17 @@
     downloadedNote = '';
     if (
       !snapshot.runtime.active_job_id &&
-      (snapshot.runtime.status_title === 'Model ready' || runtimeIsSectionOutcome)
+      (snapshot.runtime.status_title === 'Model ready' ||
+        snapshot.runtime.status_title === $t('statusBar.status.modelReady') ||
+        runtimeIsSectionOutcome)
     ) {
       snapshot = {
         ...snapshot,
-        runtime: { ...snapshot.runtime, status_title: 'Ready', status_detail: '' },
+        runtime: {
+          ...snapshot.runtime,
+          status_title: $t('statusBar.status.ready'),
+          status_detail: '',
+        },
       };
     }
   }
@@ -7369,7 +7517,7 @@
       $planState.status !== 'loading' &&
       !patchSlotStage(patchBPick.fix);
     patchBPick = null;
-    if (slotRemoved) patchCompareEnded = 'Comparison ended: the settings changed.';
+    if (slotRemoved) patchCompareEnded = $t('app.patch.compareEnded');
   }
   $: if (patchShown !== patchSeen.shown) {
     // Turning the patch off ends a comparison; a candidate chosen while it was off waits for it.
@@ -7394,7 +7542,7 @@
       !snapshot.runtime.autopilot?.applied &&
       !carriesOn(suggestionPick, snapshot.runtime.autopilot);
     suggestionPick = null;
-    if (settingsChanged) patchCompareEnded = 'Comparison ended: the settings changed.';
+    if (settingsChanged) patchCompareEnded = $t('app.patch.compareEnded');
   } else if (suggestionPick) {
     const next = followAutopilotSuggestionPick(suggestionPick, snapshot.runtime.autopilot);
     if (next !== suggestionPick) suggestionPick = next;
@@ -7452,7 +7600,7 @@
     if (snapshot.runtime.speed_probe?.state === 'running') {
       measurementAnnouncement.set('');
       void api.cancelImproveEstimate().catch(() => {
-        measurementAnnouncement.set('Could not stop measuring.');
+        measurementAnnouncement.set($t('estimate.improve.couldNotStop'));
       });
     }
     if (patchOn) return;
@@ -8009,9 +8157,9 @@
     snapshot.engine?.features.includes('patch_remove'),
   );
   $: removePreviewBlocked = patchJobBusy
-    ? 'Available when the job finishes.'
+    ? $t('modelPicker.availableWhenFinished')
     : paintMarks(openPaint.strokes) === 0
-      ? 'Paint over something first.'
+      ? $t('app.preview.paintFirst')
       : '';
 
   // The viewer shows the running job's result as it arrives: its photo takes no paint until the
@@ -8100,7 +8248,7 @@
       }
       return picked;
     } catch (error) {
-      reportError('Could not choose the folder', error);
+      reportError($t('app.error.chooseFolder'), error);
       return null;
     } finally {
       pickingStartFolder = false;
@@ -8274,6 +8422,7 @@
         skippedStartNote = skippedNote(
           skippedItems.map((item) => item.skip_reason ?? ''),
           noun,
+          $t,
         );
       }
       return true;
@@ -8286,7 +8435,7 @@
         await tick();
         const startButton = settings.batch_mode ? '.button.start:not(.scope-one)' : '.button.start';
         document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
-        reportError('Could not start', error);
+        reportError($t('app.error.start'), error);
       }
       return false;
     } finally {
@@ -8391,12 +8540,13 @@
         skippedStartNote = skippedNote(
           skippedItems.map((item) => item.skip_reason ?? ''),
           noun,
+          $t,
         );
       }
       return true;
     } catch (error) {
       if (adding) noteAdd(plainError(error).message);
-      else reportError('Could not start the edit', error);
+      else reportError($t('app.error.startEdit'), error);
       return false;
     } finally {
       startingJob = false;
@@ -8406,7 +8556,7 @@
   async function chooseEditRuntime(): Promise<void> {
     clearActionError();
     const path = await api.chooseEditRuntime().catch((error) => {
-      reportError('Could not choose the editing runtime', error);
+      reportError($t('app.error.chooseEditRuntime'), error);
       return null;
     });
     if (path) editRuntimeOverride = path;
@@ -8420,7 +8570,7 @@
   }
 
   function openAnyLicense(modelId: string, part?: string): Promise<void> {
-    return attempt('Could not open the link', () =>
+    return attempt($t('app.error.openLink'), () =>
       isEditModelId(modelId, snapshot.edit)
         ? api.openEditLink(modelId, 'license')
         : part === undefined
@@ -8430,7 +8580,7 @@
   }
 
   function openAnySource(modelId: string): Promise<void> {
-    return attempt('Could not open the link', () =>
+    return attempt($t('app.error.openLink'), () =>
       isEditModelId(modelId, snapshot.edit)
         ? api.openEditLink(modelId, 'source')
         : api.openModelSource(modelId),
@@ -8522,13 +8672,13 @@
     stoppedNote = '';
     stoppedJobIds = new Set();
     stopCannotKeep = cannotKeepJobId
-      ? { jobId: cannotKeepJobId, text: 'Nothing can be kept before the main model starts.' }
+      ? { jobId: cannotKeepJobId, text: $t('app.stop.nothingBeforeMain') }
       : null;
     try {
       await api.cancelJobsForMedia(mediaId, keepPartial);
       await refresh();
     } catch (error) {
-      reportError('Could not cancel', error);
+      reportError($t('app.error.cancel'), error);
     } finally {
       cancellingImage = false;
     }
@@ -8564,14 +8714,14 @@
     stoppedNote = '';
     stoppedJobIds = new Set();
     stopCannotKeep = cannotKeepJobId
-      ? { jobId: cannotKeepJobId, text: 'Nothing can be kept before the main model starts.' }
+      ? { jobId: cannotKeepJobId, text: $t('app.stop.nothingBeforeMain') }
       : null;
     discardRuntimePulse();
     try {
       await api.cancelJobs(keepPartial);
       await refresh();
     } catch (error) {
-      reportError('Could not cancel', error);
+      reportError($t('app.error.cancel'), error);
     } finally {
       requestingCancel = false;
     }
@@ -8614,7 +8764,7 @@
         fileName:
           media?.name ||
           activeJob?.media_name ||
-          (activeJob?.media_kind === 'image' ? 'this photo' : 'this video'),
+          (activeJob?.media_kind === 'image' ? $t('app.stop.thisPhoto') : $t('app.stop.thisVideo')),
       };
       return;
     }
@@ -8675,7 +8825,7 @@
     try {
       await api.saveRecipe(recipe);
     } catch (error) {
-      reportError('Could not save the recipe', error);
+      reportError($t('app.error.saveRecipe'), error);
       return;
     }
     recipeName = '';
@@ -8699,7 +8849,7 @@
     try {
       await api.saveRecipe(recipe);
     } catch (error) {
-      reportError('Could not save the recipe', error);
+      reportError($t('app.error.saveRecipe'), error);
       return;
     }
     if (api.isTauri()) await refresh();
@@ -8737,8 +8887,13 @@
   function applyRecipe(recipe: Recipe): void {
     if (refusedWhileLocked()) return;
     if (selectedMedia && (recipe.task === 'video') !== (selectedMedia.kind === 'video')) {
-      reportError('Recipe does not match this media', '', {
-        message: `Select a ${recipe.task === 'video' ? 'video' : 'photo'} before applying “${recipe.name}”.`,
+      reportError($t('app.error.recipeMismatchTitle'), '', {
+        message: $t(
+          recipe.task === 'video'
+            ? 'app.error.recipeMismatchBodyVideo'
+            : 'app.error.recipeMismatchBodyPhoto',
+          { name: recipe.name },
+        ),
       });
       return;
     }
@@ -8752,7 +8907,7 @@
         ...patch,
         recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
       },
-      { label: 'Recipe' },
+      { label: $t('recipes.defaultBaseName') },
     );
     termsAccepted = {};
     if (recipe.task === 'edit' && !settingsLocked) setEditPrompt(recipe.edit_prompt ?? '');
@@ -8779,8 +8934,13 @@
   function applyWorkflow(workflow: Workflow): void {
     if (refusedWhileLocked()) return;
     if (selectedMedia && (workflow.media === 'video') !== (selectedMedia.kind === 'video')) {
-      reportError('Workflow does not match this media', '', {
-        message: `Select a ${workflow.media === 'video' ? 'video' : 'photo'} before using “${workflow.name}”.`,
+      reportError($t('app.error.workflowMismatchTitle'), '', {
+        message: $t(
+          workflow.media === 'video'
+            ? 'app.error.workflowMismatchBodyVideo'
+            : 'app.error.workflowMismatchBodyPhoto',
+          { name: workflow.name },
+        ),
       });
       return;
     }
@@ -8795,7 +8955,7 @@
         ...patch,
         recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
       },
-      { label: 'Recipe' },
+      { label: $t('recipes.defaultBaseName') },
     );
     termsAccepted = {};
   }
@@ -8814,7 +8974,7 @@
       else snapshot = { ...snapshot, recipes: [...snapshot.recipes, recipe] };
       return recipe.id;
     } catch (error) {
-      reportError('Could not save the recipe', error);
+      reportError($t('app.error.saveRecipe'), error);
       return undefined;
     }
   }
@@ -8938,13 +9098,13 @@
           }
           const writesBefore = settingsWrites;
           if (!flushTargetSizeDraft()) {
-            reportError('Cannot start yet', '', { message: startBlockReason });
+            reportError($t('app.error.cannotStartYet'), '', { message: startBlockReason });
             break;
           }
           if (settingsWrites !== writesBefore) await tick();
           if (canStart) await start();
           else if (canPrepare) await prepareAndStart();
-          else reportError('Cannot start yet', '', { message: startBlockReason });
+          else reportError($t('app.error.cannotStartYet'), '', { message: startBlockReason });
           break;
         }
         case 'file.cancel':
@@ -9002,18 +9162,14 @@
           break;
       }
     } catch (error) {
-      reportError('Native action failed', error);
+      reportError($t('app.error.nativeAction'), error);
     }
   }
 
   function showPerformance(): void {
     void refreshCrashReports();
     const openPerformanceModal = () =>
-      showModal(
-        'Performance & Diagnostics',
-        'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
-        'performance',
-      );
+      showModal($t('app.diagnostics.modalTitle'), $t('app.diagnostics.modalIntro'), 'performance');
     if (performanceDialogComponent) {
       openPerformanceModal();
       return;
@@ -9057,11 +9213,11 @@
       }, 2000);
     } catch (error) {
       if (diagnostics) {
-        showDetailsDialog('Diagnostics', diagnostics, {
-          message: 'Could not copy diagnostics to the clipboard.',
+        showDetailsDialog($t('app.diagnostics.dialogTitle'), diagnostics, {
+          message: $t('app.diagnostics.copyFailed'),
         });
       } else {
-        reportError('Could not collect diagnostics', error);
+        reportError($t('app.diagnostics.collectFailed'), error);
       }
     }
   }
@@ -9104,8 +9260,8 @@
           if (!benchmarkCancelled && !String(error).includes('download cancelled')) {
             benchmarkError =
               $downloadFailures[model.model_id]?.reason === 'offline'
-                ? 'Could not reach the model server. Check your connection, or a firewall or antivirus that blocks it.'
-                : `Could not download ${model.name}. Check your connection.`;
+                ? $t('app.benchmark.downloadServerUnreachable')
+                : $t('app.benchmark.downloadFailed', { model: model.name });
           }
           return;
         } finally {
@@ -9130,7 +9286,9 @@
       });
       await refresh();
     } catch (error) {
-      benchmarkError = `Benchmark could not start: ${plainError(error).message}`;
+      benchmarkError = $t('app.benchmark.cannotStart', {
+        message: plainError(error, '', $t).message,
+      });
     } finally {
       benchmarkSetup = 'idle';
     }
@@ -9186,12 +9344,12 @@
           await refresh();
           await tick();
         } catch {
-          benchmarkRemovalMessage = `Could not remove ${model.name}. Try again.`;
+          benchmarkRemovalMessage = $t('app.benchmark.removeModelFailed', { model: model.name });
           return;
         }
       }
       if (freed) {
-        benchmarkRemovalMessage = `Removed. ${formatBytes(freed)} freed.`;
+        benchmarkRemovalMessage = $t('app.benchmark.removedFreed', { size: formatBytes(freed) });
         clearTimeout(benchmarkRemovalTimer);
         benchmarkRemovalTimer = setTimeout(() => {
           benchmarkRemovalMessage = '';
@@ -9207,10 +9365,9 @@
     clearActionError();
     try {
       await navigator.clipboard.writeText(JSON.stringify(snapshot.latest_benchmark, null, 2));
-      modalMessage =
-        'Benchmark JSON copied. The result stays on this computer unless you share it.';
+      modalMessage = $t('app.benchmark.jsonCopied');
     } catch (error) {
-      reportError('Could not copy benchmark JSON', error);
+      reportError($t('app.benchmark.copyJsonFailed'), error);
     }
   }
 
@@ -9218,11 +9375,10 @@
     clearActionError();
     try {
       if (await api.exportBenchmark()) {
-        modalMessage =
-          'Benchmark JSON exported. Results stay on this computer unless you share them.';
+        modalMessage = $t('app.benchmark.jsonExported');
       }
     } catch (error) {
-      reportError('Could not export benchmark JSON', error);
+      reportError($t('app.benchmark.exportJsonFailed'), error);
     }
   }
 
@@ -9244,8 +9400,8 @@
     const notice = ffmpegNotice;
     ffmpegNotice = null;
     if (workLocked) {
-      reportError('Settings are locked', '', {
-        message: 'Wait for the running job to finish, then select FFmpeg under Settings → Storage.',
+      reportError($t('app.error.settingsLockedTitle'), '', {
+        message: $t('app.error.settingsLockedFfmpeg'),
       });
       return;
     }
@@ -9254,7 +9410,7 @@
     try {
       if (api.isTauri()) await api.saveSettings(snapshot.settings);
     } catch (error) {
-      reportError('Could not save settings', error);
+      reportError($t('app.error.saveSettings'), error);
       return;
     }
     if (notice?.context !== 'open') return;
@@ -9371,7 +9527,7 @@
         savedCopyTimer = setTimeout(clearSavedCopyNote, 20_000);
       }
     } catch (error) {
-      reportError('Could not save the copy', error, {
+      reportError($t('app.error.saveCopy'), error, {
         context: path ? `File: ${path}` : undefined,
       });
     } finally {
@@ -9387,7 +9543,7 @@
     try {
       id = await api.useResultAsInput(selectedOutputPath);
     } catch (error) {
-      reportError('Could not use the result as input', error, {
+      reportError($t('app.error.useAsInput'), error, {
         context: selectedOutputPath ? `File: ${selectedOutputPath}` : undefined,
       });
       return;
@@ -9402,7 +9558,7 @@
     retryingEngine = true;
     engineRestartRequested = true;
     try {
-      await attempt('Could not restart the engine', async () => {
+      await attempt($t('app.error.restartEngine'), async () => {
         try {
           await api.retryEngine();
         } catch (error) {
@@ -9443,7 +9599,7 @@
       inflightMediaIds.has(id) ||
       beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
     ) {
-      reportError('Could not remove the item', '', { message: CANNOT_REMOVE });
+      reportError($t('app.error.removeItem'), '', { message: CANNOT_REMOVE });
       return;
     }
     try {
@@ -9456,7 +9612,7 @@
       await refresh();
       ensureTaskMatchesSelection();
     } catch (error) {
-      reportError('Could not remove the item', error);
+      reportError($t('app.error.removeItem'), error);
     }
   }
 
@@ -9467,7 +9623,7 @@
       queueMutationVersion += 1;
       await refresh();
     } catch (error) {
-      reportError('Could not take the item out of the queue', error);
+      reportError($t('app.error.takeOutOfQueue'), error);
     }
   }
 
@@ -9479,7 +9635,7 @@
       await refresh();
       return order;
     } catch (error) {
-      reportError('Could not reorder the queue', error);
+      reportError($t('app.error.reorderQueue'), error);
       await refresh();
       return [];
     }
@@ -9489,13 +9645,10 @@
   function askClearMedia(): void {
     const count = snapshot.media.length;
     if (count === 0 || snapshot.runtime.active_job_id) return;
-    const titleFor = (n: number) => `Clear all ${n} ${n === 1 ? 'item' : 'items'} from the list?`;
-    showModal(
-      titleFor(count),
-      'This removes them from the Inputs and Outputs lists and clears the current preview. The files on disk, including saved outputs, are not deleted.',
-    );
+    const titleFor = (n: number) => $t('app.clearList.title', { count: n });
+    showModal(titleFor(count), $t('app.clearList.body'));
     modalConfirm = {
-      label: 'Clear',
+      label: $t('shell.media.clear'),
       titleFor,
       run: async () => {
         clearActionError();
@@ -9503,7 +9656,7 @@
           await api.clearMedia();
           await refresh();
         } catch (error) {
-          reportError('Could not clear the list', error);
+          reportError($t('app.clearList.failed'), error);
         }
       },
     };
@@ -9603,8 +9756,8 @@
   }
 
   function showTrashDetailsModal(err: TrashErrorState): void {
-    showDetailsDialog(`Could not move to the ${trashWord}`, err.raw ?? '', {
-      message: trashErrorMessage(err, trashWord),
+    showDetailsDialog($t('app.error.moveToTrash', { trash: trashWord }), err.raw ?? '', {
+      message: trashErrorMessage(err, trashWord, $t),
       context: err.path ? `File: ${err.path}` : undefined,
     });
   }
@@ -9704,7 +9857,7 @@
     const titleFor = (n: number) => trashMoveAllDialogTitle(n, trashWord);
     showModal(titleFor(count), trashMoveAllDialogBody(trashWord));
     modalConfirm = {
-      label: `Move to ${trashWord}`,
+      label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
       cancelLast: true,
       titleFor,
       countOf: movableOutputTotal,
@@ -9740,7 +9893,7 @@
           trashError = {
             jobId: '',
             mediaId: '',
-            name: 'these outputs',
+            name: $t('app.trash.theseOutputs'),
             path: '',
             kind: 'error',
             raw: error,
@@ -9757,11 +9910,10 @@
   function askClearOutputs(): void {
     const count = outputTotal();
     if (count === 0 || snapshot.runtime.active_job_id) return;
-    const titleFor = (n: number) =>
-      `Clear all ${n} ${n === 1 ? 'output' : 'outputs'} from the list?`;
-    showModal(titleFor(count), 'The files stay in their folders; only the list is emptied.');
+    const titleFor = (n: number) => $t('app.clearOutputs.title', { count: n });
+    showModal(titleFor(count), $t('app.clearOutputs.body'));
     modalConfirm = {
-      label: 'Clear',
+      label: $t('shell.media.clear'),
       titleFor,
       countOf: outputTotal,
       run: async () => {
@@ -9773,7 +9925,7 @@
           await refresh();
           await loadBulkHistories(bulkKey);
         } catch (error) {
-          reportError('Could not clear the outputs', error);
+          reportError($t('app.clearOutputs.failed'), error);
         }
       },
     };
@@ -9836,7 +9988,7 @@
       else snapshot = { ...snapshot, recipes: [...snapshot.recipes, copy] };
       return copy.id;
     } catch (error) {
-      reportError('Could not save the recipe', error);
+      reportError($t('app.error.saveRecipe'), error);
       return undefined;
     }
   }
@@ -9857,7 +10009,7 @@
       }
       return true;
     } catch (error) {
-      reportError('Could not save the recipe', error);
+      reportError($t('app.error.saveRecipe'), error);
       return false;
     }
   }
@@ -9880,7 +10032,7 @@
       }
       return true;
     } catch (error) {
-      reportError('Could not delete the recipe', error);
+      reportError($t('app.error.deleteRecipe'), error);
       return false;
     }
   }
@@ -9892,22 +10044,21 @@
       try {
         await api.revealSavedCopy();
       } catch (error) {
-        reportError('Could not show the saved copy', error);
+        reportError($t('app.error.showSavedCopy'), error);
       }
     },
-    openDownloadPage: () =>
-      attempt('Could not open the download page', () => api.openDownloadPage()),
+    openDownloadPage: () => attempt($t('app.error.openDownloadPage'), () => api.openDownloadPage()),
     retryEngine,
     revealResult: () =>
       !resultActionsVisible || !selectedOutputPath
         ? Promise.resolve()
-        : runResultOpener('Could not show the result', selectedOutputPath, () =>
+        : runResultOpener($t('app.error.showResult'), selectedOutputPath, () =>
             api.revealResult(selectedOutputPath),
           ),
     openResult: () =>
       !resultActionsVisible || !selectedOutputPath
         ? Promise.resolve()
-        : runResultOpener('Could not open the result', selectedOutputPath, () =>
+        : runResultOpener($t('app.error.openResult'), selectedOutputPath, () =>
             api.openResult(selectedOutputPath),
           ),
     saveResultAs,
@@ -9933,7 +10084,7 @@
     revealTrashError: () => {
       const err = trashError;
       if (!err?.path) return Promise.resolve();
-      return runResultOpener('Could not show the result', err.path, () =>
+      return runResultOpener($t('app.error.showResult'), err.path, () =>
         api.revealResult(err.path),
       );
     },
@@ -9989,7 +10140,7 @@
             snapshot,
           );
           if (!patch) throw new Error('The photo or the settings changed.');
-          applyEnhance(patch, { label: 'Suggestion' });
+          applyEnhance(patch, { label: $t('app.history.suggestionLabel') });
           return;
         }
         const before = enhancePart(snapshot.settings);
@@ -10046,7 +10197,7 @@
       if ($paintTarget && targetStep($paintTarget) === EDIT_MASK_STEP) {
         void endPainting(true);
       } else {
-        void paintArea(EDIT_MASK_STEP, 'Edit');
+        void paintArea(EDIT_MASK_STEP, $t('statusBar.action.edit'));
       }
     },
     clearEditMask: () => void clearArea(EDIT_MASK_STEP),
@@ -10091,7 +10242,7 @@
         await api.refreshCapabilities();
         return true;
       } catch (error) {
-        reportError('Could not refresh the hardware', error);
+        reportError($t('app.error.refreshHardware'), error);
         return false;
       }
     },
@@ -10762,7 +10913,9 @@
     (libraryContext.slot === 'primary' || libraryContext.slot === 'fix')
       ? tryOnPhoto
       : null}
-    tryOnLabel={selectedMedia?.kind === 'video' ? 'Try on this frame' : 'Try on this photo'}
+    tryOnLabel={selectedMedia?.kind === 'video'
+      ? $t('app.tryOnFrame')
+      : $t('modelLibrary.action.tryOnPhoto')}
     tryOnPhotoOpen={Boolean(patchMedia)}
     useVideoForJob={useVideoModelForJob}
     usePhotoForJob={usePhotoModelForJob}
@@ -10871,7 +11024,7 @@
       try {
         await api.revealDataFolder();
       } catch (error) {
-        reportError('Could not show the data folder', error);
+        reportError($t('app.error.showDataFolder'), error);
       }
     }}
     refreshCapabilities={async () => {
@@ -10880,7 +11033,7 @@
         await api.refreshCapabilities();
         return true;
       } catch (error) {
-        reportError('Could not refresh the hardware', error);
+        reportError($t('app.error.refreshHardware'), error);
         return false;
       }
     }}
@@ -11026,7 +11179,9 @@
     onClose={cancelFolderQuestion}
     onKeydown={onFolderQuestionKeydown}
   >
-    <h2 id="folder-question-title">{folderQuestion.count} numbered pictures</h2>
+    <h2 id="folder-question-title">
+      {$t('app.folderQuestion.heading', { count: folderQuestion.count })}
+    </h2>
     <p class="modal-message folder-question-range">
       <FileName name={folderQuestion.first} /><span class="folder-question-sep" aria-hidden="true">
         …
@@ -11035,15 +11190,17 @@
     <div class="folder-question-remember">
       <label class="stop-dont-ask">
         <input type="checkbox" bind:checked={folderQuestionRemember} />
-        <span>Do the same next time</span>
+        <span>{$t('app.folderQuestion.remember')}</span>
       </label>
       <HelpTip
-        label="Folders of numbered pictures"
-        text="You can change this in Settings > General > Folders of numbered pictures."
+        label={$t('settings.general.folderFrames.label')}
+        text={$t('app.folderQuestion.rememberTip')}
       />
     </div>
     <div class="modal-actions">
-      <button type="button" class="button" on:click={cancelFolderQuestion}>Cancel</button>
+      <button type="button" class="button" on:click={cancelFolderQuestion}>
+        {$t('statusBar.action.cancel')}
+      </button>
       <button
         type="button"
         class="button"
@@ -11051,7 +11208,7 @@
         data-autofocus={folderQuestion.count < 24 ? '' : undefined}
         on:click={() => void answerFolderQuestion('photos')}
       >
-        {folderQuestion.count} photos
+        {$t('app.folderQuestion.countPhotos', { count: folderQuestion.count })}
       </button>
       <button
         type="button"
@@ -11060,7 +11217,7 @@
         data-autofocus={folderQuestion.count >= 24 ? '' : undefined}
         on:click={() => void answerFolderQuestion('sequence')}
       >
-        One sequence
+        {$t('app.folderQuestion.oneSequence')}
       </button>
     </div>
   </Dialog>
@@ -11076,7 +11233,7 @@
     <h2 id="modal-title">{modalTitle}</h2>
     <p class="modal-message">{modalMessage}</p>
     {#if modalDetails.length}
-      <ul class="modal-path-list" aria-label="Candidate photo paths">
+      <ul class="modal-path-list" aria-label={$t('app.modal.candidatePathsAria')}>
         {#each modalDetails as detail}
           <li>{detail}</li>
         {/each}
@@ -11139,9 +11296,9 @@
     {/if}
     <div class="modal-actions">
       {#if modalKind === 'performance'}<button class="button" on:click={showReport}>
-          Report a problem…
+          {$t('native.menu.reportProblem')}
         </button><button class="button" on:click={copyDiagnostics}>
-          {diagnosticsCopied ? $t('common.copied') : 'Copy diagnostics'}
+          {diagnosticsCopied ? $t('common.copied') : $t('app.diagnostics.copyButton')}
         </button>{/if}
       {#if modalKind === 'integrations' && integration}<button
           class="button"

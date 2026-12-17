@@ -1,3 +1,4 @@
+import { translate, type Translator } from './i18n';
 import type { EnhanceSettings, MediaItem, MediaKind, UiSettings } from './types';
 
 /** The exact fields of `UiSettings` that a single photo or video can keep as its own (C18). */
@@ -113,12 +114,33 @@ export function isMixedMedia(media: readonly MediaItem[]): boolean {
 }
 
 /** Labels for the `Applies to` segmented control (W-24). */
-export function scopeLabel(kind: MediaKind | undefined, mixed: boolean): ScopeLabels {
-  if (mixed) return { all: 'All files', one: 'This file', noun: 'file', plural: 'files' };
-  if (kind === 'video') {
-    return { all: 'All videos', one: 'This video', noun: 'video', plural: 'videos' };
+export function scopeLabel(
+  kind: MediaKind | undefined,
+  mixed: boolean,
+  tr: Translator = translate,
+): ScopeLabels {
+  if (mixed) {
+    return {
+      all: tr('enhance.scope.allFiles'),
+      one: tr('enhance.scope.thisFile'),
+      noun: 'file',
+      plural: 'files',
+    };
   }
-  return { all: 'All photos', one: 'This photo', noun: 'photo', plural: 'photos' };
+  if (kind === 'video') {
+    return {
+      all: tr('enhance.scope.allVideos'),
+      one: tr('enhance.scope.thisVideo'),
+      noun: 'video',
+      plural: 'videos',
+    };
+  }
+  return {
+    all: tr('enhance.scope.allPhotos'),
+    one: tr('enhance.scope.thisPhoto'),
+    noun: 'photo',
+    plural: 'photos',
+  };
 }
 
 /**
@@ -142,14 +164,26 @@ export function showScopeSwitch(
   return false;
 }
 
-export function scopeHelpText(labels: ScopeLabels): string {
-  return `${labels.all}: what you set here is used for every ${labels.noun} in the list. ${labels.one}: the open ${labels.noun} gets its own copy of the settings, and changes stay with it. Paint and found marks always belong to their ${labels.noun}. Output and hardware settings are shared.`;
+export function scopeHelpText(labels: ScopeLabels, tr: Translator = translate): string {
+  const key =
+    labels.noun === 'video'
+      ? 'enhance.scope.help.video'
+      : labels.noun === 'file'
+        ? 'enhance.scope.help.file'
+        : 'enhance.scope.help.photo';
+  return tr(key, { all: labels.all, one: labels.one });
 }
 
-export function dropOwnSettingsTitle(labels: ScopeLabels): string {
-  return `Drops this ${labels.noun}'s own settings and uses the shared ones.`;
+export function dropOwnSettingsTitle(labels: ScopeLabels, tr: Translator = translate): string {
+  const key =
+    labels.noun === 'video'
+      ? 'enhance.scope.dropOwnTitle.video'
+      : labels.noun === 'file'
+        ? 'enhance.scope.dropOwnTitle.file'
+        : 'enhance.scope.dropOwnTitle.photo';
+  return tr(key);
 }
 
-export function sharedAgainStatus(name: string): string {
-  return `${name} uses the shared settings again.`;
+export function sharedAgainStatus(name: string, tr: Translator = translate): string {
+  return tr('enhance.scope.sharedAgain', { name });
 }

@@ -654,13 +654,16 @@ function validPlacement(value: string | undefined): EditPlacement {
 }
 
 /** GPU memory choices for a discrete card: Automatic plus whole-GB bounds from 4 GB up. */
-export function editVramOptions(device?: DeviceInfo): EditVramOption[] {
-  const options: EditVramOption[] = [{ value: 0, label: 'Automatic' }];
+export function editVramOptions(device?: DeviceInfo, tr: Translator = translate): EditVramOption[] {
+  const options: EditVramOption[] = [{ value: 0, label: tr('settings.general.previewPatch.auto') }];
   if (!device || device.id === 'mps') return options;
   const maxGb = Math.floor((device.total_memory + EDIT_GIB / 4) / EDIT_GIB);
   const totalMb = Math.floor(device.total_memory / EDIT_MIB);
   for (let gb = 4; gb <= maxGb; gb++) {
-    options.push({ value: Math.min(gb * 1024, totalMb), label: `Up to ${gb} GB` });
+    options.push({
+      value: Math.min(gb * 1024, totalMb),
+      label: tr('edit.expert.upToGb', { gb: formatNumber(gb, { useGrouping: false }) }),
+    });
   }
   return options;
 }
@@ -725,22 +728,28 @@ export function editModelOverMinimum(
 }
 
 /** Human-readable phrases for each active expert override, in display order. */
-export function editExpertChanges(expert: EditExpertState): string[] {
+export function editExpertChanges(expert: EditExpertState, tr: Translator = translate): string[] {
   const changes: string[] = [];
   if (expert.textEncoder !== 'auto') {
-    changes.push(`Text encoder on the ${expert.textEncoder === 'cpu' ? 'CPU' : 'GPU'}`);
+    changes.push(
+      tr('edit.expert.textEncoderOn', { where: expert.textEncoder === 'cpu' ? 'CPU' : 'GPU' }),
+    );
   }
   if (expert.vae !== 'auto') {
-    changes.push(`VAE on the ${expert.vae === 'cpu' ? 'CPU' : 'GPU'}`);
+    changes.push(tr('edit.expert.vaeOn', { where: expert.vae === 'cpu' ? 'CPU' : 'GPU' }));
   }
   if (expert.vramLimitMb > 0) {
-    changes.push(`GPU memory up to ${Math.round(expert.vramLimitMb / 1024)} GB`);
+    changes.push(
+      tr('edit.expert.vramUpToGb', {
+        gb: formatNumber(Math.round(expert.vramLimitMb / 1024), { useGrouping: false }),
+      }),
+    );
   }
   if (expert.allowAnySize) {
-    changes.push('Any edit size');
+    changes.push(tr('edit.expert.anyEditSize'));
   }
   if (expert.allowOverMinimum) {
-    changes.push('Models larger than the GPU');
+    changes.push(tr('edit.expert.modelsLargerThanGpu'));
   }
   return changes;
 }
@@ -1198,21 +1207,25 @@ export interface EditStartNote {
  * The single status note shown above Start for Edit, in priority order: first match wins.
  * Keeping the order in one list makes it straightforward to insert additional Edit notes.
  */
-export function editStartNote(params: {
-  blockReason: string;
-  canChooseRuntime?: boolean;
-  model: EditModel | undefined;
-  capabilities: CapabilityInfo;
-  device: DeviceInfo | undefined;
-  expert: Pick<
-    EditExpertState,
-    'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum' | 'allowAnySize'
-  >;
-  overMinimum: boolean;
-  sizeShown: number;
-  recommendedSize?: number;
-  sysState: EditSystemMemoryState | undefined;
-}): EditStartNote | null {
+export function editStartNote(
+  params: {
+    blockReason: string;
+    canChooseRuntime?: boolean;
+    model: EditModel | undefined;
+    capabilities: CapabilityInfo;
+    device: DeviceInfo | undefined;
+    expert: Pick<
+      EditExpertState,
+      'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum' | 'allowAnySize'
+    >;
+    overMinimum: boolean;
+    sizeShown: number;
+    recommendedSize?: number;
+    sysState: EditSystemMemoryState | undefined;
+  },
+  tr: Translator = translate,
+): EditStartNote | null {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const {
     blockReason,
     canChooseRuntime,
@@ -1233,13 +1246,21 @@ export function editStartNote(params: {
     {
       when: Boolean(sysState?.exceedsAvailable),
       note: () => ({
-        text: `${sizeShown} px needs about ${sysState!.neededGb} GB of system memory and about ${sysState!.availableGbText} GB is free right now. Close other apps, or start anyway.`,
+        text: tr('edit.memory.noteExceedsAvailable', {
+          size: fmtInt(sizeShown),
+          neededGb: fmtInt(sysState!.neededGb),
+          availGb: sysState!.availableGbText,
+        }),
       }),
     },
     {
       when: Boolean(sysState?.exceedsTotal || sysState?.exceedsShare),
       note: () => ({
-        text: `${sizeShown} px needs about ${sysState!.neededGb} GB of system memory; this computer has ${sysState!.totalGb} GB. The edit may be very slow or run out of memory.`,
+        text: tr('edit.memory.noteExceedsTotal', {
+          size: fmtInt(sizeShown),
+          neededGb: fmtInt(sysState!.neededGb),
+          totalGb: fmtInt(sysState!.totalGb),
+        }),
       }),
     },
     {
@@ -1248,14 +1269,20 @@ export function editStartNote(params: {
         const need = editNeededMemory(model!, device, capabilities, expert);
         const cardGb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
         return {
-          text: `Larger than this GPU: needs ${need.gb} GB of GPU memory, the card has ${cardGb} GB. The edit may be very slow or run out of memory.`,
+          text: tr('edit.memory.noteOverMinimum', {
+            neededGb: fmtInt(need.gb),
+            cardGb: fmtInt(cardGb),
+          }),
         };
       },
     },
     {
       when: Boolean(expert.allowAnySize && recommendedSize && sizeShown > recommendedSize),
       note: () => ({
-        text: `${sizeShown} px is above the ${recommendedSize} px LocalSR recommends here. The edit may be very slow or run out of memory.`,
+        text: tr('edit.memory.noteAboveRecommended', {
+          size: fmtInt(sizeShown),
+          recommended: fmtInt(recommendedSize!),
+        }),
       }),
     },
   ];
@@ -1268,29 +1295,47 @@ function editNeedsText(
   device: DeviceInfo,
   capabilities: CapabilityInfo,
   expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>,
+  tr: Translator,
 ): string {
   const need = editNeededMemory(model, device, capabilities, expert);
-  if (need.where === 'unified') return `${need.gb} GB of unified memory`;
-  return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
+  const gb = formatNumber(need.gb, { useGrouping: false });
+  if (need.where === 'unified') return tr('edit.memory.needsUnified', { gb });
+  return need.where === 'system'
+    ? tr('edit.memory.needsSystem', { gb })
+    : tr('edit.memory.needsGpu', { gb });
 }
 
 /** Block reason text when the chosen edit model exceeds this computer's memory. */
-export function editBlockMemoryMessage(params: {
-  model: EditModel;
-  device: DeviceInfo;
-  capabilities: CapabilityInfo;
-  editModels: readonly EditModel[];
-  expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
-  sysState?: EditSystemMemoryState;
-}): string {
+export function editBlockMemoryMessage(
+  params: {
+    model: EditModel;
+    device: DeviceInfo;
+    capabilities: CapabilityInfo;
+    editModels: readonly EditModel[];
+    expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
+    sysState?: EditSystemMemoryState;
+  },
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const { model, device, capabilities, editModels, expert, sysState } = params;
   const pickLine = editModels.some((candidate) => editModelFits(candidate, capabilities, device))
-    ? 'Choose a smaller model.'
-    : 'No listed model fits this computer yet.';
+    ? tr('edit.memory.chooseSmaller')
+    : tr('edit.memory.noListedFits');
   if (sysState?.minimumExceedsTotal) {
-    return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;
+    return tr('edit.memory.blockSystemRam', {
+      model: model.name,
+      neededGb: fmtInt(sysState.neededGb),
+      totalGb: fmtInt(sysState.totalGb),
+      pickLine,
+    });
   }
-  return `${model.name} needs ${editNeedsText(model, device, capabilities, expert)} and ${editHardwareLabel(capabilities, device, model)}. ${pickLine}`;
+  return tr('edit.memory.blockHardware', {
+    model: model.name,
+    needs: editNeedsText(model, device, capabilities, expert, tr),
+    hardware: editHardwareLabel(capabilities, device, model, undefined, tr),
+    pickLine,
+  });
 }
 
 /** Whether a model id belongs to the edit catalog (models, speed add-ons, or step models). */

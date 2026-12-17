@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { t } from './lib/i18n';
   import { modal, scrimDismissAllowed } from './lib/modal';
 
   /** Visual shell variant: compact message/task modal or workspace sheet. */
@@ -17,7 +18,7 @@
   /** Shows the canonical top-right `×` close button inside `.sheet-head`. */
   export let showCloseButton = false;
   /** Accessible name of the `×` close button. */
-  export let closeLabel = 'Close';
+  export let closeLabel = '';
   /** Called when the user dismisses via Esc, `×`, or an allowed scrim click. */
   export let onClose: (() => void) | undefined = undefined;
   /** When false (e.g. while moving models or validating), blocks Esc, `×`, and scrim dismissal. */
@@ -80,7 +81,7 @@
               <button
                 class="close"
                 type="button"
-                aria-label={closeLabel}
+                aria-label={closeLabel || $t('common.close')}
                 disabled={!canClose}
                 on:click={requestClose}
               >

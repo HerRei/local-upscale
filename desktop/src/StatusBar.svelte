@@ -10,6 +10,7 @@
   import { plainError } from './lib/plainError';
   import { fileManagerName, systemPlatform } from './lib/platform';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
+  import { isCouldNotFinishTitle, isReadyTitle } from './lib/statusText';
   import { timeText } from './lib/timeText';
   import { trashErrorMessage, type TrashErrorState } from './lib/trashOutputs';
 
@@ -20,7 +21,9 @@
   export let previewMenuOpen: boolean;
 
   $: actionVerb =
-    view.settings.task === 'denoise' || view.startVerb === 'restore'
+    view.settings.task === 'denoise' ||
+    view.startVerb === 'restore' ||
+    view.startVerb === $t('startReasons.verbRestore')
       ? 'restore'
       : view.settings.task === 'edit'
         ? 'edit'
@@ -91,15 +94,15 @@
                 view.showProgressNumbers && !view.saving && view.runtime.progress > 0
                   ? `${Math.round(view.runtime.progress)}%`
                   : '',
-                view.queuedCount ? `${view.queuedCount} waiting` : '',
+                view.queuedCount ? $t('statusBar.queuedWaiting', { count: view.queuedCount }) : '',
                 view.showProgressNumbers && !view.saving && view.queueEta && view.shownEta.queue
-                  ? `about ${view.shownEta.queue} left`
+                  ? $t('statusBar.eta.aboutLeft', { time: view.shownEta.queue })
                   : '',
               ]
                 .filter(Boolean)
                 .join(' · ')
             : view.downloadStatus
-              ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`}`
+              ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? $t('common.resumingEllipsis') : `${Math.round(view.downloadStatus.percent)}%`}`
               : !view.preparing && view.downloadFailureLine
                 ? view.downloadFailureLine.title
                 : showingQueueSummary
@@ -111,7 +114,7 @@
         line1Text,
         view.hardwareNote || (view.runtime.hardware_note ? view.runningStatusDetail : ''),
         view.hardwareHint?.text ?? '',
-        view.nextQueueEstimate ? timeText(view.nextQueueEstimate, { form: 'line' }).title : '',
+        view.nextQueueEstimate ? timeText(view.nextQueueEstimate, { form: 'line' }, $t).title : '',
       ]
         .filter(Boolean)
         .join(' · ')
@@ -146,8 +149,8 @@
 
   function trashErrorLine2(err: TrashErrorState): Line2 {
     const platform = systemPlatform();
-    const trash = view.trashName ?? trashName(platform);
-    const text = trashErrorMessage(err, trash);
+    const trash = view.trashName ?? trashName(platform, $t);
+    const text = trashErrorMessage(err, trash, $t);
     if (err.kind === 'no_trash') {
       return {
         text,
@@ -155,7 +158,7 @@
         role: 'alert',
         isError: true,
         action: {
-          label: resultActionLabels(err.path, fileManagerName(platform)).reveal,
+          label: resultActionLabels(err.path, fileManagerName(platform), $t).reveal,
           onClick: () => void actions.revealTrashError?.(),
         },
       };
@@ -167,7 +170,7 @@
         role: 'alert',
         isError: true,
         action: {
-          label: 'Try again',
+          label: $t('common.tryAgain'),
           onClick: () => void actions.retryTrashError?.(),
         },
       };
@@ -190,7 +193,7 @@
       return actionErrorLine2(view.actionError);
     }
     if (view.livePreviewWarning) {
-      const text = `Preview warning: ${view.livePreviewWarning} Processing continues normally.`;
+      const text = $t('statusBar.previewWarning', { warning: view.livePreviewWarning });
       return { text, title: text, role: 'status' };
     }
     if (view.runtime.active_job_id) {
@@ -201,14 +204,16 @@
         return { text: view.trashNote, title: view.trashNote, role: 'status' };
       }
       if (view.savedCopyNote) {
-        const text = `Saved a copy as ${view.savedCopyNote}`;
+        const text = $t('statusBar.savedCopy', { name: view.savedCopyNote });
         return {
           text,
           title: text,
           role: 'status',
           action: {
-            label: 'Show',
-            title: `Show it in ${fileManagerName(systemPlatform())}`,
+            label: $t('outputs.row.showPrefix'),
+            title: $t('statusBar.action.showSavedCopyTitle', {
+              fileManager: fileManagerName(systemPlatform()),
+            }),
             onClick: () => void actions.revealSavedCopy(),
           },
         };
@@ -220,12 +225,23 @@
       if (view.resumedQueueNote) {
         return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
       }
+      const dlParts = $t('download.summary.downloadingOne', { model: '\u0000' }).split('\u0000');
+      const dlPrefix = dlParts[0] ?? '';
+      const dlSuffix = dlParts[1] ?? '';
+      const dlModelName = (title: string): string => {
+        if (dlPrefix && title.startsWith(dlPrefix) && (!dlSuffix || title.endsWith(dlSuffix))) {
+          return title.slice(dlPrefix.length, dlSuffix ? -dlSuffix.length : undefined);
+        }
+        return title.startsWith('Downloading ') ? title.slice('Downloading '.length) : title;
+      };
       const alsoDl = view.downloadStatus
         ? `${
             view.downloadStatus.count === 1
-              ? `Also downloading ${view.downloadStatus.title.slice('Downloading '.length)}`
-              : `Also downloading ${view.downloadStatus.count} models`
-          } · ${view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`}`
+              ? $t('download.summary.alsoDownloadingModel', {
+                  model: dlModelName(view.downloadStatus.title),
+                })
+              : $t('download.summary.alsoDownloadingMany', { count: view.downloadStatus.count })
+          } · ${view.downloadStatus.resuming ? $t('common.resumingEllipsis') : `${Math.round(view.downloadStatus.percent)}%`}`
         : '';
       const base =
         view.activityDetail ||
@@ -239,15 +255,29 @@
         !view.cancelling &&
         view.shownEta.current &&
         !base.includes('ETA')
-          ? `about ${view.shownEta.current} left`
+          ? $t('statusBar.eta.aboutLeft', { time: view.shownEta.current })
           : '';
-      const text = [base, currentEta, alsoDl, view.settings.low_priority ? 'Low priority' : '']
+      const text = [
+        base,
+        currentEta,
+        alsoDl,
+        view.settings.low_priority ? $t('statusBar.lowPriority') : '',
+      ]
         .filter(Boolean)
         .join(' · ');
       const titleParts = [
         base,
         view.showProgressNumbers && view.queueEta && !view.saving && !view.cancelling
-          ? `Current item: ${view.shownEta.current === null ? 'measuring…' : `≈ ${view.shownEta.current}`} · Whole queue: ${view.shownEta.queue === null ? $t('statusBar.measuringUnknown', { count: view.queueEta.unknownItems }) : `≈ ${view.shownEta.queue}`}`
+          ? $t('statusBar.eta.tooltip', {
+              current:
+                view.shownEta.current === null
+                  ? $t('statusBar.eta.measuringEllipsis')
+                  : `≈ ${view.shownEta.current}`,
+              queue:
+                view.shownEta.queue === null
+                  ? $t('statusBar.measuringUnknown', { count: view.queueEta.unknownItems })
+                  : `≈ ${view.shownEta.queue}`,
+            })
           : '',
         alsoDl,
         view.downloadStatus?.detail ?? '',
@@ -273,7 +303,7 @@
         role: 'alert',
         action: !view.downloadFailureLine.inPlan
           ? {
-              label: 'Open library',
+              label: $t('statusBar.action.openLibrary'),
               onClick: () => actions.openDownloadLibrary(view.downloadFailureLine!.modelId),
             }
           : undefined,
@@ -286,14 +316,16 @@
       return { text: view.trashNote, title: view.trashNote, role: 'status' };
     }
     if (view.savedCopyNote) {
-      const text = `Saved a copy as ${view.savedCopyNote}`;
+      const text = $t('statusBar.savedCopy', { name: view.savedCopyNote });
       return {
         text,
         title: text,
         role: 'status',
         action: {
-          label: 'Show',
-          title: `Show it in ${fileManagerName(systemPlatform())}`,
+          label: $t('outputs.row.showPrefix'),
+          title: $t('statusBar.action.showSavedCopyTitle', {
+            fileManager: fileManagerName(systemPlatform()),
+          }),
           onClick: () => void actions.revealSavedCopy(),
         },
       };
@@ -318,7 +350,7 @@
       view.selectedMedia &&
       (view.selectedMedia.probe_status === 'failed' || view.selectedMedia.error),
     );
-    if (view.allBlockedNote && view.effectiveStatusTitle === 'Ready') {
+    if (view.allBlockedNote && isReadyTitle(view.effectiveStatusTitle, $t)) {
       const text = [view.allBlockedNote, !selectedUnreadable ? view.skippedUnreadableNote : '']
         .filter(Boolean)
         .join(' · ');
@@ -326,7 +358,10 @@
       return { text, title, role: 'status' };
     }
     if (view.hardwareNote) {
-      const text = [view.hardwareNote, view.settings.low_priority ? 'Low priority' : '']
+      const text = [
+        view.hardwareNote,
+        view.settings.low_priority ? $t('statusBar.lowPriority') : '',
+      ]
         .filter(Boolean)
         .join(' · ');
       return { text, title: text };
@@ -336,31 +371,36 @@
         text: view.hardwareHint.text,
         title: view.hardwareHint.text,
         action: view.hardwareHint.downloads
-          ? { label: 'Download page', onClick: () => void actions.openDownloadPage() }
+          ? {
+              label: $t('statusBar.action.downloadPage'),
+              onClick: () => void actions.openDownloadPage(),
+            }
           : undefined,
       };
     }
     const isFailureLine = Boolean(
       view.runtime.engine_retry ||
       view.runtime.worker === 'failed' ||
-      view.effectiveStatusTitle === 'Could not finish',
+      isCouldNotFinishTitle(view.effectiveStatusTitle, $t),
     );
     const rawBase = view.idleSummary || view.effectiveStatusDetail;
-    const base = isFailureLine && rawBase ? plainError(rawBase).message : rawBase;
+    const base = isFailureLine && rawBase ? plainError(rawBase, '', $t).message : rawBase;
     const includeSkipped = Boolean(
-      view.skippedUnreadableNote && view.effectiveStatusTitle === 'Ready' && !selectedUnreadable,
+      view.skippedUnreadableNote &&
+      isReadyTitle(view.effectiveStatusTitle, $t) &&
+      !selectedUnreadable,
     );
     const text = [
       base,
       includeSkipped ? view.skippedUnreadableNote : '',
-      view.settings.low_priority ? 'Low priority' : '',
+      view.settings.low_priority ? $t('statusBar.lowPriority') : '',
     ]
       .filter(Boolean)
       .join(' · ');
     const fullTitle = [
       base,
       view.skippedUnreadableNote,
-      view.settings.low_priority ? 'Low priority' : '',
+      view.settings.low_priority ? $t('statusBar.lowPriority') : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -411,7 +451,7 @@
         items.push({
           id: 'reveal',
           label: view.resultActions.reveal,
-          title: `Show ${view.selectedOutputName} in its folder`,
+          title: $t('statusBar.action.showInFolderTitle', { name: view.selectedOutputName }),
           onSelect: () => void actions.revealResult(),
         });
       }
@@ -419,7 +459,7 @@
         items.push({
           id: 'open',
           label: view.resultActions.open,
-          title: `Open ${view.selectedOutputName}`,
+          title: $t('statusBar.action.openTitle', { name: view.selectedOutputName }),
           onSelect: () => void actions.openResult(),
         });
       }
@@ -429,7 +469,7 @@
           label: view.savingResultCopy ? $t('common.savingEllipsis') : $t('statusBar.saveAs'),
           disabled: view.savingResultCopy,
           busy: view.savingResultCopy,
-          title: `Save a copy of ${view.selectedOutputName} under another name or in another folder`,
+          title: $t('statusBar.action.saveAsTitle', { name: view.selectedOutputName }),
           onSelect: () => void actions.saveResultAs(),
         });
       }
@@ -480,14 +520,16 @@
       });
     }
     if (view.resultActionsVisible && view.canTrashResult) {
-      const trash = view.trashName ?? trashName(systemPlatform());
+      const trash = view.trashName ?? trashName(systemPlatform(), $t);
       items.push({
         id: 'trash-result',
-        label: `Move to ${trash}`,
+        label: $t('statusBar.action.moveToTrash', { trash }),
         danger: true,
         separatorBefore: true,
         disabled: Boolean(view.trashResultDisabledReason) || Boolean(view.trashingResult),
-        title: view.trashResultDisabledReason || `Move ${view.selectedOutputName} to the ${trash}`,
+        title:
+          view.trashResultDisabledReason ||
+          $t('outputs.row.moveToTrash', { name: view.selectedOutputName, trash }),
         onSelect: () => void actions.trashResult?.(),
       });
     }
@@ -540,7 +582,9 @@
       label={$t('statusBar.downloadProgressAria')}
       value={view.downloadStatus.percent / 100}
       valueText={[
-        view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`,
+        view.downloadStatus.resuming
+          ? $t('common.resumingEllipsis')
+          : `${Math.round(view.downloadStatus.percent)}%`,
         view.downloadStatus.detail.replace(/ · /g, ', '),
       ]
         .filter(Boolean)
@@ -562,7 +606,7 @@
       {#if showRevealDirect}<button
           type="button"
           class="button"
-          title={`Show ${view.selectedOutputName} in its folder`}
+          title={$t('statusBar.action.showInFolderTitle', { name: view.selectedOutputName })}
           on:click={actions.revealResult}
         >
           {view.resultActions.reveal}
@@ -570,7 +614,7 @@
       {#if showOpenDirect}<button
           type="button"
           class="button"
-          title={`Open ${view.selectedOutputName}`}
+          title={$t('statusBar.action.openTitle', { name: view.selectedOutputName })}
           on:click={actions.openResult}
         >
           {view.resultActions.open}
@@ -616,10 +660,10 @@
           class="button"
           disabled={view.cancelling || view.cancellingImage || view.selectedIsSaving}
           title={view.selectedIsSaving
-            ? 'The photo is finished and is being saved.'
+            ? $t('statusBar.action.cancelSelectedSavingTitle')
             : view.selectedIsRunning
-              ? "Cancel this file's waiting runs and stop its running one. Other files stay waiting; finished results stay."
-              : 'Remove the waiting runs of the selected file from the queue. The running file and the rest of the queue go on.'}
+              ? $t('statusBar.action.cancelSelectedRunningTitle')
+              : $t('statusBar.action.cancelSelectedWaitingTitle')}
           on:click={() => void actions.cancelSelectedImage()}
         >
           {$t('statusBar.action.removeFromQueue')}
@@ -632,8 +676,8 @@
           disabled={view.cancelling || (view.savingShown && effectiveInflightCount <= 1)}
           title={view.savingShown
             ? effectiveInflightCount > 1
-              ? 'Cancels the waiting files. The photo being saved is kept.'
-              : 'The photo is finished and is being saved.'
+              ? $t('statusBar.action.cancelAllSavingTitle')
+              : $t('statusBar.action.cancelSelectedSavingTitle')
             : undefined}
           on:click={actions.cancelWork}
         >
@@ -825,8 +869,8 @@
           class="button primary start"
           aria-pressed={Boolean(view.startAfterDownload)}
           title={view.startAfterDownload
-            ? 'Starts by itself when the download is done. Press again to not start.'
-            : 'The model is downloading. Press to start by itself when it is done.'}
+            ? $t('statusBar.action.startAfterArmedTitle')
+            : $t('statusBar.action.startAfterTitle')}
           on:click={actions.armStartAfterDownload}
         >
           {view.startAfterDownload

@@ -294,7 +294,8 @@
       }
     : null;
   $: totalTime = totalEstimate
-    ? timeText(totalEstimate, { form: 'line' }).text.replace(/^about /, '')
+    ? (timeText(totalEstimate, { form: 'line' }, $t).bareText ??
+      timeText(totalEstimate, { form: 'line' }, $t).text)
     : '';
   $: phases = snapshot.runtime.benchmark?.phases ?? [];
   $: phase = snapshot.runtime.benchmark?.phase ?? 'quick';
@@ -1227,10 +1228,14 @@
                   </th>
                 </tr>
                 {#each sortedRows.filter((row) => row.group === group) as row (rowKey(row))}
-                  {@const cell = timeText(row.estimate, {
-                    form: 'cell',
-                    deviceName: row.device_name,
-                  })}
+                  {@const cell = timeText(
+                    row.estimate,
+                    {
+                      form: 'cell',
+                      deviceName: row.device_name,
+                    },
+                    $t,
+                  )}
                   {@const skipped =
                     row.state === 'skipped' || (running && row.group === 'redraw' && !kandinsky)}
                   <tr>

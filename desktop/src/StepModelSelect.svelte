@@ -7,6 +7,7 @@
   import ModelPicker from './ModelPicker.svelte';
   import { isComingSoon } from './lib/comingSoon';
   import { formatBytes } from './lib/format';
+  import { t, type Translator } from './lib/i18n';
   import type { PickerOption } from './lib/modelPicker';
   import { displayName, fitFor } from './lib/plan';
   import { stepModels, stepModelSelection, stepModelValue } from './lib/stepRows';
@@ -34,11 +35,12 @@
     activeId: string,
     activeDevice: DeviceInfo | undefined,
     reasonFor: ((model: CatalogModel) => string) | undefined,
+    tr: Translator,
   ): PickerOption[] {
     const items: PickerOption[] = [
       {
         modelId: STANDARD_OPTION_ID,
-        name: 'Standard',
+        name: tr('enhance.stepModel.standard'),
         presets: [],
         role: '',
         notes: [],
@@ -54,7 +56,7 @@
         items.push({
           modelId: model.model_id,
           name: displayName(model),
-          suffix: ' · soon',
+          suffix: tr('enhance.stepModel.soonSuffix'),
           presets: [],
           role: '',
           notes: [],
@@ -63,13 +65,13 @@
           disabledReason: '',
           own: false,
           soon: true,
-          title: 'Coming in an update.',
+          title: tr('modelPicker.comingInUpdate'),
         });
         continue;
       }
       const customReason = reasonFor?.(model) ?? '';
       const tooHeavy = !customReason && fitFor(model, activeDevice) === 'too_heavy';
-      const reasonTag = customReason || (tooHeavy ? 'needs more memory' : '');
+      const reasonTag = customReason || (tooHeavy ? tr('enhance.stepModel.needsMoreMemory') : '');
       const suffix = reasonTag
         ? ` · ${reasonTag}`
         : !model.installed && model.size_bytes > 0
@@ -88,7 +90,7 @@
         own: false,
         title: reasonTag
           ? tooHeavy
-            ? 'Needs more memory than this device has.'
+            ? tr('enhance.stepModel.needsMoreMemoryTitle')
             : reasonTag
           : undefined,
       });
@@ -96,7 +98,7 @@
     return items;
   }
 
-  $: options = buildOptions(candidates, selected, device, unavailableReason);
+  $: options = buildOptions(candidates, selected, device, unavailableReason, $t);
 
   function choose(modelId: string): void {
     if (disabled) return;

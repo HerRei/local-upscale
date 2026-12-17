@@ -1,4 +1,5 @@
 import { available } from './comingSoon';
+import { translate, type Translator } from './i18n';
 import { isFitsMedia } from './outputFormats';
 import type { AutopilotPlan, CatalogModel, MediaItem, MediaKind, UiSettings } from './types';
 
@@ -65,6 +66,7 @@ export function guessContentFromMetadata(
     models?: readonly Pick<CatalogModel, 'content' | 'availability'>[];
     astroAvailable?: boolean;
   },
+  tr: Translator = translate,
 ): ContentGuess {
   if (!media) return { content: 'photo', confidence: 'default', reason: '' };
 
@@ -74,39 +76,39 @@ export function guessContentFromMetadata(
         ? options.astroAvailable
         : hasAvailableAstroModel(options?.models);
     return astroOk
-      ? { content: 'astro', confidence: 'high', reason: 'FITS astronomy file' }
-      : { content: 'photo', confidence: 'high', reason: 'FITS file' };
+      ? { content: 'astro', confidence: 'high', reason: tr('contentGuess.fitsAstro') }
+      : { content: 'photo', confidence: 'high', reason: tr('contentGuess.fitsFile') };
   }
 
   if (media.kind === 'video' && (media.field_order === 'tff' || media.field_order === 'bff')) {
-    return { content: 'old_video', confidence: 'high', reason: 'Interlaced video' };
+    return { content: 'old_video', confidence: 'high', reason: tr('contentGuess.interlacedVideo') };
   }
 
   const label = nameAndParent(media);
 
   if (ILLUSTRATION_NAME_RE.test(label)) {
-    return { content: 'illustration', confidence: 'high', reason: 'Artwork or animation name' };
+    return { content: 'illustration', confidence: 'high', reason: tr('contentGuess.artworkName') };
   }
   if (OLD_VIDEO_NAME_RE.test(label)) {
-    return { content: 'old_video', confidence: 'high', reason: 'Analog or broadcast video name' };
+    return { content: 'old_video', confidence: 'high', reason: tr('contentGuess.analogName') };
   }
   if (FILM_NAME_RE.test(label)) {
-    return { content: 'film', confidence: 'high', reason: 'Film stock or scan name' };
+    return { content: 'film', confidence: 'high', reason: tr('contentGuess.filmName') };
   }
 
   if (media.kind === 'video') {
     if (media.fps >= 15.5 && media.fps <= 18.5) {
-      return { content: 'film', confidence: 'medium', reason: 'Classic film frame rate' };
+      return { content: 'film', confidence: 'medium', reason: tr('contentGuess.classicFilmFps') };
     }
     if (media.width > 0 && media.height > 0) {
       const dims = `${media.width}x${media.height}`;
       if (SD_BROADCAST_SIZES.has(dims)) {
-        return { content: 'old_video', confidence: 'medium', reason: 'Standard-definition video' };
+        return { content: 'old_video', confidence: 'medium', reason: tr('contentGuess.sdVideo') };
       }
     }
   }
 
-  return { content: 'photo', confidence: 'default', reason: 'Default for camera media' };
+  return { content: 'photo', confidence: 'default', reason: tr('contentGuess.defaultCamera') };
 }
 
 /**
@@ -120,6 +122,7 @@ export function guessContentFromPixels(
   width: number,
   height: number,
   _mediaKind: MediaKind = 'image',
+  tr: Translator = translate,
 ): ContentGuess | null {
   if (width < 8 || height < 8 || rgba.length < width * height * 4) return null;
 
@@ -224,7 +227,7 @@ export function guessContentFromPixels(
     return {
       content: 'illustration',
       confidence: 'medium',
-      reason: 'Flat colour regions and crisp lines',
+      reason: tr('contentGuess.flatRegions'),
     };
   }
 
@@ -241,7 +244,7 @@ export function guessContentFromPixels(
     return {
       content: 'film',
       confidence: 'medium',
-      reason: 'Monochrome midtone grain texture',
+      reason: tr('contentGuess.monoGrain'),
     };
   }
 

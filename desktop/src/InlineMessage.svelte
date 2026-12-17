@@ -137,7 +137,7 @@
           disabled={busy}
           on:click={() => onTryAgainWithSafeMemory?.()}
         >
-          Try again with Safe memory
+          {$t('inlineMessage.tryAgainSafeMemory')}
         </button>
       {/if}
       {#if onUpscaleAt2x}
@@ -147,7 +147,7 @@
           disabled={busy}
           on:click={() => onUpscaleAt2x?.()}
         >
-          Upscale at 2×
+          {$t('inlineMessage.upscaleAt2x')}
         </button>
       {/if}
       {#if onTryAgain}

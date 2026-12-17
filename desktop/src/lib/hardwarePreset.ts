@@ -1,5 +1,6 @@
 import { available } from './comingSoon';
 import { editFamilyLabel } from './editing';
+import { translate, type Translator } from './i18n';
 import { NEURAL_ENGINE_ID, runsOnAccelerator, selectedHardware } from './neuralEngine';
 import { displayName, type PlanStage } from './plan';
 import type {
@@ -81,34 +82,40 @@ function matchesNpuArchitecture(
 }
 
 /** SPEC §9 label combining a model name with its actual execution unit and optional slower flag. */
-export function modelExecutionTag(modelName: string, unit: string, slower = false): string {
-  const parts = [modelName, unit, slower ? 'slower' : ''].filter(Boolean);
+export function modelExecutionTag(
+  modelName: string,
+  unit: string,
+  slower = false,
+  tr: Translator = translate,
+): string {
+  const parts = [modelName, unit, slower ? tr('hardware.slower') : ''].filter(Boolean);
   return parts.join(' · ');
 }
 
 /** SPEC §9 plain-English routing summary for a mixed-unit job (e.g. "Upscale runs on the NPU. Colour runs on the CPU."). */
-export function mixedJobRoutingSummary(entries: readonly { step: string; unit: string }[]): string {
+export function mixedJobRoutingSummary(
+  entries: readonly { step: string; unit: string }[],
+  tr: Translator = translate,
+): string {
   return entries
     .filter((entry) => entry.step && entry.unit)
-    .map((entry) => {
-      const unitPhrase =
-        entry.unit === 'NPU' || entry.unit === 'CPU' || entry.unit === 'GPU'
-          ? `the ${entry.unit}`
-          : entry.unit;
-      return `${entry.step} runs on ${unitPhrase}.`;
-    })
+    .map((entry) =>
+      entry.unit === 'NPU' || entry.unit === 'CPU' || entry.unit === 'GPU'
+        ? tr('hardware.runsOnTheUnit', { step: entry.step, unit: entry.unit })
+        : tr('hardware.runsOnUnit', { step: entry.step, unit: entry.unit }),
+    )
     .join(' ');
 }
 
 /** SPEC §9 notice shown when an NPU hardware check fails and a step falls back to the CPU. */
-export function npuFallbackNotice(step: string): string {
-  return `Using the CPU for ${step}. The NPU couldn’t run this model.`;
+export function npuFallbackNotice(step: string, tr: Translator = translate): string {
+  return tr('hardware.npuFallback', { step });
 }
 
 // Architectures the engine routes to the CPU on DirectML/OpenVINO/QNN (inference.py).
 const CPU_ONLY_ON_OTHER_BACKENDS = new Set(['DDColor', 'BiRefNet', 'HVI-CIDNet']);
 
-function shortDeviceTag(device?: DeviceInfo): string {
+function shortDeviceTag(device?: DeviceInfo, tr: Translator = translate): string {
   if (!device) return '';
   const kind = device.type.toLowerCase();
   if (kind === 'cpu') return 'CPU';
@@ -124,7 +131,7 @@ function shortDeviceTag(device?: DeviceInfo): string {
     .replace(/\s{2,}/g, ' ')
     .trim();
   if (compact && compact.length <= 16) return compact;
-  return device.is_integrated ? 'Integrated GPU' : 'GPU';
+  return device.is_integrated ? tr('hardware.integratedGpu') : 'GPU';
 }
 
 function stageUnitAndStep(
@@ -132,6 +139,7 @@ function stageUnitAndStep(
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
+  tr: Translator = translate,
 ): { unit: string; step: string } | null {
   if (stage.model) {
     const step = stage.role === 'primary' && !stage.fix ? displayName(stage.model) : stage.label;
@@ -146,26 +154,26 @@ function stageUnitAndStep(
     ) {
       return { unit: 'CPU', step };
     }
-    return { unit: shortDeviceTag(device), step };
+    return { unit: shortDeviceTag(device, tr), step };
   }
   if (stage.custom !== undefined) {
     const unit =
       device?.type.toLowerCase() === 'mps' &&
       selectedHardware(settings, capabilities, undefined) === NEURAL_ENGINE_ID
-        ? 'Neural Engine or GPU'
-        : shortDeviceTag(device);
+        ? tr('hardware.neuralEngineOrGpu')
+        : shortDeviceTag(device, tr);
     return { unit, step: stage.label };
   }
   if (stage.videoModel) {
-    const unit = device?.type.toLowerCase() === 'npu' ? 'CPU' : shortDeviceTag(device);
+    const unit = device?.type.toLowerCase() === 'npu' ? 'CPU' : shortDeviceTag(device, tr);
     return { unit, step: videoModelShortName(stage.videoModel) };
   }
   if (stage.photoModel) {
-    const unit = device?.type.toLowerCase() === 'npu' ? 'CPU' : shortDeviceTag(device);
+    const unit = device?.type.toLowerCase() === 'npu' ? 'CPU' : shortDeviceTag(device, tr);
     return { unit, step: videoModelShortName(stage.photoModel) };
   }
   if (stage.editModel) {
-    const unit = stage.editModel.cpu_only ? 'CPU' : shortDeviceTag(device);
+    const unit = stage.editModel.cpu_only ? 'CPU' : shortDeviceTag(device, tr);
     const step = stage.kind === 'edit' ? editFamilyLabel(stage.editModel.family) : stage.label;
     return { unit, step };
   }
@@ -174,7 +182,7 @@ function stageUnitAndStep(
     const unit =
       device?.type.toLowerCase() === 'npu' || ['directml', 'openvino', 'qnn'].includes(kind)
         ? 'CPU'
-        : shortDeviceTag(device);
+        : shortDeviceTag(device, tr);
     return { unit, step: stage.label };
   }
   if (stage.audioModel) {
@@ -192,6 +200,7 @@ export function planHardwareDetails(
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
+  tr: Translator = translate,
 ): { tag: string; title: string } {
   const ordered = [
     ...stages.filter((stage) => stage.role === 'primary'),
@@ -200,7 +209,7 @@ export function planHardwareDetails(
   const unitOrder: string[] = [];
   const stepsByUnit = new Map<string, string[]>();
   for (const stage of ordered) {
-    const entry = stageUnitAndStep(stage, settings, capabilities, device);
+    const entry = stageUnitAndStep(stage, settings, capabilities, device, tr);
     if (!entry || !entry.unit) continue;
     if (!stepsByUnit.has(entry.unit)) {
       unitOrder.push(entry.unit);
@@ -210,7 +219,7 @@ export function planHardwareDetails(
     if (entry.step && !list.includes(entry.step)) list.push(entry.step);
   }
   if (unitOrder.length === 0) {
-    const tag = shortDeviceTag(device);
+    const tag = shortDeviceTag(device, tr);
     return {
       tag,
       title: device ? `${device.name} (${device.type.toUpperCase()})` : tag,
@@ -219,11 +228,11 @@ export function planHardwareDetails(
   if (unitOrder.length === 1) {
     const tag = unitOrder[0];
     if (tag === 'CPU' && device?.type.toLowerCase() === 'npu') {
-      return { tag, title: 'Runs on the CPU: the NPU does not take this model.' };
+      return { tag, title: tr('hardware.npuDoesNotTake') };
     }
     if (tag === 'CPU' && device && device.type.toLowerCase() !== 'cpu') {
-      const step = stepsByUnit.get('CPU')?.[0] || 'This step';
-      return { tag, title: `${step} runs on the CPU.` };
+      const step = stepsByUnit.get('CPU')?.[0] || tr('hardware.thisStep');
+      return { tag, title: tr('hardware.runsOnTheUnit', { step, unit: 'CPU' }) };
     }
     return {
       tag,
@@ -242,8 +251,9 @@ export function planHardwareTag(
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
+  tr: Translator = translate,
 ): string {
-  return planHardwareDetails(stages, settings, capabilities, device).tag;
+  return planHardwareDetails(stages, settings, capabilities, device, tr).tag;
 }
 
 /**

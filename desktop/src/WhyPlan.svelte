@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { AutopilotPlan } from './lib/types';
   import { explainPlan, keepUnits } from './lib/explainPlan';
+  import { t } from './lib/i18n';
 
   export let plan: AutopilotPlan;
   export let modelName: (id: string) => string;
@@ -11,7 +12,7 @@
   } catch {
     /* Storage may be unavailable. */
   }
-  $: rows = explainPlan(plan, modelName);
+  $: rows = explainPlan(plan, modelName, $t);
   function toggle() {
     open = !open;
     try {
@@ -31,7 +32,8 @@
       aria-controls="suggest-why"
       on:click={toggle}
     >
-      {open ? '▾' : '▸'} Why this plan
+      {open ? '▾' : '▸'}
+      {$t('suggestions.explain.whyThisPlan')}
     </button>
     {#if open}<dl id="suggest-why">
         {#each rows as row}

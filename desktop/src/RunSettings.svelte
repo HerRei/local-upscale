@@ -7,6 +7,7 @@
     hardwareHelpText,
     optionLabel,
   } from './lib/hardwareRoutes';
+  import { t } from './lib/i18n';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform } from './lib/platform';
   import { editingDevices, editDevice, editRunsOnCpu } from './lib/editing';
@@ -87,9 +88,22 @@
     Boolean(defaults) && hardwareValueFor(defaults!, cpuEditModel) !== hardwareValue;
   $: priorityDiffers =
     Boolean(defaults) && Boolean(defaults!.low_priority) !== Boolean(settings.low_priority);
-  $: hardwareHelpTip = hardwareHelpText(capabilities, platform, build);
+  $: hardwareHelpTip = hardwareHelpText(capabilities, platform, build, $t);
   $: cpuFaster =
-    devicePickedManually || hardwareDiffers ? '' : cpuFasterNote(capabilities, hardwareValue);
+    devicePickedManually || hardwareDiffers ? '' : cpuFasterNote(capabilities, hardwareValue, $t);
+  $: pressureLabel = (() => {
+    const level = capabilities.system_memory_pressure_level;
+    if (level === 'unknown') return $t('runSettings.memory.hardwareReady');
+    const levelText =
+      level === 'low'
+        ? $t('runSettings.memory.levelLow')
+        : level === 'moderate'
+          ? $t('runSettings.memory.levelModerate')
+          : level === 'high'
+            ? $t('runSettings.memory.levelHigh')
+            : level;
+    return $t('runSettings.memory.pressureLevel', { level: levelText });
+  })();
 
   let refreshing = false;
   let refreshed = false;
@@ -116,7 +130,10 @@
 <div class="run-settings" class:locked={disabled}>
   <div class="field-row" class:stacked={hardwareStacked}>
     <span class="label-with-tip">
-      <label for="device">Hardware</label><HelpTip label="Hardware" text={hardwareHelpTip} />
+      <label for="device">{$t('settings.performance.hardware.label')}</label><HelpTip
+        label={$t('settings.performance.hardware.label')}
+        text={hardwareHelpTip}
+      />
     </span><select
       id="device"
       disabled={disabled || Boolean(cpuEditModel)}
@@ -153,31 +170,37 @@
       }}
     >
       <span class="live-checkbox" class:checked={Boolean(settings.low_priority)} aria-hidden="true"
-      ></span><span class="live-setting-label">Run at low priority</span>
+      ></span><span class="live-setting-label">{$t('settings.performance.lowPriority.label')}</span>
     </span><HelpTip
-      label="Run at low priority"
-      text="Keeps other apps responsive and makes jobs take longer, about twice as long on a Mac. You can switch it mid-job, and Settings sets the startup default."
+      label={$t('settings.performance.lowPriority.label')}
+      text={$t('runSettings.lowPriority.tip')}
     />
   </div>
   {#if hardwareDiffers || priorityDiffers}
     <p class="model-description" id="advanced-session-choice">
-      For this session only. Default in Settings: {[
-        hardwareDiffers ? defaultHardware : '',
-        priorityDiffers ? (defaults?.low_priority ? 'low priority' : 'normal priority') : '',
-      ]
-        .filter(Boolean)
-        .join(', ')}.
+      {$t('runSettings.sessionOnly', {
+        defaults: [
+          hardwareDiffers ? defaultHardware : '',
+          priorityDiffers
+            ? defaults?.low_priority
+              ? $t('runSettings.priorityLow')
+              : $t('runSettings.priorityNormal')
+            : '',
+        ]
+          .filter(Boolean)
+          .join(', '),
+      })}
       <button type="button" class="link-button" {disabled} on:click={onUseDefaults}>
-        Use default
+        {$t('runSettings.useDefault')}
       </button>
     </p>
   {/if}
   {#if !ownEngine && settings.task !== 'edit'}
     <div class="field-grid">
       <div>
-        <label for="tile-size">Tile</label><HelpTip
-          label="Tile"
-          text="Piece size processed at once in pixels, where larger tiles are a bit faster and need more memory with almost the same result. Lower it if memory runs out."
+        <label for="tile-size">{$t('performance.live.tile')}</label><HelpTip
+          label={$t('performance.live.tile')}
+          text={$t('runSettings.tile.tip')}
         /><select
           id="tile-size"
           {disabled}
@@ -188,9 +211,9 @@
         </select>
       </div>
       <div>
-        <label for="halo-size">Halo</label><HelpTip
-          label="Halo"
-          text="Overlap in pixels around each tile so seams between tiles do not show, where larger halos are slower and rarely needed."
+        <label for="halo-size">{$t('runSettings.halo.label')}</label><HelpTip
+          label={$t('runSettings.halo.label')}
+          text={$t('runSettings.halo.tip')}
         /><select
           id="halo-size"
           {disabled}
@@ -201,9 +224,9 @@
         </select>
       </div>
       <div>
-        <label for="precision">Precision</label><HelpTip
-          label="Precision"
-          text="Auto picks FP16 on Apple GPUs for verified models and FP32 elsewhere. FP16 is faster and lighter where supported. Keep FP32 on CPU, DirectML, and OpenVINO; NPUs run FP16."
+        <label for="precision">{$t('runSettings.precision.label')}</label><HelpTip
+          label={$t('runSettings.precision.label')}
+          text={$t('runSettings.precision.tip')}
         /><select
           id="precision"
           disabled={disabled ||
@@ -212,9 +235,9 @@
           value={npuRunning ? 'fp16' : onnxGpu ? 'fp32' : settings.precision}
           on:change={(event) => updateSettings({ precision: event.currentTarget.value })}
         >
-          <option value="auto">Auto</option><option value="fp32">FP32</option><option value="fp16">
-            FP16
-          </option>
+          <option value="auto">{$t('recipes.precision.auto')}</option><option value="fp32">
+            FP32
+          </option><option value="fp16"> FP16 </option>
         </select>
       </div>
     </div>
@@ -226,20 +249,19 @@
           {disabled}
           checked={settings.safe_memory}
           on:change={(event) => updateSettings({ safe_memory: event.currentTarget.checked })}
-        /> Safe memory mode
+        />
+        {$t('runSettings.safeMemory.label')}
       </label><HelpTip
-        label="Safe memory mode"
-        text="Takes a smaller share of GPU memory and clears cache when memory is tight, which can be noticeably slower on some GPUs and helps when the computer stalls or runs out of memory."
+        label={$t('runSettings.safeMemory.label')}
+        text={$t('runSettings.safeMemory.tip')}
       />
     </div>{/if}
   <slot />
   <div class="hardware-card">
     <span class="label-with-tip">
-      {capabilities.system_memory_pressure_level === 'unknown'
-        ? 'Hardware ready'
-        : `${capabilities.system_memory_pressure_level} memory pressure`}<HelpTip
-        label="Memory pressure"
-        text="Share of system memory in use: low below 75%, moderate from 75%, and high from 90%. Refresh reads hardware and memory again."
+      {pressureLabel}<HelpTip
+        label={$t('performance.live.memoryPressure')}
+        text={$t('runSettings.memory.pressureTip')}
       />
     </span><!-- Not a <button>: this stays usable while the settings above are locked. The wider
          word is laid out hidden, so the line does not move when the label changes. -->
@@ -256,11 +278,15 @@
         }
       }}
     >
-      <span class="refresh-ghost" aria-hidden="true">Refreshed</span><span class="refresh-now">
-        {refreshed ? 'Refreshed' : 'Refresh'}
+      <span class="refresh-ghost" aria-hidden="true">
+        {$t('settings.performance.hardware.refreshed')}
+      </span><span class="refresh-now">
+        {refreshed
+          ? $t('settings.performance.hardware.refreshed')
+          : $t('settings.performance.hardware.refresh')}
       </span>
     </span><span class="visually-hidden" role="status" aria-live="polite">
-      {refreshed ? 'Memory status refreshed' : ''}
+      {refreshed ? $t('runSettings.memory.refreshedAnnouncement') : ''}
     </span>
     <!-- Without a reading there is no share to show, and a minimum-width stub would read as one. -->
     {#if capabilities.system_memory_pressure_level !== 'unknown'}

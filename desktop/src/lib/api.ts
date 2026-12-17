@@ -47,6 +47,7 @@ import type {
   FolderScan,
   RetryJobOptions,
 } from './types';
+import { translate } from './i18n';
 import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
 import type { PlanStage } from './plan';
@@ -62,7 +63,7 @@ async function hostState(since: number): Promise<AppSnapshot> {
   const state =
     hostStates.accept(changes) ??
     hostStates.accept(await invoke<SnapshotChanges>('get_snapshot_changes', { since: 0 }));
-  if (!state) throw new Error('The host sent a state the window cannot read.');
+  if (!state) throw new Error(translate('api.unreadableState'));
   // A fresh top-level object: the caller may replace parts of it, never the kept state.
   return { ...state };
 }

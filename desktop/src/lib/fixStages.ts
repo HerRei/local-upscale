@@ -1,5 +1,17 @@
 import { available } from './comingSoon';
 import { rankFixesForHardware } from './hardwarePreset';
+import { translate, type Translator } from './i18n';
+
+const FIX_SHORT_NAME_KEYS = {
+  jpeg: 'plan.sheet.fixName.jpeg',
+  noise: 'plan.sheet.fixName.noise',
+  blur: 'plan.sheet.fixName.blur',
+  colour: 'plan.sheet.fixName.colour',
+} as const;
+
+export function fixShortName(fix: Exclude<FixKind, 'faces'>, tr: Translator = translate): string {
+  return tr(FIX_SHORT_NAME_KEYS[fix]);
+}
 import {
   displayName,
   fitFor,
@@ -180,11 +192,15 @@ export function skippedFixPinNotice(
   pins: Record<string, string> = {},
   device?: DeviceInfo,
   content?: ContentKind,
+  tr: Translator = translate,
 ): string | undefined {
   if (!device) return undefined;
   const remembered = rememberedFixModel(snapshot, fix, quality, pins);
   if (!remembered || fitFor(remembered, device) !== 'too_heavy') return undefined;
   const replacement = chooseFixModel(snapshot, fix, quality, pins, device, content);
   if (!replacement || replacement.model_id === remembered.model_id) return undefined;
-  return `${displayName(remembered)} won’t fit here. Using ${displayName(replacement)} for this job.`;
+  return tr('enhance.fix.skippedPinNotice', {
+    remembered: displayName(remembered),
+    replacement: displayName(replacement),
+  });
 }

@@ -47,6 +47,11 @@ export function dereflectSizeName(
   return name ? modelVariantLabel(name, tr) : model.quantization;
 }
 
+/** True when `model` is the Small variant in `models`, independent of display locale. */
+export function isDereflectSmall(model: EditModel, models: readonly EditModel[]): boolean {
+  return dereflectRawSizeName(model, models) === 'Small';
+}
+
 /** `Q4`: the quantization's first two characters, for the library's small label. */
 export function dereflectTech(model: Pick<EditModel, 'quantization'>): string {
   return model.quantization.slice(0, 2);
