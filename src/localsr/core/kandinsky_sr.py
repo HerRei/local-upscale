@@ -359,6 +359,24 @@ def _floor_tenths_gb(value: int) -> str:
     return f"{tenths / 10:.1f}"
 
 
+def _smallest_cuda_plan_need_bytes(
+    model: CatalogPhotoModel,
+    compute_dtype: object,
+    sdpa_kind: str | None,
+) -> int:
+    from localsr.image_models.kandinsky_sr.lowmem import plan_ladder, plan_need_bytes
+
+    plan, activations = plan_ladder("cuda", quantized=model.quantized)[-1]
+    return plan_need_bytes(
+        plan,
+        activations,
+        quantized=model.quantized,
+        device_kind="cuda",
+        compute_dtype=compute_dtype,
+        sdpa_kind=sdpa_kind,
+    )
+
+
 def admit(
     model: CatalogPhotoModel,
     device: str,
@@ -453,6 +471,12 @@ def admit(
             kind, device, precision, model.quantized, cuda_bf16=cuda_bf16
         )
         sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, resolved_dtypes[0], cuda_bf16=cuda_bf16)
+        smallest_need = _smallest_cuda_plan_need_bytes(model, resolved_dtypes[0], sdpa_kind)
+        if total_vram is not None and total_vram > 0 and total_vram < smallest_need:
+            raise KandinskyRefused(
+                f"{shown_name(model)} needs {_ceil_tenths_gb(smallest_need)} GB of GPU memory. "
+                f"This card has {round(total_vram / GIB)} GB. Use Faithful."
+            )
         choose_memory_plan(
             model,
             device,
@@ -939,6 +963,19 @@ def preview_photo_plans(
                 _preview_entry(model.model_id, admitted=False, reason_code="unsupported_device")
             )
             continue
+        compute_name = ""
+        sdpa_kind: str | None = None
+        if not is_vosr:
+            if kind == "cuda":
+                import torch
+
+                if torch.cuda.is_available():
+                    compute_name, _ = _resolve_dtypes(kind, device, precision, model.quantized)
+                else:
+                    compute_name, _ = _dtypes(kind, precision, model.quantized)
+            else:
+                compute_name, _ = _dtypes(kind, precision, model.quantized)
+            sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, compute_name)
         if kind == "mps":
             installed_mac_gb = round(resolved_total_ram / GIB) if resolved_total_ram > 0 else 0
             if installed_mac_gb > 0 and installed_mac_gb < model.min_unified_memory_gb:
@@ -969,6 +1006,21 @@ def preview_photo_plans(
                     )
                 )
                 continue
+            if not is_vosr:
+                smallest_need = _smallest_cuda_plan_need_bytes(model, compute_name, sdpa_kind)
+                if resolved_device_total < smallest_need:
+                    results.append(
+                        _preview_entry(
+                            model.model_id,
+                            admitted=False,
+                            execution_unit=kind,
+                            reason_code="installed_gpu_too_small",
+                            pool="gpu",
+                            required_bytes=smallest_need,
+                            available_bytes=resolved_device_total,
+                        )
+                    )
+                    continue
         if busy_job:
             results.append(
                 _preview_entry(
@@ -1018,16 +1070,6 @@ def preview_photo_plans(
             )
             continue
 
-        if kind == "cuda":
-            import torch
-
-            if torch.cuda.is_available():
-                compute_name, _ = _resolve_dtypes(kind, device, precision, model.quantized)
-            else:
-                compute_name, _ = _dtypes(kind, precision, model.quantized)
-        else:
-            compute_name, _ = _dtypes(kind, precision, model.quantized)
-        sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, compute_name)
         peak = _resident_peak(model, kind)
         plan, need = choose_plan(
             budget,
