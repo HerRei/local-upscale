@@ -19,7 +19,7 @@ in the catalog is a device requirement; admission uses measured available bytes.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 _GIB = 2**30
 
@@ -197,6 +197,21 @@ _STREAM_UPSCALER_WEIGHTS = 217 * _MIB  # same largest convolution
 _STREAM_CONV_SCRATCH = 384 * _MIB  # workspace allowance above bounded convolution bands
 _STREAM_TILE_AREA = 32 * 48
 
+# Native PyTorch Conv3d (cuDNN/MIOpen disabled, used on ROCm gfx906 KVAE decode)
+# materialises a vol2col column buffer of C_in * k_t * k_h * k_w * D_out * H_out * W_out
+# elements. The peak layer in Kandinsky6SRVAE.decoder is up.0.block.0.conv1 (256 -> 16,
+# k=3x3x3) at full 16x output resolution with D_out = max(2, segment_frames - 2).
+# At decode_tile=20 and vae_segment=4 (bf16/fp16), this is 4,246,732,800 B (3.955 GiB),
+# calibrated to Radeon VII's 13.94 GiB peak reserved (RESULTS-rc2b-vii15-17.md).
+GFX906_NATIVE_DECODE_TARGET_BYTES = 10 * _GIB
+_NATIVE_CONV3D_PEAK_IN_CHANNELS = 256
+_NATIVE_CONV3D_KERNEL_TAPS = 27
+_NATIVE_CONV3D_SPATIAL_FACTOR = 16
+_NATIVE_CONV3D_FULL_TILE = (32, 48)
+_NATIVE_CONV3D_DEFAULT_ELEM_BYTES = 2
+_NATIVE_CONV3D_DECODE_TILES: tuple[int, ...] = (20, 18, 16, 14, 12, 10, 8, 6)
+_STREAM_CONV_BAND_COLUMNS_BYTES = 320 * _MIB
+
 # Additional available system RAM required on discrete GPUs (beyond the running process).
 # Streamed plans keep weights memory-mapped (file-backed, reclaimable by the OS) rather than
 # copying or pinning them into anonymous RAM; host_decode_cache holds 1939.1 MiB of causal
@@ -245,10 +260,89 @@ def upscaler_scale(scale: float) -> int:
     return 2 if scale in (2, 2.25) else 4
 
 
-def stage_needs(plan: KVSRPlan, scale: float, device_kind: str) -> dict[str, int]:
+def native_conv3d_vol2col_bytes(
+    piece: int | tuple[int, int],
+    segment_frames: int,
+    *,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
+) -> int:
+    """Peak vol2col column buffer (bytes) for KVAE decoder k3 Conv3d with MIOpen disabled."""
+    if isinstance(piece, tuple):
+        height, width = piece
+    elif piece > 0:
+        height, width = piece, piece
+    else:
+        height, width = _NATIVE_CONV3D_FULL_TILE
+    d_out = max(2, segment_frames - 2)
+    out_h = height * _NATIVE_CONV3D_SPATIAL_FACTOR
+    out_w = width * _NATIVE_CONV3D_SPATIAL_FACTOR
+    return (
+        _NATIVE_CONV3D_PEAK_IN_CHANNELS
+        * _NATIVE_CONV3D_KERNEL_TAPS
+        * d_out
+        * out_h
+        * out_w
+        * element_bytes
+    )
+
+
+def native_conv3d_decode_scratch_bytes(
+    plan: KVSRPlan,
+    *,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
+) -> int:
+    """Additional decode-stage scratch bytes when KVAE decode runs native Conv3d on gfx906."""
+    if plan.stream_blocks:
+        # band_convolutions caps each Conv3d column buffer to CONV_BAND_COLUMNS_BYTES.
+        return _STREAM_CONV_BAND_COLUMNS_BYTES
+    segment_frames = min(plan.window, plan.vae_segment + 1)
+    return native_conv3d_vol2col_bytes(
+        plan.decode_piece, segment_frames, element_bytes=element_bytes
+    )
+
+
+def next_smaller_native_decode_tile(
+    piece: int | tuple[int, int],
+    *,
+    tile_hw: tuple[int, int] | None = None,
+) -> int | None:
+    """Next strictly smaller decode tile for a gfx906 native-Conv3d OOM retry, or None."""
+    if isinstance(piece, tuple):
+        current = piece[0]
+    elif piece > 0:
+        current = piece
+    else:
+        limit = min(tile_hw) if tile_hw is not None else min(_NATIVE_CONV3D_FULL_TILE)
+        for candidate in _NATIVE_CONV3D_DECODE_TILES:
+            if candidate < limit and candidate <= 14:
+                return candidate
+        return None
+    smaller = [candidate for candidate in _NATIVE_CONV3D_DECODE_TILES if candidate < current]
+    if not smaller:
+        return None
+    target_area = 0.65 * current * current
+    for candidate in smaller:
+        if candidate * candidate <= target_area:
+            return candidate
+    return smaller[0]
+
+
+def stage_needs(
+    plan: KVSRPlan,
+    scale: float,
+    device_kind: str,
+    *,
+    native_conv3d_decode: bool = False,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
+) -> dict[str, int]:
     """Bytes each stage holds at its peak: its weights and its tensors."""
     if plan.stream_blocks:
-        return _stream_stage_needs(plan, scale)
+        stages = _stream_stage_needs(plan, scale)
+        if native_conv3d_decode and device_kind == "cuda":
+            stages["decode"] += native_conv3d_decode_scratch_bytes(
+                plan, element_bytes=element_bytes
+            )
+        return stages
     latent_frames = (plan.window + 3) // 4
     segment_frames = min(plan.window, plan.vae_segment + 1)
     piece = plan.decode_tile
@@ -260,6 +354,8 @@ def stage_needs(plan: KVSRPlan, scale: float, device_kind: str) -> dict[str, int
         area = max(0.25, min(1.0, ((piece or 48) / DECODE_TILE_REF) ** 2))
         decode = DECODE_WORKSPACE * area * (0.75 + 0.25 * segment_frames / 5)
         decode += DECODE_TILE_ALLOC * area
+        if native_conv3d_decode:
+            decode += native_conv3d_decode_scratch_bytes(plan, element_bytes=element_bytes)
     tensors = {
         "encode": int(ENCODE_WORKSPACE * (0.7 + 0.3 * segment_frames / 5)),
         "refine": int(REFINE_WORKSPACE * (0.6 + 0.4 * latent_frames / 5))
@@ -276,10 +372,22 @@ def stage_needs(plan: KVSRPlan, scale: float, device_kind: str) -> dict[str, int
 
 
 def plan_need_bytes(
-    plan: KVSRPlan, device_kind: str, scale: float, *, encode_extra: int = 0
+    plan: KVSRPlan,
+    device_kind: str,
+    scale: float,
+    *,
+    encode_extra: int = 0,
+    native_conv3d_decode: bool = False,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
 ) -> int:
     """The memory a plan needs at its peak on ``device_kind`` for a ``scale`` job."""
-    stages = stage_needs(plan, scale, device_kind)
+    stages = stage_needs(
+        plan,
+        scale,
+        device_kind,
+        native_conv3d_decode=native_conv3d_decode,
+        element_bytes=element_bytes,
+    )
     if plan.stream_blocks:
         if not plan.tiled_encode:
             stages["encode"] += encode_extra
@@ -299,6 +407,51 @@ def plan_need_bytes(
     if device_kind == "cuda":
         return int(need * DISCRETE_OVERHEAD) + (0 if plan.tiled_encode else encode_extra)
     return need + MAC_HOST_BYTES + (0 if plan.tiled_encode else encode_extra)
+
+
+def choose_native_decode_tile(
+    plan: KVSRPlan,
+    scale: float,
+    free_bytes: int,
+    *,
+    target_bytes: int = GFX906_NATIVE_DECODE_TARGET_BYTES,
+    encode_extra: int = 0,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
+) -> KVSRPlan | None:
+    """Return ``plan`` with the largest decode tile whose native-Conv3d peak fits
+    ``min(free_bytes, target_bytes)``, or ``None`` when no candidate tile fits."""
+    limit = min(free_bytes, target_bytes)
+    if plan.stream_blocks:
+        need = plan_need_bytes(
+            plan,
+            "cuda",
+            scale,
+            encode_extra=encode_extra,
+            native_conv3d_decode=True,
+            element_bytes=element_bytes,
+        )
+        return plan if need <= limit else None
+    max_tile = plan.decode_tile if plan.decode_tile > 0 else _NATIVE_CONV3D_DECODE_TILES[0]
+    candidates = [tile for tile in _NATIVE_CONV3D_DECODE_TILES if tile <= max_tile]
+    if plan.decode_tile > 0 and plan.decode_tile not in candidates:
+        candidates = [plan.decode_tile, *candidates]
+    for tile in candidates:
+        candidate = (
+            plan
+            if (tile == plan.decode_tile and not plan.decode_short_side)
+            else replace(plan, decode_tile=tile, decode_short_side=0)
+        )
+        need = plan_need_bytes(
+            candidate,
+            "cuda",
+            scale,
+            encode_extra=encode_extra,
+            native_conv3d_decode=True,
+            element_bytes=element_bytes,
+        )
+        if need <= limit:
+            return candidate
+    return None
 
 
 def plan_host_need_bytes(plan: KVSRPlan, device_kind: str, scale: float) -> int:
@@ -321,6 +474,53 @@ def plan_host_need_bytes(plan: KVSRPlan, device_kind: str, scale: float) -> int:
     return base
 
 
+def _adapt_for_native_budget(
+    plan: KVSRPlan,
+    scale: float,
+    limit: int,
+    *,
+    encode_extra: int,
+    element_bytes: int,
+) -> tuple[KVSRPlan, int]:
+    if not plan.stream_blocks and plan.decode_tile > 0:
+        adapted = choose_native_decode_tile(
+            plan,
+            scale,
+            limit,
+            target_bytes=limit,
+            encode_extra=encode_extra,
+            element_bytes=element_bytes,
+        )
+        if adapted is not None:
+            need = plan_need_bytes(
+                adapted,
+                "cuda",
+                scale,
+                encode_extra=encode_extra,
+                native_conv3d_decode=True,
+                element_bytes=element_bytes,
+            )
+            return adapted, need
+        smallest = replace(plan, decode_tile=_NATIVE_CONV3D_DECODE_TILES[-1], decode_short_side=0)
+        return smallest, plan_need_bytes(
+            smallest,
+            "cuda",
+            scale,
+            encode_extra=encode_extra,
+            native_conv3d_decode=True,
+            element_bytes=element_bytes,
+        )
+    need = plan_need_bytes(
+        plan,
+        "cuda",
+        scale,
+        encode_extra=encode_extra,
+        native_conv3d_decode=True,
+        element_bytes=element_bytes,
+    )
+    return plan, need
+
+
 def smallest_host_plan(
     free_bytes: int,
     device_kind: str,
@@ -328,13 +528,26 @@ def smallest_host_plan(
     ladder: tuple[KVSRPlan, ...] | None = None,
     *,
     encode_extra: int = 0,
+    native_conv3d_decode: bool = False,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
 ) -> tuple[KVSRPlan, int] | None:
     """Among plans that fit ``free_bytes``, the one needing the least system RAM, or None."""
-    fitting = [
-        plan
-        for plan in (ladder or LADDERS[device_kind])
-        if plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra) <= free_bytes
-    ]
+    steps = ladder or LADDERS[device_kind]
+    fitting: list[KVSRPlan] = []
+    for plan in steps:
+        if native_conv3d_decode and device_kind == "cuda":
+            candidate, need = _adapt_for_native_budget(
+                plan,
+                scale,
+                free_bytes,
+                encode_extra=encode_extra,
+                element_bytes=element_bytes,
+            )
+        else:
+            candidate = plan
+            need = plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra)
+        if need <= free_bytes:
+            fitting.append(candidate)
     if not fitting:
         return None
     best = min(fitting, key=lambda p: plan_host_need_bytes(p, device_kind, scale))
@@ -349,24 +562,52 @@ def choose_plan(
     *,
     encode_extra: int = 0,
     host_free_bytes: int | None = None,
+    native_conv3d_decode: bool = False,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
 ) -> tuple[KVSRPlan | None, int]:
     """The first plan of the ladder that fits ``free_bytes`` (and ``host_free_bytes`` on
     discrete GPUs) and its graphics-memory need, or ``(None, need of the smallest VRAM plan)``."""
     steps = ladder or LADDERS[device_kind]
+    if not (native_conv3d_decode and device_kind == "cuda"):
+        smallest_need = 0
+        for plan in steps:
+            need = plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra)
+            if smallest_need == 0 or need < smallest_need:
+                smallest_need = need
+            if free_bytes < need or (device_kind == "mps" and need > MAC_BUDGET_BYTES):
+                continue
+            if (
+                host_free_bytes is not None
+                and device_kind != "mps"
+                and plan_host_need_bytes(plan, device_kind, scale) > host_free_bytes
+            ):
+                continue
+            return plan, need
+        return None, smallest_need
+
+    limits = [min(free_bytes, GFX906_NATIVE_DECODE_TARGET_BYTES)]
+    if free_bytes > GFX906_NATIVE_DECODE_TARGET_BYTES:
+        limits.append(free_bytes)
     smallest_need = 0
-    for plan in steps:
-        need = plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra)
-        if smallest_need == 0 or need < smallest_need:
-            smallest_need = need
-        if free_bytes < need or (device_kind == "mps" and need > MAC_BUDGET_BYTES):
-            continue
-        if (
-            host_free_bytes is not None
-            and device_kind != "mps"
-            and plan_host_need_bytes(plan, device_kind, scale) > host_free_bytes
-        ):
-            continue
-        return plan, need
+    for limit in limits:
+        for plan in steps:
+            candidate, need = _adapt_for_native_budget(
+                plan,
+                scale,
+                limit,
+                encode_extra=encode_extra,
+                element_bytes=element_bytes,
+            )
+            if smallest_need == 0 or need < smallest_need:
+                smallest_need = need
+            if limit < need:
+                continue
+            if (
+                host_free_bytes is not None
+                and plan_host_need_bytes(candidate, device_kind, scale) > host_free_bytes
+            ):
+                continue
+            return candidate, need
     return None, smallest_need
 
 
@@ -378,13 +619,30 @@ def next_smaller_plan(
     allow_storage_change: bool = True,
     ladder: tuple[KVSRPlan, ...] | None = None,
     host_free_bytes: int | None = None,
+    native_conv3d_decode: bool = False,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
 ) -> KVSRPlan | None:
     """The next plan on ``device_kind`` with strictly smaller graphics-memory need than
     ``plan``, or None when ``plan`` is already the smallest executable plan."""
     steps = ladder or LADDERS[device_kind]
-    current = plan_need_bytes(plan, device_kind, scale)
+    current = plan_need_bytes(
+        plan,
+        device_kind,
+        scale,
+        native_conv3d_decode=native_conv3d_decode,
+        element_bytes=element_bytes,
+    )
     candidates = tuple(
-        step for step in steps if plan_need_bytes(step, device_kind, scale) < current
+        step
+        for step in steps
+        if plan_need_bytes(
+            step,
+            device_kind,
+            scale,
+            native_conv3d_decode=native_conv3d_decode,
+            element_bytes=element_bytes,
+        )
+        < current
     )
     for candidate in candidates:
         if not allow_storage_change and (candidate.staged, candidate.offload) != (
@@ -399,6 +657,10 @@ def next_smaller_plan(
         ):
             continue
         return candidate
+    if native_conv3d_decode and device_kind == "cuda" and not plan.stream_blocks:
+        smaller_tile = next_smaller_native_decode_tile(plan.decode_piece)
+        if smaller_tile is not None:
+            return replace(plan, decode_tile=smaller_tile, decode_short_side=0)
     return None
 
 
@@ -431,9 +693,20 @@ def refusal(
     scale: float,
     *,
     plan: KVSRPlan | None = None,
+    native_conv3d_decode: bool = False,
+    element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
 ) -> str:
     memory = "graphics memory" if device_kind == "cuda" else "memory"
-    smallest = min(LADDERS[device_kind], key=lambda p: plan_need_bytes(p, device_kind, scale))
+    smallest = min(
+        LADDERS[device_kind],
+        key=lambda p: plan_need_bytes(
+            p,
+            device_kind,
+            scale,
+            native_conv3d_decode=native_conv3d_decode,
+            element_bytes=element_bytes,
+        ),
+    )
     requested = plan or smallest
     label = f"the {plan.name} plan" if plan else "its smallest plan"
     return (

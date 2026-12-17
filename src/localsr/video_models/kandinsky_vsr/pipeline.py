@@ -21,6 +21,7 @@ the KVAE and blended with Hann windows. LocalSR changes how, not what (NOTICE.md
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import threading
@@ -35,10 +36,15 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from localsr.core.memory_errors import is_out_of_memory
+from localsr.core.rocm_env import is_rocm_gfx906
 from localsr.image_models.kandinsky_sr.engine import Q8_BLOCK, Q8_BLOCK_BYTES, Q8Linear, _assign
 from localsr.video_models.flashvsr.engine import _axis_feather_weights, compute_axis_starts
 
 from .lowmem import band_convolutions, host_causal_padding, stream_dit, stream_layer_weights
+from .plans import next_smaller_native_decode_tile
+
+logger = logging.getLogger(__name__)
 
 GGUF_ARCHITECTURE = "kandinsky-vsr"
 # The checkpoint is distilled for exactly two PiFlow steps; Diffusers' pipeline defaults to 4.
@@ -462,6 +468,24 @@ def encode_latents(vae: nn.Module, video: torch.Tensor, segment: int) -> torch.T
     return DiagonalGaussianDistribution(moments).mode() * vae.config.scaling_factor
 
 
+@contextmanager
+def native_conv3d_decode_context(device: torch.device) -> Iterator[None]:
+    """Disable MIOpen around KVAE Conv3d decode on ROCm gfx906 only.
+
+    On gfx906, MIOpen routes KVAE Conv3d shapes to a naive fallback kernel (~99.5% of
+    decode time). PyTorch's native vol2col + rocBLAS path is ~11.8x faster at matching
+    quality, while all other GPUs keep their existing backend untouched.
+    """
+    if (
+        not is_rocm_gfx906(device.type, device.index, torch_module=torch)
+        or not torch.backends.cudnn.enabled
+    ):
+        yield
+        return
+    with torch.backends.cudnn.flags(enabled=False):
+        yield
+
+
 def decode_latents(vae: nn.Module, latents: torch.Tensor, segment: int) -> torch.Tensor:
     """Decode causal segments, moving pixels to the host as each segment finishes."""
     if segment < 4 or segment % 4:
@@ -477,7 +501,8 @@ def decode_latents(vae: nn.Module, latents: torch.Tensor, segment: int) -> torch
         if (count - 1) % latent_segment:
             lengths.append((count - 1) % latent_segment)
         lengths[0] += 1
-    parts = [vae.decoder(part, cache).cpu() for part in torch.split(z, lengths, dim=2)]
+    with native_conv3d_decode_context(z.device):
+        parts = [vae.decoder(part, cache).cpu() for part in torch.split(z, lengths, dim=2)]
     # Release causal convolution caches (which may sit in host RAM) before FP32 conversion.
     del cache
     video = torch.cat(parts, dim=2)
@@ -1804,17 +1829,45 @@ def decode_window(
             ((pixels + 1) * 127.5).round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1).numpy()
         )
 
-    for index, (top, left) in enumerate(tiles):
-        tick("decoding", index, len(tiles))
-        if top * scale > band.top:
-            hand_over(top * scale)
-        decoded = decode_tiled(vae, refined[index].to(device), segment, decode_tile)[0].permute(
-            1, 0, 2, 3
-        )
-        refined[index] = None
-        decoded.mul_(hann)
-        band.add(top * scale, left * scale, decoded)
-        del decoded
+    gfx906_native = is_rocm_gfx906(device.type, device.index, torch_module=torch)
+    active_decode_tile = decode_tile
+    oom_retried = False
+    with native_conv3d_decode_context(device):
+        for index, (top, left) in enumerate(tiles):
+            tick("decoding", index, len(tiles))
+            if top * scale > band.top:
+                hand_over(top * scale)
+            tile_latents = refined[index]
+            try:
+                decoded = decode_tiled(vae, tile_latents.to(device), segment, active_decode_tile)[
+                    0
+                ].permute(1, 0, 2, 3)
+            except (RuntimeError, MemoryError) as error:
+                if not gfx906_native or oom_retried or not is_out_of_memory(error):
+                    raise
+                smaller = next_smaller_native_decode_tile(
+                    active_decode_tile, tile_hw=tile_latents.shape[-2:]
+                )
+                if smaller is None:
+                    raise
+                error = error.with_traceback(None)
+                release_cached(device)
+                logger.warning(
+                    "Kandinsky VSR 2.0 native Conv3d decode on gfx906 ran out of graphics "
+                    "memory at decode_tile=%s; retrying once with decode_tile=%d "
+                    "(MIOpen remains disabled).",
+                    active_decode_tile,
+                    smaller,
+                )
+                active_decode_tile = smaller
+                oom_retried = True
+                decoded = decode_tiled(vae, tile_latents.to(device), segment, active_decode_tile)[
+                    0
+                ].permute(1, 0, 2, 3)
+            refined[index] = None
+            decoded.mul_(hann)
+            band.add(top * scale, left * scale, decoded)
+            del decoded
     hand_over(band.top + base_h)
     tick("decoding", len(tiles), len(tiles))
     return output

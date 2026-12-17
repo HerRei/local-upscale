@@ -20,6 +20,7 @@ import torch
 from PIL import Image
 
 from localsr.core.memory_errors import is_out_of_memory
+from localsr.core.rocm_env import is_rocm_gfx906
 from localsr.core.video_engines import TemporalEngineUnavailable
 from localsr.video_models.flashvsr.engine import _to_output
 
@@ -218,6 +219,10 @@ class KandinskyVSREngine:
         self.device = resolve_device(device)
         self.dtype = compute_dtype(self.device, precision)
         self.kind = "mps" if self.device.type == "mps" else "cuda"
+        self._native_conv3d_decode = is_rocm_gfx906(
+            self.device.type, self.device.index, torch_module=torch
+        )
+        self._element_bytes = self.dtype.itemsize
         if self.kind == "mps" and model_scale == 4:
             raise TemporalEngineUnavailable(MAC_SCALE_ERROR)
         self.paths = files or bundle_paths(Path(bundle_dir), model_id)
@@ -232,19 +237,27 @@ class KandinskyVSREngine:
         self.models = None
         free, where = self._free()
         host_free = self._host_free()
+        plan_opts = {
+            "native_conv3d_decode": self._native_conv3d_decode,
+            "element_bytes": self._element_bytes,
+        }
         if plan is None:
-            plan, need = choose_plan(free, self.kind, model_scale, host_free_bytes=host_free)
+            plan, need = choose_plan(
+                free, self.kind, model_scale, host_free_bytes=host_free, **plan_opts
+            )
             if plan is None:
                 if host_free is not None and self.kind != "mps":
-                    host_fit = smallest_host_plan(free, self.kind, model_scale)
+                    host_fit = smallest_host_plan(free, self.kind, model_scale, **plan_opts)
                     if host_fit is not None:
                         raise TemporalEngineUnavailable(
                             host_refusal(host_free, host_fit[1], model_scale, plan=host_fit[0])
                         )
-                raise TemporalEngineUnavailable(refusal(free, need, self.kind, where, model_scale))
-        elif (need := plan_need_bytes(plan, self.kind, model_scale)) > free:
+                raise TemporalEngineUnavailable(
+                    refusal(free, need, self.kind, where, model_scale, **plan_opts)
+                )
+        elif (need := plan_need_bytes(plan, self.kind, model_scale, **plan_opts)) > free:
             raise TemporalEngineUnavailable(
-                refusal(free, need, self.kind, where, model_scale, plan=plan)
+                refusal(free, need, self.kind, where, model_scale, plan=plan, **plan_opts)
             )
         elif (
             host_free is not None
@@ -271,6 +284,10 @@ class KandinskyVSREngine:
         engine = cls.__new__(cls)
         engine.device, engine.dtype = models.device, models.dtype
         engine.kind = "mps" if models.device.type == "mps" else "cuda"
+        engine._native_conv3d_decode = is_rocm_gfx906(
+            models.device.type, models.device.index, torch_module=torch
+        )
+        engine._element_bytes = models.dtype.itemsize
         engine.paths = None
         engine._free_bytes = None
         engine._host_free_bytes = None
@@ -385,7 +402,13 @@ class KandinskyVSREngine:
         available = free if self._free_bytes is not None else free + device_bytes(self.models)
         if self.kind == "mps":
             available = max(0, min(available, MAC_BUDGET_BYTES) - host_extra)
-        current_need = plan_need_bytes(self.plan, self.kind, scale, encode_extra=encode_extra)
+        plan_opts = {
+            "native_conv3d_decode": self._native_conv3d_decode,
+            "element_bytes": self._element_bytes,
+        }
+        current_need = plan_need_bytes(
+            self.plan, self.kind, scale, encode_extra=encode_extra, **plan_opts
+        )
         current_host_need = plan_host_need_bytes(self.plan, self.kind, scale)
         if current_need <= available and (
             host_free is None or self.kind == "mps" or current_host_need <= host_free
@@ -393,22 +416,31 @@ class KandinskyVSREngine:
             self._cap_mps(available, host_extra)
             return
         ladder = LADDERS[self.kind]
-        below = ladder[ladder.index(self.plan) :] if self.plan in ladder else ladder
+        names = [step.name for step in ladder]
+        below = ladder[names.index(self.plan.name) :] if self.plan.name in names else ladder
         if encode_extra and not self.plan.staged:
             below = tuple(plan for plan in below if plan.staged)
         plan, need = choose_plan(
-            available, self.kind, scale, below, encode_extra=encode_extra, host_free_bytes=host_free
+            available,
+            self.kind,
+            scale,
+            below,
+            encode_extra=encode_extra,
+            host_free_bytes=host_free,
+            **plan_opts,
         )
         if plan is None:
             if host_free is not None and self.kind != "mps":
                 host_fit = smallest_host_plan(
-                    available, self.kind, scale, below, encode_extra=encode_extra
+                    available, self.kind, scale, below, encode_extra=encode_extra, **plan_opts
                 )
                 if host_fit is not None:
                     raise TemporalEngineUnavailable(
                         host_refusal(host_free, host_fit[1], scale, plan=host_fit[0])
                     )
-            raise TemporalEngineUnavailable(refusal(available, need, self.kind, where, scale))
+            raise TemporalEngineUnavailable(
+                refusal(available, need, self.kind, where, scale, **plan_opts)
+            )
         models = self.models
         if (plan.staged, plan.offload, plan.stream_blocks) != (
             self.plan.staged,
@@ -458,6 +490,8 @@ class KandinskyVSREngine:
             allow_storage_change=self.paths is not None,
             ladder=LADDERS[self.kind],
             host_free_bytes=self._host_free(),
+            native_conv3d_decode=self._native_conv3d_decode,
+            element_bytes=self._element_bytes,
         )
         if next_plan is None:
             return False
