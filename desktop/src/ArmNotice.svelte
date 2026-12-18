@@ -7,6 +7,8 @@
 
   const ARM_LABS_SEEN_KEY = 'localsr.arm-labs-notice.seen';
   const ARM_EMULATED_DISMISSED_KEY = 'localsr.arm-emulated-dismissed-version';
+  // Flip to true once windows-arm64-qnn leaves withheld_targets in ci/tauri-targets.json.
+  const ARM_BUILD_PUBLISHED: boolean = false;
 
   export let build: AppSnapshot['build'] = undefined;
   export let capabilities: CapabilityInfo;
@@ -35,7 +37,7 @@
   let linkError: unknown = null;
 
   $: isArmLabs = Boolean(build?.labs && build?.arch === 'arm64');
-  $: isEmulated = Boolean(build?.emulated && !isArmLabs);
+  $: isEmulated = Boolean(ARM_BUILD_PUBLISHED && build?.emulated && !isArmLabs);
   $: showLabs = isArmLabs && !labsDismissed;
   $: showEmulated = isEmulated && !(appVersion && emulatedDismissedVersion === appVersion);
 

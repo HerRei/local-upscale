@@ -178,7 +178,6 @@ UPDATE_TARGETS = {
     "windows-x86_64-cuda": "windows-x86_64-cuda-native",
     "windows-x86_64-cpu": "windows-x86_64-cpu-native",
     "windows-x86_64-directml": "windows-x86_64-directml-native",
-    "windows-arm64-qnn": "windows-aarch64-qnn-native",
     "linux-x86_64-cpu": "linux-x86_64-cpu-native",
     "linux-x86_64-cpu-deb": "linux-x86_64-cpu-deb",
     "linux-x86_64-cuda": "linux-x86_64-cuda-native",
@@ -231,6 +230,8 @@ def test_ci_build_identity_uses_the_production_key_and_a_content_engine_id() -> 
         release_targets.update_environment("linux-x86_64-rocm", "HEAD")
     with pytest.raises(ValueError, match="unknown release target"):
         release_targets.update_environment("linux-x86_64-xpu", COMMIT)
+    with pytest.raises(ValueError, match="unknown release target"):
+        release_targets.update_environment("windows-arm64-qnn", COMMIT)
 
 
 def test_update_env_cli_writes_github_env_lines() -> None:
@@ -1238,7 +1239,7 @@ def test_feed_contract_cli(tmp_path: Path) -> None:
     ]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
-    assert "8 update targets and their signatures" in result.stdout
+    assert "7 update targets and their signatures" in result.stdout
     for changed in (command[:-1] + ["1.2.4-beta"], command[:4] + command[-2:]):
         result = subprocess.run(changed, capture_output=True, text=True, check=False)
         assert result.returncode != 0

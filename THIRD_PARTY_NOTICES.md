@@ -65,11 +65,17 @@ notice, not a replacement for their license texts.
   ships its own third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML
   1.24.4 and Torch 2.15.0 CPU for loading and conversion. The provider DLLs
   keep their shipped terms, and the license and notice files are included in the frozen worker.
-- **Windows ARM64 Snapdragon (QNN) Labs engine** — ONNX 1.23.2 (Apache-2.0), ONNX Runtime
-  1.31.1 (MIT), Torch 2.13.0 CPU, and `onnxruntime-qnn` 2.9.0 (Qualcomm Technologies, Inc., MIT
-  License, <https://github.com/onnxruntime/onnxruntime-qnn/releases/tag/v2.9.0>). The QNN plugin
-  carries its bundled Hexagon HTP runtime libraries and retains its shipped license and notice
-  files inside the frozen worker.
+- **Windows ARM64 Snapdragon (QNN) Labs engine (not shipped in 0.8.0; withheld)** — Kept in
+  source and `requirements/locks/windows-arm64-qnn.txt` only; no Windows ARM64 package is
+  distributed in 0.8.0 (see `ci/tauri-targets.json` `withheld_targets` and
+  `docs/licensing-media.md`). The lock pins ONNX 1.23.2 (Apache-2.0), ONNX Runtime 1.31.1
+  (MIT), Torch 2.13.0 CPU (whose `win_arm64` wheel also carries Arm Performance Libraries,
+  `armpl_lp64.dll`, without a license file in the wheel), and `onnxruntime-qnn` 2.9.0
+  (<https://github.com/onnxruntime/onnxruntime-qnn/releases/tag/v2.9.0>), where the plugin
+  wrapper is MIT (`LICENSE`) while the bundled Hexagon HTP and QNN runtime libraries are under
+  Qualcomm's proprietary QTI AI Stack License (`Qualcomm_LICENSE.pdf`: terminable at will,
+  distributor indemnity, no reverse engineering). Neither proprietary runtime is covered by
+  `LICENSE-EXCEPTIONS`.
 - **Intel GPUs and NPUs through OpenVINO** (every Windows and Linux edition) —
   `onnxruntime-ep-openvino` 1.8.1 is MIT and carries its own OpenVINO runtime (Apache-2.0),
   oneTBB (Apache-2.0) and hwloc 2.9.3 (BSD-3-Clause, reproduced below). Its
@@ -116,8 +122,9 @@ notice, not a replacement for their license texts.
 - **Linux AppImage media playback** — WebKitGTK plays media through GStreamer. Only the plugins
   listed in `scripts/build_tauri_preview.py` (`LINUX_GSTREAMER_PLUGIN_ALLOWLIST`) are distributed;
   the GStreamer libav, x264, openh264 and AAC plugins and their host FFmpeg libraries are removed.
-- **RAW images** — rawpy is MIT; the bundled LibRaw (0.22.2 via rawpy 0.28.0 on macOS arm64 and
-  Windows ARM64; 0.22.1 via rawpy 0.27.1 on Linux x86_64 and Windows x86_64) is provided under
+- **RAW images** — rawpy is MIT; the bundled LibRaw (0.22.2 via rawpy 0.28.0 on macOS arm64,
+  and in the withheld Windows ARM64 lock; 0.22.1 via rawpy 0.27.1 on Linux x86_64 and Windows
+  x86_64) is provided under
   LGPL-2.1-or-later. The macOS runtime also uses libjpeg-turbo, JasPer and
   LittleCMS under their retained upstream terms. The optional LibRaw GPL
   demosaic packs are disabled. Matching rawpy/LibRaw source accompanies each
