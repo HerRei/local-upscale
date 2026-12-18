@@ -29,13 +29,21 @@
   import { fixLabel } from './lib/modelCopy';
   import { paintedSteps, shownFit } from './lib/fixRows';
   import { chooseFixModel, mayBeUnstable } from './lib/fixStages';
-  import { bundlePickerOptions, editModelPickerOptions, pickerOptions } from './lib/modelPicker';
+  import {
+    bundlePickerOptions,
+    editFamilySize,
+    editModelPickerOptions,
+    editSizeChoosable,
+    editSizeLabel,
+    editSizePickerOptions,
+    pickerOptions,
+    type EditPickContext,
+  } from './lib/modelPicker';
   import { editHint } from './lib/editKind';
   import {
     editExpert,
     editExpertChanges,
     editFamilyLabel,
-    editFitFor,
     editFitLabel,
     editRecommendedSize,
     editRunsQuick,
@@ -126,7 +134,7 @@
   import { examplesFor } from './lib/promptExamples';
   import { detectPlatform } from './lib/platform';
   import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
-  import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
+  import type { EditModel, InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
   import {
     hidesVideoSteps,
     keepsSteps,
@@ -1150,20 +1158,39 @@
   }
   let editPickerOpen = false;
   $: if (editPickerOpen && checkEditMemory) checkEditMemory();
+  // The Edit model and Size lists judge a size the same way: the worker's answer when it has
+  // one, else the estimate, so nothing is disabled or moves while the memory check runs.
+  let editPickContext: EditPickContext;
+  $: editPickContext = {
+    snapshot,
+    device: editingDevice,
+    previews: editPreviews,
+    quickFor: (model) =>
+      editRunsQuick(settings, model, snapshot.edit.addons, snapshot.engine?.features ?? []),
+  };
+  $: editChosenId = editModel?.model_id ?? settings.edit_model_id ?? '';
+  /** Choose this exact size (the Size list, or a hint naming one size). */
   function chooseEditModel(modelId: string): void {
     if (settingsLocked) return;
     const model = snapshot.edit.models.find((candidate) => candidate.model_id === modelId);
-    if (
-      !model ||
-      isComingSoon(model) ||
-      (editPreviews
-        ? !editPreviews.some((entry) => entry.model_id === modelId && entry.plan)
-        : editFitFor(model, snapshot.capabilities, editingDevice) === 'too_heavy')
-    ) {
-      return;
-    }
+    if (!model || !editSizeChoosable(model, editPickContext, $t)) return;
     updateSettings({ edit_model_id: model.model_id, edit_steps: 0 });
   }
+  /** Choose a family from the Edit model list: the size its entry names. */
+  function chooseEditFamily(modelId: string): void {
+    const family = snapshot.edit.models.find((candidate) => candidate.model_id === modelId)?.family;
+    const size = family ? editFamilySize(family, editChosenId, editPickContext, $t) : undefined;
+    if (size) chooseEditModel(size.model_id);
+  }
+  let editSizeOpen = false;
+  // The Size row follows the model the plan shows, so it stays put while a new choice's plan
+  // is on its way (GUI check 18 Dec, item 4).
+  $: editSizeOptionsFor = (model: EditModel | undefined): PickerOption[] =>
+    model && model.model_id !== '__custom__'
+      ? editSizePickerOptions(model.family, model.model_id, editPickContext, $t)
+      : [];
+  $: editSizeOptions = editSizeOptionsFor(editModel);
+  $: if (settingsLocked || !editSizeOptions.length) editSizeOpen = false;
   $: presetUpscalers = (['quick', 'best'] as const).map((quality) =>
     upscalerListed && settings.task
       ? choosePresetModel(
@@ -1256,10 +1283,8 @@
       ? available(photoBundleList).length
       : available(upscalerModels).length;
   $: editPickerOptions = editModelPickerOptions(
-    snapshot.edit.models,
-    settings.edit_model_id === '__custom__' ? '__custom__' : (editModel?.model_id ?? ''),
-    snapshot.capabilities,
-    editingDevice,
+    editPickContext,
+    settings.edit_model_id === '__custom__' ? '__custom__' : editChosenId,
     settings.edit_model_id === '__custom__' && snapshot.edit.custom_model
       ? {
           id: '__custom__',
@@ -1267,7 +1292,6 @@
           line: $t('modelLibrary.own.label'),
         }
       : undefined,
-    editPreviews,
     $t,
   );
   $: editModelCount = available(snapshot.edit.models).length;
@@ -3117,13 +3141,25 @@
                       : editFit !== 'unknown' && editFit !== 'runs'
                         ? editFitLabel(editFit, $t)
                         : ''}
-                {@const baseMeta = stage.editModel
-                  ? `${editVariantName(stage.editModel, $t)}${fitText ? ` · ${fitText}` : ''}`
+                {@const sizeOptions =
+                  stage.kind === 'edit' && stage.role === 'primary'
+                    ? editSizeOptionsFor(stage.editModel)
+                    : []}
+                {@const sizeRow = Boolean(stage.editModel && sizeOptions.length)}
+                {@const baseParts = stage.editModel
+                  ? [sizeRow ? '' : editVariantName(stage.editModel, $t), fitText].filter(Boolean)
+                  : []}
+                {@const meta = stage.editModel
+                  ? [
+                      ...baseParts,
+                      expertChanges.length ? $t('enhance.panel.edit.expertSettings') : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                   : ''}
-                {@const meta = baseMeta
-                  ? `${baseMeta}${expertChanges.length ? ` · ${$t('enhance.panel.edit.expertSettings')}` : ''}`
+                {@const metaTitle = stage.editModel
+                  ? [...baseParts, ...expertChanges].join(' · ')
                   : ''}
-                {@const metaTitle = baseMeta ? [baseMeta, ...expertChanges].join(' · ') : ''}
                 <div class="plan-row edit-model-row" role="listitem">
                   <span class="stage">{stage.label}</span>
                   {#if stage.editModel}
@@ -3171,7 +3207,7 @@
                             openLibrary('edit');
                           }}
                           choose={(modelId) => {
-                            chooseEditModel(modelId);
+                            chooseEditFamily(modelId);
                             close(true);
                           }}
                         />
@@ -3186,6 +3222,61 @@
                       <span class="state" class:warn={stage.needsFile}>
                         {stage.needsFile && !stage.installed ? $t('recipes.step.needsFile') : ''}
                       </span>
+                    </div>
+                  {/if}
+                  {#if sizeRow && stage.editModel}
+                    {@const sizeValue = editSizeLabel(stage.editModel, $t)}
+                    <span class="stage edit-size-key">
+                      <span>{$t('enhance.panel.edit.size')}</span><HelpTip
+                        label={$t('enhance.panel.edit.size')}
+                        text={$t('modelSizes.tip')}
+                      />
+                    </span>
+                    <div class="upscale-model-control edit-size-control">
+                      <Popover
+                        label={$t('enhance.panel.edit.sizeOptionsAria')}
+                        bind:open={editSizeOpen}
+                        width={308}
+                        triggerClass="fix-value edit-model-trigger edit-size-trigger"
+                        triggerLabel={$t('enhance.panel.edit.sizeTriggerAria', {
+                          value: sizeValue,
+                        })}
+                        triggerTitle={settingsLocked ? lockedTitle : sizeValue}
+                        disabled={settingsLocked}
+                        let:close
+                      >
+                        <svelte:fragment slot="trigger">
+                          <span class="upscale-model-name">
+                            <span class="upscale-model-name-text">{sizeValue}</span>
+                          </span><svg
+                            class="pop-chevron"
+                            aria-hidden="true"
+                            xmlns="http://www.w3.org/2000/svg"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.25"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <path d="m6 9 6 6 6-6" />
+                          </svg>
+                        </svelte:fragment>
+                        <div class="fix-pop-head">{$t('enhance.panel.edit.size')}</div>
+                        <ModelPicker
+                          compact
+                          showHead={false}
+                          options={sizeOptions}
+                          menuName={$t('enhance.panel.edit.size')}
+                          disabled={settingsLocked}
+                          choose={(modelId) => {
+                            chooseEditModel(modelId);
+                            close(true);
+                          }}
+                        />
+                      </Popover>
                     </div>
                   {/if}
                   {#if meta || stage.custom !== undefined}<p
@@ -3929,6 +4020,17 @@
   .edit-model-row .plan-note {
     padding-left: var(--space-3);
     grid-column: 2 / -1;
+  }
+  /* The Size row sits in the Edit stage's row, right under its Model. */
+  .edit-size-key {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+    margin-top: var(--space-1);
+  }
+  .edit-size-control {
+    margin-top: var(--space-1);
   }
   .edit-model-row .edit-kind-hint {
     display: flex;

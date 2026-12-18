@@ -180,7 +180,8 @@ test.describe('Edit Expert settings', () => {
     await page.locator('#edit-expert-reset').click();
     await expect(page.locator('.expert-editor')).toBeVisible();
     await expect(page.locator('#edit-expert-reset')).toBeDisabled();
-    await expect(page.locator('.plan-note')).not.toContainText('Expert settings');
+    // The size word is in the Size row, so with nothing else to say the Model line has no note.
+    await expect(page.locator('.edit-model-row')).not.toContainText('Expert settings');
     saved = (await hostCalls(page, 'save_settings')).at(-1)?.args as {
       settings: Record<string, unknown>;
     };
@@ -365,9 +366,8 @@ test.describe('Edit memory notes', () => {
       },
     });
     await showPane(page, 'enhance');
-    await expect(page.locator('.plan-note')).toHaveText(
-      'Compact · Larger than this GPU · Expert settings',
-    );
+    await expect(page.locator('.plan-note')).toHaveText('Larger than this GPU · Expert settings');
+    await expect(page.getByRole('button', { name: 'Size, Compact · Q2_K' })).toBeVisible();
     await expect(page.locator('.panel-foot [role="status"]')).toHaveText(
       'Larger than this GPU: needs 8 GB of GPU memory, the card has 4 GB. The edit may be very slow or run out of memory.',
     );

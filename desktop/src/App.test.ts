@@ -1000,7 +1000,7 @@ describe('Edit task', () => {
     );
     const stages = screen.getByRole('list', { name: 'Stages' });
     expect(within(stages).getByText('Qwen Image Edit 2511')).toBeTruthy();
-    expect(within(stages).getByText('Compact')).toBeTruthy();
+    expect(within(stages).getByRole('button', { name: 'Size, Compact · Q3_K_S' })).toBeTruthy();
     expect(screen.queryByRole('group', { name: 'Quality' })).toBeNull();
     const start = screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
@@ -1029,6 +1029,77 @@ describe('Edit task', () => {
       }),
     );
     expect(api.startJobs).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Model row and its menu in place while the memory check answers a new choice (GUI check 18 Dec, items 4 and 9)', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.engine!.features.push('edit_memory_preview');
+    const held: (() => void)[] = [];
+    let hold = false;
+    api.previewEditMemory.mockImplementation(async (device, candidates) => {
+      if (hold) await new Promise<void>((resolve) => held.push(resolve));
+      return {
+        device,
+        busy: false,
+        results: candidates.map((candidate) => ({
+          model_id: candidate.model_id,
+          device,
+          plan: {
+            max_dimension: 768,
+            required_ram: 8 * 1024 ** 3,
+            reserve_ram: 4 * 1024 ** 3,
+            gpu_budget: 20 * 1024 ** 3,
+            text_encoder: 'gpu' as const,
+            vae: 'gpu' as const,
+            offload: false,
+          },
+          automatic: candidate.model_id === 'qwen_edit_2511_q3_k_s',
+          reason: '',
+          message: '',
+          required_bytes: 0,
+          available_ram: 0,
+          available_gpu: 0,
+          missing_bytes: 0,
+          ceiling: 768,
+          smaller_size: null,
+          sizes: [512, 768],
+        })),
+      };
+    });
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    const qwenTrigger = await screen.findByRole('button', {
+      name: 'Edit model, Qwen Image Edit 2511',
+    });
+    hold = true;
+    await user.click(qwenTrigger);
+    const menu = screen.getByRole('menu', { name: 'Edit model' });
+    const order = () =>
+      within(menu)
+        .getAllByRole('menuitemradio')
+        .map((item) => item.querySelector('.picker-name')?.textContent?.trim());
+    const before = order();
+    // Opening the menu checks memory again: nothing moves or turns off while it runs.
+    expect(within(menu).getByRole('menuitemradio', { name: /^FLUX\.2 klein 4B/ })).toHaveProperty(
+      'disabled',
+      false,
+    );
+    await user.click(within(menu).getByRole('menuitemradio', { name: /^FLUX\.2 klein 4B/ }));
+    // The new choice is checked: its row stays, named, while the answer is pending.
+    await waitFor(() => expect(held.length).toBeGreaterThanOrEqual(2));
+    expect(screen.getByRole('button', { name: 'Edit model, FLUX.2 klein 4B' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Edit model, FLUX.2 klein 4B' }));
+    const reopened = screen.getByRole('menu', { name: 'Edit model' });
+    expect(
+      within(reopened)
+        .getAllByRole('menuitemradio')
+        .map((item) => item.querySelector('.picker-name')?.textContent?.trim()),
+    ).toEqual(before);
+    hold = false;
+    held.splice(0).forEach((resolve) => resolve());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Edit model, FLUX.2 klein 4B' })).toBeTruthy(),
+    );
   });
 
   it('downloads a missing bundle from the footer before the first edit', async () => {
@@ -1070,7 +1141,7 @@ describe('Edit task', () => {
     );
     const stages = screen.getByRole('list', { name: 'Stages' });
     expect(within(stages).getByText('FLUX.2 klein 4B')).toBeTruthy();
-    expect(within(stages).getByText('Balanced')).toBeTruthy();
+    expect(within(stages).getByRole('button', { name: 'Size, Balanced · Q4_0' })).toBeTruthy();
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await user.click(screen.getByRole('button', { name: 'Edit' }));
     await waitFor(() =>

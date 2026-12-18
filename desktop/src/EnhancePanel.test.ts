@@ -1290,3 +1290,133 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     expect(row()).toBeNull();
   });
 });
+
+describe('Edit Size row (GUI check 18 Dec, item 9)', () => {
+  function renderEdit(modelId: string, chosenId = modelId) {
+    const { snapshot, view } = makeView({}, { task: 'edit', edit_model_id: chosenId });
+    const model = snapshot.edit.models.find((m) => m.model_id === modelId)!;
+    const chosen = snapshot.edit.models.find((m) => m.model_id === chosenId)!;
+    const actions = makeActions();
+    render(EnhancePanel, {
+      props: {
+        view: {
+          ...view,
+          editModel: chosen,
+          plan: [
+            {
+              role: 'primary',
+              kind: 'edit',
+              label: 'Edit',
+              editModel: model,
+              installed: false,
+              canDownload: true,
+              needsFile: false,
+              sizeBytes: model.total_size_bytes,
+            },
+          ],
+        },
+        actions,
+        editPrompt: 'Warm sky',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    return { actions, model };
+  }
+
+  it("the Size row lists a family's sizes and its ? explains them", async () => {
+    const user = userEvent.setup();
+    const { actions } = renderEdit('qwen_edit_2511_q2_k');
+    const modelSection = screen.getByRole('region', { name: 'Model plan' });
+    const sizeTrigger = within(modelSection).getByRole('button', {
+      name: 'Size, Compact · Q2_K',
+    });
+    expect(sizeTrigger.textContent?.replace(/\s+/g, ' ').trim()).toBe('Compact · Q2_K');
+    // The note under Model leaves the size word to the Size row.
+    const note = modelSection.querySelector('.edit-model-row .plan-note');
+    expect(note?.textContent ?? '').not.toMatch(/Compact/);
+    // Its ? says what a size is.
+    expect(within(modelSection).getByRole('button', { name: 'About Size' })).toBeTruthy();
+    expect(
+      Array.from(modelSection.querySelectorAll('.help-tip-text')).map((node) => node.textContent),
+    ).toContain(
+      'Quantisation stores the same model with less precision, so it is smaller. A smaller size downloads faster and needs less memory, but loses a little fine detail. Take the one marked Recommended; pick a larger one only if this computer has memory to spare.',
+    );
+
+    await user.click(sizeTrigger);
+    const pop = screen.getByRole('group', { name: 'Size options' });
+    const menu = within(pop).getByRole('menu', { name: 'Size' });
+    const items = within(menu).getAllByRole('menuitemradio');
+    expect(
+      items.map((item) =>
+        item.querySelector('.picker-name')?.textContent?.replace(/\s+/g, ' ').trim(),
+      ),
+    ).toEqual([
+      'Small Q2_K mix',
+      'Compact Q2_K',
+      'Compact Q3_K_S',
+      'Balanced Q4_K_M',
+      'High detail Q5_K_M',
+      'High detail Q6_K',
+      'Full detail Q8_0',
+    ]);
+    expect(items[1].getAttribute('aria-checked')).toBe('true');
+    expect(items.filter((item) => item.textContent?.includes('Recommended'))).toHaveLength(1);
+    expect(items[1].querySelector('.picker-sub')?.textContent).toMatch(/ download/);
+    // On this 16 GB Mac the larger sizes cannot be chosen.
+    expect((items.at(-1) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(items[0]);
+    expect(actions.updateSettings).toHaveBeenCalledWith({
+      edit_model_id: 'qwen_edit_2511_small',
+      edit_steps: 0,
+    });
+  });
+
+  it('keeps the Size row while the plan still names the size chosen before (GUI check 18 Dec, item 4)', () => {
+    // FLUX.2 klein was just chosen; the plan for it has not come back, so the Model row
+    // still shows Qwen Compact. The Size row stays with it rather than going away for a moment.
+    renderEdit('qwen_edit_2511_q2_k', 'flux2_klein_4b_q8_0');
+    const modelSection = screen.getByRole('region', { name: 'Model plan' });
+    expect(within(modelSection).getByRole('button', { name: 'Size, Compact · Q2_K' })).toBeTruthy();
+    expect(modelSection.querySelector('.edit-model-row .plan-note')?.textContent ?? '').not.toMatch(
+      /Compact/,
+    );
+  });
+
+  it('no Size row for a family with one size', () => {
+    renderEdit('mage_flow_edit_turbo_q6_k');
+    const modelSection = screen.getByRole('region', { name: 'Model plan' });
+    expect(within(modelSection).queryByRole('button', { name: /^Size, / })).toBeNull();
+    expect(within(modelSection).queryByText('Size')).toBeNull();
+    // Without a Size row the note keeps the size word.
+    expect(modelSection.querySelector('.edit-model-row .plan-note')?.textContent).toMatch(
+      /High detail/,
+    );
+  });
+
+  it('the Edit model list names each family once and chooses the size it names', async () => {
+    const user = userEvent.setup();
+    const { actions } = renderEdit('flux2_klein_4b_q4_0');
+    const modelSection = screen.getByRole('region', { name: 'Model plan' });
+    await user.click(within(modelSection).getByRole('button', { name: /^Edit model/ }));
+    const menu = within(screen.getByRole('group', { name: 'Edit model options' })).getByRole(
+      'menu',
+      { name: 'Edit model' },
+    );
+    const names = within(menu)
+      .getAllByRole('menuitemradio')
+      .map((item) => item.querySelector('.picker-name')?.textContent?.replace(/\s+/g, ' ').trim());
+    expect(names.filter((name) => name?.startsWith('Qwen Image Edit 2511'))).toHaveLength(1);
+    const qwen = within(menu).getByRole('menuitemradio', { name: /^Qwen Image Edit 2511/ });
+    expect(qwen.querySelector('.picker-sub')?.textContent).toMatch(
+      /^Compact · Q2_K · .+ download$/,
+    );
+    await user.click(qwen);
+    expect(actions.updateSettings).toHaveBeenCalledWith({
+      edit_model_id: 'qwen_edit_2511_q2_k',
+      edit_steps: 0,
+    });
+  });
+});

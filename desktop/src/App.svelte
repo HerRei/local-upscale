@@ -1514,11 +1514,26 @@
     (result) => result.model_id === settings.edit_model_id,
   );
   $: nextEditPreview = editPreviewChoice(visibleEditPreviews ?? [], '');
-  $: editModel = !hasEditPreview
+  $: checkedEditModel = !hasEditPreview
     ? editPreferredModel
     : activeEditPreview?.model_id === '__custom__'
       ? editPreferredModel
       : editModels.find((model) => model.model_id === activeEditPreview?.model_id);
+  // While the memory check answers new settings, the Edit row keeps a model: the one chosen,
+  // else the one the last answer admitted. Without it the row and its menu went away for as
+  // long as the check ran, right after a model was chosen (GUI check 18 Dec, item 4). Start
+  // stays blocked by `Checking memory…` until the answer comes.
+  let lastCheckedEditModel: EditModel | undefined;
+  $: if (checkedEditModel) lastCheckedEditModel = checkedEditModel;
+  $: editAnswerPending =
+    settings.task === 'edit' &&
+    hasEditPreview &&
+    !editMemoryBusy &&
+    editCheckState === 'checking' &&
+    editCheckedKey !== editRequestKey;
+  $: editModel =
+    checkedEditModel ??
+    (editAnswerPending ? (editPreferredModel ?? lastCheckedEditModel) : undefined);
   $: editingDevice = hasEditPreview
     ? (snapshot.capabilities.devices.find((device) => device.id === activeEditPreview?.device) ??
       editProbeDevice)
