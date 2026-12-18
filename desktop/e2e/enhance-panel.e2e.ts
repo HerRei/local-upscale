@@ -710,6 +710,51 @@ test('Strength: choosing one moves no row', async ({ page }) => {
   expect(await tops()).toEqual(before);
 });
 
+test('Strength: the open popover and the scroll stay put while the Time row refreshes', async ({
+  page,
+}) => {
+  // GUI check 18 Dec, item 4: after a pick the plan and the estimate reload; the Time row in
+  // the foot used to go and come back, which moved an open popover by about 23 px for good.
+  await openApp(page, asPhoto({ ...strength, estimateSeconds: 240, plan: { delayMs: 250 } }));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Noise').check();
+  const time = page.locator('.panel-foot .foot-cost');
+  await expect(time).toContainText('about 4 min');
+  // Watch the foot: the Time row must never be taken out while the plan and estimate refresh.
+  await page.evaluate(() => {
+    const win = window as unknown as { __timeRowRemoved: number };
+    win.__timeRowRemoved = 0;
+    const row = document.querySelector('.panel-foot .foot-cost')!;
+    new MutationObserver(() => {
+      if (!row.isConnected) win.__timeRowRemoved += 1;
+    }).observe(document.querySelector('.panel-foot')!, { childList: true, subtree: true });
+  });
+  const scroll = page.locator('.inspector-scroll');
+  await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await value(page, 'Noise').click();
+  const group = strengthGroup(page);
+  await expect(group).toBeVisible();
+  const before = {
+    y: (await group.boundingBox())!.y,
+    top: await scroll.evaluate((el) => el.scrollTop),
+  };
+  const asked = (await hostCalls(page, 'estimate_start')).length;
+  await group.getByRole('radio', { name: 'Medium' }).click();
+  await expect.poll(() => planText(page)).toContain('Noise (medium)');
+  // The new estimate has arrived once the request has gone out and the row shows a time again.
+  await expect
+    .poll(async () => (await hostCalls(page, 'estimate_start')).length)
+    .toBeGreaterThan(asked);
+  await expect(time).toContainText('about 4 min');
+  await expect(group).toBeVisible();
+  expect((await group.boundingBox())!.y).toBe(before.y);
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBe(before.top);
+  expect(
+    await page.evaluate(() => (window as unknown as { __timeRowRemoved: number }).__timeRowRemoved),
+  ).toBe(0);
+});
+
 test("Slow motion: the option's text is not cut in the select and the head fits", async ({
   page,
 }) => {

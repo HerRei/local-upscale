@@ -3693,6 +3693,7 @@
   const startEstimate = createStartEstimate();
   const startSeconds = startEstimate.seconds;
   const startAnswer = startEstimate.estimate;
+  const startPending = startEstimate.pending;
   $: estimateSelection = queueSelection.length
     ? queueSelection
     : runBusy && selectedMedia && mediaMatchesTask
@@ -3746,6 +3747,7 @@
   const editEstimate = createEditEstimate();
   const editSeconds = editEstimate.seconds;
   const editAnswer = editEstimate.estimate;
+  const editPending = editEstimate.pending;
   $: editWanted =
     (void [editSpeedNow, editAddon, editSizeShown, editExpertState, editRuntime, editReferences],
     !booting && !holdFootEstimateCleared) &&
@@ -10460,6 +10462,10 @@
     suggestionPreviewing: Boolean(suggestionPick && patchOn),
     startSeconds: settings.task === 'edit' ? effectiveEditSeconds : $startSeconds,
     startAnswer: settings.task === 'edit' ? effectiveEditAnswer : $startAnswer,
+    estimatePending:
+      settings.task === 'edit'
+        ? $editPending || (Boolean(settings.then_upscale) && $startPending)
+        : $startPending,
     estimateScope:
       settings.task === 'edit' && editWanted
         ? { kind: 'edit', input: { ...editWanted.input, media_ids: editWanted.mediaIds } }

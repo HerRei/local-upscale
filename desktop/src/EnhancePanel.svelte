@@ -340,6 +340,7 @@
     patchLink,
     suggestionPreviewing,
     startAnswer,
+    estimatePending = false,
     estimateScope,
     costCount,
     repairFacts,
@@ -862,6 +863,41 @@
   $: if (ownsProbe !== previouslyOwnedProbe) {
     if (ownsProbe && footCost) reservedCostHeight = footCost.getBoundingClientRect().height;
     previouslyOwnedProbe = ownsProbe;
+  }
+  // The Time row keeps its place while the plan and then the estimate refresh for the same
+  // files and task (GUI check 18 Dec, item 4): it says "…" instead of the old time, so an open
+  // popover above it does not jump when the row would otherwise go and come back.
+  $: costAnswerShown = Boolean(
+    startAnswer || (estimateScope && engineFeatures.includes('speed_probe_v1')),
+  );
+  $: costKey = JSON.stringify([settings.task ?? '', selectedMedia?.id ?? '', costCount]);
+  $: costRefreshing = (planState.status === 'loading' && !planState.first) || estimatePending;
+  let costHeldKey = '';
+  $: costHeldKey = nextCostHeldKey(
+    costHeldKey,
+    costKey,
+    planState.status === 'error' || (planState.status === 'loading' && planState.first),
+    costAnswerShown,
+    costRefreshing,
+  );
+  function nextCostHeldKey(
+    held: string,
+    key: string,
+    reset: boolean,
+    shown: boolean,
+    refreshing: boolean,
+  ): string {
+    if (reset || (held && held !== key)) return '';
+    if (refreshing) return held;
+    // Settled: a row that shows may be held next time; no row means no estimate at all.
+    return shown ? key : '';
+  }
+  $: costHolding = Boolean(costHeldKey) && costRefreshing && !startAnswer;
+  let costHoldHeight = 0;
+  let previouslyHolding = false;
+  $: if (costHolding !== previouslyHolding) {
+    costHoldHeight = costHolding && footCost ? footCost.getBoundingClientRect().height : 0;
+    previouslyHolding = costHolding;
   }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
@@ -3555,33 +3591,39 @@
             onOpenFfmpegSettings={() => openSettings('storage', 'ffmpeg')}
           />
         </Popover>
-      {/if}{#if startAnswer || (estimateScope && engineFeatures.includes('speed_probe_v1'))}
+      {/if}{#if costAnswerShown || costHolding}
         <div
           class="foot-line foot-cost"
           bind:this={footCost}
-          style:min-height={reservedCostHeight ? `${reservedCostHeight}px` : undefined}
-          class:has-improve={Boolean(
-            estimateScope && (engineFeatures.includes('speed_probe_v1') || startAnswer?.improve),
-          )}
+          style:min-height={reservedCostHeight || costHoldHeight
+            ? `${Math.max(reservedCostHeight, costHoldHeight)}px`
+            : undefined}
+          class:has-improve={!costHolding &&
+            Boolean(
+              estimateScope && (engineFeatures.includes('speed_probe_v1') || startAnswer?.improve),
+            )}
+          aria-busy={costHolding ? 'true' : undefined}
         >
-          {#if !ownsProbe}<span
-              class="foot-cost-time"
-              title={costTitle}
-              aria-describedby="start-estimate-description"
-            >
-              <span aria-hidden="true">
-                {costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}
-              </span><span class="visually-hidden">{costTime.spoken}</span>
-            </span><span id="start-estimate-description" class="visually-hidden">
-              {costTitle}
-            </span>{/if}
-          {#if engineFeatures.includes('speed_probe_v1') || startAnswer?.improve}<ImproveEstimate
-              estimate={startAnswer}
-              scope={estimateScope}
-              progress={snapshot.runtime.speed_probe}
-              busy={runBusy}
-              modelName={(id) => modelDisplayName(snapshot, id, true)}
-            />{/if}
+          <span class="foot-output-key">{$t('enhance.panel.foot.time')}</span>
+          {#if costHolding}<span class="foot-cost-time">…</span>
+          {:else}{#if !ownsProbe}<span
+                class="foot-cost-time"
+                title={costTitle}
+                aria-describedby="start-estimate-description"
+              >
+                <span aria-hidden="true">
+                  {costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}
+                </span><span class="visually-hidden">{costTime.spoken}</span>
+              </span><span id="start-estimate-description" class="visually-hidden">
+                {costTitle}
+              </span>{/if}
+            {#if engineFeatures.includes('speed_probe_v1') || startAnswer?.improve}<ImproveEstimate
+                estimate={startAnswer}
+                scope={estimateScope}
+                progress={snapshot.runtime.speed_probe}
+                busy={runBusy}
+                modelName={(id) => modelDisplayName(snapshot, id, true)}
+              />{/if}{/if}
         </div>
       {/if}
     </div>

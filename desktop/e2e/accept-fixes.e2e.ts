@@ -147,7 +147,7 @@ test('4 wrapped foot stays in place throughout measurement', async ({ page }) =>
   await expect(line).toContainText('2 of 2');
   expect(await box()).toEqual(before);
   await advance(page);
-  await expect(line).toContainText('measured today');
+  await expect(line).toContainText('about 4 min · measured');
   expect(await box()).toEqual(before);
 });
 
@@ -280,7 +280,7 @@ test('5 measurement status speaks full duration at start and result at end', asy
   await page.locator('.foot-cost').getByRole('button', { name: 'Improve estimate' }).click();
   await expect(status).toHaveText('Measuring 1 model, about 15 seconds.');
   await advance(page);
-  await expect(status).toHaveText('Measured. about 4 minutes, measured today.');
+  await expect(status).toHaveText('Measured. about 4 minutes, measured.');
 });
 
 test('2 Stop announces the partial result once', async ({ page }) => {

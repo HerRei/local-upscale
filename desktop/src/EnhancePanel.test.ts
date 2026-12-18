@@ -1187,3 +1187,106 @@ describe('Method segments (GUI check 18 Dec, item 2)', () => {
     expect(tip).not.toContain('Video AI');
   });
 });
+
+describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
+  const at = new Date('2026-12-05T10:00:00').getTime() / 1000;
+  const answer = (seconds: number) => ({
+    seconds,
+    low: seconds,
+    high: seconds,
+    source: 'probe' as const,
+    measured_at: at,
+    parts: [],
+    device_name: 'Apple GPU',
+  });
+  const scope = { kind: 'plan' as const, plan_id: 'p1' };
+  const props = (view: EnhancePanelView) => ({
+    view,
+    actions: makeActions(),
+    editPrompt: '',
+    recipeName: '',
+    recipeEditorOpen: false,
+    termsAccepted: {},
+  });
+  const row = () => document.querySelector('.foot-cost') as HTMLElement | null;
+
+  it('the estimate is a Time row with no date in its value', () => {
+    const { view } = makeView();
+    render(EnhancePanel, {
+      props: props({ ...view, startAnswer: answer(2), estimateScope: scope }),
+    });
+    expect(row()!.querySelector('.foot-output-key')?.textContent?.trim()).toBe('Time');
+    const value = row()!.querySelector('.foot-cost-time')!;
+    expect(value.textContent).toContain('about 2 s · measured');
+    expect(value.textContent).not.toContain('Dec');
+    // The date stays in the tooltip.
+    expect(value.getAttribute('title')).toBe('Measured on Apple GPU on 5 Dec.');
+  });
+
+  it('keeps the Time row with … while the plan and the estimate refresh, then shows the new time', async () => {
+    const { view } = makeView();
+    const ready = { ...view, startAnswer: answer(2), estimateScope: scope };
+    const { rerender } = render(EnhancePanel, { props: props(ready) });
+    const first = row();
+    expect(first).not.toBeNull();
+    // A setting changed: the plan reloads, and the old answer and scope are cleared.
+    await rerender({
+      view: {
+        ...ready,
+        planState: { status: 'loading', stages: view.plan, first: false },
+        startAnswer: null,
+        estimateScope: null,
+      },
+    });
+    expect(row()).toBe(first);
+    expect(row()!.querySelector('.foot-output-key')?.textContent?.trim()).toBe('Time');
+    expect(row()!.querySelector('.foot-cost-time')?.textContent?.trim()).toBe('…');
+    expect(row()!.textContent).not.toContain('about 2 s');
+    expect(within(row()!).queryByRole('button')).toBeNull();
+    // The plan is ready and the estimate is on its way: still held.
+    await rerender({
+      view: { ...ready, startAnswer: null, estimateScope: scope, estimatePending: true },
+    });
+    expect(row()).toBe(first);
+    expect(row()!.querySelector('.foot-cost-time')?.textContent?.trim()).toBe('…');
+    // The new answer arrives.
+    await rerender({ view: { ...ready, startAnswer: answer(8), estimatePending: false } });
+    expect(row()).toBe(first);
+    expect(row()!.querySelector('.foot-cost-time')?.textContent).toContain('about 8 s');
+  });
+
+  it('lets the Time row go for another photo, a first load, a plan error or no estimate', async () => {
+    const { view } = makeView();
+    const ready = { ...view, startAnswer: answer(2), estimateScope: scope };
+    const loading = {
+      ...ready,
+      planState: { status: 'loading' as const, stages: view.plan, first: false },
+      startAnswer: null,
+      estimateScope: null,
+    };
+    const { rerender } = render(EnhancePanel, { props: props(ready) });
+    // Another photo is open.
+    await rerender({
+      view: { ...loading, selectedMedia: { ...view.selectedMedia!, id: 'photo-2' } },
+    });
+    expect(row()).toBeNull();
+    // The first load.
+    await rerender({ view: ready });
+    await rerender({
+      view: { ...loading, planState: { status: 'loading', stages: [], first: true } },
+    });
+    expect(row()).toBeNull();
+    // A plan error.
+    await rerender({ view: ready });
+    await rerender({
+      view: { ...loading, planState: { status: 'error', stages: [], message: 'no plan' } },
+    });
+    expect(row()).toBeNull();
+    // The refresh ends without an estimate.
+    await rerender({ view: ready });
+    await rerender({ view: loading });
+    expect(row()).not.toBeNull();
+    await rerender({ view: { ...ready, startAnswer: null, estimateScope: null } });
+    expect(row()).toBeNull();
+  });
+});
