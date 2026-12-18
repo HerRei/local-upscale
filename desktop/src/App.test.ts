@@ -13735,15 +13735,20 @@ describe('Size decides', () => {
     expect(screen.getByRole('radio', { name: /^Quick/ }).getAttribute('aria-checked')).toBe('true');
   });
 
-  it('the marked row carries its hidden text, its title and the preset name', async () => {
+  it('the picked row carries its hidden text, its title and the preset name, and no dot', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
     await useGreen2Upscaler(user, /HAT-L ×4 ImageNet/);
-    await waitFor(() => expect(green2UpscalerName()?.querySelector('.pick-mark')).not.toBeNull());
+    await waitFor(() =>
+      expect(green2UpscalerName()?.querySelector('.visually-hidden')?.textContent).toBe(
+        ', chosen by you',
+      ),
+    );
     const row = green2UpscalerName()!;
+    expect(row.querySelector('.pick-mark')).toBeNull();
     expect(row.textContent).toContain('HAT-L ×4 ImageNet');
     expect(row.querySelector('.visually-hidden')!.textContent).toBe(', chosen by you');
     expect(row.getAttribute('title')).toBe('Chosen by you. Quick uses LocalSR Photo S.');
-    // An unchanged row has no mark.
+    // An unchanged row has no hidden text.
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     const noise = await within(screen.getByRole('group', { name: 'Clean up' })).findByRole(
       'button',
@@ -13751,7 +13756,7 @@ describe('Size decides', () => {
         name: 'RealPLKSR Denoise',
       },
     );
-    expect(noise.querySelector('.pick-mark')).toBeNull();
+    expect(noise.querySelector('.visually-hidden')).toBeNull();
   });
 
   it('says Custom model, chosen by you, with Reset to Best, when neither segment is pressed', async () => {
@@ -13777,7 +13782,7 @@ describe('Size decides', () => {
     snapshot.settings.fixes = ['noise'];
     await mountWith(snapshot);
     expect(changedLine()).toBeNull();
-    expect(document.querySelector('.pick-mark')).toBeNull();
+    expect(document.body.textContent).not.toContain(', chosen by you');
   });
 
   it('nothing is written to preset_pins', async () => {

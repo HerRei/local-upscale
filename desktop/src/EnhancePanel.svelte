@@ -1279,8 +1279,11 @@
         ? downloadMap.get(selectedModel.model_id)
         : undefined;
   $: upscaleModelNote = (() => {
+    // A hand pick says so first in every branch: the Model row has no other mark (no dot).
+    const chosenByYou = upscalerPick ? $t('enhance.fix.chosenByYou').replace(/\.$/, '') : '';
     if (usingTemporalVideo && selectedVideoModel) {
       return [
+        chosenByYou,
         $t('enhance.panel.model.severalFramesAtOnce'),
         $t('common.labs'),
         selectedVideoModel.installed
@@ -1297,6 +1300,7 @@
     }
     if (chosenPhotoModel) {
       return [
+        chosenByYou,
         $t('enhance.panel.model.inventsFineTexture'),
         $t('common.labs'),
         chosenPhotoModel.installed
@@ -1314,7 +1318,7 @@
     if (primaryStage?.model) {
       const fit = shownFit(primaryStage.model, activeDevice, snapshot.capabilities.devices);
       return [
-        upscalerPick ? $t('enhance.fix.chosenByYou').replace(/\.$/, '') : '',
+        chosenByYou,
         primaryStage.model.support_tier === 'labs' ? $t('common.labs') : '',
         primaryStage.model.commercial_use_allowed === false
           ? $t('modelLibrary.rights.nonCommercial')
@@ -2402,8 +2406,7 @@
                   >
                     <svelte:fragment slot="trigger">
                       <span class="upscale-model-name" title={upscalerTitle}>
-                        {#if upscalerPick}<span class="pick-mark" aria-hidden="true"
-                          ></span>{/if}<span class="upscale-model-name-text">
+                        <span class="upscale-model-name-text">
                           {primaryName}
                         </span>{#if upscalerPick}<span class="visually-hidden">
                             {$t('enhance.fix.chosenByYouSr')}

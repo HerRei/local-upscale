@@ -1054,3 +1054,72 @@ describe('Applies to scope switch (W-24)', () => {
     );
   });
 });
+
+describe('Model row without a dot (GUI check 18 Dec, item 10)', () => {
+  const panelProps = (view: EnhancePanelView) => ({
+    props: {
+      view,
+      actions: makeActions(),
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+
+  it('a hand-picked upscaler shows no dot and says Chosen by you', () => {
+    const { view } = makeView({}, { task: 'upscale', content: 'illustration' });
+    const picked = view.plan[0].model!;
+    render(
+      EnhancePanel,
+      panelProps({
+        ...view,
+        changedPicks: [{ key: 'upscaler', model: picked, preset: undefined }],
+      }),
+    );
+    const row = document.querySelector('.upscale-model-row') as HTMLElement;
+    expect(row.querySelector('.pick-mark')).toBeNull();
+    // The spoken text and the note still say it was chosen by hand.
+    expect(row.querySelector('.upscale-model-name .visually-hidden')?.textContent?.trim()).toBe(
+      ', chosen by you',
+    );
+    expect(row.querySelector('.plan-note')?.textContent?.trim()).toMatch(/^Chosen by you · /);
+  });
+
+  it('a hand-picked several-frames video model and a Redraw photo model say Chosen by you', () => {
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    const video = snapshot.catalog.video_models.find(
+      (model) => model.model_id === 'seedvr2_3b_q4',
+    )!;
+    const photo = (snapshot.catalog.photo_models ?? []).find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+    )!;
+    const pick = (model: unknown) => [
+      { key: 'upscaler' as const, model: model as never, preset: undefined },
+    ];
+    render(
+      EnhancePanel,
+      panelProps({
+        ...view,
+        usingTemporalVideo: true,
+        selectedVideoModel: video,
+        changedPicks: pick(video),
+      }),
+    );
+    let note = document.querySelector('.upscale-model-row .plan-note')?.textContent?.trim() ?? '';
+    expect(note).toMatch(/^Chosen by you · Several frames at once/);
+    expect(document.querySelector('.upscale-model-row .pick-mark')).toBeNull();
+    cleanup();
+    render(
+      EnhancePanel,
+      panelProps({ ...view, chosenPhotoModel: photo, changedPicks: pick(photo) }),
+    );
+    note = document.querySelector('.upscale-model-row .plan-note')?.textContent?.trim() ?? '';
+    expect(note).toMatch(/^Chosen by you · Invents fine texture/);
+    // Without a pick the note starts as before.
+    cleanup();
+    render(EnhancePanel, panelProps({ ...view, chosenPhotoModel: photo }));
+    note = document.querySelector('.upscale-model-row .plan-note')?.textContent?.trim() ?? '';
+    expect(note).toMatch(/^Invents fine texture/);
+  });
+});
