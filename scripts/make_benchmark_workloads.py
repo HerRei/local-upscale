@@ -52,8 +52,10 @@ def load_real(path: Path) -> dict:
 
 
 # A buffer up to this many values keeps its real values in a profile: DAT reads its window
-# layout from a buffer's values, not its shape. Larger buffers (attention masks) are generated.
+# layout from a buffer's values, not its shape. Larger buffers (attention masks) are generated,
+# and so are learned statistics: a profile carries no values trained into a checkpoint.
 MAX_KEPT_BUFFER_VALUES = 65536
+LEARNED_BUFFER_SUFFIXES = (".running_mean", ".running_var", ".num_batches_tracked")
 
 
 def canonical_entries(path: Path) -> list[dict]:
@@ -70,7 +72,11 @@ def canonical_entries(path: Path) -> list[dict]:
     entries = base_entries(state)
     for entry in entries:
         tensor = state[entry["name"]]
-        if entry["name"] in buffers and tensor.numel() <= MAX_KEPT_BUFFER_VALUES:
+        if (
+            entry["name"] in buffers
+            and not entry["name"].endswith(LEARNED_BUFFER_SUFFIXES)
+            and tensor.numel() <= MAX_KEPT_BUFFER_VALUES
+        ):
             entry["dtype"] = str(tensor.dtype).removeprefix("torch.")
             entry["values"] = tensor.flatten().tolist()
     return entries
@@ -88,7 +94,8 @@ def base_entries(state: dict) -> list[dict]:
         elif len(shape) >= 2:
             entry.update(scale=sw.lecun_scale(shape), offset=0.0)
         elif len(shape) == 1 and (
-            name.endswith(NORM_WEIGHT_SUFFIXES) or name.endswith((".gamma", ".scale"))
+            name.endswith(NORM_WEIGHT_SUFFIXES)
+            or name.endswith((".gamma", ".scale", ".running_var"))
         ):
             entry.update(scale=0.01, offset=1.0)
         else:

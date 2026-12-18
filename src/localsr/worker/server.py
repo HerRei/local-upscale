@@ -3121,6 +3121,15 @@ class WorkerServer:
         devices = benchmark_v4.enumerate_benchmark_devices(capabilities)
         sweep = None
         extra_stages = 0
+        if data.get("estimate_all"):
+            from localsr.core import benchmark_sweep
+
+            sweep, extra_stages = benchmark_sweep.after_score(
+                devices,
+                model_speed_callback=lambda measurement: send_message(
+                    BenchmarkModelSpeed(job_id=job_id, measurement=measurement)
+                ),
+            )
         send_message(
             BenchmarkStarted(
                 job_id=job_id,

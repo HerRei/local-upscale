@@ -11,6 +11,7 @@ from pathlib import Path
 REQUIRED_SUFFIXES = (
     "LICENSE-EXCEPTIONS",
     "THIRD_PARTY_NOTICES.md",
+    "localsr/core/benchmark_profiles.json.gz",
     "localsr/core/benchmark_v4_workloads.json",
     "localsr/core/fp16_gate.json",
     "localsr/protocol/worker-protocol.schema.json",
