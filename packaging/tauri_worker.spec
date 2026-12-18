@@ -373,8 +373,9 @@ analysis.binaries = TOC(
     for entry in analysis.binaries
     if not Path(entry[0]).name.lower().startswith("opencv_videoio_ffmpeg")
 )
-# The CUDA wheels contain optional profiling libraries, the NVBLAS drop-in, and
-# alternate builds outside the redistribution list in the CUDA Toolkit EULA's Attachment A.
+# The CUDA wheels contain optional profiling libraries and alternate builds outside
+# the redistribution list in the CUDA Toolkit EULA's Attachment A, plus the unused
+# NVBLAS drop-in (listed in Attachment A, excluded because LocalSR does not load it).
 # PyTorch wheels also bundle standalone C++ protoc binaries (~8 MB in torch/bin/protoc*)
 # that are never invoked at runtime (torch_shm_manager stays), and hf_xet/dSYM artifacts
 # are excluded from release bundles.

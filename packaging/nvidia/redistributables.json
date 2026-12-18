@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "summary": "NVIDIA libraries a LocalSR CUDA package may contain, with the license basis for each. Anything NVIDIA-named that is not matched here fails the build. Checked against the PyTorch 2.15 CUDA 13.2 wheel inventories and NVIDIA's current terms: the CUDA Toolkit EULA (https://docs.nvidia.com/cuda/eula/index.html, updated 2026-09-13), whose Attachment A now lists cuFile and nvJPEG and covers file names with embedded version information, the cuDNN supplement (updated 2026-09-02), and NVSHMEM's Apache-2.0 release. Copies renamed with an 8-hex-digit hash by auditwheel (torchvision.libs) are the same files.",
+  "summary": "NVIDIA libraries a LocalSR CUDA package may contain, with the license basis for each. Anything NVIDIA-named that is not matched here fails the build. Checked against the PyTorch 2.15 CUDA 13.2 wheel inventories and NVIDIA's current terms: the CUDA Toolkit EULA (https://docs.nvidia.com/cuda/eula/index.html, updated 2026-12-03), whose Attachment A lists cuFile and nvJPEG and covers file names with embedded version information, the cuDNN supplement (updated 2026-09-02), and NVSHMEM's Apache-2.0 release. Copies renamed with an 8-hex-digit hash by auditwheel (torchvision.libs) are the same files.",
   "notice_required": "Distributable NVIDIA SDK portions may only be accessed by LocalSR, must stay in object form, must not be distributed stand-alone, and LocalSR's distribution terms must be consistent with NVIDIA's license restrictions.",
   "allowed": [
     {
@@ -101,14 +101,14 @@
     },
     {
       "component": "NCCL",
-      "basis": "BSD-3-Clause",
+      "basis": "Apache-2.0 (with parts retaining BSD-3-Clause; https://github.com/NVIDIA/nccl/blob/v2.30.7-1/LICENSE.txt)",
       "patterns": [
         "^libnccl\\.so"
       ]
     },
     {
       "component": "cuFile",
-      "basis": "CUDA Toolkit EULA Attachment A (updated 2026-09-13): NVIDIA CUDA File IO Libraries, libcufile.so and libcufile_rdma.so",
+      "basis": "CUDA Toolkit EULA Attachment A (updated 2026-12-03): NVIDIA CUDA File IO Libraries, libcufile.so and libcufile_rdma.so",
       "patterns": [
         "^libcufile(_rdma)?\\.so"
       ]

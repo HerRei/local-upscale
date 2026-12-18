@@ -23,8 +23,11 @@ Outputs in ``--output-dir``:
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import datetime
 import hashlib
+import io
 import json
 import os
 import platform
@@ -35,6 +38,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+import zipfile
 from pathlib import Path, PureWindowsPath
 
 HERE = Path(__file__).resolve().parent
@@ -56,7 +60,7 @@ WINDOWS_REPAIR_REQUIREMENTS = ["delvewheel==1.13.1"]
 MSYS2_ROOT = Path(os.environ.get("LOCALSR_MSYS2_ROOT", r"C:\msys64"))
 # What FFmpeg's DLLs may import on Windows: its own DLLs, Windows system libraries and the
 # Universal CRT, plus the zlib and winpthreads DLLs from MSYS2, which are copied next to
-# FFmpeg (zlib and MIT licences). MSYS2's zlib ships its DLL under both names, and its
+# FFmpeg (zlib and MIT/BSD-3-Clause licences). MSYS2's zlib ships its DLL under both names, and its
 # import library has pointed at libz-1.dll since November 2026.
 WINDOWS_SYSTEM_DLL = re.compile(
     r"^(kernel32|user32|gdi32|advapi32|bcrypt|ole32|oleaut32|shell32|shlwapi|ws2_32|secur32"
@@ -64,6 +68,19 @@ WINDOWS_SYSTEM_DLL = re.compile(
     re.IGNORECASE,
 )
 WINDOWS_TOOLCHAIN_DLLS = ("zlib1.dll", "libz-1.dll", "libwinpthread-1.dll")
+
+# Upstream licence and patent-grant files copied from each verified source archive into the
+# repaired PyAV wheel's ``*.dist-info/licenses/`` directory. Target names start with COPYING
+# or LICENSE so ``scripts/build_source_bundle.py`` collects them automatically.
+BUNDLED_ARCHIVE_LICENSES: tuple[tuple[str, str, str], ...] = (
+    ("dav1d", "COPYING", "COPYING.dav1d"),
+    ("dav1d", "doc/PATENTS", "LICENSE.dav1d-PATENTS"),
+    ("svt-av1", "LICENSE.md", "LICENSE.svt-av1.md"),
+    ("svt-av1", "PATENTS.md", "LICENSE.svt-av1-PATENTS.md"),
+    ("libvpx", "LICENSE", "LICENSE.libvpx"),
+    ("libvpx", "PATENTS", "LICENSE.libvpx-PATENTS"),
+    ("opus", "COPYING", "COPYING.opus"),
+)
 
 # FFmpeg's buffer/abuffer sources and sinks are part of libavfilter's public API; they are
 # always compiled and registered manually, so configure has no switch for them.
@@ -134,6 +151,104 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _read_archive_member(archive_path: Path, relpath: str) -> bytes:
+    """Read a file at ``<top-dir>/<relpath>`` from a verified source tar archive."""
+    wanted = relpath.lstrip("/")
+    with tarfile.open(archive_path, "r:*") as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            normalized = member.name.lstrip("./")
+            _, sep, tail = normalized.partition("/")
+            if sep and tail == wanted:
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    break
+                data = extracted.read()
+                if not data:
+                    raise BuildError(f"{archive_path.name}: {member.name} is empty")
+                return data
+    raise BuildError(f"Expected license file {relpath!r} not found in {archive_path.name}")
+
+
+def find_msys2_winpthreads_copying(msys2_root: Path, subdir: str) -> Path:
+    """Locate MSYS2's winpthreads COPYING file for the active Windows toolchain."""
+    candidates = [
+        msys2_root / subdir / "share" / "licenses" / pkg / "COPYING"
+        for pkg in ("libwinpthread", "winpthreads")
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    searched = ", ".join(str(p) for p in candidates)
+    raise BuildError(
+        f"Bundled libwinpthread-1.dll requires winpthreads COPYING; checked {searched}"
+    )
+
+
+def collect_bundled_licenses(
+    archives: dict[str, Path], *, winpthreads_copying: Path | None = None
+) -> dict[str, bytes]:
+    """Extract the exact upstream licence/patent texts for every bundled codec library."""
+    notices: dict[str, bytes] = {}
+    for source_name, relpath, dest_name in BUNDLED_ARCHIVE_LICENSES:
+        archive_path = archives.get(source_name)
+        if archive_path is None or not archive_path.is_file():
+            raise BuildError(f"Missing verified source archive for {source_name!r}")
+        notices[dest_name] = _read_archive_member(archive_path, relpath)
+    if winpthreads_copying is not None:
+        if not winpthreads_copying.is_file():
+            raise BuildError(f"Missing winpthreads COPYING notice: {winpthreads_copying}")
+        data = winpthreads_copying.read_bytes()
+        if not data:
+            raise BuildError(f"winpthreads COPYING notice is empty: {winpthreads_copying}")
+        notices["COPYING.winpthreads"] = data
+    return notices
+
+
+def bundle_wheel_licenses(wheel: Path, notices: dict[str, bytes]) -> None:
+    """Embed bundled library notices in ``<dist-info>/licenses/`` and update ``RECORD``."""
+    with zipfile.ZipFile(wheel, "r") as src:
+        record_entries = [n for n in src.namelist() if n.endswith(".dist-info/RECORD")]
+        if len(record_entries) != 1:
+            raise BuildError(
+                f"Expected one .dist-info/RECORD in {wheel.name}, found {record_entries}"
+            )
+        record_name = record_entries[0]
+        dist_info = record_name.rsplit("/", 1)[0]
+        new_members = {f"{dist_info}/licenses/{name}": data for name, data in notices.items()}
+        existing_rows = list(csv.reader(io.StringIO(src.read(record_name).decode("utf-8"))))
+        kept_rows = [
+            row
+            for row in existing_rows
+            if row and row[0] != record_name and row[0] not in new_members
+        ]
+        tmp_wheel = wheel.with_name(wheel.name + ".tmp")
+        try:
+            with zipfile.ZipFile(tmp_wheel, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+                for info in src.infolist():
+                    if info.filename == record_name or info.filename in new_members:
+                        continue
+                    dst.writestr(info, src.read(info.filename))
+                for member_name, data in sorted(new_members.items()):
+                    dst.writestr(member_name, data)
+                    digest = (
+                        base64.urlsafe_b64encode(hashlib.sha256(data).digest())
+                        .rstrip(b"=")
+                        .decode("ascii")
+                    )
+                    kept_rows.append([member_name, f"sha256={digest}", str(len(data))])
+                kept_rows.append([record_name, "", ""])
+                buf = io.StringIO()
+                writer = csv.writer(buf, lineterminator="\n")
+                writer.writerows(kept_rows)
+                dst.writestr(record_name, buf.getvalue().encode("utf-8"))
+            tmp_wheel.replace(wheel)
+        except BaseException:
+            tmp_wheel.unlink(missing_ok=True)
+            raise
 
 
 def run(
@@ -1149,6 +1264,13 @@ class Builder:
         repaired = sorted(self.output.glob(f"av-{PYAV_VERSION}-*.whl"))
         if len(repaired) != 1:
             raise BuildError(f"Expected one repaired wheel in {self.output}, found {repaired}")
+        winpthreads_copying: Path | None = None
+        if self.windows and (self.prefix / "bin" / "libwinpthread-1.dll").exists():
+            winpthreads_copying = find_msys2_winpthreads_copying(
+                MSYS2_ROOT, str(self.windows_toolchain["subdir"])
+            )
+        notices = collect_bundled_licenses(self.archives, winpthreads_copying=winpthreads_copying)
+        bundle_wheel_licenses(repaired[0], notices)
         return repaired[0]
 
     def repair_requirements(self) -> list[str]:

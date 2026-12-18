@@ -3,16 +3,26 @@
   "summary": "Exact corresponding sources for copyleft libraries that third-party wheels bundle into LocalSR's worker. build_source_bundle.py requires them via --extra-source.",
   "sources": {
     "libraw": {
-      "component": "LibRaw 0.22.1 (LGPL-2.1 or CDDL-1.0), bundled by rawpy 0.27.0",
-      "url": "https://files.pythonhosted.org/packages/source/r/rawpy/rawpy-0.27.0.tar.gz",
-      "sha256": "45251e46c1d891a62919a4ac200a9828f825e3c59f89cea2f1daee0900ff15ec",
+      "extra_source": "libraw",
+      "component": "LibRaw 0.22.2 (LGPL-2.1 or CDDL-1.0), bundled by rawpy 0.28.0",
+      "url": "https://files.pythonhosted.org/packages/84/17/d9b34cdf64b1377e4f9d070375674276a5f68954741849592eda81c67557/rawpy-0.28.0.tar.gz",
+      "sha256": "3176c865b786dfec4e54251759f98e5a00733035f1f256e8c09909c59b5353d2",
       "platforms": [
         "macos-arm64",
-        "linux-x86_64",
-        "windows-x86_64",
         "windows-arm64"
       ],
-      "note": "The sdist contains external/LibRaw at the bundled version."
+      "note": "The sdist contains external/LibRaw at the bundled version (0.22.2)."
+    },
+    "libraw-x86_64": {
+      "extra_source": "libraw",
+      "component": "LibRaw 0.22.1 (LGPL-2.1 or CDDL-1.0), bundled by rawpy 0.27.1",
+      "url": "https://files.pythonhosted.org/packages/f3/ae/c1c7816ed3f3cbf7ca284a37371243500f4eb39b6a32f7368b585c4ef5c4/rawpy-0.27.1.tar.gz",
+      "sha256": "3194d64ff690ac945e1a43237edae8a18f1f493751924de1ae2bcef473c0fb79",
+      "platforms": [
+        "linux-x86_64",
+        "windows-x86_64"
+      ],
+      "note": "The sdist contains external/LibRaw at the bundled version (0.22.1)."
     },
     "gcc-runtime": {
       "component": "libquadmath (LGPL-2.1) from GCC 11.3.0, bundled by NumPy 1.26.4's OpenBLAS",

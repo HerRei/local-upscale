@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -391,14 +393,151 @@ def test_windows_openblas_dll_needs_the_gcc_runtime_source(tmp_path: Path):
         build_source_bundle.build(_bundle_arguments(inventory, tmp_path / "out"))
 
 
+def test_source_bundle_rejects_mismatched_rawpy_extra_source(tmp_path: Path):
+    inventory = tmp_path / "engine"
+    _touch(inventory / "_internal/libraw_r.25.dylib")
+    _touch(
+        inventory / "_internal/rawpy-0.28.0.dist-info/METADATA", "Name: rawpy\nVersion: 0.28.0\n"
+    )
+    wrong = _touch(tmp_path / "rawpy-0.27.0.tar.gz", "wrong version")
+    with pytest.raises(SystemExit, match="rawpy 0.28.0"):
+        build_source_bundle.build(
+            _bundle_arguments(inventory, tmp_path / "out-wrong", extra_source=[f"libraw={wrong}"])
+        )
+    matching = _touch(tmp_path / "rawpy-0.28.0.tar.gz", "matching version")
+    output = tmp_path / "out-ok"
+    report = build_source_bundle.build(
+        _bundle_arguments(inventory, output, extra_source=[f"libraw={matching}"])
+    )
+    assert (output / "extra-sources/libraw/rawpy-0.28.0.tar.gz").exists()
+    assert "libraw" in report["components"]
+
+
 def test_every_platform_registers_its_extra_sources():
     registry = json.loads((ROOT / "packaging/extra-sources.json").read_text())
-    for platform in ("macos-arm64", "linux-x86_64", "windows-x86_64"):
-        names = [name for name, _ in fetch_extra_sources.entries_for(platform, registry)]
-        assert sorted(names) == ["gcc-runtime", "libraw"], platform
-        for _, entry in fetch_extra_sources.entries_for(platform, registry):
+    expected = {
+        "macos-arm64": ["gcc-runtime", "libraw"],
+        "linux-x86_64": ["gcc-runtime", "libraw"],
+        "windows-x86_64": ["gcc-runtime", "libraw"],
+        "windows-arm64": ["libraw"],
+    }
+    for platform, wanted in expected.items():
+        entries = fetch_extra_sources.entries_for(platform, registry)
+        assert sorted(name for name, _ in entries) == wanted, platform
+        for _, entry in entries:
             assert entry["url"].startswith("https://")
             assert len(entry["sha256"]) == 64
+
+
+def test_fetch_extra_sources_rejects_duplicate_source_for_platform():
+    registry = {
+        "sources": {
+            "libraw": {
+                "url": "https://example.invalid/rawpy-0.28.0.tar.gz",
+                "sha256": "a" * 64,
+                "platforms": ["macos-arm64"],
+            },
+            "libraw-alt": {
+                "extra_source": "libraw",
+                "url": "https://example.invalid/rawpy-0.27.1.tar.gz",
+                "sha256": "b" * 64,
+                "platforms": ["macos-arm64"],
+            },
+        }
+    }
+    with pytest.raises(ValueError, match="duplicate extra-source 'libraw'"):
+        fetch_extra_sources.entries_for("macos-arm64", registry)
+
+
+def _rawpy_version_in_requirements_lock(path: Path) -> str:
+    match = re.search(r"^rawpy==([^\s\\]+)", path.read_text(encoding="utf-8"), re.MULTILINE)
+    assert match is not None, f"rawpy pin missing from {path}"
+    return match.group(1)
+
+
+def test_extra_sources_libraw_matches_every_platform_lock():
+    registry = json.loads((ROOT / "packaging/extra-sources.json").read_text(encoding="utf-8"))
+    uv_lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    mac_versions = [pkg["version"] for pkg in uv_lock["package"] if pkg["name"] == "rawpy"]
+    assert len(mac_versions) == 1, f"expected one rawpy package in uv.lock, got {mac_versions}"
+
+    locks_by_platform: dict[str, list[tuple[str, str]]] = {
+        "macos-arm64": [("uv.lock", mac_versions[0])],
+        "linux-x86_64": [],
+        "windows-x86_64": [],
+        "windows-arm64": [],
+    }
+    for lock_path in sorted((ROOT / "requirements" / "locks").glob("*.txt")):
+        stem = lock_path.stem
+        matched_platform = next(
+            (
+                plat
+                for plat in ("linux-x86_64", "windows-x86_64", "windows-arm64")
+                if stem.startswith(f"{plat}-")
+            ),
+            None,
+        )
+        assert matched_platform is not None, f"unmapped lock file: {lock_path.name}"
+        locks_by_platform[matched_platform].append(
+            (lock_path.name, _rawpy_version_in_requirements_lock(lock_path))
+        )
+
+    for platform, lock_versions in locks_by_platform.items():
+        assert lock_versions, f"no locks found for {platform}"
+        versions = {ver for _, ver in lock_versions}
+        assert len(versions) == 1, f"{platform} locks disagree on rawpy version: {lock_versions}"
+        locked_version = next(iter(versions))
+        entries = dict(fetch_extra_sources.entries_for(platform, registry))
+        assert "libraw" in entries, (
+            f"{platform} missing libraw entry in packaging/extra-sources.json"
+        )
+        libraw = entries["libraw"]
+        expected_archive = f"rawpy-{locked_version}.tar.gz"
+        assert libraw["url"].rsplit("/", 1)[-1] == expected_archive, (
+            f"{platform} locks rawpy {locked_version}, but extra-sources.json points to {libraw['url']}"
+        )
+        assert f"rawpy {locked_version}" in libraw["component"], (
+            f"{platform} extra-sources component should name rawpy {locked_version}: {libraw['component']}"
+        )
+
+    mac_archive = f"rawpy-{mac_versions[0]}.tar.gz"
+    mac_script = (ROOT / "scripts" / "release_macos_beta.sh").read_text(encoding="utf-8")
+    referenced = set(re.findall(r"rawpy-[0-9.]+\.tar\.gz", mac_script))
+    assert referenced == {mac_archive}, (
+        f"scripts/release_macos_beta.sh references {referenced}, expected {{{mac_archive!r}}}"
+    )
+    assert f"build/extra-sources/{mac_archive}" in mac_script
+    assert f"--extra-source libraw=build/extra-sources/{mac_archive}" in mac_script
+
+
+def test_third_party_notices_cover_media_codecs_winpthreads_libraw_and_nccl():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    # C-2: LibRaw versions per platform
+    assert "0.22.2" in notices and "0.28.0" in notices
+    assert "0.22.1" in notices and "0.27.1" in notices
+    # C-4: LGPL media runtime codec libraries and Windows winpthreads notices reproduced verbatim
+    for snippet in (
+        "Copyright © 2018-2025, VideoLAN and dav1d authors",
+        "BSD 3-Clause Clear License",
+        "Copyright (c) 2021, Alliance for Open Media",
+        "Alliance for Open Media Patent License 1.0",
+        "Copyright (c) 2010, The WebM Project authors",
+        "Additional IP Rights Grant (Patents)",
+        "Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic",
+        "https://datatracker.ietf.org/ipr/1524/",
+        "Copyright (c) 2011 mingw-w64 project",
+        "(C) 2010 Lockless Inc.",
+    ):
+        assert snippet in notices, f"THIRD_PARTY_NOTICES.md missing notice text: {snippet!r}"
+    # C-7: NCCL is Apache-2.0 (with parts retaining BSD-3-Clause), not BSD-3-Clause alone
+    collapsed = " ".join(notices.split())
+    assert "NCCL is BSD-3-Clause" not in collapsed
+    assert "NCCL is Apache-2.0" in collapsed
+    policy = json.loads(
+        (ROOT / "packaging/nvidia/redistributables.json").read_text(encoding="utf-8")
+    )
+    nccl = next(entry for entry in policy["allowed"] if entry["component"] == "NCCL")
+    assert nccl["basis"].startswith("Apache-2.0")
 
 
 def test_appimage_never_keeps_driver_stubs_or_host_wayland(tmp_path: Path):

@@ -753,9 +753,11 @@ describes the bundles and what they need.
 - **FLUX.2 klein 4B** — [Black Forest Labs](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B),
   Apache-2.0, with GGUF diffusion quantizations by leejet, the Qwen3-4B text encoder (Qwen,
   Apache-2.0, GGUF by Unsloth) and the FLUX.2 autoencoder as published by Comfy-Org (Apache-2.0).
-- **Mage-Flow-Edit-Turbo** - [Microsoft Mage](https://github.com/microsoft/Mage), MIT. The
+- **Mage-Flow-Edit-Turbo** - [Microsoft Mage](https://github.com/microsoft/Mage)
+  ([LICENSE](https://github.com/microsoft/Mage/blob/main/LICENSE), MIT). The
   original `microsoft/Mage-Flow` and `microsoft/Mage-Flow-Edit-Turbo` Hugging Face repositories are
-  not publicly accessible, so LocalSR pins the public MIT repack by Comfy-Org
+  no longer publicly accessible (an [archived copy of the `microsoft/Mage-Flow-Edit-Turbo` model card](https://web.archive.org/web/20260728070321/https://huggingface.co/microsoft/Mage-Flow-Edit-Turbo)
+  records `License: mit`), so LocalSR pins the public MIT repack by Comfy-Org
   ([Comfy-Org/Mage-Flow](https://huggingface.co/Comfy-Org/Mage-Flow), VAE) and the community
   Q6_K diffusion GGUF by johnsor
   ([johnsor/Mage-Flow-Edit-Turbo-GGUF](https://huggingface.co/johnsor/Mage-Flow-Edit-Turbo-GGUF),
@@ -811,7 +813,9 @@ describes the bundles and what they need.
     [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14) by
     OpenAI, **MIT** ([github.com/openai/CLIP](https://github.com/openai/CLIP/blob/main/LICENSE)),
     revision `32bd64288804d66eefd0ccbe215aa642df71cc41` (only the `text_model.*` text tower is
-    loaded):
+    loaded; the Hugging Face model card carries no license tag and includes non-binding advisory
+    wording describing deployed use cases as out of scope, while the upstream CLIP release
+    licenses the weights under MIT):
     - `model.safetensors`, `1,710,540,580` bytes, SHA-256 `a2bf730a0c7debf160f7a6b50b3aaf3703e7e88ac73de7a314903141db026dcb`
     - `vocab.json`, `961,143` bytes, SHA-256 `3f0c4f7d2086b61b38487075278ea9ed04edb53a03cbb045b86c27190fa8fb69`
     - `merges.txt`, `524,619` bytes, SHA-256 `9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a`

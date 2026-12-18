@@ -78,7 +78,7 @@ fi
 # The source bundle is the last step but its inputs are built much earlier, so check
 # them now rather than after half an hour of building, signing and notarizing.
 for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/opencv/corresponding-source \
-  build/extra-sources/rawpy-0.27.0.tar.gz build/extra-sources/gcc-11.3.0-2.tar.gz; do
+  build/extra-sources/rawpy-0.28.0.tar.gz build/extra-sources/gcc-11.3.0-2.tar.gz; do
   test -e "$required" || {
     echo "missing corresponding-source input: $required"
     echo "Build the media runtime here (packaging/ffmpeg/install_media_runtime.py) or copy"
@@ -239,7 +239,7 @@ python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" 
   --environment "$OUT/mac-environment.txt" \
   --media-source build/lgpl-media/dist/corresponding-source \
   --opencv-source build/lgpl-media/opencv/corresponding-source \
-  --extra-source libraw=build/extra-sources/rawpy-0.27.0.tar.gz \
+  --extra-source libraw=build/extra-sources/rawpy-0.28.0.tar.gz \
   --extra-source gcc-runtime=build/extra-sources/gcc-11.3.0-2.tar.gz > "$OUT/source-bundle.json"
 tar -C "$OUT" -czf "$OUT/LocalSR-v$VERSION-source-and-notices.tar.gz" source
 
