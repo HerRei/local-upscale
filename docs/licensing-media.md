@@ -123,10 +123,10 @@ Release builds fail closed when:
    nonfree FFmpeg build (`verify_codec_allowlist.py --tree`);
 3. a CUDA package contains an NVIDIA library without a verified redistribution
    basis (`scripts/verify_nvidia_redistributables.py`, policy in
-   `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026 against
-   NVIDIA's current CUDA Toolkit EULA, cuDNN supplement and NVSHMEM's Apache-2.0
-   release). Multi-GPU cuSOLVER and NVRTC's alternate build are not listed as
-   distributable and are left out.
+   `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026 and
+   re-checked on 18 December 2026 against NVIDIA's current CUDA Toolkit EULA,
+   cuDNN supplement and NVSHMEM's Apache-2.0 release). Multi-GPU cuSOLVER and
+   NVRTC's alternate build are not listed as distributable and are left out.
 
 `packaging/ffmpeg/install_media_runtime.py` builds and installs the compliant
 PyAV and OpenCV wheels in one step; the Linux and macOS release jobs run it

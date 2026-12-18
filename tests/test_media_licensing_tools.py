@@ -95,6 +95,9 @@ def test_nvidia_policy_allows_attachment_a_and_rejects_unlisted_libraries():
             "_internal/libcuda.so.1",
             "_internal/torch/lib/nvperf_host.dll",
             "_internal/nvidia/cu13/lib/libcheckpoint.so",
+            # NVBLAS is listed in Attachment A ("NVIDIA 'Drop-in' BLAS Library"), but LocalSR
+            # does not load it and excludes it from packaged workers (tauri_worker.spec), so it
+            # stays out of redistributables.json's allowlist.
             "_internal/nvidia/cu13/lib/libnvblas.so.13",
             "_internal/nvidia/unknown/lib/libnvfuture.so.1",
         ],
@@ -586,6 +589,14 @@ def test_third_party_notices_cover_media_codecs_winpthreads_libraw_and_nccl():
     )
     nccl = next(entry for entry in policy["allowed"] if entry["component"] == "NCCL")
     assert nccl["basis"].startswith("Apache-2.0")
+    assert "Most of this project is licensed under the Apache-2 license" in nccl["basis"]
+    # C-9: CUDA Toolkit EULA update date and 2026-12-18 re-check recorded in summary
+    assert "2026-12-03" in policy["summary"]
+    assert "2026-12-18" in policy["summary"]
+    # C-8: tauri_worker.spec excludes unused libnvblas.so while noting it is in Attachment A
+    worker_spec = (ROOT / "packaging/tauri_worker.spec").read_text(encoding="utf-8")
+    assert '"libnvblas.so"' in worker_spec
+    assert "listed in Attachment A, excluded because LocalSR does not load it" in worker_spec
 
 
 def test_appimage_never_keeps_driver_stubs_or_host_wayland(tmp_path: Path):

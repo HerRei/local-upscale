@@ -44,7 +44,8 @@ notice, not a replacement for their license texts.
   [cuDNN license](https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html) identify
   as distributable, and remain under those terms: they are for use by LocalSR only, stay in
   object form and may not be separated for other use or reverse engineered. NCCL is
-  Apache-2.0 (with parts retaining BSD-3-Clause;
+  Apache-2.0 ("Most of this project is licensed under the Apache-2 license", with parts retaining
+  their original BSD license;
   [NVIDIA/nccl](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/LICENSE.txt)) and NVSHMEM is
   Apache-2.0 ([NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem)); their license texts are in
   the source bundle. No NVIDIA driver is included.
