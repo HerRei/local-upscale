@@ -15,7 +15,7 @@ leaderboard.localsr.com {
 	}
 
 	request_body {
-		max_size 16KB
+		max_size 16KiB
 	}
 
 	@write not method GET HEAD POST
@@ -30,7 +30,7 @@ leaderboard.localsr.com {
 		header_up -X-Real-IP
 		# Caddy reads the whole (small) body before it opens the upstream request, so slow
 		# senders tie up Caddy, not one of the service's few threads.
-		request_buffers 16KB
+		request_buffers 16KiB
 		transport http {
 			read_timeout 15s
 			write_timeout 15s

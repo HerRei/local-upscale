@@ -424,8 +424,11 @@ def validate(data) -> dict:
 def _chip(name: str | None) -> str:
     s = (name or "").lower()
     s = re.sub(r"\(\d+c\)", "", s)
+    whole = re.sub(r"[^a-z0-9]+", " ", s).strip()
     s = re.sub(r"\b(nvidia geforce|amd radeon|gpu|graphics)\b", "", s)
-    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+    # A name made only of those words ("AMD Radeon Graphics", a Ryzen's integrated GPU) keeps them,
+    # so it does not group with the same machine without a GPU.
+    return re.sub(r"[^a-z0-9]+", " ", s).strip() or whole
 
 
 def group_key(sub: dict) -> str:
@@ -629,9 +632,10 @@ class Store:
         like = f"%{match}%"
         with self.lock:
             return self.db.execute(
-                "SELECT id,created_hour,hidden,overall,os,app_version,"
-                "json_extract(payload,'$.hardware_combo') FROM submissions "
-                "WHERE json_extract(payload,'$.hardware_combo') LIKE ? "
+                # The label the board shows (built from the structured fields), not the
+                # client's own hardware_combo, which only has to contain the CPU name.
+                "SELECT id,created_hour,hidden,overall,os,app_version,label FROM submissions "
+                "WHERE label LIKE ? "
                 f"ORDER BY id {'ASC' if oldest else 'DESC'} LIMIT 200",
                 (like,),
             ).fetchall()

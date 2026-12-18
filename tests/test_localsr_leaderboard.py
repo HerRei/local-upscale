@@ -533,7 +533,7 @@ def test_proxy_config_is_a_site_block_for_the_shared_caddy():
     # The visitor's address from the connection, never a forwarded header the visitor sent.
     assert "header_up X-Forwarded-For {remote_host}" in code
     # Slow uploads are read by Caddy, not by one of the service's few threads.
-    assert re.search(r"request_buffers\s+16KB", code) and re.search(r"max_size\s+16KB", code)
+    assert re.search(r"request_buffers\s+16KiB", code) and re.search(r"max_size\s+16KiB", code)
     assert not re.search(r"^\s*log\b", code, re.M)  # no access log for this host
 
 
@@ -1280,3 +1280,58 @@ def test_board_payload_keeps_versions_together_without_cross_version_score_order
     old_slow.update(id="old-slow", overall=1000)
     entries = lb.board_payload([old_fast, newer, old_slow], 0)["entries"]
     assert [entry["id"] for entry in entries] == ["old-fast", "old-slow", "newer"]
+
+
+# ------------------------------------------------------------ release review 12-18
+
+
+def test_a_gpu_named_only_by_vendor_words_does_not_group_with_no_gpu():
+    # "AMD Radeon Graphics" is the usual name of a Ryzen's integrated GPU; stripping the vendor and
+    # generic words left nothing, so it grouped with the same CPU running without a GPU.
+    igpu = make("AMD Ryzen 7 7840U")
+    igpu["hardware"]["gpu"]["name"] = "AMD Radeon Graphics"
+    no_gpu = make("AMD Ryzen 7 7840U")
+    no_gpu["hardware"]["gpu"] = None
+    assert lb.group_key(igpu) != lb.group_key(no_gpu)
+    # The usual merging of spelling variants still holds.
+    a, b = make("X"), make("X")
+    a["hardware"]["gpu"]["name"] = "NVIDIA GeForce RTX 4090"
+    b["hardware"]["gpu"]["name"] = "RTX 4090"
+    assert lb.group_key(a) == lb.group_key(b)
+
+
+def test_owner_list_searches_the_label_the_board_shows(tmp_path, sample):
+    # hardware_combo comes from the client and only has to contain the CPU name; the board shows the
+    # label built from the structured fields, so that is what the owner must be able to find.
+    store = lb.Store(tmp_path / "f.sqlite3")
+    sample["hardware"]["gpu"]["name"] = "Unique GPU 9000"
+    sample["hardware_combo"] = sample["hardware"]["cpu"]["name"]
+    sub = lb.validate(sample)
+    assert store.add(sub, 1_790_000_000) == "added"
+    shown = lb.combo_of(sub["hardware"])
+    assert "Unique GPU 9000" in shown
+    found = store.find("Unique GPU")
+    assert [r[0] for r in found] == [1]
+    assert found[0][-1] == shown
+
+
+def _caddy_bytes(value: str) -> int:
+    number, unit = re.fullmatch(r"(\d+)([KMG]i?B)", value).groups()
+    base = {"KB": 1000, "KiB": 1024, "MB": 1000**2, "MiB": 1024**2}[unit]
+    return int(number) * base
+
+
+def test_caddy_lets_through_every_body_the_service_accepts():
+    # Caddy reads "KB" as 1000 bytes; MAX_BODY counts 1024.
+    text = (Path(lb.__file__).parent / "Caddyfile.leaderboard.snippet").read_text()
+    for directive in ("max_size", "request_buffers"):
+        value = re.search(rf"\b{directive}\s+(\S+)", text).group(1)
+        assert _caddy_bytes(value) >= lb.MAX_BODY, (directive, value)
+
+
+def test_service_memory_limit_covers_a_full_board_rebuild():
+    # Measured 12-18: MAX_ROWS groups of near-MAX_BODY runs peak at ~290 MiB while the board is
+    # rebuilt (Python 3.12, macOS); 128M put the service in an OOM restart loop.
+    text = (Path(lb.__file__).parent / "localsr-leaderboard.service").read_text()
+    limit = re.search(r"^MemoryMax=(\d+)M$", text, re.M)
+    assert limit and int(limit.group(1)) >= 512
