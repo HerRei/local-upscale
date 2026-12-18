@@ -1005,22 +1005,6 @@
         {#if suggested && 'change' in suggested}
           <div class="recipe-draft-head">
             <span class="recipe-draft-title">{$t('suggestions.card.title')}</span>
-            <button
-              type="button"
-              class="link-button muted"
-              on:click={() => {
-                dismissedPlanId = plan?.plan_id ?? '';
-                revealed = false;
-                lookPending = null;
-                lookAnnouncement = '';
-                addedOffers = [];
-                offerCost = null;
-                offerCostToken += 1;
-                dismiss?.();
-              }}
-            >
-              {$t('modelLibrary.downloads.dismiss')}
-            </button>
           </div>
           {#if showLook}
             <div class="panel-row look-row">
@@ -1162,6 +1146,23 @@
               modelName={(id) => modelDisplayName(snapshot, id, true)}
             />{/if}
           <div class="suggestion-buttons">
+            <!-- The three answers to a suggestion sit together, the weakest first. -->
+            <button
+              type="button"
+              class="link-button muted suggestion-dismiss"
+              on:click={() => {
+                dismissedPlanId = plan?.plan_id ?? '';
+                revealed = false;
+                lookPending = null;
+                lookAnnouncement = '';
+                addedOffers = [];
+                offerCost = null;
+                offerCostToken += 1;
+                dismiss?.();
+              }}
+            >
+              {$t('modelLibrary.downloads.dismiss')}
+            </button>
             {#if canPreviewMain || (previewOffered && addedOffers.length > 0)}<button
                 type="button"
                 class="button compact"
@@ -1831,8 +1832,12 @@
   .suggestion-buttons {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: var(--space-3);
     margin-top: var(--space-2);
+  }
+  .suggestion-dismiss {
+    margin-right: auto;
   }
   .suggestion-use {
     border-color: color-mix(in srgb, var(--accent) 55%, transparent);
