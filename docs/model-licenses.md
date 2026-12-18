@@ -739,10 +739,10 @@ describes the bundles and what they need.
   and an importance matrix; file `qwen16-M-imat.gguf`, 6,861,712,576 bytes, SHA-256
   `137c641553f851362b23871680a339540df287fe44f86321c275056058273fba`. It uses the same text
   encoder, vision projector and VAE as the Q2_K size. Hosted in the `qwen-image-edit-2511/` folder
-  of [HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) at the revision named
-  by `QWEN_SMALL_REVISION` in `scripts/refresh_edit_catalog.py`, with the Apache-2.0 text and a
-  NOTICE that names Qwen's work and Unsloth's file and states that the file was quantised by
-  LocalSR. Attribution is required, commercial use is allowed. *Credit line: Qwen Image Edit
+  of [HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models/tree/ca81970eeeff526414a127e1c9be4668ee9c9237/qwen-image-edit-2511)
+  at revision `ca81970eeeff526414a127e1c9be4668ee9c9237` (`QWEN_SMALL_REVISION` in
+  `scripts/refresh_edit_catalog.py`), with the Apache-2.0 `LICENSE` text and a `NOTICE.md` that
+  names Qwen's work and Unsloth's file and states that the file was quantised by LocalSR. Attribution is required, commercial use is allowed. *Credit line: Qwen Image Edit
   2511 by Qwen (Apache-2.0), quantised by LocalSR.*
 - **Qwen Image Edit 2511 Lightning 4-step** — a LoRA by
   [LightX2V](https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning), Apache-2.0 (the
