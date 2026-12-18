@@ -56,8 +56,9 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
       },
     });
     const list = document.body.querySelector('ul.size-boxes') as HTMLElement;
-    const buttons = within(list).getAllByRole('button');
-    const bf16Btn = buttons[0];
+    const bf16Btn = within(list)
+      .getAllByRole('button')
+      .find((button) => button.getAttribute('aria-current') === 'true')!;
     expect(bf16Btn.querySelector('.size-need')?.textContent).toBe(
       'graphics card 16 GB+ · Mac 24 GB+',
     );
@@ -104,9 +105,9 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const bf16Btn = within(
-      document.body.querySelector('ul.size-boxes') as HTMLElement,
-    ).getAllByRole('button')[0];
+    const bf16Btn = within(document.body.querySelector('ul.size-boxes') as HTMLElement)
+      .getAllByRole('button')
+      .find((button) => button.getAttribute('aria-current') === 'true')!;
     expect(bf16Btn.querySelector('.size-need')?.textContent).toBe(
       'graphics card 8 GB+ · Mac 16 GB+',
     );
@@ -224,7 +225,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     expect(formatFactMemory({ min_vram_gb: 0, min_unified_memory_gb: 0 })).toBe('');
   });
 
-  it('SPEC §5: defaults to one current box under Sizes of this model with Recommended for this computer and More sizes toggle', () => {
+  it('lists every size under Sizes of this model, with no More sizes toggle (GUI check 18 Dec, item 7b)', () => {
     const snapshot = cloneSnapshot();
     const lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(false));
     render(ModelSizes, {
@@ -236,9 +237,40 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
       } as Record<string, unknown> as never,
     });
     const list = within(document.body).getByRole('list', { name: 'Sizes of this model' });
-    // Collapsed by default: only the current box is rendered.
-    expect(within(list).getAllByRole('button')).toHaveLength(1);
+    const boxes = within(list).getAllByRole('button');
+    expect(lines.length).toBeGreaterThan(1);
+    expect(boxes).toHaveLength(lines.length);
+    expect(boxes.map((box) => box.querySelector('.size-variant')?.textContent)).toEqual(
+      lines.map((line) => line.variant),
+    );
     expect(list.textContent).toContain('Recommended for this computer');
-    expect(within(document.body).getByRole('button', { name: 'More sizes' })).toBeTruthy();
+    expect(within(document.body).queryByRole('button', { name: 'More sizes' })).toBeNull();
+    expect(within(document.body).queryByRole('button', { name: 'Fewer sizes' })).toBeNull();
+  });
+
+  it('the ? next to Sizes of this model explains quantisation, for quantised families only', () => {
+    const snapshot = cloneSnapshot();
+    const lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: { lines, current: 'kandinsky_imagesr_2_q8', select: () => {} },
+    });
+    expect(
+      within(document.body).getByRole('button', { name: 'About Sizes of this model' }),
+    ).toBeTruthy();
+    expect(document.body.querySelector('.help-tip-text')?.textContent).toBe(
+      'Quantisation stores the same model with less precision, so it is smaller. A smaller size downloads faster and needs less memory, but loses a little fine detail. Take the one marked Recommended; pick a larger one only if this computer has memory to spare.',
+    );
+    cleanup();
+    render(ModelSizes, {
+      props: {
+        lines: lines.map((line) => ({ ...line, kind: 'image' as const })),
+        current: 'kandinsky_imagesr_2_q8',
+        select: () => {},
+      },
+    });
+    expect(within(document.body).getByRole('list', { name: 'Sizes of this model' })).toBeTruthy();
+    expect(
+      within(document.body).queryByRole('button', { name: 'About Sizes of this model' }),
+    ).toBeNull();
   });
 });

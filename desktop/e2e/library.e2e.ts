@@ -501,12 +501,11 @@ test.describe('the WindowSeat sizes', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
-    const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 quantisations/ });
+    const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 sizes/ });
     await expect(familyRow).toBeVisible();
     await expect(familyRow).toContainText('Installed');
     await familyRow.click();
     const quants = library.getByRole('list', { name: 'Sizes of this model' });
-    await library.getByRole('button', { name: 'More sizes' }).click();
     const sizes = ['Small', 'Medium', 'Large'].map((name) =>
       quants.getByRole('button', { name: new RegExp(`^${name}, Q\\d`) }),
     );
@@ -642,7 +641,6 @@ test.describe('Model library examples', () => {
     await openApp(page, ready);
     const library = await openLibrary(page, /^Video/);
     await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
-    await library.getByRole('button', { name: 'More sizes' }).click();
     await library
       .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Full detail/ })
@@ -761,7 +759,6 @@ test.describe('Model library times and sizes', () => {
     await openApp(page, { ...ready, relativeTime: {} });
     const library = await openLibrary(page, /^Upscale photos/);
     await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
-    await library.getByRole('button', { name: 'More sizes' }).click();
     const group = library.getByRole('radiogroup', { name: 'Example picture' });
     await group.getByRole('radio', { name: 'Small' }).focus();
     const order: string[] = [];

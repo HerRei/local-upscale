@@ -205,7 +205,6 @@ test('on a Windows PC each video model is judged by its own rule in the library'
   const seedFamily = library.getByRole('button', { name: /^SeedVR2-3B/ });
   await expect(seedFamily.locator('.pill.bad')).toHaveText('Unavailable');
   await seedFamily.click();
-  await library.getByRole('button', { name: 'More sizes' }).click();
   for (const quant of [/FP8/, /^Full detail/]) {
     await library
       .getByRole('list', { name: 'Sizes of this model' })

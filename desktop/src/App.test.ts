@@ -1319,7 +1319,6 @@ describe('Edit task', () => {
     const heavyFamily = within(dialog).getByRole('button', { name: /^Qwen Image Edit 2511/ });
     await user.click(heavyFamily);
     const quants = within(dialog).getByRole('list', { name: 'Sizes of this model' });
-    await user.click(within(dialog).getByRole('button', { name: 'More sizes' }));
     const heavy = within(quants).getByRole('button', {
       name: /^Full detail, Q8_0, .*, graphics card 24 GB\+ · Mac 48 GB\+, too heavy/,
     }) as HTMLButtonElement;
@@ -3049,7 +3048,7 @@ describe('LocalSR desktop interface', () => {
     expect((within(output).getByLabelText('Colour output') as HTMLSelectElement).value).toBe(
       'preserve',
     );
-    await useGreen2Upscaler(user, /^SeedVR2-3B\d quantisations/);
+    await useGreen2Upscaler(user, /^SeedVR2-3B\d sizes/);
     output = await openOutputSheet(user);
     const hdrAfterSeed = within(output).getByLabelText('Colour output') as HTMLSelectElement;
     expect(hdrAfterSeed.value).toBe('tone_map');
@@ -3543,7 +3542,7 @@ describe('LocalSR desktop interface', () => {
     expect(screen.getByLabelText(/Video quality · CRF/i)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Upscale' })).toBeTruthy();
 
-    await useGreen2Upscaler(user, /^SeedVR2-3B\d quantisations/);
+    await useGreen2Upscaler(user, /^SeedVR2-3B\d sizes/);
     expect(api.saveSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({
         selected_video_model_id: 'seedvr2_3b_q4',
@@ -3576,7 +3575,7 @@ describe('LocalSR desktop interface', () => {
         video_interpolation: 'x2',
       });
       const user = await mountWith(snapshot);
-      await useGreen2Upscaler(user, /^SeedVR2-3B\d quantisations/);
+      await useGreen2Upscaler(user, /^SeedVR2-3B\d sizes/);
       await useGreen2Upscaler(user, /^HAT-L ×4 ImageNet/);
       expect(
         (screen.getByRole('checkbox', { name: 'De-flicker' }) as HTMLInputElement).checked,
@@ -3736,7 +3735,7 @@ describe('LocalSR desktop interface', () => {
     snapshot.settings.video_interpolation = 'x2';
     snapshot.catalog.interpolation_models.forEach((model) => (model.installed = true));
     const user = await mountWith(snapshot);
-    await useGreen2Upscaler(user, /^SeedVR2-3B\d quantisations/);
+    await useGreen2Upscaler(user, /^SeedVR2-3B\d sizes/);
     expect(screen.queryByLabelText('Frames')).toBeNull();
     expect(screen.queryByText('Interpolate 2×')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Upscale' }));
@@ -3899,9 +3898,7 @@ describe('LocalSR desktop interface', () => {
           .disabled,
       ).toBe(true);
 
-      await user.click(
-        within(library).getByRole('button', { name: /^SeedVR2-3B\d quantisations/ }),
-      );
+      await user.click(within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ }));
       const useButton = within(library).getByRole('button', {
         name: 'Use for this job',
       }) as HTMLButtonElement;
@@ -4004,9 +4001,7 @@ describe('LocalSR desktop interface', () => {
     snapshot.engine!.video_engines.push('flashvsr', 'kandinsky_vsr');
     const user = await mountWith(snapshot);
     const library = await openGreen2UpscalerLibrary(user);
-    expect(
-      within(library).getByRole('button', { name: /^SeedVR2-3B\d quantisations/ }),
-    ).toBeTruthy();
+    expect(within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ })).toBeTruthy();
     expect(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toBeTruthy();
     expect(
       within(library).getByRole('button', { name: /^Kandinsky VSR 2\.0 — Labs/ }),
@@ -4070,7 +4065,7 @@ describe('LocalSR desktop interface', () => {
 
     // The library still shows every Video AI model with its requirement.
     const library = await openGreen2UpscalerLibrary(user);
-    const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B\d quantisations/ });
+    const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ });
     expect(within(seed3bRow).getByText('Needs 8 GB GPU')).toBeTruthy();
     const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
     expect(within(flashRow).getByText('Needs 12 GB GPU')).toBeTruthy();
@@ -14021,7 +14016,7 @@ describe('Size decides', () => {
     const user = await mountWith(snapshot);
     const library = await openGreen2UpscalerLibrary(user);
     // SeedVR2-3B is what Quick takes for a video now; the 7B one is chosen by hand.
-    await user.click(within(library).getByRole('button', { name: /^SeedVR2-7B\d quantisations/ }));
+    await user.click(within(library).getByRole('button', { name: /^SeedVR2-7B\d sizes/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
 
     // The scales and the shorter-edge targets now sit in Size: 2×, 3×, 4× and the Target popover.
@@ -20476,12 +20471,11 @@ describe('Kandinsky ImageSR', () => {
     expect(within(library).getByText('Generative · Labs')).toBeTruthy();
     const familyRow = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     expect(familyRow.textContent).toContain('MIT · Apache-2.0');
-    expect(
-      Array.from(familyRow.querySelectorAll('.quant-chip')).map((chip) => chip.textContent?.trim()),
-    ).toEqual(['Q8', 'BF16']);
+    // One row with its size count; the sizes are in the details (GUI check 18 Dec, item 7).
+    expect(familyRow.querySelector('.name small')?.textContent?.trim()).toBe('2 sizes');
+    expect(familyRow.querySelector('.quant-chip')).toBeNull();
     await user.click(familyRow);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
-    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const buttons = within(quants).getAllByRole('button');
     expect(buttons).toHaveLength(2);
     expect(buttons[0].getAttribute('aria-label')).toMatch(/^Compact, Q8, (?:Download )?4\.4 GB/);
@@ -20691,7 +20685,6 @@ describe('Kandinsky ImageSR', () => {
     expect(creativityStop('Balanced').getAttribute('aria-checked')).toBe('true');
     const library = await openGreen2UpscalerLibrary(user);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
-    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const bf16Btn = within(quants).getByRole('button', {
       name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 24 gb memory/i,
     });
@@ -20728,7 +20721,6 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
-    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const q8Btn = within(quants).getByRole('button', {
       name: /^Compact, Q8, .*, graphics card 4 GB\+ · Mac 16 GB\+/,
     });

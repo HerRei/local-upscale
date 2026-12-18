@@ -949,7 +949,6 @@ test.describe('screens @visual', () => {
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
     await library.getByRole('button', { name: /^Qwen Image Edit 2511/ }).click();
     const quants = library.getByRole('list', { name: 'Sizes of this model' });
-    await library.getByRole('button', { name: 'More sizes' }).click();
     await quants.getByRole('button', { name: /^Balanced, Q4_K_M/ }).click();
     const blocked = preview.results.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
     const memoryNote = library.getByText(blocked.message, { exact: true });
@@ -1056,10 +1055,9 @@ test.describe('screens @visual', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
-    const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 quantisations/ });
+    const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 sizes/ });
     await familyRow.scrollIntoViewIfNeeded();
     await familyRow.click();
-    await library.getByRole('button', { name: 'More sizes' }).click();
     await library
       .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Large, Q4/ })
@@ -1080,7 +1078,6 @@ test.describe('screens @visual', () => {
     const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     await expect(familyRow).toContainText('Chosen');
     await expect(familyRow).toHaveAttribute('aria-pressed', 'true');
-    await library.getByRole('button', { name: 'More sizes' }).click();
     const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');
     await expect(quants).toHaveCount(2);
     await expect(quants.nth(0)).toHaveAttribute('aria-current', 'true');
