@@ -363,7 +363,7 @@
   "benchmark.share.videoMemoryNotNamed": "Fragment on the Graphics line of the 'What is sent' preview when GPU VRAM size is null or unreported.",
   "benchmark.share.whatIsSent": "Subheading above the human-readable list of fields in the leaderboard share dialog.",
   "benchmark.speeds.axisMinutes": "Minute tick mark label on the logarithmic time axis of the model speeds chart (e.g. 1 min, 10 min).",
-  "benchmark.speeds.colMeasured": "Column header in the model speeds table showing how or when the timing was measured.",
+  "benchmark.speeds.colMeasured": "Column header in the model speeds table: where each time comes from, e.g. 'measured', 'rough estimate' or 'in your jobs'.",
   "benchmark.speeds.colRole": "Column header in the model speeds table for the preset/fix role (Quick, Best, Noise, etc.).",
   "benchmark.speeds.colTime": "Column header in the model speeds table for estimated or measured runtime.",
   "benchmark.speeds.couldNotRun": "Measured cell text in the model speeds table when a model failed or was rejected on the named device. {{device}} is the device name.",
