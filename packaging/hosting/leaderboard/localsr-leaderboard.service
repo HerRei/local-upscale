@@ -41,7 +41,9 @@ LimitCORE=0
 UMask=0027
 Nice=10
 CPUQuota=20%
-MemoryMax=128M
+# A full board (MAX_ROWS groups of near-maximum runs) peaks at ~290 MiB while it is rebuilt
+# (measured 12-18); 128M put the service in an OOM restart loop.
+MemoryMax=512M
 TasksMax=64
 # The service prints one start line and nothing per request.
 StandardOutput=journal

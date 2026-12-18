@@ -39,7 +39,7 @@ curl -s http://127.0.0.1:8794/healthz
 Caddy: `Caddyfile.leaderboard.snippet` is a site block for the mini's shared Caddy (the one
 that terminates TLS for the relay), not a Caddy of its own. Append it to that Caddyfile like the
 backend snippet, then `caddy validate` and `systemctl reload caddy`. It has no global options on
-purpose. It proxies to `127.0.0.1:8794`, caps bodies at 16 KB, reads each body completely before
+purpose. It proxies to `127.0.0.1:8794`, caps bodies at 16 KiB, reads each body completely before
 it opens the upstream request (`request_buffers`), and has no `log` directive, so there is no
 access log for this host.
 
@@ -106,7 +106,7 @@ sudo rm    /var/lib/localsr-leaderboard/READONLY     # back to normal
 
 ## Limits
 
-Body at most 16 KB (Caddy and the service), JSON only, 5 submissions per client and hour, 300
+Body at most 16 KiB (Caddy and the service), JSON only, 5 submissions per client and hour, 300
 accepted submissions per clock hour overall, identical results are stored once for 7 days. Tune
 with `--per-client` and `--per-hour`. A client is an IPv4 address or an IPv6 /64 (one home gets
 a whole /64); the service keeps only that key and the times of its last hits, in memory, for at
@@ -117,8 +117,9 @@ must arrive in full within 15 seconds. Caddy reads the whole body before it pass
 
 At most 5000 stored runs, hidden ones included (`--max-rows`). Past that, new runs get 503 "full"
 and the board stays as it is. Memory grows with the number of distinct machines: 5000 of them
-peaked at about 100 MB (a submission, then 32 reads at once; Python 3.15 on macOS), under the
-unit's `MemoryMax=128M`. To make room, delete runs (hiding does not free a place):
+peaked at about 100 MB with typical runs (a submission, then 32 reads at once; Python 3.15 on
+macOS) and at about 290 MB when every run is close to the 16 KiB limit (the board rebuild,
+measured 12-18), under the unit's `MemoryMax=512M`. To make room, delete runs (hiding does not free a place):
 `list --oldest ""` shows the oldest ids, `delete` removes them. Raise `--max-rows` only together
 with `MemoryMax`.
 
