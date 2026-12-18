@@ -1705,12 +1705,25 @@ impl Database {
     }
 
     /// All visible completed job ids and recorded output paths, newest first (C26).
+    /// Video section preview clips are excluded because they are cache clips, not listed outputs.
     pub fn list_visible_completed_outputs(&self) -> AppResult<Vec<(String, String)>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, output_path FROM jobs WHERE hidden=0 AND status='completed' AND output_path != '' ORDER BY updated_at DESC, rowid DESC",
+            "SELECT id, output_path, request_json FROM jobs WHERE hidden=0 AND status='completed' AND output_path != '' ORDER BY updated_at DESC, rowid DESC",
         )?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, _, request)| !crate::results::is_section_json(request))
+            .map(|(id, path, _)| (id, path))
+            .collect();
+        Ok(rows)
     }
 
     /// The saved file of one completed result of this media, for a preview.

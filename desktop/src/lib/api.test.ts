@@ -694,8 +694,8 @@ it('moves single or all outputs to Trash and hides missing results', async () =>
   expect(invoke).toHaveBeenLastCalledWith('trash_result', { jobId: 'job-1' });
 
   invoke.mockResolvedValueOnce({ moved: 2, stayed: 1 });
-  expect(await trashAllResults()).toEqual({ moved: 2, stayed: 1 });
-  expect(invoke).toHaveBeenLastCalledWith('trash_all_results');
+  expect(await trashAllResults(['job-1', 'job-2'])).toEqual({ moved: 2, stayed: 1 });
+  expect(invoke).toHaveBeenLastCalledWith('trash_all_results', { jobIds: ['job-1', 'job-2'] });
 
   invoke.mockResolvedValueOnce(undefined);
   await hideResult('job-missing');

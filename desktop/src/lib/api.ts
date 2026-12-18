@@ -312,8 +312,9 @@ export const hideResult = (jobId: string): Promise<void> => invoke('hide_result'
 /** Moves a single recorded output to the OS Trash by job id (C26). */
 export const trashResult = (jobId: string): Promise<TrashResult> =>
   invoke('trash_result', { jobId });
-/** Moves all eligible listed results to the OS Trash (C26). */
-export const trashAllResults = (): Promise<TrashAllResult> => invoke('trash_all_results');
+/** Moves the requested eligible listed results to the OS Trash (C26). */
+export const trashAllResults = (jobIds: string[]): Promise<TrashAllResult> =>
+  invoke('trash_all_results', { jobIds });
 let pendingSave: Promise<unknown> = Promise.resolve();
 
 export const saveSettings = (settings: UiSettings, onlyIfQueueIdle = false): Promise<void> => {
