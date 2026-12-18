@@ -813,9 +813,9 @@ describes the bundles and what they need.
     [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14) by
     OpenAI, **MIT** ([github.com/openai/CLIP](https://github.com/openai/CLIP/blob/main/LICENSE)),
     revision `32bd64288804d66eefd0ccbe215aa642df71cc41` (only the `text_model.*` text tower is
-    loaded; the Hugging Face model card carries no license tag and includes non-binding advisory
-    wording describing deployed use cases as out of scope, while the upstream CLIP release
-    licenses the weights under MIT):
+    loaded; the Hugging Face model card has no license tag, and its "Out-of-Scope Use Cases"
+    section is the authors' guidance on use; the weights are released under the MIT license in
+    [github.com/openai/CLIP](https://github.com/openai/CLIP/blob/main/LICENSE)):
     - `model.safetensors`, `1,710,540,580` bytes, SHA-256 `a2bf730a0c7debf160f7a6b50b3aaf3703e7e88ac73de7a314903141db026dcb`
     - `vocab.json`, `961,143` bytes, SHA-256 `3f0c4f7d2086b61b38487075278ea9ed04edb53a03cbb045b86c27190fa8fb69`
     - `merges.txt`, `524,619` bytes, SHA-256 `9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a`
