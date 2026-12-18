@@ -274,7 +274,7 @@ def download_table(release_version: str) -> str:
         return update_files(entries[target_id], release_version)["package"]
 
     # Releases from 0.7.0 publish each engine's signed file list; earlier ones have none.
-    # Releases from 0.8.0 include the Windows on ARM (Snapdragon QNN) Labs trial build.
+    # Windows on ARM (Snapdragon QNN) is included when registered in targets().
     core = re.match(r"(\d+)\.(\d+)\.(\d+)", release_version)
     version_tuple = tuple(map(int, core.groups())) if core is not None else (0, 0, 0)
     listed = version_tuple >= (0, 7, 0)

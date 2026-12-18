@@ -1,14 +1,15 @@
 name: Windows installers
 
-# Builds the Windows x86_64 (CPU, DirectML, NVIDIA CUDA) and Windows ARM64 (QNN Labs) NSIS
-# installers on GitHub-hosted runners with the licensing-clean media runtime:
+# Builds the Windows x86_64 (CPU, DirectML, NVIDIA CUDA) NSIS installers on GitHub-hosted
+# runners with the licensing-clean media runtime (the Windows ARM64 QNN Labs job below is
+# withheld in 0.8.0; see ci/tauri-targets.json and docs/licensing-media.md):
 # packaging/ffmpeg/build_lgpl_media.py builds FFmpeg and its royalty-free codec libraries
-# with MSYS2's UCRT64 (x64) or CLANGARM64 (ARM64) toolchain and PyAV with MSVC, OpenCV is
-# built without FFmpeg, and build_tauri_preview.py refuses anything outside
+# with MSYS2's UCRT64 (x64) toolchain (CLANGARM64 for the withheld ARM64 job) and PyAV with MSVC,
+# OpenCV is built without FFmpeg, and build_tauri_preview.py refuses anything outside
 # packaging/ffmpeg/codec-policy.json; this workflow never passes --private-preview-media.
 # The CUDA engine is too large for one installer, so it ships as verified parts that sit
-# next to it, and it must pass the NVIDIA redistribution policy. DirectML, CUDA and the
-# Windows ARM64 QNN Labs build have not been tested on physical hardware (docs/platforms.md).
+# next to it, and it must pass the NVIDIA redistribution policy. DirectML and CUDA have
+# not been tested on physical hardware (docs/platforms.md).
 # Each installer gets its corresponding source bundle. The installers are not
 # Authenticode-signed. Every installer carries its update identity (updater public key,
 # backend, kind, engine id), so it checks its own feed entry; the installer is its own
@@ -436,7 +437,11 @@ jobs:
           if ($cleanup.ExitCode -ne 0) { throw "The administrator could not uninstall the all-users install" }
           Remove-LocalUser -Name $user
 
+  # Withheld in 0.8.0 (ci/tauri-targets.json withheld_targets, docs/licensing-media.md):
+  # Qualcomm's QTI AI Stack License and ArmPL terms are unresolved. Remove `if: false`
+  # and add `installer-arm64` back to `attach.needs` when restoring the target.
   installer-arm64:
+    if: false
     name: Build Windows ARM64 QNN (Labs) installer
     runs-on: windows-11-arm
     timeout-minutes: 330
@@ -616,7 +621,7 @@ jobs:
 
   attach:
     name: Attach verified installers to the release
-    needs: [installer, installer-arm64]
+    needs: [installer]
     if: ${{ !cancelled() && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     permissions:

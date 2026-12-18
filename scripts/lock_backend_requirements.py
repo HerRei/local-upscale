@@ -13,13 +13,16 @@ from release_targets import REGISTRY, ROOT, targets
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     release_targets = targets()
-    # Keep the source-only XPU lock current without adding it to the release matrix.
+    # Keep the source-only withheld locks current without adding them to the release matrix.
     withheld = json.loads(REGISTRY.read_text())["withheld_targets"]
-    source_targets = [
-        dict(entry, platform="linux", architecture="x86_64", index="xpu")
-        for entry in withheld
-        if entry["backend"] == "Intel-XPU"
-    ]
+    source_targets = []
+    for entry in withheld:
+        if entry["backend"] == "Intel-XPU":
+            source_targets.append(dict(entry, platform="linux", architecture="x86_64", index="xpu"))
+        elif entry["backend"] == "QNN":
+            source_targets.append(
+                dict(entry, platform="windows", architecture="arm64", index="cpu")
+            )
     all_targets = [*release_targets, *source_targets]
     parser.add_argument("--target", choices=[target["id"] for target in all_targets])
     parser.add_argument(

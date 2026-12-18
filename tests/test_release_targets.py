@@ -37,34 +37,51 @@ def _load_script(name: str):
 
 
 def test_windows_arm64_qnn_target_metadata_and_labs_marker(tmp_path: Path, monkeypatch) -> None:
-    entry = release_targets.target("windows-arm64-qnn")
-    assert entry["platform"] == "windows"
-    assert entry["architecture"] == "arm64"
-    assert entry["backend"] == "QNN"
-    assert entry["labs"] is True
-    assert entry["portable_zip"] is True
-    assert entry["update"] == {"backend": "qnn", "kind": "native"}
-    assert release_targets.platform_key(entry) == "windows-aarch64-qnn-native"
+    registry = json.loads(release_targets.REGISTRY.read_text(encoding="utf-8"))
+    withheld = {item["id"]: item for item in registry["withheld_targets"]}
+    assert "windows-arm64-qnn" in withheld
+    assert withheld["windows-arm64-qnn"]["backend"] == "QNN"
+    assert "QTI AI Stack License" in withheld["windows-arm64-qnn"]["reason"]
+    assert "armpl_lp64.dll" in withheld["windows-arm64-qnn"]["reason"]
 
-    env = release_targets.update_environment("windows-arm64-qnn", COMMIT)
-    assert env["LOCALSR_UPDATE_BACKEND"] == "qnn"
-    assert env["LOCALSR_UPDATE_KIND"] == "native"
-    assert env["LOCALSR_BUILD_LABS"] == "1"
-    assert env["LOCALSR_ENGINE_ID"].startswith("windows-arm64-qnn-")
+    with pytest.raises(ValueError, match="unknown release target"):
+        release_targets.target("windows-arm64-qnn")
+    with pytest.raises(ValueError, match="unknown release target"):
+        release_targets.update_environment("windows-arm64-qnn", COMMIT)
 
     artifacts = {item["id"]: item for item in release_targets.artifact_entries("0.8.0-beta")}
-    assert artifacts["windows-arm64-qnn"]["update_target"] == "windows-aarch64-qnn-native"
-    assert artifacts["windows-arm64-qnn"]["labs"] is True
-    assert artifacts["windows-arm64-qnn"]["portable_zip"].endswith("-portable.zip")
+    assert "windows-arm64-qnn" not in artifacts
     assert "labs" not in artifacts["windows-x86_64-cpu"]
 
-    # Non-boolean-true labs markers must be rejected by the registry validator.
-    registry = json.loads(release_targets.REGISTRY.read_text(encoding="utf-8"))
-    for item in registry["targets"]:
-        if item["id"] == "windows-arm64-qnn":
-            item["labs"] = False
+    # labs: true still sets LOCALSR_BUILD_LABS=1 and carries through to artifact_entries;
+    # non-boolean-true labs markers must be rejected by the registry validator.
+    labs_registry = json.loads(json.dumps(registry))
+    labs_registry["targets"].append(
+        {
+            "id": "windows-arm64-qnn",
+            "portable_zip": True,
+            "labs": True,
+            "platform": "windows",
+            "architecture": "arm64",
+            "backend": "QNN",
+            "index": "cpu",
+            "suffix": "Windows-QNN-arm64.exe",
+            "signing": "authenticode-valid",
+            "scratch_peak_gib": 20,
+            "update": {"backend": "qnn", "kind": "native"},
+        }
+    )
+    labs_path = tmp_path / "labs-targets.json"
+    labs_path.write_text(json.dumps(labs_registry), encoding="utf-8")
+    monkeypatch.setattr(release_targets, "REGISTRY", labs_path)
+    env = release_targets.update_environment("windows-arm64-qnn", COMMIT)
+    assert env["LOCALSR_BUILD_LABS"] == "1"
+    assert env["LOCALSR_UPDATE_BACKEND"] == "qnn"
+    assert env["LOCALSR_ENGINE_ID"].startswith("windows-arm64-qnn-")
+
+    labs_registry["targets"][-1]["labs"] = False
     bad_registry = tmp_path / "targets.json"
-    bad_registry.write_text(json.dumps(registry), encoding="utf-8")
+    bad_registry.write_text(json.dumps(labs_registry), encoding="utf-8")
     monkeypatch.setattr(release_targets, "REGISTRY", bad_registry)
     with pytest.raises(ValueError, match="labs"):
         release_targets.targets()
@@ -246,6 +263,8 @@ def test_windows_installers_workflow_yaml_and_arm64_labs_job() -> None:
     jobs = parsed["jobs"]
     assert "installer-arm64" in jobs
     arm_job = jobs["installer-arm64"]
+    # Withheld in 0.8.0: the job stays dormant in the workflow and is excluded from attach.
+    assert arm_job.get("if") is False
     assert arm_job["runs-on"] == "windows-11-arm"
     assert arm_job["env"]["TARGET_ID"] == "windows-arm64-qnn"
 
@@ -260,7 +279,7 @@ def test_windows_installers_workflow_yaml_and_arm64_labs_job() -> None:
     attach = jobs["attach"]
     needs = attach["needs"] if isinstance(attach["needs"], list) else [attach["needs"]]
     assert "installer" in needs
-    assert "installer-arm64" in needs
+    assert "installer-arm64" not in needs
 
     violations = check_desktop_architecture.release_package_violations(
         "windows-installers.yml",
@@ -280,17 +299,18 @@ def test_release_notes_template_directml_wording_and_arm64_row() -> None:
         f"| {expected_directml} | `LocalSR-v0.8.0-beta-Windows-DirectML-x86_64-portable.zip` |"
         in table_080
     )
-    assert "LocalSR-v0.8.0-beta-Windows-QNN-arm64.exe" in table_080
-    assert "LocalSR-v0.8.0-beta-Windows-QNN-arm64-portable.zip" in table_080
+    # Withheld in 0.8.0: neither the generated table nor the checked-in notes offer Windows ARM64 QNN.
+    assert "Windows-QNN-arm64" not in table_080
 
     # Pre-0.8.0 tables keep the updated DirectML wording without fabricating an ARM64 build.
     table_074 = release_targets.download_table("0.7.4-beta")
     assert expected_directml in table_074
     assert "Windows-QNN-arm64" not in table_074
 
-    # Checked-in 0.8.0 release notes and download docs carry the updated DirectML wording.
+    # Checked-in 0.8.0 release notes and download docs carry the updated DirectML wording
+    # and omit the withheld Windows ARM64 QNN package.
     notes_080 = (ROOT / "docs" / "releases" / "v0.8.0-beta.md").read_text(encoding="utf-8")
     assert expected_directml in notes_080
-    assert "LocalSR-v0.8.0-beta-Windows-QNN-arm64.exe" in notes_080
+    assert "Windows-QNN-arm64" not in notes_080
     download_doc = (ROOT / "docs" / "download.md").read_text(encoding="utf-8")
     assert expected_directml in download_doc

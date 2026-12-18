@@ -16,6 +16,7 @@ fetched on demand.
 | Linux · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) | GeForce RTX 5080 (#185) |
 | Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux download (CPU, CUDA and ROCm from v0.7.0-beta; CPU only before) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU | Withheld | — |
+| Windows · ARM64 | Qualcomm QNN (Snapdragon NPU, Labs) | Withheld | — |
 
 The issue numbers are reports on [GitHub Issues](https://github.com/HerRei/local-upscale/issues)
 from people running LocalSR on that hardware. Our own machines ran the recorded checks in
@@ -63,6 +64,12 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   runtime archives, so their engine does not list the step and the row does not show.
 - **Intel XPU on Linux** is withheld because Intel's oneAPI runtime licence asks
   the distributor to indemnify Intel. The source keeps XPU support.
+- **Windows ARM64 (Qualcomm QNN, Labs)** is withheld because Qualcomm's QTI AI Stack
+  License (in `onnxruntime-qnn`) can be terminated at will, asks the distributor to
+  indemnify Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU
+  wheel bundles Arm Performance Libraries (`armpl_lp64.dll`) without a licence file.
+  The source and lock file keep QNN support. On Windows on ARM PCs, use the Windows
+  x86-64 build under emulation (without the NPU).
 - **Linux GTK advisory.** Tauri's GTK3 stack pulls in `glib` 0.18, which has the
   unsoundness advisory [GHSA-wrw7-89jp-8q8g](https://rustsec.org/advisories/RUSTSEC-2024-0429.html).
   It is fixed only by the upstream move to GTK4, so it stays open in the published
@@ -216,9 +223,9 @@ your NVIDIA driver" message and the same fallback engine. With an AMD card besid
 older NVIDIA cards, Linux recommends ROCm. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
 
 The Linux ROCm engine uses the ROCm 7.2 wheels. PyTorch 2.15 targets ROCm 7.14, which
-puts architecture-specific libraries in separate distributions. The Windows ARM64 QNN
-engine uses Torch 2.13 and TorchVision 0.28 because the TorchVision 0.29.2 CPU index
-has no native Windows ARM64 wheel. [PyTorch release matrix](https://github.com/pytorch/pytorch/blob/v2.15.0/RELEASE.md) [TorchVision CPU wheel index](https://download.pytorch.org/whl/cpu/torchvision/)
+puts architecture-specific libraries in separate distributions. The withheld Windows
+ARM64 QNN engine (kept in source) uses Torch 2.13 and TorchVision 0.28 because the
+TorchVision 0.29.2 CPU index has no native Windows ARM64 wheel. [PyTorch release matrix](https://github.com/pytorch/pytorch/blob/v2.15.0/RELEASE.md) [TorchVision CPU wheel index](https://download.pytorch.org/whl/cpu/torchvision/)
 
 A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
 keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the

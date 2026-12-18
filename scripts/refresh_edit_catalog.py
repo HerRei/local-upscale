@@ -258,7 +258,7 @@ WINDOWSEAT_SIZES = (("q4", "Q4_K_M mix", 16), ("q3", "Q3_K mix", 12), ("q2", "Q2
 # Face repository, as one file (Hugging Face has no per-file limit), at the revision of the
 # commit that added it. Until that is set the catalog's URL names UNSET_REVISION and
 # scripts/check_beta_readiness.py reports a BLOCKING item.
-QWEN_SMALL_REVISION = "655d5bbe0447ea272052ae5405c39d14b025ee93"
+QWEN_SMALL_REVISION = "ca81970eeeff526414a127e1c9be4668ee9c9237"
 QWEN_SMALL_FOLDER = "qwen-image-edit-2511"
 QWEN_SMALL_FILE = (
     "qwen16-M-imat.gguf",

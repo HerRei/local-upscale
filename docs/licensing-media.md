@@ -123,10 +123,10 @@ Release builds fail closed when:
    nonfree FFmpeg build (`verify_codec_allowlist.py --tree`);
 3. a CUDA package contains an NVIDIA library without a verified redistribution
    basis (`scripts/verify_nvidia_redistributables.py`, policy in
-   `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026 against
-   NVIDIA's current CUDA Toolkit EULA, cuDNN supplement and NVSHMEM's Apache-2.0
-   release). Multi-GPU cuSOLVER and NVRTC's alternate build are not listed as
-   distributable and are left out.
+   `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026 and
+   re-checked on 18 December 2026 against NVIDIA's current CUDA Toolkit EULA,
+   cuDNN supplement and NVSHMEM's Apache-2.0 release). Multi-GPU cuSOLVER and
+   NVRTC's alternate build are not listed as distributable and are left out.
 
 `packaging/ffmpeg/install_media_runtime.py` builds and installs the compliant
 PyAV and OpenCV wheels in one step; the Linux and macOS release jobs run it
@@ -141,6 +141,13 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
 - **Intel XPU (Linux)** — Intel's oneAPI runtime license asks the distributor to
   indemnify Intel. XPU support stays in the source; `ci/tauri-targets.json` lists
   it under `withheld_targets`.
+- **Windows ARM64 (Qualcomm QNN, Labs)** — Qualcomm's QTI AI Stack License (in
+  `onnxruntime-qnn`) can be terminated at will, asks the distributor to indemnify
+  Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU wheel
+  bundles Arm Performance Libraries (`armpl_lp64.dll`) without a licence file;
+  neither is covered by `LICENSE-EXCEPTIONS`. QNN support and its lock file stay
+  in the source; `ci/tauri-targets.json` lists `windows-arm64-qnn` under
+  `withheld_targets`.
 
 Published packages: macOS (Apple Silicon); Windows CPU, DirectML and NVIDIA CUDA
 installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages. The CUDA and DirectML

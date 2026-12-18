@@ -263,7 +263,7 @@ By hand, on release day, with the published files:
 | Windows 10/11, x86-64 | CPU, CUDA, DirectML | Torch 2.15 with TorchVision 0.29.2. CUDA 13.2 ships through verified engine payloads. DirectML uses ONNX Runtime with CPU Torch. |
 | Linux, x86-64 | CPU, CUDA, AMD ROCm | CPU and CUDA use Torch 2.15 with TorchVision 0.29.2. ROCm 7.2 uses Torch 2.13 and TorchVision 0.28. CPU also ships as a .deb for Ubuntu 22.04+ and Debian 12+. |
 
-Intel XPU is listed under `withheld_targets`; see
+Intel XPU and Windows ARM64 QNN are listed under `withheld_targets`; see
 [media formats and licensing](licensing-media.md).
 
 `ci/tauri-release-artifacts.json`, written by `scripts/release_targets.py

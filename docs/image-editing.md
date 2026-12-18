@@ -129,10 +129,10 @@ message is unchanged. Beside a dedicated GPU admission does not depend on the tr
 once the card holds its tier, so there is no such gap there.
 
 The file is hosted in the `qwen-image-edit-2511/` folder of
-[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) as one file (Hugging Face
-has no per-file size limit), at the revision named by `QWEN_SMALL_REVISION` in
-`scripts/refresh_edit_catalog.py`; until that is set the catalog's URL names
-`revision-not-set` and the release check reports a blocking item.
+[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models/tree/ca81970eeeff526414a127e1c9be4668ee9c9237/qwen-image-edit-2511)
+as a single unsplit GGUF file (Hugging Face has no per-file size limit) alongside its Apache-2.0
+`LICENSE` and `NOTICE.md`, pinned at revision `ca81970eeeff526414a127e1c9be4668ee9c9237`
+(`QWEN_SMALL_REVISION` in `scripts/refresh_edit_catalog.py`).
 
 ## Lightning (4 steps) for Qwen Image Edit 2511
 

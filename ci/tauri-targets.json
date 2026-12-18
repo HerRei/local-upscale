@@ -62,22 +62,6 @@
       }
     },
     {
-      "id": "windows-arm64-qnn",
-      "portable_zip": true,
-      "labs": true,
-      "platform": "windows",
-      "architecture": "arm64",
-      "backend": "QNN",
-      "index": "cpu",
-      "suffix": "Windows-QNN-arm64.exe",
-      "signing": "authenticode-valid",
-      "scratch_peak_gib": 20,
-      "update": {
-        "backend": "qnn",
-        "kind": "native"
-      }
-    },
-    {
       "id": "linux-x86_64-cpu",
       "portable_zip": true,
       "platform": "linux",
@@ -141,6 +125,11 @@
       "id": "linux-x86_64-xpu",
       "backend": "Intel-XPU",
       "reason": "Intel's oneAPI runtime license requires the distributor to indemnify Intel and restricts reverse engineering, which conflicts with LGPL relinking terms. The source keeps Intel XPU support; no package is distributed until the license question is resolved. See docs/licensing-media.md."
+    },
+    {
+      "id": "windows-arm64-qnn",
+      "backend": "QNN",
+      "reason": "Qualcomm's QTI AI Stack License (in onnxruntime-qnn) can be terminated at will, requires the distributor to indemnify Qualcomm and forbids reverse engineering, and PyTorch's win_arm64 CPU wheel bundles Arm Performance Libraries (armpl_lp64.dll) without a license file; neither is covered by LICENSE-EXCEPTIONS. The source and lock file keep Windows ARM64 QNN support; no package is distributed until those terms are resolved. See docs/licensing-media.md."
     }
   ]
 }

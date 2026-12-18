@@ -110,8 +110,7 @@ describe('ArmNotice', () => {
     ).toBeTruthy();
   });
 
-  it('the emulated x64 build points to the download page', async () => {
-    const user = userEvent.setup();
+  it('does not promise a Snapdragon download on emulated x64 while ARM64 QNN is withheld', () => {
     const onOpenDownloadPage = vi.fn(async () => undefined);
 
     render(ArmNotice, {
@@ -122,38 +121,8 @@ describe('ArmNotice', () => {
       onOpenDownloadPage,
     });
 
-    expect(
-      screen.getByText(
-        'This is the Intel/AMD build, running in emulation. The Snapdragon build is faster and can use the NPU.',
-      ),
-    ).toBeTruthy();
-
-    await user.click(screen.getByRole('button', { name: 'Open download page' }));
-    expect(onOpenDownloadPage).toHaveBeenCalledTimes(1);
-
-    await user.click(screen.getByRole('button', { name: 'Not now' }));
-    expect(screen.queryByText(/running in emulation/)).toBeNull();
-    cleanup();
-
-    // Remembered for the same installed version.
-    render(ArmNotice, {
-      build: { arch: 'x64', labs: false, emulated: true },
-      capabilities: snapdragonCaps,
-      appVersion: '0.8.0-beta',
-      onOpenHardware: vi.fn(),
-      onOpenDownloadPage,
-    });
-    expect(screen.queryByText(/running in emulation/)).toBeNull();
-    cleanup();
-
-    // Returns when a newer version is installed.
-    render(ArmNotice, {
-      build: { arch: 'x64', labs: false, emulated: true },
-      capabilities: snapdragonCaps,
-      appVersion: '0.8.1-beta',
-      onOpenHardware: vi.fn(),
-      onOpenDownloadPage,
-    });
-    expect(screen.getByText(/running in emulation/)).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText(/Snapdragon build/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open download page' })).toBeNull();
   });
 });

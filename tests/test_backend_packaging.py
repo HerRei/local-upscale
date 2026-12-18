@@ -73,16 +73,15 @@ def test_registry_covers_all_backends():
         ("windows", "CPU"),
         ("windows", "CUDA"),
         ("windows", "DirectML"),
-        ("windows", "QNN"),
         ("linux", "CPU"),
         ("linux", "CUDA"),
         ("linux", "AMD-ROCm"),
         ("macos", "MPS"),
     }
-    # Intel XPU stays in the source but is not distributed until Intel's runtime
-    # redistribution terms are cleared.
+    # Intel XPU and Windows ARM64 QNN stay in the source but are not distributed
+    # until their runtime redistribution terms are cleared.
     registry = json.loads((ROOT / "ci" / "tauri-targets.json").read_text())
-    assert [t["backend"] for t in registry["withheld_targets"]] == ["Intel-XPU"]
+    assert [t["backend"] for t in registry["withheld_targets"]] == ["Intel-XPU", "QNN"]
     manifest = json.loads((ROOT / "ci" / "tauri-release-artifacts.json").read_text())
     validate_manifest(manifest)
     manifest["artifacts"].pop()
@@ -105,8 +104,11 @@ def test_installed_cpu_probe_rejects_gpu_runtime_identity(flavor: str, monkeypat
 
 def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
     release_targets = targets()
-    release_targets.append(
-        {"id": "linux-x86_64-xpu", "platform": "linux", "backend": "Intel-XPU", "index": "xpu"}
+    release_targets.extend(
+        [
+            {"id": "linux-x86_64-xpu", "platform": "linux", "backend": "Intel-XPU", "index": "xpu"},
+            {"id": "windows-arm64-qnn", "platform": "windows", "backend": "QNN", "index": "cpu"},
+        ]
     )
     for target in release_targets:
         if target["platform"] == "macos" or target.get("engine_target"):
