@@ -145,6 +145,11 @@ pub(crate) fn link_verified(
             continue;
         }
         let _ = std::fs::remove_file(temporary);
+        if temporary.symlink_metadata().is_ok() {
+            // A leftover that cannot be removed may itself be a hard link to another family's
+            // copy; copying onto it would truncate that copy. Fall back to a normal download.
+            return None;
+        }
         let kind = if std::fs::hard_link(source, temporary).is_ok() {
             LinkKind::Hard
         } else {
@@ -326,6 +331,36 @@ mod tests {
         // The separate copy is its own file: it costs its own space.
         assert_eq!(keys(&all), vec!["a/v.bin", "b/v.bin"]);
         assert!(keys(&[all[0].clone(), all[2].clone()]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_link_that_cannot_be_removed_never_truncates_its_source() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let bytes = b"shared vae bytes";
+        std::fs::create_dir_all(root.path().join("a")).unwrap();
+        std::fs::create_dir_all(root.path().join("b")).unwrap();
+        let source = root.path().join("a/v.bin");
+        std::fs::write(&source, bytes).unwrap();
+        // A crash left b/v.bin.link as a hard link to a/v.bin, and b/ is now read-only, so the
+        // leftover cannot be removed.
+        let temporary = root.path().join("b/v.bin.link");
+        std::fs::hard_link(&source, &temporary).unwrap();
+        let locked = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(root.path().join("b"), locked).unwrap();
+        let outcome = link_verified(
+            std::slice::from_ref(&source),
+            &temporary,
+            bytes.len() as u64,
+            &sha(bytes),
+        );
+        let open = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(root.path().join("b"), open).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        if temporary.exists() && outcome.is_none() {
+            assert_eq!(std::fs::read(&temporary).unwrap(), bytes);
+        }
     }
 
     #[test]
