@@ -592,7 +592,7 @@ test.describe('overflow and alignment', () => {
           ];
           const full = [
             ...document.querySelectorAll(
-              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting, .panel-label, .field-label, .seg-inline button.active, select, .upscale-model-trigger, .edit-model-trigger), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting, .field-label, select:disabled, .sheet-model-trigger), .pane-heading',
+              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting, .panel-label, .field-label, .seg-inline button.active, select, .select-trigger, .upscale-model-trigger, .edit-model-trigger), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting, .field-label, select:disabled, .sheet-model-trigger), .pane-heading',
             ),
           ];
           return {

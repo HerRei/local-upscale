@@ -990,6 +990,7 @@
   "enhance.panel.content.oldVideo": "Old video",
   "enhance.panel.content.tipPhoto": "Guessed from the image. Photo is for camera pictures, Illustration for drawings, anime, and comics, Film keeps grain on scans, and Old video handles VHS and SD captures. Astro is for pictures of the night sky from a telescope or a tracked camera, and keeps stars round and faint detail real.",
   "enhance.panel.content.tipVideo": "Guessed from the clip. Video is for camera footage, Animation for drawings and cartoons, Film keeps grain on scanned reels, and Old video handles interlaced TV and VHS.",
+  "enhance.panel.content.triggerAria": "Content, {{value}}",
   "enhance.panel.customCount": "{{count}} custom",
   "enhance.panel.customModel": "Custom model",
   "enhance.panel.deinterlacer": "Deinterlacer",

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { contentButton, openApp, showPane } from './app';
 import { hostCalls } from './fake-host';
 import { noisyClip, ntsc, sequence, tape } from './fixtures';
 
@@ -269,7 +269,7 @@ test('Image sequence: Source rate sits in Upscale and sets the rate', async ({ p
   await expect(rate.locator('option:checked')).toHaveText('From the sequence · 24 fps');
   // It sits below Content inside the Upscale section.
   const rateBox = (await rate.boundingBox())!;
-  const contentBox = (await section.getByRole('combobox', { name: 'Content' }).boundingBox())!;
+  const contentBox = (await contentButton(section).boundingBox())!;
   expect(rateBox.y).toBeGreaterThan(contentBox.y);
   await rate.selectOption({ label: '25 fps' });
   await expect

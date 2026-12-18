@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
+import { contentButton, openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 import { video as videoScenario } from './fixtures';
 
@@ -476,7 +476,7 @@ test('a multi-frame upscaler with tuning keeps Scan and Frames', async ({ page }
   if (await notNow.isVisible()) await notNow.click();
 
   // Content is hidden under Video AI, while Size is limited to the model's scales (2×).
-  await expect(page.locator('#upscale-content')).toHaveCount(0);
+  await expect(contentButton(page)).toHaveCount(0);
   const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
   await expect(sizeGroup.getByRole('radio', { name: '2×' })).toHaveAttribute(
     'aria-checked',

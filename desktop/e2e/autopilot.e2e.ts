@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { chooseContent, contentButton, openApp, showPane } from './app';
 import {
   emit,
   failDownload,
@@ -160,7 +160,7 @@ test('settings the check does not cover explain why and offer switching back', a
   page,
 }, testInfo) => {
   await open(page, scenario());
-  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await chooseContent(page, /^Illustration/);
   await suggestButton(page).click();
   await expect(
     card(page).getByText('Content is set to Illustration. Suggestions are tuned for photos.'),
@@ -169,7 +169,7 @@ test('settings the check does not cover explain why and offer switching back', a
   await expect(card(page).getByRole('button', { name: 'Switch to Photo & suggest' })).toBeVisible();
   await shot(page, '6-not-offered', testInfo);
   await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
-  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(contentButton(page)).toHaveAccessibleName(/^Content, Photo/);
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });
 
@@ -178,10 +178,10 @@ test('switching content for Suggest keeps the chosen size', async ({ page }) => 
     ...scenario(),
     settings: { ...ready.settings, quality: 'best', suggestions: true, output_scale: 3 },
   });
-  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await chooseContent(page, /^Illustration/);
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
-  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(contentButton(page)).toHaveAccessibleName(/^Content, Photo/);
   await expect(
     card(page).getByText('Size is 3×. Suggestions are measured at Same, 2× and 4×.'),
   ).toBeVisible();
@@ -203,10 +203,10 @@ test('switching content for Suggest keeps a custom pixel target', async ({ page 
       target_size,
     },
   });
-  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await chooseContent(page, /^Illustration/);
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
-  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(contentButton(page)).toHaveAccessibleName(/^Content, Photo/);
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
   const saves = await hostCalls(page, 'save_settings');
   const settings = (

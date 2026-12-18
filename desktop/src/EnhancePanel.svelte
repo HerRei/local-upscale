@@ -38,6 +38,7 @@
     editSizePickerOptions,
     pickerOptions,
     type EditPickContext,
+    type PickerOption,
   } from './lib/modelPicker';
   import { editHint } from './lib/editKind';
   import {
@@ -1091,6 +1092,45 @@
   $: contentSelectValue = ['illustration', 'film', 'old_video', 'astro'].includes(settings.content)
     ? settings.content
     : 'photo';
+  // The Content menu (GUI check 18 Dec, item 1): the app's own list, as Model and Deinterlacer.
+  let contentOpen = false;
+  $: if (settingsLocked || contentDisabledBySame) contentOpen = false;
+  $: contentNames = {
+    photo: settings.task === 'video' ? $t('recipes.media.video') : $t('recipes.media.photo'),
+    illustration:
+      settings.task === 'video'
+        ? $t('enhance.panel.content.animation')
+        : $t('modelLibrary.group.illustration'),
+    film: $t('enhance.stepRows.scan.film'),
+    old_video: $t('enhance.panel.content.oldVideo'),
+    astro: $t('enhance.panel.content.astro'),
+  } as const;
+  const CONTENT_IDS = ['photo', 'illustration', 'film', 'old_video', 'astro'] as const;
+  $: contentOptions = CONTENT_IDS.filter((id) => astroListed || id !== 'astro').map(
+    (id): PickerOption => {
+      const soon = id === 'astro' && !astroAvailable;
+      return {
+        modelId: id,
+        name:
+          !soon && contentAuto && contentSelectValue === id
+            ? $t('enhance.panel.content.autoSuffix', { label: contentNames[id] })
+            : contentNames[id],
+        presets: [],
+        role: '',
+        notes: [],
+        chosen: contentSelectValue === id,
+        disabled: soon,
+        disabledReason: '',
+        own: false,
+        soon: soon || undefined,
+        title: soon ? $t('modelPicker.comingInUpdate') : undefined,
+      };
+    },
+  );
+  $: contentValue =
+    contentSelectValue === 'astro' && !astroAvailable
+      ? $t('enhance.panel.content.astroSoon')
+      : (contentOptions.find((option) => option.chosen)?.name ?? contentNames.photo);
   $: presetTip = $t('enhance.panel.preset.tip');
   const VIDEO_TARGET_RESOLUTIONS = [256, 512, 720, 1080, 1440, 2160] as const;
   $: activeUpscaleModelValue = usingTemporalVideo
@@ -2153,72 +2193,58 @@
                 : contentAuto && contentAutoReason
                   ? $t('enhance.panel.content.autoDetected', { reason: contentAutoReason })
                   : undefined}
-              {@const photoContentLabel =
-                settings.task === 'video' ? $t('recipes.media.video') : $t('recipes.media.photo')}
-              {@const artContentLabel =
-                settings.task === 'video'
-                  ? $t('enhance.panel.content.animation')
-                  : $t('modelLibrary.group.illustration')}
               <div class="panel-row" title={contentTitle}>
                 <div class="panel-key">
-                  <label class="panel-label" for="upscale-content">
+                  <span class="panel-label" id="content-label">
                     {$t('enhance.panel.content.label')}
-                  </label><HelpTip
+                  </span><HelpTip
                     label={$t('enhance.panel.content.label')}
                     text={settings.task === 'video'
                       ? $t('enhance.panel.content.tipVideo')
                       : $t('enhance.panel.content.tipPhoto')}
                   />
                 </div>
-                <select
-                  id="upscale-content"
-                  class="upscale-content-select"
-                  value={contentSelectValue}
-                  disabled={contentDisabledBySame}
-                  title={contentTitle}
-                  on:change={(event) =>
-                    setContent(event.currentTarget.value as typeof settings.content)}
-                >
-                  <option value="photo">
-                    {contentAuto && contentSelectValue === 'photo'
-                      ? $t('enhance.panel.content.autoSuffix', { label: photoContentLabel })
-                      : photoContentLabel}
-                  </option>
-                  <option value="illustration">
-                    {contentAuto && contentSelectValue === 'illustration'
-                      ? $t('enhance.panel.content.autoSuffix', { label: artContentLabel })
-                      : artContentLabel}
-                  </option>
-                  <option value="film">
-                    {contentAuto && contentSelectValue === 'film'
-                      ? $t('enhance.panel.content.autoSuffix', {
-                          label: $t('enhance.stepRows.scan.film'),
-                        })
-                      : $t('enhance.stepRows.scan.film')}
-                  </option>
-                  <option value="old_video">
-                    {contentAuto && contentSelectValue === 'old_video'
-                      ? $t('enhance.panel.content.autoSuffix', {
-                          label: $t('enhance.panel.content.oldVideo'),
-                        })
-                      : $t('enhance.panel.content.oldVideo')}
-                  </option>
-                  {#if astroListed}
-                    <option
-                      value="astro"
-                      disabled={!astroAvailable && contentSelectValue !== 'astro'}
-                      title={!astroAvailable ? $t('modelPicker.comingInUpdate') : undefined}
-                    >
-                      {!astroAvailable
-                        ? $t('enhance.panel.content.astroSoon')
-                        : contentAuto && contentSelectValue === 'astro'
-                          ? $t('enhance.panel.content.autoSuffix', {
-                              label: $t('enhance.panel.content.astro'),
-                            })
-                          : $t('enhance.panel.content.astro')}
-                    </option>
-                  {/if}
-                </select>
+                <div class="upscale-model-control">
+                  <Popover
+                    bind:open={contentOpen}
+                    label={$t('enhance.panel.content.label')}
+                    triggerClass="select-trigger upscale-content-trigger"
+                    triggerLabel={$t('enhance.panel.content.triggerAria', { value: contentValue })}
+                    triggerTitle={contentTitle}
+                    disabled={contentDisabledBySame}
+                    width={230}
+                    let:close
+                  >
+                    <svelte:fragment slot="trigger">
+                      <span class="select-trigger-text">{contentValue}</span><svg
+                        class="pop-chevron"
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </svelte:fragment>
+                    <ModelPicker
+                      compact
+                      showHead={false}
+                      options={contentOptions}
+                      menuName={$t('enhance.panel.content.label')}
+                      disabled={contentDisabledBySame}
+                      choose={(id) => {
+                        setContent(id as typeof settings.content);
+                        close(true);
+                      }}
+                    />
+                  </Popover>
+                </div>
               </div>
             {/if}
             {#if fitsStretchShown}
@@ -3919,10 +3945,6 @@
     white-space: nowrap;
     color: var(--secondary);
     text-align: right;
-  }
-  .upscale-content-select {
-    width: 100%;
-    min-width: 0;
   }
   .video-target-pop {
     display: flex;

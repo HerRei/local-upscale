@@ -24,7 +24,9 @@ import {
   tryUpscalerOnPhoto,
 } from './testing/green1';
 import {
+  chooseGreen2Content,
   green2Content,
+  green2ContentNames,
   green2CustomLine,
   green2PlanLine,
   green2PreviewButton,
@@ -3627,7 +3629,7 @@ describe('LocalSR desktop interface', () => {
     expect(within(stages).getByText('SeedVR2-3B Q4')).toBeTruthy();
     expect(within(stages).getByText('Labs · several frames at once')).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Upscale' })).toBeTruthy();
-    expect(screen.queryByRole('combobox', { name: 'Content' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Content,/ })).toBeNull();
     expect(screen.queryByRole('checkbox', { name: 'De-flicker' })).toBeNull();
     expect(screen.queryByRole('checkbox', { name: /Safe memory mode/i })).toBeNull();
   });
@@ -7191,7 +7193,7 @@ describe('LocalSR desktop interface', () => {
   it('resolves Quick and Best for illustrations and keeps the choice in the recipe', async () => {
     const snapshot = readySnapshot([image('frame', true)]);
     const user = await mountWith(snapshot);
-    await user.selectOptions(green2Content(), 'illustration');
+    await chooseGreen2Content(user, /^Illustration/);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -7821,7 +7823,7 @@ describe('LocalSR desktop interface', () => {
         }),
       ),
     );
-    await user.selectOptions(green2Content(), 'illustration');
+    await chooseGreen2Content(user, /^Illustration/);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -13629,7 +13631,7 @@ describe('Size decides', () => {
     );
     const content2x = green2Content();
     expect(content2x.disabled).toBe(false);
-    expect([...content2x.options].map((option) => option.textContent?.trim())).toEqual(
+    expect(await green2ContentNames(user)).toEqual(
       expect.arrayContaining([
         expect.stringMatching(/^Photo/),
         expect.stringMatching(/^Illustration/),
@@ -13644,7 +13646,7 @@ describe('Size decides', () => {
     // Best then Illustration at 2× keep output_scale at 2.
     await user.click(screen.getByRole('radio', { name: /^Best/ }));
     await waitFor(() => expect(lastSaved()).toMatchObject({ quality: 'best', output_scale: 2 }));
-    await user.selectOptions(green2Content(), 'illustration');
+    await chooseGreen2Content(user, /^Illustration/);
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({ content: 'illustration', output_scale: 2 }),
     );
@@ -15403,8 +15405,7 @@ describe('Fix list', () => {
     const user = await mountWith(snapshot);
 
     expect(screen.getByText('24 fps · 12 s · HLG')).toBeTruthy();
-    const content = green2Content();
-    expect([...content.options].map((option) => option.textContent?.trim())).toEqual(
+    expect(await green2ContentNames(user)).toEqual(
       expect.arrayContaining([
         expect.stringMatching(/^Video/),
         expect.stringMatching(/^Animation/),
@@ -18210,7 +18211,7 @@ describe('Scan', () => {
     const row = select()!;
     expect(row.value).toBe('auto');
     expect(row.selectedOptions[0].textContent).toBe('Automatic · interlaced');
-    const content = screen.getByRole('combobox', { name: 'Content' });
+    const content = screen.getByRole('button', { name: /^Content,/ });
     const motion = screen.getByRole('group', { name: 'Motion & timing' });
     const fix = cleanUpGroup();
     expect(content.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -23902,9 +23903,11 @@ describe('video3 regressions', () => {
     const firstSnap = makeSnap('old_video');
     const user = await mountWith(firstSnap);
     keepSavedSettings(firstSnap);
-    const select = (await screen.findByLabelText('Content')) as HTMLSelectElement;
-    await user.selectOptions(select, 'photo');
-    await waitFor(() => expect(select.value).toBe('photo'));
+    await user.click(await screen.findByRole('button', { name: /^Content,/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: /^Video/ }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Content, Video' })).toBeTruthy(),
+    );
     cleanup();
 
     // Restart: persisted settings have content='photo'. Auto-detect must NOT overwrite it back to Old video (Auto).
@@ -23917,9 +23920,8 @@ describe('video3 regressions', () => {
       expect(document.querySelector('.status-copy strong')?.textContent ?? '').toMatch(/^Ready/),
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const selectAfter = (await screen.findByLabelText('Content')) as HTMLSelectElement;
-    expect(selectAfter.value).toBe('photo');
-    expect(selectAfter.options[selectAfter.selectedIndex]?.textContent).not.toContain('(Auto)');
+    // The trigger names the choice, without (Auto).
+    expect(await screen.findByRole('button', { name: 'Content, Video' })).toBeTruthy();
     expect(
       api.saveSettings.mock.calls.some(([saved]) => (saved as UiSettings).content === 'old_video'),
     ).toBe(false);

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary, showPane } from './app';
+import { chooseContent, openApp, openUpscalerLibrary, showPane } from './app';
 import { hostCalls, progressDownload } from './fake-host';
 import { ready, upscale } from './fixtures';
 
@@ -35,7 +35,7 @@ test.describe('plan card', () => {
   test.beforeEach(async ({ page }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
-    await page.getByRole('combobox', { name: 'Content' }).selectOption('photo');
+    await chooseContent(page, /^Photo/);
   });
 
   test('the plan starts with the upscaler alone', async ({ page }) => {
@@ -200,7 +200,7 @@ test('Plan sheet Stages show no percentage or Waiting while a model downloads', 
 }) => {
   await openApp(page, { ...ready, installed: [] });
   await showPane(page, 'enhance');
-  await page.getByRole('combobox', { name: 'Content' }).selectOption('photo');
+  await chooseContent(page, /^Photo/);
   await fix(page, 'Noise').check();
   await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
   await progressDownload(page, 'localsr_quick_x4_v1', 42);
@@ -218,7 +218,7 @@ test('Plan sheet uses the shared ModelPicker and blocks stand-ins by pointer and
   await showPane(page, 'enhance');
   const note = page.getByRole('button', { name: 'Not now' });
   if (await note.isVisible()) await note.click();
-  await page.getByRole('combobox', { name: 'Content' }).selectOption('illustration');
+  await chooseContent(page, /^Illustration/);
   await openPlanSheet(page);
 
   const sheet = page.getByRole('group', { name: 'Advanced settings' });
@@ -269,7 +269,7 @@ test('two photos, one at 4× with Noise of its own: both plans, one total', asyn
     },
   });
   await showPane(page, 'enhance');
-  await page.getByRole('combobox', { name: 'Content' }).selectOption('photo');
+  await chooseContent(page, /^Photo/);
 
   // Switch photo 2 to its own settings: 4× with Noise (whose model is not installed).
   await showPane(page, 'media');

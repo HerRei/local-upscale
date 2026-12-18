@@ -1,5 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, openUpscalerLibrary, planText, showPane } from './app';
+import {
+  contentButton,
+  contrastOnPage,
+  openApp,
+  openUpscalerLibrary,
+  planText,
+  showPane,
+} from './app';
 import { emit, hostCalls } from './fake-host';
 import {
   asPhoto,
@@ -129,7 +136,7 @@ test('Quality is the second row for a photo, a video and with no file', async ({
     const rows = page.locator('.inspector-scroll .panel-row');
     await expect(rows.nth(0).getByRole('radiogroup', { name: 'Task' })).toBeVisible();
     await expect(rows.nth(1).getByRole('radiogroup', { name: 'Preset' })).toBeVisible();
-    const content = page.getByRole('combobox', { name: 'Content' });
+    const content = contentButton(page);
     if (await content.isVisible())
       expect((await content.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
     const size = page.getByRole('radiogroup', { name: 'Size' });
@@ -227,7 +234,7 @@ test('photo rows stay put as fixes and Same size are chosen', async ({ page }) =
   }
   await page.getByRole('radio', { name: 'Same size' }).click();
   expect(Math.abs((await contentTop(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
-  await expect(page.getByRole('combobox', { name: 'Content' })).toBeDisabled();
+  await expect(contentButton(page)).toBeDisabled();
   const cut = await body
     .locator('.panel-key, .seg-inline button')
     .evaluateAll((els) =>
@@ -605,7 +612,7 @@ test('Scan: a video that says it is progressive has no row', async ({ page }) =>
   await openApp(page, { ...tape, videoFieldOrder: 'progressive' });
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  await expect(page.getByRole('combobox', { name: 'Content' })).toBeVisible();
+  await expect(contentButton(page)).toBeVisible();
   await expect(scan(page)).toHaveCount(0);
 });
 
@@ -1936,9 +1943,8 @@ test('astro: content, stretch and the blur amount', async ({ page }) => {
   await expect(page.locator('.pane-heading-facts')).toHaveText('FITS · 32-bit · mono');
 
   // Content auto-detects Astro (Auto) and Size starts at Same.
-  const content = page.locator('#upscale-content');
-  await expect(content).toHaveValue('astro');
-  await expect(content.locator('option[value="astro"]')).toHaveText('Astro (Auto)');
+  await expect(contentButton(page)).toHaveAccessibleName('Content, Astro (Auto)');
+  await expect(contentButton(page)).toHaveText('Astro (Auto)');
   await expect(page.getByRole('radio', { name: 'Same size' })).toHaveAttribute(
     'aria-checked',
     'true',

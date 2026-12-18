@@ -1333,7 +1333,8 @@ select:focus-visible {
   opacity: 1;
   background-image: none;
 }
-.processing-settings:disabled :is(.upscale-model-trigger, .edit-model-trigger, .fix-value) {
+.processing-settings:disabled
+  :is(.upscale-model-trigger, .edit-model-trigger, .fix-value, .select-trigger) {
   opacity: 1;
   color: var(--text);
 }
@@ -3563,6 +3564,34 @@ input[type='search'],
   background: var(--recess);
   color: var(--text);
   font-size: var(--text-md);
+}
+/* A row value that opens the app's own menu (Content): the closed box of a select, with the
+   Model row's chevron. */
+.select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--chip-border);
+  border-radius: var(--radius);
+  background: var(--recess);
+  color: var(--text);
+  font-size: var(--text-md);
+  text-align: left;
+}
+.select-trigger:disabled {
+  cursor: default;
+  color: var(--tertiary);
+}
+.select-trigger-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 select {
   /* WebKit draws its pop-up button at a fixed 18-20 px and ignores height, padding and

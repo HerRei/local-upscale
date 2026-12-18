@@ -601,7 +601,7 @@ describe('EnhancePanel', () => {
     expect(screen.getByRole('region', { name: 'Motion and timing' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Clean up and detail' })).toBeTruthy();
     // Content is hidden under Video AI even with keeps_steps.
-    expect(screen.queryByLabelText('Content')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Content,/ })).toBeNull();
     // Tuning control appears for vsr_tuning models.
     expect(screen.getByRole('radiogroup', { name: 'Tuning' })).toBeTruthy();
     // Deinterlacer row appears under Scan on an interlaced clip and lists Deint Clean · soon.
@@ -1418,5 +1418,88 @@ describe('Edit Size row (GUI check 18 Dec, item 9)', () => {
       edit_model_id: 'qwen_edit_2511_q2_k',
       edit_steps: 0,
     });
+  });
+});
+
+describe('Content menu (GUI check 18 Dec, item 1)', () => {
+  const props = (view: EnhancePanelView, actions = makeActions()) => ({
+    props: {
+      view,
+      actions,
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+  const names = (menu: HTMLElement) =>
+    within(menu)
+      .getAllByRole('menuitemradio')
+      .map((item) => item.querySelector('.picker-name')?.textContent?.replace(/\s+/g, ' ').trim());
+  const withAstroStandIn = (snapshot: AppSnapshot) => {
+    snapshot.catalog.models = snapshot.catalog.models.filter(
+      (model) => !model.content?.includes('astro'),
+    );
+    snapshot.catalog.models.push({
+      ...structuredClone(snapshot.catalog.models[0]),
+      model_id: 'astro_soon',
+      name: 'Astro stand-in',
+      content: ['astro'],
+      availability: 'coming_soon',
+    });
+  };
+
+  it("Content opens the app's menu and chooses on click", async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { content: 'photo' });
+    withAstroStandIn(snapshot);
+    const actions = makeActions();
+    render(EnhancePanel, props(view, actions));
+    expect(screen.queryByRole('combobox', { name: 'Content' })).toBeNull();
+    const trigger = screen.getByRole('button', { name: 'Content, Photo' });
+    expect(trigger.classList.contains('select-trigger')).toBe(true);
+    expect(trigger.querySelector('.pop-chevron')).toBeTruthy();
+    // The row keeps its label and ?.
+    expect(screen.getByRole('button', { name: 'About Content' })).toBeTruthy();
+    await user.click(trigger);
+    const menu = within(screen.getByRole('group', { name: 'Content' })).getByRole('menu', {
+      name: 'Content',
+    });
+    expect(names(menu)).toEqual(['Photo', 'Illustration', 'Film', 'Old video', 'Astro · soon']);
+    expect(within(menu).getAllByRole('menuitemradio')[0].getAttribute('aria-checked')).toBe('true');
+    await user.click(within(menu).getByRole('menuitemradio', { name: /^Illustration/ }));
+    expect(actions.setContent).toHaveBeenCalledWith('illustration');
+    expect(screen.queryByRole('menu', { name: 'Content' })).toBeNull();
+  });
+
+  it('Astro is listed disabled with · soon', async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { content: 'photo' });
+    withAstroStandIn(snapshot);
+    const actions = makeActions();
+    render(EnhancePanel, props(view, actions));
+    await user.click(screen.getByRole('button', { name: /^Content,/ }));
+    const astro = screen.getByRole('menuitemradio', { name: /^Astro/ }) as HTMLButtonElement;
+    expect(astro.disabled).toBe(true);
+    expect(astro.title).toBe('Coming in an update.');
+    await user.click(astro);
+    expect(actions.setContent).not.toHaveBeenCalled();
+  });
+
+  it('Content is disabled at Same size with its reason', () => {
+    const { view } = makeView({ restoring: true }, { content: 'photo' });
+    render(EnhancePanel, props(view));
+    const trigger = screen.getByRole('button', { name: /^Content,/ }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe('Content chooses the upscaler. Nothing is enlarged at Same size.');
+  });
+
+  it('names the automatic pick with (Auto)', () => {
+    const { view } = makeView(
+      { contentAuto: true, contentAutoReason: 'it has many flat colours' },
+      { content: 'illustration' },
+    );
+    render(EnhancePanel, props(view));
+    expect(screen.getByRole('button', { name: 'Content, Illustration (Auto)' })).toBeTruthy();
   });
 });

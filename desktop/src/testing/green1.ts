@@ -72,12 +72,20 @@ export async function openPhotoPreview(user: User): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
-/** Content is a select now (Photo, Illustration, Film, Old video), no longer a radio group. */
+/** Content is the app's own menu (Photo, Illustration, Film, Old video): open it and choose. */
 export async function chooseContent(
   user: User,
   value: 'photo' | 'illustration' | 'film' | 'old_video',
 ): Promise<void> {
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Content' }), value);
+  const names = {
+    photo: /^(Photo|Video)/,
+    illustration: /^(Illustration|Animation)/,
+    film: /^Film/,
+    old_video: /^Old video/,
+  } as const;
+  await user.click(screen.getByRole('button', { name: /^Content,/ }));
+  const menu = screen.getByRole('menu', { name: 'Content' });
+  await user.click(within(menu).getByRole('menuitemradio', { name: names[value] }));
 }
 
 /** Opens the inline controls of a selected fix. */

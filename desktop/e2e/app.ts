@@ -64,6 +64,16 @@ export async function showPane(page: Page, pane: Pane): Promise<void> {
  */
 export const planText = (page: Page) => page.locator('.foot-plan').getAttribute('title');
 
+/** The Content row's button; it opens the app's own Content menu (GUI check 18 Dec, item 1). */
+export const contentButton = (page: Page | Locator) =>
+  page.getByRole('button', { name: /^Content,/ });
+
+/** Chooses a Content value (`Photo`, `Illustration`, …) from its menu. */
+export async function chooseContent(page: Page, name: RegExp): Promise<void> {
+  await contentButton(page).click();
+  await page.getByRole('menu', { name: 'Content' }).getByRole('menuitemradio', { name }).click();
+}
+
 /** WCAG contrast of an element's text against the backgrounds it is drawn on. */
 export const contrastOnPage = (locator: Locator) =>
   locator.evaluate((element) => {

@@ -990,6 +990,7 @@
   "enhance.panel.content.oldVideo": "Content dropdown option for VHS/interlaced/SD content.",
   "enhance.panel.content.tipPhoto": "Help tooltip for the Content dropdown on photos.",
   "enhance.panel.content.tipVideo": "Help tooltip for the Content dropdown on videos.",
+  "enhance.panel.content.triggerAria": "Accessible name for the Content row's menu button in the Enhance panel. {{value}} is the chosen content, e.g. 'Photo' or 'Illustration (Auto)'.",
   "enhance.panel.customCount": "Short metadata summary under Preset showing how many steps use manually chosen models.",
   "enhance.panel.customModel": "Short metadata summary under Preset when a custom primary model is active.",
   "enhance.panel.deinterlacer": "Row label and popover heading for the optional video deinterlacer model picker.",

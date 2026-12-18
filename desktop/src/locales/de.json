@@ -1,4 +1,5 @@
 {
+  "enhance.panel.content.triggerAria": "Inhalt, {{value}}",
   "enhance.panel.edit.size": "Größe",
   "enhance.panel.edit.sizeOptionsAria": "Größen",
   "enhance.panel.edit.sizeTriggerAria": "Größe, {{value}}",
