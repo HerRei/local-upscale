@@ -155,6 +155,20 @@
         "^nvcuda\\.dll$",
         "^nvml\\.dll$"
       ]
+    },
+    {
+      "component": "NVIDIA CUDA compiler and binary tools",
+      "reason": "CUDA Toolkit EULA Attachment A does not list standalone compiler or binary tool executables as distributable.",
+      "patterns": [
+        "^(ptxas(-blackwell)?|cuobjdump|nvdisasm|nvlink|fatbinary|nvcc)(\\.exe)?$"
+      ]
+    },
+    {
+      "component": "Triton NVIDIA backend",
+      "reason": "Triton's NVIDIA backend bundles non-distributable CUDA compiler tools, bitcode, and optional profiling libraries; triton is excluded from packaged workers.",
+      "path_patterns": [
+        "(?:^|/)triton/backends/nvidia/"
+      ]
     }
   ],
   "nvidia_name_pattern": "^(lib)?(cudart|cublas|cufft|curand|cusolver|cusparse|cudnn|cupti|cufile|nvrtc|nvJitLink|nvToolsExt|nvtx3interop|nvshmem|nccl|npp|nvjpeg|nvblas|nvvm|nvidia-|cuda\\.so|nvcuda\\.dll)[^/]*\\.(so(\\.[0-9.]+)?|dll|dylib)$"

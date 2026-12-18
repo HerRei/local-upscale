@@ -120,6 +120,54 @@ def test_nvidia_verifier_cli_exit_status(tmp_path: Path, capsys):
     assert "redistribution check failed" in capsys.readouterr().err
 
 
+def test_nvidia_policy_forbids_cuda_executables_and_triton_nvidia_backend():
+    policy = json.loads((ROOT / "packaging/nvidia/redistributables.json").read_text())
+    executables = [
+        "_internal/bin/ptxas",
+        "_internal/bin/ptxas.exe",
+        "_internal/bin/ptxas-blackwell",
+        "_internal/bin/ptxas-blackwell.exe",
+        "_internal/bin/cuobjdump",
+        "_internal/bin/cuobjdump.exe",
+        "_internal/bin/nvdisasm",
+        "_internal/bin/nvdisasm.exe",
+        "_internal/bin/nvlink",
+        "_internal/bin/nvlink.exe",
+        "_internal/bin/fatbinary",
+        "_internal/bin/fatbinary.exe",
+        "_internal/bin/nvcc",
+        "_internal/bin/nvcc.exe",
+    ]
+    triton_nvidia = [
+        "triton/backends/nvidia/lib/libdevice.10.bc",
+        "_internal/triton/backends/nvidia/driver.py",
+        r"engine\_internal\triton\backends\nvidia\lib\libcupti.so.13",
+    ]
+
+    report = nvidia.classify(executables + triton_nvidia, policy)
+    assert not report["ok"]
+    assert report["allowed"] == {}
+    assert report["unknown"] == []
+    assert {entry["file"] for entry in report["forbidden"]} == set(executables + triton_nvidia)
+    assert {entry["component"] for entry in report["forbidden"]} == {
+        "NVIDIA CUDA compiler and binary tools",
+        "Triton NVIDIA backend",
+    }
+
+    # Unrelated paths and non-NVIDIA Triton files are not flagged.
+    benign = nvidia.classify(
+        [
+            "_internal/bin/ptxas_notes.txt",
+            "_internal/triton/backends/amd/driver.py",
+            "_internal/my_triton/backends/nvidia/readme.txt",
+        ],
+        policy,
+    )
+    assert benign["ok"]
+    assert benign["forbidden"] == []
+    assert benign["unknown"] == []
+
+
 def _bundle_arguments(inventory: Path, output: Path, **overrides) -> argparse.Namespace:
     values = dict(
         inventory=str(inventory),

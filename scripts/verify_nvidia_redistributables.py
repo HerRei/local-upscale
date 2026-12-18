@@ -22,12 +22,26 @@ def classify(names: list[str], policy: dict) -> dict:
     nvidia = re.compile(policy["nvidia_name_pattern"])
     allowed = [(entry, [re.compile(p) for p in entry["patterns"]]) for entry in policy["allowed"]]
     forbidden = [
-        (entry, [re.compile(p) for p in entry["patterns"]]) for entry in policy["forbidden"]
+        (
+            entry,
+            [re.compile(p) for p in entry.get("patterns", ())],
+            [re.compile(p) for p in entry.get("path_patterns", ())],
+        )
+        for entry in policy["forbidden"]
     ]
     report: dict = {"allowed": {}, "forbidden": [], "unknown": []}
     for path in names:
-        name = Path(path).name
-        hit = next((e for e, ps in forbidden if any(p.search(name) for p in ps)), None)
+        normalized = path.replace("\\", "/")
+        name = Path(normalized).name
+        hit = next(
+            (
+                e
+                for e, name_ps, path_ps in forbidden
+                if any(p.search(name) for p in name_ps)
+                or any(p.search(normalized) for p in path_ps)
+            ),
+            None,
+        )
         if hit is not None:
             report["forbidden"].append(
                 {"file": path, **{k: hit[k] for k in ("component", "reason")}}
