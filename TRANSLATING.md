@@ -13,7 +13,7 @@ All desktop app catalogs are in [`desktop/src/locales/`](desktop/src/locales/):
 | `en.json` | English source text (do not edit unless changing the English UI) |
 | `en.context.json` | Plain-English description of where each key appears and what its placeholders mean |
 | `zh-CN.json` | Simplified Chinese (简体中文) |
-| `de.json` | German (Deutsch) |
+| `de.json` | German (Deutsch): standard German spelling with ß; impersonal UI text, and lowercase „du“ where the user is addressed |
 | `pseudo.json` | Auto-generated test file for developers (do not edit by hand) |
 
 Each catalog uses the **i18next JSON v4** format, so it can be edited directly in a text editor or imported into Weblate or Crowdin without conversion.
