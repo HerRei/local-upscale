@@ -56,13 +56,13 @@ describe('first-launch system language detection', () => {
     expect(detectSystemLocale([], allShipped)).toBe('en');
   });
 
-  it('falls back to English for System default when matched catalogs are below 80% coverage', () => {
-    expect(detectSystemLocale(['de-DE'])).toBe('en');
+  it('matches complete catalogs for System default and falls back to English for catalogs below 80% coverage', () => {
+    expect(detectSystemLocale(['de-DE'])).toBe('de');
     expect(detectSystemLocale(['zh-CN'])).toBe('en');
     const originalLanguages = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
     Object.defineProperty(navigator, 'languages', {
       configurable: true,
-      get: () => ['de-CH', 'zh-CN'],
+      get: () => ['zh-CN'],
     });
     try {
       setLocalePreference('system');
@@ -124,11 +124,11 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(visible.map((o) => o.id)).toEqual(['en', 'de']);
   });
 
-  it('lists only English today while zh-CN and de are empty, and lists all when includeIncomplete is set', () => {
+  it('lists complete bundled catalogs (en, de) while zh-CN is empty, and lists all when includeIncomplete is set', () => {
     expect(catalogCoverage('en')).toBe(1);
-    expect(catalogCoverage('de')).toBe(0);
+    expect(catalogCoverage('de')).toBe(1);
     expect(catalogCoverage('zh-CN')).toBe(0);
-    expect(selectableLocales().map((o) => o.id)).toEqual(['en']);
+    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'de']);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
       'en',
       'zh-CN',
@@ -150,8 +150,7 @@ describe('reactive locale store and per-key English fallback', () => {
     expect(get(activeLocale)).toBe('de');
     expect(document.documentElement.lang).toBe('de');
     expect(document.documentElement.dir).toBe('ltr');
-    // de.json starts empty, so every key falls back to English.
-    expect(get(t)('settings.title')).toBe('Settings');
+    expect(get(t)('settings.title')).toBe('Einstellungen');
 
     setLocalePreference('zh-CN');
     expect(get(activeLocale)).toBe('zh-CN');

@@ -1137,18 +1137,21 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'photos');
   });
 
-  it('Language choice lists only System default and English while other catalogs are below 80%', async () => {
+  it('Language choice lists System default and complete catalogs while incomplete ones stay hidden', async () => {
     const user = userEvent.setup();
     const { props } = renderSheet({ section: 'general' });
     const select = screen.getByLabelText('Language') as HTMLSelectElement;
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
+      'Deutsch',
     ]);
-    expect([...select.options].map((option) => option.value)).toEqual(['system', 'en']);
+    expect([...select.options].map((option) => option.value)).toEqual(['system', 'en', 'de']);
     expect(select.value).toBe('system');
     await user.selectOptions(select, 'en');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'en');
+    await user.selectOptions(select, 'de');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
     await user.selectOptions(select, 'system');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'system');
   });
@@ -1158,7 +1161,7 @@ describe('SettingsSheet', () => {
     const first = renderSheet({ section: 'general' });
     const closedSelect = screen.getByLabelText('Language') as HTMLSelectElement;
     expect([...closedSelect.options].some((o) => o.value === 'pseudo')).toBe(false);
-    expect([...closedSelect.options].some((o) => o.value === 'de')).toBe(false);
+    expect([...closedSelect.options].some((o) => o.value === 'de')).toBe(true);
     expect([...closedSelect.options].some((o) => o.value === 'zh-CN')).toBe(false);
     first.unmount();
 
