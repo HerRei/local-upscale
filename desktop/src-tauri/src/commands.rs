@@ -2384,16 +2384,17 @@ pub(crate) fn trash_result_with(
     }
 }
 
-/// Move every eligible listed result (present on disk and not blocked) to the OS Trash (C26).
+/// Move the requested eligible listed results (present on disk and not blocked) to the OS Trash (C26).
 #[tauri::command]
 pub async fn trash_all_results(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
+    job_ids: Vec<String>,
 ) -> AppResult<crate::types::TrashAllResult> {
     let state = Arc::clone(&state);
     let summary = tauri::async_runtime::spawn_blocking(move || {
         let _scheduler = lock(&state.scheduler)?;
-        trash_all_results_with(&state, crate::trash::move_to_trash)
+        trash_all_results_with(&state, &job_ids, crate::trash::move_to_trash)
     })
     .await
     .map_err(|error| AppError::Config(format!("trash-all task failed: {error}")))??;
@@ -2405,8 +2406,10 @@ pub async fn trash_all_results(
 
 pub(crate) fn trash_all_results_with(
     state: &AppState,
+    job_ids: &[String],
     mut move_fn: impl FnMut(&Path) -> crate::trash::TrashOutcome,
 ) -> AppResult<crate::types::TrashAllResult> {
+    let requested: HashSet<&str> = job_ids.iter().map(String::as_str).collect();
     let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
     let outputs = {
         let database = lock(&state.database)?;
@@ -2415,7 +2418,15 @@ pub(crate) fn trash_all_results_with(
                 crate::database::CANNOT_REMOVE_RUNNING.into(),
             ));
         }
-        database.list_visible_completed_outputs()?
+        if requested.is_empty() {
+            Vec::new()
+        } else {
+            database
+                .list_visible_completed_outputs()?
+                .into_iter()
+                .filter(|(job_id, _)| requested.contains(job_id.as_str()))
+                .collect()
+        }
     };
     let mut moved = 0u64;
     let mut stayed = 0u64;
@@ -10141,8 +10152,18 @@ async fn pick_program(app: AppHandle, title: &str, current: &str) -> AppResult<O
 
 #[tauri::command]
 pub fn open_bug_report(url: String) -> AppResult<()> {
+    open_bug_report_with(&url, |target| {
+        open::that_detached(target)?;
+        Ok(())
+    })
+}
+
+pub(crate) fn open_bug_report_with(
+    url: &str,
+    open_fn: impl FnOnce(&str) -> AppResult<()>,
+) -> AppResult<()> {
     let parsed =
-        reqwest::Url::parse(&url).map_err(|error| AppError::Validation(error.to_string()))?;
+        reqwest::Url::parse(url).map_err(|error| AppError::Validation(error.to_string()))?;
     if parsed.scheme() != "https"
         || parsed.host_str() != Some("github.com")
         || parsed.port_or_known_default() != Some(443)
@@ -10155,8 +10176,7 @@ pub fn open_bug_report(url: String) -> AppResult<()> {
     {
         return Err(AppError::Validation("Invalid report URL".into()));
     }
-    open::that_detached(url)?;
-    Ok(())
+    open_fn(parsed.as_str())
 }
 
 pub(crate) const USER_GUIDE_URL: &str = "https://localsr.com/guide/";

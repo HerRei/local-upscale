@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::Write,
     path::{Component, Path, PathBuf},
 };
 
@@ -843,8 +844,7 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     write_v070_format_and_edit_shims(&mut value);
     let bytes = serde_json::to_vec_pretty(&value)?;
     let temporary = paths.settings.with_extension("json.tmp");
-    fs::write(&temporary, bytes)?;
-    replace_settings_file(&temporary, &paths.settings)?;
+    write_and_replace_settings_file(&temporary, &paths.settings, &bytes)?;
     Ok(())
 }
 
@@ -900,8 +900,26 @@ pub fn load_benchmark(paths: &AppPaths) -> Option<BenchmarkResult> {
 pub fn save_benchmark(paths: &AppPaths, result: &BenchmarkResult) -> AppResult<()> {
     fs::create_dir_all(&paths.next_root)?;
     let temporary = paths.benchmark.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_vec_pretty(result)?)?;
-    replace_settings_file(&temporary, &paths.benchmark)?;
+    let bytes = serde_json::to_vec_pretty(result)?;
+    write_and_replace_settings_file(&temporary, &paths.benchmark, &bytes)?;
+    Ok(())
+}
+
+fn write_and_replace_settings_file(
+    temporary: &Path,
+    destination: &Path,
+    bytes: &[u8],
+) -> AppResult<()> {
+    {
+        let mut file = fs::File::create(temporary)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+    }
+    crate::update_storage::sync_file(temporary)?;
+    replace_settings_file(temporary, destination)?;
+    if let Some(parent) = destination.parent() {
+        crate::update_storage::sync_dir(parent)?;
+    }
     Ok(())
 }
 
@@ -1679,6 +1697,31 @@ mod recovery_tests {
             assert_eq!(copies.len(), 1);
             assert_eq!(fs::read(copies[0].path()).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn save_syncs_temp_file_and_parent_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, recipes) = load(&paths);
+
+        crate::update_storage::fault::arm(None);
+        save(&paths, &settings, &recipes).unwrap();
+
+        let synced: Vec<PathBuf> = crate::update_storage::fault::synced()
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
+        assert_eq!(
+            synced,
+            vec![
+                paths.settings.with_extension("json.tmp"),
+                paths.next_root.clone(),
+            ]
+        );
+        assert!(paths.settings.is_file());
+        assert!(!paths.settings.with_extension("json.tmp").exists());
+        assert!(!needs_recovery(&paths));
     }
 }
 

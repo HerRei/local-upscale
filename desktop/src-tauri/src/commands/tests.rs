@@ -18303,3 +18303,36 @@ fn untiled_step_models_do_not_veto_512_px_tiles_while_unknown_tiled_models_still
 
 mod c26_trash;
 mod c27_save_destinations;
+
+#[test]
+fn open_bug_report_opens_normalized_url_without_tabs_or_newlines() {
+    let expected = "https://github.com/HerRei/local-upscale/issues/new?template=bug_report.yml";
+    for raw in [
+        "https://github.com/HerRei/local-\tupscale/issues/new?template=bug_\nreport.yml",
+        "\thttps://github.com/HerRei/local-upscale/issues/new?template=bug_report.yml\n",
+    ] {
+        let mut opened = None;
+        open_bug_report_with(raw, |target| {
+            opened = Some(target.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(opened.as_deref(), Some(expected));
+        assert!(!opened.unwrap().contains(['\t', '\n', '\r']));
+    }
+
+    for invalid in [
+        "https://example.com/HerRei/local-upscale/issues/new?template=bug_report.yml",
+        "http://github.com/HerRei/local-upscale/issues/new?template=bug_report.yml",
+        "https://github.com/HerRei/local-upscale/issues/new?template=other.yml",
+        "https://user@github.com/HerRei/local-upscale/issues/new?template=bug_report.yml",
+    ] {
+        let mut called = false;
+        assert!(open_bug_report_with(invalid, |_| {
+            called = true;
+            Ok(())
+        })
+        .is_err());
+        assert!(!called, "invalid URL should never be opened: {invalid}");
+    }
+}

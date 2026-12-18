@@ -4153,11 +4153,15 @@ function hostScript(scenario: Scenario): void {
             stayed: scenario.trash.all.stayed ?? 0,
           };
         }
+        const requestedIds = Array.isArray(args.jobIds)
+          ? new Set((args.jobIds as unknown[]).map((id) => String(id)))
+          : null;
         let moved = 0;
         let stayed = 0;
         for (const group of histories()) {
           for (const item of group.results as Json[]) {
             const id = String(item.job_id);
+            if (requestedIds && !requestedIds.has(id)) continue;
             if (
               scenario.trash?.missingIds?.includes(id) ||
               scenario.trash?.blockedIds?.includes(id)

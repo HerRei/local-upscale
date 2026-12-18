@@ -178,7 +178,7 @@ const api = vi.hoisted(() => ({
   clearResults: vi.fn(async () => undefined),
   hideResult: vi.fn(async (_jobId: string) => undefined),
   trashResult: vi.fn(async (_jobId: string) => ({ code: 'moved' as const })),
-  trashAllResults: vi.fn(async () => ({ moved: 0, stayed: 0 })),
+  trashAllResults: vi.fn(async (_jobIds: string[]) => ({ moved: 0, stayed: 0 })),
   saveSettings: vi.fn(
     async (_settings: UiSettings, _onlyIfQueueIdle?: boolean): Promise<void> => undefined,
   ),
@@ -27144,6 +27144,57 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await waitFor(() => expect(api.hideResult).toHaveBeenCalledWith('gone'));
     expect(api.trashResult).not.toHaveBeenCalled();
     expect(screen.queryByText(/Moved .* to the Trash/)).toBeNull();
+  });
+
+  it('Move all counts only shown outputs, skips video section clips, and passes the counted job ids', async () => {
+    setPlatform('MacIntel');
+    const clip = {
+      ...image('vid', true),
+      name: 'clip.mp4',
+      path: '/in/clip.mp4',
+      kind: 'video' as const,
+    };
+    const snapshot = pairHost(readySnapshot([clip]));
+    snapshot.jobs = [
+      {
+        ...completedJob('normal-out'),
+        media_id: 'vid',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+      },
+      {
+        ...completedJob('section-clip'),
+        media_id: 'vid',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+      },
+    ];
+    let rows = [
+      row('normal-out', { output_path: '/out/clip_4x.mp4', output_name: 'clip_4x.mp4' }),
+      row('section-clip', {
+        output_path: '/cache/section_0_30.mp4',
+        output_name: 'section_0_30.mp4',
+        section: true,
+      }),
+    ];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('vid', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('vid', rows));
+    api.trashAllResults.mockImplementation(async () => {
+      rows = rows.filter((entry) => entry.job_id !== 'normal-out');
+      return { moved: 1, stayed: 0 };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'normal-out, clip.mp4' });
+
+    await user.click(screen.getByRole('button', { name: 'More output actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move all 1 to Trash…' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Move this output to the Trash?');
+    await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+
+    await waitFor(() => expect(api.trashAllResults).toHaveBeenCalledWith(['normal-out']));
   });
 });
 

@@ -159,7 +159,7 @@ const api = vi.hoisted(() => {
     listenForUpdate: vi.fn(async () => () => {}),
     listenForVideoPlayback: vi.fn(async () => () => {}),
     trashResult: vi.fn(async () => ({ code: 'trashed' })),
-    trashAllResults: vi.fn(async () => ({ moved: 0, stayed: 0 })),
+    trashAllResults: vi.fn(async (_jobIds: string[]) => ({ moved: 0, stayed: 0 })),
     reorderQueue: vi.fn(async () => undefined),
     removeQueued: vi.fn(async () => undefined),
     setMediaSettings: vi.fn(async () => undefined),

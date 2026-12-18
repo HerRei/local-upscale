@@ -9791,15 +9791,13 @@
   }
 
   const outputTotal = () => compareGroups.reduce((n, group) => n + group.outputs.length, 0);
-  const movableOutputTotal = () =>
-    compareGroups.reduce(
-      (n, group) =>
-        n +
-        group.outputs.filter(
-          (entry) => entry.result.available !== false && !trashBlockReasonFor(entry.result),
-        ).length,
-      0,
+  const movableOutputJobIds = (): string[] =>
+    compareGroups.flatMap((group) =>
+      group.outputs
+        .filter((entry) => entry.result.available !== false && !trashBlockReasonFor(entry.result))
+        .map((entry) => entry.result.job_id),
     );
+  const movableOutputTotal = () => movableOutputJobIds().length;
 
   function removeResultLocally(mediaId: string, jobId: string): void {
     const showingThis =
@@ -9990,13 +9988,14 @@
       titleFor,
       countOf: movableOutputTotal,
       run: async () => {
-        if (trashingAllOutputs) return;
+        const jobIds = movableOutputJobIds();
+        if (trashingAllOutputs || jobIds.length === 0) return;
         trashingAllOutputs = true;
         trashError = null;
         const shownMediaId = selectedMedia?.id ?? '';
         const shownJobId = selectedOutputJobId;
         try {
-          const summary = await api.trashAllResults();
+          const summary = await api.trashAllResults(jobIds);
           await refresh();
           await reloadHistoriesAfterTrash([]);
           const remainingIds = new Set(
