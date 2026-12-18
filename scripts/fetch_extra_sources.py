@@ -32,11 +32,17 @@ def sha256(path: Path) -> str:
 
 def entries_for(platform: str, registry: dict) -> list[tuple[str, dict]]:
     """The registry entries for ``platform``, as (extra-source name, entry) pairs."""
-    return [
+    selected = [
         (entry.get("extra_source", key), entry)
         for key, entry in registry["sources"].items()
         if platform in entry["platforms"]
     ]
+    seen: set[str] = set()
+    for name, _ in selected:
+        if name in seen:
+            raise ValueError(f"duplicate extra-source {name!r} registered for {platform}")
+        seen.add(name)
+    return selected
 
 
 def fetch(entry: dict, destination: Path) -> Path:

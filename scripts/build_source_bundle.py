@@ -36,6 +36,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSE_NAMES = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|AUTHORS|COPYRIGHT)([.\-_].*)?$", re.I)
+RAWPY_DIST_INFO = re.compile(r"(?:^|/)rawpy-([^/]+)\.dist-info/")
 MEDIA_LIBRARY = re.compile(r"(^|/)(lib)?(avcodec|avformat|avutil|swscale|swresample)[^/]*$")
 OPENCV_MARKER = re.compile(r"(^|/)cv2(/|$)")
 # Bundled copyleft libraries that need their exact corresponding source. Pass each
@@ -428,6 +429,28 @@ def copy_tree(source: Path, destination: Path) -> None:
     shutil.copytree(source, destination, dirs_exist_ok=True)
 
 
+def _verify_libraw_extra_source(files: list[str], supplied: Path) -> None:
+    """Refuse a rawpy sdist whose version differs from the bundled rawpy dist-info."""
+    versions = sorted({m.group(1) for f in files if (m := RAWPY_DIST_INFO.search(f))})
+    if not versions:
+        return
+    if len(versions) > 1:
+        raise SystemExit(f"inventory contains multiple rawpy versions: {', '.join(versions)}")
+    version = versions[0]
+    prefix = f"rawpy-{version}"
+    if supplied.is_file():
+        matches = supplied.name == prefix or supplied.name.startswith((f"{prefix}.", f"{prefix}-"))
+    else:
+        matches = supplied.name == prefix or any(
+            child.name == prefix or child.name.startswith((f"{prefix}.", f"{prefix}-"))
+            for child in supplied.iterdir()
+        )
+    if not matches:
+        raise SystemExit(
+            f"--extra-source libraw ({supplied.name}) does not match bundled rawpy {version}"
+        )
+
+
 def build(arguments: argparse.Namespace) -> dict:
     tree = Path(arguments.inventory).resolve()
     output = Path(arguments.output).resolve()
@@ -478,8 +501,12 @@ def build(arguments: argparse.Namespace) -> dict:
         supplied = Path(extras[name])
         target = output / "extra-sources" / name
         if supplied.is_dir():
+            if name == "libraw":
+                _verify_libraw_extra_source(files, supplied)
             copy_tree(supplied, target)
         elif supplied.is_file():
+            if name == "libraw":
+                _verify_libraw_extra_source(files, supplied)
             target.mkdir(parents=True, exist_ok=True)
             shutil.copy2(supplied, target / supplied.name)
         else:
