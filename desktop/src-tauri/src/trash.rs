@@ -484,7 +484,10 @@ mod tests {
         assert_ne!(WIN_TRASH_FLAGS & WIN_FOF_WANTNUKEWARNING, 0);
         assert_eq!(WIN_FOF_WANTNUKEWARNING, 0x4000);
         // A "No" to that question comes back as an aborted operation: never Moved.
-        assert!(matches!(classify_windows_error(0, true), TrashOutcome::Failed(_)));
+        assert!(matches!(
+            classify_windows_error(0, true),
+            TrashOutcome::Failed(_)
+        ));
     }
 
     #[test]
