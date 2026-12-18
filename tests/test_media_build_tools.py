@@ -122,6 +122,33 @@ def _make_minimal_av_wheel(path: Path) -> Path:
     return path
 
 
+def test_bundle_wheel_licenses_closes_the_wheel_before_replacing_it(tmp_path: Path, monkeypatch):
+    # Windows cannot replace a file that is still open (the release build runs this on Windows),
+    # so the source wheel must be closed before the rewritten copy takes its name.
+    wheel = _make_minimal_av_wheel(tmp_path / "av-0-cp311-cp311-win_amd64.whl")
+    opened: list[tuple[Path, zipfile.ZipFile]] = []
+    real_zip = zipfile.ZipFile
+
+    class Tracking(real_zip):
+        def __init__(self, file, *args, **kwargs):
+            super().__init__(file, *args, **kwargs)
+            opened.append((Path(file), self))
+
+    real_replace = Path.replace
+
+    def replace_only_closed(self, target):
+        still_open = [z for path, z in opened if path == Path(target) and z.fp is not None]
+        assert not still_open, "the wheel is still open while it is replaced"
+        return real_replace(self, target)
+
+    monkeypatch.setattr(media.zipfile, "ZipFile", Tracking)
+    monkeypatch.setattr(Path, "replace", replace_only_closed)
+    media.bundle_wheel_licenses(wheel, {"COPYING.opus": b"Opus BSD-3-Clause\n"})
+    monkeypatch.undo()
+    with zipfile.ZipFile(wheel) as done:
+        assert any(n.endswith("/licenses/COPYING.opus") for n in done.namelist())
+
+
 def test_bundle_wheel_licenses_embeds_codec_and_winpthreads_texts_and_updates_record(
     tmp_path: Path,
 ):

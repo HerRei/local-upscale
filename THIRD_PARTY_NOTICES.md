@@ -97,7 +97,7 @@ notice, not a replacement for their license texts.
   libvpx 1.16.0 (BSD-3-Clause with the WebM additional IP rights grant) and Opus 1.6.1
   (BSD-3-Clause with its royalty-free patent licenses); on Windows, the media runtime also
   bundles MSYS2's `libwinpthread-1.dll` (mingw-w64 winpthreads, MIT and BSD-3-Clause) and zlib
-  (zlib License). Their upstream notices are reproduced below and bundled in
+  (zlib License). The codec and winpthreads notices are reproduced below and bundled in
   `av-*.dist-info/licenses/`. The exact source archives, configure line, patches (none) and
   rebuild/relinking instructions are published with every download as corresponding source.
 - **OpenCV runtime** — OpenCV 4.10.0 (`opencv-python-headless` 4.10.0.84) is Apache-2.0 and is

@@ -245,10 +245,15 @@ def bundle_wheel_licenses(wheel: Path, notices: dict[str, bytes]) -> None:
                 writer = csv.writer(buf, lineterminator="\n")
                 writer.writerows(kept_rows)
                 dst.writestr(record_name, buf.getvalue().encode("utf-8"))
-            tmp_wheel.replace(wheel)
         except BaseException:
             tmp_wheel.unlink(missing_ok=True)
             raise
+    # Only after `src` is closed: Windows cannot replace a file that is still open.
+    try:
+        tmp_wheel.replace(wheel)
+    except BaseException:
+        tmp_wheel.unlink(missing_ok=True)
+        raise
 
 
 def run(
