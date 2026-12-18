@@ -1123,3 +1123,67 @@ describe('Model row without a dot (GUI check 18 Dec, item 10)', () => {
     expect(note).toMatch(/^Invents fine texture/);
   });
 });
+
+describe('Method segments (GUI check 18 Dec, item 2)', () => {
+  const panelProps = (view: EnhancePanelView) => ({
+    props: {
+      view,
+      actions: makeActions(),
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+  const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+
+  it('the selected Method segment has no accent class, for photos and videos', async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    // The photo Method switch lists generative bundles the engine can run.
+    (snapshot.engine!.features as string[]).push('image_kandinsky_sr');
+    const photo = (snapshot.catalog.photo_models ?? []).find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+    )!;
+    render(EnhancePanel, panelProps({ ...view, chosenPhotoModel: photo }));
+    let redraw = within(method()).getByRole('radio', { name: 'Redraw' });
+    expect(redraw.getAttribute('aria-checked')).toBe('true');
+    expect(redraw.classList.contains('active')).toBe(true);
+    expect(redraw.classList.contains('active-accent')).toBe(false);
+    cleanup();
+    render(EnhancePanel, panelProps(view));
+    const faithful = within(method()).getByRole('radio', { name: 'Faithful' });
+    expect(faithful.classList.contains('active')).toBe(true);
+    expect(faithful.className).not.toContain('accent');
+
+    cleanup();
+    const video = makeView({}, { task: 'video', content: 'photo' });
+    const clip = {
+      ...video.view.selectedMedia!,
+      kind: 'video' as const,
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+    };
+    const temporal = video.snapshot.catalog.video_models.find(
+      (model) => model.model_id === 'seedvr2_3b_q4',
+    )!;
+    render(
+      EnhancePanel,
+      panelProps({
+        ...video.view,
+        selectedMedia: clip,
+        usingTemporalVideo: true,
+        selectedVideoModel: temporal,
+      }),
+    );
+    redraw = within(method()).getByRole('radio', { name: 'Redraw' });
+    expect(redraw.getAttribute('aria-checked')).toBe('true');
+    expect(redraw.classList.contains('active-accent')).toBe(false);
+    // The video Method help names the segment as it reads: Redraw, not Video AI.
+    await user.click(screen.getByRole('button', { name: 'About Method' }));
+    const tip = screen.getByRole('tooltip').textContent ?? '';
+    expect(tip).toContain('Redraw runs multi-frame models');
+    expect(tip).not.toContain('Video AI');
+  });
+});

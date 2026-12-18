@@ -124,9 +124,11 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(visible.map((o) => o.id)).toEqual(['en', 'de']);
   });
 
-  it('lists only English today while zh-CN and de are empty, and lists all when includeIncomplete is set', () => {
+  it('lists only English today while zh-CN is empty and de is under the threshold, and lists all when includeIncomplete is set', () => {
     expect(catalogCoverage('en')).toBe(1);
-    expect(catalogCoverage('de')).toBe(0);
+    // New strings get their German entry as they land (COMMON-RULES), so de is no longer empty,
+    // but far from complete: it stays unlisted until it passes the threshold.
+    expect(catalogCoverage('de')).toBeLessThan(MIN_LOCALE_COVERAGE);
     expect(catalogCoverage('zh-CN')).toBe(0);
     expect(selectableLocales().map((o) => o.id)).toEqual(['en']);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([

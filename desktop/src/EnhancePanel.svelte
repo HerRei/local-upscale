@@ -2062,7 +2062,6 @@
                     aria-checked={methodIsGenerative}
                     tabindex={methodIsGenerative ? 0 : -1}
                     class:active={methodIsGenerative}
-                    class:active-accent={methodIsGenerative}
                     disabled={settings.task === 'video'
                       ? !preferredVideoBundle && !usingTemporalVideo
                       : !preferredPhotoBundle && !chosenPhotoModel}
@@ -3787,11 +3786,6 @@
     white-space: nowrap;
     color: var(--secondary);
     text-align: right;
-  }
-  .method-switch button.active-accent {
-    background: color-mix(in srgb, var(--accent) 18%, var(--raised));
-    color: var(--accent-text);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 52%, transparent);
   }
   .upscale-content-select {
     width: 100%;

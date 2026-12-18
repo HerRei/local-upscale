@@ -1056,7 +1056,7 @@
   "enhance.panel.method.redrawPhotoTitle": "{{model}} (Labs): redraws fine texture and detail",
   "enhance.panel.method.redrawVideoTitle": "Multi-frame temporal video ({{models}} · Labs)",
   "enhance.panel.method.tipPhoto": "Faithful keeps original structure with fast classical models, and Redraw runs {{model}} (Labs) to invent fine hair, skin, and fabric texture.",
-  "enhance.panel.method.tipVideo": "Per frame runs fast frame-by-frame models with all Motion and Clean up tools. Video AI runs multi-frame models that keep detail steadier in motion.",
+  "enhance.panel.method.tipVideo": "Per frame runs fast frame-by-frame models with all Motion and Clean up tools. Redraw runs multi-frame models that keep detail steadier in motion.",
   "enhance.panel.missingFolder.message": "Model folder not found: {{path}}. Reconnect the drive or choose another folder.",
   "enhance.panel.missingFolder.useDefault": "Use default folder",
   "enhance.panel.model.inventsFineTexture": "Invents fine texture",
