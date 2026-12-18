@@ -150,9 +150,8 @@ There is no account, and your images and videos are never uploaded.
 
 A fresh install starts with a short setup, and nothing goes over the network before
 you finish it. Its first page has three switches: automatic update checks, an
-anonymous update count and crash reports. Automatic update checks and crash reports
-start on, while the anonymous update count starts off unless you switch it on; you can
-change each one there or later in Settings.
+anonymous update count and crash reports. All three start on; you can switch each one
+off there or later in Settings.
 
 - **Update check:** at launch, LocalSR reads its update feed (for the beta,
   `localsr.com/updates/beta.json`). Updates come from GitHub Releases, and the app
@@ -164,6 +163,11 @@ change each one there or later in Settings.
   report holds the app and system versions, the device kind, the running task and
   model, and redacted error details. You can read it and choose to open a GitHub
   issue with it.
+- **Benchmark leaderboard:** only in builds that have one. Nothing is sent until you load
+  the public board or choose *Share result* in the Benchmark panel; after you have loaded
+  it once, it loads again when you open the panel. Sharing sends that run's benchmark
+  result (scores, times, device, preset and model speeds). The server keeps no IP address
+  and no cookie.
 
 The Microsoft Store edition neither checks for updates nor sends the count. Models
 download from their authors on GitHub or Hugging Face when you choose them, and the

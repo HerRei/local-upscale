@@ -43,6 +43,20 @@ Before building a candidate on the Mac:
    next to the build. Diff it against the previous release's copy and put the diff
    in the release PR.
 
+### Benchmark leaderboard
+
+The app has a leaderboard only when the build sets `LOCALSR_LEADERBOARD_URL` (a compile-time
+value read in `desktop/src-tauri/src/commands.rs`; it must be `https://`). Without it the
+Benchmark panel shows no board and no *Share result* button. For a release with the board:
+
+1. Deploy the service first (`packaging/hosting/leaderboard/README.md`: install, Caddy site
+   block, DNS for the host name) and check `GET /v1/leaderboard` from outside.
+2. Set `LOCALSR_LEADERBOARD_URL=https://leaderboard.localsr.com/v1/leaderboard` for every
+   release build (the macOS build shell and the Windows and Linux release workflows), and
+   check one built app shows the board.
+3. Add the leaderboard row to the site's privacy table and keep the README's
+   "What leaves your computer" entry in step with what the app sends.
+
 ### Release venv
 
 The app's minimum is macOS 14 (`LSMinimumSystemVersion`, set by `build_tauri_preview.py`),
