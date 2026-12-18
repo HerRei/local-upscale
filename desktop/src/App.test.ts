@@ -17829,13 +17829,10 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     expect(reqB.region).toEqual({ x: 256, y: 96, width: 384, height: 384 });
     expect(previewButton.getAttribute('aria-pressed')).toBe('true');
 
-    // Same square pill with Compare plans (A/B) and no Use B or Keep A.
+    // Same square pill, showing the suggestion: no A/B (GUI check 18 Dec, item 5), no Use B or Keep A.
     const pill = screen.getByRole('group', { name: 'Preview square controls' });
-    const compare = within(pill).getByRole('group', { name: 'Compare plans' });
-    const [a, b] = within(compare).getAllByRole('button');
-    expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set');
-    expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested');
-    expect(b.getAttribute('aria-pressed')).toBe('true');
+    expect(within(pill).queryByRole('group', { name: 'Compare plans' })).toBeNull();
+    expect(within(pill).getByRole('switch', { name: 'Toggle enhanced preview' })).toBeTruthy();
     expect(within(pill).queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(within(pill).queryByRole('button', { name: 'Keep A' })).toBeNull();
     cleanup();
@@ -17865,15 +17862,16 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
         name: 'Preview',
       }),
     );
-    await screen.findByRole('group', { name: 'Compare plans' });
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
 
     // Selecting another photo ends the comparison.
     const nextPhoto = structuredClone(snapshot);
     nextPhoto.media = [image('photo', false), image('other', true)];
     nextPhoto.runtime.autopilot = suggestPlan({ plan_id: 'ap-2', media_id: 'other' });
+    api.cancelPatchPreview.mockClear();
     api.refreshSnapshot.mockResolvedValue(nextPhoto);
     stateChanged();
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('b'));
     cleanup();
 
     // Try on this photo replaces a suggestion comparison.
@@ -17885,11 +17883,10 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
         name: 'Preview',
       }),
     );
-    await screen.findByRole('group', { name: 'Compare plans' });
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
     const library = await openUpscalerLibrary(user2);
     await user2.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     await user2.click(within(library).getByRole('button', { name: 'Try on this photo' }));
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
     await screen.findByRole('group', { name: 'Compare models' });
     const lastB = sent()
       .filter((r) => r.slot === 'b')
@@ -17909,9 +17906,12 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     api.refreshSnapshot.mockResolvedValue(ready);
     stateChanged();
     const pill = screen.getByRole('group', { name: 'Preview square controls' });
-    expect(within(pill).getByRole('group', { name: 'Compare plans' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Preview' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
     expect(within(pill).queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(within(pill).queryByRole('button', { name: 'Keep A' })).toBeNull();
+    api.cancelPatchPreview.mockClear();
 
     api.saveSettings.mockClear();
     const applied = structuredClone(ready);
@@ -17923,7 +17923,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     await user.click(within(card).getByRole('button', { name: 'Use' }));
     expect(api.useSuggestion).toHaveBeenCalledExactlyOnceWith('ap-1');
     expect(api.saveSettings).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('b'));
     // Single-square preview stays open after the card applies the suggestion.
     expect(screen.getByRole('group', { name: 'Preview square controls' })).toBeTruthy();
     expect(
@@ -17942,13 +17942,15 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
         name: 'Preview',
       }),
     );
-    await screen.findByRole('group', { name: 'Compare plans' });
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
     const pill = screen.getByRole('group', { name: 'Preview square controls' });
     api.useSuggestion.mockClear();
     api.saveSettings.mockClear();
+    api.cancelPatchPreview.mockClear();
     await user.click(within(pill).getByRole('button', { name: 'Close preview' }));
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
-    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull(),
+    );
     expect(api.useSuggestion).not.toHaveBeenCalled();
     expect(api.saveSettings).not.toHaveBeenCalled();
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
@@ -17959,10 +17961,10 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     const user = await mountWith(snapshot);
     const card = screen.getByRole('group', { name: 'Custom recipe' });
     await user.click(within(card).getByRole('button', { name: 'Preview' }));
-    await screen.findByRole('group', { name: 'Compare plans' });
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
+    api.cancelPatchPreview.mockClear();
     await user.click(within(card).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
-    expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('b'));
   });
 });
 

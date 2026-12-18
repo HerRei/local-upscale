@@ -70,6 +70,21 @@
   export let pointerOver = false;
   /** Space is held for canvas panning: let pointer events pass through the square. */
   export let spacePanning = false;
+  /** The photo is being painted on: Space pans there, so it does not toggle the square. */
+  export let painting = false;
+  /**
+   * Whether a key press belongs to the viewer (`PreviewPane`'s focus rule). Space toggles the
+   * square only then; by default, with focus on nothing or inside the viewer.
+   */
+  export let keyInViewer: (event: KeyboardEvent) => boolean = (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    return (
+      !target ||
+      target === document.body ||
+      target === document.documentElement ||
+      target.closest('.patch-layer, .preview-pane') !== null
+    );
+  };
   /** Size shown on the download button, such as `30 MB`; empty when not known. */
   export let downloadSize = '';
   /** Expected patch duration in seconds from device speed estimates, for 8s+ ETA display. */
@@ -263,6 +278,8 @@
     }
   }
   $: compactBack = windowWidth > 0 && windowWidth < 1100;
+  // The muted Space key cap after On/Off; the pill's compact rule (under 1100 px) drops it.
+  $: spaceCapShown = !compactBack && !painting;
 
   $: handlePos = (() => {
     if (!screenRect || canvas.width <= 0 || canvas.height <= 0) return null;
@@ -663,6 +680,27 @@
   $: originalNow = holdingOriginal ? !pickedOriginal : pickedOriginal;
   $: switchOn = endResultReady && !originalNow;
 
+  /**
+   * Space shows the original or the result, as the switch does (GUI check 18 Dec, item 5): once
+   * per press, only with focus in the viewer, never while painting (Space pans there). A focused
+   * control answers Space itself, so the switch is not toggled twice.
+   */
+  function spaceKey(event: KeyboardEvent, target: Element | null): void {
+    if (painting || spacePanning || event.defaultPrevented) return;
+    if (!showFrame || loadingPhoto || !endResultReady) return;
+    if (!keyInViewer(event)) return;
+    if (
+      target?.closest(
+        'button, a[href], [role="button"], [role="switch"], [role="slider"], [role="checkbox"], [role="radio"], [role="tab"]',
+      ) &&
+      !target.closest('.patch-move-handle')
+    )
+      return;
+    event.preventDefault();
+    if (event.repeat) return;
+    togglePreviewResult();
+  }
+
   function flipKey(event: KeyboardEvent): void {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -676,8 +714,12 @@
       dismissHint();
       return;
     }
+    if (event.key === ' ') {
+      spaceKey(event, target);
+      return;
+    }
     if (event.repeat || event.defaultPrevented) return;
-    if (compare && event.key.toLowerCase() === 'x') {
+    if (compare && compare.kind !== 'plan' && event.key.toLowerCase() === 'x') {
       event.preventDefault();
       const nextSide = side === 'a' ? 'b' : 'a';
       const active = document.activeElement;
@@ -731,7 +773,7 @@
         style={`left:${screenRect.left}px;top:${screenRect.top}px;width:${Math.max(0, screenRect.right - screenRect.left)}px;height:${Math.max(0, screenRect.bottom - screenRect.top)}px`}
       ></div>
     {/if}
-    <!-- One pill for every preview: Move, On/Off, A/B while comparing, Close. -->
+    <!-- One pill for every preview: Move, On/Off, A/B only for two models, Close. -->
     {#if handlePos}
       <div
         class="patch-handle-bar"
@@ -799,6 +841,7 @@
           aria-checked={switchOn}
           disabled={!endResultReady}
           aria-label={$t('viewer.patch.toggleAria')}
+          aria-keyshortcuts={painting ? undefined : 'Space'}
           title={!endResultReady
             ? patchComputing
               ? $t('viewer.patch.generatingTitle')
@@ -811,9 +854,15 @@
           <span class="patch-switch-track" aria-hidden="true">
             <span class="patch-switch-thumb"></span>
           </span>
-          <span class="patch-switch-label">{originalNow ? $t('common.off') : $t('common.on')}</span>
+          <span class="patch-switch-label">
+            {switchOn ? $t('common.on') : $t('common.off')}
+          </span>{#if spaceCapShown}<kbd class="patch-key" aria-hidden="true">
+              {$t('viewer.patch.spaceKey')}
+            </kbd>{/if}
         </button>
-        {#if compare}
+        {#if compare && compare.kind !== 'plan'}
+          <!-- A suggestion's Preview shows the suggestion; On/Off compares it with the original.
+               Two models cannot be said with On/Off, so a model comparison keeps A/B and Use B. -->
           <span class="patch-handle-sep" aria-hidden="true"></span>
           <div
             bind:this={sideGroupEl}
@@ -847,22 +896,19 @@
               {compare.bName}
             </button>
           </div>
-          {#if compare.kind !== 'plan'}
-            <!-- A plan is used or dismissed on its card; a model tried from the library has no
-                   card, so its pill says Use B. Close keeps A. -->
-            <span class="patch-handle-sep" aria-hidden="true"></span>
-            <button
-              type="button"
-              class="patch-status-btn patch-back-btn"
-              disabled={!bReady}
-              title={bReady
-                ? $t('viewer.patch.useBTitle', { name: compare.bName })
-                : $t('viewer.patch.useBDisabledTitle')}
-              on:click={onUseB}
-            >
-              {$t('viewer.patch.useB')}
-            </button>
-          {/if}
+          <!-- A model tried from the library has no card, so its pill says Use B. Close keeps A. -->
+          <span class="patch-handle-sep" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="patch-status-btn patch-back-btn"
+            disabled={!bReady}
+            title={bReady
+              ? $t('viewer.patch.useBTitle', { name: compare.bName })
+              : $t('viewer.patch.useBDisabledTitle')}
+            on:click={onUseB}
+          >
+            {$t('viewer.patch.useB')}
+          </button>
         {/if}
         {#if backTo && !compactBack}
           <span class="patch-handle-sep" aria-hidden="true"></span>

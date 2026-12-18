@@ -1,5 +1,8 @@
 {
   "enhance.panel.foot.time": "Zeit",
   "enhance.panel.method.tipVideo": "Pro Bild nutzt schnelle Modelle, die jedes Bild einzeln bearbeiten, mit allen Werkzeugen unter Bewegung und Bereinigen. Neu zeichnen nutzt Modelle, die mehrere Bilder zugleich verarbeiten und Details in Bewegung ruhiger halten.",
-  "estimate.time.oldMeasurement": "alte Messung"
+  "estimate.time.oldMeasurement": "alte Messung",
+  "viewer.patch.showOriginalPeekTitle": "Original zeigen (Leertaste) · M halten für einen kurzen Blick",
+  "viewer.patch.showResultPeekTitle": "Ergebnis zeigen (Leertaste) · M halten für einen kurzen Blick",
+  "viewer.patch.spaceKey": "Leertaste"
 }

@@ -3675,7 +3675,7 @@ describe('Patch', () => {
     };
     const stepBUpscale = { ...stepA, url: 'asset://b-up.png' };
 
-    it('X flips between side B and side A in the pill and switches the picture', async () => {
+    it('a plan comparison shows the suggestion with no A/B; X does nothing and Space shows the original (GUI check 18 Dec, item 5)', async () => {
       const view = await open({
         patchPlan: planA,
         patch: patchState('ready', [stepA]),
@@ -3683,7 +3683,40 @@ describe('Patch', () => {
         patchCompare: compare,
         patchSide: 'b',
       });
-      const switcher = screen.getByRole('group', { name: 'Compare plans' });
+      expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
+      expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+        'asset://b-up.png',
+      );
+      await fireEvent.keyDown(window, { key: 'x' });
+      expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+        'asset://b-up.png',
+      );
+      const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+      await fireEvent.keyDown(window, { key: ' ' });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      expect(frame(view.container)?.querySelector('img')).toBeNull();
+      await fireEvent.keyDown(window, { key: ' ' });
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+        'asset://b-up.png',
+      );
+    });
+
+    it('X flips between side B and side A of a model comparison and switches the picture', async () => {
+      const view = await open({
+        patchPlan: planA,
+        patch: patchState('ready', [stepA]),
+        patchB: patchState('ready', [stepBUpscale]),
+        patchCompare: {
+          kind: 'model',
+          aName: 'Quick ×4',
+          bName: 'HAT-S ×4',
+          fix: 'upscale',
+          modelId: 'm_up',
+        },
+        patchSide: 'b',
+      });
+      const switcher = screen.getByRole('group', { name: 'Compare models' });
       const [a, b] = [...switcher.querySelectorAll('button')];
       expect(a.getAttribute('aria-pressed')).toBe('false');
       expect(b.getAttribute('aria-pressed')).toBe('true');
@@ -3706,7 +3739,7 @@ describe('Patch', () => {
       );
     });
 
-    it('missing B marks B incomplete with model name and shows the download pill; a plan has no Use B', async () => {
+    it('a suggestion with a missing model shows the download pill, and a plan has no A/B and no Use B', async () => {
       const view = await open({
         patchPlan: planA,
         patch: patchState('ready', [stepA]),
@@ -3718,18 +3751,12 @@ describe('Patch', () => {
         patchSide: 'b',
         patchDownloadSize: '464 MB',
       });
-      const switcher = screen.getByRole('group', { name: 'Compare plans' });
-      const [a, b] = [...switcher.querySelectorAll('button')];
-      expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set');
-      expect(a.classList.contains('incomplete')).toBe(false);
-      expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested');
-      expect(b.classList.contains('incomplete')).toBe(true);
-      expect(b.getAttribute('title')).toBe('NAFNet SIDD Width64 is not downloaded.');
+      expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Download 464 MB' })).toBeTruthy();
 
-      // A running side has no mark and shows the progress pill; an out-of-date side A is marked.
+      // A running suggestion shows the progress pill.
       await view.rerender({
         patch: patchState('ready', [stepA]),
         patchPending: { a: true, b: false },
@@ -3738,10 +3765,6 @@ describe('Patch', () => {
           { ...stepBUpscale, state: 'waiting', url: '' },
         ]),
       });
-      expect(a.classList.contains('incomplete')).toBe(true);
-      expect(a.getAttribute('title')).toBe('Made with earlier settings.');
-      expect(b.classList.contains('incomplete')).toBe(false);
-      expect(b.getAttribute('title')).toBe('B: Suggested');
       expect(screen.getByRole('status', { name: 'Previewing' })).toBeTruthy();
     });
 

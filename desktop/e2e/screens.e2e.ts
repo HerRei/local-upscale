@@ -1439,7 +1439,8 @@ test.describe('screens @visual', () => {
       .getByRole('button', { name: 'Preview', exact: true })
       .click();
     await showPane(page, 'preview');
-    await expect(page.getByRole('group', { name: 'Compare plans' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Preview square controls' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Use B' })).toHaveCount(0);
     await patchSettled(page);
     await page.mouse.move(0, 0);
@@ -1462,14 +1463,10 @@ test.describe('screens @visual', () => {
       .getByRole('button', { name: 'Preview', exact: true })
       .click();
     await showPane(page, 'preview');
-    await expect(page.getByRole('group', { name: 'Compare plans' })).toBeVisible();
-    await page.getByRole('button', { name: /A As set/ }).click();
-    await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
-    await patchSettled(page);
-    await expect(page.getByRole('button', { name: 'A As set' })).not.toHaveClass(/incomplete/);
-    await page.getByRole('button', { name: /B Suggested/ }).click();
+    await expect(page.getByRole('group', { name: 'Preview square controls' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Download 464 MB' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'B Suggested' })).toHaveClass(/incomplete/);
+    await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Use B' })).toHaveCount(0);
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-suggestion-incomplete');

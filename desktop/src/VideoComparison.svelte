@@ -1014,6 +1014,8 @@
   // Space plays and pauses while the comparison (or nothing in particular) has focus.
   function windowKeyDown(event: KeyboardEvent): void {
     if (event.key !== ' ' || event.metaKey || event.ctrlKey || event.altKey) return;
+    // The preview square may have taken this Space (it toggles On/Off).
+    if (event.defaultPrevented) return;
     const pane = viewport?.closest('.preview-pane');
     if (viewport?.closest('.compact-hidden') || (pane && getComputedStyle(pane).display === 'none'))
       return;

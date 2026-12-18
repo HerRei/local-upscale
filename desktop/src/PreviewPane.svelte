@@ -2777,6 +2777,8 @@
         {holdingOriginal}
         pointerOver={pointerOverCanvas}
         spacePanning={spaceHeld}
+        painting={paintsHere}
+        keyInViewer={focusInViewer}
         downloadSize={patchDownloadSize}
         expectedSeconds={patchEstimateSeconds}
         emptyReason={patchEmptyReason || undefined}
