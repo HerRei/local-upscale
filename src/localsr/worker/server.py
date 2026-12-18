@@ -449,6 +449,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("photo_plan_preview")
     # `speed_probe_request`: times installed models, downloads nothing.
     features.append("speed_probe_v1")
+    # `benchmark_request` with workload "v4": the frozen score on synthetic weights (nothing
+    # downloaded) and, with `estimate_all`, the unscored architecture sweep.
+    features.append("benchmark_v4")
     features.append("dust_find")
     features.append("video_slow_motion")
     # 10-bit SDR export, and image sequences written or read by a video job.
@@ -2929,6 +2932,9 @@ class WorkerServer:
         self.engine.neural_engine_enabled = False
         self.engine.status_callback = None
         workload = str(data.get("workload") or "v1")
+        if workload == "v4":
+            WorkerServer._run_benchmark_v4(self, job_id, data)
+            return
         if workload == "v2":
             WorkerServer._run_benchmark_v2(self, job_id, data)
             return
@@ -3103,6 +3109,98 @@ class WorkerServer:
 
         result = aggregate_v2(device_results, time.monotonic() - started_at)
         send_message(BenchmarkCompleted(job_id=job_id, result=result.to_dict()))
+
+    def _run_benchmark_v4(self, job_id: str, data: dict) -> None:
+        """Run localsr-benchmark-v4 (synthetic workloads, nothing to download) on every device,
+        then, when asked (``estimate_all``), the unscored architecture sweep."""
+        from localsr.core import benchmark_v4
+        from localsr.core import benchmark_v4_spec as spec
+        from localsr.core.hardware import get_capability_report
+
+        capabilities = get_capability_report()
+        devices = benchmark_v4.enumerate_benchmark_devices(capabilities)
+        sweep = None
+        extra_stages = 0
+        send_message(
+            BenchmarkStarted(
+                job_id=job_id,
+                workload_version=spec.VERSION,
+                warmup_count=0,
+                measured_frame_count=benchmark_v4.stage_total(devices) + extra_stages,
+            )
+        )
+
+        def stage_progress(update) -> None:
+            percentage = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            send_message(
+                BenchmarkProgress(
+                    job_id=job_id,
+                    completed_frames=update.stage_index,
+                    total_frames=update.stage_count,
+                    percentage=percentage,
+                    stage=update.stage,
+                )
+            )
+            device_part = update.stage.split(":", 2)[1] if ":" in update.stage else "all"
+            common = {
+                "job_id": job_id,
+                "device": device_part,
+                "stage": update.stage,
+                "stage_index": update.stage_index + 1,
+                "stage_count": update.stage_count,
+                "percentage": percentage,
+            }
+            if update.event == "started":
+                send_message(BenchmarkStageStarted(**common))
+            elif update.event == "progress":
+                send_message(
+                    BenchmarkStageProgress(
+                        **common,
+                        completed_units=update.completed_units,
+                        total_units=update.total_units,
+                    )
+                )
+            else:
+                send_message(BenchmarkStageCompleted(**common))
+
+        def render_tile(
+            label, device_entry, scene, scale, phase, tile, pixels, done, count, width, height, size
+        ):
+            send_message(
+                BenchmarkTile(
+                    job_id=job_id,
+                    device=device_entry["id"],
+                    scene_id=scene.scene_id,
+                    phase=phase,
+                    completed_tiles=done,
+                    total_tiles=count,
+                    output_x=tile.out_x if tile else 0,
+                    output_y=tile.out_y if tile else 0,
+                    output_width=tile.out_w if tile else 0,
+                    output_height=tile.out_h if tile else 0,
+                    image_width=width,
+                    image_height=height,
+                    active_tile_size=size,
+                    jpeg_base64=_encode_chw_jpeg(pixels, 192) if pixels is not None else "",
+                    model_name=label,
+                    scale=scale,
+                )
+            )
+
+        result = benchmark_v4.run_benchmark_v4(
+            engine=self.engine,
+            model_adapter=self.model_adapter,
+            cancel_event=self.cancel_event,
+            capabilities=capabilities,
+            progress_callback=stage_progress,
+            preview_callback=lambda render: send_message(
+                BenchmarkPreview(job_id=job_id, render=render)
+            ),
+            tile_callback=render_tile,
+            extra_stages=extra_stages,
+            after_score=sweep,
+        )
+        send_message(BenchmarkCompleted(job_id=job_id, result=result))
 
     def _run_benchmark_v3(self, job_id: str, data: dict) -> None:
         """Run localsr-benchmark-v3.1 across all devices on downloaded preset models."""

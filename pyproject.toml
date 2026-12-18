@@ -122,6 +122,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "localsr.core" = [
     "benchmark_references.json",
+    "benchmark_v4_workloads.json",
     "diagnosis_calibration.json",
     "edit_catalog.json",
     "fp16_gate.json",

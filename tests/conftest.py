@@ -51,6 +51,8 @@ def private_speed_table(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALSR_COREML_CACHE", str(tmp_path / "coreml-cache"))
     monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path / "gpu-checks"))
     monkeypatch.setenv("LOCALSR_WORK_DIR", str(tmp_path / "work"))
+    # And the benchmark's generated workload files.
+    monkeypatch.setenv("LOCALSR_BENCHMARK_CACHE", str(tmp_path / "benchmark-cache"))
 
 
 @pytest.fixture(autouse=True)
