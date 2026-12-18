@@ -334,6 +334,15 @@ describe('Lightning', () => {
     );
   });
 
+  it('says what an Edit time is for in plain words: this Mac, not its memory (GUI check 18 Dec)', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => mac(snapshot));
+    await open(user);
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    const basis = screen.getByLabelText('Model details').querySelector('.time-basis');
+    expect(basis?.textContent).toBe('A rough estimate for this Mac.');
+  });
+
   it('lists Small beside Compact in Qwen Quantisations boxes with its own badge and memory need', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => mac(snapshot));

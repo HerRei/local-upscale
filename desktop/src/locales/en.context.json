@@ -1656,6 +1656,7 @@
   "modelLibrary.edit.hardware.macHas": "Hardware capacity label on Apple Silicon Macs.",
   "modelLibrary.edit.hardware.noGpu": "Hardware status label when no edit-capable GPU is present.",
   "modelLibrary.edit.hardware.systemHas": "Hardware capacity label stating total system RAM in GB.",
+  "modelLibrary.edit.hardware.thisMac": "The computer an Edit or Reflections time is for, on a Mac. Inserted as {{unit}} in 'A rough estimate for {{unit}}.' and 'Measured in your own jobs on {{unit}}.' (modelLibrary.time.basis.*); elsewhere {{unit}} is a graphics card's name or 'this computer'.",
   "modelLibrary.edit.hideHeavy": "Toggle button hiding edit model families that require more memory than this computer has.",
   "modelLibrary.edit.installedComponentsRole": "Subtitle on an installed edit model row under Installed; {{components}} is the pluralized component count.",
   "modelLibrary.edit.lightning": "Short name of the Lightning fast-edit mode.",

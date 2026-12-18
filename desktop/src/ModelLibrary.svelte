@@ -124,6 +124,7 @@
     editFitFor,
     editFitLabel,
     editHardwareLabel,
+    editTimeUnit,
     editModelOverMinimum,
     editNeededMemory,
     editRecommendedSize,
@@ -1312,7 +1313,7 @@
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null);
     if (dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) === 'too_heavy')
       return undefined;
-    const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model, undefined, $t);
+    const unitName = editTimeUnit(editGpu, model, $t);
     const run = runOf(editRuns, model.model_id);
     if (run) {
       const cell = runCell(run, $t);
@@ -1340,7 +1341,7 @@
   ): BundleEstimate | undefined => {
     if (model.model_id === '__custom__' || editFit(model) === 'too_heavy') return undefined;
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null);
-    const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model, undefined, $t);
+    const unitName = editTimeUnit(editGpu, model, $t);
     const run =
       model.kind === 'speed_addon' ? addonRun(model) : runOf(editRuns, model.model_id, speedMode);
     if (run) {

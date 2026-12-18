@@ -1656,6 +1656,7 @@
   "modelLibrary.edit.hardware.macHas": "[ţĥïš Ɱåç ĥåš {{gb}} ĜƁ öƒ üñïƒïëð ɱëɱöŕÿ ~åëïöü~åëïö]",
   "modelLibrary.edit.hardware.noGpu": "[Ñö Åþþĺë Šïĺïçöñ öŕ ÇÜÐÅ/ŔÖÇɱ ĜÞÜ ŵåš ðëţëçţëð ~åëïöü~åëïöü~åë]",
   "modelLibrary.edit.hardware.systemHas": "[ţĥïš çöɱþüţëŕ ĥåš {{gb}} ĜƁ öƒ ɱëɱöŕÿ ~åëïöü~åëï]",
+  "modelLibrary.edit.hardware.thisMac": "[ţĥïš Ɱåç ~å]",
   "modelLibrary.edit.hideHeavy": "[Ĥïðë ɱöðëĺš ţĥåţ ñëëð ɱöŕë ɱëɱöŕÿ ~åëïöü~åëïö]",
   "modelLibrary.edit.installedComponentsRole": "[Ëðïţ ŵïţĥ å þŕöɱþţ · {{components}} ~åëïöü]",
   "modelLibrary.edit.lightning": "[Ĺïĝĥţñïñĝ ~å]",

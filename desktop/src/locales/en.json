@@ -1656,6 +1656,7 @@
   "modelLibrary.edit.hardware.macHas": "this Mac has {{gb}} GB of unified memory",
   "modelLibrary.edit.hardware.noGpu": "No Apple Silicon or CUDA/ROCm GPU was detected",
   "modelLibrary.edit.hardware.systemHas": "this computer has {{gb}} GB of memory",
+  "modelLibrary.edit.hardware.thisMac": "this Mac",
   "modelLibrary.edit.hideHeavy": "Hide models that need more memory",
   "modelLibrary.edit.installedComponentsRole": "Edit with a prompt · {{components}}",
   "modelLibrary.edit.lightning": "Lightning",

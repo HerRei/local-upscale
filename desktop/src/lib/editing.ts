@@ -1137,6 +1137,22 @@ export function editDimensions(width: number, height: number, limit: number): [n
   return [align(width), align(height)];
 }
 
+/**
+ * The computer an edit or Reflections time is for, as the noun in `A rough estimate for {unit}.`
+ * and `Measured in your own jobs on {unit}.`: `this Mac`, the graphics card's name, else
+ * `this computer`. (`editHardwareLabel` is a clause: "this Mac has 16 GB of unified memory".)
+ */
+export function editTimeUnit(
+  device?: DeviceInfo,
+  model?: Pick<EditModel, 'cpu_only'>,
+  tr: Translator = translate,
+): string {
+  if (device?.id === 'mps') return tr('modelLibrary.edit.hardware.thisMac');
+  if (!device || device.id === 'cpu' || (model && editInHostMemory(model, device)))
+    return tr('estimate.time.thisComputer');
+  return device.name;
+}
+
 /** What this computer offers, for the sentence beside a bundle's requirement. */
 export function editHardwareLabel(
   capabilities: CapabilityInfo,
