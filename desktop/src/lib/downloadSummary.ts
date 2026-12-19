@@ -12,7 +12,7 @@ export interface DownloadLine {
 }
 
 type DownloadStatusInput = ModelDownloadStatus & {
-  phase?: 'downloading' | 'verifying' | 'preparing';
+  phase?: 'downloading' | 'verifying' | 'preparing' | 'waiting_for_connection';
   received_bytes?: number;
 };
 
@@ -95,11 +95,11 @@ export class DownloadRun {
       const phase: DownloadPhase =
         item.status === 'queued'
           ? 'waiting'
-          : item.phase === 'preparing'
-            ? 'preparing'
-            : item.phase === 'verifying'
-              ? 'verifying'
-              : 'downloading';
+          : item.phase === 'waiting_for_connection' ||
+              item.phase === 'preparing' ||
+              item.phase === 'verifying'
+            ? item.phase
+            : 'downloading';
       const done = itemDoneBytes(item, entry.totalBytes);
       const hasKept = Boolean(keptBytes && (keptBytes[item.model_id] ?? 0) > 0);
       const received =
@@ -118,7 +118,12 @@ export class DownloadRun {
       (entry) =>
         entry.status.status === 'downloading' &&
         entry.status.phase !== 'verifying' &&
-        entry.status.phase !== 'preparing',
+        entry.status.phase !== 'preparing' &&
+        entry.status.phase !== 'waiting_for_connection',
+    );
+    const hasConnectionWait = active.some(
+      (entry) =>
+        entry.status.status === 'downloading' && entry.status.phase === 'waiting_for_connection',
     );
     const hasPreparing = active.some(
       (entry) => entry.status.status === 'downloading' && entry.status.phase === 'preparing',
@@ -128,11 +133,13 @@ export class DownloadRun {
     );
     const runPhase: DownloadPhase = hasReceiving
       ? 'downloading'
-      : hasPreparing
-        ? 'preparing'
-        : hasVerifying
-          ? 'verifying'
-          : 'waiting';
+      : hasConnectionWait
+        ? 'waiting_for_connection'
+        : hasPreparing
+          ? 'preparing'
+          : hasVerifying
+            ? 'verifying'
+            : 'waiting';
 
     let runDone = 0;
     let runTotal = 0;
@@ -248,6 +255,8 @@ export class DownloadRun {
           return `${label} · ${tr('download.phase.preparingMac')}`;
         if (entry.status.phase === 'verifying')
           return `${label} · ${tr('download.summary.verifyingLower')}`;
+        if (entry.status.phase === 'waiting_for_connection')
+          return `${label} · ${tr('download.phase.waitingForConnection')}`;
         if (entry.detail.isResuming()) return `${label} · ${tr('common.resumingEllipsis')}`;
         const entryPercent =
           entry.totalBytes > 0

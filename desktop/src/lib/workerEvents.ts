@@ -1220,7 +1220,8 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       if (
         data.phase === 'downloading' ||
         data.phase === 'verifying' ||
-        data.phase === 'preparing'
+        data.phase === 'preparing' ||
+        data.phase === 'waiting_for_connection'
       ) {
         entry.phase = data.phase;
       }

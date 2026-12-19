@@ -15615,6 +15615,66 @@ describe('Download status bar, Start, and failures', () => {
     expect(document.querySelector('.status-detail')?.textContent).toContain('Verifying…');
   });
 
+  it('keeps the connection-waiting status across retry events until the download receives bytes', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const model_id = 'localsr_quick_x4_v1';
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = model_id;
+    snapshot.catalog.models.find((model) => model.model_id === model_id)!.installed = false;
+    api.downloadModel.mockImplementation(() => new Promise<undefined>(() => {}));
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: /^Download .*then upscale$/ }));
+    await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith(model_id, false));
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.useFakeTimers();
+
+    const total_bytes = 2_000_000;
+    emitWorker({ type: 'download-started', data: { model_id, total_bytes } });
+    await tick();
+    for (const delay of [5, 10, 20, 40, 60]) {
+      emitWorker({
+        type: 'download-progress',
+        data: {
+          model_id,
+          total_bytes,
+          downloaded_bytes: 0,
+          received_bytes: 0,
+          progress: 0,
+          phase: 'waiting_for_connection',
+        },
+      });
+      await tick();
+      expect(document.querySelector('.status-detail')?.textContent).toBe(
+        '2 MB · Waiting for the connection… · then upscale',
+      );
+      await vi.advanceTimersByTimeAsync(delay * 1000);
+      await tick();
+      expect(document.querySelector('.status-detail')?.textContent).toBe(
+        '2 MB · Waiting for the connection… · then upscale',
+      );
+    }
+
+    emitWorker({
+      type: 'download-progress',
+      data: {
+        model_id,
+        total_bytes,
+        downloaded_bytes: 100_000,
+        received_bytes: 100_000,
+        progress: 5,
+        phase: 'downloading',
+      },
+    });
+    await tick();
+    expect(document.querySelector('.status-detail')?.textContent).toBe(
+      '100 KB of 2 MB · then upscale',
+    );
+  });
+
   it('shows Cancel download beside Upscale when downloaded when a plan model downloads externally, and ignores cancel errors', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.task = 'upscale';

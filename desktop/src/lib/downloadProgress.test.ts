@@ -127,6 +127,20 @@ describe('DownloadDetail', () => {
     expect(detail.text(0)).toBe('159 MB');
   });
 
+  it('keeps the connection-waiting message throughout backend retries and clears it when bytes arrive', () => {
+    const detail = new DownloadDetail();
+    const total = 2_000_000;
+    detail.observe({ done: 0, total, received: 0, phase: 'downloading' }, 0);
+    for (const now of [1, 6, 16, 36, 76, 136, 196, 256, 316, 376, 436, 496, 556]) {
+      detail.observe({ done: 0, total, received: 0, phase: 'waiting_for_connection' }, now);
+      expect(detail.text(now)).toBe('2 MB · Waiting for the connection…');
+      expect(detail.text(now + 4)).toBe('2 MB · Waiting for the connection…');
+    }
+    expect(detail.text(599)).toBe('2 MB · Waiting for the connection…');
+    detail.observe({ done: 100_000, total, received: 100_000, phase: 'downloading' }, 600);
+    expect(detail.text(600)).toBe('100 KB of 2 MB');
+  });
+
   it('omits connection-waiting text when disabled and resets on key change', () => {
     const line = new SingleDownloadLine();
     const total = 2_400_000_000;
