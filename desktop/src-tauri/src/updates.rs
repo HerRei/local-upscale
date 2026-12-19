@@ -5509,7 +5509,13 @@ fn resume_after_failed_install(
     start_worker: impl FnOnce() -> AppResult<()>,
 ) -> AppResult<()> {
     let database = reopen_database();
-    state.worker.shutting_down.store(false, Ordering::SeqCst);
+    if !crate::quit_in_progress(state) {
+        state
+            .worker
+            .app_shutting_down
+            .store(false, Ordering::SeqCst);
+        state.worker.shutting_down.store(false, Ordering::SeqCst);
+    }
     let worker = if state.worker.pid.load(Ordering::SeqCst) == 0 {
         start_worker()
     } else {

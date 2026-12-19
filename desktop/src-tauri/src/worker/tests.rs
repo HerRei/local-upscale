@@ -9501,3 +9501,138 @@ fn bench_v4_worker_started_and_completed_status_follow_multi_stage_v3_style() {
     assert_eq!(runtime.throughput_unit, "s / input MP");
     assert_eq!(runtime.throughput, 2.1);
 }
+
+#[test]
+fn engine_switch_stop_timeout_surfaces_error_and_recovers_worker_state() {
+    let state = Arc::new(idle_state());
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    state.worker.generation.store(7, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+
+    let result = stop_for_engine_switch(&state);
+    let err = result.expect_err("stuck worker must fail with a stop-timeout error");
+    assert!(
+        err.to_string().contains("did not stop in time"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        receiver
+            .try_recv()
+            .is_ok_and(|msg| msg.contains("shutdown_request")),
+        "worker must have been asked to shut down"
+    );
+    assert!(
+        !state.worker.shutting_down.load(Ordering::SeqCst),
+        "switch-owned shutting_down must be cleared on timeout so the worker is not locked out"
+    );
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.worker, "failed");
+    assert!(runtime.engine_retry);
+    assert!(
+        runtime.status_detail.contains("did not stop in time"),
+        "visible runtime error expected, got: {}",
+        runtime.status_detail
+    );
+}
+
+#[test]
+fn restart_for_engine_switch_timeout_prevents_duplicate_and_recovers_after_exit() {
+    let state = Arc::new(idle_state());
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    state.worker.generation.store(9, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+
+    let starts = std::cell::Cell::new(0usize);
+    let err = restart_for_engine_switch_with(&state, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .expect_err("stuck worker must time out");
+    assert!(err.to_string().contains("did not stop in time"));
+    assert_eq!(starts.get(), 0, "must not spawn a duplicate process");
+    assert!(receiver
+        .try_recv()
+        .is_ok_and(|msg| msg.contains("shutdown_request")));
+    assert!(!state.worker.shutting_down.load(Ordering::SeqCst));
+    assert!(!state.worker.switch_shutdown.load(Ordering::SeqCst));
+    assert!(
+        !supervisor_should_return(&state.worker, 9),
+        "supervisor must remain able to recover once the stuck worker exits"
+    );
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.worker, "failed");
+        assert!(runtime.engine_retry);
+        assert!(runtime.status_detail.contains("did not stop in time"));
+    }
+
+    // While the old process is still alive (pid != 0), launch preflight must refuse a duplicate.
+    let duplicate_err =
+        preflight_start_worker(&state).expect_err("must refuse duplicate launch while pid != 0");
+    assert!(duplicate_err.to_string().contains("still stopping"));
+
+    // Once the stuck worker finally exits, retry and engine-switch restart recover cleanly.
+    state.worker.pid.store(0, Ordering::SeqCst);
+    begin_engine_retry(&state).unwrap();
+    assert!(preflight_start_worker(&state).unwrap());
+    restart_for_engine_switch_with(&state, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(starts.get(), 1);
+    assert!(!state.worker.shutting_down.load(Ordering::SeqCst));
+}
+
+#[test]
+fn engine_switch_stop_preserves_real_application_shutdown() {
+    // 1. Real shutdown already active before switch starts.
+    let already_quitting = Arc::new(idle_state());
+    already_quitting.worker.pid.store(4242, Ordering::SeqCst);
+    shutdown(&already_quitting);
+    let starts = std::cell::Cell::new(0usize);
+    let err = restart_for_engine_switch_with(&already_quitting, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .expect_err("engine switch must not restart during real shutdown");
+    assert!(err.to_string().contains("shutting down"));
+    assert_eq!(starts.get(), 0);
+    assert!(already_quitting.worker.shutting_down.load(Ordering::SeqCst));
+    assert!(!preflight_start_worker(&already_quitting).unwrap());
+
+    // 2. Real shutdown arrives while stop_for_engine_switch is waiting on a stuck worker.
+    let state = Arc::new(idle_state());
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    let quitter = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !state.worker.switch_shutdown.load(Ordering::SeqCst) {
+                if std::time::Instant::now() > deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            shutdown(&state);
+        })
+    };
+    let err = stop_for_engine_switch_with_timeout(&state, Duration::from_millis(400))
+        .expect_err("concurrent real shutdown must abort engine switch");
+    quitter.join().unwrap();
+    assert!(err.to_string().contains("shutting down"));
+    assert!(
+        state.worker.shutting_down.load(Ordering::SeqCst),
+        "real application shutdown must remain set"
+    );
+    assert!(!state.worker.switch_shutdown.load(Ordering::SeqCst));
+    assert!(!preflight_start_worker(&state).unwrap());
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.worker, "ready");
+    assert!(!runtime.engine_retry);
+}

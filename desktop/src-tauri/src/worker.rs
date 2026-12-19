@@ -566,12 +566,30 @@ fn activate_bundled_fallback(state: &AppState, failed_id: &str) -> AppResult<()>
     Ok(())
 }
 
-pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
-    let engine_files = lock(&state.worker.engine_files)?;
-    if state.worker.shutting_down.load(Ordering::SeqCst) {
-        return Ok(());
+/// Guard worker launch under `engine_files`: returns `Ok(true)` when a new child may be
+/// spawned, `Ok(false)` when the app is shutting down or a worker is already active, and
+/// `Err` if a previous worker's channel closed while its OS process is still exiting.
+fn preflight_start_worker(state: &AppState) -> AppResult<bool> {
+    if state.worker.shutting_down.load(Ordering::SeqCst)
+        || state.worker.app_shutting_down.load(Ordering::SeqCst)
+        || crate::quit_in_progress(state)
+    {
+        return Ok(false);
     }
     if lock(&state.worker.sender)?.is_some() {
+        return Ok(false);
+    }
+    if state.worker.pid.load(Ordering::SeqCst) != 0 {
+        return Err(AppError::Worker(
+            "The previous inference worker is still stopping.".into(),
+        ));
+    }
+    Ok(true)
+}
+
+pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
+    let engine_files = lock(&state.worker.engine_files)?;
+    if !preflight_start_worker(&state)? {
         return Ok(());
     }
 
@@ -933,10 +951,19 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         record_engine_exit_report(&state, &status, stopped_by_app, &stderr_text);
         clear_pending_on_engine_exit(&state);
         if supervisor_should_return(&state.worker, generation) {
-            state.worker.pid.store(0, Ordering::SeqCst);
+            let _ = state.worker.pid.compare_exchange(
+                engine_pid,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
             return;
         }
-        state.worker.pid.store(0, Ordering::SeqCst);
+        let _ =
+            state
+                .worker
+                .pid
+                .compare_exchange(engine_pid, 0, Ordering::SeqCst, Ordering::SeqCst);
         state.worker.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut sender) = state.worker.sender.lock() {
             *sender = None;
@@ -1970,15 +1997,64 @@ fn supervisor_should_return(worker: &crate::state::WorkerControl, generation: u6
     false
 }
 
-pub fn shutdown(state: &AppState) {
+const ENGINE_SWITCH_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn signal_worker_shutdown(state: &AppState) {
     state.video_preview.shutdown();
-    state.worker.shutting_down.store(true, Ordering::SeqCst);
     state.stay_awake.release();
     request_engine_exit(&state.worker);
     let _ = send(state, &json!({"type": "shutdown_request", "data": {}}));
     if let Ok(mut sender) = state.worker.sender.lock() {
         *sender = None;
     }
+}
+
+pub fn shutdown(state: &AppState) {
+    state.worker.app_shutting_down.store(true, Ordering::SeqCst);
+    state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+    state.worker.shutting_down.store(true, Ordering::SeqCst);
+    signal_worker_shutdown(state);
+}
+
+fn app_shutdown_active(state: &AppState) -> bool {
+    state.worker.app_shutting_down.load(Ordering::SeqCst) || crate::quit_in_progress(state)
+}
+
+fn claim_switch_shutdown(state: &AppState) -> bool {
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if state.worker.shutting_down.swap(true, Ordering::SeqCst) {
+        if !state.worker.switch_shutdown.load(Ordering::SeqCst) || app_shutdown_active(state) {
+            return false;
+        }
+        return true;
+    }
+    state.worker.switch_shutdown.store(true, Ordering::SeqCst);
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+/// Release `shutting_down` only when an engine switch owns it and no real application
+/// shutdown has started. Returns `true` when switch-owned shutdown was cleared.
+pub(crate) fn clear_switch_shutdown(state: &AppState) -> bool {
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if state.worker.switch_shutdown.swap(false, Ordering::SeqCst) {
+        state.worker.shutting_down.store(false, Ordering::SeqCst);
+        if app_shutdown_active(state) {
+            state.worker.shutting_down.store(true, Ordering::SeqCst);
+            return false;
+        }
+        return true;
+    }
+    false
 }
 
 /// The installed engine the last worker was started from, running or not.
@@ -1995,25 +2071,58 @@ pub(crate) fn last_run_engine_id(state: &AppState) -> Option<String> {
 }
 
 /// Stop the running worker and wait until it has exited. `shutting_down` stays
-/// set, so nothing restarts it until the caller does.
+/// set while switch-owned so nothing restarts it until the caller does; on timeout,
+/// switch-owned shutdown state is recovered so the worker is not locked out.
 pub(crate) fn stop_for_engine_switch(state: &AppState) -> AppResult<()> {
-    shutdown(state);
+    stop_for_engine_switch_with_timeout(state, ENGINE_SWITCH_STOP_TIMEOUT)
+}
+
+fn stop_for_engine_switch_with_timeout(state: &AppState, timeout: Duration) -> AppResult<()> {
+    if !claim_switch_shutdown(state) {
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
+    }
+    signal_worker_shutdown(state);
     let start = Instant::now();
     while state.worker.pid.load(Ordering::SeqCst) != 0 {
-        if start.elapsed() > Duration::from_secs(10) {
+        if app_shutdown_active(state) {
+            state.worker.switch_shutdown.store(false, Ordering::SeqCst);
             return Err(AppError::Worker(
-                "The inference worker did not stop in time to switch engines.".into(),
+                "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
             ));
         }
+        if start.elapsed() > timeout {
+            let error = AppError::Worker(
+                "The inference worker did not stop in time to switch engines.".into(),
+            );
+            if clear_switch_shutdown(state) {
+                mark_engine_unavailable(state, error.to_string());
+            }
+            return Err(error);
+        }
         thread::sleep(Duration::from_millis(50));
+    }
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
     }
     Ok(())
 }
 
-/// Stop the running worker and start a new one after switching engines.
-pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
-    stop_for_engine_switch(state)?;
-    state.worker.shutting_down.store(false, Ordering::SeqCst);
+fn restart_for_engine_switch_with(
+    state: &Arc<AppState>,
+    timeout: Duration,
+    start: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    stop_for_engine_switch_with_timeout(state, timeout)?;
+    if !clear_switch_shutdown(state) {
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
+    }
     state.worker.restart_count.store(0, Ordering::SeqCst);
     state
         .worker
@@ -2021,7 +2130,18 @@ pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppR
         .store(false, Ordering::SeqCst);
     *lock(&state.engine)? = None;
     *lock(&state.capabilities)? = CapabilityInfo::detecting();
-    start_worker(state.clone(), app.clone())
+    start()
+}
+
+/// Stop the running worker and start a new one after switching engines.
+pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
+    let result = restart_for_engine_switch_with(state, ENGINE_SWITCH_STOP_TIMEOUT, || {
+        start_worker(state.clone(), app.clone())
+    });
+    if result.is_err() {
+        emit_state_changed(app);
+    }
+    result
 }
 
 /// Ask a running worker to exit and respawn so it picks up the new `LOCALSR_MODEL_DIR`.
