@@ -319,6 +319,37 @@ function sanitizeOsLabel(rawOs?: string): string {
   return 'Desktop';
 }
 
+// The engine (localsr/core/hardware.py, clean_cpu_name) and the leaderboard server clean a
+// processor's brand the same way; cases in cpu-names.fixture.json. Change all three together.
+const CPU_NAME_NOISE: RegExp[] = [
+  /\((?:R|TM|C)\)|[®™©]/gi, // trademark marks
+  /@\s*[\d.]+\s*[GM]Hz.*$/i, // nominal clock
+  /\b\d+-Core Processor\b/gi, // AMD's core count
+  /\s(?:with|w\/)\s+Radeon\b.*$/i, // AMD's integrated GPU
+  /\b(?:CPU|Processor)\b/gi,
+  /[<>"\\]/g,
+];
+const CPU_NAME_MAX = 80;
+
+/** A processor brand string as people know it ("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz"
+ * becomes "Intel Core i7-8700K"); empty when nothing but noise is left. */
+export function cleanCpuName(raw: string): string {
+  let name = raw;
+  for (const pattern of CPU_NAME_NOISE) name = name.replace(pattern, ' ');
+  let out = '';
+  for (const word of name.split(/\s+/).filter(Boolean)) {
+    const longer = out ? `${out} ${word}` : word;
+    if (longer.length > CPU_NAME_MAX) break;
+    out = longer;
+  }
+  return out.replace(/^[ -]+|[ -]+$/g, '');
+}
+
+/** One space between words: some drivers report names with two, which the server refuses. */
+function tidyName(name: string | null | undefined): string {
+  return (name ?? '').replace(/\s+/g, ' ').trim();
+}
+
 export function extractHardwareCombo(
   capabilities: CapabilityInfo | null | undefined,
   result?: BenchmarkResult | null,
@@ -349,21 +380,23 @@ export function extractHardwareCombo(
       ? Math.max(1, Math.round(gpuDev.total_memory / 1024 ** 3))
       : null;
 
-  // The engine calls the CPU device "CPU" and an Apple GPU "Apple GPU (Metal)"; on Apple
-  // Silicon the chip's name ("Apple M1 Pro") comes with the GPU and names both.
-  const chip = isAppleSilicon ? gpuDev?.chip?.trim() || '' : '';
-  const genericCpu = !cpuDev?.name?.trim() || cpuDev.name.trim().toUpperCase() === 'CPU';
-  const cpuName = (
-    (chip && genericCpu ? chip : cpuDev?.name) ||
-    (unifiedMemory && gpuDev?.name ? gpuDev.name.replace(/\s*GPU\b/i, '') : 'CPU')
-  ).trim();
+  // The engine calls the CPU device "CPU" and an Apple GPU "Apple GPU (Metal)". The CPU's
+  // brand comes as its chip ("AMD Ryzen 9 7950X"); on Apple Silicon the chip's name ("Apple
+  // M1 Pro") also comes with the GPU and names both.
+  const chip = isAppleSilicon ? tidyName(gpuDev?.chip) : '';
+  const brand = cleanCpuName(cpuDev?.chip ?? '');
+  const genericCpu = !tidyName(cpuDev?.name) || tidyName(cpuDev?.name).toUpperCase() === 'CPU';
+  const cpuName = tidyName(
+    brand ||
+      (chip && genericCpu ? chip : cpuDev?.name) ||
+      (unifiedMemory && gpuDev?.name ? gpuDev.name.replace(/\s*GPU\b/i, '') : 'CPU'),
+  );
   const cpuCores = result?.cpu_threads?.physical_cores ?? 0;
   const cpuLogicalCores = result?.cpu_threads?.logical_cores ?? cpuCores;
   const gpuName =
-    (chip && /^apple gpu\b/i.test(gpuDev?.name?.trim() ?? '') ? chip : gpuDev?.name?.trim()) ||
-    null;
+    tidyName(chip && /^apple gpu\b/i.test(tidyName(gpuDev?.name)) ? chip : gpuDev?.name) || null;
   const gpuBackend = gpuDev ? backendDisplay(gpuDev.type || gpuDev.id) : null;
-  const npuName = npuDev?.name?.trim() || null;
+  const npuName = tidyName(npuDev?.name) || null;
   const npuBackend = npuDev ? backendDisplay(npuDev.type || npuDev.id) : null;
   const arch = unifiedMemory ? 'arm64' : '';
 
@@ -797,7 +830,8 @@ export function normalizeHardwareKey(entry: {
       .replace(/[^a-z0-9]+/g, ' ')
       .trim();
   return [
-    cleanChip(entry.cpu),
+    // One processor under its registry string and its clean name is one group (as the server).
+    cleanChip(cleanCpuName(entry.cpu) || entry.cpu),
     cleanChip(entry.gpu),
     // The server keeps one GPU through two backends (CUDA, DirectML) as two groups.
     (entry.gpuBackend || '').trim().toLowerCase(),

@@ -70,7 +70,8 @@ runs after the score and gets copies of its rows, so it cannot change a score.
 ### Upload (schema 3)
 
 The leaderboard accepts only `localsr-benchmark-v4` results in upload schema 3: the hardware
-names, the scores, one row per scored part and device (`device_slot` tells two GPUs of one type
+names (the processor by its brand as Windows, Linux or macOS reports it, without trademark
+marks or clock speed; on Linux on ARM, its cores), the scores, one row per scored part and device (`device_slot` tells two GPUs of one type
 apart), the integrity fields and, when the estimate phase ran, the model-type times
 (`arch_speeds`, at most 64 rows of profile id, device type, precision, unit, seconds and
 spread). The server recomputes every score from the rows and refuses anything else. "Show the

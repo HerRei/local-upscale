@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   boardVersionFor,
   buildLeaderboardSubmission,
+  cleanCpuName,
   comparableBoardEntries,
   computePlacement,
   rankEntries,
   extractHardwareCombo,
   formatPlainBenchmarkSummary,
+  normalizeHardwareKey,
   parseCommunityEntries,
   scoreForTask,
   summarizeBenchmark,
@@ -14,6 +16,7 @@ import {
   windowLeaderboardEntries,
 } from './benchmarkScore';
 import * as benchmarkScoreModule from './benchmarkScore';
+import cpuNames from './cpu-names.fixture.json';
 import serverAnswer from './leaderboard-server-answer.json';
 import type { BenchmarkResult, CapabilityInfo } from './types';
 
@@ -222,6 +225,53 @@ describe('benchmarkScore', () => {
       ],
     } as unknown as CapabilityInfo;
     expect(extractHardwareCombo(pc).cpuName).toBe('CPU');
+  });
+
+  it('names every CPU by the brand the engine reads, with tidy spaces', () => {
+    // Every Windows and Linux CPU used to be "CPU": the CPU board could not name it, and
+    // machines with different processors but the same GPU merged into one group.
+    const pc = {
+      system_ram_total: 32 * 1024 ** 3,
+      devices: [
+        {
+          id: 'cuda:0',
+          type: 'cuda',
+          // Some drivers report names with two spaces; the server refuses those.
+          name: 'NVIDIA  GeForce RTX 4070 ',
+          total_memory: 12 * 1024 ** 3,
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          chip: 'AMD Ryzen 9  7950X',
+          total_memory: 32 * 1024 ** 3,
+        },
+      ],
+    } as unknown as CapabilityInfo;
+    const combo = extractHardwareCombo(pc, sampleV3Result());
+    expect(combo.cpuName).toBe('AMD Ryzen 9 7950X');
+    expect(combo.gpuName).toBe('NVIDIA GeForce RTX 4070');
+    expect(combo.display).toMatch(/^AMD Ryzen 9 7950X \(10c\) · NVIDIA GeForce RTX 4070 \(12 GB/);
+    expect(combo.display).not.toMatch(/ {2}/);
+  });
+
+  it('cleans CPU names as the engine and the server do', () => {
+    for (const [raw, clean] of cpuNames.cases as Array<[string, string]>) {
+      expect(cleanCpuName(raw), raw).toBe(clean);
+      expect(cleanCpuName(clean), clean).toBe(clean);
+    }
+    // The board groups a registry string with its clean name, as the server does.
+    const key = (cpu: string) =>
+      normalizeHardwareKey({
+        cpu,
+        gpu: null,
+        npu: null,
+        ramGb: 16,
+        unifiedMemory: false,
+        os: 'Windows',
+      });
+    expect(key('Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz')).toBe(key('Intel Core i7-8700K'));
   });
 
   it('computes separate CPU, GPU, NPU sub-scores and uses best verified device per task for Overall', () => {

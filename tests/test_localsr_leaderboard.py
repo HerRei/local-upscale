@@ -675,6 +675,42 @@ def test_v4_group_key_separates_gpu_backends(tmp_path):
     assert len(store.groups()) == 2
 
 
+def test_v4_groups_cpus_by_their_brand(tmp_path):
+    # Windows and Linux CPUs used to be named "CPU"; machines with different processors but
+    # the same GPU, memory and core count then fell into one group.
+    intel = make("Intel Core i7-8700K")
+    amd = make("AMD Ryzen 7 2700")
+    for sub in (intel, amd):
+        sub["hardware"]["os"] = "Windows"
+        sub["hardware"]["gpu"]["name"] = "NVIDIA GeForce RTX 3060"
+        cpu = sub["hardware"]["cpu"]["name"]
+        sub["hardware_combo"] = f"{cpu} · NVIDIA GeForce RTX 3060 (Metal) · Windows"
+    assert lb.group_key(lb.validate(intel)) != lb.group_key(lb.validate(amd))
+    again = copy.deepcopy(intel)
+    assert lb.group_key(lb.validate(again)) == lb.group_key(lb.validate(intel))
+    store = lb.Store(tmp_path / "brands.sqlite3")
+    store.add(lb.validate(intel), 1_790_000_000)
+    store.add(lb.validate(amd), 1_790_000_001)
+    assert len(store.groups()) == 2
+
+
+def test_v4_groups_a_raw_brand_string_with_its_clean_name(tmp_path):
+    # The app sends the cleaned brand; another spelling of the same processor (registry
+    # string, trademark marks, clock) joins that group instead of starting its own.
+    def windows_pc(cpu):
+        sub = make(cpu)
+        sub["hardware"]["os"] = "Windows"
+        sub["hardware"]["gpu"]["name"] = "NVIDIA GeForce RTX 3060"
+        sub["hardware_combo"] = f"{cpu} · NVIDIA GeForce RTX 3060 (Metal) · Windows"
+        return lb.validate(sub)
+
+    clean = windows_pc("Intel Core i7-8700K")
+    assert lb.group_key(windows_pc("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz")) == (
+        lb.group_key(clean)
+    )
+    assert lb.group_key(windows_pc("Intel Core i7-8700")) != lb.group_key(clean)
+
+
 def test_v4_page_label_four_sig_figs_and_no_model_speeds_sentence(tmp_path, sample):
     empty = lb.render_page([], now=1_790_000_000)
     assert "Benchmark v4" in empty

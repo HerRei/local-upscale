@@ -511,12 +511,42 @@ def _chip(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s).strip() or whole
 
 
+# The app's engine cleans the brand the same way (localsr/core/hardware.py, clean_cpu_name;
+# cases in desktop/src/lib/cpu-names.fixture.json). Change both together.
+_CPU_NAME_NOISE = (
+    re.compile(r"\((?:R|TM|C)\)|[®™©]", re.IGNORECASE),  # trademark marks
+    re.compile(r"@\s*[\d.]+\s*[GM]Hz.*$", re.IGNORECASE),  # nominal clock
+    re.compile(r"\b\d+-Core Processor\b", re.IGNORECASE),  # AMD's core count
+    re.compile(r"\s(?:with|w/)\s+Radeon\b.*$", re.IGNORECASE),  # AMD's integrated GPU
+    re.compile(r"\b(?:CPU|Processor)\b", re.IGNORECASE),
+    re.compile(r'[<>"\\]'),
+)
+CPU_NAME_MAX = 80
+
+
+def clean_cpu_name(raw: str) -> str:
+    """A processor brand string as people know it ("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz"
+    becomes "Intel Core i7-8700K"). Empty when nothing but noise is left."""
+    name = raw
+    for pattern in _CPU_NAME_NOISE:
+        name = pattern.sub(" ", name)
+    out = ""
+    for word in name.split():
+        longer = f"{out} {word}" if out else word
+        if len(longer) > CPU_NAME_MAX:
+            break
+        out = longer
+    return out.strip(" -")
+
+
 def group_key(sub: dict) -> str:
     hw = sub["hardware"]
     gpu = hw["gpu"] or {}
+    cpu = hw["cpu"]["name"]
     return "|".join(
         [
-            _chip(hw["cpu"]["name"]),
+            # One processor under its registry string and its clean name is one group.
+            _chip(clean_cpu_name(cpu) or cpu),
             _chip(gpu.get("name")),
             (gpu.get("backend") or "").strip().lower(),
             _chip((hw["npu"] or {}).get("name")),

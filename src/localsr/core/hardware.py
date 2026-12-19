@@ -6,6 +6,7 @@ import platform
 import re
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -499,6 +500,137 @@ def _apple_chip_name() -> str | None:
         return None
 
 
+# ---- the CPU's brand name (benchmark v4's CPU board, leaderboard groups)
+# The leaderboard server cleans names the same way (packaging/hosting/leaderboard,
+# clean_cpu_name; cases in desktop/src/lib/cpu-names.fixture.json). Change both together.
+_CPU_NAME_NOISE = (
+    re.compile(r"\((?:R|TM|C)\)|[®™©]", re.IGNORECASE),  # trademark marks
+    re.compile(r"@\s*[\d.]+\s*[GM]Hz.*$", re.IGNORECASE),  # nominal clock
+    re.compile(r"\b\d+-Core Processor\b", re.IGNORECASE),  # AMD's core count
+    re.compile(r"\s(?:with|w/)\s+Radeon\b.*$", re.IGNORECASE),  # AMD's integrated GPU
+    re.compile(r"\b(?:CPU|Processor)\b", re.IGNORECASE),
+    re.compile(r'[<>"\\]'),
+)
+CPU_NAME_MAX = 80
+# ARM cores by implementer and part number (as lscpu names them), for Linux on ARM, where
+# /proc/cpuinfo has no model name.
+_ARM_PARTS = {
+    0x41: {
+        0xD03: "Cortex-A53",
+        0xD04: "Cortex-A35",
+        0xD05: "Cortex-A55",
+        0xD07: "Cortex-A57",
+        0xD08: "Cortex-A72",
+        0xD09: "Cortex-A73",
+        0xD0A: "Cortex-A75",
+        0xD0B: "Cortex-A76",
+        0xD0C: "Neoverse-N1",
+        0xD0D: "Cortex-A77",
+        0xD40: "Neoverse-V1",
+        0xD41: "Cortex-A78",
+        0xD44: "Cortex-X1",
+        0xD46: "Cortex-A510",
+        0xD47: "Cortex-A710",
+        0xD48: "Cortex-X2",
+        0xD49: "Neoverse-N2",
+        0xD4D: "Cortex-A715",
+        0xD4E: "Cortex-X3",
+        0xD4F: "Neoverse-V2",
+        0xD80: "Cortex-A520",
+        0xD81: "Cortex-A720",
+        0xD82: "Cortex-X4",
+        0xD84: "Neoverse-V3",
+        0xD8E: "Neoverse-N3",
+    },
+    0x51: {0x001: "Oryon"},
+    0xC0: {0xAC3: "Ampere-1", 0xAC4: "Ampere-1a"},
+}
+_ARM_VENDORS = {0x41: "ARM", 0x51: "Qualcomm", 0xC0: "Ampere"}
+
+
+def clean_cpu_name(raw: str) -> str:
+    """A processor brand string as people know it: "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz"
+    becomes "Intel Core i7-8700K". Empty when nothing but noise is left ("CPU")."""
+    name = raw
+    for pattern in _CPU_NAME_NOISE:
+        name = pattern.sub(" ", name)
+    words = name.split()
+    out = ""
+    for word in words:
+        longer = f"{out} {word}" if out else word
+        if len(longer) > CPU_NAME_MAX:
+            break
+        out = longer
+    return out.strip(" -")
+
+
+def linux_cpu_brand(cpuinfo: str) -> str | None:
+    """The brand in /proc/cpuinfo: the model name, else the ARM cores by part number (big
+    cores first), else the SoC ("Hardware")."""
+    fields: dict[str, list[str]] = {}
+    for line in cpuinfo.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            fields.setdefault(key.strip().lower(), []).append(value.strip())
+    model = next(iter(fields.get("model name", [])), "")
+    if model and not re.match(r"ARMv\d", model):
+        return model
+    cores = []
+    for implementer, part in zip(
+        fields.get("cpu implementer", []), fields.get("cpu part", []), strict=False
+    ):
+        try:
+            vendor, number = int(implementer, 16), int(part, 16)
+        except ValueError:
+            cores = []
+            break
+        name = _ARM_PARTS.get(vendor, {}).get(number)
+        if name is None:
+            cores = []
+            break
+        cores.append((vendor, name))
+    if cores:
+        # Linux lists the little cores first.
+        distinct = list(dict.fromkeys(reversed(cores)))
+        vendor = _ARM_VENDORS[distinct[0][0]]
+        return f"{vendor} " + " + ".join(name for _, name in distinct)
+    hardware_name = next(iter(fields.get("hardware", [])), "")
+    return hardware_name or model or None
+
+
+def _raw_cpu_brand() -> str | None:
+    if sys.platform == "darwin":
+        out = subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        )
+        return out.strip() or None
+    if sys.platform == "win32":
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+        ) as key:
+            value, _kind = winreg.QueryValueEx(key, "ProcessorNameString")
+        return str(value).strip() or None
+    if sys.platform.startswith("linux"):
+        return linux_cpu_brand(Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace"))
+    return None
+
+
+@lru_cache(maxsize=1)
+def cpu_brand() -> str | None:
+    """The processor's cleaned brand name ("AMD Ryzen 9 7950X"), or None when unreadable."""
+    try:
+        raw = _raw_cpu_brand()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return clean_cpu_name(raw) or None if raw else None
+
+
 def get_capability_report() -> dict:
     total_ram, available_ram = _system_memory()
     devices = []
@@ -588,18 +720,21 @@ def get_capability_report() -> dict:
         _detect_openvino(devices, available_ram)
 
     cpu_budget = max(512 * 1024 * 1024, int(available_ram * 0.65))
-    devices.append(
-        {
-            "id": "cpu",
-            "type": "cpu",
-            "name": "CPU",
-            "total_memory": total_ram,
-            "free_memory": available_ram,
-            "supports_fp16": False,
-            "recommended_tile_sizes": _recommended_tiles(cpu_budget),
-            "is_integrated": False,
-        }
-    )
+    cpu_device: dict[str, Any] = {
+        "id": "cpu",
+        "type": "cpu",
+        "name": "CPU",
+        "total_memory": total_ram,
+        "free_memory": available_ram,
+        "supports_fp16": False,
+        "recommended_tile_sizes": _recommended_tiles(cpu_budget),
+        "is_integrated": False,
+    }
+    # The app calls it "CPU"; the brand names it on the benchmark's CPU board and groups.
+    brand = cpu_brand()
+    if brand:
+        cpu_device["chip"] = brand
+    devices.append(cpu_device)
 
     from .media_bridge import media_capabilities
 
