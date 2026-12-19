@@ -16,9 +16,11 @@ TEAM_ID="Z2TU844D84"
 IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
 PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION"
+UPGRADE_CARGO_TARGET="$PWD/build/upgrade-check-target"
+UPGRADE_PROBE_CACHE="$PWD/build/upgrade-probe-cache"
 mkdir -p "$OUT"
 cleanup() {
-  rm -rf "$OUT/upgrade-check"
+  rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"
 }
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -145,6 +147,7 @@ notarize() {
 step "notarize app"
 rm -f "$OUT/notarize-app.zip" && ditto -c -k --keepParent "$APP" "$OUT/notarize-app.zip"
 notarize "$OUT/notarize-app.zip" "$OUT/notary-app.json"
+rm -f "$OUT/notarize-app.zip"
 xcrun stapler staple "$APP" && xcrun stapler validate "$APP"
 spctl --assess --type execute --verbose=2 "$APP"
 
@@ -170,7 +173,6 @@ xcrun stapler staple "$DMG" && xcrun stapler validate "$DMG"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
 python scripts/verify_tauri_release_package.py "$DMG" --platform macos --architecture arm64 \
   --report "$OUT/dmg-architecture.json"
-rm -f "$OUT/notarize-app.zip"
 
 step "signed update archive"
 UPDATE="$OUT/LocalSR-v$VERSION-macOS-arm64.app.tar.gz"
@@ -245,12 +247,15 @@ require_free_gb 25 "update checks"
 UPGRADE_TAGS=$(python -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.OLDER_RELEASES))')
 for tag in $UPGRADE_TAGS; do
   thin_snapshots
-  python scripts/upgrade_check.py --target macos-arm64-mps --payload "$ENGINE_OUT" \
+  CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 \
+    python scripts/upgrade_check.py --target macos-arm64-mps --payload "$ENGINE_OUT" \
     --app-archive "$UPDATE" --fetch-delta-seed --test-engine-delta \
     --from "$tag" --version "$VERSION" --work "$OUT/upgrade-check" \
-    --cargo-target build/upgrade-check-target
+    --cargo-target "$UPGRADE_CARGO_TARGET" \
+    --probe-cache "$UPGRADE_PROBE_CACHE" \
+    --prune-cargo-target
 done
-rm -rf "$OUT/upgrade-check"
+rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"
 
 step "corresponding source and notices"
 rm -rf "$OUT/source"
