@@ -294,13 +294,17 @@ def test_video_job_waiting_for_matching_prepare_announces_start_and_status(tmp_p
     }
     video_req = {
         "job_id": "vid-wait-1",
-        "input_video_path": str(tmp_path / "in.mp4"),
+        "video_path": str(tmp_path / "in.mp4"),
         "output_video_path": str(tmp_path / "out.mp4"),
         "model_path": str(model_file),
+        "model_kind": "spandrel_image",
+        "container": "mp4",
+        "crf": 20,
         "device": "cpu",
         "precision": "fp32",
         "tile_size": 256,
         "halo": 32,
+        "safe_memory": False,
         "neural_engine": False,
     }
 

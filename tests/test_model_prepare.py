@@ -28,9 +28,11 @@ from localsr.protocol.messages import (
     EngineStatus,
     JobCancelled,
     JobCompleted,
+    JobFailed,
     JobStarted,
     LogMessage,
     ModelPrepareProgress,
+    VideoJobCompleted,
 )
 from localsr.worker import server as server_module
 from localsr.worker.prepare import ModelPreparer, request_key
@@ -1235,3 +1237,275 @@ def test_unverified_bundle_kind_skips_speculative_prepare(tmp_path, monkeypatch)
     )
     assert inspected == []
     assert not any(isinstance(m, ModelPrepareProgress) and m.phase == "ready" for m in sent)
+
+
+def _video_job(model_path: str, job_id: str, **extra) -> dict:
+    data = {
+        "job_id": job_id,
+        "video_path": "in.mp4",
+        "output_video_path": f"{job_id}.mp4",
+        "model_path": model_path,
+        "model_kind": "spandrel_image",
+        "container": "mp4",
+        "crf": 20,
+        "device": "mps",
+        "tile_size": 256,
+        "halo": 16,
+        "precision": "fp32",
+        "safe_memory": False,
+        "neural_engine": True,
+    }
+    data.update(extra)
+    return data
+
+
+@pytest.mark.parametrize("case", ["invalid_crf", "missing_model_path_with_digest"])
+def test_malformed_video_job_fails_before_activation_while_prepare_matches(
+    tmp_path, monkeypatch, case
+):
+    import queue
+
+    model_file = tmp_path / "m.pth"
+    model_file.write_bytes(b"x" * 100)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_load(_data, _stop):
+        entered.set()
+        release.wait(5)
+
+    sent: list = []
+    bad_id = f"vid-bad-{case}"
+    valid_id = "vid-next-valid"
+    bad_event = threading.Event()
+    valid_started = threading.Event()
+    valid_terminal = threading.Event()
+
+    def capture(msg):
+        sent.append(msg)
+        msg_job_id = getattr(msg, "job_id", None)
+        if msg_job_id == bad_id and isinstance(msg, (JobStarted, JobFailed)):
+            bad_event.set()
+        if msg_job_id == valid_id and isinstance(msg, JobStarted):
+            valid_started.set()
+        if msg_job_id == valid_id and isinstance(msg, (VideoJobCompleted, JobFailed, JobCancelled)):
+            valid_terminal.set()
+
+    monkeypatch.setattr(server_module, "send_message", capture)
+    prepared = _request(str(model_file), device="mps", neural_engine=True)
+    incoming: queue.Queue[str] = queue.Queue()
+    incoming.put(_line("prepare_request", prepared))
+
+    def requests():
+        while True:
+            item = incoming.get()
+            if item == "__EOF__":
+                return
+            yield item
+
+    server = WorkerServer(requests=requests())
+    server.model_adapter = SimpleNamespace(
+        approved_checkpoint=None,
+        allow_unverified_checkpoints=False,
+        status_callback=None,
+        release=lambda: None,
+    )
+    server.preparer = ModelPreparer(slow_load, Emitted(), _plenty)
+    ran_video_jobs: list[str] = []
+
+    def fake_run_video_job(job_id, data):
+        ran_video_jobs.append(job_id)
+        capture(
+            VideoJobCompleted(
+                job_id=job_id,
+                output_path=str(data.get("output_video_path", "")),
+                frames_processed=1,
+                elapsed_seconds=0.1,
+                inference_seconds=0.05,
+            )
+        )
+
+    monkeypatch.setattr(server, "_run_video_job", fake_run_video_job)
+    monkeypatch.setattr(server, "_check_approved_checkpoint", lambda _data: None)
+
+    runner = threading.Thread(target=server.run, name="localsr-test-worker")
+    runner.start()
+    try:
+        assert entered.wait(5)
+        if case == "invalid_crf":
+            malformed = _video_job(str(model_file), bad_id, crf=999)
+        else:
+            malformed = _video_job(
+                str(model_file),
+                bad_id,
+                bundle_dir=str(model_file),
+                approved_checkpoint_sha256="a" * 64,
+            )
+            malformed.pop("model_path")
+
+        incoming.put(_line("video_job_request", malformed))
+        assert bad_event.wait(3), f"expected response for {bad_id}, got {sent}"
+
+        # Release the prepare so any waiting job finishes, then submit the next valid job.
+        if any(isinstance(m, JobStarted) and m.job_id == bad_id for m in sent):
+            release.set()
+            incoming.put(_line("video_job_request", _video_job(str(model_file), valid_id)))
+            valid_terminal.wait(3)
+        else:
+            # Verify active state is already clear while the prepare is still running.
+            assert server.active_job_id is None
+            incoming.put(_line("video_job_request", _video_job(str(model_file), valid_id)))
+            assert valid_started.wait(3), f"valid job did not start: {sent}"
+            release.set()
+            assert valid_terminal.wait(5), f"valid job did not complete: {sent}"
+
+        incoming.put(_line("shutdown_request", {}))
+        runner.join(5)
+        assert not runner.is_alive()
+
+        bad_starts = [m for m in sent if isinstance(m, JobStarted) and m.job_id == bad_id]
+        bad_fails = [m for m in sent if isinstance(m, JobFailed) and m.job_id == bad_id]
+        bad_completions = [
+            m for m in sent if isinstance(m, VideoJobCompleted) and m.job_id == bad_id
+        ]
+        valid_completions = [
+            m for m in sent if isinstance(m, VideoJobCompleted) and m.job_id == valid_id
+        ]
+        assert bad_starts == [], f"malformed job prematurely announced start: {sent}"
+        assert len(bad_fails) == 1, f"expected one JobFailed for {bad_id}, got: {sent}"
+        assert bad_completions == [], f"malformed job must not complete: {sent}"
+        assert server.active_job_id is None
+        assert ran_video_jobs == [valid_id], f"unexpected video executions: {ran_video_jobs}"
+        assert len(valid_completions) == 1, f"next valid job did not complete: {sent}"
+    finally:
+        release.set()
+        incoming.put("__EOF__")
+        runner.join(5)
+
+
+def test_malformed_video_job_is_rejected_before_isolated_gfx906_dispatch(tmp_path, monkeypatch):
+    model_file = tmp_path / "m.pth"
+    model_file.write_bytes(b"x" * 100)
+    sent: list = []
+    monkeypatch.setattr(server_module, "send_message", sent.append)
+
+    bad = _video_job(str(model_file), "vid-bad-gfx906", crf=999)
+    good = _video_job(str(model_file), "vid-good-gfx906")
+    server = WorkerServer(
+        requests=[
+            _line("video_job_request", bad),
+            _line("video_job_request", good),
+            _line("shutdown_request", {}),
+        ]
+    )
+    isolated_calls: list[str] = []
+
+    def fake_prepare_gfx906(msg):
+        isolated_calls.append(str(msg["data"].get("job_id") or ""))
+        return True
+
+    monkeypatch.setattr(server, "_prepare_gfx906_gemm_for_request", fake_prepare_gfx906)
+    server.run()
+
+    assert isolated_calls == ["vid-good-gfx906"]
+    bad_fails = [m for m in sent if isinstance(m, JobFailed) and m.job_id == "vid-bad-gfx906"]
+    bad_starts = [m for m in sent if isinstance(m, JobStarted) and m.job_id == "vid-bad-gfx906"]
+    assert bad_starts == []
+    assert len(bad_fails) == 1
+    assert server.active_job_id is None
+
+
+def test_post_activation_video_failure_deactivates_and_emits_one_failure(tmp_path, monkeypatch):
+    import queue
+
+    model_file = tmp_path / "m.pth"
+    model_file.write_bytes(b"x" * 100)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_load(_data, _stop):
+        entered.set()
+        release.wait(5)
+
+    sent: list = []
+    first_started = threading.Event()
+    second_done = threading.Event()
+
+    def capture(msg):
+        sent.append(msg)
+        if isinstance(msg, JobStarted) and msg.job_id == "vid-boom":
+            first_started.set()
+        if isinstance(msg, (VideoJobCompleted, JobFailed)) and msg.job_id == "vid-after":
+            second_done.set()
+
+    monkeypatch.setattr(server_module, "send_message", capture)
+    prepared = _request(str(model_file), device="mps", neural_engine=True)
+    incoming: queue.Queue[str] = queue.Queue()
+    incoming.put(_line("prepare_request", prepared))
+
+    def requests():
+        while True:
+            item = incoming.get()
+            if item == "__EOF__":
+                return
+            yield item
+
+    server = WorkerServer(requests=requests())
+    server.model_adapter = SimpleNamespace(
+        approved_checkpoint=None,
+        allow_unverified_checkpoints=False,
+        status_callback=None,
+        release=lambda: None,
+    )
+    server.preparer = ModelPreparer(slow_load, Emitted(), _plenty)
+    fail_once = {"raise": True}
+
+    def flaky_release_lowlight():
+        if fail_once["raise"]:
+            fail_once["raise"] = False
+            raise RuntimeError("post-activation setup failure")
+
+    ran_video_jobs: list[str] = []
+
+    def fake_run_video_job(job_id, data):
+        ran_video_jobs.append(job_id)
+        capture(
+            VideoJobCompleted(
+                job_id=job_id,
+                output_path=str(data.get("output_video_path", "")),
+                frames_processed=1,
+                elapsed_seconds=0.1,
+                inference_seconds=0.05,
+            )
+        )
+
+    monkeypatch.setattr(server, "_release_lowlight_analyses", flaky_release_lowlight)
+    monkeypatch.setattr(server, "_check_approved_checkpoint", lambda _data: None)
+    monkeypatch.setattr(server, "_run_video_job", fake_run_video_job)
+
+    runner = threading.Thread(target=server.run, name="localsr-test-worker")
+    runner.start()
+    try:
+        assert entered.wait(5)
+        incoming.put(_line("video_job_request", _video_job(str(model_file), "vid-boom")))
+        assert first_started.wait(3)
+        release.set()
+        incoming.put(_line("video_job_request", _video_job(str(model_file), "vid-after")))
+        assert second_done.wait(5), sent
+        incoming.put(_line("shutdown_request", {}))
+        runner.join(5)
+        assert not runner.is_alive()
+
+        boom_fails = [m for m in sent if isinstance(m, JobFailed) and m.job_id == "vid-boom"]
+        after_done = [
+            m for m in sent if isinstance(m, VideoJobCompleted) and m.job_id == "vid-after"
+        ]
+        assert len(boom_fails) == 1, f"expected one JobFailed for vid-boom, got {sent}"
+        assert "post-activation setup failure" in boom_fails[0].error_message
+        assert server.active_job_id is None
+        assert ran_video_jobs == ["vid-after"]
+        assert len(after_done) == 1, f"next valid job did not complete: {sent}"
+    finally:
+        release.set()
+        incoming.put("__EOF__")
+        runner.join(5)
