@@ -1661,7 +1661,7 @@ mod tests {
                     downloaded_bytes: 10,
                     total_bytes: 20,
                     received_bytes: 0,
-                    verifying: false,
+                    phase: "downloading",
                     planned_files: Vec::new(),
                     cancellation: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     cancel_notify: Arc::new(tokio::sync::Notify::new()),

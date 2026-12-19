@@ -265,4 +265,34 @@ describe('DownloadRun', () => {
     expect(line.detail).toContain('Preparing for this Mac, once');
     expect(run.detail('noise', 2)).toContain('Preparing for this Mac, once');
   });
+
+  it('shows connection retries for a stalled model while other models can keep downloading', () => {
+    const run = new DownloadRun();
+    const retrying = {
+      model_id: 'span',
+      status: 'downloading',
+      phase: 'waiting_for_connection',
+      progress: 50,
+      downloaded_bytes: 50_000_000,
+      total_bytes: 100_000_000,
+      received_bytes: 0,
+    } as const;
+    const receiving = {
+      model_id: 'noise',
+      status: 'downloading',
+      progress: 20,
+      downloaded_bytes: 6_000_000,
+      total_bytes: 30_000_000,
+    } as const;
+
+    run.observe([retrying, receiving], 10);
+    expect(run.line(10, name, size)!.detail).toBe('56 of 130 MB');
+    expect(run.line(10, name, size)!.names).toContain(
+      'SPAN ×4 NomosUni · Waiting for the connection…',
+    );
+    expect(run.detail('span', 10)).toBe('50 of 100 MB · Waiting for the connection…');
+
+    run.observe([retrying, { ...receiving, phase: 'waiting_for_connection' }], 15);
+    expect(run.line(70, name, size)!.detail).toBe('56 of 130 MB · Waiting for the connection…');
+  });
 });

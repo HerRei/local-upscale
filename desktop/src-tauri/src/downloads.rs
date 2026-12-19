@@ -54,7 +54,7 @@ pub(crate) struct DownloadEntry {
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub received_bytes: u64,
-    pub verifying: bool,
+    pub phase: &'static str,
     pub planned_files: Vec<PlannedFile>,
     pub cancellation: Arc<AtomicBool>,
     pub cancel_notify: Arc<Notify>,
@@ -254,7 +254,7 @@ async fn download_model_with_env<R: tauri::Runtime>(
                         downloaded_bytes: 0,
                         total_bytes,
                         received_bytes: 0,
-                        verifying: false,
+                        phase: "downloading",
                         planned_files: planned_files.clone(),
                         cancellation: cancellation.clone(),
                         cancel_notify: cancel_notify.clone(),
@@ -629,12 +629,7 @@ fn sync_runtime_downloads(state: &AppState, finished: Option<&AppResult<()>>) {
                 progress: entry.progress,
                 downloaded_bytes: entry.downloaded_bytes,
                 total_bytes: entry.total_bytes,
-                phase: if entry.verifying {
-                    "verifying"
-                } else {
-                    "downloading"
-                }
-                .into(),
+                phase: entry.phase.into(),
                 received_bytes: entry.received_bytes,
             })
             .collect::<Vec<_>>()
@@ -1003,12 +998,23 @@ fn set_verifying<R: tauri::Runtime>(
     downloaded: u64,
     total: u64,
 ) {
+    set_download_phase(
+        state,
+        model_id,
+        if value { "verifying" } else { "downloading" },
+    );
+    publish_progress(state, app, model_id, downloaded, total);
+}
+
+fn set_download_phase(state: &AppState, model_id: &str, phase: &'static str) -> bool {
     if let Ok(mut entries) = state.downloads.lock() {
         if let Some(entry) = entries.get_mut(model_id) {
-            entry.verifying = value;
+            let changed = entry.phase != phase;
+            entry.phase = phase;
+            return changed;
         }
     }
-    publish_progress(state, app, model_id, downloaded, total);
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1270,6 +1276,15 @@ async fn download_one<R: tauri::Runtime>(
                 4 => 25,
                 _ => 45,
             };
+            if set_download_phase(state, model_id, "downloading") {
+                publish_progress(
+                    state,
+                    app,
+                    model_id,
+                    completed_before.saturating_add(after),
+                    overall_total,
+                );
+            }
             env.retry_sleep(Duration::from_secs(backoff), cancellation, cancel_notify)
                 .await?;
             continue;
@@ -1294,6 +1309,15 @@ async fn download_one<R: tauri::Runtime>(
             _ => 60,
         });
         failures = failures.saturating_add(1);
+        // Keep reporting the connection wait through subsequent attempts until bytes arrive.
+        set_download_phase(state, model_id, "waiting_for_connection");
+        publish_progress(
+            state,
+            app,
+            model_id,
+            completed_before.saturating_add(after),
+            overall_total,
+        );
         env.retry_sleep(
             delay.min(Duration::from_secs(600) - elapsed),
             cancellation,
@@ -1469,12 +1493,18 @@ async fn download_attempt<R: tauri::Runtime>(
             .write_all(&chunk)
             .await
             .map_err(map_storage_io_error)?;
+        let mut connection_recovered = false;
         if let Ok(mut entries) = state.downloads.lock() {
             if let Some(entry) = entries.get_mut(model_id) {
                 entry.received_bytes = entry.received_bytes.saturating_add(chunk.len() as u64);
+                if entry.phase == "waiting_for_connection" && !chunk.is_empty() {
+                    entry.phase = "downloading";
+                    connection_recovered = true;
+                }
             }
         }
-        if last_published_at.elapsed() >= env.progress_publish_interval()
+        if connection_recovered
+            || last_published_at.elapsed() >= env.progress_publish_interval()
             || downloaded.saturating_sub(last_published) >= 4 * 1024 * 1024
             || downloaded == expected_size
         {
@@ -1704,11 +1734,7 @@ fn publish_progress<R: tauri::Runtime>(
     let mut received_bytes = 0;
     if let Ok(mut downloads) = state.downloads.lock() {
         if let Some(entry) = downloads.get_mut(model_id) {
-            phase = if entry.verifying {
-                "verifying"
-            } else {
-                "downloading"
-            };
+            phase = entry.phase;
             received_bytes = entry.received_bytes;
             entry.progress = progress;
             entry.downloaded_bytes = downloaded;
@@ -2105,7 +2131,7 @@ mod tests {
                     downloaded_bytes: 0,
                     total_bytes: 10,
                     received_bytes: 0,
-                    verifying: false,
+                    phase: "downloading",
                     planned_files: Vec::new(),
                     cancellation: Arc::new(AtomicBool::new(false)),
                     cancel_notify: Arc::new(Notify::new()),
@@ -2369,6 +2395,7 @@ mod tests {
     struct FakeRetryClock {
         elapsed: std::sync::Mutex<Duration>,
         waits: std::sync::Mutex<Vec<Duration>>,
+        on_sleep: Option<Box<dyn Fn() + Send + Sync>>,
     }
     impl RetryClock for FakeRetryClock {
         fn now(&self) -> Duration {
@@ -2379,10 +2406,87 @@ mod tests {
             duration: Duration,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
             Box::pin(async move {
+                if let Some(on_sleep) = &self.on_sleep {
+                    on_sleep();
+                }
                 self.waits.lock().unwrap().push(duration);
                 *self.elapsed.lock().unwrap() += duration;
             })
         }
+    }
+
+    #[test]
+    fn offline_download_reports_connection_wait_before_each_retry_sleep() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                while let Ok((connection, _)) = listener.accept().await {
+                    drop(connection);
+                }
+            });
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "m",
+                "model.bin",
+                &[42; 8],
+                format!("http://{addr}/model.bin"),
+            )];
+            let retry_state = state.clone();
+            let clock = Box::leak(Box::new(FakeRetryClock {
+                on_sleep: Some(Box::new(move || {
+                    let events = events.lock().unwrap();
+                    let last = events
+                        .iter()
+                        .rev()
+                        .find(|e| e["type"] == "download-progress");
+                    assert_eq!(
+                        last.map(|e| &e["data"]["phase"]),
+                        Some(&json!("waiting_for_connection"))
+                    );
+                    let runtime = retry_state.runtime.lock().unwrap();
+                    assert_eq!(runtime.downloads[0].phase, "waiting_for_connection");
+                    assert_eq!(runtime.downloads[0].downloaded_bytes, 0);
+                })),
+                ..Default::default()
+            }));
+            let result = download_model_with_env(
+                state,
+                app.handle().clone(),
+                "m".into(),
+                false,
+                DownloadEnv {
+                    allow_local_http: true,
+                    available_space_override: Some(10_000_000),
+                    retry_clock: Some(clock),
+                    progress_interval: None,
+                },
+            )
+            .await;
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("connection retries"));
+            assert_eq!(clock.now(), Duration::from_secs(600));
+            assert_eq!(
+                &clock.waits.lock().unwrap()[..5],
+                &[5, 10, 20, 40, 60].map(Duration::from_secs)
+            );
+            server.abort();
+        });
     }
 
     #[test]
@@ -2516,6 +2620,18 @@ mod tests {
                         .iter()
                         .filter(|e| e["type"] == "download-progress")
                         .collect();
+                    let waiting = progress
+                        .iter()
+                        .position(|e| e["data"]["phase"] == "waiting_for_connection")
+                        .unwrap();
+                    assert_eq!(progress[waiting]["data"]["downloaded_bytes"], 1048576);
+                    assert_eq!(progress[waiting + 1]["data"]["phase"], "downloading");
+                    assert!(
+                        progress[waiting + 1]["data"]["received_bytes"]
+                            .as_u64()
+                            .unwrap()
+                            > 1048576
+                    );
                     assert!(progress.iter().any(|e| e["data"]["phase"] == "verifying"));
                     assert_eq!(progress.last().unwrap()["data"]["received_bytes"], 2097152);
                 } else {
@@ -3264,7 +3380,7 @@ mod tests {
                 downloaded_bytes: 0,
                 total_bytes: 1200,
                 received_bytes: 0,
-                verifying: false,
+                phase: "downloading",
                 planned_files: vec![shared.clone(), unique_a],
                 cancellation: Arc::new(AtomicBool::new(false)),
                 cancel_notify: Arc::new(Notify::new()),

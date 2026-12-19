@@ -1,7 +1,8 @@
 import { formatBytes } from './format';
 import { formatNumber, translate, type Translator } from './i18n';
 
-export type DownloadPhase = 'waiting' | 'downloading' | 'verifying' | 'preparing';
+export type DownloadPhase =
+  'waiting' | 'downloading' | 'verifying' | 'preparing' | 'waiting_for_connection';
 
 const WINDOW_SECONDS = 10;
 const MIN_SAMPLE_GAP_SECONDS = 0.5;
@@ -209,6 +210,13 @@ export class DownloadDetail {
     }
     if (this.phase === 'preparing') {
       return tr('download.phase.preparingMac');
+    }
+    if (this.phase === 'waiting_for_connection') {
+      this.label.text(null);
+      this.heldTime = null;
+      return [progressBytes(this.done, this.total, tr), tr('download.phase.waitingForConnection')]
+        .filter(Boolean)
+        .join(' · ');
     }
     if (this.isResuming()) {
       return tr('common.resumingEllipsis');
