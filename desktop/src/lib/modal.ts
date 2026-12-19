@@ -8,7 +8,47 @@
 // Elements with tabindex="-1" (such as inactive tabs or radios in a roving-tabindex group, where
 // arrow keys move inside) are excluded from the Tab order.
 const FOCUSABLE =
-  'a[href]:not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+  'a[href]:not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), summary:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+
+function isFirstSummary(child: Element, details: Element): boolean {
+  return (
+    child.tagName === 'SUMMARY' &&
+    child.parentElement === details &&
+    details.querySelector(':scope > summary') === child
+  );
+}
+
+function isTabTarget(el: HTMLElement, root: HTMLElement): boolean {
+  if (el.matches(':disabled')) return false;
+  if (el.tagName === 'SUMMARY' && !el.hasAttribute('tabindex')) {
+    const parent = el.parentElement;
+    if (!parent || parent.tagName !== 'DETAILS' || !isFirstSummary(el, parent)) {
+      return false;
+    }
+  }
+  let cursor: HTMLElement | null = el;
+  let child: HTMLElement | null = null;
+  while (cursor) {
+    if (cursor.hasAttribute('hidden') || cursor.hasAttribute('inert')) return false;
+    if (
+      child &&
+      cursor.tagName === 'DETAILS' &&
+      !cursor.hasAttribute('open') &&
+      !isFirstSummary(child, cursor)
+    ) {
+      return false;
+    }
+    const style = getComputedStyle(cursor);
+    if (style.display === 'none') return false;
+    if (cursor === el && (style.visibility === 'hidden' || style.visibility === 'collapse')) {
+      return false;
+    }
+    if (cursor === root) break;
+    child = cursor;
+    cursor = cursor.parentElement;
+  }
+  return true;
+}
 
 const open: HTMLElement[] = [];
 
@@ -65,12 +105,21 @@ export function modal(node: HTMLElement, close?: () => void) {
     }
     if (event.key !== 'Tab') return;
     // WebKit's Tab skips buttons by default, which would let it leave the dialog: move by hand.
-    const items = [...node.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    const items = [...node.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) =>
+      isTabTarget(el, node),
+    );
     event.preventDefault();
     if (!items.length) return node.focus();
+    const len = items.length;
+    const step = event.shiftKey ? -1 : 1;
     const at = items.indexOf(document.activeElement as HTMLElement);
-    const next = event.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at + 1) % items.length;
-    items[next].focus({ focusVisible: true } as FocusOptions);
+    const start = at === -1 ? (event.shiftKey ? len - 1 : 0) : (at + step + len) % len;
+    for (let i = 0; i < len; i++) {
+      const candidate = items[(start + i * step + len) % len];
+      candidate.focus({ focusVisible: true } as FocusOptions);
+      if (document.activeElement === candidate) return;
+    }
+    node.focus();
   }
   document.addEventListener('keydown', onKeydown);
 

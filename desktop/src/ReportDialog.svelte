@@ -26,8 +26,9 @@
     </label>
   </p>
   {#if reportIncludeDiagnostics}<details open={!!reviewedCrash}>
-      <summary>{$t('report.previewDiagnostics')}</summary><textarea
+      <summary id="report-diagnostics-summary">{$t('report.previewDiagnostics')}</summary><textarea
         readonly
+        aria-labelledby="report-diagnostics-summary"
         value={reportDiagnostics}></textarea>
     </details>{/if}
   {#if reportMessage}<p role="status">{reportMessage}</p>{/if}
