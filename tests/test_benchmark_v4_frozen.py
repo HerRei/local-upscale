@@ -20,7 +20,7 @@ from localsr.core import synthetic_weights as sw
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SPEC_DIGEST = "4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9"
+SPEC_DIGEST = "2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13"
 WORKLOAD_DIGESTS = {
     "bench_v4_pulse_64x8": "f6e290357a5cfd61764e3feea3be1a3e7eb225545252ee67bc291201fcdf5f55",
     "bench_v4_realplksr_64x28": "63acbf9899f8c5cfcbba660762984d2dae81441282510b1a9ac5f9e5a9c1fb07",
@@ -80,6 +80,7 @@ def test_spec_is_frozen():
         "npu": ("quick",),
     }
     assert spec.PSNR_FLOOR_DB == {"gpu": 50.0, "npu": 45.0}
+    assert spec.TARGET_CV == 0.05
     assert spec.spec_digest() == SPEC_DIGEST
 
 

@@ -3120,7 +3120,7 @@ mod tests {
         let mut raw = serde_json::json!({
             "workload_version": "localsr-benchmark-v4",
             "workload_check": "ok",
-            "spec_digest": "4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9",
+            "spec_digest": "2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13",
             "golden_delta": {"quick": 0.012, "best": 0.034, "cleanup": 0.0},
             "scores": {"overall": 1003, "cpu": 153, "gpu": 779, "npu": 1003},
             "sweep_revision": 1,
@@ -3160,7 +3160,7 @@ mod tests {
         assert_eq!(json["workload_check"], "ok");
         assert_eq!(
             json["spec_digest"],
-            "4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9"
+            "2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13"
         );
         assert_eq!(json["sweep_revision"], 1);
         assert_eq!(

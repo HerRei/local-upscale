@@ -194,10 +194,23 @@ def synchronize(device: torch.device) -> None:
 
 
 def coefficient_of_variation(seconds: list[float]) -> float:
+    """Return v4's run-to-run spread as a ratio, or infinity if it cannot be measured.
+
+    From four passes on it is the robust CV, IQR_SCALE x IQR / median with inclusive
+    quartiles: isolated stalls do not count, and unlike the median absolute deviation the
+    IQR still catches a slower group of 40 % of the passes. A slow scene may time only
+    MEASURE_SLOW_MIN_PASSES passes; with two or three it is the population CV, so a slow
+    machine can still show a stable run.
+    """
     if len(seconds) < 2:
         return math.inf
-    mean = statistics.fmean(seconds)
-    return math.inf if mean <= 0 else statistics.pstdev(seconds) / mean
+    if len(seconds) < 4:
+        mean = statistics.fmean(seconds)
+        return math.inf if mean <= 0 else statistics.pstdev(seconds) / mean
+    q1, median, q3 = statistics.quantiles(seconds, n=4, method="inclusive")
+    if median <= 0:
+        return math.inf
+    return spec.IQR_SCALE * (q3 - q1) / median
 
 
 def geometric_mean(values: Iterable[float]) -> float:
@@ -217,7 +230,7 @@ def warm_up(
     cancel_event: threading.Event,
 ) -> int:
     """At least WARMUP_MIN_PASSES passes; then stop at WARMUP_MAX_SECONDS or once the last
-    WARMUP_STABLE_WINDOWS windows of WARMUP_WINDOW passes each had a CV under TARGET_CV."""
+    WARMUP_STABLE_WINDOWS windows of WARMUP_WINDOW passes each had a robust CV under TARGET_CV."""
     minimum = spec.WARMUP_MIN_PASSES
     timings: list[float] = []
     window_cvs: list[float] = []

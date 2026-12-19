@@ -158,7 +158,7 @@ function makeV4Snapshot(): AppSnapshot {
     ...result,
     workload_version: 'localsr-benchmark-v4',
     workload_check: 'ok',
-    spec_digest: '4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9',
+    spec_digest: '2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13',
     device_results: [
       ...result.device_results!.map((row) => ({
         ...row,

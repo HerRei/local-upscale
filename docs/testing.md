@@ -98,7 +98,8 @@ hardware, with the app installed the way a user would install it:
 6. A job after a cancellation or failure runs normally.
 7. Completed comparisons can be switched while another job runs; video
    comparisons play and seek.
-8. The CPU and GPU benchmarks complete with stable timings.
+8. The CPU and GPU benchmarks complete with [stable v4 timings](benchmark.md#stability)
+   (at least four timed passes and robust CV at most 5% for every verified scene).
 9. An upgrade over the previous version keeps settings, recipes, models and the
    queue.
 

@@ -38,14 +38,31 @@ workloads into its cache and times them on every device it finds:
   for a bit-identical output). A Core ML row proves that Core ML ran with the Neural Engine
   allowed, not that every operation ran there: Core ML may still put some of them on the CPU.
   That can only make the row slower, so a Neural Engine score is a lower bound.
-- Timing: at least two warm-up passes (more until the spread settles, at most 8 s); then at
-  least four passes and 5 s per scene, or two passes once 14 s have gone by. The CPU parts use
-  the thread count a short probe found fastest (physical or logical cores), in PyTorch and in
+- Quick and Best start with at least two warm-up passes. Warm-up ends after 8 s or when
+  three consecutive rolling windows of four passes each have a robust CV below 5%.
+  Each scene then runs for at least four timed passes and 5 s, or two passes once 14 s
+  have gone by. The CPU parts use the thread count a short probe found fastest (physical
+  or logical cores), in PyTorch and in
   OpenCV (the clean-up step), whatever else is running. A part that runs out of memory at the
   frozen tile size fails as `memory`; it is never timed with smaller tiles.
 - Integrity: the workload files must hold the frozen tensors, and the CPU output must match the
   frozen 8×8 block means within 0.25. Otherwise the result says `workload_check: failed` and
   cannot be uploaded.
+
+### Stability
+
+For each scene, including clean-up, the engine computes the robust coefficient of variation
+(CV) from the timed passes as `0.7413 × (Q3 − Q1) / median`. The quartiles come from
+`statistics.quantiles(seconds, n=4, method="inclusive")`. The interquartile range (IQR)
+limits the effect of an isolated stall in a long run while still detecting a slowdown that
+affects 40% of passes.
+
+A run is stable when every scene in every verified row has an unrounded robust CV of at
+most 5%. Each row reports its worst scene and the run reports its worst verified row in
+`cv_percent`, rounded to two decimal places. A slow scene may time only two or three passes;
+for those the CV is the population CV (`pstdev / mean`), so a slow machine can still have a
+stable run. With fewer than two passes, or a nonpositive median or mean, the CV is infinite
+and reported as `null`.
 
 ### Score
 
@@ -80,6 +97,9 @@ two GPUs of one type apart), the integrity fields and, when the estimate phase r
 model-type times (`arch_speeds`, at most 64 rows of profile id, device type, precision, unit,
 seconds and spread). The server recomputes every score from the rows and refuses anything else.
 "Show the exact data" shows the text that is sent.
+
+The frozen v4 `spec_digest` is
+`2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13`.
 
 ### Drift log (reference Mac: M1 Pro, 16 GB)
 

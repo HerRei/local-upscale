@@ -51,7 +51,7 @@ OS_NAMES = ("macOS", "Windows", "Linux", "Desktop")
 BUCKETS = ("overall", "gpu", "cpu", "npu")
 BENCHMARK_VERSION = "localsr-benchmark-v4"
 # benchmark_v4_spec.spec_digest(): a build whose frozen constants or workloads differ is not v4.
-SPEC_DIGEST = "4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9"
+SPEC_DIGEST = "2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13"
 # Seconds per input megapixel at the fixed reference score, keyed by benchmark version.
 REFERENCES = {
     BENCHMARK_VERSION: {"quick": 0.3591, "best": 7.706, "cleanup": 0.047743},
@@ -80,7 +80,8 @@ PSNR_FLOORS = {"gpu": 50.0, "npu": 45.0}
 # Every accelerator row carries its PSNR against the CPU; a bit-identical output is reported
 # as this (real differences on the v4 scenes stay below about 118 dB).
 PSNR_IDENTICAL_DB = 200.0
-MAX_CV_PERCENT = 8.0
+# The engine computes robust CV from timed passes. Uploads carry only percentages.
+MAX_CV_PERCENT = 5.0
 # A row may report up to MAX_SECONDS_PER_MP; a CPU that slow on Quick and Best takes about
 # 24 000 s under the frozen rules, so a run may take up to a day.
 MAX_SECONDS_PER_MP = 10_000

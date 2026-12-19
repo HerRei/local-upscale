@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "benchmark_version": "localsr-benchmark-v4",
-  "spec_digest": "4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9",
+  "spec_digest": "2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13",
   "app_version": "0.8.0",
   "suite_tier": "standard",
   "hardware_combo": "Apple M1 Pro (8c) · Apple M1 Pro GPU (Metal) · Apple Neural Engine · 16 GB Unified · macOS (arm64)",

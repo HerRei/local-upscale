@@ -518,7 +518,7 @@ export interface DeviceInfo {
   id: string;
   type: string;
   name: string;
-  /** Apple Silicon chip brand string (e.g. `Apple M1 Pro`) when reported by the engine. */
+  /** CPU brand name reported by the engine on macOS, Windows or Linux, when available. */
   chip?: string;
   total_memory: number;
   free_memory: number;
@@ -1342,6 +1342,7 @@ export interface BenchmarkSceneResult {
   median_ms: number;
   p05_ms: number;
   p95_ms: number;
+  /** V4 robust CV (0.7413 × inclusive IQR / median) in percent, null if unmeasurable. */
   cv_percent: number | null;
   megapixels_per_second: number;
   seconds_per_input_mp?: number | null;
@@ -1490,6 +1491,7 @@ export interface BenchmarkResult {
   system_score?: number | null;
   cpu_score?: number | null;
   stable?: boolean;
+  /** V4 maximum robust CV across verified rows, null if any measurement is missing. */
   cv_percent?: number | null;
   result_elapsed_seconds?: number;
   thermal_state?: string;

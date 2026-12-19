@@ -7,6 +7,7 @@ every timing rule runs as written without a real model."""
 from __future__ import annotations
 
 import json
+import math
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -425,6 +426,50 @@ def test_the_clean_up_step_runs_opencv_on_the_pinned_thread_count(fast, with_dev
     assert result["recommended_cpu_threads"] == 10
     assert seen and set(seen) == {10}
     assert state["threads"] == 3  # given back for the jobs
+
+
+def test_robust_cv_tolerates_one_slow_pass():
+    seconds = [0.0288 + 0.002 * i / 165 for i in range(166)] + [0.300]
+    assert benchmark_v4.coefficient_of_variation(seconds) <= spec.TARGET_CV
+
+
+def test_robust_cv_detects_sustained_throttling():
+    # The median absolute deviation is zero despite 40% of passes being slow.
+    seconds = [0.029] * 60 + [0.040] * 40
+    assert benchmark_v4.coefficient_of_variation(seconds) > spec.TARGET_CV
+
+
+@pytest.mark.parametrize("count", range(2))
+def test_cv_needs_two_passes(count):
+    assert benchmark_v4.coefficient_of_variation([0.029] * count) == math.inf
+
+
+def test_cv_of_two_or_three_passes_is_the_population_cv():
+    # A slow scene may time only two passes; those must still be able to count as stable.
+    assert benchmark_v4.coefficient_of_variation([8.0, 8.0]) == 0.0
+    assert benchmark_v4.coefficient_of_variation([1.0, 3.0]) == pytest.approx(0.5)
+    assert benchmark_v4.coefficient_of_variation([2.0, 2.0, 2.0]) == 0.0
+
+
+@pytest.mark.parametrize("seconds", [[-1, 0, 0, 2], [-2, -1, -1, 5]])
+def test_robust_cv_needs_a_positive_median(seconds):
+    assert benchmark_v4.coefficient_of_variation(seconds) == math.inf
+
+
+def test_robust_cv_uses_inclusive_quartiles():
+    # Sorted 1, 2, 4, 8 gives Q1 = 1.75, median = 3, Q3 = 5.
+    assert benchmark_v4.coefficient_of_variation([8, 2, 1, 4]) == 0.7413 * 3.25 / 3
+
+
+def test_slow_scene_with_two_passes_can_be_stable(fast, with_devices, monkeypatch):
+    with_devices(CPU)
+    monkeypatch.setitem(PASS_SECONDS, "cpu", 8.0)
+    clock = FakeClock()
+    result = run([CPU], FakeEngine(clock), clock, fast)
+    row = rows_by(result)[("quick", "cpu")]
+    assert row["scenes"][0]["iterations"] == 2
+    assert row["part_score"] > 0
+    assert row["cv_percent"] == 0 and row["stable"] is True
 
 
 def test_warm_up_takes_two_passes_even_when_the_first_is_slow():

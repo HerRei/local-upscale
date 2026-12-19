@@ -58,6 +58,7 @@ WARMUP_MIN_PASSES = 2
 WARMUP_MAX_SECONDS = 8.0
 WARMUP_WINDOW = 4
 WARMUP_STABLE_WINDOWS = 3
+IQR_SCALE = 0.7413
 TARGET_CV = 0.05
 MEASURE_TARGET_SECONDS = 5.0
 MEASURE_MIN_PASSES = 4
@@ -222,6 +223,7 @@ def spec_digest() -> str:
         "gpu": sorted(GPU_DEVICE_TYPES),
         "npu": sorted(NPU_DEVICE_TYPES),
         "psnr": PSNR_FLOOR_DB,
+        "stability": f"iqr-{IQR_SCALE}/median, 2-3 passes: pstdev/mean",
         "timing": [
             WARMUP_MIN_PASSES,
             WARMUP_MAX_SECONDS,

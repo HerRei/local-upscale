@@ -657,7 +657,13 @@ export function summarizeBenchmark(
     result.cv_percent ?? 0,
     ...tasks.filter((t) => t.verified && t.cvPercent !== null).map((t) => t.cvPercent!),
   );
-  const stable = result.stable !== false && maxCvPercent <= 8.0;
+  // The engine checks unrounded robust CV. A rounded 5.00% can still be unstable.
+  const stable = v4
+    ? result.stable === true &&
+      result.cv_percent != null &&
+      tasks.every((t) => !t.verified || t.cvPercent !== null) &&
+      maxCvPercent <= 5.0
+    : result.stable !== false && maxCvPercent <= 8.0;
   const thermalState = result.thermal_state || 'nominal';
   const throttled = v4
     ? !V4_THERMAL_STATES.has(thermalState)

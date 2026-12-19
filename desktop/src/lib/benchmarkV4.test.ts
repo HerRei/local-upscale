@@ -16,6 +16,7 @@ import {
 } from './benchmarkScore';
 import fixture from './leaderboard-submission-v4.fixture.json';
 import partScores from './v4-part-scores.fixture.json';
+import stability from './v4-stability.fixture.json';
 import versions from './benchmark-versions.fixture.json';
 import type { BenchmarkResult, CapabilityInfo, LeaderboardArchSpeed } from './types';
 
@@ -72,7 +73,7 @@ function m1ProResult(): BenchmarkResult {
   return {
     workload_version: BENCHMARK_V4,
     workload_check: 'ok',
-    spec_digest: '4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9',
+    spec_digest: '2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13',
     stable: true,
     cv_percent: 2.05,
     thermal_state: 'nominal',
@@ -98,6 +99,25 @@ describe('benchmark v4', () => {
     for (const [part, seconds, score] of partScores.cases as Array<[string, number, number]>) {
       expect(scoreForTask(part, seconds, BENCHMARK_V4), `${part} ${seconds}`).toBe(score);
     }
+  });
+
+  it.each(stability.cases)('checks the v4 upload limit at $cv_percent%', (sample) => {
+    const result = m1ProResult();
+    result.cv_percent = sample.cv_percent;
+    result.device_results![0].cv_percent = sample.cv_percent;
+    const summary = summarizeBenchmark(result, CAPS)!;
+    expect(summary.stable).toBe(sample.stable);
+    expect(summary.uploadEligible).toBe(sample.stable);
+  });
+
+  it('requires measured CVs and respects the engine verdict before rounding', () => {
+    const result = m1ProResult();
+    result.device_results![0].cv_percent = null;
+    expect(summarizeBenchmark(result, CAPS)!.uploadEligible).toBe(false);
+    result.device_results![0].cv_percent = 5;
+    result.cv_percent = 5;
+    result.stable = false;
+    expect(summarizeBenchmark(result, CAPS)!.uploadEligible).toBe(false);
   });
 
   it('scores the reference Mac as the engine does', () => {

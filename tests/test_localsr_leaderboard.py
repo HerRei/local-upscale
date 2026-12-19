@@ -770,6 +770,26 @@ def test_v4_part_scores_use_one_expression_everywhere():
         assert lb.part_score(part, seconds) == score
 
 
+def test_v4_stability_matches_engine_and_desktop(sample):
+    from localsr.core import benchmark_v4
+    from localsr.core import benchmark_v4_spec as spec
+
+    path = Path(__file__).resolve().parents[1] / "desktop/src/lib/v4-stability.fixture.json"
+    for case in json.loads(path.read_text("utf-8"))["cases"]:
+        scene = benchmark_v4._scene_record(spec.SCENES[0], 4, case["seconds"], None)
+        assert scene["cv_percent"] == case["cv_percent"]
+        assert (scene["_cv"] <= spec.TARGET_CV) is case["stable"]
+        # Even a submission claiming stability must pass the server's numeric check.
+        sub = copy.deepcopy(sample)
+        sub["workloads"][0]["cv_percent"] = case["cv_percent"]
+        sub["integrity"]["max_cv_percent"] = case["cv_percent"]
+        if case["stable"]:
+            lb.validate(sub)
+        else:
+            with pytest.raises(lb.Invalid, match="cv_percent"):
+                lb.validate(sub)
+
+
 def test_v4_pins_the_spec_digest(served, sample):
     # A build that changed a frozen constant or workload but kept the version string must not
     # mix into the board: the upload carries the spec's digest and the server pins it.
