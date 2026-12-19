@@ -46,7 +46,7 @@ const api = vi.hoisted(() => {
     addRequestMedia: vi.fn(async () => []),
     approveUntrustedLaunchRequest: vi.fn(async () => []),
     dismissUntrustedLaunchRequest: vi.fn(async () => undefined),
-    selectMedia: vi.fn(async () => undefined),
+    selectMedia: vi.fn(async (_id: string) => undefined),
     getStepStrokes: vi.fn(async () => []),
     setStepStrokes: vi.fn(async () => undefined),
     removeMedia: vi.fn(async () => undefined),
@@ -151,7 +151,7 @@ const api = vi.hoisted(() => {
         workerHandler = null;
       };
     }),
-    listenForStateChange: vi.fn(async () => () => {}),
+    listenForStateChange: vi.fn(async (_handler: () => void) => () => {}),
     listenForNativeMenu: vi.fn(async () => () => {}),
     listenForLaunchIntent: vi.fn(async () => () => {}),
     listenForSecondCopy: vi.fn(async () => () => {}),
@@ -398,6 +398,159 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     await fireEvent.click(startBtn);
     await tick();
     expect(bar.querySelector('.status-copy strong')?.textContent).toBe('Starting engine…');
+  });
+
+  it('F-04: cancels a pending single-photo Start when selection changes before engine ready', async () => {
+    const snap = makeSnapshot({
+      worker: 'starting',
+      status_title: 'Starting engine',
+      status_detail: 'The inference process is loading.',
+    });
+    snap.media = [photo('photo-1', true), photo('photo-2', false)];
+    api.bootstrap.mockResolvedValue(structuredClone(snap));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+    api.selectMedia.mockImplementation(async (id: string) => {
+      snap.media = snap.media.map((item) => ({ ...item, selected: item.id === id }));
+      return undefined;
+    });
+    render(App);
+    await flushMicrotasks();
+
+    const startOne = screen.getByRole('button', {
+      name: 'Upscale this one',
+    }) as HTMLButtonElement;
+    expect(startOne.disabled).toBe(false);
+    await fireEvent.click(startOne);
+    await tick();
+
+    const bar = document.querySelector('.status-bar') as HTMLElement;
+    expect(bar.querySelector('.status-copy strong')?.textContent).toBe('Starting engine…');
+
+    // Switch selection from photo-1 to photo-2 while engine is still booting.
+    const photoB = screen.getByRole('button', { name: /^photo-2\.png/ });
+    await fireEvent.click(photoB);
+    await flushMicrotasks();
+
+    // Worker finishes booting and reports ready.
+    const emit = api.getWorkerHandler()!;
+    snap.runtime.worker = 'ready';
+    emit({ type: 'worker_ready', data: {} });
+    emit({ type: 'engine_info', data: snap.engine as unknown as Record<string, unknown> });
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks();
+
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(bar.textContent).toMatch(/selection changed/i);
+  });
+
+  it('F-04: cancels a pending batch Start when the batch changes before engine ready', async () => {
+    const snap = makeSnapshot({
+      worker: 'starting',
+      status_title: 'Starting engine',
+      status_detail: 'The inference process is loading.',
+    });
+    snap.media = [photo('photo-1', true), photo('photo-2', false)];
+    const stateHandlers: (() => void)[] = [];
+    api.listenForStateChange.mockImplementation(async (handler: () => void) => {
+      stateHandlers.push(handler);
+      return () => {
+        const idx = stateHandlers.indexOf(handler);
+        if (idx >= 0) stateHandlers.splice(idx, 1);
+      };
+    });
+    api.bootstrap.mockResolvedValue(structuredClone(snap));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+    render(App);
+    await flushMicrotasks();
+
+    const startAll = screen.getByRole('button', {
+      name: 'Upscale all 2',
+    }) as HTMLButtonElement;
+    expect(startAll.disabled).toBe(false);
+    await fireEvent.click(startAll);
+    await tick();
+
+    const bar = document.querySelector('.status-bar') as HTMLElement;
+    expect(bar.querySelector('.status-copy strong')?.textContent).toBe('Starting engine…');
+
+    // A third file enters the batch while the engine is still booting.
+    snap.media = [photo('photo-1', true), photo('photo-2', false), photo('photo-3', false)];
+    for (const handler of stateHandlers) handler();
+    await vi.advanceTimersByTimeAsync(200);
+    await flushMicrotasks();
+
+    // Worker finishes booting and reports ready.
+    const emit = api.getWorkerHandler()!;
+    snap.runtime.worker = 'ready';
+    emit({ type: 'worker_ready', data: {} });
+    emit({ type: 'engine_info', data: snap.engine as unknown as Record<string, unknown> });
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks();
+
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(bar.textContent).toMatch(/selection changed/i);
+  });
+
+  it('F-04: resumes a pending Start when selection and settings are unchanged on engine ready', async () => {
+    const snap = makeSnapshot({
+      worker: 'starting',
+      status_title: 'Starting engine',
+      status_detail: 'The inference process is loading.',
+    });
+    snap.media = [photo('photo-1', true), photo('photo-2', false)];
+    api.bootstrap.mockResolvedValue(structuredClone(snap));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+    render(App);
+    await flushMicrotasks();
+
+    const startOne = screen.getByRole('button', {
+      name: 'Upscale this one',
+    }) as HTMLButtonElement;
+    await fireEvent.click(startOne);
+    await tick();
+
+    const emit = api.getWorkerHandler()!;
+    snap.runtime.worker = 'ready';
+    emit({ type: 'worker_ready', data: {} });
+    emit({ type: 'engine_info', data: snap.engine as unknown as Record<string, unknown> });
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks();
+
+    expect(api.startJobs).toHaveBeenCalledTimes(1);
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: ['photo-1'], batch_mode: false }),
+    );
+  });
+
+  it('F-04: cancels a pending Start when settings change before engine ready', async () => {
+    const snap = makeSnapshot({
+      worker: 'starting',
+      status_title: 'Starting engine',
+      status_detail: 'The inference process is loading.',
+    });
+    snap.media = [photo('photo-1', true)];
+    api.bootstrap.mockResolvedValue(structuredClone(snap));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+    render(App);
+    await flushMicrotasks();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Upscale' }));
+    await tick();
+
+    // Change scale from 4× to 2× while the engine is still booting.
+    await fireEvent.click(screen.getByRole('radio', { name: '2×' }));
+    await flushMicrotasks();
+
+    const emit = api.getWorkerHandler()!;
+    snap.runtime.worker = 'ready';
+    emit({ type: 'worker_ready', data: {} });
+    emit({ type: 'engine_info', data: snap.engine as unknown as Record<string, unknown> });
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks();
+
+    expect(api.startJobs).not.toHaveBeenCalled();
+    const bar = document.querySelector('.status-bar') as HTMLElement;
+    expect(bar.textContent).toMatch(/settings changed/i);
   });
 
   it('F-1a: keeps viewport zoom and pan unchanged across job_started and job_completed', async () => {

@@ -188,6 +188,7 @@ def _run_job(
     photo_bit_depth: str | None = None,
     fits_stretch: str | None = None,
     target_size: dict[str, object] | None = None,
+    preserve_metadata: bool = True,
 ) -> list[object]:
     info = NormalizedModelInfo("Synthetic", scale, 3, 3, True, False, 1, 1, "synthetic.pth", [])
     adapter = SimpleNamespace(
@@ -226,7 +227,7 @@ def _run_job(
         "halo": 4,
         "precision": "fp32",
         "jpeg_quality": 98,
-        "preserve_metadata": True,
+        "preserve_metadata": preserve_metadata,
         "safe_memory": False,
         "preview_enabled": False,
         "output_scale": None if target_size is not None else scale,
@@ -687,3 +688,298 @@ def test_fits_output_rejected_for_non_fits_source_and_photo_bit_depth_validated(
 
     with pytest.raises(InvalidRequest, match="PNG and TIFF"):
         validate_image_job({**base, "output_format": "jpg", "photo_bit_depth": "16"})
+
+
+def _card_keywords(cards: tuple[bytes, ...]) -> set[str]:
+    return {card[:8].decode("ascii", errors="replace").strip() for card in cards}
+
+
+def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
+    from localsr.core.fits_io import read_fits
+
+    # Asymmetric vertical gradient so any broken row-order flip fails pixel orientation checks.
+    height, width = 12, 16
+    row_ramp = np.linspace(0.1, 0.9, height, dtype=np.float32)[:, None]
+    col_ramp = np.linspace(0.0, 0.05, width, dtype=np.float32)[None, :]
+    stored_grad = (row_ramp + col_ramp).astype(np.float32)
+
+    private_cards = [
+        _card("SITELAT", 47.5596),
+        _card("SITELONG", 7.5886),
+        _card("SITEELEV", 260.0),
+        _card("OBSGEO-X", 4331297.0),
+        _card("OBSGEO-B", 47.5596),
+        _card("OBSERVAT", "Backyard Basel"),
+        _card("CAMSN", "SN-123456"),
+        _card("SERIAL", "SER-99999"),
+        _card("DETSN", "DET-88888"),
+        _card("OBSERVER", "Private Name"),
+        _card("AUTHOR", "Private Author"),
+        _card("USER", "alice"),
+        _card("HOSTNAME", "alice-laptop"),
+        _card("FILENAME", "/Users/alice/private.fits"),
+        _card("ORIGIN", "Private Observatory"),
+        _card("NOTES", "Private free-text note"),
+        b"COMMENT Private backyard session details".ljust(80, b" "),
+        b"HISTORY Processed on /Users/alice/secret".ljust(80, b" "),
+        b"        Uncontrolled blank commentary card".ljust(80, b" "),
+    ]
+    safe_obs_cards = [
+        _card("OBJECT", "M42 Orion"),
+        _card("TELESCOP", "Askar 103APO"),
+        _card("INSTRUME", "ASI2600MM"),
+        _card("EXPTIME", 180.0),
+        _card("FILTER", "Ha"),
+        _card("GAIN", 100),
+        _card("DATE-OBS", "2026-12-19T01:23:45"),
+        _card("FOCALLEN", 700.0),
+        _card("BUNIT", "ADU"),
+    ]
+    wcs_cards = [
+        _card("WCSAXES", 2),
+        _card("CTYPE1", "RA---TAN-SIP"),
+        _card("CTYPE2", "DEC--TAN-SIP"),
+        _card("CRPIX1", 8.0),
+        _card("CRPIX2", 6.0),
+        _card("CRVAL1", 83.822),
+        _card("CRVAL2", -5.391),
+        _card("CDELT1", -0.0005),
+        _card("CDELT2", 0.0005),
+        _card("CD1_1", -0.0005),
+        _card("CD1_2", 0.0),
+        _card("CD2_1", 0.0),
+        _card("CD2_2", 0.0005),
+        _card("PC1_1", 1.0),
+        _card("PC2_2", 1.0),
+        _card("CROTA2", 0.0),
+        _card("LONPOLE", 180.0),
+        _card("LATPOLE", 0.0),
+        # Alternate WCS (A)
+        _card("WCSAXESA", 2),
+        _card("CTYPE1A", "RA---TAN"),
+        _card("CRPIX1A", 8.0),
+        _card("CRVAL1A", 83.822),
+        _card("CDELT1A", -0.0005),
+        _card("CD1_1A", -0.0005),
+        _card("PV1_1A", 1.0),
+        _card("EQUINOXA", 2000.0),
+        _card("RADESYSA", "ICRS"),
+        # SIP & TPV & Paper IV distortion
+        _card("A_ORDER", 2),
+        _card("A_0_2", 1.0e-6),
+        _card("B_ORDER", 2),
+        _card("B_2_0", -1.0e-6),
+        _card("AP_ORDER", 2),
+        _card("AP_0_2", -1.0e-6),
+        _card("BP_ORDER", 2),
+        _card("BP_2_0", 1.0e-6),
+        _card("PV1_1", 1.0),
+        _card("PV2_1", 1.0),
+        _card("PV1_4", 1.0e-5),
+        _card("CPDIS1", "Lookup"),
+        _card("DP1", "NAXES: 2"),
+        _card("D2IMDIS1", "Lookup"),
+        # Pixel scale / plate solve
+        _card("PIXSCALE", 1.8),
+        _card("PLTSOLVD", True),
+        _card("XPIXSZ", 3.76),
+        _card("YPIXSZ", 3.76),
+    ]
+    layout_cards = [_card("ROWORDER", "BOTTOM-UP")]
+
+    src = _make_raw_fits(
+        tmp_path / "astro_private.fits",
+        stored_grad,
+        bitpix=-32,
+        extra_cards=layout_cards + private_cards + safe_obs_cards + wcs_cards,
+    )
+    src_loaded = read_fits(src)
+    assert src_loaded.header.row_order == "BOTTOM-UP"
+    assert np.allclose(src_loaded.data[0], stored_grad[-1], atol=1e-6)
+
+    private_keys = _card_keywords(tuple(private_cards))
+    safe_obs_keys = _card_keywords(tuple(safe_obs_cards))
+    wcs_keys = _card_keywords(tuple(wcs_cards))
+    private_tokens = (
+        "SITELAT",
+        "SITELONG",
+        "SITEELEV",
+        "OBSGEO",
+        "Backyard Basel",
+        "CAMSN",
+        "SN-123456",
+        "SER-99999",
+        "DET-88888",
+        "Private Name",
+        "Private Author",
+        "alice-laptop",
+        "/Users/alice",
+        "Private Observatory",
+        "Private free-text",
+        "Private backyard",
+        "Uncontrolled blank",
+    )
+
+    # 1. preserve_metadata=False, unchanged geometry (1x)
+    out_strip = tmp_path / "out_no_meta_1x.fits"
+    emitted_strip = _run_job(tmp_path, src, out_strip, "fits", scale=1, preserve_metadata=False)
+    done_strip = next(m for m in emitted_strip if isinstance(m, JobCompleted))
+    res_strip = read_fits(out_strip)
+    keys_strip = _card_keywords(res_strip.header.cards)
+    text_strip = b"".join(res_strip.header.cards).decode("ascii")
+    assert res_strip.header.row_order == "BOTTOM-UP"
+    assert np.allclose(res_strip.data, src_loaded.data, atol=1e-5)
+    assert keys_strip.isdisjoint(private_keys)
+    assert keys_strip.isdisjoint(safe_obs_keys)
+    assert keys_strip.isdisjoint(wcs_keys)
+    for token in private_tokens:
+        assert token not in text_strip
+    assert "WCS" not in (done_strip.notes or "")
+
+    # 2. preserve_metadata=True, unchanged geometry (1x)
+    out_keep = tmp_path / "out_meta_1x.fits"
+    emitted_keep = _run_job(tmp_path, src, out_keep, "fits", scale=1, preserve_metadata=True)
+    done_keep = next(m for m in emitted_keep if isinstance(m, JobCompleted))
+    res_keep = read_fits(out_keep)
+    keys_keep = _card_keywords(res_keep.header.cards)
+    text_keep = b"".join(res_keep.header.cards).decode("ascii")
+    assert res_keep.header.row_order == "BOTTOM-UP"
+    assert np.allclose(res_keep.data, src_loaded.data, atol=1e-5)
+    assert keys_keep.isdisjoint(private_keys)
+    for token in private_tokens:
+        assert token not in text_keep
+    assert safe_obs_keys.issubset(keys_keep)
+    assert wcs_keys.issubset(keys_keep)
+    assert "WCS" not in (done_keep.notes or "")
+
+    # 3. preserve_metadata=True, resized geometry (2x upscale)
+    out_up = tmp_path / "out_meta_2x.fits"
+    emitted_up = _run_job(tmp_path, src, out_up, "fits", scale=2, preserve_metadata=True)
+    done_up = next(m for m in emitted_up if isinstance(m, JobCompleted))
+    res_up = read_fits(out_up)
+    keys_up = _card_keywords(res_up.header.cards)
+    text_up = b"".join(res_up.header.cards).decode("ascii")
+    assert (res_up.header.width, res_up.header.height) == (width * 2, height * 2)
+    assert res_up.header.row_order == "BOTTOM-UP"
+    # Top row in logical orientation must stay the bright row (stored_grad[-1]) after 2x upscale.
+    assert float(res_up.data[0].mean()) > float(res_up.data[-1].mean()) + 0.5
+    assert keys_up.isdisjoint(private_keys)
+    for token in private_tokens:
+        assert token not in text_up
+    assert safe_obs_keys.issubset(keys_up)
+    assert keys_up.isdisjoint(wcs_keys), f"Stale WCS cards retained: {keys_up & wcs_keys}"
+    assert done_up.notes and "WCS" in done_up.notes
+
+    # 4. preserve_metadata=False, resized geometry (2x upscale)
+    out_up_strip = tmp_path / "out_no_meta_2x.fits"
+    emitted_up_strip = _run_job(
+        tmp_path, src, out_up_strip, "fits", scale=2, preserve_metadata=False
+    )
+    done_up_strip = next(m for m in emitted_up_strip if isinstance(m, JobCompleted))
+    res_up_strip = read_fits(out_up_strip)
+    keys_up_strip = _card_keywords(res_up_strip.header.cards)
+    assert res_up_strip.header.row_order == "BOTTOM-UP"
+    assert float(res_up_strip.data[0].mean()) > float(res_up_strip.data[-1].mean()) + 0.5
+    assert keys_up_strip.isdisjoint(private_keys | safe_obs_keys | wcs_keys)
+    assert "WCS" not in (done_up_strip.notes or "")
+
+    # 5. Direct ImageManager.save with fits_source and fits_header=None, preserve_metadata=False
+    out_reconstructed = tmp_path / "out_reconstructed_no_meta.fits"
+    manager = ImageManager()
+    writer_arr = np.repeat(src_loaded.data[None, ...], 3, axis=0)
+    manager.save(
+        writer_arr,
+        str(out_reconstructed),
+        format="fits",
+        preserve_metadata=False,
+        scale=1,
+        fits_source=str(src),
+        fits_header=None,
+    )
+    res_recon = read_fits(out_reconstructed)
+    keys_recon = _card_keywords(res_recon.header.cards)
+    assert res_recon.header.row_order == "BOTTOM-UP"
+    assert np.allclose(res_recon.data, src_loaded.data, atol=1e-5)
+    assert keys_recon.isdisjoint(private_keys | safe_obs_keys | wcs_keys)
+
+
+def test_fits_target_size_resize_strips_wcs_and_omits_note_without_wcs(tmp_path):
+    from localsr.core.fits_io import read_fits, write_fits
+
+    arr = _linear_starfield(16, 20, channels=None)
+    # 1. Source with WCS resized via target_size -> WCS stripped, WCS note + resize note emitted
+    src_wcs = _make_raw_fits(
+        tmp_path / "wcs_target.fits",
+        arr,
+        bitpix=-32,
+        extra_cards=[
+            _card("OBJECT", "NGC7000"),
+            _card("EXPTIME", 120.0),
+            _card("CRPIX1", 10.0),
+            _card("CDELT1", -0.001),
+            _card("SITELAT", 47.0),
+        ],
+    )
+    out_wcs = tmp_path / "wcs_target_out.fits"
+    emitted_wcs = _run_job(
+        tmp_path,
+        src_wcs,
+        out_wcs,
+        "fits",
+        scale=2,
+        target_size={"max_width": 30},
+        preserve_metadata=True,
+    )
+    done_wcs = next(m for m in emitted_wcs if isinstance(m, JobCompleted))
+    res_wcs = read_fits(out_wcs)
+    keys_wcs = _card_keywords(res_wcs.header.cards)
+    assert (res_wcs.header.width, res_wcs.header.height) == (30, 24)
+    assert "OBJECT" in keys_wcs and "EXPTIME" in keys_wcs
+    assert "CRPIX1" not in keys_wcs and "CDELT1" not in keys_wcs and "SITELAT" not in keys_wcs
+    assert (
+        done_wcs.notes
+        and "WCS" in done_wcs.notes
+        and "30 \N{MULTIPLICATION SIGN} 24" in done_wcs.notes
+    )
+
+    # 2. Resized source WITHOUT WCS -> no spurious WCS note
+    src_plain = _make_raw_fits(
+        tmp_path / "plain_target.fits",
+        arr,
+        bitpix=-32,
+        extra_cards=[_card("OBJECT", "M51"), _card("EXPTIME", 60.0)],
+    )
+    out_plain = tmp_path / "plain_target_out.fits"
+    emitted_plain = _run_job(
+        tmp_path, src_plain, out_plain, "fits", scale=2, preserve_metadata=True
+    )
+    done_plain = next(m for m in emitted_plain if isinstance(m, JobCompleted))
+    res_plain = read_fits(out_plain)
+    keys_plain = _card_keywords(res_plain.header.cards)
+    assert "OBJECT" in keys_plain and "EXPTIME" in keys_plain
+    assert "WCS" not in (done_plain.notes or "")
+
+    # 3. Direct write_fits enforces privacy filtering, preserve_metadata=False, and ROWORDER
+    direct_out = tmp_path / "direct_no_meta.fits"
+    write_fits(
+        direct_out,
+        arr,
+        header_cards=[
+            _card("SITELAT", 47.0),
+            _card("CAMSN", "ABC123"),
+            _card("EXPTIME", 60.0),
+            _card("ROWORDER", "BOTTOM-UP", "private comment"),
+        ],
+        mono=True,
+        row_order="BOTTOM-UP",
+        preserve_metadata=False,
+    )
+    direct_res = read_fits(direct_out)
+    direct_keys = _card_keywords(direct_res.header.cards)
+    direct_text = b"".join(direct_res.header.cards).decode("ascii")
+    assert direct_res.header.row_order == "BOTTOM-UP"
+    assert np.allclose(direct_res.data, arr, atol=1e-6)
+    assert (
+        "SITELAT" not in direct_keys and "CAMSN" not in direct_keys and "EXPTIME" not in direct_keys
+    )
+    assert "private comment" not in direct_text

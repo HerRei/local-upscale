@@ -8,7 +8,13 @@
   import { engineErrorActions } from './lib/engines';
   import { formatNumber, t } from './lib/i18n';
   import Dialog from './Dialog.svelte';
-  import { normalizeUpdateError, updateDialogOpen, updateError, updateState } from './lib/updates';
+  import {
+    invalidateUpdateAttempt,
+    normalizeUpdateError,
+    updateDialogOpen,
+    updateError,
+    updateState,
+  } from './lib/updates';
   export let processing = false;
   /** A portable copy's data folder name, from the snapshot; the paragraph names it. */
   export let portableFolder = '';
@@ -81,6 +87,7 @@
   }
   async function run(action: () => Promise<unknown>, attemptKind?: 'check' | 'download') {
     if (working) return;
+    invalidateUpdateAttempt();
     if (attemptKind) lastAttempt = attemptKind;
     working = true;
     dismissedUnreachableKey = '';
@@ -103,6 +110,11 @@
     } finally {
       working = false;
     }
+  }
+
+  function cancelDownload(): void {
+    invalidateUpdateAttempt();
+    void api.cancelUpdate().catch((e) => updateError.set(String(e)));
   }
 
   function retryUnreachable(): void {
@@ -234,10 +246,7 @@
         </button>
       {:else if showUnreachable}
         <!-- Try again, Portable download, and Not now sit in the unreachable block above. -->
-      {:else if status.stage === 'downloading'}<button
-          class="button"
-          on:click={() => api.cancelUpdate().catch((e) => updateError.set(String(e)))}
-        >
+      {:else if status.stage === 'downloading'}<button class="button" on:click={cancelDownload}>
           {$t('statusBar.action.cancelDownload', { count: 1 })}
         </button>
       {:else if status.stage === 'downloaded'}<button

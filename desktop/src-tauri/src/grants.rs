@@ -148,6 +148,7 @@ impl GrantRegistry {
         for path in paths {
             if path.is_dir() {
                 self.grant_media_folder(path);
+                self.grant_results_folder(path, &path.join("LocalSR Results"));
             } else {
                 self.grant_media_file(path);
             }
@@ -982,6 +983,41 @@ mod tests {
             registry.grant_results_folder(&album, &link);
             assert!(registry.check_output_folder(&link).is_err());
             assert!(registry.check_output_folder(&private).is_err());
+        }
+    }
+
+    #[test]
+    fn dropped_folder_grants_internal_results_folder_and_refuses_escaping_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = test_registry(dir.path());
+        let dropped_dir = dir.path().join("dropped_album");
+        let dropped_file = dir.path().join("single.jpg");
+        fs::create_dir_all(&dropped_dir).unwrap();
+        fs::write(&dropped_file, b"jpg").unwrap();
+
+        registry.grant_dropped_media(&[dropped_dir.clone(), dropped_file.clone()]);
+        assert!(registry.check_media_folder(&dropped_dir).is_ok());
+        assert!(registry
+            .check_output_folder(&dropped_dir.join("LocalSR Results"))
+            .is_ok());
+        assert!(registry.check_output_folder(&dropped_dir).is_err());
+        assert!(registry.check_media_input(&dropped_file).is_ok());
+        assert!(registry.check_media_folder(&dropped_file).is_err());
+        assert!(registry
+            .check_output_folder(&dir.path().join("LocalSR Results"))
+            .is_err());
+
+        #[cfg(unix)]
+        {
+            let escaped = dir.path().join("escaped_album");
+            let outside = dir.path().join("outside");
+            fs::create_dir_all(&escaped).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            let link = escaped.join("LocalSR Results");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            registry.grant_dropped_media(&[escaped]);
+            assert!(registry.check_output_folder(&link).is_err());
+            assert!(registry.check_output_folder(&outside).is_err());
         }
     }
 
