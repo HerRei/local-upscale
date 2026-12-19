@@ -12,7 +12,7 @@
     t,
     type Translator,
   } from './lib/i18n';
-  import { timeText } from './lib/timeText';
+  import { isOldMeasurement, timeText } from './lib/timeText';
   import { choosePresetModel, fixesOf } from './lib/plan';
   import BenchmarkStudio from './BenchmarkStudio.svelte';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
@@ -160,7 +160,7 @@
     }
   }
   function speedLabel(row: BenchmarkSpeedRow, label: string, tr: Translator): string {
-    if (row.estimate?.source !== 'job' || label.startsWith('last measured'))
+    if (row.estimate?.source !== 'job' || isOldMeasurement(row.estimate))
       return label || tr('benchmark.speeds.notMeasured');
     const seconds = row.estimate.measured_at;
     if (!seconds) return tr('benchmark.speeds.inYourJobs');
@@ -1250,7 +1250,7 @@
                 </div>
               </th><th>{$t('benchmark.speeds.colTime')}</th><th>
                 {$t('benchmark.col.device')}
-              </th><th>{$t('benchmark.speeds.colSource')}</th>
+              </th><th>{$t('benchmark.speeds.colMeasured')}</th>
             </tr>
           </thead>
           {#each ['upscale', 'fix', 'redraw'] as group}

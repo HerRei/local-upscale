@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { timeText } from './timeText';
+import { isOldMeasurement, timeText } from './timeText';
 import type { Estimate } from './types';
 
 const estimate = (fields: Partial<Estimate> = {}): Estimate => ({
@@ -148,5 +148,29 @@ describe('timeText', () => {
     expect(timeText(estimate({ low: 121, high: 440 }), { form: 'line' }).text).toBe(
       'about 2 to 8 min',
     );
+  });
+});
+
+describe('isOldMeasurement', () => {
+  const at = 1797040000;
+  const job = (stale?: 'age' | 'version', measuredAt: number | null = at): Estimate => ({
+    seconds: 5,
+    low: 5,
+    high: 5,
+    source: 'job',
+    measured_at: measuredAt,
+    parts: [
+      { model_id: 'one', stage: 'upscale', seconds: 5, source: 'job', measured_at: at, stale },
+    ],
+  });
+
+  it('is true exactly when timeText labels the time an old measurement', () => {
+    for (const estimate of [job('age'), job('version'), job(), job('age', null)]) {
+      const old = isOldMeasurement(estimate);
+      const plain = timeText(estimate, { form: 'cell' }).label;
+      const fresh = timeText({ ...estimate, parts: [] }, { form: 'cell' }).label;
+      expect(old).toBe(Boolean(estimate.parts?.[0]?.stale && estimate.measured_at));
+      if (old) expect(plain).not.toBe(fresh);
+    }
   });
 });

@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import BenchmarkPanel from './BenchmarkPanel.svelte';
 import { demoSnapshot } from './lib/demo';
 import serverAnswer from './lib/leaderboard-server-answer.json';
 import { forgetBenchmarkAsks } from './lib/leaderboardShare';
 import { choosePresetModel } from './lib/plan';
+import { setLocalePreference, t } from './lib/i18n';
+import { timeText } from './lib/timeText';
 import type { AppSnapshot, BenchmarkResult, Estimate } from './lib/types';
 
 function makeSnapshot(withBenchmark = false): AppSnapshot {
@@ -516,6 +519,59 @@ describe('benchmark model timing controls', () => {
       ],
     });
     expect(await screen.findByText(/in your jobs, /)).toBeTruthy();
+  });
+
+  it('keeps the old-measurement label of a stale job speed, whatever its wording', async () => {
+    // The label's text changes with the language and with copy edits; the cell must follow the
+    // estimate's own stale flag, not match the English words.
+    const measuredAt = Math.floor(Date.now() / 1000) - 400 * 86400;
+    const estimate: Estimate = {
+      seconds: 5,
+      low: 5,
+      high: 5,
+      source: 'job',
+      measured_at: measuredAt,
+      parts: [
+        {
+          model_id: 'one',
+          stage: 'upscale',
+          seconds: 5,
+          source: 'job',
+          measured_at: measuredAt,
+          samples: 1,
+          stale: 'age',
+        },
+      ],
+    };
+    const jobRow = {
+      model_id: 'one',
+      name: 'One',
+      group: 'upscale' as const,
+      role: '',
+      device_id: 'mps',
+      device_name: 'GPU',
+      estimate,
+      state: 'measured' as const,
+    };
+    for (const locale of ['en', 'pseudo'] as const) {
+      if (locale === 'pseudo') localStorage.setItem('localsr.i18n.pseudo', '1');
+      setLocalePreference(locale);
+      const tr = get(t);
+      const view = render(BenchmarkPanel, {
+        snapshot: makeSnapshot(),
+        onRows: async () => [jobRow],
+      });
+      const label = timeText(estimate, { form: 'cell' }, tr).label;
+      expect(label).not.toBe('');
+      const table = await screen.findByRole('table', { name: tr('benchmark.speeds.heading') });
+      const cells = within(table)
+        .getAllByRole('cell')
+        .map((cell) => cell.textContent?.trim());
+      expect(cells).toContain(label);
+      expect(cells.join(' ')).not.toContain(tr('benchmark.speeds.inYourJobs'));
+      view.unmount();
+    }
+    setLocalePreference('en');
   });
 
   it('uses equal logarithmic steps and keeps progress out of the live phase line', async () => {

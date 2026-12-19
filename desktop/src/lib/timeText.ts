@@ -31,6 +31,14 @@ export function asEstimate(value: Estimate | number | null | undefined): Estimat
   return value && Number.isFinite(value.seconds) && value.seconds >= 0 ? value : null;
 }
 
+/** True when timeText labels this estimate as an old measurement: the part it rests on is
+ * stale (old, or from another LocalSR version) and the estimate has a date. Callers test this,
+ * not the label's wording, which changes with the language. */
+export function isOldMeasurement(estimate: Estimate): boolean {
+  const weakest = (estimate.parts ?? []).find((part) => part.source === estimate.source);
+  return Boolean(weakest?.stale) && dateText(estimate.measured_at).text !== '';
+}
+
 const ESTIMATE_SOURCE_RANK: Record<Estimate['source'], number> = {
   job: 0,
   probe: 1,
