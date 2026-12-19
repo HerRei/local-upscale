@@ -98,38 +98,67 @@ def _image2_pattern(
     sequence: ImageSequence,
     stack: ExitStack,
     scratch_parent: Path,
-) -> tuple[str, int]:
-    """Return `(pattern, start_number)` for FFmpeg's `image2` demuxer."""
+    *,
+    cancel_event: threading.Event | None = None,
+) -> tuple[str, int] | None:
+    """Return ``(pattern, start_number)`` for FFmpeg's ``image2`` demuxer, or ``None`` for PyAV."""
+    _check_cancelled(cancel_event)
     files = sequence.files
     first_key = _frame_key(files[0])
     assert first_key is not None
     (prefix, ext), first_digits = first_key
     start_number = int(first_digits)
     width = len(first_digits)
-    folder = files[0].parent
+    folder = files[0].parent.resolve()
 
-    if "%" not in prefix:
-        # Check fixed-width zero-padded naming (e.g. shot_0001.png .. shot_0006.png).
-        padded_ok = all(
-            file.name == f"{prefix}{start_number + idx:0{width}d}{ext}"
-            for idx, file in enumerate(files)
-        )
-        if padded_ok:
-            pattern = f"{prefix}%0{width}d{ext}" if width > 1 else f"{prefix}%d{ext}"
-            return str(folder / pattern), start_number
-        # Check unpadded naming (e.g. shot_1.png .. shot_12.png).
-        plain_ok = all(
-            file.name == f"{prefix}{start_number + idx}{ext}" for idx, file in enumerate(files)
-        )
-        if plain_ok:
-            return str(folder / f"{prefix}%d{ext}"), start_number
+    # FFmpeg's image2 demuxer expands '%' anywhere in the input pattern, so any parent folder
+    # or filename prefix containing '%' is unsafe and routes directly to PyAV.
+    if "%" in str(folder) or "%" in prefix:
+        return None
 
-    # Fallback for unusual prefixes (e.g. '%' in filename) or mixed padding: stage symlinks.
-    link_dir = Path(
-        stack.enter_context(tempfile.TemporaryDirectory(prefix=".localsr-seq-", dir=scratch_parent))
+    # Check fixed-width zero-padded naming (e.g. shot_0001.png .. shot_0006.png).
+    padded_ok = all(
+        file.name == f"{prefix}{start_number + idx:0{width}d}{ext}"
+        for idx, file in enumerate(files)
     )
-    for idx, file in enumerate(files, 1):
-        (link_dir / f"frame_{idx:06d}{ext}").symlink_to(file.resolve())
+    if padded_ok:
+        pattern = f"{prefix}%0{width}d{ext}" if width > 1 else f"{prefix}%d{ext}"
+        return str(folder / pattern), start_number
+    # Check unpadded naming (e.g. shot_1.png .. shot_12.png).
+    plain_ok = all(
+        file.name == f"{prefix}{start_number + idx}{ext}" for idx, file in enumerate(files)
+    )
+    if plain_ok:
+        return str(folder / f"{prefix}%d{ext}"), start_number
+
+    # Non-pattern numbering (e.g. mixed padding): stage symlinks when safe and permitted;
+    # otherwise remove any partial staging directory and fall back to PyAV.
+    scratch_dir = scratch_parent.resolve()
+    if "%" in str(scratch_dir):
+        return None
+
+    try:
+        staging = tempfile.TemporaryDirectory(prefix=".localsr-seq-", dir=scratch_dir)
+    except OSError:
+        _check_cancelled(cancel_event)
+        return None
+    link_dir = Path(staging.name)
+    try:
+        if "%" in str(link_dir):
+            staging.cleanup()
+            return None
+        for idx, file in enumerate(files, 1):
+            _check_cancelled(cancel_event)
+            (link_dir / f"frame_{idx:06d}{ext}").symlink_to(file.resolve())
+    except (OSError, NotImplementedError):
+        staging.cleanup()
+        _check_cancelled(cancel_event)
+        return None
+    except BaseException:
+        staging.cleanup()
+        raise
+
+    stack.callback(staging.cleanup)
     return str(link_dir / f"frame_%06d{ext}"), 1
 
 
@@ -144,10 +173,15 @@ def _encode_via_ffmpeg_image2(
     crf: int,
     progress: Callable[[int, int, float], None] | None,
     cancel_event: threading.Event | None,
-) -> None:
+) -> bool:
     total = len(sequence.files)
     with ExitStack() as stack:
-        pattern, start_number = _image2_pattern(sequence, stack, tmp_output.parent)
+        resolved_pattern = _image2_pattern(
+            sequence, stack, tmp_output.parent, cancel_event=cancel_event
+        )
+        if resolved_pattern is None:
+            return False
+        pattern, start_number = resolved_pattern
         codec_args = (
             ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(int(crf))]
             if encoder == "libx264"
@@ -224,6 +258,7 @@ def _encode_via_ffmpeg_image2(
                 errors.seek(0)
                 detail = " ".join(errors.read().strip().splitlines()[-6:])
                 raise RuntimeError(f"FFmpeg sequence proxy failed: {detail or f'exit {code}'}")
+    return True
 
 
 def _encode_via_pyav(
@@ -259,10 +294,14 @@ def _encode_via_pyav(
             _check_cancelled(cancel_event)
             pixels = rgb8(read_frame(frame_path))
             if (pixels.shape[1], pixels.shape[0]) != (width, height):
-                pixels = np.asarray(
-                    Image.fromarray(pixels).resize((width, height), Image.Resampling.LANCZOS),
+                pixels = np.ascontiguousarray(
+                    Image.fromarray(pixels)
+                    .resize((width, height), Image.Resampling.LANCZOS)
+                    .convert("RGB"),
                     dtype=np.uint8,
                 )
+            else:
+                pixels = np.ascontiguousarray(pixels, dtype=np.uint8)
             video_frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
             for packet in stream.encode(video_frame):
                 out.mux(packet)
@@ -311,9 +350,10 @@ def make_sequence_proxy(
             if _has_non_default_orientation(sequence.files[0])
             else _resolve_h264_ffmpeg(external_ffmpeg)
         )
+        encoded = False
         if resolved_ffmpeg is not None:
             ffmpeg, encoder = resolved_ffmpeg
-            _encode_via_ffmpeg_image2(
+            encoded = _encode_via_ffmpeg_image2(
                 ffmpeg,
                 encoder,
                 sequence,
@@ -324,7 +364,7 @@ def make_sequence_proxy(
                 progress=progress,
                 cancel_event=cancel_event,
             )
-        else:
+        if not encoded:
             _encode_via_pyav(
                 sequence,
                 tmp_output,
