@@ -569,6 +569,9 @@ def test_a_windows_build_with_its_engine_inside_hands_its_uninstaller_what_earli
         *remove("engine\\_internal\\pkg\\sub", "1"),
         *remove("engine\\_internal\\pkg", "1"),
         "${EndIf}",
+        # 0.7.x shipped the engine-chunks release tool next to LocalSR.exe; 0.8.0 does not, so
+        # after an update from 0.7.x the uninstall left it (Windows CI, 0.6.4 -> 0.7.0 -> 0.8.0).
+        *remove("engine-chunks.exe", "0"),
     ]
 
 
