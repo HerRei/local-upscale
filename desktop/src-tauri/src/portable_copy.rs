@@ -213,7 +213,7 @@ fn writable(data: &Path) -> Result<(), String> {
 
 /// The variables that point the engine's caches into a writable data folder: LocalSR's
 /// own, which the engine reads (`output_writer.py`, `coreml_runtime.py`, `gpu_guard.py`,
-/// `speed_table.py`), and the GPU libraries' caches the engine would otherwise keep in the
+/// `speed_table.py`, `media_features.py`, `benchmark_v4.py`), and the GPU libraries' caches the engine would otherwise keep in the
 /// account's folders (Triton, MIOpen, CUDA). A library variable the user has set is left
 /// as it is (`is_set`). The model folder is always passed (`LOCALSR_MODEL_DIR`, worker.rs).
 pub(crate) fn engine_environment(
@@ -230,6 +230,8 @@ pub(crate) fn engine_environment(
         ("LOCALSR_COREML_CACHE", own.join("coreml")),
         ("LOCALSR_ONNX_GATE_CACHE", own.join("gpu-checks")),
         ("LOCALSR_SPEED_TABLE", own.join("speeds.json")),
+        ("LOCALSR_PROBE_CACHE", own.join("media-runtime.json")),
+        ("LOCALSR_BENCHMARK_CACHE", own.join("benchmark").join("v4")),
     ];
     for (name, folder) in [
         ("TRITON_CACHE_DIR", cache.join("triton")),
@@ -1093,6 +1095,14 @@ mod tests {
         assert_eq!(
             get("LOCALSR_SPEED_TABLE"),
             Some(cache.join("LocalSR").join("speeds.json"))
+        );
+        assert_eq!(
+            get("LOCALSR_PROBE_CACHE"),
+            Some(cache.join("LocalSR").join("media-runtime.json"))
+        );
+        assert_eq!(
+            get("LOCALSR_BENCHMARK_CACHE"),
+            Some(cache.join("LocalSR").join("benchmark").join("v4"))
         );
         assert_eq!(get("TRITON_CACHE_DIR"), Some(cache.join("triton")));
         assert_eq!(get("CUDA_CACHE_PATH"), None);
