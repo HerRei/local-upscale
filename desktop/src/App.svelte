@@ -1162,9 +1162,13 @@
   let folderQuestionDuringRun = false;
   let queueMutationVersion = 0;
   let stopDontAskAgain = false;
-  $: if (stopPrompt && snapshot.runtime.active_job_id !== stopPrompt.jobId) {
-    stopPrompt = null;
-    stopDontAskAgain = false;
+  $: if (stopPrompt) {
+    const status = snapshot.jobs.find((job) => job.id === stopPrompt?.jobId)?.status;
+    if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+      closeEndedStopModal();
+    } else if (snapshot.runtime.active_job_id !== stopPrompt.jobId) {
+      closeStopModal();
+    }
   }
   $: stopPromptBody = (() => {
     if (!stopPrompt) return '';
@@ -2807,9 +2811,11 @@
   let addNote = '';
   let addNoteTimer: ReturnType<typeof setTimeout> | undefined;
   let panelNote = '';
+  let panelNoteDuringRun = false;
   let panelNoteTimer: ReturnType<typeof setTimeout> | undefined;
-  function notePanelStatus(text: string): void {
+  function notePanelStatus(text: string, duringRun = false): void {
     panelNote = text;
+    panelNoteDuringRun = duringRun;
     clearTimeout(panelNoteTimer);
     panelNoteTimer = setTimeout(() => (panelNote = ''), 3000);
   }
@@ -5211,6 +5217,14 @@
     )
       keptJobIds.add(messageJob);
     const prevActiveId = snapshot.runtime.active_job_id;
+    // Invalidate the answer immediately, before the dialog's next DOM update.
+    if (
+      stopPrompt &&
+      (messageJob || prevActiveId) === stopPrompt.jobId &&
+      ['job_completed', 'video_job_completed', 'job_failed', 'job_cancelled'].includes(message.type)
+    ) {
+      closeEndedStopModal();
+    }
     const prevActiveMediaId = activeJobMediaId;
     const hadActiveDownloads = Boolean(
       snapshot.runtime.downloads?.length || snapshot.runtime.download_model_id,
@@ -9392,15 +9406,22 @@
     stopDontAskAgain = false;
   }
 
+  function closeEndedStopModal(): void {
+    if (!stopPrompt) return;
+    notePanelStatus($t('app.stop.endedBeforeStop', { name: stopPrompt.fileName }), true);
+    closeStopModal();
+  }
+
   async function confirmStopModal(keepPartial: boolean): Promise<void> {
     const prompt = stopPrompt;
     const remember = stopDontAskAgain;
-    if (!prompt) return;
+    if (!prompt || snapshot.runtime.active_job_id !== prompt.jobId) return;
     stopPrompt = null;
     stopDontAskAgain = false;
     if (remember) {
       await setPreference('stopped_job_result', keepPartial ? 'keep' : 'discard');
     }
+    if (snapshot.runtime.active_job_id !== prompt.jobId) return;
     if (prompt.scope === 'media') {
       await performCancelSelectedImage(prompt.mediaId, keepPartial);
     } else {
@@ -11020,7 +11041,7 @@
     effectiveStatusTitle,
     queueEndSummary,
     queuedCount,
-    activityDetail,
+    activityDetail: panelNoteDuringRun && panelNote ? panelNote : activityDetail,
     downloadedNote,
     visibleStoppedNote,
     idleSummary,

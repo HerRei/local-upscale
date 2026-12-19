@@ -13040,6 +13040,36 @@ describe('Stopping a running photo', () => {
     expect(api.setPreference).not.toHaveBeenCalled();
   });
 
+  it.each(['job_completed', 'job_failed', 'job_cancelled'])(
+    'closes the stop question and explains why when %s arrives before the answer',
+    async (type) => {
+      const current = runningPhotoSnapshot();
+      const user = await mountWith(current);
+      await reportTiles(18, 20);
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+      expect(dialog.textContent).toContain('18 of 20 tiles are finished.');
+      const discard = within(dialog).getByRole('button', { name: 'Discard' });
+      const message = {
+        type,
+        data: { job_id: 'img-1', output_path: '/out/photo.png' },
+      };
+      api.refreshSnapshot.mockResolvedValue(applyWorkerEnvelope(current, message));
+      (api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void)(message);
+
+      // A click can already be queued when the terminal event arrives, before the DOM updates.
+      discard.click();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(api.cancelJobs).not.toHaveBeenCalled();
+      expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(document.querySelector('.status-detail')?.textContent).toBe(
+          'The run for photo.png ended before it could be stopped.',
+        ),
+      );
+    },
+  );
+
   it('says "is" of a single finished tile', async () => {
     const user = await mountWith(runningPhotoSnapshot());
     await reportTiles(1, 40);

@@ -170,6 +170,7 @@
   "app.status.stepSkipped": "Viewer step badge when an unstable fix step was skipped during processing.",
   "app.status.stoppedSummary": "Status bar note after stopping a multi-job queue with no partial results kept.",
   "app.status.stoppedSummaryKept": "Status bar note after stopping a multi-job queue when some partial results were kept.",
+  "app.stop.endedBeforeStop": "Status note when the job for {{name}} ends while the stop confirmation is still open.",
   "app.stop.nothingBeforeMain": "Status note when cancelling before the main model has produced any keepable tiles/frames.",
   "app.stop.savingFinishedPart": "Status detail while stopping a job and keeping its finished portion.",
   "app.stop.stoppingPhotos": "Status detail while stopping a multi-photo queue.",

@@ -170,6 +170,7 @@
   "app.status.stepSkipped": "[Šţëþ {{step}} öƒ {{total}} · {{name}} šķïþþëð ~åëïöü]",
   "app.status.stoppedSummary": "[Šţöþþëð. {{finished}} öƒ {{total}} ƒïñïšĥëð. ~åëïöü~]",
   "app.status.stoppedSummaryKept": "[Šţöþþëð. {{finished}} öƒ {{total}} ƒïñïšĥëð, {{kept}} ķëþţ üñƒïñïšĥëð. ~åëïöü~åëïöü~]",
+  "app.stop.endedBeforeStop": "[Ţĥë ŕüñ ƒöŕ {{name}} ëñðëð ƀëƒöŕë ïţ çöüĺð ƀë šţöþþëð. ~åëïöü~åëïöü~åë]",
   "app.stop.nothingBeforeMain": "[Ñöţĥïñĝ çåñ ƀë ķëþţ ƀëƒöŕë ţĥë ɱåïñ ɱöðëĺ šţåŕţš. ~åëïöü~åëïöü~åëï]",
   "app.stop.savingFinishedPart": "[Ƒïñïšĥïñĝ ţĥë çüŕŕëñţ šţëþ åñð šåṽïñĝ ţĥë ƒïñïšĥëð þåŕţ… ~åëïöü~åëïöü~åëïöü~]",
   "app.stop.stoppingPhotos": "[Šţöþþïñĝ {{count}} þĥöţöš; ŵåïţïñĝ ƒöŕ ţĥë ëñĝïñë. ~åëïöü~åëïöü~]",
