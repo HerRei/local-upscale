@@ -17,6 +17,7 @@ from leaderboard_support.helpers import (
     make,
     recompute_v4,
     v4_part_score,
+    windows_pc,
 )
 
 # The shared fixtures, registered for this module.
@@ -675,6 +676,54 @@ def test_v4_group_key_separates_gpu_backends(tmp_path):
     assert len(store.groups()) == 2
 
 
+def _without_cpu(part):
+    s = copy.deepcopy(SAMPLE)
+    s["workloads"] = [
+        w for w in s["workloads"] if not (w["device_type"] == "cpu" and w["preset"] == part)
+    ]
+    return recompute_v4(s)
+
+
+def _cpu_slot_one():
+    s = copy.deepcopy(SAMPLE)
+    for w in s["workloads"]:
+        if w["device_type"] == "cpu" and w["preset"] == "cleanup":
+            w["device_slot"] = 1
+    return recompute_v4(s)
+
+
+def _intel_npu_with_core_ml_rows():
+    s = copy.deepcopy(SAMPLE)
+    s["hardware"]["npu"] = {"name": "Intel AI Boost", "backend": "NPU"}
+    return s
+
+
+def _on(os_name):
+    s = copy.deepcopy(SAMPLE)
+    s["hardware"]["os"] = os_name
+    return s
+
+
+@pytest.mark.parametrize(
+    ("make_body", "reason"),
+    [
+        # A real client always runs the CPU first: it is every accelerator row's reference.
+        (lambda: _without_cpu("quick"), "CPU"),
+        (lambda: _without_cpu("best"), "CPU"),
+        (_cpu_slot_one, "device_slot"),
+        (_intel_npu_with_core_ml_rows, "Neural Engine"),
+        (lambda: _on("Windows"), "macOS"),
+        (lambda: _on("Linux"), "macOS"),
+    ],
+    ids=["no cpu quick", "no cpu best", "cpu slot 1", "core ml on intel npu", "windows", "linux"],
+)
+def test_v4_refuses_rows_no_real_client_sends(make_body, reason):
+    body = make_body()
+    # Each body is otherwise consistent: its scores were recomputed from its rows.
+    with pytest.raises(lb.Invalid, match=reason):
+        lb.validate(body)
+
+
 def test_v4_part_scores_use_one_expression_everywhere():
     # The app (benchmarkScore.ts scoreForTask) reads the same table.
     from localsr.core import benchmark_v4_spec as spec
@@ -707,13 +756,8 @@ def test_v4_pins_the_spec_digest(served, sample):
 def test_v4_groups_cpus_by_their_brand(tmp_path):
     # Windows and Linux CPUs used to be named "CPU"; machines with different processors but
     # the same GPU, memory and core count then fell into one group.
-    intel = make("Intel Core i7-8700K")
-    amd = make("AMD Ryzen 7 2700")
-    for sub in (intel, amd):
-        sub["hardware"]["os"] = "Windows"
-        sub["hardware"]["gpu"]["name"] = "NVIDIA GeForce RTX 3060"
-        cpu = sub["hardware"]["cpu"]["name"]
-        sub["hardware_combo"] = f"{cpu} · NVIDIA GeForce RTX 3060 (Metal) · Windows"
+    intel = windows_pc("Intel Core i7-8700K")
+    amd = windows_pc("AMD Ryzen 7 2700")
     assert lb.group_key(lb.validate(intel)) != lb.group_key(lb.validate(amd))
     again = copy.deepcopy(intel)
     assert lb.group_key(lb.validate(again)) == lb.group_key(lb.validate(intel))
@@ -726,18 +770,11 @@ def test_v4_groups_cpus_by_their_brand(tmp_path):
 def test_v4_groups_a_raw_brand_string_with_its_clean_name(tmp_path):
     # The app sends the cleaned brand; another spelling of the same processor (registry
     # string, trademark marks, clock) joins that group instead of starting its own.
-    def windows_pc(cpu):
-        sub = make(cpu)
-        sub["hardware"]["os"] = "Windows"
-        sub["hardware"]["gpu"]["name"] = "NVIDIA GeForce RTX 3060"
-        sub["hardware_combo"] = f"{cpu} · NVIDIA GeForce RTX 3060 (Metal) · Windows"
-        return lb.validate(sub)
+    def key(cpu):
+        return lb.group_key(lb.validate(windows_pc(cpu)))
 
-    clean = windows_pc("Intel Core i7-8700K")
-    assert lb.group_key(windows_pc("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz")) == (
-        lb.group_key(clean)
-    )
-    assert lb.group_key(windows_pc("Intel Core i7-8700")) != lb.group_key(clean)
+    assert key("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz") == key("Intel Core i7-8700K")
+    assert key("Intel Core i7-8700") != key("Intel Core i7-8700K")
 
 
 def test_v4_page_label_four_sig_figs_and_no_model_speeds_sentence(tmp_path, sample):
@@ -929,12 +966,7 @@ def fill(store, rows):
 def test_page_order_units_filters_ties_and_paging(tmp_path):
     store = lb.Store(tmp_path / "p.sqlite3")
     rows = [(make(f"CPU {i:02d}", 0.5 + i / 20), 1_790_000_000 + i) for i in range(30)]
-    win = make("Win Box", 3.0)
-    win["hardware"]["os"] = "Windows"
-    win["hardware"]["npu"] = None
-    win["workloads"] = [w for w in win["workloads"] if w["device_type"] != "coreml"]
-    win["hardware_combo"] = "Win Box · Win Box (Metal) · 16 GB Unified · Windows"
-    recompute_v4(win)
+    win = windows_pc("Win Box", 3.0)
     lb.validate(win)
     fill(store, rows + [(win, 1_790_000_100)])
     groups = store.groups()

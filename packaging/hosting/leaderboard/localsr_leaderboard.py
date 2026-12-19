@@ -362,6 +362,8 @@ def validate(data) -> dict:
         if preset not in BUCKET_PRESETS[bucket]:
             raise Invalid(f"workloads[{i}]: {preset} is not allowed on {bucket}")
         slot = _num(w["device_slot"], f"workloads[{i}].device_slot", 0, 15, integer=True)
+        if bucket == "cpu" and slot != 0:
+            raise Invalid(f"workloads[{i}]: the CPU is device_slot 0")
         key = (preset, device, slot)
         if key in seen_workloads:
             raise Invalid(f"workloads[{i}] duplicates an earlier workload entry")
@@ -401,6 +403,17 @@ def validate(data) -> dict:
         raise Invalid("gpu workload without hardware.gpu")
     if has_npu_row and onpu is None:
         raise Invalid("npu workload without hardware.npu")
+    # What a real client always sends: the CPU runs Quick and Best first, as every
+    # accelerator row's reference; Metal and Core ML exist only on macOS, and Core ML rows
+    # come from the Apple Neural Engine.
+    cpu_parts = {w["preset"] for w in workloads if w["device_type"] == "cpu"}
+    if not {"quick", "best"} <= cpu_parts:
+        raise Invalid("workloads must include the CPU's quick and best rows")
+    device_types = {w["device_type"] for w in workloads}
+    if device_types & {"mps", "coreml"} and out["hardware"]["os"] != "macOS":
+        raise Invalid("Metal and Core ML workloads come only from macOS")
+    if "coreml" in device_types and (onpu is None or onpu["backend"] != "Core ML"):
+        raise Invalid("coreml workloads need the Apple Neural Engine as hardware.npu")
     out["workloads"] = workloads
 
     sc = _obj(top["scores"], dict.fromkeys("overall cpu gpu npu".split()), "scores")

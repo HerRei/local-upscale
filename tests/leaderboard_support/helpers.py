@@ -177,6 +177,19 @@ def make(cpu="Apple M1 Pro", overall_factor=1.0, **over):
     return s
 
 
+def windows_pc(cpu="Intel Core i7-8700K", overall_factor=1.0, gpu="NVIDIA GeForce RTX 3060"):
+    """make() as a Windows PC: its Metal rows become CUDA rows, no Neural Engine."""
+    s = make(cpu, overall_factor)
+    s["hardware"].update(os="Windows", arch="x86_64", unified_memory=False, npu=None)
+    s["hardware"]["gpu"] = {"name": gpu, "backend": "CUDA", "vram_gb": 12, "unified_memory": False}
+    s["workloads"] = [w for w in s["workloads"] if w["device_type"] != "coreml"]
+    for w in s["workloads"]:
+        if w["device_type"] == "mps":
+            w["device_type"] = "cuda"
+    s["hardware_combo"] = f"{cpu} · {gpu} (12 GB · CUDA) · 16 GB RAM · Windows"
+    return recompute_v4(s)
+
+
 @pytest.fixture
 def sample():
     return copy.deepcopy(SAMPLE)
