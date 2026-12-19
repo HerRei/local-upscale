@@ -432,6 +432,55 @@ def test_a_cancel_or_error_in_the_sweep_keeps_the_finished_score(fast, with_devi
     assert not event.is_set()
 
 
+@pytest.mark.parametrize("fail_at", [3, 15], ids=["warm-up", "timing"])
+def test_a_device_error_after_the_accuracy_pass_fails_only_that_row(
+    fast, with_devices, monkeypatch, fail_at
+):
+    # DirectML "device removed", an MPS command-buffer error or an out-of-memory error at the
+    # smallest tile can come after the accuracy pass passed. Every other row still counts.
+    original = FakeEngine.process_frame
+    calls = {"mps": 0}
+
+    def frame(self, **kwargs):
+        if self.device == "mps":
+            calls["mps"] += 1
+            if calls["mps"] == fail_at:
+                raise RuntimeError("command buffer failed")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(FakeEngine, "process_frame", frame)
+    with_devices(CPU, MPS)
+    clock = FakeClock()
+    result = run([CPU, MPS], FakeEngine(clock), clock, fast)
+    rows = rows_by(result)
+    assert rows[("quick", "mps")]["status"] == "error"
+    assert rows[("quick", "mps")]["status_note"] == "command buffer failed"
+    assert rows[("quick", "mps")]["part_score"] is None
+    assert rows[("best", "mps")]["status"] == "ok"
+    assert all(rows[(part, "cpu")]["status"] == "ok" for part in spec.PARTS)
+    assert result["scores"]["cpu"] is not None
+    assert result["scores"]["gpu"] is None
+
+
+def test_a_cancel_during_timing_still_cancels_the_run(fast, with_devices, monkeypatch):
+    event = threading.Event()
+    original = FakeEngine.process_frame
+    calls = {"mps": 0}
+
+    def frame(self, **kwargs):
+        if self.device == "mps":
+            calls["mps"] += 1
+            if calls["mps"] == 15:
+                event.set()
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(FakeEngine, "process_frame", frame)
+    with_devices(CPU, MPS)
+    clock = FakeClock()
+    with pytest.raises(InterruptedError):
+        run([CPU, MPS], FakeEngine(clock), clock, fast, cancel_event=event)
+
+
 def test_a_changed_workload_file_is_rewritten(tmp_path):
     path, ok = benchmark_v4.prepare_workload("bench_v4_pulse_64x8", tmp_path)
     assert ok

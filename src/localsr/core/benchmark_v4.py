@@ -642,58 +642,71 @@ def run_part_on_device(
 
             return run
 
-        row.warmup_iterations = warm_up(
-            timed(spec.CHECK_SCENE), clock=ctx.clock, cancel_event=ctx.cancel_event
-        )
-        ctx.emit("completed", f"{stage}:warmup", completed=row.warmup_iterations, fraction=1.0)
-        ctx.stage_index += 1
-        if device_type in ONNX_DEVICE_TYPES and callable(reset):
-            reset()
-        scenes: list[dict] = []
-        with _PeakMemorySampler(torch_device) as memory:
-            for scene in spec.SCENES:
-                ctx.emit("started", f"{stage}:{scene.scene_id}")
-                extra = {}
-                if ctx.tile_callback is not None:
-                    extra["tile_callback"] = lambda *args, scene=scene: ctx.tile_callback(
-                        row.model_name, device_entry, scene, scale, *args
-                    )
-                # One untimed pass right before the scene is timed (it draws the preview).
-                rendered = frame(scene, torch_device, **extra)
-                synchronize(torch_device)
-                preview = None
-                if ctx.preview_callback is not None:
-                    preview = _render_preview(
-                        SimpleNamespace(
-                            scene_id=scene.scene_id, width=scene.width, height=scene.height
-                        ),
-                        tensors[scene.scene_id],
-                        rendered,
-                        device_id,
-                        row.model_name,
-                    )
-                    ctx.preview_callback(preview)
-                last = [0.0]
-
-                def progress(count: int, fraction: float, scene=scene, last=last) -> None:
-                    now = time.monotonic()
-                    if now - last[0] >= PROGRESS_INTERVAL_SECONDS:
-                        last[0] = now
-                        ctx.emit(
-                            "progress",
-                            f"{stage}:{scene.scene_id}",
-                            completed=count,
-                            fraction=fraction,
+        # A device error after the accuracy pass (DirectML "device removed", an MPS
+        # command-buffer error, out of memory at the smallest tile) fails this row only.
+        try:
+            row.warmup_iterations = warm_up(
+                timed(spec.CHECK_SCENE), clock=ctx.clock, cancel_event=ctx.cancel_event
+            )
+            ctx.emit("completed", f"{stage}:warmup", completed=row.warmup_iterations, fraction=1.0)
+            ctx.stage_index += 1
+            if device_type in ONNX_DEVICE_TYPES and callable(reset):
+                reset()
+            scenes: list[dict] = []
+            with _PeakMemorySampler(torch_device) as memory:
+                for scene in spec.SCENES:
+                    ctx.emit("started", f"{stage}:{scene.scene_id}")
+                    extra = {}
+                    if ctx.tile_callback is not None:
+                        extra["tile_callback"] = lambda *args, scene=scene: ctx.tile_callback(
+                            row.model_name, device_entry, scene, scale, *args
                         )
+                    # One untimed pass right before the scene is timed (it draws the preview).
+                    rendered = frame(scene, torch_device, **extra)
+                    synchronize(torch_device)
+                    preview = None
+                    if ctx.preview_callback is not None:
+                        preview = _render_preview(
+                            SimpleNamespace(
+                                scene_id=scene.scene_id, width=scene.width, height=scene.height
+                            ),
+                            tensors[scene.scene_id],
+                            rendered,
+                            device_id,
+                            row.model_name,
+                        )
+                        ctx.preview_callback(preview)
+                    last = [0.0]
 
-                timings = measure(
-                    timed(scene), clock=ctx.clock, cancel_event=ctx.cancel_event, on_pass=progress
-                )
-                scenes.append(_scene_record(scene, scale, timings, preview))
-                ctx.emit(
-                    "completed", f"{stage}:{scene.scene_id}", completed=len(timings), fraction=1.0
-                )
-                ctx.stage_index += 1
+                    def progress(count: int, fraction: float, scene=scene, last=last) -> None:
+                        now = time.monotonic()
+                        if now - last[0] >= PROGRESS_INTERVAL_SECONDS:
+                            last[0] = now
+                            ctx.emit(
+                                "progress",
+                                f"{stage}:{scene.scene_id}",
+                                completed=count,
+                                fraction=fraction,
+                            )
+
+                    timings = measure(
+                        timed(scene),
+                        clock=ctx.clock,
+                        cancel_event=ctx.cancel_event,
+                        on_pass=progress,
+                    )
+                    scenes.append(_scene_record(scene, scale, timings, preview))
+                    ctx.emit(
+                        "completed",
+                        f"{stage}:{scene.scene_id}",
+                        completed=len(timings),
+                        fraction=1.0,
+                    )
+                    ctx.stage_index += 1
+        except InterruptedError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            return row.failed("error", str(error), thermal_state=thermal_before), None
         problem = verify_route(engine, device_entry, torch_device, precision)
         if problem is not None:
             return row.failed("unavailable", problem, thermal_state=thermal_before), None
