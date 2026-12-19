@@ -404,6 +404,12 @@ def _to_srgb(
     return converted
 
 
+def _has_wide_tiff_bits(raw_bits: Any) -> bool:
+    return (isinstance(raw_bits, int) and raw_bits > 8) or (
+        isinstance(raw_bits, tuple) and any(isinstance(b, int) and b > 8 for b in raw_bits)
+    )
+
+
 def _decode_with_macos(
     path: str, *, bit_depth: int = 8, source_bytes: bytes | None = None
 ) -> Image.Image:
@@ -460,16 +466,18 @@ def _decode_with_macos(
             image = Image.open(io.BytesIO(target.read_bytes()), formats=("TIFF",))
             raw_orientation = int(image.getexif().get(274, 1) or 1)
             image.load()
-            if bit_depth == 16:
-                bits = getattr(image, "tag_v2", {}).get(258)
-                if (
-                    isinstance(bits, int)
-                    and bits > 8
-                    or (isinstance(bits, tuple) and any(b > 8 for b in bits))
-                ):
-                    image.info["_decoded_tiff16"] = apply_exif_orientation(
-                        read_tiff_16(target), raw_orientation
-                    )
+            raw_bits = getattr(image, "tag_v2", {}).get(258)
+            has_wide = _has_wide_tiff_bits(raw_bits) or image.mode in (
+                "I;16",
+                "I;16L",
+                "I;16B",
+                "I;16N",
+            )
+            image.info["_decoded_tiff_bits"] = 16 if has_wide else 8
+            if bit_depth == 16 and has_wide:
+                image.info["_decoded_tiff16"] = apply_exif_orientation(
+                    read_tiff_16(target), raw_orientation
+                )
         except (OSError, SyntaxError, EOFError, ValueError) as error:
             # sips reports success for some truncated files and writes a broken TIFF.
             raise UnreadableImageError(
@@ -479,11 +487,16 @@ def _decode_with_macos(
         # sips always writes an alpha channel; an opaque one is not transparency.
         icc, exif = image.info.get("icc_profile"), image.getexif()
         raw16 = image.info.pop("_decoded_tiff16", None)
+        decoded_bits = image.info.get("_decoded_tiff_bits")
         image = image.convert("RGB")
         if icc:
             image.info["icc_profile"] = icc
+        if decoded_bits is not None:
+            image.info["_decoded_tiff_bits"] = decoded_bits
         if raw16 is not None and raw16.ndim == 3 and raw16.shape[2] == 4:
             image.info["_decoded_tiff16"] = np.ascontiguousarray(raw16[:, :, :3])
+        elif raw16 is not None:
+            image.info["_decoded_tiff16"] = raw16
         image.getexif().update(exif)
     return image
 
@@ -538,9 +551,12 @@ def _detect_source_format_and_bits(
         return "raw", 16
     if is_system_decoded(path):
         fmt = "jxl" if Path(path).suffix.lower() == ".jxl" else "heic"
-        has_wide = (isinstance(raw_bits, int) and raw_bits > 8) or (
-            isinstance(raw_bits, tuple) and any(b > 8 for b in raw_bits)
+        decoded_bits = (
+            metadata_img.info.get("_decoded_tiff_bits") if metadata_img is not None else None
         )
+        if isinstance(decoded_bits, int):
+            return fmt, 16 if decoded_bits > 8 else 8
+        has_wide = _has_wide_tiff_bits(raw_bits)
         return fmt, 16 if has_wide else 8
     if metadata_img is None:
         return Path(path).suffix.lstrip(".").lower() or "image", 8
@@ -570,7 +586,7 @@ def probe_source_bits(
     *,
     expected_source_file_identity: dict[str, int] | None = None,
 ) -> int:
-    """Header-only sample bit depth (8, 16, or 32) for resolving ``photo_bit_depth='auto'``."""
+    """Source sample bit depth (8, 16, or 32) for resolving ``photo_bit_depth='auto'``."""
     if is_raw_input(path):
         return 16
     verified_bytes = (
@@ -582,7 +598,25 @@ def probe_source_bits(
         source: str | Path | bytes = verified_bytes if verified_bytes is not None else path
         return read_fits_header(source, name=Path(path).name).bits
     if is_system_decoded(path):
-        return 8
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                if verified_bytes is not None:
+                    img = _decode_with_macos(str(path), source_bytes=verified_bytes)
+                else:
+                    require_ordinary_source(path)
+                    img = open_image(path)
+                with img:
+                    raw_bits = getattr(img, "tag_v2", {}).get(258)
+                    return _detect_source_format_and_bits(
+                        path,
+                        img,
+                        is_raw=False,
+                        raw_bits=raw_bits,
+                        verified_bytes=verified_bytes,
+                    )[1]
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+            return 8
     source_obj: str | Path | bytes = verified_bytes if verified_bytes is not None else path
     if Path(path).suffix.lower() == ".png":
         return _png_header_bits(source_obj)
@@ -1493,6 +1527,8 @@ class ImageManager:
         raw_bits = (
             getattr(metadata_img, "tag_v2", {}).get(258) if metadata_img is not None else None
         )
+        if raw_bits is None and metadata_img is not None:
+            raw_bits = metadata_img.info.get("_decoded_tiff_bits")
         if raw_bits is not None:
             bits = raw_bits[0] if isinstance(raw_bits, tuple) and len(raw_bits) >= 1 else raw_bits
             if isinstance(bits, int) and 8 < bits <= 32:

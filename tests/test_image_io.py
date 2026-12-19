@@ -1640,3 +1640,121 @@ def test_signed_integer_tiff_is_explicitly_rejected(tmp_path, dtype, channels):
         load_preview(str(path), 256)
     res = render_result_preview({"image_path": str(path), "max_dimension": 256})
     assert isinstance(res, PreviewFailed)
+
+
+@pytest.mark.parametrize(("ext", "expected_format"), [(".heic", "heic"), (".jxl", "jxl")])
+@pytest.mark.parametrize("source_bits", [8, 16])
+def test_system_decoded_opaque_tiff_preserves_probe_bits_auto_depth_and_precision(
+    tmp_path, monkeypatch, ext, expected_format, source_bits
+):
+    import tifffile
+
+    from localsr.core import image_formats, image_io
+    from localsr.core.image_io import (
+        probe_image_preview,
+        probe_source_bits,
+        resolve_output_bit_depth,
+    )
+
+    monkeypatch.setattr(
+        image_formats,
+        "SYSTEM_IMAGE_EXTENSIONS",
+        frozenset({".heic", ".heif", ".hif", ".jxl"}),
+    )
+
+    source = tmp_path / f"sample_{source_bits}{ext}"
+    source.write_bytes(b"simulated-system-image")
+
+    def fake_sips(argv, **_kwargs):
+        out = Path(argv[argv.index("--out") + 1])
+        if source_bits == 16:
+            rgba = np.empty((6, 8, 4), dtype=np.uint16)
+            rgba[..., 0] = 12345
+            rgba[..., 1] = 23456
+            rgba[..., 2] = 54321
+            rgba[..., 3] = 65535
+        else:
+            rgba = np.empty((6, 8, 4), dtype=np.uint8)
+            rgba[..., 0] = 48
+            rgba[..., 1] = 91
+            rgba[..., 2] = 211
+            rgba[..., 3] = 255
+        tifffile.imwrite(out, rgba, photometric="rgb", extrasamples="unassalpha")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(image_io.subprocess, "run", fake_sips)
+
+    probed = probe_image_preview(str(source), 256)
+    assert probed["source_format"] == expected_format
+    assert probed["bits"] == source_bits
+    assert probed["alpha"] is None
+
+    assert probe_source_bits(source) == source_bits
+    resolved_png = resolve_output_bit_depth("png", photo_bit_depth="auto", source_path=source)
+    resolved_tiff = resolve_output_bit_depth("tiff", photo_bit_depth="auto", source_path=source)
+    resolved_jpg = resolve_output_bit_depth("jpg", photo_bit_depth="auto", source_path=source)
+    assert resolved_png == source_bits
+    assert resolved_tiff == source_bits
+    assert resolved_jpg == 8
+
+    loaded = ImageManager().load(str(source), bit_depth=resolved_png)
+    assert loaded["alpha_image"] is None
+    tensor = loaded["tensor"].numpy()
+    if source_bits == 16:
+        samples = np.rint(tensor * 65535.0).astype(np.int32)
+        assert int(samples[0, 0, 0]) == 12345
+        assert int(samples[1, 0, 0]) == 23456
+        assert int(samples[2, 0, 0]) == 54321
+    else:
+        samples = np.rint(tensor * 255.0).astype(np.int32)
+        assert int(samples[0, 0, 0]) == 48
+        assert int(samples[1, 0, 0]) == 91
+        assert int(samples[2, 0, 0]) == 211
+
+
+@pytest.mark.parametrize("ext", [".heic", ".jxl"])
+def test_system_decoded_probe_source_bits_uses_verified_source_bytes(tmp_path, monkeypatch, ext):
+    import tifffile
+
+    from localsr.core import image_formats, image_io
+    from localsr.core.image_io import probe_image_preview, probe_source_bits
+
+    monkeypatch.setattr(
+        image_formats,
+        "SYSTEM_IMAGE_EXTENSIONS",
+        frozenset({".heic", ".heif", ".hif", ".jxl"}),
+    )
+
+    payload = b"verified-wide-payload"
+    source = tmp_path / f"verified{ext}"
+    source.write_bytes(payload)
+    st = os.stat(source)
+    identity = {"dev": int(st.st_dev), "ino": int(st.st_ino)}
+    seen_inputs: list[tuple[Path, bytes]] = []
+
+    def fake_sips(argv, **_kwargs):
+        in_path = Path(argv[4])
+        seen_inputs.append((in_path, in_path.read_bytes()))
+        out = Path(argv[argv.index("--out") + 1])
+        rgba = np.empty((4, 4, 4), dtype=np.uint16)
+        rgba[..., :3] = 12345
+        rgba[..., 3] = 65535
+        tifffile.imwrite(out, rgba, photometric="rgb", extrasamples="unassalpha")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(image_io.subprocess, "run", fake_sips)
+
+    assert probe_source_bits(source, expected_source_file_identity=identity) == 16
+    assert (
+        probe_image_preview(str(source), 256, expected_source_file_identity=identity)["bits"] == 16
+    )
+    assert len(seen_inputs) == 2
+    for staged_path, staged_bytes in seen_inputs:
+        assert staged_path != source.resolve()
+        assert staged_bytes == payload
+
+    with pytest.raises(PermissionError):
+        probe_source_bits(
+            source,
+            expected_source_file_identity={"dev": int(st.st_dev), "ino": int(st.st_ino) + 1},
+        )
