@@ -28334,3 +28334,424 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
+
+describe('UI-08: Undo and Redo restore task identity', () => {
+  const lastSaved = (): UiSettings => api.saveSettings.mock.calls.at(-1)![0] as UiSettings;
+  const undoKey = async () => {
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await tick();
+  };
+  const redoKey = async () => {
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'z',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await tick();
+  };
+
+  it('photo: Same size -> 4x -> Undo -> Redo restores task, model, output scale, and Start state', async () => {
+    const snapshot = readySnapshot([image('p1', true)]);
+    snapshot.catalog.models.forEach((m) => (m.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'denoise',
+      quality: 'quick',
+      content: 'photo',
+      output_scale: 1,
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      selected_model_id: 'denoise_realplksr_1x',
+    });
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+
+    // Initial state: Same size / Restore, valid Start button.
+    const restoreStart = screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement;
+    expect(restoreStart.disabled).toBe(false);
+
+    // Same size -> 4x.
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: /4×/ }));
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'upscale',
+        output_scale: 4,
+      }),
+    );
+    const upscalerId = lastSaved().selected_model_id;
+    expect(upscalerId).not.toBe('');
+    expect(upscalerId).not.toBe('denoise_realplksr_1x');
+    const upscaleStart = screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement;
+    expect(upscaleStart.disabled).toBe(false);
+
+    // Undo -> back to Same size / Restore atomically in one step.
+    await undoKey();
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'denoise',
+        output_scale: 1,
+        selected_model_id: 'denoise_realplksr_1x',
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Redo -> back to 4x / Upscale atomically in one step.
+    await redoKey();
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'upscale',
+        output_scale: 4,
+        selected_model_id: upscalerId,
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it('video: Same size -> 4x -> Undo -> Redo restores task, video_task, model, output scale, and Start state', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.catalog.models.forEach((m) => (m.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      video_task: 'denoise',
+      quality: 'quick',
+      content: 'photo',
+      selected_video_model_id: 'frame_by_frame',
+      output_scale: 1,
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      selected_model_id: 'denoise_realplksr_1x',
+    });
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+
+    expect((screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Same size -> 4x.
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: /4×/ }));
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'video',
+        video_task: 'upscale',
+        output_scale: 4,
+      }),
+    );
+    const upscalerId = lastSaved().selected_model_id;
+    expect(upscalerId).not.toBe('');
+    expect(upscalerId).not.toBe('denoise_realplksr_1x');
+    expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Undo -> back to video Same size / Restore atomically in one step.
+    await undoKey();
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'video',
+        video_task: 'denoise',
+        output_scale: 1,
+        selected_model_id: 'denoise_realplksr_1x',
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Redo -> back to video 4x / Upscale atomically in one step.
+    await redoKey();
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'video',
+        video_task: 'upscale',
+        output_scale: 4,
+        selected_model_id: upscalerId,
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it('photo: 4x -> Same size -> Undo -> Redo restores task, model, output scale, and Start state', async () => {
+    const snapshot = readySnapshot([image('p1', true)]);
+    snapshot.catalog.models.forEach((m) => (m.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      content: 'photo',
+      output_scale: 4,
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      selected_model_id: 'span_photo_x4',
+    });
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+
+    expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'denoise',
+        output_scale: 1,
+        selected_model_id: 'denoise_realplksr_1x',
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Undo -> back to 4x / Upscale atomically.
+    await undoKey();
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'upscale',
+        output_scale: 4,
+        selected_model_id: 'span_photo_x4',
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Redo -> back to Same size / Restore atomically.
+    await redoKey();
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'denoise',
+        output_scale: 1,
+        selected_model_id: 'denoise_realplksr_1x',
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it('video: 4x -> Same size -> Undo -> Redo restores task, video_task, model, output scale, and Start state', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.catalog.models.forEach((m) => (m.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      quality: 'quick',
+      content: 'photo',
+      selected_video_model_id: 'frame_by_frame',
+      output_scale: 4,
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      selected_model_id: 'span_photo_x4',
+    });
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'video',
+        video_task: 'upscale',
+        output_scale: 4,
+      }),
+    );
+    const initialUpscalerId = lastSaved().selected_model_id;
+    expect(initialUpscalerId).not.toBe('');
+    expect(initialUpscalerId).not.toBe('denoise_realplksr_1x');
+
+    expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'video',
+        video_task: 'denoise',
+        output_scale: 1,
+        selected_model_id: 'denoise_realplksr_1x',
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    await undoKey();
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'video',
+        video_task: 'upscale',
+        output_scale: 4,
+        selected_model_id: initialUpscalerId,
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    await redoKey();
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'video',
+        video_task: 'denoise',
+        output_scale: 1,
+        selected_model_id: 'denoise_realplksr_1x',
+      }),
+    );
+    expect((screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it('item-scoped undo/redo leaves shared task and video_task untouched', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.catalog.models.forEach((m) => (m.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      video_task: 'upscale',
+      quality: 'quick',
+      content: 'photo',
+      output_scale: 4,
+      selected_model_id: 'span_photo_x4',
+    });
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'span_photo_x4',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 4,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: /2×/ }));
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalledTimes(1));
+    expect(api.setMediaSettings.mock.calls.at(-1)![1]).toMatchObject({ output_scale: 2 });
+    expect(api.saveSettings).not.toHaveBeenCalled();
+
+    await undoKey();
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalledTimes(2));
+    expect(api.setMediaSettings.mock.calls.at(-1)![1]).toMatchObject({ output_scale: 4 });
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(snapshot.settings.task).toBe('upscale');
+    expect(snapshot.settings.video_task).toBe('upscale');
+  });
+
+  it('does not restore a stale photo task after switching selection to a video', async () => {
+    const p1 = image('p1', true);
+    const v1 = video('v1', false);
+    const snapshot = readySnapshot([p1, v1]);
+    snapshot.catalog.models.forEach((m) => (m.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'denoise',
+      video_task: 'upscale',
+      quality: 'quick',
+      content: 'photo',
+      output_scale: 1,
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      selected_model_id: 'denoise_realplksr_1x',
+    });
+    const live = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.saveSettings.mockImplementation(async (next: UiSettings) => {
+      live.settings = structuredClone(next);
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      live.media.forEach((m) => (m.selected = m.id === id));
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(live));
+
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: /4×/ }));
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'upscale',
+        output_scale: 4,
+      }),
+    );
+
+    // Switch selection to video -> task becomes 'video'.
+    await user.click(screen.getByText('v1.mp4'));
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'video',
+      }),
+    );
+    const saveCountAfterSwitch = api.saveSettings.mock.calls.length;
+
+    // Pressing Undo must not restore the stale photo task ('denoise' or 'upscale') onto the video.
+    await undoKey();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      api.saveSettings.mock.calls.slice(saveCountAfterSwitch).map(([s]) => ({
+        task: (s as UiSettings).task,
+        video_task: (s as UiSettings).video_task,
+        output_scale: (s as UiSettings).output_scale,
+        selected_model_id: (s as UiSettings).selected_model_id,
+      })),
+    ).toEqual([]);
+    expect(lastSaved().task).toBe('video');
+  });
+
+  it('does not undo while in Edit or restore Edit after leaving it', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.catalog.models.forEach((m) => (m.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'denoise',
+      quality: 'quick',
+      content: 'photo',
+      output_scale: 1,
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      selected_model_id: 'denoise_realplksr_1x',
+    });
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: /4×/ }));
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        task: 'upscale',
+        output_scale: 4,
+      }),
+    );
+
+    // Enter Edit mode: Undo is ignored and keeps task: 'edit'.
+    await chooseTask(user, /^Edit$/);
+    await waitFor(() => expect(lastSaved().task).toBe('edit'));
+    const saveCountInEdit = api.saveSettings.mock.calls.length;
+    await undoKey();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.saveSettings.mock.calls.length).toBe(saveCountInEdit);
+    expect(lastSaved().task).toBe('edit');
+
+    // Leave Edit back to Upscale & restore: Undo must not jump back into Edit.
+    await chooseTask(user, /^Upscale/);
+    await waitFor(() => expect(lastSaved().task).not.toBe('edit'));
+    await undoKey();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(lastSaved().task).not.toBe('edit');
+  });
+});

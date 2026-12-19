@@ -179,4 +179,116 @@ describe('settingsHistory', () => {
     }
     expect(history.past).toHaveLength(30);
   });
+
+  it('preserves task and video_task metadata for shared entries and coalesces preset fills', () => {
+    const restore = base({
+      output_scale: 1,
+      selected_model_id: 'denoise_realplksr_1x',
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    });
+    const transitionalUpscale = base({
+      output_scale: 4,
+      selected_model_id: '',
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    });
+    const resolvedUpscale = base({
+      output_scale: 4,
+      selected_model_id: 'span_photo_x4',
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    });
+
+    let history = push(createHistory(), restore, transitionalUpscale, {
+      scope: { kind: 'shared' },
+      now: 1000,
+      beforeTask: { task: 'denoise' },
+      afterTask: { task: 'upscale' },
+    });
+    history = push(history, transitionalUpscale, resolvedUpscale, {
+      scope: { kind: 'shared' },
+      now: 1000,
+      beforeTask: { task: 'upscale' },
+      afterTask: { task: 'upscale' },
+      coalesce: true,
+    });
+
+    expect(history.past).toHaveLength(1);
+    const undone = undo(history)!;
+    expect(undone.settings).toEqual(restore);
+    expect(undone.task).toEqual({ task: 'denoise' });
+
+    const redone = redo(undone.history)!;
+    expect(redone.settings).toEqual(resolvedUpscale);
+    expect(redone.task).toEqual({ task: 'upscale' });
+  });
+
+  it('records task-only shared transitions and omits task metadata when unchanged', () => {
+    const same = base({ output_scale: 1, selected_model_id: 'bundle_1x' });
+    const history = push(createHistory(), same, same, {
+      scope: { kind: 'shared' },
+      now: 1000,
+      beforeTask: { task: 'video', video_task: 'denoise' },
+      afterTask: { task: 'video', video_task: 'upscale' },
+    });
+
+    expect(history.past).toHaveLength(1);
+    const undone = undo(history)!;
+    expect(undone.task).toEqual({ task: 'video', video_task: 'denoise' });
+    const redone = redo(undone.history)!;
+    expect(redone.task).toEqual({ task: 'video', video_task: 'upscale' });
+
+    const unchangedTask = push(
+      createHistory(),
+      base({ output_scale: 4 }),
+      base({ output_scale: 2 }),
+      {
+        scope: { kind: 'shared' },
+        now: 2000,
+        beforeTask: { task: 'upscale' },
+        afterTask: { task: 'upscale' },
+      },
+    );
+    expect(undo(unchangedTask)!.task).toBeUndefined();
+    expect(redo(undo(unchangedTask)!.history)!.task).toBeUndefined();
+  });
+
+  it('cancels out a shared task transition reverted within the coalesce window', () => {
+    const restore = base({ output_scale: 1, selected_model_id: 'denoise_realplksr_1x' });
+    const upscale = base({ output_scale: 4, selected_model_id: 'span_photo_x4' });
+
+    let history = push(createHistory(), restore, upscale, {
+      scope: { kind: 'shared' },
+      now: 1000,
+      beforeTask: { task: 'denoise' },
+      afterTask: { task: 'upscale' },
+    });
+    history = push(history, upscale, restore, {
+      scope: { kind: 'shared' },
+      now: 1200,
+      beforeTask: { task: 'upscale' },
+      afterTask: { task: 'denoise' },
+    });
+
+    expect(history.past).toHaveLength(0);
+    expect(undo(history)).toBeNull();
+  });
+
+  it('strips task metadata from item-scoped entries', () => {
+    const s0 = base({ output_scale: 4 });
+    const s1 = base({ output_scale: 2 });
+    const history = push(createHistory(), s0, s1, {
+      scope: { kind: 'item', mediaId: 'photo-a' },
+      now: 1000,
+      beforeTask: { task: 'denoise' },
+      afterTask: { task: 'upscale' },
+    });
+
+    expect(history.past[0].beforeTask).toBeUndefined();
+    expect(history.past[0].afterTask).toBeUndefined();
+    const undone = undo(history)!;
+    expect(undone.task).toBeUndefined();
+    expect(redo(undone.history)!.task).toBeUndefined();
+  });
 });
