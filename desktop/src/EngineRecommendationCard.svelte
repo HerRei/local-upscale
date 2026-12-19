@@ -149,6 +149,7 @@
         class="button primary compact"
         type="button"
         disabled={processing}
+        title={processing ? $t('engine.card.busyTitle') : undefined}
         on:click={handleTryAgain}
       >
         {$t('common.tryAgain')}
@@ -169,6 +170,7 @@
         class="button primary compact"
         type="button"
         disabled={processing}
+        title={processing ? $t('engine.card.busyTitle') : undefined}
         on:click={onDownload}
       >
         {$t('common.download')}

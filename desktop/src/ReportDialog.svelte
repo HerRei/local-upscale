@@ -32,9 +32,13 @@
     </details>{/if}
   {#if reportMessage}<p role="status">{reportMessage}</p>{/if}
   <div class="modal-actions">
-    <button class="button" on:click={onClose}>{$t('statusBar.action.cancel')}</button><button
+    <button class="button" type="button" on:click={onClose}>
+      {$t('statusBar.action.cancel')}
+    </button><button
       class="button"
+      type="button"
       disabled={reportLoading}
+      title={reportLoading ? $t('report.preparingDiagnostics') : undefined}
       on:click={onOpenReport}
     >
       {$t('report.openGitHubIssue')}

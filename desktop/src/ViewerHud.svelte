@@ -63,6 +63,7 @@
       type="button"
       aria-label={$t('viewer.hud.zoomOutAria')}
       disabled={zoom <= minZoom}
+      title={zoom <= minZoom ? $t('viewer.hud.zoomMinTitle') : undefined}
       on:click={onZoomOut}
     >
       −
@@ -72,6 +73,7 @@
       type="button"
       aria-label={$t('viewer.hud.zoomInAria')}
       disabled={zoom >= maxZoom}
+      title={zoom >= maxZoom ? $t('viewer.hud.zoomMaxTitle') : undefined}
       on:click={onZoomIn}
     >
       +
@@ -104,6 +106,7 @@
         type="button"
         aria-label={$t('viewer.hud.zoomOutAria')}
         disabled={zoom <= minZoom}
+        title={zoom <= minZoom ? $t('viewer.hud.zoomMinTitle') : undefined}
         on:click={onZoomOut}
       >
         −
@@ -112,6 +115,7 @@
         type="button"
         aria-label={$t('viewer.hud.zoomInAria')}
         disabled={zoom >= maxZoom}
+        title={zoom >= maxZoom ? $t('viewer.hud.zoomMaxTitle') : undefined}
         on:click={onZoomIn}
       >
         +
@@ -123,6 +127,7 @@
           type="button"
           aria-label={$t('viewer.hud.zoomOutAria')}
           disabled={zoom <= minZoom}
+          title={zoom <= minZoom ? $t('viewer.hud.zoomMinTitle') : undefined}
           on:click={onZoomOut}
         >
           −
@@ -134,6 +139,7 @@
           type="button"
           aria-label={$t('viewer.hud.zoomInAria')}
           disabled={zoom >= maxZoom}
+          title={zoom >= maxZoom ? $t('viewer.hud.zoomMaxTitle') : undefined}
           on:click={onZoomIn}
         >
           +

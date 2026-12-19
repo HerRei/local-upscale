@@ -5,6 +5,7 @@
   "app.clearOutputs.title_one": "Diese Ausgabe aus der Liste entfernen?",
   "app.clearOutputs.title_other": "Alle {{count}} Ausgaben aus der Liste entfernen?",
   "benchmark.speeds.colMeasured": "Quelle",
+  "engine.card.busyTitle": "Warte, bis die Verarbeitung abgeschlossen ist.",
   "enhance.panel.content.triggerAria": "Inhalt, {{value}}",
   "enhance.panel.edit.size": "Größe",
   "enhance.panel.edit.sizeOptionsAria": "Größen",
@@ -22,6 +23,9 @@
   "modelLibrary.time.job.thisFrame": "dieser Frame, {{width}} × {{height}}",
   "modelPicker.recommended": "Empfohlen",
   "modelSizes.tip": "Quantisierung speichert dasselbe Modell mit weniger Genauigkeit, dadurch wird es kleiner. Eine kleinere Größe lädt schneller und braucht weniger Speicher, verliert aber etwas feines Detail. Nimm die als „Empfohlen“ markierte Größe; wähle eine größere nur, wenn dieser Computer genug Speicher übrig hat.",
+  "report.preparingDiagnostics": "Diagnosedaten werden vorbereitet …",
+  "viewer.hud.zoomMaxTitle": "Größte Zoomstufe erreicht.",
+  "viewer.hud.zoomMinTitle": "Kleinste Zoomstufe erreicht.",
   "viewer.patch.showOriginalPeekTitle": "Original zeigen (Leertaste) · M halten für einen kurzen Blick",
   "viewer.patch.showResultPeekTitle": "Ergebnis zeigen (Leertaste) · M halten für einen kurzen Blick",
   "viewer.patch.spaceKey": "Leertaste"
