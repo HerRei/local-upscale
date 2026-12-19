@@ -1068,6 +1068,7 @@
   "enhance.panel.model.severalFramesAtOnce": "Several frames at once",
   "enhance.panel.model.tip": "Model that enlarges the picture. Preset picks a starting model for this hardware, and All models… opens the Model library with examples, speeds, and licences.",
   "enhance.panel.model.tryOthers": "Try others on this photo",
+  "enhance.panel.model.tryOthersFrame": "Try others on this frame",
   "enhance.panel.model.unstableShort": "Can add artifacts to sharp pictures and line art.",
   "enhance.panel.model.upscaleHeading": "Upscale model",
   "enhance.panel.model.upscaleOptionsAria": "Upscale model options",

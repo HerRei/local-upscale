@@ -6,6 +6,7 @@
   "enhance.panel.edit.sizeTriggerAria": "Größe, {{value}}",
   "enhance.panel.foot.time": "Zeit",
   "enhance.panel.method.tipVideo": "Pro Bild nutzt schnelle Modelle, die jedes Bild einzeln bearbeiten, mit allen Werkzeugen unter Bewegung und Bereinigen. Neu zeichnen nutzt Modelle, die mehrere Bilder zugleich verarbeiten und Details in Bewegung ruhiger halten.",
+  "enhance.panel.model.tryOthersFrame": "Andere an diesem Frame testen",
   "estimate.time.oldMeasurement": "alte Messung",
   "modelExample.none": "Noch kein Beispielbild.",
   "modelLibrary.edit.hardware.thisMac": "diesen Mac",

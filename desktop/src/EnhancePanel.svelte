@@ -2572,7 +2572,9 @@
                           : undefined}
                       on:click={openUpscaleLibrary}
                     >
-                      {$t('enhance.panel.model.tryOthers')}
+                      {selectedMedia?.kind === 'video'
+                        ? $t('enhance.panel.model.tryOthersFrame')
+                        : $t('enhance.panel.model.tryOthers')}
                     </button>
                   </p>
                 {/if}

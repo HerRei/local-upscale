@@ -1068,6 +1068,7 @@
   "enhance.panel.model.severalFramesAtOnce": "Short metadata tag on temporal multi-frame video models.",
   "enhance.panel.model.tip": "Help tooltip for the Upscale Model row.",
   "enhance.panel.model.tryOthers": "Link below the Upscale model row to compare other models on the open photo.",
+  "enhance.panel.model.tryOthersFrame": "Link below the Upscale model row, shown instead of 'Try others on this photo' when a video is open: compares other models on one frame of the video.",
   "enhance.panel.model.unstableShort": "Short warning fragment on upscaler architectures that may produce artifacts on sharp line art.",
   "enhance.panel.model.upscaleHeading": "Popover heading and accessible menu name for the Upscale model picker.",
   "enhance.panel.model.upscaleOptionsAria": "Accessible label for the Upscale model popover.",

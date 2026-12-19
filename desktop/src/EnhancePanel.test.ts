@@ -381,6 +381,37 @@ describe('EnhancePanel', () => {
     expect(screen.queryByText('Locked while running')).toBeNull();
   });
 
+  it('a video says Try others on this frame, a photo on this photo (GUI round 2, #7)', () => {
+    const video = makeView({}, { task: 'video', content: 'photo' });
+    const clip: MediaItem = {
+      ...video.view.selectedMedia!,
+      kind: 'video',
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+    };
+    const panel = (view: EnhancePanelView) => ({
+      props: {
+        view,
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    render(EnhancePanel, panel({ ...video.view, selectedMedia: clip }));
+    let upscale = screen.getByRole('region', { name: 'Upscale' });
+    expect(within(upscale).getByRole('button', { name: 'Try others on this frame' })).toBeTruthy();
+    expect(within(upscale).queryByRole('button', { name: /this photo/ })).toBeNull();
+
+    cleanup();
+    render(EnhancePanel, panel(makeView().view));
+    upscale = screen.getByRole('region', { name: 'Upscale' });
+    expect(within(upscale).getByRole('button', { name: 'Try others on this photo' })).toBeTruthy();
+    expect(within(upscale).queryByRole('button', { name: /this frame/ })).toBeNull();
+  });
+
   it('uses shared ModelPicker at Upscale, keeps "Try others on this photo", and blocks stand-ins by pointer and keyboard', async () => {
     const user = userEvent.setup();
     const { view } = makeView({}, { task: 'upscale', content: 'illustration' });
