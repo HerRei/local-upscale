@@ -40,6 +40,9 @@ from localsr.core.image_formats import (
     require_dng_source,
     require_ordinary_source,
 )
+from localsr.core.image_formats import (
+    oriented_pillow_size as _oriented_pillow_size,
+)
 from localsr.core.image_io_16bit import (
     apply_exif_orientation,
     read_png_16,
@@ -660,25 +663,6 @@ def load_preview_probe(
         probed["height"],
         probed["frame_count"],
     )
-
-
-def _oriented_pillow_size(image: Image.Image, orientation: int) -> tuple[int, int]:
-    """Oriented ``(width, height)`` of an opened Pillow image without double-swapping TIFFs.
-
-    Pillow's ``TiffImageFile._setup`` already swaps ``image.size`` when TIFF IFD0 tag 274
-    is in ``(5, 6, 7, 8)``; other formats keep stored dimensions until ``exif_transpose``.
-    """
-    width, height = image.size
-    if orientation in (5, 6, 7, 8):
-        already_swapped = image.format == "TIFF" and getattr(image, "tag_v2", {}).get(274) in (
-            5,
-            6,
-            7,
-            8,
-        )
-        if not already_swapped:
-            width, height = height, width
-    return width, height
 
 
 def source_size(path: str) -> tuple[int, int]:

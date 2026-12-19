@@ -2,6 +2,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from typing import Any
 
 PILLOW_INPUT_FORMATS = ("JPEG", "PNG", "WEBP", "TIFF", "AVIF", "GIF", "JPEG2000", "BMP")
 
@@ -143,3 +144,22 @@ def require_ordinary_source(path: str | os.PathLike) -> None:
             f"{Path(path).name} is a pipe, device or socket, not a file. "
             "LocalSR reads only ordinary files."
         )
+
+
+def oriented_pillow_size(image: Any, orientation: int) -> tuple[int, int]:
+    """Oriented ``(width, height)`` of an opened Pillow image without double-swapping TIFFs.
+
+    Pillow's ``TiffImageFile._setup`` already swaps ``image.size`` when TIFF IFD0 tag 274
+    is in ``(5, 6, 7, 8)``; other formats keep stored dimensions until ``exif_transpose``.
+    """
+    width, height = image.size
+    if orientation in (5, 6, 7, 8):
+        already_swapped = image.format == "TIFF" and getattr(image, "tag_v2", {}).get(274) in (
+            5,
+            6,
+            7,
+            8,
+        )
+        if not already_swapped:
+            width, height = height, width
+    return width, height

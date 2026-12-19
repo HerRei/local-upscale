@@ -15,7 +15,7 @@ from pathlib import Path
 
 import av
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .image_io_16bit import (
     apply_exif_orientation,
@@ -136,7 +136,7 @@ def read_frame(path: Path) -> np.ndarray:
     try:
         with Image.open(path) as image:
             require_pixel_budget(*image.size)
-            orientation = image.getexif().get(274, 1)
+            orientation = int(image.getexif().get(274, 1) or 1)
             pixels = None
             if image.format == "PNG":
                 decoded = read_png_16(path)
@@ -151,7 +151,10 @@ def read_frame(path: Path) -> np.ndarray:
             else:
                 raise ValueError("Expected a PNG or TIFF image.")
             if pixels is None:
-                pixels = np.asarray(image.convert("RGB"))
+                # Pillow's TIFF decoder applies tag 274 during load and clears it, so
+                # exif_transpose orients PNGs once without double-rotating 8-bit TIFFs.
+                oriented = ImageOps.exif_transpose(image)
+                return np.asarray(oriented.convert("RGB"))
             if pixels.ndim == 2:
                 pixels = np.repeat(pixels[..., None], 3, axis=2)
             elif pixels.shape[2] < 3:

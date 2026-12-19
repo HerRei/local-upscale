@@ -64,6 +64,7 @@ from localsr.core.image_formats import (
     is_raw_input,
     is_system_decoded,
     is_video_input,
+    oriented_pillow_size,
     require_ordinary_source,
 )
 from localsr.core.pixel_budget import TOO_LARGE_MESSAGE, require_pixel_budget
@@ -451,7 +452,7 @@ def _open(path: str, stop: Callable[[], None]) -> _Photo:
             orientation, iso = 1, None
         if orientation not in range(1, 9):
             orientation = 1
-        shown_w, shown_h = measures.oriented_size(width, height, orientation)
+        shown_w, shown_h = oriented_pillow_size(image, orientation)
         if min(shown_w, shown_h) < MIN_SIDE:
             raise DiagnosisUnsupported(
                 "unsupported", f"Pictures smaller than {MIN_SIDE} pixels are not checked."
@@ -463,6 +464,15 @@ def _open(path: str, stop: Callable[[], None]) -> _Photo:
             raise DiagnosisUnsupported("unsupported", TOO_LARGE_MESSAGE) from error
         except (OSError, SyntaxError, ValueError, EOFError) as error:
             raise DiagnosisUnsupported("unreadable", _unreadable_message(path)) from error
+        # Pillow's TIFF decoder applies tag 274 in place during load() and clears it from EXIF;
+        # re-read orientation so _maps, _view_rgb and _cut never apply it a second time.
+        try:
+            orientation = int(image.getexif().get(274, 1) or 1)
+        except (OSError, SyntaxError, TypeError, ValueError):
+            orientation = 1
+        if orientation not in range(1, 9):
+            orientation = 1
+        shown_w, shown_h = measures.oriented_size(*image.size, orientation)
     stop()
     return _Photo(image, orientation, shown_w, shown_h, identity, iso, quality, profile)
 
