@@ -90,6 +90,8 @@ export function translateRuntimeTitle(title: string, tr: Translator = translate)
       return tr('statusBar.processing');
     case 'Engine incompatible':
       return tr('statusBar.status.engineIncompatible');
+    case 'Benchmark preparing':
+      return tr('statusBar.status.benchmarkPreparing');
     case 'Benchmark running':
       return tr('statusBar.status.benchmarkRunning');
     case 'Benchmark complete':

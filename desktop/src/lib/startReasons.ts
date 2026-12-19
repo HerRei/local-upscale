@@ -168,7 +168,7 @@ export function hardwareHint(
         ? null
         : { text: cudaUnavailableReason, downloads: false }
       : settings.device_id === 'cpu' && Boolean(settings.task) && settings.task !== 'edit'
-        ? cpuHint(snapshot.capabilities, platform, snapshot.build)
+        ? cpuHint(snapshot.capabilities, platform, snapshot.build, tr)
         : null
     : null;
 }

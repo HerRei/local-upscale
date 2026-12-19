@@ -24,6 +24,7 @@
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
   import { activeLocale, formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
+  import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
   import { buildNativeStrings } from './lib/i18n/nativeStrings';
   import { createThemeController } from './lib/theme';
 
@@ -3136,10 +3137,11 @@
   $: savingShown =
     (Boolean(activeSavingEntry) && savingShownIds.has(snapshot.runtime.active_job_id)) ||
     bootLegacySaving;
+  $: localizedRuntimeDetail = benchmarkRuntimeDetail(snapshot.runtime, $t);
   $: runningStatusDetail =
     saving || !showProgressNumbers
-      ? stripEtaDetail(snapshot.runtime.status_detail)
-      : withEta(snapshot.runtime.status_detail, shownEta.job);
+      ? stripEtaDetail(localizedRuntimeDetail)
+      : withEta(localizedRuntimeDetail, shownEta.job);
   $: if ((snapshot.runtime.active_job_id || activeDownloads.length > 0) && !etaTimer) {
     etaTimer = setInterval(() => (etaSecond += 1), 1000);
   } else if (!snapshot.runtime.active_job_id && activeDownloads.length === 0 && etaTimer) {
