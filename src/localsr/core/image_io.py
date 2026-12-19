@@ -268,20 +268,82 @@ def _float_grey_to_16_bit(
     return wide, scale
 
 
-def _is_float_tiff(source: str | Path | bytes) -> bool:
-    """Whether a file Pillow cannot identify is a TIFF with floating-point samples."""
+def _sample_format_values(raw_format: Any) -> tuple[int, ...]:
+    if raw_format is None:
+        return ()
+    if isinstance(raw_format, tuple):
+        return tuple(int(v) for v in raw_format if isinstance(v, int))
+    if isinstance(raw_format, int):
+        return (raw_format,)
+    return ()
+
+
+def _tiff_sample_formats(source: str | Path | bytes) -> tuple[int, ...]:
+    """SampleFormat (tag 339) values from the first IFD of a classic TIFF, or empty."""
     try:
         cm = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
         with cm as file:
             header = file.read(8)
             if header[:4] not in (b"II*\x00", b"MM\x00*"):
-                return False
+                return ()
             directory = TiffImagePlugin.ImageFileDirectory_v2(header)
             file.seek(directory.next)
             directory.load(file)
-        return 3 in tuple(directory.get(339) or ())  # SampleFormat: IEEE floating point
+        return _sample_format_values(directory.get(339))
     except (OSError, SyntaxError, ValueError, TypeError, EOFError):
+        return ()
+
+
+def _is_float_tiff(source: str | Path | bytes) -> bool:
+    """Whether a file Pillow cannot identify is a TIFF with floating-point samples."""
+    return 3 in _tiff_sample_formats(source)  # SampleFormat: IEEE floating point
+
+
+def _is_signed_tiff(source: str | Path | bytes) -> bool:
+    """Whether a file Pillow cannot identify is a TIFF with signed integer samples."""
+    return 2 in _tiff_sample_formats(source)  # SampleFormat: signed integer
+
+
+def _needs_tifffile_8bit_decode(
+    metadata_img: Image.Image,
+    *,
+    path: str,
+    orientation: int,
+    raw_bits: Any,
+    sample_bits: int,
+) -> bool:
+    """Whether an 8-bit/preview TIFF load must bypass Pillow's pixel decoder."""
+    if metadata_img.format != "TIFF" or metadata_img.mode == "F" or is_system_decoded(path):
         return False
+    tags = getattr(metadata_img, "tag_v2", {})
+    photometric = tags.get(262)
+    if metadata_img.mode == "CMYK" or photometric not in (None, 0, 1, 2):
+        return False
+    has_wide_samples = (isinstance(raw_bits, int) and raw_bits > 8) or (
+        isinstance(raw_bits, tuple) and any(b > 8 for b in raw_bits)
+    )
+    if not has_wide_samples:
+        return False
+    if metadata_img.mode.startswith("I;16") and orientation in (5, 6, 7, 8):
+        return True
+    if tags.get(284) == 2:
+        # Pillow misreads wide planar-separate TIFFs (garbling RGB bytes or failing on alpha).
+        return True
+    if sample_bits > 16:
+        # Pillow opens unsigned 32-bit grayscale TIFFs as signed int32 ("I"), wrapping >= 2^31.
+        return True
+    return False
+
+
+def _uint16_array_to_pillow(arr: np.ndarray) -> Image.Image:
+    """Convert a uint16 array from read_tiff_16 into a Pillow image for the 8-bit path."""
+    if arr.ndim == 2:
+        return Image.fromarray(arr)
+    narrowed = np.clip(np.rint(arr.astype(np.float64) * (255.0 / 65535.0)), 0, 255).astype(np.uint8)
+    mode = {2: "LA", 3: "RGB", 4: "RGBA"}.get(arr.shape[2])
+    if mode is None:
+        raise OSError("Unsupported TIFF channel layout.")
+    return Image.fromarray(narrowed, mode=mode)
 
 
 @lru_cache(maxsize=1)
@@ -1334,12 +1396,18 @@ class ImageManager:
             raise ValueError(TOO_LARGE_MESSAGE) from error
         except (OSError, SyntaxError, ValueError) as error:
             if not is_raw:
-                float_source: str | bytes = verified_bytes if verified_bytes is not None else path
-                if isinstance(error, UnidentifiedImageError) and _is_float_tiff(float_source):
-                    raise UnreadableImageError(
-                        f"{Path(path).name} is a floating-point colour TIFF, which LocalSR cannot "
-                        "read. Save an 8-bit or 16-bit copy and add that instead."
-                    ) from error
+                tiff_source: str | bytes = verified_bytes if verified_bytes is not None else path
+                if isinstance(error, UnidentifiedImageError):
+                    if _is_float_tiff(tiff_source):
+                        raise UnreadableImageError(
+                            f"{Path(path).name} is a floating-point colour TIFF, which LocalSR cannot "
+                            "read. Save an 8-bit or 16-bit copy and add that instead."
+                        ) from error
+                    if _is_signed_tiff(tiff_source):
+                        raise UnreadableImageError(
+                            f"{Path(path).name} uses signed integer TIFF samples, which LocalSR cannot "
+                            "read. Save an unsigned 8-bit or 16-bit copy and add that instead."
+                        ) from error
                 raise
             # Pillow reads DNG's TIFF structure but not most other RAW containers;
             # their pixels still come from LibRaw below.
@@ -1410,13 +1478,24 @@ class ImageManager:
                 else:
                     safe_exif.pop(tag, None)
 
+        if (
+            not is_raw
+            and metadata_img is not None
+            and metadata_img.format == "TIFF"
+            and 2 in _sample_format_values(getattr(metadata_img, "tag_v2", {}).get(339))
+        ):
+            raise UnreadableImageError(
+                f"{Path(path).name} uses signed integer TIFF samples, which LocalSR cannot "
+                "read. Save an unsigned 8-bit or 16-bit copy and add that instead."
+            )
+
         sample_bits = 16
         raw_bits = (
             getattr(metadata_img, "tag_v2", {}).get(258) if metadata_img is not None else None
         )
         if raw_bits is not None:
             bits = raw_bits[0] if isinstance(raw_bits, tuple) and len(raw_bits) >= 1 else raw_bits
-            if isinstance(bits, int) and 8 < bits <= 16:
+            if isinstance(bits, int) and 8 < bits <= 32:
                 sample_bits = bits
 
         if bit_depth == 16:
@@ -1460,18 +1539,19 @@ class ImageManager:
                     max(1, round(metadata_img.height * scale)),
                 )
                 metadata_img.draft("RGB", target)
-            if (
-                metadata_img.format == "TIFF"
-                and metadata_img.mode.startswith("I;16")
-                and orientation in (5, 6, 7, 8)
-                and not is_system_decoded(path)
+            if _needs_tifffile_8bit_decode(
+                metadata_img,
+                path=path,
+                orientation=orientation,
+                raw_bits=raw_bits,
+                sample_bits=sample_bits,
             ):
-                # Pillow's wide TIFF transpose swaps the already-swapped axes
-                # again; use the stored samples and apply the tag once.
+                # Bypass Pillow for rotated 16-bit TIFFs, wide planar-separate TIFFs,
+                # and unsigned >16-bit TIFFs (which Pillow misinterprets as signed int32).
                 wide = read_tiff_16(
                     verified_bytes if verified_bytes is not None else path, sample_bits=sample_bits
                 )
-                img = Image.fromarray(apply_exif_orientation(wide, orientation))
+                img = _uint16_array_to_pillow(apply_exif_orientation(wide, orientation))
                 img.info.update(metadata_img.info)
                 sample_bits = 16
                 is_miniswhite_tiff = False  # read_tiff_16 has already inverted it
@@ -1492,6 +1572,13 @@ class ImageManager:
                 img, float_range = _float_grey_to_16_bit(
                     img, in_strips=preview_dimension is not None or as_pixels
                 )
+                sample_bits = 16
+                if is_miniswhite_tiff:
+                    inverted = np.uint16(65535) - np.asarray(img, dtype=np.uint16)
+                    inv_img = Image.fromarray(inverted)
+                    inv_img.info.update(img.info)
+                    img = inv_img
+                    is_miniswhite_tiff = False
                 if float_range is not None:
                     self.notes.append(
                         f"{Path(path).name} holds floating-point values up to "
@@ -1771,6 +1858,9 @@ class ImageManager:
             transposed = ImageOps.exif_transpose(metadata_img)
             self.original_mode = transposed.mode
             grey_source = True
+            is_miniswhite_tiff = (
+                metadata_img.format == "TIFF" and getattr(metadata_img, "tag_v2", {}).get(262) == 0
+            )
             if transposed.mode == "F":
                 wide, float_range = _float_grey_to_16_bit(transposed)
                 if float_range is not None:
@@ -1778,7 +1868,10 @@ class ImageManager:
                         f"{Path(path).name} holds floating-point values up to "
                         f"{float_range}; they were read as a range from 0 to {float_range}."
                     )
-                arr_float = np.asarray(wide, dtype=np.float32) / 65535.0
+                wide_arr = np.asarray(wide, dtype=np.uint16)
+                if is_miniswhite_tiff:
+                    wide_arr = np.uint16(65535) - wide_arr
+                arr_float = wide_arr.astype(np.float32) / 65535.0
             else:
                 values = np.asarray(transposed).astype(np.float64)
                 maximum = (1 << sample_bits) - 1

@@ -202,10 +202,24 @@ def test_every_supported_grey_mode_loads_as_neutral_rgb(tmp_path, mode):
         image = Image.fromarray(pixels, mode)
     elif mode == "I;16":
         image = Image.fromarray(np.array([[0, 8192, 32768, 65535]] * 2, dtype=np.uint16))
+        path = tmp_path / "grey-I-16.tiff"
+        image.save(path)
     else:
-        image = Image.fromarray(np.array([[0, 32, 96, 255]] * 2, dtype=np.int32), mode)
-    path = tmp_path / f"grey-{mode.replace(';', '-')}.tiff"
-    image.save(path)
+        import tifffile
+
+        # Pillow writes mode "I" as signed SampleFormat=2 TIFF, which LocalSR rejects;
+        # write a supported unsigned 32-bit TIFF that Pillow still opens in mode "I".
+        path = tmp_path / "grey-I.tiff"
+        tifffile.imwrite(
+            path,
+            np.array([[0, 1 << 30, 1 << 31, (1 << 32) - 1]] * 2, dtype=np.uint32),
+            photometric="minisblack",
+        )
+        with Image.open(path) as opened:
+            assert opened.mode == "I"
+    if mode not in ("I;16", "I"):
+        path = tmp_path / f"grey-{mode.replace(';', '-')}.tiff"
+        image.save(path)
     loaded = ImageManager().load(str(path))
     pixels = loaded["tensor"].numpy()
     np.testing.assert_array_equal(pixels[0], pixels[1])

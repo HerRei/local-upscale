@@ -35,7 +35,11 @@ def open_result_image(path, *, fits_stretch="auto"):
         return open_dng_result(path)
     from PIL import Image
 
-    return Image.open(path, formats=PILLOW_INPUT_FORMATS)
+    opened = Image.open(path, formats=PILLOW_INPUT_FORMATS)
+    if _is_signed_tiff_image(opened):
+        opened.close()
+        raise OSError("Signed integer TIFF is not supported.")
+    return opened
 
 
 def expand_keyed_png(opened, path):
@@ -64,28 +68,66 @@ def _is_dng(path):
     return str(path).lower().endswith(".dng")
 
 
+def _is_signed_tiff_image(image):
+    if image.format != "TIFF":
+        return False
+    raw_format = getattr(image, "tag_v2", {}).get(339)
+    if isinstance(raw_format, tuple):
+        return 2 in raw_format
+    return raw_format == 2
+
+
 def wide_grey_parameters(image):
     """Sample depth and polarity for a Pillow wide-greyscale image."""
     tags = getattr(image, "tag_v2", {})
     bits = tags.get(258, 16)
     if isinstance(bits, tuple):
         bits = bits[0]
-    return bits if isinstance(bits, int) and 8 < bits <= 16 else 16, tags.get(262) == 0
+    return bits if isinstance(bits, int) and 8 < bits <= 32 else 16, tags.get(262) == 0
+
+
+def _needs_tifffile_display(image):
+    if image.format != "TIFF" or image.mode == "F":
+        return False
+    tags = getattr(image, "tag_v2", {})
+    photometric = tags.get(262)
+    if image.mode == "CMYK" or photometric not in (None, 0, 1, 2):
+        return False
+    raw_bits = tags.get(258)
+    has_wide = (isinstance(raw_bits, int) and raw_bits > 8) or (
+        isinstance(raw_bits, tuple) and any(isinstance(b, int) and b > 8 for b in raw_bits)
+    )
+    if not has_wide:
+        return False
+    orientation = int(image.getexif().get(274, 1) or 1)
+    if image.mode.startswith("I;16") and orientation in (5, 6, 7, 8):
+        return True
+    if tags.get(284) == 2:
+        return True
+    bits, _ = wide_grey_parameters(image)
+    return bits > 16
 
 
 def orient_for_display(image, path):
-    """Orient a picture, including Pillow's wide-TIFF axis-swap edge case."""
+    """Orient a picture, including Pillow's wide-TIFF decode edge cases."""
     from PIL import Image, ImageOps
 
     orientation = int(image.getexif().get(274, 1) or 1)
-    if image.format == "TIFF" and image.mode.startswith("I;16") and orientation in (5, 6, 7, 8):
+    if _needs_tifffile_display(image):
         import numpy as np
 
         from localsr.core.image_io_16bit import apply_exif_orientation, read_tiff_16
 
         bits, _ = wide_grey_parameters(image)
         pixels = apply_exif_orientation(read_tiff_16(path, sample_bits=bits), orientation)
-        result = Image.fromarray(np.rint(pixels.astype(np.float32) / 257).astype(np.uint8))
+        narrowed = np.clip(np.rint(pixels.astype(np.float64) * (255.0 / 65535.0)), 0, 255).astype(
+            np.uint8
+        )
+        if narrowed.ndim == 2:
+            result = Image.fromarray(narrowed)
+        else:
+            mode = {2: "LA", 3: "RGB", 4: "RGBA"}[narrowed.shape[2]]
+            result = Image.fromarray(narrowed, mode=mode)
         if image.info.get("icc_profile"):
             result.info["icc_profile"] = image.info["icc_profile"]
         return result
@@ -100,19 +142,24 @@ def display_wide_grey(image, bits=16, miniswhite=False, peak=None):
     from PIL import Image
 
     pixels = np.asarray(image)
-    peak = float(pixels.max()) if peak is None else peak
+    if image.mode == "I" and bits > 16 and pixels.dtype == np.int32:
+        pixels = pixels.view(np.uint32)
+        peak = float(pixels.max())
+    else:
+        peak = float(pixels.max()) if peak is None else peak
     if image.mode == "F":
         maximum = 1 if peak <= 1.001 else 255 if peak <= 255.001 else 65535
-    elif image.mode == "I" and peak <= 255:
+    elif image.mode == "I" and bits <= 16 and peak <= 255:
         maximum = 255
     else:
         maximum = (1 << bits) - 1
     result = np.empty(pixels.shape, dtype=np.uint8)
+    work_dtype = np.float64 if bits > 16 else np.float32
     for top in range(0, pixels.shape[0], 256):
-        values = pixels[top : top + 256].astype(np.float32)
+        values = pixels[top : top + 256].astype(work_dtype)
         if miniswhite:
             values = maximum - values
-        result[top : top + 256] = np.clip(np.rint(values * (255 / maximum)), 0, 255).astype(
+        result[top : top + 256] = np.clip(np.rint(values * (255.0 / maximum)), 0, 255).astype(
             np.uint8
         )
     narrowed = Image.fromarray(result)
@@ -188,7 +235,9 @@ def render_result_preview(data):
             # Expand PNG colour-key transparency before resizing or conversion;
             # otherwise interpolation or an ICC transform changes the key pixels.
             image = expand_keyed_png(opened, path)
-            if image.mode in ("I", "I;16", "I;16L", "I;16B", "I;16N", "F"):
+            if _needs_tifffile_display(opened):
+                image = orient_for_display(opened, path)
+            elif image.mode in ("I", "I;16", "I;16L", "I;16B", "I;16N", "F"):
                 bits, miniswhite = wide_grey_parameters(opened)
                 image = display_wide_grey(orient_for_display(image, path), bits, miniswhite)
             if image.mode in ("1", "L", "RGB") and "transparency" in image.info:

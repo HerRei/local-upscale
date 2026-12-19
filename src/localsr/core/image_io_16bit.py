@@ -246,22 +246,44 @@ def write_png_16(
         _emit(file)
 
 
-def read_tiff_16(source: str | Path | bytes, sample_bits: int = 16) -> np.ndarray:
-    """Read the first page of a high-bit-depth integer TIFF via tifffile as uint16."""
+def read_tiff_16(source: str | Path | bytes, sample_bits: int | None = None) -> np.ndarray:
+    """Read the first page of a high-bit-depth unsigned integer TIFF via tifffile as uint16."""
     tiff_input = io.BytesIO(source) if isinstance(source, bytes) else source
     with tifffile.TiffFile(tiff_input) as tf:
         page = tf.pages[0]
-        arr = page.asarray()
         photometric = int(page.photometric)
+        planarconfig = int(page.planarconfig)
+        sampleformat = int(page.sampleformat)
+        page_bits = int(page.bitspersample)
         extrasamples = tuple(int(v) for v in (page.extrasamples or ()))
+        if sampleformat == 3:
+            raise OSError("Floating-point colour TIFF is not supported.")
+        if sampleformat == 2:
+            raise OSError("Signed integer TIFF is not supported.")
+        if sampleformat != 1:
+            raise OSError(f"Unsupported TIFF sample format: {sampleformat}.")
+        arr = page.asarray()
+    if arr.ndim == 3 and planarconfig == 2:
+        arr = np.ascontiguousarray(np.moveaxis(arr, 0, -1))
     if arr.ndim == 3 and arr.shape[2] == 1:
         arr = arr[:, :, 0]
     if arr.ndim not in (2, 3) or (arr.ndim == 3 and arr.shape[2] not in (2, 3, 4)):
         raise OSError("Unsupported TIFF channel layout.")
     if np.issubdtype(arr.dtype, np.floating):
         raise OSError("Floating-point colour TIFF is not supported.")
-    if arr.dtype != np.uint16 or sample_bits < 16:
-        max_val = float((1 << max(1, min(16, sample_bits))) - 1)
+    if np.issubdtype(arr.dtype, np.signedinteger):
+        raise OSError("Signed integer TIFF is not supported.")
+    if not np.issubdtype(arr.dtype, np.unsignedinteger):
+        raise OSError(f"Unsupported TIFF sample dtype: {arr.dtype}.")
+    effective_bits = (
+        page_bits
+        if sample_bits is None
+        else (max(sample_bits, page_bits) if page_bits > 16 else sample_bits)
+    )
+    if effective_bits < 1 or effective_bits > 32:
+        raise OSError(f"Unsupported TIFF bit depth: {effective_bits}.")
+    if arr.dtype != np.uint16 or effective_bits != 16:
+        max_val = float((1 << effective_bits) - 1)
         scaled = np.clip(np.rint(arr.astype(np.float64) * (65535.0 / max_val)), 0, 65535)
         arr = scaled.astype(np.uint16)
     if photometric == 0:
