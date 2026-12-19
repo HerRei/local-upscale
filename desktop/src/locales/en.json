@@ -1312,6 +1312,7 @@
   "estimate.time.staleVersionTitle": "Measured on {{date}}, before an update. Improve estimate measures it again.",
   "estimate.time.thisComputer": "this computer",
   "estimate.time.thisDevice": "this device",
+  "estimate.time.upTo": "up to {{duration}}",
   "ffmpeg.action.choose": "Choose FFmpeg…",
   "ffmpeg.action.find": "I installed it, find FFmpeg",
   "ffmpeg.action.install": "Install FFmpeg…",

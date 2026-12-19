@@ -161,6 +161,7 @@ export function timeText(
   const rough = estimate.source === 'catalog';
   const underOneShort = tr('modelLibrary.duration.underOneSecondShort');
   let figure = duration(Math.max(estimate.seconds, 0.1), frames, tr);
+  let isUpperBound = false;
   if (
     rough &&
     Number.isFinite(estimate.low) &&
@@ -171,7 +172,10 @@ export function timeText(
     const low = duration(roundedBound(estimate.low, 'down', frames), frames, tr);
     const high = duration(roundedBound(estimate.high, 'up', frames), frames, tr);
     if (low === high) figure = low;
-    else {
+    else if (low === underOneShort) {
+      figure = tr('estimate.time.upTo', { duration: high });
+      isUpperBound = true;
+    } else {
       const lowMatch = /^(\d+(?:\.\d+)?) (s|min|h)$/.exec(low);
       const highMatch = /^(\d+(?:\.\d+)?) (s|min|h)$/.exec(high);
       figure =
@@ -180,8 +184,8 @@ export function timeText(
           : tr('estimate.time.range', { low, high });
     }
   }
-  const isUnder = figure === underOneShort;
-  const baseText = isUnder
+  const hasQualifier = isUpperBound || figure === underOneShort;
+  const baseText = hasQualifier
     ? figure
     : options.form === 'line'
       ? tr('estimate.time.about', { duration: figure })
@@ -275,7 +279,9 @@ export function timeText(
   }
   const spokenLabel = label || (estimate.source === 'job' ? tr('estimate.time.fromYourJobs') : '');
   const spokenFigure = spokenDuration(figure, underOneShort, tr);
-  const spokenCore = isUnder ? spokenFigure : tr('estimate.time.about', { duration: spokenFigure });
+  const spokenCore = hasQualifier
+    ? spokenFigure
+    : tr('estimate.time.about', { duration: spokenFigure });
   const plainSpoken = hasCount
     ? tr('estimate.time.forCount', {
         duration: spokenCore,

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetLocaleForTests, setLocalePreference } from './i18n';
 import { isOldMeasurement, timeText } from './timeText';
 import type { Estimate } from './types';
 
@@ -28,6 +29,29 @@ describe('timeText', () => {
     expect(text.title).toContain('A rough estimate for Apple M1 Pro class.');
     expect(text.spoken).toBe('about 2 to 8 minutes, rough estimate');
   });
+  it.each([
+    ['en', 'up to 3 s', 'up to 3 seconds', 'rough estimate', 'about under'],
+    ['de', 'bis 3 s', 'bis 3 Sekunden', 'grobe Schätzung', 'etwa unter'],
+  ] as const)(
+    'uses an upper bound for a subsecond range in %s',
+    (locale, short, spoken, label, bad) => {
+      setLocalePreference(locale);
+      try {
+        for (const form of ['line', 'cell'] as const) {
+          const text = timeText(estimate({ seconds: 1.5, low: 0.4, high: 3 }), { form });
+          expect(text.text).toBe(short);
+          expect(text.bareText).toBe(short);
+          expect(text.label).toBe(label);
+          expect(text.spoken).toBe(`${spoken}, ${label}`);
+          expect(text.plainSpoken).toBe(spoken);
+          expect(text.text).not.toContain(bad);
+          expect(text.spoken).not.toContain(bad);
+        }
+      } finally {
+        resetLocaleForTests();
+      }
+    },
+  );
   it('uses the old host number as a job estimate', () => {
     expect(timeText(240, { form: 'cell' })).toMatchObject({ text: '≈ 4 min', label: '' });
   });
@@ -172,6 +196,10 @@ describe('timeText', () => {
     expect(
       timeText(estimate({ seconds: 0.4, source: 'probe' }), { form: 'cell', frames: true }).text,
     ).toBe('≈ 0.4 s');
+    expect(timeText(estimate({ seconds: 1.5, low: 1, high: 3 })).text).toBe('about 1 to 3 s');
+    expect(
+      timeText(estimate({ seconds: 1.5, low: 0.4, high: 3 }), { form: 'cell', frames: true }).text,
+    ).toBe('≈ 0.4 to 3 s');
     expect(timeText(estimate({ low: 121, high: 440 }), { form: 'line' }).text).toBe(
       'about 2 to 8 min',
     );

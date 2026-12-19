@@ -1312,6 +1312,7 @@
   "estimate.time.staleVersionTitle": "Tooltip when a measurement predates a LocalSR/engine update.",
   "estimate.time.thisComputer": "Fallback computer phrase in rough/shared time estimate tooltips.",
   "estimate.time.thisDevice": "Fallback device phrase in time estimate tooltips and speed-probe errors.",
+  "estimate.time.upTo": "Upper bound for a rough duration range starting below one second (e.g. 'up to 3 s' or 'up to 3 seconds').",
   "ffmpeg.action.choose": "Button in the FFmpeg notice to pick an existing FFmpeg binary on disk.",
   "ffmpeg.action.find": "Button in the FFmpeg notice to re-scan for a newly installed FFmpeg binary.",
   "ffmpeg.action.install": "Primary button in the FFmpeg notice (browser/web build) that opens the FFmpeg download page.",

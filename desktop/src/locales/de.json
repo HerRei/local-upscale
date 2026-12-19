@@ -1312,6 +1312,7 @@
   "estimate.time.staleVersionTitle": "Gemessen ({{date}}), vor einem Update. „Schätzung verbessern“ misst erneut.",
   "estimate.time.thisComputer": "diesen Computer",
   "estimate.time.thisDevice": "diesem Gerät",
+  "estimate.time.upTo": "bis {{duration}}",
   "ffmpeg.action.choose": "FFmpeg wählen…",
   "ffmpeg.action.find": "Ist installiert, FFmpeg suchen",
   "ffmpeg.action.install": "FFmpeg installieren…",
