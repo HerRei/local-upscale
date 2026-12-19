@@ -9,7 +9,16 @@ from pathlib import Path
 
 import pytest
 from leaderboard_support import helpers as _helpers
-from leaderboard_support.helpers import SAMPLE, call, lb, make
+from leaderboard_support.helpers import (
+    SAMPLE,
+    V31_SAMPLE,
+    call,
+    lb,
+    make,
+    recompute_v4,
+    v4_part_score,
+    windows_pc,
+)
 
 # The shared fixtures, registered for this module.
 sample = _helpers.sample
@@ -19,30 +28,30 @@ served = _helpers.served
 
 
 def test_round_trip_of_the_apps_submission_is_accepted(sample):
-    assert lb.validate(sample)["scores"]["overall"] == 1058
+    validated = lb.validate(sample)
+    assert (
+        validated["scores"]
+        == sample["scores"]
+        == {
+            "overall": 1003,
+            "cpu": 153,
+            "gpu": 779,
+            "npu": 1003,
+        }
+    )
 
 
 def test_sample_is_consistent_with_the_clients_formulas(sample):
     for w in sample["workloads"]:
-        assert w["score"] == lb.task_score(w["preset"], w["seconds_per_input_mp"])
-    assert lb._bucket_score(sample["workloads"])[0] == 1058
+        assert w["score"] == lb.part_score(w["preset"], w["seconds_per_input_mp"])
+    assert lb.overall_score(sample["workloads"]) == 1003
+    assert lb.bucket_score(sample["workloads"], "cpu") == 153
+    assert lb.bucket_score(sample["workloads"], "gpu") == 779
+    assert lb.bucket_score(sample["workloads"], "npu") == 1003
     assert (
-        lb.group_key(sample) == "apple m1 pro|apple m1 pro|apple neural engine|16|u|macos|standard"
+        lb.group_key(sample)
+        == "apple m1 pro|apple m1 pro|metal|apple neural engine|16|u|macos|standard|localsr-benchmark-v4"
     )
-
-
-def test_calibrated_version_accepts_its_own_scores_and_schema_two(sample):
-    sample["schema_version"] = 2
-    sample["benchmark_version"] = "localsr-benchmark-v3.1"
-    sample["model_speeds"] = []
-    refs = {"quick": 0.3591, "best": 6.3049, "cleanup": 0.047743}
-    for row in sample["workloads"]:
-        row["score"] = round(1000 * refs[row["preset"]] / row["seconds_per_input_mp"])
-    for bucket in ("cpu", "gpu", "npu"):
-        sample["scores"][bucket] = lb._bucket_score(sample["workloads"], bucket)[0]
-    sample["scores"]["overall"] = lb._bucket_score(sample["workloads"])[0]
-    assert lb.validate(sample)["model_speeds"] == []
-    assert lb.group_key(sample) != lb.group_key(SAMPLE)
 
 
 def test_server_page_uses_the_same_fixed_reference_sentence_as_the_app():
@@ -71,8 +80,9 @@ def npu_score_without_npu_work():
     """Consistent in every other way: the NPU workload is gone, its bucket score is kept."""
     s = copy.deepcopy(SAMPLE)
     s["workloads"] = [w for w in s["workloads"] if w["device_type"] != "coreml"]
-    s["scores"]["overall"] = lb._bucket_score(s["workloads"])[0]
-    lb.validate({**s, "scores": {**s["scores"], "npu": None}})  # valid without the NPU score
+    recompute_v4(s)
+    lb.validate(s)  # valid with npu score None
+    s["scores"]["npu"] = 1003
     return s
 
 
@@ -90,10 +100,11 @@ BAD = {
     "address as a model id": lambda: mutate(["workloads", 0, "model_id"], "10.0.0.1:8080"),
     "unknown nested field": lambda: mutate(["hardware", "cpu", "serial"], "x"),
     "missing field": lambda: {k: v for k, v in SAMPLE.items() if k != "integrity"},
+    "schema 1": lambda: mutate(["schema_version"], 1),
     "schema 2": lambda: mutate(["schema_version"], 2),
     "schema true": lambda: mutate(["schema_version"], True),
     "not an object": lambda: [SAMPLE],
-    "string score": lambda: mutate(["scores", "overall"], "1058"),
+    "string score": lambda: mutate(["scores", "overall"], "1003"),
     "nan score": lambda: mutate(["scores", "overall"], float("nan")),
     "inf seconds": lambda: mutate(["workloads", 0, "seconds_per_input_mp"], float("inf")),
     "negative ram": lambda: mutate(["hardware", "ram_gb"], -1),
@@ -102,19 +113,21 @@ BAD = {
     "bad app version": lambda: mutate(["app_version"], "0.8"),
     "app version with text": lambda: mutate(["app_version"], "0.8.0 alice"),
     "bad benchmark version": lambda: mutate(["benchmark_version"], "localsr-benchmark-v2.1"),
+    "v3.1 benchmark version": lambda: mutate(["benchmark_version"], "localsr-benchmark-v3.1"),
     "unknown os": lambda: mutate(["hardware", "os"], "Plan9"),
     "unknown tier": lambda: mutate(["suite_tier"], "cpu_only"),
-    "tier mismatch": lambda: mutate(["suite_tier"], "quick"),
+    "quick tier": lambda: mutate(["suite_tier"], "quick"),
     "unstable": lambda: mutate(["integrity", "stable"], False),
     "throttled": lambda: mutate(["integrity", "thermal_state"], "serious"),
     "cv too high": lambda: mutate(["workloads", 0, "cv_percent"], 12.0),
-    "psnr below gate": lambda: mutate(["workloads", 0, "psnr_db"], 20.0),
+    "psnr below gate": lambda: mutate(["workloads", 1, "psnr_db"], 20.0),
     "score vs seconds": lambda: mutate(["workloads", 0, "score"], 5000),
     "overall inflated": lambda: mutate(["scores", "overall"], 9000),
-    "gpu score without gpu": lambda: {**mutate(["hardware", "gpu"], None)},
+    "gpu score without gpu": lambda: mutate(["hardware", "gpu"], None),
+    "npu score without npu": lambda: mutate(["hardware", "npu"], None),
     "bucket score dropped": lambda: mutate(["scores", "npu"], None),
     "empty workloads": lambda: mutate(["workloads"], []),
-    "too many workloads": lambda: mutate(["workloads"], SAMPLE["workloads"] * 7),
+    "too many workloads": lambda: mutate(["workloads"], SAMPLE["workloads"] * 6),
     "unknown preset": lambda: mutate(["workloads", 0, "preset"], "magic"),
     "preset as object": lambda: mutate(["workloads", 0, "preset"], {}),
     "preset as list": lambda: mutate(["workloads", 0, "preset"], ["quick"]),
@@ -136,7 +149,7 @@ BAD = {
     "control chars": lambda: mutate(["hardware", "cpu", "name"], "Apple\x00M1 Pro"),
     "long name": lambda: mutate(["hardware", "cpu", "name"], "A" * 81),
     "combo without cpu": lambda: mutate(["hardware_combo"], "Some other machine"),
-    "seconds too small": lambda: mutate(["workloads", 0, "seconds_per_input_mp"], 0.0001),
+    "seconds too small": lambda: mutate(["workloads", 0, "seconds_per_input_mp"], 1e-5),
     "fractional cores": lambda: mutate(["hardware", "cpu", "physical_cores"], 4.5),
     "logical below physical": lambda: mutate(["hardware", "cpu", "logical_cores"], 2),
 }
@@ -148,9 +161,689 @@ def test_rejects(name):
         lb.validate(BAD[name]())
 
 
-def test_accepts_null_psnr_for_a_gpu_workload_with_identical_output(sample):
+def test_every_accelerator_row_carries_its_psnr(sample):
+    # Stored for every GPU and NPU row, so the board can later apply a stricter floor as a
+    # filter without changing any score. A bit-identical output is reported as 200 dB.
     sample["workloads"][1]["psnr_db"] = None
+    with pytest.raises(lb.Invalid, match="psnr_db"):
+        lb.validate(sample)
+    sample["workloads"][1]["psnr_db"] = lb.PSNR_IDENTICAL_DB
+    assert lb.validate(sample)["workloads"][1]["psnr_db"] == 200.0
+
+
+# ------------------------------------------------------------ benchmark v4 contract
+
+
+def _arch_row(i: int = 0, **over) -> dict:
+    row = {
+        "profile_id": f"profile_{i:02d}_x4",
+        "device_type": "mps",
+        "precision": "fp16",
+        "unit": "out_mp",
+        "seconds": 0.25,
+        "cv_percent": 1.5,
+    }
+    row.update(over)
+    return row
+
+
+def test_v4_fixture_is_accepted_and_stored_scores_equal_fixture(served, sample):
+    app, base = served
+    status, body, _ = post(base, sample)
+    assert status == 200
+    r = json.loads(body)
+    assert r["entries"][0]["scores"] == sample["scores"]
+    row = app.store.db.execute(
+        "SELECT overall, cpu_score, gpu_score, npu_score, payload FROM submissions"
+    ).fetchone()
+    assert row[:4] == (
+        sample["scores"]["overall"],
+        sample["scores"]["cpu"],
+        sample["scores"]["gpu"],
+        sample["scores"]["npu"],
+    )
+    stored = json.loads(row[4])
+    assert stored["arch_speeds"] == sample["arch_speeds"]
+    assert stored["sweep_revision"] == sample["sweep_revision"]
+    # Stored with the submission, not ranked, not exposed on the board JSON or HTML page.
+    board_json = call(base + "/v1/leaderboard")[1].decode()
+    page_html = call(base + "/")[1].decode()
+    assert "realplksr_64x28_x4" not in board_json
+    assert "realplksr_64x28_x4" not in page_html
+
+
+def test_v4_rejects_v31_body(served):
+    _, base = served
+    with pytest.raises(lb.Invalid):
+        lb.validate(copy.deepcopy(V31_SAMPLE))
+    assert post(base, V31_SAMPLE)[0] == 422
+
+
+def test_v4_rejects_unsupported_benchmark_version_message(sample):
     lb.validate(sample)
+    for bad_ver in ("localsr-benchmark-v3", "localsr-benchmark-v3.1", "localsr-benchmark-v5"):
+        s = copy.deepcopy(sample)
+        s["benchmark_version"] = bad_ver
+        with pytest.raises(lb.Invalid, match="unsupported benchmark_version"):
+            lb.validate(s)
+
+
+def test_bucket_of_refuses_unknown_device_type():
+    with pytest.raises(lb.Invalid):
+        lb.bucket_of("vulkan")
+
+
+def _v4_bad_cases():
+    def base():
+        s = copy.deepcopy(SAMPLE)
+        lb.validate(s)
+        return s
+
+    def schema_2_with_v4():
+        s = base()
+        s["schema_version"] = 2
+        return s
+
+    def wrong_model_id():
+        s = base()
+        s["workloads"][0]["model_id"] = "bench_v4_realplksr_64x28"
+        return s
+
+    def unknown_device_type():
+        s = base()
+        s["workloads"][1]["device_type"] = "vulkan"
+        return s
+
+    def cleanup_on_mps():
+        s = base()
+        s["workloads"].append(
+            {
+                "preset": "cleanup",
+                "model_id": "bench_v4_cleanup",
+                "device_type": "mps",
+                "device_slot": 0,
+                "score": 1003,
+                "seconds_per_input_mp": 0.0476,
+                "psnr_db": 95.0,
+                "cv_percent": 1.0,
+            }
+        )
+        return s
+
+    def best_on_coreml():
+        s = base()
+        s["workloads"].append(
+            {
+                "preset": "best",
+                "model_id": "bench_v4_realplksr_64x28",
+                "device_type": "coreml",
+                "device_slot": 0,
+                "score": 1003,
+                "seconds_per_input_mp": 7.683,
+                "psnr_db": 55.0,
+                "cv_percent": 1.0,
+            }
+        )
+        return s
+
+    def duplicate_workload_key():
+        s = base()
+        s["workloads"].append(copy.deepcopy(s["workloads"][1]))
+        return s
+
+    def split_gpu_devices_claiming_gpu_score():
+        s = base()
+        s["hardware"]["gpu"] = {
+            "name": "NVIDIA RTX 4090",
+            "backend": "CUDA",
+            "vram_gb": 24,
+            "unified_memory": False,
+        }
+        for w in s["workloads"]:
+            if w["device_type"] == "mps":
+                w["device_type"] = "cuda"
+                if w["preset"] == "best":
+                    w["device_slot"] = 1
+        recompute_v4(s)
+        assert s["scores"]["gpu"] is None
+        lb.validate(s)  # valid when gpu score is null
+        s["scores"]["gpu"] = 779  # claimed by mixing slot 0 quick + slot 1 best
+        return s
+
+    def row_score_off_by_2():
+        s = base()
+        s["workloads"][0]["score"] += 2
+        recompute_v4(s)
+        return s
+
+    def overall_score_off_by_2():
+        s = base()
+        s["scores"]["overall"] += 2
+        return s
+
+    def bucket_score_off_by_2():
+        s = base()
+        s["scores"]["gpu"] -= 2
+        return s
+
+    def bucket_score_claimed_null():
+        s = base()
+        s["scores"]["gpu"] = None
+        return s
+
+    def psnr_46_on_gpu():
+        s = base()
+        s["workloads"][1]["psnr_db"] = 46.0
+        s["integrity"]["min_psnr_db"] = 46.0
+        return s
+
+    def psnr_on_cpu():
+        s = base()
+        s["workloads"][0]["psnr_db"] = 80.0
+        return s
+
+    def thermal_mixed():
+        s = base()
+        s["integrity"]["thermal_state"] = "mixed"
+        return s
+
+    def thermal_wait():
+        s = base()
+        s["integrity"]["thermal_state"] = "wait"
+        return s
+
+    def thermal_sleep():
+        s = base()
+        s["integrity"]["thermal_state"] = "sleep"
+        return s
+
+    def workload_check_failed():
+        s = base()
+        s["integrity"]["workload_check"] = "failed"
+        return s
+
+    def elapsed_zero():
+        s = base()
+        s["integrity"]["elapsed_seconds"] = 0
+        return s
+
+    def elapsed_below_floor():
+        s = base()
+        s["integrity"]["elapsed_seconds"] = 9.9
+        return s
+
+    def arch_profile_domain():
+        s = base()
+        s["arch_speeds"] = [_arch_row(profile_id="evil.com")]
+        return s
+
+    def arch_profile_url():
+        s = base()
+        s["arch_speeds"] = [_arch_row(profile_id="https://x")]
+        return s
+
+    def arch_profile_49_chars():
+        s = base()
+        s["arch_speeds"] = [_arch_row(profile_id="a" * 49)]
+        return s
+
+    def duplicate_arch_row():
+        s = base()
+        s["arch_speeds"] = [_arch_row(0), _arch_row(0)]
+        return s
+
+    def arch_65_rows():
+        s = base()
+        s["arch_speeds"] = [_arch_row(i) for i in range(65)]
+        return s
+
+    def non_empty_arch_with_sweep_rev_0():
+        s = base()
+        s["sweep_revision"] = 0
+        return s
+
+    def extra_top_level_field():
+        s = base()
+        s["extra_field"] = 1
+        return s
+
+    def gpu_workload_without_hardware_gpu():
+        s = base()
+        s["workloads"] = [
+            w for w in s["workloads"] if not (w["device_type"] == "mps" and w["preset"] == "best")
+        ]
+        recompute_v4(s)
+        assert s["scores"]["gpu"] is None
+        lb.validate(s)  # valid while hardware.gpu is present
+        s["hardware"]["gpu"] = None
+        return s
+
+    def npu_workload_without_hardware_npu():
+        s = base()
+        s["hardware"]["npu"] = None
+        return s
+
+    def missing_cleanup_part():
+        s = base()
+        s["workloads"] = [w for w in s["workloads"] if w["preset"] != "cleanup"]
+        s["scores"]["cpu"] = None
+        return s
+
+    def max_cv_mismatch():
+        s = base()
+        s["integrity"]["max_cv_percent"] = 2.08
+        return s
+
+    def min_psnr_mismatch():
+        s = base()
+        s["integrity"]["min_psnr_db"] = 52.45
+        return s
+
+    def arch_unknown_device():
+        s = base()
+        s["arch_speeds"] = [_arch_row(device_type="vulkan")]
+        return s
+
+    def arch_unknown_unit():
+        s = base()
+        s["arch_speeds"] = [_arch_row(unit="megapixel")]
+        return s
+
+    return {
+        "schema 2 with v4": schema_2_with_v4,
+        "wrong model_id": wrong_model_id,
+        "unknown device_type": unknown_device_type,
+        "cleanup on mps": cleanup_on_mps,
+        "best on coreml": best_on_coreml,
+        "duplicate workload key": duplicate_workload_key,
+        "split gpu claiming gpu score": split_gpu_devices_claiming_gpu_score,
+        "row score off by 2": row_score_off_by_2,
+        "overall score off by 2": overall_score_off_by_2,
+        "bucket score off by 2": bucket_score_off_by_2,
+        "bucket score claimed null": bucket_score_claimed_null,
+        "psnr 46 on gpu": psnr_46_on_gpu,
+        "psnr on cpu": psnr_on_cpu,
+        "thermal mixed": thermal_mixed,
+        "thermal wait": thermal_wait,
+        "thermal sleep": thermal_sleep,
+        "workload_check failed": workload_check_failed,
+        "elapsed 0": elapsed_zero,
+        "elapsed 9.9": elapsed_below_floor,
+        "arch profile evil.com": arch_profile_domain,
+        "arch profile https://x": arch_profile_url,
+        "arch profile 49 chars": arch_profile_49_chars,
+        "duplicate arch row": duplicate_arch_row,
+        "65 arch rows": arch_65_rows,
+        "non-empty arch with sweep_revision 0": non_empty_arch_with_sweep_rev_0,
+        "extra top-level field": extra_top_level_field,
+        "gpu workload without hardware.gpu": gpu_workload_without_hardware_gpu,
+        "npu workload without hardware.npu": npu_workload_without_hardware_npu,
+        "missing cleanup part": missing_cleanup_part,
+        "max_cv_percent mismatch": max_cv_mismatch,
+        "min_psnr_db mismatch": min_psnr_mismatch,
+        "arch unknown device_type": arch_unknown_device,
+        "arch unknown unit": arch_unknown_unit,
+    }
+
+
+V4_BAD = _v4_bad_cases()
+
+
+@pytest.mark.parametrize("name", sorted(V4_BAD))
+def test_v4_rejects_contract_violations(served, name):
+    app, base = served
+    app.limits.per_client = 100
+    payload = V4_BAD[name]()
+    with pytest.raises(lb.Invalid):
+        lb.validate(payload)
+    assert post(base, payload)[0] == 422
+
+
+def test_v4_bucket_score_never_mixes_two_complete_gpu_devices(sample):
+    sample["hardware"]["gpu"] = {
+        "name": "Dual RTX",
+        "backend": "CUDA",
+        "vram_gb": 24,
+        "unified_memory": False,
+    }
+    sample["workloads"] = [w for w in sample["workloads"] if w["device_type"] != "mps"]
+    sample["workloads"].extend(
+        [
+            {
+                "preset": "quick",
+                "model_id": "bench_v4_pulse_64x8",
+                "device_type": "cuda",
+                "device_slot": 0,
+                "score": v4_part_score("quick", 0.7182),
+                "seconds_per_input_mp": 0.7182,
+                "psnr_db": 95.0,
+                "cv_percent": 0.5,
+            },
+            {
+                "preset": "best",
+                "model_id": "bench_v4_realplksr_64x28",
+                "device_type": "cuda",
+                "device_slot": 0,
+                "score": v4_part_score("best", 7.706),
+                "seconds_per_input_mp": 7.706,
+                "psnr_db": 95.0,
+                "cv_percent": 0.5,
+            },
+            {
+                "preset": "quick",
+                "model_id": "bench_v4_pulse_64x8",
+                "device_type": "cuda",
+                "device_slot": 1,
+                "score": v4_part_score("quick", 0.3591),
+                "seconds_per_input_mp": 0.3591,
+                "psnr_db": 95.0,
+                "cv_percent": 0.5,
+            },
+            {
+                "preset": "best",
+                "model_id": "bench_v4_realplksr_64x28",
+                "device_type": "cuda",
+                "device_slot": 1,
+                "score": v4_part_score("best", 15.412),
+                "seconds_per_input_mp": 15.412,
+                "psnr_db": 95.0,
+                "cv_percent": 0.5,
+            },
+        ]
+    )
+    recompute_v4(sample)
+    # Slot 0: quick=500, best=1000 -> 710. Slot 1: quick=1000, best=500 -> 704. Mixed would be 1000.
+    assert sample["scores"]["gpu"] == 710
+    lb.validate(sample)
+    mixed = copy.deepcopy(sample)
+    mixed["scores"]["gpu"] = 1000
+    with pytest.raises(lb.Invalid):
+        lb.validate(mixed)
+
+
+def test_v4_accepts_vram_gb_1024_and_4096_and_rejects_4097(sample):
+    sample["hardware"]["gpu"]["unified_memory"] = False
+    sample["hardware"]["unified_memory"] = False
+    sample["hardware"]["gpu"]["vram_gb"] = 1024
+    assert lb.validate(sample)["hardware"]["gpu"]["vram_gb"] == 1024
+    sample["hardware"]["gpu"]["vram_gb"] = 4096
+    assert lb.validate(sample)["hardware"]["gpu"]["vram_gb"] == 4096
+    sample["hardware"]["gpu"]["vram_gb"] = 4097
+    with pytest.raises(lb.Invalid):
+        lb.validate(sample)
+
+
+def test_v4_accepts_seconds_0_0002_and_floor_1e_4(sample):
+    # Cleanup at 0.0002s (fast CPU) and quick at 0.0002s (score > 999,999).
+    for idx, seconds in ((5, 0.0002), (1, 0.0002), (5, 0.0001)):
+        s = copy.deepcopy(sample)
+        s["workloads"][idx]["seconds_per_input_mp"] = seconds
+        recompute_v4(s, recompute_rows=True)
+        validated = lb.validate(s)
+        assert validated["workloads"][idx]["seconds_per_input_mp"] == seconds
+
+
+def test_v4_js_half_up_rounding_at_exact_half(sample):
+    # 1000 * 7.706 / 4.0 == 1926.5 exactly in binary float:
+    # Python round() -> 1926 (ties to even), JS Math.round / floor(x + 0.5) -> 1927.
+    assert 1000 * 7.706 / 4.0 == 1926.5
+    assert lb.part_score("best", 4.0) == 1927
+
+    sample["workloads"][4]["seconds_per_input_mp"] = 4.0
+    sample["workloads"][4]["score"] = 1927
+    recompute_v4(sample)
+    lb.validate(sample)
+
+    # +1 from JS-rounded 1927 (1928) is accepted; -2 from 1927 (1925, within +-1 of 1926) is refused.
+    plus_one = copy.deepcopy(sample)
+    plus_one["workloads"][4]["score"] = 1928
+    recompute_v4(plus_one)
+    lb.validate(plus_one)
+
+    minus_two = copy.deepcopy(sample)
+    minus_two["workloads"][4]["score"] = 1925
+    recompute_v4(minus_two)
+    with pytest.raises(lb.Invalid):
+        lb.validate(minus_two)
+
+
+def test_v4_psnr_floors_and_null_min_psnr(sample):
+    # NPU accepts 45.0 and 46.0, rejects 44.9; GPU accepts 50.0, rejects 49.9.
+    sample["workloads"][2]["psnr_db"] = 46.0
+    sample["integrity"]["min_psnr_db"] = 46.0
+    lb.validate(sample)
+
+    sample["workloads"][2]["psnr_db"] = 45.0
+    sample["integrity"]["min_psnr_db"] = 45.0
+    lb.validate(sample)
+
+    low_npu = copy.deepcopy(sample)
+    low_npu["workloads"][2]["psnr_db"] = 44.9
+    low_npu["integrity"]["min_psnr_db"] = 44.9
+    with pytest.raises(lb.Invalid):
+        lb.validate(low_npu)
+
+    gpu_edge = copy.deepcopy(sample)
+    gpu_edge["workloads"][1]["psnr_db"] = 50.0
+    lb.validate(gpu_edge)
+    gpu_edge["workloads"][1]["psnr_db"] = 49.9
+    with pytest.raises(lb.Invalid):
+        lb.validate(gpu_edge)
+
+    # Accelerator rows without a psnr are refused, so min_psnr_db is null only without them.
+    all_null = copy.deepcopy(sample)
+    for w in all_null["workloads"]:
+        w["psnr_db"] = None
+    all_null["integrity"]["min_psnr_db"] = None
+    with pytest.raises(lb.Invalid):
+        lb.validate(all_null)
+
+
+@pytest.mark.parametrize("state", ["nominal", "fair", "unknown", "not exposed by this backend"])
+def test_v4_accepts_allowlisted_thermal_states(sample, state):
+    sample["integrity"]["thermal_state"] = state
+    assert lb.validate(sample)["integrity"]["thermal_state"] == state
+
+
+def test_v4_arch_speeds_units_cap_and_empty_at_rev_zero(sample):
+    rows = [_arch_row(i, unit=u) for i, u in enumerate(("out_mp", "run", "tile1024", "frame"))]
+    sample["arch_speeds"] = rows
+    assert lb.validate(sample)["arch_speeds"] == rows
+
+    sample["arch_speeds"] = [_arch_row(i) for i in range(64)]
+    assert len(lb.validate(sample)["arch_speeds"]) == 64
+    assert len(json.dumps(sample).encode("utf-8")) < lb.MAX_BODY
+
+    sample["sweep_revision"] = 0
+    sample["arch_speeds"] = []
+    assert lb.validate(sample)["sweep_revision"] == 0
+
+
+def test_v4_group_key_separates_gpu_backends(tmp_path):
+    cuda = make("Ryzen 9 7950X")
+    cuda["hardware"]["gpu"] = {
+        "name": "NVIDIA GeForce RTX 4090",
+        "backend": "CUDA",
+        "vram_gb": 24,
+        "unified_memory": False,
+    }
+    dml = copy.deepcopy(cuda)
+    dml["hardware"]["gpu"]["backend"] = "DirectML"
+    assert lb.group_key(cuda) != lb.group_key(dml)
+    store = lb.Store(tmp_path / "backends.sqlite3")
+    store.add(lb.validate(cuda), 1_790_000_000)
+    store.add(lb.validate(dml), 1_790_000_001)
+    assert len(store.groups()) == 2
+
+
+def _without_cpu(part):
+    s = copy.deepcopy(SAMPLE)
+    s["workloads"] = [
+        w for w in s["workloads"] if not (w["device_type"] == "cpu" and w["preset"] == part)
+    ]
+    return recompute_v4(s)
+
+
+def _cpu_slot_one():
+    s = copy.deepcopy(SAMPLE)
+    for w in s["workloads"]:
+        if w["device_type"] == "cpu" and w["preset"] == "cleanup":
+            w["device_slot"] = 1
+    return recompute_v4(s)
+
+
+def _intel_npu_with_core_ml_rows():
+    s = copy.deepcopy(SAMPLE)
+    s["hardware"]["npu"] = {"name": "Intel AI Boost", "backend": "NPU"}
+    return s
+
+
+def _on(os_name):
+    s = copy.deepcopy(SAMPLE)
+    s["hardware"]["os"] = os_name
+    return s
+
+
+@pytest.mark.parametrize(
+    ("make_body", "reason"),
+    [
+        # A real client always runs the CPU first: it is every accelerator row's reference.
+        (lambda: _without_cpu("quick"), "CPU"),
+        (lambda: _without_cpu("best"), "CPU"),
+        (_cpu_slot_one, "device_slot"),
+        (_intel_npu_with_core_ml_rows, "Neural Engine"),
+        (lambda: _on("Windows"), "macOS"),
+        (lambda: _on("Linux"), "macOS"),
+    ],
+    ids=["no cpu quick", "no cpu best", "cpu slot 1", "core ml on intel npu", "windows", "linux"],
+)
+def test_v4_refuses_rows_no_real_client_sends(make_body, reason):
+    body = make_body()
+    # Each body is otherwise consistent: its scores were recomputed from its rows.
+    with pytest.raises(lb.Invalid, match=reason):
+        lb.validate(body)
+
+
+def test_v4_elapsed_cap_holds_the_slowest_rows_it_accepts(sample):
+    # seconds_per_input_mp may be up to 10000; a CPU that slow on Quick and Best needs at least
+    # this long under the frozen rules (accuracy pass, two warm-up passes, then per scene one
+    # untimed pass and two timed ones), which elapsed_seconds must then allow.
+    from localsr.core import benchmark_v4_spec as spec
+
+    def megapixels(scene):
+        return scene.width * scene.height / 1e6
+
+    per_second = (
+        sum(megapixels(scene) for scene in spec.SCENES)
+        + spec.WARMUP_MIN_PASSES * megapixels(spec.CHECK_SCENE)
+        + sum((1 + spec.MEASURE_SLOW_MIN_PASSES) * megapixels(scene) for scene in spec.SCENES)
+    )
+    slowest = 10_000
+    for w in sample["workloads"]:
+        if w["device_type"] == "cpu" and w["preset"] in ("quick", "best"):
+            w["seconds_per_input_mp"] = slowest
+    recompute_v4(sample, recompute_rows=True)
+    sample["integrity"]["elapsed_seconds"] = round(2 * slowest * per_second + 60, 1)
+    assert lb.validate(sample)["integrity"]["elapsed_seconds"] > 7200
+
+
+def test_v4_stores_the_scores_it_recomputes(sample):
+    # The one-point slack is for rounding between the app and the server, not a free point:
+    # what is stored and ranked is the server's own score from the reported seconds.
+    honest = lb.validate(copy.deepcopy(sample))
+    inflated = copy.deepcopy(sample)
+    for w in inflated["workloads"]:
+        w["score"] += 1
+    recompute_v4(inflated)
+    stored = lb.validate(inflated)
+    assert stored["scores"] == honest["scores"]
+    assert [w["score"] for w in stored["workloads"]] == [w["score"] for w in honest["workloads"]]
+
+
+def test_v4_part_scores_use_one_expression_everywhere():
+    # The app (benchmarkScore.ts scoreForTask) reads the same table.
+    from localsr.core import benchmark_v4_spec as spec
+
+    path = Path(__file__).resolve().parents[1] / "desktop/src/lib/v4-part-scores.fixture.json"
+    for part, seconds, score in json.loads(path.read_text("utf-8"))["cases"]:
+        assert spec.part_score(part, seconds) == score
+        assert lb.part_score(part, seconds) == score
+
+
+def test_v4_stability_matches_engine_and_desktop(sample):
+    from localsr.core import benchmark_v4
+    from localsr.core import benchmark_v4_spec as spec
+
+    path = Path(__file__).resolve().parents[1] / "desktop/src/lib/v4-stability.fixture.json"
+    for case in json.loads(path.read_text("utf-8"))["cases"]:
+        scene = benchmark_v4._scene_record(spec.SCENES[0], 4, case["seconds"], None)
+        assert scene["cv_percent"] == case["cv_percent"]
+        assert (scene["_cv"] <= spec.TARGET_CV) is case["stable"]
+        # Even a submission claiming stability must pass the server's numeric check.
+        sub = copy.deepcopy(sample)
+        sub["workloads"][0]["cv_percent"] = case["cv_percent"]
+        sub["integrity"]["max_cv_percent"] = case["cv_percent"]
+        if case["stable"]:
+            lb.validate(sub)
+        else:
+            with pytest.raises(lb.Invalid, match="cv_percent"):
+                lb.validate(sub)
+
+
+def test_v4_pins_the_spec_digest(served, sample):
+    # A build that changed a frozen constant or workload but kept the version string must not
+    # mix into the board: the upload carries the spec's digest and the server pins it.
+    from localsr.core import benchmark_v4_spec as spec
+
+    assert lb.SPEC_DIGEST == spec.spec_digest() == sample["spec_digest"]
+    assert lb.validate(copy.deepcopy(sample))["spec_digest"] == lb.SPEC_DIGEST
+    missing = copy.deepcopy(sample)
+    del missing["spec_digest"]
+    with pytest.raises(lb.Invalid, match="spec_digest"):
+        lb.validate(missing)
+    _, base = served
+    changed = copy.deepcopy(sample)
+    changed["spec_digest"] = "0" * 64
+    status, body, _ = post(base, changed)
+    assert status == 422
+    assert "spec_digest" in json.loads(body)["message"]
+
+
+def test_v4_groups_cpus_by_their_brand(tmp_path):
+    # Windows and Linux CPUs used to be named "CPU"; machines with different processors but
+    # the same GPU, memory and core count then fell into one group.
+    intel = windows_pc("Intel Core i7-8700K")
+    amd = windows_pc("AMD Ryzen 7 2700")
+    assert lb.group_key(lb.validate(intel)) != lb.group_key(lb.validate(amd))
+    again = copy.deepcopy(intel)
+    assert lb.group_key(lb.validate(again)) == lb.group_key(lb.validate(intel))
+    store = lb.Store(tmp_path / "brands.sqlite3")
+    store.add(lb.validate(intel), 1_790_000_000)
+    store.add(lb.validate(amd), 1_790_000_001)
+    assert len(store.groups()) == 2
+
+
+def test_v4_groups_a_raw_brand_string_with_its_clean_name(tmp_path):
+    # The app sends the cleaned brand; another spelling of the same processor (registry
+    # string, trademark marks, clock) joins that group instead of starting its own.
+    def key(cpu):
+        return lb.group_key(lb.validate(windows_pc(cpu)))
+
+    assert key("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz") == key("Intel Core i7-8700K")
+    assert key("Intel Core i7-8700") != key("Intel Core i7-8700K")
+
+
+def test_v4_page_label_four_sig_figs_and_no_model_speeds_sentence(tmp_path, sample):
+    empty = lb.render_page([], now=1_790_000_000)
+    assert "Benchmark v4" in empty
+    assert "Model speeds include" not in empty
+    store = lb.Store(tmp_path / "v4page.sqlite3")
+    store.add(lb.validate(sample), 1_790_000_000)
+    page = lb.render_page(store.groups(), now=1_790_000_100)
+    assert "Benchmark v4" in page
+    assert "0.3582" in page
+    assert "7.683" in page
+    assert "Model speeds include" not in page
 
 
 # ------------------------------------------------------------------ HTTP: submit
@@ -279,7 +972,8 @@ def test_payload_fields_the_app_parses(served, sample):
         e["hardware"]["cpu"]["name"] == "Apple M1 Pro"
         and e["hardware"]["gpu"]["backend"] == "Metal"
     )
-    assert e["scores"] == {"overall": 1058, "cpu": 1000, "gpu": 1000, "npu": 1143}
+    assert e["scores"] == {"overall": 1003, "cpu": 153, "gpu": 779, "npu": 1003}
+    assert e["benchmark_version"] == "localsr-benchmark-v4"
     assert e["id"].startswith("comm-") and len(e["id"]) <= 64
     assert e["hardware"]["os"] == "macOS" and e["suite_tier"] == "standard" and e["runs"] == 1
     # nothing identifying beyond the submission
@@ -328,22 +1022,7 @@ def fill(store, rows):
 def test_page_order_units_filters_ties_and_paging(tmp_path):
     store = lb.Store(tmp_path / "p.sqlite3")
     rows = [(make(f"CPU {i:02d}", 0.5 + i / 20), 1_790_000_000 + i) for i in range(30)]
-    win = make("Win Box", 3.0)
-    win["hardware"]["os"] = "Windows"
-    win["hardware"]["npu"] = None
-    win["scores"]["npu"] = None
-    win["workloads"] = [w for w in win["workloads"] if w["device_type"] != "coreml"]
-    win["hardware_combo"] = "Win Box · Win Box (Metal) · 16 GB Unified · Windows"
-    win["scores"]["overall"] = lb.weighted_geomean([(lb._bucket_score(win["workloads"])[0], 1)])
-    # Rebuild the scores from the remaining workloads so the entry is consistent.
-    by = {}
-    for w in win["workloads"]:
-        by[w["preset"]] = max(by.get(w["preset"], 0), w["score"])
-    win["scores"]["overall"] = lb.weighted_geomean(
-        [(v, lb.PRESET_WEIGHTS[k]) for k, v in by.items()]
-    )
-    win["scores"]["cpu"] = lb._bucket_score(win["workloads"], "cpu")[0]
-    win["scores"]["gpu"] = lb._bucket_score(win["workloads"], "gpu")[0]
+    win = windows_pc("Win Box", 3.0)
     lb.validate(win)
     fill(store, rows + [(win, 1_790_000_100)])
     groups = store.groups()
@@ -353,7 +1032,7 @@ def test_page_order_units_filters_ties_and_paging(tmp_path):
     assert overall.index("Win Box") < overall.index("CPU 29") < overall.index("CPU 28")
     assert "Top 25 of 31 shown." in overall and "CPU 04" not in overall
     assert "higher is better" in page and "lower is better" in page and "s/MP" in page
-    assert "0.42" in page  # seconds per MP of the Quick workload is shown
+    assert "0.3582" in page  # seconds per MP of the Quick workload (CPU 10 at factor 1.0)
     assert "0.8.0" in page  # the LocalSR version is shown
     # the OS filter limits every table
     win_only = lb.render_page(groups, "Windows", now=1_790_000_200)
@@ -1154,121 +1833,6 @@ def test_public_page_shows_clipped_hardware_label(tmp_path, sample):
     assert lb._clip(label, 140) in lb.render_page(groups, now=1790000000)
 
 
-def test_benchmark_versions_do_not_share_rankings(tmp_path, sample):
-    newer = copy.deepcopy(sample)
-    newer["benchmark_version"] = "localsr-benchmark-v3.1"
-    newer["schema_version"] = 2
-    newer["model_speeds"] = []
-    for row in newer["workloads"]:
-        row["score"] = lb.task_score(
-            row["preset"], row["seconds_per_input_mp"], newer["benchmark_version"]
-        )
-    for bucket in ("cpu", "gpu", "npu"):
-        newer["scores"][bucket] = lb._bucket_score(newer["workloads"], bucket)[0]
-    newer["scores"]["overall"] = lb._bucket_score(newer["workloads"])[0]
-    lb.validate(newer)
-    store = lb.Store(tmp_path / "versions.sqlite3")
-    store.add(sample, 1_790_000_000)
-    store.add(newer, 1_790_000_001)
-    groups = store.groups()
-    assert {g["sub"]["benchmark_version"] for g in groups} == {
-        "localsr-benchmark-v3",
-        "localsr-benchmark-v3.1",
-    }
-    for group in groups:
-        assert lb.placement(groups, group["id"])["total_entries"] == 1
-    entries = lb.board_payload(groups, 0)["entries"]
-    assert {entry["benchmark_version"] for entry in entries} == {
-        "localsr-benchmark-v3",
-        "localsr-benchmark-v3.1",
-    }
-    page = lb.render_page(groups, now=0)
-    assert "Benchmark v3" in page and "Benchmark v3.1" in page
-
-
-def test_cross_language_benchmark_version_fixture():
-    fixture = json.loads(Path("desktop/src/lib/benchmark-versions.fixture.json").read_text())
-    from localsr.core.benchmark_v3 import WORKLOAD_VERSION
-
-    assert WORKLOAD_VERSION == fixture["engine_workload_version"]
-    assert lb.REFERENCES == fixture["references"]
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("model_id", "../private"),
-        ("model_id", ""),
-        ("device_type", "CPU with space"),
-        ("precision", ""),
-        ("unit", "megapixel"),
-        ("seconds", 0),
-        ("seconds", 7201),
-        ("seconds", float("nan")),
-        ("seconds", True),
-        ("cv_percent", -1),
-        ("cv_percent", 101),
-        ("cv_percent", False),
-        ("extra", "private"),
-    ],
-)
-def test_schema_two_rejects_invalid_speed_rows(sample, field, value):
-    sample["schema_version"] = 2
-    row = {
-        "model_id": "model_x4",
-        "device_type": "mps",
-        "precision": "float16",
-        "unit": "out_mp",
-        "seconds": 1.0,
-        "cv_percent": 2.0,
-    }
-    row[field] = value
-    sample["model_speeds"] = [row]
-    with pytest.raises(lb.Invalid):
-        lb.validate(sample)
-
-
-def test_schema_two_accepts_all_units_and_rejects_over_40_rows(sample):
-    sample["schema_version"] = 2
-    rows = [
-        {
-            "model_id": "model_x4",
-            "device_type": "mps",
-            "precision": "float16",
-            "unit": unit,
-            "seconds": 1.0,
-            "cv_percent": 2.0,
-        }
-        for unit in ("out_mp", "run", "tile1024")
-    ]
-    sample["model_speeds"] = rows
-    assert lb.validate(sample)["model_speeds"] == rows
-    sample["model_speeds"] = (rows * 14)[:40]
-    assert len(lb.validate(sample)["model_speeds"]) == 40
-    assert len(json.dumps(sample).encode("utf-8")) < lb.MAX_BODY
-    sample["model_speeds"] = rows * 14
-    with pytest.raises(lb.Invalid):
-        lb.validate(sample)
-
-
-@pytest.mark.parametrize("schema", [1, 2])
-@pytest.mark.parametrize("version", ["localsr-benchmark-v3", "localsr-benchmark-v3.1"])
-def test_both_schema_and_version_pairs_recompute_scores(sample, schema, version):
-    sample["schema_version"] = schema
-    sample["benchmark_version"] = version
-    if schema == 2:
-        sample["model_speeds"] = []
-    for row in sample["workloads"]:
-        row["score"] = lb.task_score(row["preset"], row["seconds_per_input_mp"], version)
-    for bucket in ("cpu", "gpu", "npu"):
-        sample["scores"][bucket] = lb._bucket_score(sample["workloads"], bucket)[0]
-    sample["scores"]["overall"] = lb._bucket_score(sample["workloads"])[0]
-    assert lb.validate(sample)["benchmark_version"] == version
-    sample["workloads"][0]["score"] += 100
-    with pytest.raises(lb.Invalid):
-        lb.validate(sample)
-
-
 def test_board_payload_keeps_versions_together_without_cross_version_score_order(tmp_path, sample):
     store = lb.Store(tmp_path / "order.sqlite3")
     store.add(sample, 1_790_000_000)
@@ -1276,7 +1840,7 @@ def test_board_payload_keeps_versions_together_without_cross_version_score_order
     old_fast, newer, old_slow = (copy.deepcopy(original) for _ in range(3))
     old_fast.update(id="old-fast", overall=3000)
     newer.update(id="newer", overall=2000)
-    newer["sub"]["benchmark_version"] = "localsr-benchmark-v3.1"
+    newer["sub"]["benchmark_version"] = "localsr-benchmark-v5"
     old_slow.update(id="old-slow", overall=1000)
     entries = lb.board_payload([old_fast, newer, old_slow], 0)["entries"]
     assert [entry["id"] for entry in entries] == ["old-fast", "old-slow", "newer"]

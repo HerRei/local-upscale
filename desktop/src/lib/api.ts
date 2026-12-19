@@ -41,7 +41,7 @@ import type {
   ImproveEstimateScope,
   ModelTimeAnswer,
   PhotoPlanPreview,
-  LeaderboardModelSpeed,
+  LeaderboardArchSpeed,
   BenchmarkPlanAnswer,
   BenchmarkSpeedRow,
   FolderScan,
@@ -553,7 +553,7 @@ export const benchmarkLeaderboardConfigured = async (): Promise<boolean> =>
 /** Model speeds whose verified checkpoint matches this app's catalog. */
 export const benchmarkShareModelSpeeds = async (
   completedAtUnix: number,
-): Promise<LeaderboardModelSpeed[]> =>
+): Promise<LeaderboardArchSpeed[]> =>
   isTauri() ? invoke('benchmark_share_model_speeds', { completedAtUnix }) : [];
 
 /** Both calls fail with `{ code }` (C29), see `leaderboardFailure` in lib/leaderboardShare.ts. */

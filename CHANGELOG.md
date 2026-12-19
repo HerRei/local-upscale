@@ -9,6 +9,14 @@
   not start, and H.264 and HEVC videos could be neither opened nor exported through it. It now
   runs with your system's own libraries.
 
+- **Benchmark v4, frozen, for the leaderboard.** The benchmark no longer downloads anything:
+  it times generated stand-ins with the exact layer shapes of LocalSR Quick ×4 and RealPLKSR, plus
+  the clean-up step, on every CPU, GPU and NPU. The score's definition is now fixed for good
+  (docs/benchmark.md), each device's score uses only its own results, and the Neural Engine
+  counts only when Core ML really runs on it. With **Estimate speeds for all models**, the run
+  also tests each kind of model LocalSR ships, so every model in the library gets a time for
+  this computer, downloaded or not. The leaderboard takes v4 results only.
+
 - **RAW noise in Labs.** Clean camera sensor data before the photo is developed. Quick and Best
   use TreeNet for Bayer files, and Fujifilm X-Trans files use TreeNet X-Trans. Both are by
   Ryan Mueller (RawForge), under MIT and trained on RawNIND (CC BY-SA 4.0).

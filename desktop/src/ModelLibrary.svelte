@@ -767,7 +767,15 @@
   $: trialAnswer = (() => {
     if (!trialEstimates.length || trialEstimates.some((entry) => !entry.estimate)) return null;
     const answers = trialEstimates.map((entry) => entry.estimate!);
-    const rank = { job: 0, probe: 1, benchmark: 1, anchor: 2, shared: 3, catalog: 4 } as const;
+    const rank = {
+      job: 0,
+      probe: 1,
+      benchmark: 1,
+      arch: 1.5,
+      anchor: 2,
+      shared: 3,
+      catalog: 4,
+    } as const;
     const weakest = answers.reduce((a, b) => (rank[a.source] >= rank[b.source] ? a : b));
     const offered = answers.find((answer) => answer.improve)?.improve;
     return {
