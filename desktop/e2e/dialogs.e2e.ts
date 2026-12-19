@@ -6,12 +6,15 @@ import { openApp, showPane } from './app';
 import { dropFiles, emit, hostCalls, installFakeHost, refuse } from './fake-host';
 import { withOutputs } from './fixtures';
 
-const leaderboardEntries = JSON.parse(
-  readFileSync(
-    resolve(dirname(fileURLToPath(import.meta.url)), '../src/lib/leaderboard-server-answer.json'),
-    'utf8',
-  ),
-).board.entries as Record<string, unknown>[];
+// The board takes Benchmark v4 results only, and lists each row's version.
+const leaderboardEntries = (
+  JSON.parse(
+    readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../src/lib/leaderboard-server-answer.json'),
+      'utf8',
+    ),
+  ).board.entries as Record<string, unknown>[]
+).map((entry) => ({ ...entry, benchmark_version: 'localsr-benchmark-v4' }));
 
 const dialogOf = (page: Page) => page.getByRole('dialog');
 const clearButton = (scope: ReturnType<typeof dialogOf>) =>

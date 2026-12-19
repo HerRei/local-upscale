@@ -480,3 +480,175 @@ fn cold_load_overhead_is_omitted_once_model_is_warm_in_worker() {
         cold.seconds
     );
 }
+
+#[test]
+fn bench_v4_arch_row_estimates_uninstalled_model_yields_to_direct_and_checks_digest_and_ne() {
+    let (_dir, db) = database();
+    let digest = "a1b2c3d4e5f60718".repeat(4);
+    let mut manifest = serde_json::to_value(catalog()).unwrap();
+    for model in manifest["models"].as_array_mut().unwrap() {
+        model["installed"] = json!(false);
+        if model["model_id"] == "span_photo_x4" {
+            model["bench_profile"] = json!("span_48x6_x4");
+            model["bench_profile_digest"] = json!(digest);
+        }
+    }
+    let cat: CatalogManifest = serde_json::from_value(manifest).unwrap();
+    let capabilities = CapabilityInfo {
+        devices: vec![DeviceInfo {
+            id: "mps".into(),
+            name: "Apple M1 Pro GPU".into(),
+            device_type: "mps".into(),
+            supports_fp16: true,
+            neural_engine: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut req = photo_request();
+    req["data"]["device"] = json!("mps");
+    req["data"]["neural_engine"] = json!(false);
+    let work = &work_for(&cat, &req, &photo())[0];
+
+    let ctx = speeds::SpeedContext {
+        requested_precision: "auto".into(),
+        ..Default::default()
+    };
+
+    // 1. Mismatched digest arch row is ignored (falls back to catalog).
+    let wrong_arch = Sample {
+        key: SpeedKey {
+            model_id: "arch-span_48x6_x4".into(),
+            model_sha256: "f".repeat(64),
+            device: "mps".into(),
+            backend: "mps".into(),
+            precision: "float16".into(),
+            tile: 256,
+            halo: 16,
+            unit: "out_mp".into(),
+        },
+        point: SpeedPoint {
+            seconds: 0.25,
+            measured_at: speeds::now(),
+            spread: 0.02,
+            context: ctx.clone(),
+            ..Default::default()
+        },
+        source: MeasuredSource::Benchmark,
+    };
+    db.record_speed(&wrong_arch).unwrap();
+    let est = Estimator::new(&db, &cat, &capabilities, None, false)
+        .unwrap()
+        .model(work, &req["data"])
+        .0;
+    assert_eq!(serde_json::to_value(est.source).unwrap(), json!("catalog"));
+
+    // 2. Matching digest arch row gives Arch estimate for not-downloaded model,
+    // with tile/halo overhead scaling and spread >= 0.15.
+    db.forget_speeds().unwrap();
+    let good_arch = Sample {
+        key: SpeedKey {
+            model_sha256: digest.clone(),
+            ..wrong_arch.key.clone()
+        },
+        ..wrong_arch
+    };
+    db.record_speed(&good_arch).unwrap();
+    let est = Estimator::new(&db, &cat, &capabilities, None, false)
+        .unwrap()
+        .model(work, &req["data"])
+        .0;
+    assert_eq!(serde_json::to_value(est.source).unwrap(), json!("arch"));
+    let overhead =
+        |tile: u32, halo: u32| (1.0 + 2.0 * f64::from(halo) / f64::from(tile.max(1))).powi(2);
+    let expected = 0.25 * work.units * (overhead(work.tile, work.halo) / overhead(256, 16));
+    assert!((est.seconds - expected).abs() < 1e-6);
+    assert!((est.low - expected * 0.85).abs() < 1e-6);
+    assert!((est.high - expected * 1.15).abs() < 1e-6);
+
+    // 3. Direct row (even 1-sample Job) always outranks the arch row.
+    let direct = Sample {
+        key: SpeedKey {
+            model_id: work.model_id.clone(),
+            model_sha256: speeds::model_digest(&cat, &work.model_id).unwrap(),
+            device: "mps".into(),
+            backend: "mps".into(),
+            precision: "float16".into(),
+            tile: 256,
+            halo: 16,
+            unit: "out_mp".into(),
+        },
+        point: SpeedPoint {
+            seconds: 0.10,
+            measured_at: speeds::now(),
+            context: ctx.clone(),
+            ..Default::default()
+        },
+        source: MeasuredSource::Job,
+    };
+    db.record_speed(&direct).unwrap();
+    let est = Estimator::new(&db, &cat, &capabilities, None, false)
+        .unwrap()
+        .model(work, &req["data"])
+        .0;
+    assert_eq!(serde_json::to_value(est.source).unwrap(), json!("job"));
+
+    // 4. Neural Engine route works with an NE arch row.
+    db.forget_speeds().unwrap();
+    let ne_arch = Sample {
+        key: SpeedKey {
+            model_id: "arch-span_48x6_x4".into(),
+            model_sha256: digest,
+            device: "mps".into(),
+            backend: "mps+coreml".into(),
+            precision: "float16".into(),
+            tile: 256,
+            halo: 16,
+            unit: "out_mp".into(),
+        },
+        point: SpeedPoint {
+            seconds: 0.05,
+            measured_at: speeds::now(),
+            spread: 0.03,
+            context: ctx,
+            ..Default::default()
+        },
+        source: MeasuredSource::Benchmark,
+    };
+    db.record_speed(&ne_arch).unwrap();
+    let mut ne_req = photo_request();
+    ne_req["data"]["device"] = json!("neural-engine");
+    ne_req["data"]["neural_engine"] = json!(true);
+    let ne_work = &work_for(&cat, &ne_req, &photo())[0];
+    assert!(ne_work.neural_engine);
+    let est = Estimator::new(&db, &cat, &capabilities, None, false)
+        .unwrap()
+        .model(ne_work, &ne_req["data"])
+        .0;
+    assert_eq!(serde_json::to_value(est.source).unwrap(), json!("arch"));
+    let expected_ne =
+        0.05 * ne_work.units * (overhead(ne_work.tile, ne_work.halo) / overhead(256, 16));
+    assert!((est.seconds - expected_ne).abs() < 1e-6);
+
+    // 5. part_rank ordering: Job>=2 (0) < Probe/Benchmark (1) < Job 1 (2) < Arch (3) < Anchor (4) < Shared (5) < Catalog (6).
+    let part = |source, samples| EstimatePart {
+        model_id: "m".into(),
+        stage: "upscale".into(),
+        seconds: 1.0,
+        source,
+        measured_at: None,
+        samples,
+        stale: None,
+        anchor_model_id: None,
+        work: None,
+        bounds: (0.0, 0.0),
+    };
+    assert_eq!(part_rank(&part(EstimateSource::Job, Some(2))), 0);
+    assert_eq!(part_rank(&part(EstimateSource::Probe, None)), 1);
+    assert_eq!(part_rank(&part(EstimateSource::Benchmark, None)), 1);
+    assert_eq!(part_rank(&part(EstimateSource::Job, Some(1))), 2);
+    assert_eq!(part_rank(&part(EstimateSource::Arch, None)), 3);
+    assert_eq!(part_rank(&part(EstimateSource::Anchor, None)), 4);
+    assert_eq!(part_rank(&part(EstimateSource::Shared, None)), 5);
+    assert_eq!(part_rank(&part(EstimateSource::Catalog, None)), 6);
+}

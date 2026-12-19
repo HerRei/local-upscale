@@ -11,10 +11,10 @@ const answerFile = resolve(
   dirname(fileURLToPath(import.meta.url)),
   '../src/lib/leaderboard-server-answer.json',
 );
-const entries = JSON.parse(readFileSync(answerFile, 'utf8')).board.entries as Record<
-  string,
-  unknown
->[];
+// The board takes Benchmark v4 results only, and lists each row's version.
+const entries = (
+  JSON.parse(readFileSync(answerFile, 'utf8')).board.entries as Record<string, unknown>[]
+).map((entry) => ({ ...entry, benchmark_version: 'localsr-benchmark-v4' }));
 
 const mac = { ...ready, memoryGb: 36 };
 const withBoard = { ...mac, benchmark: 'finished' as const, leaderboard: { entries } };
@@ -303,6 +303,7 @@ test.describe('sharing a finished run', () => {
       id: 'comm-m3-pro-variant',
       hardware_combo: canonical,
       suite_tier: 'standard',
+      benchmark_version: 'localsr-benchmark-v4',
       hardware: {
         cpu: { name: 'Apple M3 Pro (12c)' },
         gpu: {

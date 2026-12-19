@@ -1211,6 +1211,9 @@ def _onnx_route(device_str: str):
 
 
 _ACCELERATORS = frozenset({"mps", "cuda", "xpu"})
+# How the engine's note about a smaller tile after an out-of-memory error starts (the
+# benchmark fails a row on it: its tile size is frozen).
+TILE_FALLBACK_NOTE = "Tile size reduced"
 AUTO_FP16_NOTE = "Ran in FP16 on the Apple GPU (verified for this model)."
 AUTO_FP16_NOTE_GPU = "Ran in FP16 on the GPU (verified for this model on this backend)."
 # Models that run whole in PyTorch and have no ONNX, DirectML or OpenVINO path: on those
@@ -1550,7 +1553,7 @@ class InferenceEngine:
             device,
             detail,
         )
-        note = f"Tile size reduced from {from_tile} to {to_tile} after running out of memory."
+        note = f"{TILE_FALLBACK_NOTE} from {from_tile} to {to_tile} after running out of memory."
         self.add_note(note)
         if self.status_callback is not None:
             self.status_callback(note)

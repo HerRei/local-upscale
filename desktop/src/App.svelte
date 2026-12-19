@@ -2092,11 +2092,17 @@
   $: trackBenchmarkRun(benchmarkRunning, snapshot.latest_benchmark?.completed_at_unix ?? 0);
   $: benchmarkQuickModel = choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {});
   $: benchmarkBestModel = choosePresetModel(snapshot, 'upscale', 'best', 'photo', {});
+  // Benchmark v4 scores on generated weights: nothing is downloaded for a run.
+  $: benchmarkV4 = snapshot.engine?.features.includes('benchmark_v4') === true;
   $: benchmarkPresetModels = [
-    benchmarkQuickModel
-      ? { preset: 'quick', label: $t('benchmark.role.quick'), model: benchmarkQuickModel }
-      : null,
-    benchmarkBestModel && benchmarkBestModel.model_id !== benchmarkQuickModel?.model_id
+    benchmarkV4
+      ? null
+      : benchmarkQuickModel
+        ? { preset: 'quick', label: $t('benchmark.role.quick'), model: benchmarkQuickModel }
+        : null,
+    !benchmarkV4 &&
+    benchmarkBestModel &&
+    benchmarkBestModel.model_id !== benchmarkQuickModel?.model_id
       ? {
           preset: 'best',
           label: $t('app.benchmark.presetBestQuality'),
@@ -2126,7 +2132,7 @@
           ? $t('app.benchmark.blockWork')
           : activeDownload
             ? $t('app.benchmark.blockDownload')
-            : !benchmarkPresetModels.length
+            : !benchmarkV4 && !benchmarkPresetModels.length
               ? $t('app.benchmark.blockModelsUnavailable')
               : '';
   $: benchmarkAddedModels = benchmarkAddedIds.flatMap((id) => {

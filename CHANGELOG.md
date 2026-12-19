@@ -4,10 +4,20 @@
 
 - **Work in progress.** These notes grow as 0.8.0 features land; see the 0.7.4 notes for the latest
   published fixes.
-- **Linux: the FFmpeg installed on your computer starts on newer systems.** LocalSR started it
-  with LocalSR's own libraries first in line, so on newer distributions such as Fedora 45 it did
-  not start, and H.264 and HEVC videos could be neither opened nor exported through it. It now
-  runs with your system's own libraries.
+- **Linux: the FFmpeg installed on your computer starts on newer systems (#264).** LocalSR
+  started it with LocalSR's own libraries first in line, and the AppImage and the portable
+  version added their own, so on newer distributions such as Arch and Fedora 45 it did not
+  start: "does not identify as FFmpeg", and H.264 and HEVC videos could be neither opened nor
+  exported through it. It now runs with your system's own libraries in every Linux package. If
+  a selected FFmpeg still does not start, LocalSR says how it ended and what it reported.
+
+- **Benchmark v4, frozen, for the leaderboard.** The benchmark no longer downloads anything:
+  it times generated stand-ins with the exact layer shapes of LocalSR Quick ×4 and RealPLKSR, plus
+  the clean-up step, on every CPU, GPU and NPU. The score's definition is now fixed for good
+  (docs/benchmark.md), each device's score uses only its own results, and the Neural Engine
+  counts only when Core ML really runs on it. With **Estimate speeds for all models**, the run
+  also tests each kind of model LocalSR ships, so every model in the library gets a time for
+  this computer, downloaded or not. The leaderboard takes v4 results only.
 
 - **RAW noise in Labs.** Clean camera sensor data before the photo is developed. Quick and Best
   use TreeNet for Bayer files, and Fujifilm X-Trans files use TreeNet X-Trans. Both are by
