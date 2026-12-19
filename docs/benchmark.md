@@ -34,7 +34,10 @@ workloads into its cache and times them on every device it finds:
   then each NPU (Apple Neural Engine through Core ML, OpenVINO NPU, Snapdragon). A row counts only
   if it ran where it says (a Core ML row on the Neural Engine, an ONNX row on its own provider,
   a PyTorch row on its device in FP32) and its 8-bit output on `s1` and `s2` is within 50 dB
-  (GPU) or 45 dB (NPU) PSNR of the CPU's.
+  (GPU) or 45 dB (NPU) PSNR of the CPU's. Each accelerator row keeps that PSNR (200 dB stands
+  for a bit-identical output). A Core ML row proves that Core ML ran with the Neural Engine
+  allowed, not that every operation ran there: Core ML may still put some of them on the CPU.
+  That can only make the row slower, so a Neural Engine score is a lower bound.
 - Timing: at least two warm-up passes (more until the spread settles, at most 8 s); then at
   least four passes and 5 s per scene, or two passes once 14 s have gone by. The CPU parts use
   the thread count a short probe found fastest (physical or logical cores).
