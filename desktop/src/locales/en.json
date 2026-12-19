@@ -1134,6 +1134,7 @@
   "enhance.panel.sourceRate.label": "Source rate",
   "enhance.panel.sourceRate.tip": "Playback rate of the numbered frames, read from sequence.json or 24 fps without one, where you can pick another rate if you know how the sequence was made.",
   "enhance.panel.suggest": "Suggest",
+  "enhance.panel.task.editPhotosOnly": "Edit is for photos.",
   "enhance.panel.task.label": "Task",
   "enhance.panel.task.tipPhoto": "Upscale & restore enlarges photos and artwork, cleans them up, or both. Edit changes a photo from a written prompt.",
   "enhance.panel.task.tipVideo": "Upscale & restore enlarges videos, cleans them up, or both. Edit is for photos.",

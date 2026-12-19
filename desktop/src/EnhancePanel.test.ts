@@ -412,6 +412,39 @@ describe('EnhancePanel', () => {
     expect(within(upscale).queryByRole('button', { name: /this frame/ })).toBeNull();
   });
 
+  it('Edit is disabled for a video and says why; a photo has no such title (GUI round 2, #8)', () => {
+    const video = makeView({}, { task: 'video', content: 'photo' });
+    const clip: MediaItem = {
+      ...video.view.selectedMedia!,
+      kind: 'video',
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+    };
+    const panel = (view: EnhancePanelView) => ({
+      props: {
+        view,
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    const editRadio = () =>
+      within(screen.getByRole('radiogroup', { name: 'Task' })).getByRole('radio', {
+        name: 'Edit',
+      }) as HTMLButtonElement;
+    render(EnhancePanel, panel({ ...video.view, selectedMedia: clip }));
+    expect(editRadio().disabled).toBe(true);
+    expect(editRadio().title).toBe('Edit is for photos.');
+
+    cleanup();
+    render(EnhancePanel, panel(makeView().view));
+    expect(editRadio().disabled).toBe(false);
+    expect(editRadio().hasAttribute('title')).toBe(false);
+  });
+
   it('uses shared ModelPicker at Upscale, keeps "Try others on this photo", and blocks stand-ins by pointer and keyboard', async () => {
     const user = userEvent.setup();
     const { view } = makeView({}, { task: 'upscale', content: 'illustration' });

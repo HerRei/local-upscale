@@ -1134,6 +1134,7 @@
   "enhance.panel.sourceRate.label": "Row label for the image-sequence playback frame-rate selector.",
   "enhance.panel.sourceRate.tip": "Help tooltip explaining the Source rate selector for image sequences.",
   "enhance.panel.suggest": "Button label in the Enhance panel to inspect the open media and suggest fixes.",
+  "enhance.panel.task.editPhotosOnly": "Tooltip on the disabled Edit choice of the Task row while a video is open: says why Edit cannot be chosen.",
   "enhance.panel.task.label": "Row label for the Task segmented control (Upscale & restore vs Edit).",
   "enhance.panel.task.tipPhoto": "Help tooltip for the Task switch when a photo is open.",
   "enhance.panel.task.tipVideo": "Help tooltip for the Task switch when a video is open.",
