@@ -182,7 +182,7 @@ _ISOLATED_TERMINAL_TYPES = frozenset(
         "video_job_completed",
         "job_cancelled",
         "job_failed",
-        "patch_ready",
+        "patch_completed",
         "patch_cancelled",
         "patch_failed",
         "benchmark_completed",
@@ -2227,14 +2227,32 @@ class WorkerServer:
 
     def _run_isolated_gfx906_request(self, msg: dict[str, Any], desired: str) -> None:
         """Run one request in a short-lived child worker with the required gfx906 GEMM env."""
+        from localsr.core.child_processes import stop as stop_child
+        from localsr.core.child_processes import track as track_child
+
         req_type = str(msg.get("type") or "")
         data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
-        job_id = str(data.get("job_id") or data.get("patch_id") or "")
-        expected_terminals = 1
-        if req_type == "image_batch_request" and isinstance(data.get("jobs"), list):
-            expected_terminals = max(1, len(data["jobs"]))
-            if not job_id and data["jobs"] and isinstance(data["jobs"][0], dict):
-                job_id = str(data["jobs"][0].get("job_id") or "")
+        is_batch = req_type == "image_batch_request"
+        expected_ids: list[str] = []
+        if is_batch and isinstance(data.get("jobs"), list):
+            seen_expected: set[str] = set()
+            for item in data["jobs"]:
+                if isinstance(item, dict):
+                    item_id = str(item.get("job_id") or "")
+                    if item_id and item_id not in seen_expected:
+                        seen_expected.add(item_id)
+                        expected_ids.append(item_id)
+        else:
+            raw_id = data.get("patch_id") if req_type == "patch_request" else data.get("job_id")
+            if not raw_id:
+                raw_id = data.get("job_id") or data.get("patch_id") or ""
+            item_id = str(raw_id or "")
+            if item_id:
+                expected_ids.append(item_id)
+        job_id = expected_ids[0] if expected_ids else ""
+        outstanding_ids: list[str] = list(expected_ids)
+        completed_ids: set[str] = set()
+        unkeyed_terminal_seen = False
 
         cmd = [sys.executable]
         if not getattr(sys, "frozen", False):
@@ -2255,117 +2273,270 @@ class WorkerServer:
                 ),
             )
         )
-        if job_id:
+        if is_batch:
+            self._early_batch_announced.clear()
+            if expected_ids:
+                self._activate_batch(expected_ids)
+                with self.state_lock:
+                    self.active_job_id = expected_ids[0]
+        elif job_id:
             self._activate_job(job_id)
 
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=child_env,
-            bufsize=1,
-        )
+        proc: subprocess.Popen[str] | None = None
         done_event = threading.Event()
+        request_sent_event = threading.Event()
+        stdin_lock = threading.Lock()
+        stdin_closed = False
         stderr_lines: list[str] = []
+        stderr_thread: threading.Thread | None = None
+        cancel_thread: threading.Thread | None = None
+        launch_error: OSError | None = None
+        comm_error: Exception | None = None
+
+        def _write_stdin(payload: dict[str, Any]) -> None:
+            with stdin_lock:
+                if stdin_closed or proc is None or proc.stdin is None:
+                    raise BrokenPipeError("Isolated gfx906 worker stdin is closed.")
+                proc.stdin.write(json.dumps(payload) + "\n")
+                proc.stdin.flush()
+
+        def _close_stdin(*, send_shutdown: bool) -> None:
+            nonlocal stdin_closed
+            with stdin_lock:
+                if stdin_closed or proc is None or proc.stdin is None:
+                    return
+                stdin_closed = True
+                try:
+                    if send_shutdown:
+                        proc.stdin.write(
+                            json.dumps({"type": "shutdown_request", "data": {}}) + "\n"
+                        )
+                        proc.stdin.flush()
+                except (OSError, ValueError):
+                    pass
+                try:
+                    proc.stdin.close()
+                except (OSError, ValueError):
+                    pass
 
         def _drain_stderr() -> None:
-            assert proc.stderr is not None
-            for line in proc.stderr:
-                stderr_lines.append(line.rstrip())
-                if len(stderr_lines) > 40:
-                    del stderr_lines[:-40]
+            assert proc is not None and proc.stderr is not None
+            try:
+                for line in proc.stderr:
+                    stderr_lines.append(line.rstrip())
+                    if len(stderr_lines) > 40:
+                        del stderr_lines[:-40]
+            except (OSError, ValueError):
+                pass
 
         def _watch_cancel() -> None:
-            sent_cancel = False
-            while not done_event.wait(0.05):
+            forwarded_cancels: set[str] = set()
+            while True:
                 if self.shutdown_event.is_set():
                     try:
-                        proc.terminate()
+                        if proc is not None and proc.poll() is None:
+                            proc.terminate()
                     except OSError:
                         pass
                     return
-                if not sent_cancel and self.cancel_event.is_set() and job_id:
-                    sent_cancel = True
-                    try:
-                        assert proc.stdin is not None
-                        proc.stdin.write(
-                            json.dumps({"type": "cancel_request", "data": {"job_id": job_id}})
-                            + "\n"
-                        )
-                        proc.stdin.flush()
-                    except OSError:
-                        return
+                if request_sent_event.is_set():
+                    to_forward: list[dict[str, Any]] = []
+                    with self.state_lock:
+                        if is_batch:
+                            pending_batch = [
+                                cid
+                                for cid in expected_ids
+                                if cid in self.pending_cancel_job_ids
+                                and cid not in forwarded_cancels
+                            ]
+                            for cid in pending_batch:
+                                forwarded_cancels.add(cid)
+                                cancel_data: dict[str, Any] = {"job_id": cid}
+                                if self.pending_cancel_keep_partial.get(cid, False):
+                                    cancel_data["keep_partial"] = True
+                                if cid in self.pending_cancel_whole_batch:
+                                    cancel_data["whole_batch"] = True
+                                to_forward.append({"type": "cancel_request", "data": cancel_data})
+                            if (
+                                not pending_batch
+                                and self.cancel_event.is_set()
+                                and job_id
+                                and job_id not in forwarded_cancels
+                            ):
+                                forwarded_cancels.add(job_id)
+                                cancel_data = {"job_id": job_id, "whole_batch": True}
+                                if self.active_cancel_keep_partial:
+                                    cancel_data["keep_partial"] = True
+                                to_forward.append({"type": "cancel_request", "data": cancel_data})
+                        elif (
+                            job_id
+                            and job_id not in forwarded_cancels
+                            and (
+                                self.cancel_event.is_set() or job_id in self.pending_cancel_job_ids
+                            )
+                        ):
+                            forwarded_cancels.add(job_id)
+                            cancel_data = {"job_id": job_id}
+                            keep_partial = self.pending_cancel_keep_partial.get(
+                                job_id, self.active_cancel_keep_partial
+                            )
+                            if keep_partial:
+                                cancel_data["keep_partial"] = True
+                            to_forward.append({"type": "cancel_request", "data": cancel_data})
+                    for cancel_msg in to_forward:
+                        try:
+                            _write_stdin(cancel_msg)
+                        except (OSError, ValueError):
+                            return
+                if done_event.wait(0.05):
+                    return
 
-        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
-        cancel_thread = threading.Thread(target=_watch_cancel, daemon=True)
-        stderr_thread.start()
-        cancel_thread.start()
-
-        terminals_seen = 0
-        request_sent = False
         try:
-            assert proc.stdout is not None and proc.stdin is not None
-            for raw_line in proc.stdout:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                try:
-                    parsed = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                msg_type = parsed.get("type")
-                if msg_type == "worker_ready":
-                    if not request_sent:
-                        proc.stdin.write(json.dumps(msg) + "\n")
-                        proc.stdin.flush()
-                        request_sent = True
-                    continue
-                if msg_type == "result_picture_ready":
-                    continue
-                with print_lock:
-                    sys.stdout.write(line + "\n")
-                    sys.stdout.flush()
-                if msg_type in _ISOLATED_TERMINAL_TYPES:
-                    terminals_seen += 1
-                    if terminals_seen >= expected_terminals:
-                        break
             try:
-                proc.stdin.write(json.dumps({"type": "shutdown_request", "data": {}}) + "\n")
-                proc.stdin.flush()
-                proc.stdin.close()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=15.0)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
+                proc = track_child(
+                    subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        env=child_env,
+                        bufsize=1,
+                    )
+                )
+            except OSError as error:
+                launch_error = error
+            else:
+                stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+                cancel_thread = threading.Thread(target=_watch_cancel, daemon=True)
+                stderr_thread.start()
+                cancel_thread.start()
+
+                assert proc.stdout is not None and proc.stdin is not None
                 try:
-                    proc.wait(timeout=5.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5.0)
+                    for raw_line in proc.stdout:
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        try:
+                            parsed = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(parsed, dict):
+                            continue
+                        msg_type = parsed.get("type")
+                        if msg_type == "worker_ready":
+                            if not request_sent_event.is_set():
+                                _write_stdin(msg)
+                                request_sent_event.set()
+                            continue
+                        if msg_type == "result_picture_ready":
+                            continue
+                        if msg_type in _ISOLATED_TERMINAL_TYPES:
+                            msg_data = parsed.get("data")
+                            terminal_id = ""
+                            if isinstance(msg_data, dict):
+                                raw_tid = (
+                                    msg_data.get("patch_id")
+                                    if str(msg_type).startswith("patch_")
+                                    else msg_data.get("job_id")
+                                )
+                                if isinstance(raw_tid, str):
+                                    terminal_id = raw_tid
+                            if expected_ids:
+                                if terminal_id and terminal_id in completed_ids:
+                                    continue
+                                with print_lock:
+                                    sys.stdout.write(line + "\n")
+                                    sys.stdout.flush()
+                                if terminal_id and terminal_id in outstanding_ids:
+                                    outstanding_ids.remove(terminal_id)
+                                    completed_ids.add(terminal_id)
+                                    if not outstanding_ids:
+                                        break
+                            else:
+                                if unkeyed_terminal_seen:
+                                    continue
+                                with print_lock:
+                                    sys.stdout.write(line + "\n")
+                                    sys.stdout.flush()
+                                unkeyed_terminal_seen = True
+                                break
+                            continue
+                        with print_lock:
+                            sys.stdout.write(line + "\n")
+                            sys.stdout.flush()
+                except (OSError, ValueError) as error:
+                    comm_error = error
         finally:
             done_event.set()
-            stderr_thread.join(timeout=2.0)
-            cancel_thread.join(timeout=2.0)
-            if job_id:
+            if proc is not None:
+                all_done = (not outstanding_ids) if expected_ids else unkeyed_terminal_seen
+                clean_shutdown = (
+                    all_done and comm_error is None and not self.shutdown_event.is_set()
+                )
+                _close_stdin(send_shutdown=clean_shutdown)
+                try:
+                    if comm_error is not None or self.shutdown_event.is_set():
+                        if proc.poll() is None:
+                            stop_child(proc, grace=5.0)
+                        else:
+                            proc.wait(timeout=5.0)
+                    else:
+                        wait_timeout = 15.0 if clean_shutdown else 2.0
+                        try:
+                            proc.wait(timeout=wait_timeout)
+                        except subprocess.TimeoutExpired:
+                            stop_child(proc, grace=5.0)
+                except OSError:
+                    pass
+            if stderr_thread is not None:
+                stderr_thread.join(timeout=2.0)
+            if cancel_thread is not None:
+                cancel_thread.join(timeout=2.0)
+            if proc is not None:
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
+            if is_batch:
+                self._early_batch_announced.clear()
+                if expected_ids:
+                    self._deactivate_batch(expected_ids)
+            elif job_id:
                 self._deactivate_job(job_id)
 
-        if terminals_seen < expected_terminals:
-            tail = " | ".join(stderr_lines[-5:]) if stderr_lines else f"exit code {proc.returncode}"
-            detail = f"Isolated gfx906 worker exited before finishing ({tail})."
-            if req_type == "patch_request" and job_id:
-                send_message(PatchFailed(patch_id=job_id, error_message=detail))
-            elif req_type == "benchmark_request" and job_id:
-                send_message(BenchmarkFailed(job_id=job_id, error_message=detail))
-            elif job_id:
-                send_message(JobFailed(job_id=job_id, error_message=detail))
+        missing_ids = (
+            list(outstanding_ids) if expected_ids else ([] if unkeyed_terminal_seen else [""])
+        )
+        if missing_ids:
+            if launch_error is not None:
+                detail = f"Isolated gfx906 worker failed to start ({launch_error})."
             else:
-                send_message(LogMessage(level="error", message=detail))
+                parts: list[str] = []
+                if comm_error is not None:
+                    parts.append(str(comm_error))
+                if stderr_lines:
+                    parts.append(" | ".join(stderr_lines[-5:]))
+                if not parts:
+                    code = proc.returncode if proc is not None else None
+                    parts.append(f"exit code {code}")
+                detail = f"Isolated gfx906 worker exited before finishing ({'; '.join(parts)})."
+            for missing_id in missing_ids:
+                if req_type == "patch_request" and missing_id:
+                    send_message(PatchFailed(patch_id=missing_id, error_message=detail))
+                elif req_type == "benchmark_request" and missing_id:
+                    send_message(BenchmarkFailed(job_id=missing_id, error_message=detail))
+                elif req_type == "speed_probe_request" and missing_id:
+                    send_message(SpeedProbeDone(job_id=missing_id, items=0, error_message=detail))
+                elif missing_id:
+                    send_message(JobFailed(job_id=missing_id, error_message=detail))
+                else:
+                    send_message(LogMessage(level="error", message=detail))
 
     def _restart_if_required(self) -> None:
         """After a lost device, exit as soon as the failure is reported. Freeing the sessions
