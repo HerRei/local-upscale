@@ -1,4 +1,10 @@
 import { formatDuration } from './format';
+import {
+  benchmarkNumber,
+  benchmarkProgressDetail,
+  benchmarkRecommendation,
+  benchmarkStageDetail,
+} from './benchmarkStatus';
 import { translate, type MessageKey, type Translator } from './i18n';
 import { stepName, type StepNameSettings } from './jobSteps';
 import { enhancesAtSameSize } from './photoBundles';
@@ -894,45 +900,39 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.status_title = translate('statusBar.status.benchmarkRunning');
       next.runtime.status_detail =
         String(data.workload_version ?? '').startsWith('localsr-benchmark-v2') ||
-        String(data.workload_version ?? '').startsWith('localsr-benchmark-v3')
+        String(data.workload_version ?? '').startsWith('localsr-benchmark-v3') ||
+        String(data.workload_version ?? '').startsWith('localsr-benchmark-v4')
           ? translate('worker.benchmark.multiDeviceStart', {
-              phases: Number(data.measured_frame_count ?? 0),
+              phases: benchmarkNumber(Number(data.measured_frame_count ?? 0)),
             })
           : translate('worker.benchmark.warmup', {
               count: Number(data.warmup_count ?? 0),
-              frames: Number(data.measured_frame_count ?? 0),
+              formatted: benchmarkNumber(Number(data.warmup_count ?? 0)),
+              frames: benchmarkNumber(Number(data.measured_frame_count ?? 0)),
             });
       next.runtime.progress = 0;
       break;
     case 'benchmark_progress':
       next.runtime.progress = Number(data.percentage ?? 0);
       next.runtime.status_title = translate('statusBar.status.benchmarkRunning');
-      next.runtime.status_detail = data.stage
-        ? translate('worker.benchmark.phaseProgress', {
-            stage: String(data.stage).replace(':', ' · '),
-            done: Number(data.completed_frames ?? 0),
-            total: Number(data.total_frames ?? 0),
-          })
-        : translate('worker.benchmark.measuredFrames', {
-            done: Number(data.completed_frames ?? 0),
-            total: Number(data.total_frames ?? 0),
-          });
+      next.runtime.status_detail = benchmarkProgressDetail(
+        String(data.stage ?? ''),
+        Number(data.completed_frames ?? 0),
+        Number(data.total_frames ?? 0),
+      );
       break;
     case 'benchmark_stage_started':
     case 'benchmark_stage_progress':
     case 'benchmark_stage_completed': {
       const event = envelope.type.replace('benchmark_stage_', '');
-      const stage = String(data.stage ?? '').replace(':', ' · ');
-      const completed = Number(data.completed_units ?? 0);
-      const total = Number(data.total_units ?? 0);
       next.runtime.progress = Number(data.percentage ?? 0);
       next.runtime.status_title = translate('statusBar.status.benchmarkRunning');
-      next.runtime.status_detail =
-        event === 'progress' && completed > 0
-          ? total > 0
-            ? translate('worker.benchmark.stageIterationOf', { stage, done: completed, total })
-            : translate('worker.benchmark.stageIteration', { stage, done: completed })
-          : `${stage} · ${event}`;
+      next.runtime.status_detail = benchmarkStageDetail(
+        String(data.stage ?? ''),
+        event,
+        Number(data.completed_units ?? 0),
+        Number(data.total_units ?? 0),
+      );
       break;
     }
     case 'benchmark_completed':
@@ -944,14 +944,18 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
           ...(data.result as unknown as NonNullable<AppSnapshot['latest_benchmark']>),
         };
         next.latest_benchmark = result;
-        if (result?.workload_version.startsWith('localsr-benchmark-v3')) {
-          result.device_history = result.device_results ?? [];
+        if (
+          result.workload_version.startsWith('localsr-benchmark-v3') ||
+          result.workload_version.startsWith('localsr-benchmark-v4')
+        ) {
+          if (result.workload_version.startsWith('localsr-benchmark-v3'))
+            result.device_history = result.device_results ?? [];
           next.runtime.status_detail =
             result.recommended_device_name && result.recommended_device_seconds_per_input_mp != null
-              ? translate('worker.benchmark.recommended', {
-                  device: result.recommended_device_name,
-                  seconds: result.recommended_device_seconds_per_input_mp.toFixed(1),
-                })
+              ? benchmarkRecommendation(
+                  result.recommended_device_name,
+                  result.recommended_device_seconds_per_input_mp,
+                )
               : translate('worker.benchmark.noDevicePassed');
           next.runtime.elapsed_seconds =
             result.result_elapsed_seconds ?? result.total_elapsed_seconds;
@@ -977,15 +981,15 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
               : result.stable
                 ? result.system_score != null
                   ? translate('worker.benchmark.gpuScore', {
-                      score: result.system_score.toFixed(2),
-                      cv: (result.cv_percent ?? 0).toFixed(1),
+                      score: benchmarkNumber(result.system_score, 2),
+                      cv: benchmarkNumber(result.cv_percent ?? 0, 1),
                     })
                   : translate('worker.benchmark.cpuScore', {
-                      score: (result.cpu_score ?? 0).toFixed(2),
-                      cv: (result.cv_percent ?? 0).toFixed(1),
+                      score: benchmarkNumber(result.cpu_score ?? 0, 2),
+                      cv: benchmarkNumber(result.cv_percent ?? 0, 1),
                     })
                 : translate('worker.benchmark.unstable', {
-                    cv: (result.cv_percent ?? 0).toFixed(1),
+                    cv: benchmarkNumber(result.cv_percent ?? 0, 1),
                   });
           next.runtime.elapsed_seconds =
             result.result_elapsed_seconds ?? result.total_elapsed_seconds;
@@ -994,7 +998,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
           next.runtime.thermal_status = result.thermal_state ?? next.runtime.thermal_status;
         } else {
           next.runtime.status_detail = translate('worker.benchmark.scoreLegacy', {
-            score: result?.score.toFixed(2) ?? '—',
+            score: result ? benchmarkNumber(result.score, 2) : '—',
           });
         }
       }

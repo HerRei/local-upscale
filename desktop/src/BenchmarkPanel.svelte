@@ -15,6 +15,8 @@
   import { isOldMeasurement, timeText } from './lib/timeText';
   import { choosePresetModel, fixesOf } from './lib/plan';
   import BenchmarkStudio from './BenchmarkStudio.svelte';
+  import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
+  import { translateRuntimeTitle } from './lib/statusText';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { readBenchmarkRunPrefs, writeBenchmarkRunPrefs } from './lib/benchmarkPrefs';
   import Dialog from './Dialog.svelte';
@@ -557,8 +559,8 @@
   );
   $: progressPercent = Math.max(0, Math.min(100, Math.round(snapshot.runtime.progress ?? 0)));
   $: stageLabel =
-    snapshot.runtime.status_detail ||
-    snapshot.runtime.status_title ||
+    benchmarkRuntimeDetail(snapshot.runtime, $t) ||
+    translateRuntimeTitle(snapshot.runtime.status_title, $t) ||
     $t('benchmark.running.preparing');
 
   // Reset pagination when switching category, system filter or search text.

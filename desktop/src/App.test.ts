@@ -8,6 +8,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import App from './App.svelte';
+import { resetLocaleForTests } from './lib/i18n';
 import {
   LIBRARY_LINK as LIBRARY_LINK_NOW,
   chooseContent,
@@ -2694,6 +2695,112 @@ describe('LocalSR desktop interface', () => {
       (dialog.getByRole('button', { name: 'Run Benchmark' }) as HTMLButtonElement).disabled,
     ).toBe(false);
     expect(api.downloadModel).not.toHaveBeenCalled();
+  });
+
+  describe('German status line', () => {
+    async function mountGerman(snapshot: AppSnapshot) {
+      snapshot.settings.language = 'de';
+      api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+      render(App);
+      onTestFinished(resetLocaleForTests);
+      await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+      return document.querySelector('.status-copy') as HTMLElement;
+    }
+
+    it('translates the CPU build hardware hint', async () => {
+      const snapshot = readySnapshot([image('photo', true)]);
+      snapshot.settings.task = 'upscale';
+      snapshot.settings.device_id = 'cpu';
+      snapshot.capabilities.gpu_suggestion = { name: 'an AMD GPU', download: 'ROCm' };
+      const status = await mountGerman(snapshot);
+      expect(within(status).getByRole('button', { name: 'Download-Seite' })).toBeTruthy();
+      expect(status.querySelector('.status-detail')?.textContent?.trim()).toBe(
+        'Läuft auf der CPU. Dieser Computer hat eine AMD-GPU, die der ROCm-Download von LocalSR nutzen kann.',
+      );
+    });
+
+    it('translates the running host snapshot, including its percentage', async () => {
+      const snapshot = readySnapshot();
+      Object.assign(snapshot.runtime, {
+        active_job_id: 'benchmark-1',
+        status_title: 'Benchmark running',
+        status_detail: 'best · cpu · s2 · started.',
+        progress: 21,
+      });
+      const status = await mountGerman(snapshot);
+      expect(status.querySelector('strong')?.textContent).toBe('Benchmark läuft · 21 %');
+      expect(status.querySelector('.status-detail')?.textContent?.trim()).toBe('Beste · gestartet');
+    });
+
+    it.each([
+      {
+        type: 'benchmark_progress',
+        data: { stage: 'quick:cpu-s2', completed_frames: 2, total_frames: 24, percentage: 9 },
+        hostDetail: 'Phase quick:cpu-s2 · 3 of 24.',
+        detail: 'Phase Schnell · 2 von 24',
+        hostExpected: 'Phase Schnell · 3 von 24',
+      },
+      {
+        type: 'benchmark_stage_started',
+        data: { stage: 'best:cpu:s2', percentage: 21 },
+        hostDetail: 'best · cpu · s2 · completed.',
+        detail: 'Beste · gestartet',
+        hostExpected: 'Beste · abgeschlossen',
+      },
+      {
+        type: 'benchmark_completed',
+        data: {
+          result: {
+            workload_version: 'localsr-benchmark-v4',
+            recommended_device: 'cpu',
+            recommended_device_name: 'CPU',
+            recommended_device_seconds_per_input_mp: 37.5,
+            total_elapsed_seconds: 360,
+            score: 70,
+          },
+        },
+        hostDetail: 'Recommended: CPU (37.6 s / input MP).',
+        detail: 'Empfohlen: CPU (37,5 s / Eingabe-MP)',
+        hostExpected: 'Empfohlen: CPU (37,6 s / Eingabe-MP)',
+      },
+    ])(
+      'translates $type in events and host refreshes',
+      async ({ type, data, hostDetail, detail, hostExpected }) => {
+        const snapshot = readySnapshot();
+        const status = await mountGerman(snapshot);
+        const worker = api.listenForWorker.mock.calls[0][0];
+        const refresh = api.listenForStateChange.mock.calls[0][0];
+        worker({
+          type: 'benchmark_started',
+          data: {
+            job_id: 'benchmark-1',
+            workload_version: 'localsr-benchmark-v4',
+            measured_frame_count: 24,
+          },
+        });
+        worker({ type, data: { job_id: 'benchmark-1', ...data } });
+        const completed = type === 'benchmark_completed';
+        const title = completed ? 'Benchmark abgeschlossen' : 'Benchmark läuft';
+        await waitFor(() => {
+          expect(status.querySelector('strong')?.textContent).toContain(title);
+          expect(status.querySelector('.status-detail')?.textContent?.trim()).toBe(detail);
+        });
+
+        const host = structuredClone(snapshot);
+        host.runtime.active_job_id = completed ? '' : 'benchmark-1';
+        host.runtime.status_title = completed ? 'Benchmark complete' : 'Benchmark running';
+        host.runtime.status_detail = hostDetail;
+        host.runtime.progress = completed ? 100 : Number(data.percentage);
+        api.refreshSnapshot.mockResolvedValue(host);
+        api.refreshSnapshot.mockClear();
+        refresh();
+        await waitFor(() => {
+          expect(status.querySelector('strong')?.textContent).toContain(title);
+          expect(status.querySelector('.status-detail')?.textContent?.trim()).toBe(hostExpected);
+        });
+      },
+    );
   });
 
   it('shows benchmark progress and keeps local results copyable and exportable', async () => {

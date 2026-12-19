@@ -5,12 +5,12 @@
   import Progress from './Progress.svelte';
   import { formatActionErrorLine, type ActionError } from './lib/actionError';
   import { formatBytes } from './lib/format';
-  import { t } from './lib/i18n';
+  import { formatNumber, t } from './lib/i18n';
   import { resultActionLabels, trashName } from './lib/outputFormats';
   import { plainError } from './lib/plainError';
   import { fileManagerName, systemPlatform } from './lib/platform';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
-  import { isCouldNotFinishTitle, isReadyTitle } from './lib/statusText';
+  import { isCouldNotFinishTitle, isReadyTitle, translateRuntimeTitle } from './lib/statusText';
   import { timeText } from './lib/timeText';
   import { trashErrorMessage, type TrashErrorState } from './lib/trashOutputs';
 
@@ -89,10 +89,13 @@
             ? [
                 view.activeStepTitle ||
                   (view.runtime.active_job_id
-                    ? view.runtime.status_title
+                    ? translateRuntimeTitle(view.runtime.status_title, $t)
                     : $t('statusBar.processing')),
                 view.showProgressNumbers && !view.saving && view.runtime.progress > 0
-                  ? `${Math.round(view.runtime.progress)}%`
+                  ? formatNumber(view.runtime.progress / 100, {
+                      style: 'percent',
+                      maximumFractionDigits: 0,
+                    })
                   : '',
                 view.queuedCount ? $t('statusBar.queuedWaiting', { count: view.queuedCount }) : '',
                 view.showProgressNumbers && !view.saving && view.queueEta && view.shownEta.queue

@@ -648,7 +648,7 @@ describe('desktop state', () => {
       },
     });
     expect(snapshot.runtime.progress).toBe(14.5);
-    expect(snapshot.runtime.status_detail).toBe('mps · s1-classroom · iteration 8');
+    expect(snapshot.runtime.status_detail).toBe('Measurement · iteration 8');
 
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'benchmark_completed',

@@ -9,6 +9,8 @@
     benchmarkSpeedBarWidth,
   } from './lib/benchmark';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
+  import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
+  import { translateRuntimeTitle } from './lib/statusText';
   import { formatBytes, formatDuration } from './lib/format';
   import { activeLocale, formatDateTime, formatNumber, t } from './lib/i18n';
   import type {
@@ -233,11 +235,14 @@
   {#if benchmarkRunning}
     <div class="benchmark-running-card" role="status" aria-live="polite">
       <div>
-        <strong>{snapshot.runtime.status_title}</strong><b>
-          {fmtInt(Math.round(snapshot.runtime.progress))}%
+        <strong>{translateRuntimeTitle(snapshot.runtime.status_title, $t)}</strong><b>
+          {formatNumber(snapshot.runtime.progress / 100, {
+            style: 'percent',
+            maximumFractionDigits: 0,
+          })}
         </b>
       </div>
-      <span>{snapshot.runtime.status_detail}</span>
+      <span>{benchmarkRuntimeDetail(snapshot.runtime, $t)}</span>
       <Progress
         class="benchmark-progress"
         gap="9px"

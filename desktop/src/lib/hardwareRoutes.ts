@@ -186,35 +186,37 @@ export function cpuHint(
   capabilities: CapabilityInfo,
   platform: FfmpegPlatform,
   build?: AppSnapshot['build'],
+  tr: Translator = translate,
 ): HardwareHint | null {
   if (isWindowsArm(capabilities, platform, build)) return null;
   const gpu = capabilities.gpu_suggestion;
-  if (gpu?.download === 'intel-driver')
-    return {
-      text: `Runs on the CPU. ${cleanDeviceName(gpu.name)} can run models once Intel's compute driver, the intel-opencl-icd package, is installed.`,
-      downloads: false,
-    };
-  if (gpu)
-    return {
-      text: `Runs on the CPU. This computer has ${cleanDeviceName(gpu.name)}, which the ${gpu.download} download of LocalSR can use.`,
-      downloads: true,
-    };
+  if (gpu) {
+    const name = cleanDeviceName(gpu.name);
+    const device =
+      name === 'an AMD GPU'
+        ? tr('hardware.cpuHint.amdGpu')
+        : name === 'an NVIDIA GPU'
+          ? tr('hardware.cpuHint.nvidiaGpu')
+          : name === 'Intel graphics'
+            ? tr('hardware.cpuHint.intelGraphics')
+            : name;
+    return gpu.download === 'intel-driver'
+      ? { text: tr('hardware.cpuHint.intelDriver', { device }), downloads: false }
+      : {
+          text: tr('hardware.cpuHint.download', { device, download: gpu.download }),
+          downloads: true,
+        };
+  }
   const npu = capabilities.npu_hint;
   if (npu) {
-    if (platform === 'linux' && npu.distro?.toLowerCase() === 'fedora') {
-      return {
-        text: `Runs on the CPU. The NPU (${cleanDeviceName(npu.name)}) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.`,
-        downloads: false,
-      };
-    }
-    return {
-      text: `Runs on the CPU. The NPU (${cleanDeviceName(npu.name)}) can run models once ${
-        platform === 'windows'
-          ? 'the current Intel NPU driver'
-          : "the intel-driver-compiler-npu package from Intel's NPU driver"
-      } is installed.`,
-      downloads: false,
-    };
+    const device = cleanDeviceName(npu.name);
+    const key =
+      platform === 'linux' && npu.distro?.toLowerCase() === 'fedora'
+        ? 'hardware.cpuHint.fedoraNpu'
+        : platform === 'windows'
+          ? 'hardware.cpuHint.windowsNpu'
+          : 'hardware.cpuHint.linuxNpu';
+    return { text: tr(key, { device }), downloads: false };
   }
   return null;
 }
