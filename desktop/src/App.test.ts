@@ -20284,6 +20284,40 @@ describe('Dust & scratches', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('aborts startJobs when setStepStrokes fails and submits latest strokes on retry', async () => {
+    api.getStepStrokes.mockReset().mockResolvedValue([]);
+    const { user, canvas } = await painting(ticked(scratchedSnapshot([0])));
+    api.setStepStrokes.mockReset().mockResolvedValue(undefined);
+    api.startJobs.mockReset().mockResolvedValue(undefined);
+    api.setStepStrokes.mockRejectedValueOnce(new Error('Disk full'));
+
+    await drag(canvas, [
+      [400, 300],
+      [440, 310],
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.body.textContent).toContain('Could not keep the marks'));
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    const startButton = await screen.findByRole('button', { name: 'Upscale' });
+    expect((startButton as HTMLButtonElement).disabled).toBe(false);
+
+    // Paint another stroke and retry: startJobs runs only after both latest strokes persist.
+    await drag(canvas, [
+      [460, 320],
+      [500, 340],
+    ]);
+    await user.click(startButton);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(2);
+    expect(api.setStepStrokes.mock.calls[1][0]).toBe('photo');
+    expect(api.setStepStrokes.mock.calls[1][1]).toBe('repair');
+    expect(api.setStepStrokes.mock.calls[1][2]).toHaveLength(2);
+  });
+
   it('at Same size with nothing else, a photo without paint has nothing to run', async () => {
     await mountWith(same(ticked(scratchedSnapshot())));
     expect(
@@ -24984,6 +25018,47 @@ describe('Edit mask', () => {
         'The mask is larger than the edit size, so the edited part comes out softer than the rest.',
       ),
     );
+  });
+
+  it('aborts startEdit when setStepStrokes fails and submits latest strokes on retry', async () => {
+    api.getStepStrokes.mockReset().mockResolvedValue([]);
+    const snapshot = maskedEditSnapshot(2400, 1800);
+    const user = await mountWith(snapshot);
+    const canvas = await setupCanvas();
+
+    await user.click(screen.getByRole('button', { name: 'Paint mask…' }));
+    await screen.findByRole('toolbar', { name: 'Edit: area' });
+    await user.type(screen.getByLabelText('What to change'), 'Remove sign');
+
+    api.setStepStrokes.mockReset().mockResolvedValue(undefined);
+    api.startEdit.mockReset().mockResolvedValue(undefined);
+    api.setStepStrokes.mockRejectedValueOnce(new Error('Disk full'));
+
+    await drag(canvas, [
+      [300, 240],
+      [360, 280],
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.body.textContent).toContain('Could not keep the marks'));
+    expect(api.startEdit).not.toHaveBeenCalled();
+
+    const editButton = await screen.findByRole('button', { name: 'Edit' });
+    expect((editButton as HTMLButtonElement).disabled).toBe(false);
+
+    // Paint a second stroke and retry: the host receives both latest strokes before startEdit.
+    await drag(canvas, [
+      [400, 260],
+      [450, 300],
+    ]);
+    await user.click(editButton);
+
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(2);
+    expect(api.setStepStrokes.mock.calls[1][0]).toBe('photo');
+    expect(api.setStepStrokes.mock.calls[1][1]).toBe('edit');
+    expect(api.setStepStrokes.mock.calls[1][2]).toHaveLength(2);
   });
 });
 
