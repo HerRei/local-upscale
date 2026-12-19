@@ -343,13 +343,26 @@ def verify_deb(path: Path, architecture: str, deb_tree: Path | None = None) -> d
 
 
 def _find_squashfs_offset(path: Path) -> int | None:
+    """The squashfs image starts where the AppImage's ELF runtime ends (its section headers
+    come last). Searching for the magic instead finds the copy in the runtime's own code."""
     try:
         with path.open("rb") as stream:
-            head = stream.read(16 * 1024 * 1024)
+            header = stream.read(64)
+            if len(header) < 64 or header[:4] != b"\x7fELF" or header[4] not in (1, 2):
+                return None
+            order = "<" if header[5] == 1 else ">"
+            if header[4] == 2:
+                (shoff,) = struct.unpack_from(order + "Q", header, 0x28)
+                shentsize, shnum = struct.unpack_from(order + "HH", header, 0x3A)
+            else:
+                (shoff,) = struct.unpack_from(order + "I", header, 0x20)
+                shentsize, shnum = struct.unpack_from(order + "HH", header, 0x2E)
+            offset = shoff + shentsize * shnum
+            stream.seek(offset)
+            magic = stream.read(4)
     except OSError:
         return None
-    idx = head.find(b"hsqs")
-    return None if idx == -1 else idx
+    return offset if magic == b"hsqs" else None
 
 
 def _verify_appimage_edit_runtime(path: Path, architecture: str) -> dict[str, object] | None:
