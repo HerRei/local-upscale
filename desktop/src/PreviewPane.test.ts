@@ -5052,6 +5052,91 @@ describe('W-20: image sequence playback copy', () => {
     expect(within(transport).getByText('0:10')).toBeTruthy();
   });
 
+  it('converts local Windows proxy paths for source and result to asset URLs while keeping HTTP URLs unchanged', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const convertFileSrc = vi.fn(
+      (path: string, protocol = 'asset') =>
+        `http://${protocol}.localhost/${encodeURIComponent(path)}`,
+    );
+    const win = window as unknown as Record<string, unknown>;
+    const previousInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = { convertFileSrc };
+    onTestFinished(() => {
+      if (previousInternals === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = previousInternals;
+      }
+    });
+
+    const sourceProxyPath =
+      'C:\\Users\\alice\\AppData\\Local\\LocalSR\\sequence-proxies\\source.mp4';
+    const resultProxyPath =
+      'C:\\Users\\alice\\AppData\\Local\\LocalSR\\sequence-proxies\\result.mp4';
+    const expectedSourceUrl = `http://asset.localhost/${encodeURIComponent(sourceProxyPath)}`;
+    const expectedResultUrl = `http://asset.localhost/${encodeURIComponent(resultProxyPath)}`;
+
+    const view = render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'ready', progress: 100, url: sourceProxyPath },
+      }),
+      videoResultProxy: { state: 'ready', progress: 100, url: resultProxyPath },
+      resultPreview: '',
+      completedVideoOutput: 'C:\\Users\\alice\\renders\\frames_4x.frames',
+    });
+
+    await waitFor(() => {
+      const videos = [...view.container.querySelectorAll('video')];
+      expect(videos).toHaveLength(2);
+      expect(videos.map((video) => video.getAttribute('src'))).toEqual([
+        expectedSourceUrl,
+        expectedResultUrl,
+      ]);
+    });
+    expect(convertFileSrc).toHaveBeenCalledWith(sourceProxyPath, 'asset');
+    expect(convertFileSrc).toHaveBeenCalledWith(resultProxyPath, 'asset');
+
+    // Source-only sequence with a Windows proxy path also converts to an asset URL.
+    convertFileSrc.mockClear();
+    await view.rerender({
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'ready', progress: 100, url: sourceProxyPath },
+      }),
+      videoResultProxy: null,
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    await waitFor(() => {
+      const videos = [...view.container.querySelectorAll('video')];
+      expect(videos).toHaveLength(1);
+      expect(videos[0].getAttribute('src')).toBe(expectedSourceUrl);
+    });
+    expect(convertFileSrc).toHaveBeenCalledWith(sourceProxyPath, 'asset');
+
+    // Existing loopback HTTP playback URLs must remain unchanged without convertFileSrc.
+    convertFileSrc.mockClear();
+    const httpSourceUrl = 'http://127.0.0.1:54321/source-proxy';
+    const httpResultUrl = 'http://127.0.0.1:54321/result-proxy';
+    await view.rerender({
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'ready', progress: 100, url: httpSourceUrl },
+      }),
+      videoResultProxy: { state: 'ready', progress: 100, url: httpResultUrl },
+      resultPreview: '',
+      completedVideoOutput: '/renders/frames_4x.frames',
+    });
+    await waitFor(() => {
+      const videos = [...view.container.querySelectorAll('video')];
+      expect(videos).toHaveLength(2);
+      expect(videos.map((video) => video.getAttribute('src'))).toEqual([
+        httpSourceUrl,
+        httpResultUrl,
+      ]);
+    });
+    expect(convertFileSrc).not.toHaveBeenCalled();
+  });
+
   it('Stop leaves the first frame and a way to start again', async () => {
     const onCancelSequenceProxy = vi.fn();
     const onMakeSequenceProxy = vi.fn();

@@ -10,6 +10,7 @@ vi.mock('./lib/api', () => ({
   prepareVideoComparison: vi.fn(),
   cancelVideoComparison: vi.fn(async () => {}),
   listenVideoComparisonProgress: vi.fn(),
+  resolveSequenceProxyUrl: (source: string) => source,
 }));
 let progress: (data: VideoComparisonProgress) => void;
 const unlisten = vi.fn();

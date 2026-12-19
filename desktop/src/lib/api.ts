@@ -815,6 +815,18 @@ export const makeSequenceProxy = (mediaId: string): Promise<SequenceProxyStatus>
 /** Cancels an in-progress image sequence playback proxy build (C16). */
 export const cancelSequenceProxy = (mediaId: string): Promise<void> =>
   invoke('cancel_sequence_proxy', { mediaId });
+
+const PLAYBACK_URL_SCHEME = /^(?:https?:\/\/|asset:|blob:|data:)/i;
+
+/**
+ * Converts a local sequence-proxy filesystem path (used on Windows) into a Tauri
+ * asset-protocol URL while preserving existing HTTP, asset, blob, and data URLs.
+ */
+export function resolveSequenceProxyUrl(source: string): string {
+  if (!source || PLAYBACK_URL_SCHEME.test(source)) return source;
+  if (!isTauri()) return source;
+  return convertFileSrc(source);
+}
 export const openResult = (path: string): Promise<void> => invoke('open_result', { path });
 export const revealResult = (path: string): Promise<void> => invoke('reveal_result', { path });
 export const saveResultAs = (path: string): Promise<{ name: string } | null> =>

@@ -398,6 +398,7 @@ const api = vi.hoisted(() => ({
   setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
   makeSequenceProxy: vi.fn(async (_mediaId: string) => ({ state: 'making' as const, progress: 0 })),
   cancelSequenceProxy: vi.fn(async (_mediaId: string) => undefined),
+  resolveSequenceProxyUrl: vi.fn((source: string) => source),
   openUserGuide: vi.fn(async () => undefined),
   openLicencesPage: vi.fn(async () => undefined),
   openSourcePage: vi.fn(async () => undefined),
@@ -2067,6 +2068,7 @@ beforeEach(() => {
   api.setImageSequenceFps.mockReset().mockResolvedValue(undefined);
   api.makeSequenceProxy.mockReset().mockResolvedValue({ state: 'making', progress: 0 });
   api.cancelSequenceProxy.mockReset().mockResolvedValue(undefined);
+  api.resolveSequenceProxyUrl.mockReset().mockImplementation((source: string) => source);
   api.requestImageComparison.mockReset().mockResolvedValue(undefined);
   api.listMediaResults.mockReset().mockImplementation(async (id: string) => historyOf(id, []));
   api.listAllMediaResults.mockReset().mockResolvedValue([]);

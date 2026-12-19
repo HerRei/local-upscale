@@ -454,13 +454,7 @@ fn build_application(
         gpu_notice::warm_engine_recommendation(&state.paths.next_root, move || {
             state::emit_state_changed(&detecting_app)
         });
-        app.asset_protocol_scope()
-            .allow_directory(&state.paths.preview_root, false)
-            .map_err(|error| {
-                crate::error::AppError::Config(format!(
-                    "could not authorize the preview cache: {error}"
-                ))
-            })?;
+        authorize_asset_caches(&app.asset_protocol_scope(), &state.paths)?;
         if !smoke_test {
             show_startup_notices(app.handle(), &state);
         }
@@ -760,6 +754,20 @@ fn report_second_copy(app: &tauri::AppHandle, other: &Path) {
         },
     );
     focus_main_window(app);
+}
+
+pub(crate) fn authorize_asset_caches(
+    scope: &tauri::scope::fs::Scope,
+    paths: &paths::AppPaths,
+) -> error::AppResult<()> {
+    scope
+        .allow_directory(&paths.preview_root, false)
+        .map_err(|error| {
+            crate::error::AppError::Config(format!(
+                "could not authorize the preview cache: {error}"
+            ))
+        })?;
+    sequence_proxy::authorize_cache_directory(scope, &paths.sequence_proxies_root)
 }
 
 fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy) -> ParsedLaunch {

@@ -39,10 +39,10 @@ impl SequenceProxyBook {
     pub fn status_for(&self, media_id: &str) -> Option<SequenceProxyStatus> {
         let entry = self.by_media.get(media_id)?;
         if entry.status.state == "ready"
-            && entry
-                .output_path
-                .as_ref()
-                .is_some_and(|path| !path.is_file())
+            && entry.output_path.as_ref().is_some_and(|path| {
+                !fs::symlink_metadata(path)
+                    .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+            })
         {
             return None;
         }
@@ -119,6 +119,76 @@ fn proxy_output_path(root: &Path, media_id: &str, media_path: &str) -> PathBuf {
     root.join(format!("{hex}.mp4"))
 }
 
+fn ensure_real_directory(root: &Path) -> AppResult<PathBuf> {
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(AppError::Validation(format!(
+                "Unsafe sequence proxy cache folder: {}",
+                root.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(root)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(fs::canonicalize(root)?)
+}
+
+/// Authorizes the dedicated generated sequence-proxy cache folder nonrecursively so
+/// WebView asset URLs (used on Windows) can read generated proxy `.mp4` files without
+/// exposing subdirectories or unrelated user files.
+pub(crate) fn authorize_cache_directory(
+    scope: &tauri::scope::fs::Scope,
+    root: &Path,
+) -> AppResult<()> {
+    let _ = ensure_real_directory(root)?;
+    scope.allow_directory(root, false).map_err(|error| {
+        AppError::Config(format!(
+            "could not authorize the sequence proxy cache: {error}"
+        ))
+    })
+}
+
+fn simplify_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                if !stripped.starts_with(r"UNC\") {
+                    return PathBuf::from(stripped);
+                }
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+pub(crate) fn verified_proxy_path(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let root_meta = fs::symlink_metadata(root).ok()?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return None;
+    }
+    let canonical_root = fs::canonicalize(root).ok()?;
+    let file_meta = fs::symlink_metadata(candidate).ok()?;
+    if file_meta.file_type().is_symlink() || !file_meta.is_file() || file_meta.len() == 0 {
+        return None;
+    }
+    if !candidate
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+    {
+        return None;
+    }
+    let canonical_file = fs::canonicalize(candidate).ok()?;
+    if canonical_file.parent() != Some(canonical_root.as_path()) {
+        return None;
+    }
+    Some(simplify_path(&canonical_file))
+}
+
 fn playback_url_for(state: &AppState, output_path: &Path) -> String {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -136,7 +206,7 @@ fn playback_url_for(state: &AppState, output_path: &Path) -> String {
         }
     }
     let _ = state;
-    output_path.to_string_lossy().into_owned()
+    simplify_path(output_path).to_string_lossy().into_owned()
 }
 
 pub(crate) fn make_sequence_proxy_checked(
@@ -178,15 +248,19 @@ pub(crate) fn make_sequence_proxy_checked(
             if existing.status.state == "making" {
                 return Ok(existing.status.clone());
             }
-            if existing.status.state == "ready" && output_path.is_file() {
+            if existing.status.state == "ready"
+                && verified_proxy_path(&state.paths.sequence_proxies_root, &output_path).is_some()
+            {
                 return Ok(existing.status.clone());
             }
         }
-        if output_path.is_file() && output_path.metadata().is_ok_and(|m| m.len() > 0) {
+        if let Some(verified) =
+            verified_proxy_path(&state.paths.sequence_proxies_root, &output_path)
+        {
             let status = SequenceProxyStatus {
                 state: "ready".into(),
                 progress: 100.0,
-                url: Some(playback_url_for(state, &output_path)),
+                url: Some(playback_url_for(state, &verified)),
                 message: None,
             };
             book.by_media.insert(
@@ -194,7 +268,7 @@ pub(crate) fn make_sequence_proxy_checked(
                 ProxyEntry {
                     request_id: None,
                     media_path: media.path.clone(),
-                    output_path: Some(output_path),
+                    output_path: Some(verified),
                     status: status.clone(),
                 },
             );
@@ -202,7 +276,7 @@ pub(crate) fn make_sequence_proxy_checked(
         }
     }
 
-    fs::create_dir_all(&state.paths.sequence_proxies_root)?;
+    let _ = ensure_real_directory(&state.paths.sequence_proxies_root)?;
     let external_ffmpeg = {
         let path = lock(&state.settings)?.external_ffmpeg_path.clone();
         (!path.trim().is_empty()).then_some(path)
@@ -393,11 +467,31 @@ pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppR
                 .get("output_path")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("");
-            let output_path = PathBuf::from(output_str);
-            let url = if output_str.is_empty() {
-                None
-            } else {
-                Some(playback_url_for(state, &output_path))
+            let verified = (!output_str.is_empty())
+                .then(|| PathBuf::from(output_str))
+                .and_then(|path| verified_proxy_path(&state.paths.sequence_proxies_root, &path));
+            let (next_output_path, next_status) = match verified {
+                Some(verified_path) => {
+                    let url = Some(playback_url_for(state, &verified_path));
+                    (
+                        Some(verified_path),
+                        SequenceProxyStatus {
+                            state: "ready".into(),
+                            progress: 100.0,
+                            url,
+                            message: None,
+                        },
+                    )
+                }
+                None => (
+                    None,
+                    SequenceProxyStatus {
+                        state: "failed".into(),
+                        progress: 0.0,
+                        url: None,
+                        message: Some("Could not make a playback copy.".into()),
+                    },
+                ),
             };
             let mut book = lock(&state.sequence_proxies)?;
             if let Some(entry) = book.by_media.get_mut(&media_id) {
@@ -408,26 +502,16 @@ pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppR
                     return Ok(());
                 }
                 entry.request_id = None;
-                entry.output_path = (!output_str.is_empty()).then_some(output_path);
-                entry.status = SequenceProxyStatus {
-                    state: "ready".into(),
-                    progress: 100.0,
-                    url,
-                    message: None,
-                };
+                entry.output_path = next_output_path;
+                entry.status = next_status;
             } else {
                 book.by_media.insert(
                     media_id,
                     ProxyEntry {
                         request_id: None,
                         media_path: media_path.to_owned(),
-                        output_path: (!output_str.is_empty()).then_some(output_path),
-                        status: SequenceProxyStatus {
-                            state: "ready".into(),
-                            progress: 100.0,
-                            url,
-                            message: None,
-                        },
+                        output_path: next_output_path,
+                        status: next_status,
                     },
                 );
             }
