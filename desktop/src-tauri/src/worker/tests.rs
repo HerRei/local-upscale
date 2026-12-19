@@ -9435,3 +9435,69 @@ fn lifecycle_gpu_crash_notice_is_kept_for_one_subsequent_launch() {
     assert!(next.take_startup_notices().is_empty());
     assert!(!paths.next_root.join(GPU_CRASH_MARKER).exists());
 }
+
+#[test]
+fn bench_v4_worker_started_and_completed_status_follow_multi_stage_v3_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap());
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("bench-v4".into());
+    let started = envelope(
+        "benchmark_started",
+        json!({
+            "job_id": "bench-v4",
+            "workload_version": "localsr-benchmark-v4",
+            "warmup_count": 0,
+            "measured_frame_count": 15
+        }),
+    );
+    assert!(accept_envelope(&state, &started).unwrap());
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert!(
+            runtime.status_detail.contains("15 stages"),
+            "got: {}",
+            runtime.status_detail
+        );
+    }
+    let completed = envelope(
+        "benchmark_completed",
+        json!({
+            "job_id": "bench-v4",
+            "result": {
+                "workload_version": "localsr-benchmark-v4",
+                "workload_check": "ok",
+                "scores": {"overall": 1003, "cpu": 153, "gpu": 779, "npu": null},
+                "backend": "mps",
+                "device": "mps",
+                "model_id": "bench_v4_pulse_64x8",
+                "model_name": "Light upscaler (PULSE)",
+                "scale": 4,
+                "input_width": 256,
+                "input_height": 256,
+                "warmup_count": 2,
+                "measured_frame_count": 15,
+                "median_inference_ms": 50.0,
+                "p95_inference_ms": 55.0,
+                "end_to_end_fps": 20.0,
+                "processed_megapixels_per_second": 1.3,
+                "total_elapsed_seconds": 120.0,
+                "peak_memory_bytes": null,
+                "score": 1003.0,
+                "recommended_device": "mps",
+                "recommended_device_name": "Apple M1 Pro GPU",
+                "recommended_device_seconds_per_input_mp": 2.1,
+                "thermal_state": "nominal"
+            }
+        }),
+    );
+    assert!(accept_envelope(&state, &completed).unwrap());
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(
+        runtime.status_detail,
+        "Recommended: Apple M1 Pro GPU (2.1 s / input MP)."
+    );
+    assert_eq!(runtime.throughput_unit, "s / input MP");
+    assert_eq!(runtime.throughput, 2.1);
+}

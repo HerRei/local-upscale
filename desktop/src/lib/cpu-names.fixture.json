@@ -1,0 +1,77 @@
+{
+  "_comment": "CPU brand strings and the name the engine (hardware.clean_cpu_name), the leaderboard server (clean_cpu_name) and the app (cleanCpuName) make of them.",
+  "cases": [
+    [
+      "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
+      "Intel Core i7-8700K"
+    ],
+    [
+      "13th Gen Intel(R) Core(TM) i9-13900K",
+      "13th Gen Intel Core i9-13900K"
+    ],
+    [
+      "Intel(R) Core(TM) Ultra 7 155H",
+      "Intel Core Ultra 7 155H"
+    ],
+    [
+      "Intel® Core™ Ultra 7 155H",
+      "Intel Core Ultra 7 155H"
+    ],
+    [
+      "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
+      "Intel Xeon E5-2680 v4"
+    ],
+    [
+      "Intel(R) Core(TM)2 Duo CPU     E8400  @ 3.00GHz",
+      "Intel Core 2 Duo E8400"
+    ],
+    [
+      "AMD Ryzen 9 5950X 16-Core Processor          ",
+      "AMD Ryzen 9 5950X"
+    ],
+    [
+      "AMD Ryzen 7 5800H with Radeon Graphics",
+      "AMD Ryzen 7 5800H"
+    ],
+    [
+      "AMD Ryzen 7 7840U w/ Radeon 780M Graphics",
+      "AMD Ryzen 7 7840U"
+    ],
+    [
+      "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+      "AMD Ryzen AI 9 HX 370"
+    ],
+    [
+      "AMD EPYC 7763 64-Core Processor",
+      "AMD EPYC 7763"
+    ],
+    [
+      "AMD Athlon(tm) II X4 640 Processor",
+      "AMD Athlon II X4 640"
+    ],
+    [
+      "Snapdragon(R) X Elite - X1E78100 - Qualcomm(R) Oryon(TM) CPU",
+      "Snapdragon X Elite - X1E78100 - Qualcomm Oryon"
+    ],
+    [
+      "Apple M1 Pro",
+      "Apple M1 Pro"
+    ],
+    [
+      "ARM Cortex-A76",
+      "ARM Cortex-A76"
+    ],
+    [
+      "Vendor Part0 Part1 Part2 Part3 Part4 Part5 Part6 Part7 Part8 Part9 Part10 Part11 Part12 Part13 Part14 Part15 Part16 Part17 Part18 Part19 Part20 Part21 Part22 Part23 Part24 Part25 Part26 Part27 Part28 Part29",
+      "Vendor Part0 Part1 Part2 Part3 Part4 Part5 Part6 Part7 Part8 Part9 Part10 Part11"
+    ],
+    [
+      "CPU",
+      ""
+    ],
+    [
+      "   ",
+      ""
+    ]
+  ]
+}

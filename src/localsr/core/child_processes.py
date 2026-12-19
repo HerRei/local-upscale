@@ -162,7 +162,35 @@ def stop_children_on_termination() -> None:
         signal.signal(signal.SIGHUP, handler)
 
 
+def _bundle_folders(environment: dict) -> list[str]:
+    """The folders that are LocalSR's and not the system's: a frozen engine's own folder and
+    its sys._MEIPASS, and the mounted AppImage ($APPDIR)."""
+    folders = [environment.get("APPDIR", "")]
+    if getattr(sys, "frozen", False):
+        folders += [os.path.dirname(sys.executable), getattr(sys, "_MEIPASS", "")]
+    folders = [os.path.normpath(folder) for folder in folders if os.path.isabs(folder)]
+    return [folder for folder in folders if os.path.dirname(folder) != folder]
+
+
+def _in_folders(entry: str, folders: list[str]) -> bool:
+    # Compared as text, never resolved: resolving the user's own entries would touch their
+    # folders, and one on an automount or a lost network share blocks for minutes (ddp).
+    if not os.path.isabs(entry):
+        return False
+    entry = os.path.normpath(entry)
+    return any(entry == folder or entry.startswith(folder + os.sep) for folder in folders)
+
+
 def native_environment() -> dict:
+    """The environment for a program that has to load the system's libraries, not LocalSR's:
+    the user's FFmpeg and the edit runtime.
+
+    A frozen engine runs with its own folder first on the library path; PyInstaller keeps the
+    value it started with in ``*_ORIG``. Inside an AppImage that value already starts with the
+    AppImage's libraries, and AppRun also points Python, GTK, GIO, GStreamer and PATH into the
+    image. A system FFmpeg that loads those older libraries does not start (#264), so on Linux
+    every entry inside these folders goes, from every variable.
+    """
     environment = os.environ.copy()
     if getattr(sys, "frozen", False):
         for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
@@ -171,6 +199,22 @@ def native_environment() -> dict:
                 environment[key] = original
             else:
                 environment.pop(key, None)
+    if not sys.platform.startswith("linux"):
+        return environment
+    folders = _bundle_folders(environment)
+    if not folders:
+        return environment
+    for key, value in list(environment.items()):
+        entries = value.split(":")
+        kept = [entry for entry in entries if not _in_folders(entry, folders)]
+        if len(kept) == len(entries):
+            continue
+        # An empty entry is the working folder on LD_LIBRARY_PATH: none is kept.
+        kept = [entry for entry in kept if entry]
+        if kept:
+            environment[key] = ":".join(kept)
+        else:
+            del environment[key]
     return environment
 
 

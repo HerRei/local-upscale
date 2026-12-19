@@ -31,10 +31,21 @@ export function asEstimate(value: Estimate | number | null | undefined): Estimat
   return value && Number.isFinite(value.seconds) && value.seconds >= 0 ? value : null;
 }
 
+/** True when timeText labels this estimate as an old measurement: the part it rests on is
+ * stale (old, or from another LocalSR version) and the estimate has a date. Callers test this,
+ * not the label's wording, which changes with the language. */
+export function isOldMeasurement(estimate: Estimate): boolean {
+  const weakest = (estimate.parts ?? []).find((part) => part.source === estimate.source);
+  return Boolean(weakest?.stale) && dateText(estimate.measured_at).text !== '';
+}
+
 const ESTIMATE_SOURCE_RANK: Record<Estimate['source'], number> = {
   job: 0,
   probe: 1,
   benchmark: 1,
+  // A speed test of a similar model on this computer: weaker than a measured model, stronger
+  // than an anchor scaled from another model's speed.
+  arch: 1.5,
   anchor: 2,
   shared: 3,
   catalog: 4,
@@ -209,6 +220,9 @@ export function timeText(
         : rawImprove;
       title += ` ${tr('estimate.time.roughImproveSuffix', { time: improveTime })}`;
     }
+  } else if (estimate.source === 'arch') {
+    label = tr('modelLibrary.time.cell.estimate');
+    title = tr('estimate.time.archTitle');
   } else if (estimate.source === 'anchor') {
     label = tr('modelLibrary.time.cell.estimate');
     const anchorModel = weakest?.anchor_model_id
@@ -250,7 +264,7 @@ export function timeText(
       const basis =
         part.source === 'catalog'
           ? tr('modelLibrary.time.cell.roughEstimate')
-          : part.source === 'anchor' || part.source === 'shared'
+          : part.source === 'anchor' || part.source === 'shared' || part.source === 'arch'
             ? tr('modelLibrary.time.cell.estimate')
             : day
               ? tr('estimate.time.measuredDate', { date: day })

@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   boardVersionFor,
   buildLeaderboardSubmission,
+  cleanCpuName,
   comparableBoardEntries,
   computePlacement,
   rankEntries,
   extractHardwareCombo,
   formatPlainBenchmarkSummary,
+  normalizeHardwareKey,
   parseCommunityEntries,
   scoreForTask,
   summarizeBenchmark,
@@ -14,6 +16,7 @@ import {
   windowLeaderboardEntries,
 } from './benchmarkScore';
 import * as benchmarkScoreModule from './benchmarkScore';
+import cpuNames from './cpu-names.fixture.json';
 import serverAnswer from './leaderboard-server-answer.json';
 import type { BenchmarkResult, CapabilityInfo } from './types';
 
@@ -184,6 +187,93 @@ describe('benchmarkScore', () => {
     expect(combo.display).not.toContain('16 GB · Metal');
   });
 
+  it('names an Apple Silicon Mac by its chip, as the engine reports the devices', () => {
+    // The engine calls the CPU device "CPU" and the GPU "Apple GPU (Metal)"; the chip's name
+    // comes with the GPU. Without it every Apple Silicon Mac would share one board row.
+    const caps = {
+      system_ram_total: 16 * 1024 ** 3,
+      devices: [
+        {
+          id: 'mps',
+          type: 'mps',
+          name: 'Apple GPU (Metal)',
+          chip: 'Apple M1 Pro',
+          total_memory: 12 * 1024 ** 3,
+          is_integrated: true,
+          neural_engine: true,
+        },
+        { id: 'cpu', type: 'cpu', name: 'CPU', total_memory: 16 * 1024 ** 3 },
+      ],
+    } as unknown as CapabilityInfo;
+    const combo = extractHardwareCombo(caps, sampleV3Result());
+    expect(combo.cpuName).toBe('Apple M1 Pro');
+    expect(combo.gpuName).toBe('Apple M1 Pro');
+    expect(combo.display).toMatch(
+      /^Apple M1 Pro \(10c\) · Apple M1 Pro \(Metal\) · Apple Neural Engine · 16 GB Unified · /,
+    );
+    // A PC's CPU keeps the name the engine gives it.
+    const pc = {
+      system_ram_total: 32 * 1024 ** 3,
+      devices: [
+        {
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'NVIDIA GeForce RTX 4070',
+          total_memory: 12 * 1024 ** 3,
+        },
+        { id: 'cpu', type: 'cpu', name: 'CPU', total_memory: 32 * 1024 ** 3 },
+      ],
+    } as unknown as CapabilityInfo;
+    expect(extractHardwareCombo(pc).cpuName).toBe('CPU');
+  });
+
+  it('names every CPU by the brand the engine reads, with tidy spaces', () => {
+    // Every Windows and Linux CPU used to be "CPU": the CPU board could not name it, and
+    // machines with different processors but the same GPU merged into one group.
+    const pc = {
+      system_ram_total: 32 * 1024 ** 3,
+      devices: [
+        {
+          id: 'cuda:0',
+          type: 'cuda',
+          // Some drivers report names with two spaces; the server refuses those.
+          name: 'NVIDIA  GeForce RTX 4070 ',
+          total_memory: 12 * 1024 ** 3,
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          chip: 'AMD Ryzen 9  7950X',
+          total_memory: 32 * 1024 ** 3,
+        },
+      ],
+    } as unknown as CapabilityInfo;
+    const combo = extractHardwareCombo(pc, sampleV3Result());
+    expect(combo.cpuName).toBe('AMD Ryzen 9 7950X');
+    expect(combo.gpuName).toBe('NVIDIA GeForce RTX 4070');
+    expect(combo.display).toMatch(/^AMD Ryzen 9 7950X \(10c\) · NVIDIA GeForce RTX 4070 \(12 GB/);
+    expect(combo.display).not.toMatch(/ {2}/);
+  });
+
+  it('cleans CPU names as the engine and the server do', () => {
+    for (const [raw, clean] of cpuNames.cases as Array<[string, string]>) {
+      expect(cleanCpuName(raw), raw).toBe(clean);
+      expect(cleanCpuName(clean), clean).toBe(clean);
+    }
+    // The board groups a registry string with its clean name, as the server does.
+    const key = (cpu: string) =>
+      normalizeHardwareKey({
+        cpu,
+        gpu: null,
+        npu: null,
+        ramGb: 16,
+        unifiedMemory: false,
+        os: 'Windows',
+      });
+    expect(key('Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz')).toBe(key('Intel Core i7-8700K'));
+  });
+
   it('computes separate CPU, GPU, NPU sub-scores and uses best verified device per task for Overall', () => {
     const summary = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
     expect(summary.suiteTier).toBe('standard');
@@ -192,24 +282,20 @@ describe('benchmarkScore', () => {
     expect(summary.cpuScore).toBe(600);
     expect(summary.gpuScore).toBe(1000);
     expect(summary.overallScore).toBe(1058);
-    expect(summary.uploadEligible).toBe(true);
+    // v3 results stay readable here; the leaderboard takes v4 only (benchmarkV4.test.ts).
+    expect(summary.uploadEligible).toBe(false);
+    expect(summary.ineligibleReason).toContain('older version');
   });
 
-  it('disqualifies mismatched PSNR devices and strips PII from LeaderboardSubmission', () => {
+  it('disqualifies mismatched PSNR devices and sends no v3 result', () => {
     const res = sampleV3Result();
     res.device_results![2].matched_cpu = false;
     res.device_results![2].status = 'mismatch';
     res.device_results![2].status_note = '/Users/secretuser/private/traceback';
     const summary = summarizeBenchmark(res, MAC_CAPS)!;
     expect(summary.npuScore).toBeNull();
-
-    const payload = buildLeaderboardSubmission(summary, '0.7.0', false)!;
-    const rawJson = JSON.stringify(payload);
-    expect(rawJson).not.toContain('secretuser');
-    expect(rawJson).not.toContain('status_note');
-    expect(payload.hardware.ram_gb).toBe(16);
-    expect(payload.hardware.gpu?.vram_gb).toBeNull();
-    expect(payload.scores.npu).toBeNull();
+    // What a v4 upload leaves out is tested in benchmarkV4.test.ts.
+    expect(buildLeaderboardSubmission(summary, '0.7.0', false)).toBeNull();
   });
 
   it('avoids duplicate backend parentheses in hardware combo and ignores legacy v2.1 reports', () => {
@@ -549,7 +635,8 @@ it('keeps leaderboard comparisons within the benchmark version', () => {
 
 it('agrees with the shared version and calibration fixture', async () => {
   const fixture = await import('./benchmark-versions.fixture.json');
-  expect(benchmarkScoreModule.BENCHMARK_REFERENCES).toEqual(fixture.references);
+  const version = fixture.engine_workload_version as keyof typeof fixture.references;
+  expect(benchmarkScoreModule.BENCHMARK_REFERENCES[version]).toEqual(fixture.references[version]);
   expect(
     benchmarkScoreModule.scoreForTask('restoration', 1, fixture.engine_workload_version),
   ).toBeNull();
@@ -584,5 +671,14 @@ describe('boardVersionFor and comparableBoardEntries', () => {
 
     expect(boardVersionFor(null, v3Only)).toBe('localsr-benchmark-v3');
     expect(boardVersionFor(null, mixed)).toBe('localsr-benchmark-v3.1');
+  });
+
+  it('shows the v4 board when there is no local result and the board has v4 rows', () => {
+    const entries = [
+      { id: 'old', benchmarkVersion: 'localsr-benchmark-v3.1' },
+      { id: 'new', benchmarkVersion: 'localsr-benchmark-v4' },
+    ];
+    expect(boardVersionFor(null, entries)).toBe('localsr-benchmark-v4');
+    expect(boardVersionFor(null, [])).toBe('localsr-benchmark-v4');
   });
 });

@@ -21,6 +21,7 @@ pub enum EstimateSource {
     Job,
     Probe,
     Benchmark,
+    Arch,
     Anchor,
     Shared,
     Catalog,
@@ -362,9 +363,10 @@ fn part_rank(part: &EstimatePart) -> u8 {
         EstimateSource::Job if part.samples.unwrap_or(2) >= 2 => 0,
         EstimateSource::Probe | EstimateSource::Benchmark => 1,
         EstimateSource::Job => 2,
-        EstimateSource::Anchor => 3,
-        EstimateSource::Shared => 4,
-        EstimateSource::Catalog => 5,
+        EstimateSource::Arch => 3,
+        EstimateSource::Anchor => 4,
+        EstimateSource::Shared => 5,
+        EstimateSource::Catalog => 6,
     }
 }
 
@@ -820,6 +822,27 @@ impl<'a> Estimator<'a> {
             })
     }
 
+    fn arch(&self, work: &Work) -> Option<&SpeedRow> {
+        let profile = catalog_model(self.catalog, &work.model_id)
+            .map(|m| m.bench_profile.as_str())
+            .filter(|pid| !pid.is_empty())?;
+        let arch_id = format!("{}{profile}", speeds::ARCH_PREFIX);
+        self.rows
+            .iter()
+            .filter(|row| row.key.model_id == arch_id && self.fits_row(row, work))
+            .min_by(|a, b| {
+                (self.row_stale(a).is_some(), source_rank(a))
+                    .cmp(&(self.row_stale(b).is_some(), source_rank(b)))
+                    .then_with(|| b.measured_at.cmp(&a.measured_at))
+                    .then_with(|| {
+                        a.key
+                            .tile
+                            .abs_diff(work.tile)
+                            .cmp(&b.key.tile.abs_diff(work.tile))
+                    })
+            })
+    }
+
     fn model(&self, work: &Work, request: &Value) -> (Estimate, Option<f64>) {
         let mut part = EstimatePart {
             model_id: work.model_id.clone(),
@@ -834,9 +857,18 @@ impl<'a> Estimator<'a> {
             bounds: (0.0, 0.0),
         };
         let direct = self.measured(work, false);
-        let anchor =
-            direct.is_none() && work.unit == "out_mp" && self.relative(&work.model_id).is_some();
-        let from = direct.or_else(|| anchor.then(|| self.measured(work, true)).flatten());
+        let arch = if direct.is_none() {
+            self.arch(work)
+        } else {
+            None
+        };
+        let anchor = direct.is_none()
+            && arch.is_none()
+            && work.unit == "out_mp"
+            && self.relative(&work.model_id).is_some();
+        let from = direct
+            .or(arch)
+            .or_else(|| anchor.then(|| self.measured(work, true)).flatten());
         let mut spread = 0.0;
         let mut class_name = None;
         if let Some(row) = from {
@@ -861,6 +893,9 @@ impl<'a> Estimator<'a> {
                     MeasuredSource::Benchmark => EstimateSource::Benchmark,
                 };
                 spread = row.spread;
+            } else if arch.is_some() {
+                part.source = EstimateSource::Arch;
+                spread = row.spread.max(0.15);
             } else if let (Some(target), Some(reference)) = (
                 self.relative(&work.model_id),
                 self.relative(&row.key.model_id),

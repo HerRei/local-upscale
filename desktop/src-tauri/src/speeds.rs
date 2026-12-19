@@ -171,9 +171,22 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+pub const ARCH_PREFIX: &str = "arch-";
+
 pub fn model_digest(catalog: &CatalogManifest, model_id: &str) -> Option<String> {
     fn is_sha256(digest: &str) -> bool {
         digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
+    if let Some(profile_id) = model_id.strip_prefix(ARCH_PREFIX) {
+        if profile_id.is_empty() {
+            return None;
+        }
+        return catalog
+            .models
+            .iter()
+            .find(|m| m.bench_profile == profile_id && is_sha256(&m.bench_profile_digest))
+            .map(|m| m.bench_profile_digest.to_ascii_lowercase());
     }
 
     if let Some(model) = catalog
@@ -277,6 +290,62 @@ mod tests {
             .files[0]
             .sha256 = "b".repeat(64);
         assert!(!estimate_checkpoint_matches(&catalog, &key));
+    }
+
+    #[test]
+    fn bench_v4_arch_model_digest_accepts_matching_profile_and_rejects_invalid() {
+        let mut manifest =
+            serde_json::to_value(crate::catalog::bundled_catalog().unwrap()).unwrap();
+        let digest = "1234567890abcdef".repeat(4);
+        for model in manifest["models"].as_array_mut().unwrap() {
+            if model["model_id"] == "span_photo_x4" {
+                model["bench_profile"] = serde_json::json!("span_48x6_x4");
+                model["bench_profile_digest"] = serde_json::json!(digest.to_ascii_uppercase());
+            } else if model["model_id"] == "fbcnn_color" {
+                model["bench_profile"] = serde_json::json!("bad_hex_profile");
+                model["bench_profile_digest"] = serde_json::json!("not-64-hex");
+            }
+        }
+        let catalog: CatalogManifest = serde_json::from_value(manifest).unwrap();
+        assert_eq!(
+            model_digest(&catalog, "arch-span_48x6_x4").as_deref(),
+            Some(digest.as_str())
+        );
+        assert_eq!(model_digest(&catalog, "arch-bad_hex_profile"), None);
+        assert_eq!(model_digest(&catalog, "arch-unknown_profile"), None);
+        assert_eq!(model_digest(&catalog, "arch-"), None);
+
+        let key = SpeedKey {
+            model_id: "arch-span_48x6_x4".into(),
+            model_sha256: digest.clone(),
+            device: "mps".into(),
+            backend: "mps".into(),
+            precision: "float16".into(),
+            tile: 256,
+            halo: 16,
+            unit: "out_mp".into(),
+        };
+        assert!(estimate_checkpoint_matches(&catalog, &key));
+
+        let measurement = ModelSpeedMeasurement {
+            model_id: "arch-span_48x6_x4".into(),
+            model_sha256: Some(digest.clone()),
+            device: "mps".into(),
+            backend: "mps".into(),
+            precision: "float16".into(),
+            requested_precision: "auto".into(),
+            tile: 256,
+            halo: 16,
+            unit: "out_mp".into(),
+            seconds: Some(0.08),
+            samples: 4,
+            status: "ok".into(),
+            ..Default::default()
+        };
+        assert_eq!(measurement.verified_digest(&catalog), Some(digest.as_str()));
+        let mut wrong = measurement.clone();
+        wrong.model_sha256 = Some("0".repeat(64));
+        assert!(wrong.verified_digest(&catalog).is_none());
     }
 }
 
