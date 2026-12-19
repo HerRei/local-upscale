@@ -876,10 +876,14 @@ def run_benchmark_v4(
         workload_ok = workload_ok and ok
     previous_threads = torch.get_num_threads()
     previous_neural_engine = getattr(engine, "neural_engine_enabled", True)
+    previous_governor = getattr(engine, "_cpu_threads", None)
     rows: list[PartRow] = []
     golden: dict[str, float] = {}
     try:
         with pinned_float32():
+            # The thread count is frozen for every scored pass. On Linux a job's governor
+            # (cpu_threads) lowers it between CPU tiles while other work runs; not here.
+            engine._cpu_threads = None
             infos = {part: model_adapter.inspect(str(paths[part])) for part in paths}
             threads_info = probe_threads(ctx, paths["quick"], infos["quick"], devices[0])
             threads = int(threads_info["recommended_threads"])  # type: ignore[arg-type]
@@ -917,6 +921,7 @@ def run_benchmark_v4(
     finally:
         torch.set_num_threads(previous_threads)
         engine.neural_engine_enabled = previous_neural_engine
+        engine._cpu_threads = previous_governor
 
     golden_ok = all(
         math.isfinite(golden.get(part, math.inf)) and golden[part] <= spec.GOLDEN_TOLERANCE

@@ -77,6 +77,10 @@ class FakeEngine:
         return torch.device(device), torch.float32
 
     def process_frame(self, *, img_tensor, device, **_kwargs):
+        # As InferenceEngine.process_frame does before every CPU tile (the Linux governor).
+        governor = getattr(self, "_cpu_threads", None)
+        if governor is not None and self.device == "cpu":
+            governor.refresh()
         self.seen.append(
             (
                 "frame",
@@ -289,6 +293,49 @@ def test_every_cpu_pass_uses_the_pinned_thread_count(fast, with_devices, monkeyp
         assert {entry[2] for entry in cpu_frames} == {10}
         assert result["recommended_cpu_threads"] == 10
         assert torch.get_num_threads() == 3
+    finally:
+        torch.set_num_threads(before)
+
+
+def test_the_linux_thread_governor_cannot_change_the_pinned_count(fast, with_devices, monkeypatch):
+    # On Linux the engine lowers PyTorch's thread count between CPU tiles while other work
+    # runs (cpu_threads.CpuThreads). The score's count is frozen: other load must not move it.
+    from localsr.core.cpu_threads import CpuThreads, CpuTimes
+
+    before = torch.get_num_threads()
+    torch.set_num_threads(8)
+    try:
+        ticks = 100
+        state = {"when": 0.0, "busy": 0}
+
+        def read():
+            # Two CPUs of other work, 5 s between readings.
+            state["when"] += 5.0
+            state["busy"] += 2 * ticks * 5
+            return CpuTimes(state["when"], state["busy"], 0)
+
+        now = [0.0]
+
+        def clock():
+            now[0] += 5.0
+            return now[0]
+
+        governor = CpuThreads(torch, read, ticks, clock=clock)
+        assert governor.default == 8
+        governor.refresh()
+        assert torch.get_num_threads() == 6  # the governor acts under this load
+        torch.set_num_threads(8)
+        monkeypatch.setattr(benchmark_v4, "cpu_thread_counts", lambda: (8, 8))
+        with_devices(CPU)
+        clock_ = FakeClock()
+        engine = FakeEngine(clock_)
+        engine._cpu_threads = governor
+        result = run([CPU], engine, clock_, fast)
+        cpu_frames = [entry for entry in engine.seen if entry[0] == "frame" and entry[1] == "cpu"]
+        assert cpu_frames and {entry[2] for entry in cpu_frames} == {8}
+        assert result["recommended_cpu_threads"] == 8
+        # Jobs after the benchmark get their governor back.
+        assert engine._cpu_threads is governor
     finally:
         torch.set_num_threads(before)
 
