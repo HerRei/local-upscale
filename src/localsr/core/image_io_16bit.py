@@ -324,6 +324,92 @@ def _tiff_extratags(
     return extratags
 
 
+# tifffile disables automatic BigTIFF selection for compressed writes and uses
+# 2**32 - 2**25 (32 MiB below classic TIFF's 32-bit offset limit) for raw ones.
+CLASSIC_TIFF_LIMIT = 2**32 - 2**25
+
+
+def _tiff_extratags_bytes(
+    extratags: list[tuple[int, int | str, int, Any, bool]] | None,
+) -> int:
+    if not extratags:
+        return 0
+    total = 0
+    for _code, dtype, count, value, _writeonce in extratags:
+        total += 12
+        if dtype == "s" and isinstance(value, (str, bytes)):
+            total += len(value) + 1
+        elif dtype == "H":
+            total += 2 * max(1, count)
+        elif dtype == "I":
+            total += 4 * max(1, count)
+        elif isinstance(value, (bytes, bytearray)):
+            total += len(value)
+        else:
+            total += max(8, count * 8)
+    return total
+
+
+def tiff_encoded_size_bound(
+    width: int,
+    height: int,
+    channels: int,
+    dtype: Any,
+    *,
+    rowsperstrip: int | None = 64,
+    icc_profile: bytes | None = None,
+    extratags: list[tuple[int, int | str, int, Any, bool]] | None = None,
+    exif_dict: dict[int, Any] | None = None,
+    ppi: int | None = None,
+) -> int:
+    """Upper bound on a deflated TIFF's byte size, including strip and metadata overhead."""
+    if width <= 0 or height <= 0 or channels <= 0:
+        return 0
+    itemsize = int(np.dtype(dtype).itemsize)
+    row_bytes = width * channels * itemsize
+    raw_bytes = row_bytes * height
+    effective_rps = (
+        max(1, 262_144 // max(1, row_bytes)) if rowsperstrip is None else max(1, int(rowsperstrip))
+    )
+    num_strips = (height + effective_rps - 1) // effective_rps
+    deflate_overhead = (raw_bytes >> 12) + (raw_bytes >> 14) + (raw_bytes >> 25) + num_strips * 16
+    strip_table_overhead = num_strips * 8
+    tags = extratags if extratags is not None else _tiff_extratags(exif_dict)
+    metadata_overhead = len(icc_profile or b"") + _tiff_extratags_bytes(tags)
+    if ppi is not None:
+        metadata_overhead += 48
+    return 1024 + raw_bytes + deflate_overhead + strip_table_overhead + metadata_overhead
+
+
+def tiff_requires_bigtiff(
+    width: int,
+    height: int,
+    channels: int,
+    dtype: Any,
+    *,
+    rowsperstrip: int | None = 64,
+    icc_profile: bytes | None = None,
+    extratags: list[tuple[int, int | str, int, Any, bool]] | None = None,
+    exif_dict: dict[int, Any] | None = None,
+    ppi: int | None = None,
+) -> bool:
+    """Whether a deflated TIFF needs BigTIFF to avoid classic TIFF's 32-bit offset limit."""
+    return (
+        tiff_encoded_size_bound(
+            width,
+            height,
+            channels,
+            dtype,
+            rowsperstrip=rowsperstrip,
+            icc_profile=icc_profile,
+            extratags=extratags,
+            exif_dict=exif_dict,
+            ppi=ppi,
+        )
+        > CLASSIC_TIFF_LIMIT
+    )
+
+
 def _tiff_compress_strip(
     rows: Callable[[int, int], np.ndarray],
     top: int,
@@ -364,6 +450,16 @@ def write_tiff_strips(
     width, height = size
     has_alpha = channels == 4
     extratags = _tiff_extratags(exif_dict)
+    bigtiff = tiff_requires_bigtiff(
+        width,
+        height,
+        channels,
+        dtype,
+        rowsperstrip=rowsperstrip,
+        icc_profile=icc_profile,
+        extratags=extratags,
+        ppi=ppi,
+    )
     # os.fdopen() handles from open_owned_temporary_verified have an int .name, which
     # tifffile's unnamed FileHandle passes to os.path.split().
     target: Path | str | tifffile.FileHandle = (
@@ -387,6 +483,7 @@ def write_tiff_strips(
             rowsperstrip=rowsperstrip,
             metadata=None,
             software=False,
+            bigtiff=bigtiff,
             iccprofile=icc_profile or None,
             extratags=extratags or None,
             **({"resolution": (ppi, ppi), "resolutionunit": "INCH"} if ppi is not None else {}),
@@ -470,6 +567,18 @@ def write_tiff_16(
         return
 
     extratags = _tiff_extratags(exif_dict)
+    height, width = int(arr.shape[0]), int(arr.shape[1])
+    channels = int(arr.shape[2]) if arr.ndim == 3 else 1
+    bigtiff = tiff_requires_bigtiff(
+        width,
+        height,
+        channels,
+        arr.dtype,
+        rowsperstrip=None,
+        icc_profile=icc_profile,
+        extratags=extratags,
+        ppi=ppi,
+    )
     # os.fdopen() handles from open_owned_temporary_verified have an int .name, which
     # tifffile's unnamed FileHandle passes to os.path.split().
     target: Path | str | tifffile.FileHandle = (
@@ -485,6 +594,7 @@ def write_tiff_16(
         compression="adobe_deflate",
         metadata=None,
         software=False,
+        bigtiff=bigtiff,
         iccprofile=icc_profile or None,
         extratags=extratags or None,
         **({"resolution": (ppi, ppi), "resolutionunit": "INCH"} if ppi is not None else {}),
