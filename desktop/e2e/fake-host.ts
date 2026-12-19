@@ -1319,6 +1319,7 @@ function hostScript(scenario: Scenario): void {
     return {
       workload_version: 'localsr-benchmark-v4',
       workload_check: 'ok',
+      spec_digest: '4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9',
       completed_at_unix: 1796430000,
       stable: true,
       cv_percent: 1.2,
