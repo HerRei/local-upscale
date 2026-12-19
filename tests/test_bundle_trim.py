@@ -115,3 +115,22 @@ def test_pyproject_optional_dependencies_do_not_duplicate_core():
         if overlap:
             duplicates[extra] = overlap
     assert duplicates == {}, f"Optional extras duplicate core dependencies: {duplicates}"
+
+
+def _unused_bundle_entry_rule():
+    spec_text = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    start = spec_text.index("def _is_unused_bundle_entry(")
+    end = spec_text.index("\n\n\n", start)
+    namespace = {"Path": Path, "separate_mlx": False}
+    exec(spec_text[start:end], namespace)
+    return namespace["_is_unused_bundle_entry"]
+
+
+def test_cuda_bundle_drops_the_nvshmem_network_transports_but_keeps_nvshmem():
+    # torch 2.15's CUDA wheels bring NVSHMEM's multi-node transport plugins. The libfabric one
+    # links libfabric.so.1, which no desktop has, so linuxdeploy refused the Linux CUDA AppImage.
+    unused = _unused_bundle_entry_rule()
+    for name in ("libfabric", "ibrc", "ibgda", "ibdevx", "ucx"):
+        assert unused(f"nvidia/nvshmem/lib/nvshmem_transport_{name}.so.6")
+    assert not unused("nvidia/nvshmem/lib/libnvshmem_host.so.3")
+    assert not unused("nvidia/cudnn/lib/libcudnn_ops.so.9")
