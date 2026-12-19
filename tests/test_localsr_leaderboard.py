@@ -724,6 +724,29 @@ def test_v4_refuses_rows_no_real_client_sends(make_body, reason):
         lb.validate(body)
 
 
+def test_v4_elapsed_cap_holds_the_slowest_rows_it_accepts(sample):
+    # seconds_per_input_mp may be up to 10000; a CPU that slow on Quick and Best needs at least
+    # this long under the frozen rules (accuracy pass, two warm-up passes, then per scene one
+    # untimed pass and two timed ones), which elapsed_seconds must then allow.
+    from localsr.core import benchmark_v4_spec as spec
+
+    def megapixels(scene):
+        return scene.width * scene.height / 1e6
+
+    per_second = (
+        sum(megapixels(scene) for scene in spec.SCENES)
+        + spec.WARMUP_MIN_PASSES * megapixels(spec.CHECK_SCENE)
+        + sum((1 + spec.MEASURE_SLOW_MIN_PASSES) * megapixels(scene) for scene in spec.SCENES)
+    )
+    slowest = 10_000
+    for w in sample["workloads"]:
+        if w["device_type"] == "cpu" and w["preset"] in ("quick", "best"):
+            w["seconds_per_input_mp"] = slowest
+    recompute_v4(sample, recompute_rows=True)
+    sample["integrity"]["elapsed_seconds"] = round(2 * slowest * per_second + 60, 1)
+    assert lb.validate(sample)["integrity"]["elapsed_seconds"] > 7200
+
+
 def test_v4_part_scores_use_one_expression_everywhere():
     # The app (benchmarkScore.ts scoreForTask) reads the same table.
     from localsr.core import benchmark_v4_spec as spec

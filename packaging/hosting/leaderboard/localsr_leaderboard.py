@@ -81,6 +81,10 @@ PSNR_FLOORS = {"gpu": 50.0, "npu": 45.0}
 # as this (real differences on the v4 scenes stay below about 118 dB).
 PSNR_IDENTICAL_DB = 200.0
 MAX_CV_PERCENT = 8.0
+# A row may report up to MAX_SECONDS_PER_MP; a CPU that slow on Quick and Best takes about
+# 24 000 s under the frozen rules, so a run may take up to a day.
+MAX_SECONDS_PER_MP = 10_000
+MAX_ELAPSED_SECONDS = 86_400
 MAX_SCORE = 100_000_000
 THERMAL_STATES = frozenset({"nominal", "fair", "unknown", "not exposed by this backend"})
 APP_VERSION = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[0-9A-Za-z.]{1,16})?")
@@ -373,7 +377,10 @@ def validate(data) -> dict:
         elif bucket == "npu":
             has_npu_row = True
         seconds = _num(
-            w["seconds_per_input_mp"], f"workloads[{i}].seconds_per_input_mp", 1e-4, 10_000
+            w["seconds_per_input_mp"],
+            f"workloads[{i}].seconds_per_input_mp",
+            1e-4,
+            MAX_SECONDS_PER_MP,
         )
         score = _num(w["score"], f"workloads[{i}].score", 1, MAX_SCORE, integer=True)
         if abs(score - part_score(preset, seconds, out["benchmark_version"])) > 1:
@@ -471,7 +478,9 @@ def validate(data) -> dict:
         "max_cv_percent": max_cv,
         "min_psnr_db": min_psnr,
         "thermal_state": thermal,
-        "elapsed_seconds": _num(ig["elapsed_seconds"], "integrity.elapsed_seconds", 10, 7200),
+        "elapsed_seconds": _num(
+            ig["elapsed_seconds"], "integrity.elapsed_seconds", 10, MAX_ELAPSED_SECONDS
+        ),
         "workload_check": workload_check,
     }
 
