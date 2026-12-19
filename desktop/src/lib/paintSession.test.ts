@@ -44,8 +44,12 @@ const area = { kind: 'area', step: 'noise', label: 'Noise' } as const;
 
 function deferred<T>() {
   let finish!: (value: T) => void;
-  const promise = new Promise<T>((resolve) => (finish = resolve));
-  return { finish, promise };
+  let fail!: (error: unknown) => void;
+  const promise = new Promise<T>((resolve, reject) => {
+    finish = resolve;
+    fail = reject;
+  });
+  return { fail, finish, promise };
 }
 
 function setup() {
@@ -285,5 +289,152 @@ describe('createPaintSession', () => {
     expect(get(session.editMaskLinger)).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(get(session.editMaskLinger)).toBe(false);
+  });
+
+  it('waits for an in-flight save after its debounce timer disappears, reports rejection, and retries with latest strokes', async () => {
+    const { callbacks, session } = setup();
+    const firstWrite = deferred<void>();
+    vi.mocked(api.setStepStrokes).mockReturnValueOnce(firstWrite.promise).mockResolvedValueOnce();
+
+    await session.paintArea('edit', 'Edit');
+    const firstHistory = commit(emptyHistory(), [stroke]);
+    session.paintChanged(firstHistory);
+
+    // Let the 300 ms debounce timer expire so the save is in flight and its timer is gone.
+    await vi.advanceTimersByTimeAsync(300);
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(1);
+
+    let flushed = false;
+    const flushPromise = session.savePaints([first.id]).then((result) => {
+      flushed = true;
+      return result;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(flushed).toBe(false);
+
+    firstWrite.fail(new Error('Disk full'));
+    const failedResult = await flushPromise;
+    expect(flushed).toBe(true);
+    expect(failedResult).toMatchObject({ ok: false });
+    expect(callbacks.reportError).toHaveBeenCalledWith(
+      'Could not keep the marks',
+      expect.objectContaining({ message: 'Disk full' }),
+    );
+
+    // Retry after adding a newer stroke persists the latest strokes and succeeds.
+    const latestStroke: RepairStroke = { ...stroke, size: 28 };
+    session.paintChanged(commit(firstHistory, [stroke, latestStroke]));
+    const retryResult = await session.savePaints([first.id]);
+    expect(retryResult).toMatchObject({ ok: true });
+    expect(api.setStepStrokes).toHaveBeenLastCalledWith(first.id, 'edit', [stroke, latestStroke]);
+  });
+
+  it('serializes newer edits during an in-flight save and flushes every revision', async () => {
+    const { session } = setup();
+    const firstWrite = deferred<void>();
+    const secondWrite = deferred<void>();
+    vi.mocked(api.setStepStrokes)
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockReturnValueOnce(secondWrite.promise);
+
+    await session.paintRepair();
+    const firstHistory = commit(emptyHistory(), [stroke]);
+    session.paintChanged(firstHistory);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(1);
+
+    const secondStroke: RepairStroke = { ...stroke, size: 24 };
+    session.paintChanged(commit(firstHistory, [stroke, secondStroke]));
+    const flushPromise = session.savePaints([first.id]);
+
+    // Must not start a second concurrent write before the first settles.
+    await Promise.resolve();
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(1);
+
+    firstWrite.finish();
+    await vi.waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledTimes(2));
+    expect(api.setStepStrokes).toHaveBeenLastCalledWith(first.id, 'repair', [stroke, secondStroke]);
+
+    secondWrite.finish();
+    expect(await flushPromise).toMatchObject({ ok: true });
+  });
+
+  it('keeps a failed background save dirty after switching photos without blocking another photo', async () => {
+    const { app, callbacks, session } = setup();
+    vi.mocked(api.setStepStrokes)
+      .mockRejectedValueOnce(new Error('SQLite busy'))
+      .mockResolvedValueOnce();
+
+    await session.paintRepair();
+    session.paintChanged(commit(emptyHistory(), [stroke]));
+
+    // Switching photos triggers a background save for `first` which fails without an unhandled rejection.
+    app.selectedImage = second;
+    session.followPaintedPhoto(second.id, app.snapshot.media);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callbacks.reportError).toHaveBeenCalledTimes(1);
+
+    // Starting only `second` is unaffected by `first`'s failed save.
+    expect(await session.savePaints([second.id])).toMatchObject({ ok: true });
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(1);
+
+    // Flushing `first` retries its dirty strokes and succeeds.
+    expect(await session.savePaints([first.id])).toMatchObject({ ok: true });
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(2);
+    expect(api.setStepStrokes).toHaveBeenLastCalledWith(first.id, 'repair', [stroke]);
+  });
+
+  it('reports unsuccessful flush for search-held marks until Find marks finishes', async () => {
+    const { session } = setup();
+    const answer = deferred<FoundSummary>();
+    vi.mocked(api.findMarks).mockReturnValueOnce(answer.promise);
+
+    await session.paintRepair();
+    const finding = session.findMarksOpen();
+    session.paintChanged(commit(emptyHistory(), [stroke]));
+
+    const heldResult = await session.savePaints([first.id]);
+    expect(heldResult).toMatchObject({ ok: false, held: true });
+    expect(api.setStepStrokes).not.toHaveBeenCalled();
+
+    answer.finish({ count: 1, marks: [], seconds: 1, rev: 1, marks_per_megapixel: 2, many: false });
+    await finding;
+    expect(api.setStepStrokes).toHaveBeenCalledExactlyOnceWith(first.id, 'repair', [stroke]);
+    expect(await session.savePaints([first.id])).toMatchObject({ ok: true });
+  });
+
+  it('waits for and retries failed mask clears for both loaded and unloaded histories', async () => {
+    const { session } = setup();
+    const unloadedClear = deferred<void>();
+    vi.mocked(api.setStepStrokes)
+      .mockReturnValueOnce(unloadedClear.promise)
+      .mockResolvedValueOnce();
+
+    // Unloaded history clear: flush must wait and report failure, then retry clears [].
+    const clearingUnloaded = session.clearArea('edit');
+    let unloadedFlushed = false;
+    const flushUnloaded = session.savePaints([first.id]).then((result) => {
+      unloadedFlushed = true;
+      return result;
+    });
+    await Promise.resolve();
+    expect(unloadedFlushed).toBe(false);
+
+    unloadedClear.fail(new Error('Clear failed'));
+    await clearingUnloaded;
+    expect(await flushUnloaded).toMatchObject({ ok: false });
+    expect(await session.savePaints([first.id])).toMatchObject({ ok: true });
+    expect(api.setStepStrokes).toHaveBeenLastCalledWith(first.id, 'edit', []);
+
+    // Loaded history clear: failed clear stays dirty and retries [].
+    vi.mocked(api.getStepStrokes).mockResolvedValueOnce([stroke]);
+    await session.paintArea(area.step, area.label);
+    vi.mocked(api.setStepStrokes)
+      .mockRejectedValueOnce(new Error('Clear failed again'))
+      .mockResolvedValueOnce();
+    await session.clearArea(area.step);
+    expect(await session.savePaints([first.id])).toMatchObject({ ok: true });
+    expect(api.setStepStrokes).toHaveBeenLastCalledWith(first.id, area.step, []);
   });
 });
