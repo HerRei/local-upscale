@@ -6,8 +6,11 @@
   import { engineErrorActions, plainEngineError } from './lib/engines';
   import { formatNumber, t } from './lib/i18n';
   import {
+    consumeDeferredUpdateInstall,
+    deferredUpdateInstall,
     dismissVersion,
     dismissedVersion,
+    invalidateUpdateAttempt,
     updateDialogOpen,
     updateError,
     updateNow,
@@ -20,11 +23,13 @@
   /** A portable copy's data folder name, from the snapshot; the line names it. */
   export let portableFolder = '';
   let dismissed = dismissedVersion();
-  let requested = false;
+  let updatePending = false;
+  let skipPending = false;
   const downloadLine = new SingleDownloadLine();
 
   $: status = $updateState;
   $: error = $updateError;
+  $: actionPending = updatePending || skipPending;
   $: percent = status.size ? Math.min(100, Math.round((status.downloaded / status.size) * 100)) : 0;
   $: availableSizeText = status.size
     ? `${formatNumber(Number((status.size / 1024 ** 2).toFixed(0)), { useGrouping: false })} MB`
@@ -47,10 +52,15 @@
       status.stage === 'downloading' ||
       status.stage === 'downloaded' ||
       status.stage === 'installing');
-  // Update Now continues on its own once processing finishes.
-  $: if (requested && status.stage === 'downloaded' && !processing && !status.settings_recovery) {
-    requested = false;
-    void updateNow(false);
+  // Update Now continues on its own once processing finishes, only for its own completed download.
+  $: if (
+    $deferredUpdateInstall &&
+    status.stage === 'downloaded' &&
+    !processing &&
+    !status.settings_recovery &&
+    !actionPending
+  ) {
+    void installDeferred($deferredUpdateInstall.id);
   }
 
   function later(): void {
@@ -59,17 +69,36 @@
   }
 
   async function skip(): Promise<void> {
+    if (actionPending) return;
+    skipPending = true;
+    invalidateUpdateAttempt();
     try {
       updateState.set(await api.skipUpdate());
     } catch (error) {
       updateError.set(String(error));
+    } finally {
+      skipPending = false;
     }
   }
 
-  function start(): void {
-    // While processing, download now and let the reactive block install later.
-    requested = processing;
-    void updateNow(processing);
+  async function start(): Promise<void> {
+    if (actionPending) return;
+    updatePending = true;
+    try {
+      await updateNow(() => processing);
+    } finally {
+      updatePending = false;
+    }
+  }
+
+  async function installDeferred(attemptId: number): Promise<void> {
+    if (actionPending) return;
+    updatePending = true;
+    try {
+      await consumeDeferredUpdateInstall(attemptId, () => processing);
+    } finally {
+      updatePending = false;
+    }
   }
 </script>
 
@@ -133,11 +162,16 @@
             {$t('common.download')}
           </button>
         {:else}
-          <button class="button primary compact" type="button" on:click={start}>
+          <button
+            class="button primary compact"
+            type="button"
+            disabled={actionPending}
+            on:click={start}
+          >
             {$t('update.notice.updateAction')}
           </button>
         {/if}
-        <button class="button compact" type="button" on:click={skip}>
+        <button class="button compact" type="button" disabled={actionPending} on:click={skip}>
           {$t('update.notice.skipVersion')}
         </button>
         <button
@@ -162,7 +196,7 @@
         <button
           class="button primary compact"
           type="button"
-          disabled={processing || status.settings_recovery}
+          disabled={processing || status.settings_recovery || actionPending}
           on:click={start}
         >
           {$t('update.notice.restartToUpdate')}
