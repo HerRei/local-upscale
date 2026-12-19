@@ -2080,9 +2080,11 @@
   // Benchmark v4 scores on generated weights: nothing is downloaded for a run.
   $: benchmarkV4 = snapshot.engine?.features.includes('benchmark_v4') === true;
   $: benchmarkPresetModels = [
-    benchmarkV4 ? null : benchmarkQuickModel
-      ? { preset: 'quick', label: $t('benchmark.role.quick'), model: benchmarkQuickModel }
-      : null,
+    benchmarkV4
+      ? null
+      : benchmarkQuickModel
+        ? { preset: 'quick', label: $t('benchmark.role.quick'), model: benchmarkQuickModel }
+        : null,
     !benchmarkV4 &&
     benchmarkBestModel &&
     benchmarkBestModel.model_id !== benchmarkQuickModel?.model_id

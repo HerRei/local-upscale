@@ -21,7 +21,6 @@ import numpy as np
 from .synthetic_weights import _splitmix64_array
 
 VERSION = "localsr-benchmark-v4"
-SCHEMA_VERSION = 3
 HALO = 16
 SCORE_PRECISION = "fp32"
 
@@ -47,7 +46,6 @@ BUCKET_PARTS = {
 }
 GPU_DEVICE_TYPES = frozenset({"mps", "cuda", "rocm", "xpu", "directml", "openvino"})
 NPU_DEVICE_TYPES = frozenset({"coreml", "npu"})
-DEVICE_TYPES = frozenset({"cpu"}) | GPU_DEVICE_TYPES | NPU_DEVICE_TYPES
 
 # PSNR of a device's 8-bit output against the CPU's, on s1 and on s2. Measured on the M1 Pro
 # with these workloads: MPS FP32 93-102 dB, Neural Engine (FP16) 61 dB. The floors are those

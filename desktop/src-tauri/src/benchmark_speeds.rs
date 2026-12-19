@@ -835,6 +835,9 @@ mod tests {
             serde_json::to_value(crate::catalog::bundled_catalog().unwrap()).unwrap();
         for model in manifest["models"].as_array_mut().unwrap() {
             model["installed"] = json!(false);
+            // Only the listed models have a profile, whatever the shipped catalog says.
+            model["bench_profile"] = json!("");
+            model["bench_profile_digest"] = json!("");
             for (model_id, profile, digest) in entries {
                 if model["model_id"] == *model_id {
                     model["bench_profile"] = json!(profile);
