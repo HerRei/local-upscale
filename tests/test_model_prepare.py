@@ -1,15 +1,28 @@
 """Getting the next photo job's model ready while the engine is idle (prepare_request)."""
 
+import hashlib
 import json
+import os
+import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
+import psutil
 import pytest
 import spandrel.architectures.ESRGAN as E
 import torch
 
+from localsr.core import kandinsky_sr, vosr_sr
+from localsr.core.model_catalog import (
+    INTERPOLATION_CATALOG_BY_ID,
+    PHOTO_CATALOG_BY_ID,
+    VIDEO_CATALOG_BY_ID,
+    ModelFile,
+    ModelStore,
+)
 from localsr.core.preparation import bounded_preparation, busy_slot
 from localsr.protocol.messages import (
     EngineStatus,
@@ -17,6 +30,7 @@ from localsr.protocol.messages import (
     JobCompleted,
     JobStarted,
     LogMessage,
+    ModelPrepareProgress,
 )
 from localsr.worker import server as server_module
 from localsr.worker.prepare import ModelPreparer, request_key
@@ -812,3 +826,412 @@ def test_a_batch_waiting_for_its_prepare_announces_start_and_status(tmp_path, mo
         _end_compile(model)
         incoming.put("__EOF__")
         runner.join(5)
+
+
+def _install_catalog_bundle(tmp_path: Path, template, *, tamper_last: bool = False):
+    """Install a tiny catalog bundle of real shape with known SHA-256 digests."""
+    store = ModelStore(tmp_path / "models")
+    bundle_dir = store.bundle_dir_for(template)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    elsewhere = tmp_path / "elsewhere" / template.family
+    elsewhere.mkdir(parents=True, exist_ok=True)
+
+    files = []
+    for index, item in enumerate(template.files):
+        payload = f"{template.model_id}:{item.role}:{index}".encode()
+        digest = hashlib.sha256(payload).hexdigest()
+        files.append(
+            ModelFile(
+                role=item.role,
+                filename=item.filename,
+                size_bytes=len(payload),
+                sha256=digest,
+                download_url=item.download_url,
+            )
+        )
+        (bundle_dir / item.filename).write_bytes(payload)
+        os.utime(bundle_dir / item.filename, (1, 1))
+        (elsewhere / item.filename).write_bytes(payload)
+        os.utime(elsewhere / item.filename, (1, 1))
+
+    if tamper_last:
+        target = bundle_dir / files[-1].filename
+        # Same length as expected so only SHA-256 verification catches the corruption.
+        original = target.read_bytes()
+        corrupted = bytes([original[0] ^ 0xFF]) + original[1:]
+        target.write_bytes(corrupted)
+        os.utime(target, (1, 1))
+
+    model = replace(template, files=tuple(files))
+    return model, store, bundle_dir, elsewhere
+
+
+def _bundle_prepare_fixture(tmp_path: Path, monkeypatch, family: str, case: str):
+    """Build a WorkerServer, request and loader/cache-builder spy for a bundle family."""
+    tamper = case == "wrong_digest"
+    sent: list = []
+    calls: list = []
+    monkeypatch.setattr(server_module, "send_message", sent.append)
+    server = WorkerServer(requests=[])
+
+    if family == "kandinsky_sr":
+        model, store, expected_dir, elsewhere = _install_catalog_bundle(
+            tmp_path, PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_q8"], tamper_last=tamper
+        )
+        monkeypatch.setitem(PHOTO_CATALOG_BY_ID, model.model_id, model)
+        server.model_store = store
+        monkeypatch.setattr(
+            kandinsky_sr,
+            "admit",
+            lambda _m, _d, _p: SimpleNamespace(
+                device=torch.device("cpu"),
+                dtype_name="bfloat16",
+                compute_dtype=torch.bfloat16,
+                vae_dtype=torch.bfloat16,
+                backend_id="kandinsky-cpu",
+            ),
+        )
+        monkeypatch.setattr(kandinsky_sr, "memory_reading", lambda _d: (32 * GIB, "test"))
+        monkeypatch.setattr(kandinsky_sr, "_resolve_cuda_sdpa_kind", lambda *_a: None)
+        monkeypatch.setattr(
+            kandinsky_sr,
+            "choose_memory_plan",
+            lambda *_a, **_kw: SimpleNamespace(plan=SimpleNamespace(is_resident=True)),
+        )
+        monkeypatch.setattr(
+            kandinsky_sr,
+            "load",
+            lambda _eng, _m, directory, _adm, **_kw: calls.append(Path(directory)),
+        )
+        target_dir = elsewhere if case == "mismatched_dir" else expected_dir
+        req = _request(
+            str(target_dir),
+            bundle_dir=str(target_dir),
+            model_id=model.model_id,
+            model_kind="kandinsky_sr",
+            device="cpu",
+            precision="auto",
+        )
+        return server, req, expected_dir.resolve(), calls, sent
+
+    if family == "vosr":
+        model, store, expected_dir, elsewhere = _install_catalog_bundle(
+            tmp_path, PHOTO_CATALOG_BY_ID["vosr_2"], tamper_last=tamper
+        )
+        monkeypatch.setitem(PHOTO_CATALOG_BY_ID, model.model_id, model)
+        server.model_store = store
+        monkeypatch.setattr(kandinsky_sr, "memory_reading", lambda _d: (32 * GIB, "test"))
+        monkeypatch.setattr(
+            psutil,
+            "virtual_memory",
+            lambda: SimpleNamespace(available=32 * GIB, total=64 * GIB),
+        )
+        monkeypatch.setattr(
+            vosr_sr,
+            "choose_plan",
+            lambda *_a, **_kw: SimpleNamespace(offload=False, need_bytes=4 * GIB),
+        )
+        monkeypatch.setattr(
+            vosr_sr,
+            "load",
+            lambda _eng, _m, directory, *_a, **_kw: calls.append(Path(directory)),
+        )
+        target_dir = elsewhere if case == "mismatched_dir" else expected_dir
+        req = _request(
+            str(target_dir),
+            bundle_dir=str(target_dir),
+            model_id=model.model_id,
+            model_kind="vosr",
+            device="mps",
+            precision="auto",
+        )
+        return server, req, expected_dir.resolve(), calls, sent
+
+    if family == "rife":
+        from localsr.video_models.rife import engine as rife_engine
+
+        model, store, expected_dir, elsewhere = _install_catalog_bundle(
+            tmp_path, INTERPOLATION_CATALOG_BY_ID["rife_4_26"], tamper_last=tamper
+        )
+        monkeypatch.setitem(INTERPOLATION_CATALOG_BY_ID, model.model_id, model)
+        monkeypatch.setitem(server_module.INTERPOLATION_CATALOG_BY_ID, model.model_id, model)
+        server.model_store = store
+
+        class _FakeRife:
+            def __init__(self, ckpt, device, **_kw):
+                calls.append(Path(ckpt))
+                self.device = torch.device("cpu")
+                self.half = False
+
+            def synthesize(self, *_a, **_kw):
+                return []
+
+        monkeypatch.setattr(rife_engine, "RifeSynthesizer", _FakeRife)
+        monkeypatch.setenv("LOCALSR_PREPARE_WARM_KERNELS", "0")
+        target_dir = elsewhere if case == "mismatched_dir" else expected_dir
+        ckpt_name = model.files[0].filename
+        req = _request(
+            str(target_dir / ckpt_name),
+            bundle_dir=str(target_dir),
+            model_id=model.model_id,
+            model_kind="rife",
+            device="cpu",
+            precision="fp32",
+        )
+        return server, req, (expected_dir / ckpt_name).resolve(), calls, sent
+
+    if family == "flashvsr":
+        from localsr.video_models.flashvsr import mlx_cache as flashvsr_mlx_cache
+
+        model, store, expected_dir, elsewhere = _install_catalog_bundle(
+            tmp_path, VIDEO_CATALOG_BY_ID["flashvsr_v11"], tamper_last=tamper
+        )
+        monkeypatch.setitem(VIDEO_CATALOG_BY_ID, model.model_id, model)
+        monkeypatch.setitem(server_module.VIDEO_CATALOG_BY_ID, model.model_id, model)
+        server.model_store = store
+        monkeypatch.setattr(
+            psutil,
+            "virtual_memory",
+            lambda: SimpleNamespace(available=32 * GIB, total=64 * GIB),
+        )
+        monkeypatch.setattr(flashvsr_mlx_cache, "cache_enabled", lambda: True)
+        monkeypatch.setattr(flashvsr_mlx_cache, "is_cache_valid", lambda _d: False)
+        monkeypatch.setattr(
+            flashvsr_mlx_cache,
+            "prepare_bundle",
+            lambda bundle_dir, **_kw: calls.append(Path(bundle_dir)),
+        )
+        target_dir = elsewhere if case == "mismatched_dir" else expected_dir
+        req = _request(
+            str(target_dir),
+            bundle_dir=str(target_dir),
+            model_id=model.model_id,
+            model_kind="flashvsr",
+            device="mps",
+            precision="auto",
+        )
+        return server, req, expected_dir.resolve(), calls, sent
+
+    raise AssertionError(f"Unknown family {family}")
+
+
+@pytest.mark.parametrize("family", ["kandinsky_sr", "vosr", "rife", "flashvsr"])
+@pytest.mark.parametrize("case", ["mismatched_dir", "wrong_digest", "valid"])
+def test_background_prepare_verifies_model_bundles(tmp_path, monkeypatch, family, case):
+    server, req, expected_target, calls, sent = _bundle_prepare_fixture(
+        tmp_path, monkeypatch, family, case
+    )
+    if case == "valid":
+        server._prepare_model(req, threading.Event())
+        assert len(calls) == 1
+        assert calls[0].resolve() == expected_target
+        assert any(isinstance(m, ModelPrepareProgress) and m.phase == "ready" for m in sent)
+    else:
+        with pytest.raises((ValueError, FileNotFoundError)):
+            server._prepare_model(req, threading.Event())
+        assert calls == []
+        assert not any(isinstance(m, ModelPrepareProgress) and m.phase == "ready" for m in sent)
+
+
+@pytest.mark.parametrize("family", ["kandinsky_sr", "flashvsr"])
+@pytest.mark.parametrize("case", ["mismatched_dir", "wrong_digest", "valid"])
+def test_install_prepare_verifies_model_bundles(tmp_path, monkeypatch, family, case):
+    tamper = case == "wrong_digest"
+    sent: list = []
+    calls: list = []
+    monkeypatch.setattr(server_module, "send_message", sent.append)
+    server = WorkerServer(requests=[])
+
+    if family == "kandinsky_sr":
+        model, store, expected_dir, elsewhere = _install_catalog_bundle(
+            tmp_path, PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_q8"], tamper_last=tamper
+        )
+        monkeypatch.setitem(PHOTO_CATALOG_BY_ID, model.model_id, model)
+        server.model_store = store
+        fake_mlx_cache = ModuleType("localsr.image_models.kandinsky_sr.mlx_cache")
+        fake_mlx_cache.prepare = lambda transformer_path, **_kw: calls.append(
+            Path(transformer_path)
+        )
+        monkeypatch.setitem(
+            sys.modules, "localsr.image_models.kandinsky_sr.mlx_cache", fake_mlx_cache
+        )
+        target_dir = elsewhere if case == "mismatched_dir" else expected_dir
+        expected_target = (expected_dir / model.files[0].filename).resolve()
+    else:
+        from localsr.video_models.flashvsr import mlx_cache as flashvsr_mlx_cache
+
+        model, store, expected_dir, elsewhere = _install_catalog_bundle(
+            tmp_path, VIDEO_CATALOG_BY_ID["flashvsr_v11"], tamper_last=tamper
+        )
+        monkeypatch.setitem(VIDEO_CATALOG_BY_ID, model.model_id, model)
+        monkeypatch.setitem(server_module.VIDEO_CATALOG_BY_ID, model.model_id, model)
+        server.model_store = store
+        monkeypatch.setattr(
+            flashvsr_mlx_cache,
+            "prepare_bundle",
+            lambda bundle_dir, **_kw: calls.append(Path(bundle_dir)),
+        )
+        target_dir = elsewhere if case == "mismatched_dir" else expected_dir
+        expected_target = expected_dir.resolve()
+
+    req = _request(
+        str(target_dir),
+        bundle_dir=str(target_dir),
+        model_id=model.model_id,
+        model_kind=family,
+        device="mps",
+        precision="auto",
+        install_prepare=True,
+    )
+    if case == "valid":
+        server._prepare_model(req, threading.Event())
+        assert len(calls) == 1
+        assert calls[0].resolve() == expected_target
+        assert any(isinstance(m, ModelPrepareProgress) and m.phase == "ready" for m in sent)
+    else:
+        with pytest.raises((ValueError, FileNotFoundError)):
+            server._prepare_model(req, threading.Event())
+        assert calls == []
+        assert any(isinstance(m, ModelPrepareProgress) and m.phase == "failed" for m in sent)
+        assert not any(isinstance(m, ModelPrepareProgress) and m.phase == "ready" for m in sent)
+
+
+def test_rife_prepare_rejects_non_catalog_filename_and_mismatched_bundle_dir(tmp_path, monkeypatch):
+    from localsr.video_models.rife import engine as rife_engine
+
+    model, store, expected_dir, elsewhere = _install_catalog_bundle(
+        tmp_path, INTERPOLATION_CATALOG_BY_ID["rife_4_26"], tamper_last=False
+    )
+    monkeypatch.setitem(INTERPOLATION_CATALOG_BY_ID, model.model_id, model)
+    monkeypatch.setitem(server_module.INTERPOLATION_CATALOG_BY_ID, model.model_id, model)
+    calls: list = []
+
+    class _FakeRife:
+        def __init__(self, ckpt, device, **_kw):
+            calls.append(Path(ckpt))
+            self.device = torch.device("cpu")
+            self.half = False
+
+    monkeypatch.setattr(rife_engine, "RifeSynthesizer", _FakeRife)
+    monkeypatch.setattr(server_module, "send_message", lambda _m: None)
+    server = WorkerServer(requests=[])
+    server.model_store = store
+
+    # A sibling file in the trusted directory with identical bytes must still be rejected.
+    sibling = expected_dir / "other_flownet.pkl"
+    sibling.write_bytes((expected_dir / model.files[0].filename).read_bytes())
+    with pytest.raises(ValueError, match="does not match"):
+        server._prepare_model(
+            _request(
+                str(sibling),
+                bundle_dir=str(expected_dir),
+                model_id=model.model_id,
+                model_kind="rife",
+                device="cpu",
+            ),
+            threading.Event(),
+        )
+    # Valid checkpoint path with mismatched bundle_dir must also be rejected.
+    with pytest.raises(ValueError, match="does not match"):
+        server._prepare_model(
+            _request(
+                str(expected_dir / model.files[0].filename),
+                bundle_dir=str(elsewhere),
+                model_id=model.model_id,
+                model_kind="rife",
+                device="cpu",
+            ),
+            threading.Event(),
+        )
+    # Unknown catalog model_id must be rejected.
+    with pytest.raises(ValueError, match="trusted catalog"):
+        server._prepare_model(
+            _request(
+                str(expected_dir / model.files[0].filename),
+                bundle_dir=str(expected_dir),
+                model_id="unknown_rife",
+                model_kind="rife",
+                device="cpu",
+            ),
+            threading.Event(),
+        )
+    assert calls == []
+
+
+def test_flashvsr_prepare_rejects_mismatched_catalog_engine_kind(tmp_path, monkeypatch):
+    from localsr.video_models.flashvsr import mlx_cache as flashvsr_mlx_cache
+
+    model, store, expected_dir, _elsewhere = _install_catalog_bundle(
+        tmp_path, VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"], tamper_last=False
+    )
+    monkeypatch.setitem(VIDEO_CATALOG_BY_ID, model.model_id, model)
+    monkeypatch.setitem(server_module.VIDEO_CATALOG_BY_ID, model.model_id, model)
+    calls: list = []
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=32 * GIB, total=64 * GIB),
+    )
+    monkeypatch.setattr(flashvsr_mlx_cache, "cache_enabled", lambda: True)
+    monkeypatch.setattr(flashvsr_mlx_cache, "is_cache_valid", lambda _d: False)
+    monkeypatch.setattr(
+        flashvsr_mlx_cache,
+        "prepare_bundle",
+        lambda bundle_dir, **_kw: calls.append(Path(bundle_dir)),
+    )
+    monkeypatch.setattr(server_module, "send_message", lambda _m: None)
+    server = WorkerServer(requests=[])
+    server.model_store = store
+
+    for install_prepare in (False, True):
+        with pytest.raises(ValueError):
+            server._prepare_model(
+                _request(
+                    str(expected_dir),
+                    bundle_dir=str(expected_dir),
+                    model_id=model.model_id,
+                    model_kind="flashvsr",
+                    device="mps",
+                    install_prepare=install_prepare,
+                ),
+                threading.Event(),
+            )
+    assert calls == []
+
+
+def test_unverified_bundle_kind_skips_speculative_prepare(tmp_path, monkeypatch):
+    bundle_dir = tmp_path / "kandinsky_vsr_2"
+    bundle_dir.mkdir()
+    sent: list = []
+    monkeypatch.setattr(server_module, "send_message", sent.append)
+    server = WorkerServer(requests=[])
+    inspected: list = []
+    server.model_adapter = SimpleNamespace(
+        approved_checkpoint=None,
+        status_callback=None,
+        inspect=lambda path: inspected.append(path),
+        release=list,
+    )
+    server._prepare_model(
+        _request(
+            str(bundle_dir),
+            bundle_dir=str(bundle_dir),
+            model_id="kandinsky_vsr_2_q8",
+            model_kind="kandinsky_vsr",
+            device="cpu",
+        ),
+        threading.Event(),
+    )
+    server._prepare_model(
+        _request(
+            str(bundle_dir),
+            bundle_dir=str(bundle_dir),
+            model_id="kandinsky_vsr_2_q8",
+            model_kind="kandinsky_vsr",
+            device="mps",
+            install_prepare=True,
+        ),
+        threading.Event(),
+    )
+    assert inspected == []
+    assert not any(isinstance(m, ModelPrepareProgress) and m.phase == "ready" for m in sent)

@@ -883,11 +883,45 @@ class WorkerServer:
             )
         )
 
+    def _verify_prepare_photo_bundle(
+        self, photo_model, data: dict, stop: threading.Event, status
+    ) -> Path:
+        import localsr.core.kandinsky_sr as kandinsky_sr
+
+        raw_bundle_dir = str(data.get("bundle_dir") or "")
+        raw_model_path = str(data.get("model_path") or "")
+        supplied = raw_bundle_dir or raw_model_path
+        if not supplied:
+            raise FileNotFoundError(
+                f"{kandinsky_sr.shown_name(photo_model)} is not installed. "
+                "Download it in the model library."
+            )
+        if raw_bundle_dir and raw_model_path:
+            try:
+                if Path(raw_bundle_dir).resolve(strict=True) != Path(raw_model_path).resolve(
+                    strict=True
+                ):
+                    raise ValueError(
+                        f"The {kandinsky_sr.shown_name(photo_model)} path does not match "
+                        "the trusted catalog."
+                    )
+            except OSError as error:
+                raise FileNotFoundError(
+                    f"{kandinsky_sr.shown_name(photo_model)} is not installed. "
+                    "Download it in the model library."
+                ) from error
+        return kandinsky_sr.verify_bundle(
+            photo_model,
+            supplied,
+            cancel_event=stop,
+            status=status,
+            store=self.model_store,
+        )
+
     def _prepare_install_once(self, data: dict, stop: threading.Event) -> None:
         """One-time post-download preparation (MLX cache conversion or Core ML compile)."""
         model_kind = str(data.get("model_kind") or "spandrel_image")
         model_id = str(data.get("model_id") or "")
-        bundle_dir = str(data.get("bundle_dir") or data.get("model_path") or "")
         self._emit_prepare_progress(data, "preparing", 5.0, "Preparing for this Mac, once")
 
         def _on_status(msg: str) -> None:
@@ -906,14 +940,23 @@ class WorkerServer:
                 return
             if model_kind == "kandinsky_sr":
                 import localsr.core.kandinsky_sr as kandinsky_sr
+
+                photo_model = kandinsky_sr.photo_model(model_id)
+                if photo_model is None:
+                    raise ValueError("The Kandinsky ImageSR model is not in the trusted catalog.")
+                if not photo_model.quantized:
+                    self._emit_prepare_progress(data, "skipped", 100.0, "")
+                    return
+                verified_dir = self._verify_prepare_photo_bundle(
+                    photo_model, data, stop, _on_status
+                )
+                if stop.is_set():
+                    self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
+                    return
                 from localsr.image_models.kandinsky_sr.mlx_cache import prepare as mlx_prepare
                 from localsr.image_models.kandinsky_sr.transformer import TransformerConfig
 
-                photo_model = kandinsky_sr.photo_model(model_id)
-                if photo_model is None or not photo_model.quantized:
-                    self._emit_prepare_progress(data, "skipped", 100.0, "")
-                    return
-                transformer_path, _ = kandinsky_sr.bundle_files(photo_model, Path(bundle_dir))
+                transformer_path, _ = kandinsky_sr.bundle_files(photo_model, verified_dir)
                 mlx_prepare(
                     transformer_path,
                     config=TransformerConfig(),
@@ -923,10 +966,23 @@ class WorkerServer:
                 self._emit_prepare_progress(data, "ready", 100.0, "")
                 return
             if model_kind == "flashvsr":
+                verified_dir = self._verify_temporal_bundle(
+                    data,
+                    expected_engine_kind="flashvsr",
+                    cancel_event=stop,
+                    status=_on_status,
+                    log_check=False,
+                )
+                if stop.is_set():
+                    self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
+                    return
                 from localsr.video_models.flashvsr.mlx_cache import prepare_bundle
 
-                prepare_bundle(bundle_dir, status=_on_status, cancel_event=stop)
+                prepare_bundle(verified_dir, status=_on_status, cancel_event=stop)
                 self._emit_prepare_progress(data, "ready", 100.0, "")
+                return
+            if model_kind != "spandrel_image":
+                self._emit_prepare_progress(data, "skipped", 100.0, "")
                 return
 
             # Single-file Core ML eligible checkpoint (CNN or Faces)
@@ -990,6 +1046,8 @@ class WorkerServer:
         if model_kind in ("seedvr2", "flashvsr"):
             self._prepare_temporal_video(data, model_kind, stop)
             return
+        if model_kind != "spandrel_image":
+            return
 
         adapter = self.model_adapter
         approved = adapter.approved_checkpoint
@@ -1041,11 +1099,9 @@ class WorkerServer:
         model_id = str(data.get("model_id") or "")
         photo_model = kandinsky_sr.photo_model(model_id)
         if photo_model is None:
-            return
-        bundle_dir = Path(str(data.get("bundle_dir") or data["model_path"]))
+            raise ValueError("The Kandinsky ImageSR model is not in the trusted catalog.")
         device = str(data["device"])
         precision = str(data.get("precision") or "auto")
-        self.preparer.report_status("Loading model")
         admission = kandinsky_sr.admit(photo_model, device, precision)
         # Obey lane 131/141/144 plans: only prewarm in memory when resident or MLX fits cleanly.
         budget, reason = kandinsky_sr.memory_reading(str(admission.device))
@@ -1065,10 +1121,16 @@ class WorkerServer:
             and kandinsky_sr._use_mlx(photo_model, str(admission.device), budget)
         ):
             return
+        verified_dir = self._verify_prepare_photo_bundle(
+            photo_model, data, stop, self.preparer.report_status
+        )
+        if stop.is_set():
+            return
+        self.preparer.report_status("Loading model")
         kandinsky_sr.load(
             self.engine,
             photo_model,
-            bundle_dir,
+            verified_dir,
             admission,
             cancel_event=stop,
             status=self.preparer.report_status,
@@ -1085,8 +1147,7 @@ class WorkerServer:
         model_id = str(data.get("model_id") or vosr_sr.MODEL_ID)
         photo_model = vosr_sr.photo_model(model_id)
         if photo_model is None:
-            return
-        bundle_dir = Path(str(data.get("bundle_dir") or data["model_path"]))
+            raise ValueError("The VOSR model is not in the trusted catalog.")
         device = str(data["device"])
         budget, _ = kandinsky_sr.memory_reading(device)
         vm = psutil.virtual_memory()
@@ -1094,11 +1155,16 @@ class WorkerServer:
         # Only prewarm VOSR when resident fits with reserve headroom (never offload on select).
         if plan.offload or (budget is not None and budget < plan.need_bytes + RESERVE_BYTES):
             return
+        verified_dir = self._verify_prepare_photo_bundle(
+            photo_model, data, stop, self.preparer.report_status
+        )
+        if stop.is_set():
+            return
         self.preparer.report_status("Loading model")
         vosr_sr.load(
             self.engine,
             photo_model,
-            bundle_dir,
+            verified_dir,
             device,
             1024,
             1024,
@@ -1111,14 +1177,27 @@ class WorkerServer:
     def _prepare_rife(self, data: dict, stop: threading.Event) -> None:
         import torch
 
-        from localsr.video_models.rife.engine import RifeSynthesizer
+        from localsr.video_models.rife.engine import RifeSynthesizer, torch_device_for
 
-        ckpt = Path(str(data["model_path"]))
-        if not ckpt.is_file():
+        raw_bundle_dir = data.get("bundle_dir")
+        _model, ckpt = self._verify_interpolation_bundle(
+            model_id=str(data.get("model_id") or DEFAULT_INTERPOLATION_MODEL_ID),
+            bundle_dir=str(raw_bundle_dir) if raw_bundle_dir else None,
+            checkpoint_path=str(data["model_path"]),
+            cancel_event=stop,
+            status=self.preparer.report_status,
+        )
+        if stop.is_set():
             return
         key = str(ckpt)
         device = str(data["device"])
-        if self.engine.loaded_entry(key) is not None:
+        target_dev = torch_device_for(device)
+        cached = self.engine.loaded_entry(key)
+        if (
+            cached is not None
+            and isinstance(cached[0], RifeSynthesizer)
+            and cached[1] == target_dev
+        ):
             self._emit_prepare_progress(data, "ready", 100.0, "")
             return
         self.preparer.report_status("Loading model")
@@ -1145,9 +1224,6 @@ class WorkerServer:
         """Prepare SeedVR2/FlashVSR only when generous free memory fits lane 136/137/145 plans."""
         import psutil
 
-        bundle_dir = Path(str(data.get("bundle_dir") or data["model_path"]))
-        if not bundle_dir.is_dir():
-            return
         device = str(data["device"])
         vm = psutil.virtual_memory()
         # Require >= 8 GiB free RAM + RESERVE_BYTES before loading multi-GB temporal bundles early.
@@ -1157,17 +1233,34 @@ class WorkerServer:
             import localsr.video_models.flashvsr.mlx_cache as mlx_cache
 
             if device.startswith("mps") and mlx_cache.cache_enabled():
-                if not mlx_cache.is_cache_valid(bundle_dir):
+                verified_dir = self._verify_temporal_bundle(
+                    data,
+                    expected_engine_kind="flashvsr",
+                    cancel_event=stop,
+                    status=self.preparer.report_status,
+                    log_check=False,
+                )
+                if stop.is_set():
+                    return
+                if not mlx_cache.is_cache_valid(verified_dir):
                     self.preparer.report_status("Preparing for this Mac (once)")
                     mlx_cache.prepare_bundle(
-                        bundle_dir, status=self.preparer.report_status, cancel_event=stop
+                        verified_dir, status=self.preparer.report_status, cancel_event=stop
                     )
                 if not stop.is_set():
                     self._emit_prepare_progress(data, "ready", 100.0, "")
             return
         # SeedVR2: keep prepare-on-select strictly bounded by lane 136/145 plan.
         if model_kind == "seedvr2" and not stop.is_set():
-            self._emit_prepare_progress(data, "ready", 100.0, "")
+            self._verify_temporal_bundle(
+                data,
+                expected_engine_kind="seedvr2",
+                cancel_event=stop,
+                status=self.preparer.report_status,
+                log_check=False,
+            )
+            if not stop.is_set():
+                self._emit_prepare_progress(data, "ready", 100.0, "")
 
     def _check_approved_checkpoint(self, data: dict) -> None:
         digest = data.get("approved_checkpoint_sha256")
@@ -4158,11 +4251,26 @@ class WorkerServer:
             )
         )
 
-    def _prepare_bundle(self, job_id, name, limit, slot, work):
+    def _prepare_bundle(
+        self,
+        job_id,
+        name,
+        limit,
+        slot,
+        work,
+        *,
+        cancel_event=None,
+        status=None,
+    ):
         """Run a bundle's hash check or load within its limit, cancellable, saying what it does.
 
         The work cannot be stopped: at the limit or on a cancel it is left to finish on its
         own thread and the job ends, so the worker stays responsive."""
+        status_cb = (
+            status
+            if status is not None
+            else (lambda message: send_message(EngineStatus(job_id=job_id, message=message)))
+        )
         try:
             return bounded_preparation(
                 name,
@@ -4170,8 +4278,8 @@ class WorkerServer:
                 work,
                 fallback="the job stops",
                 slot=slot,
-                cancel_event=self.cancel_event,
-                status=lambda message: send_message(EngineStatus(job_id=job_id, message=message)),
+                cancel_event=self.cancel_event if cancel_event is None else cancel_event,
+                status=status_cb,
             )
         except PreparationTimeout as error:
             raise RuntimeError(
@@ -4179,75 +4287,167 @@ class WorkerServer:
                 "is connected, then try again."
             ) from error
 
-    def _verify_temporal_bundle(self, data, job_id="") -> None:
+    def _verify_temporal_bundle(
+        self,
+        data,
+        job_id="",
+        *,
+        expected_engine_kind: str | None = None,
+        cancel_event=None,
+        status=None,
+        log_check: bool = True,
+    ) -> Path:
         """Authenticate a catalog video bundle off the desktop UI thread."""
-        model_id = str(data.get("video_model_id") or "")
+        model_id = str(
+            (
+                data.get("model_id")
+                if expected_engine_kind is not None
+                else data.get("video_model_id")
+            )
+            or ""
+        )
         if upcoming := coming_soon_model(model_id):
             if resolve_standin_checkpoint(model_id) is None:
                 raise ValueError(coming_soon_error_message(upcoming))
         model = VIDEO_CATALOG_BY_ID.get(model_id)
         if model is None:
             raise ValueError("The temporal video model is not in the trusted catalog.")
+        if (
+            expected_engine_kind is not None
+            and getattr(model, "engine_kind", None) != expected_engine_kind
+        ):
+            raise ValueError("The temporal video model does not match the requested engine.")
 
-        supplied = Path(str(data.get("bundle_dir") or ""))
+        raw_bundle = str(data.get("bundle_dir") or "")
+        raw_model_path = (
+            str(data.get("model_path") or "") if expected_engine_kind is not None else ""
+        )
+        supplied_raw = raw_bundle or raw_model_path
+        if not supplied_raw:
+            raise FileNotFoundError("The temporal video model bundle is unavailable.")
         try:
-            supplied = supplied.resolve(strict=True)
+            supplied = Path(supplied_raw).resolve(strict=True)
             expected = self.model_store.bundle_dir_for(model).resolve(strict=True)
         except OSError as error:
             raise FileNotFoundError("The temporal video model bundle is unavailable.") from error
         if supplied != expected:
             raise ValueError("The temporal video model path does not match the trusted catalog.")
+        if raw_bundle and raw_model_path:
+            try:
+                resolved_model_path = Path(raw_model_path).resolve(strict=True)
+            except OSError as error:
+                raise FileNotFoundError(
+                    "The temporal video model bundle is unavailable."
+                ) from error
+            if resolved_model_path != expected:
+                raise ValueError(
+                    "The temporal video model path does not match the trusted catalog."
+                )
 
-        send_message(
-            LogMessage(level="info", message="Verifying the temporal model bundle integrity...")
-        )
+        if log_check:
+            send_message(
+                LogMessage(level="info", message="Verifying the temporal model bundle integrity...")
+            )
         if not self._prepare_bundle(
             job_id,
             "Checking the video model files",
             BUNDLE_CHECK_SECONDS,
             "bundle-check",
             lambda: self.model_store.is_bundle_installed(model),
+            cancel_event=cancel_event,
+            status=status,
         ):
             raise ValueError(
                 f"{model.name} failed its catalog SHA-256 check. "
                 "LocalSR refused to load it; remove the bundle and download it again."
             )
+        return expected
 
-    def _interpolation_synthesizer(self, job_id, data):
-        """Verify the catalog RIFE bundle, then load it for this job's device."""
-        model_id = str(data.get("interpolation_model_id") or DEFAULT_INTERPOLATION_MODEL_ID)
-        if upcoming := coming_soon_model(model_id):
-            if resolve_standin_checkpoint(model_id) is None:
+    def _verify_interpolation_bundle(
+        self,
+        *,
+        model_id: str,
+        bundle_dir: str | None = None,
+        checkpoint_path: str | None = None,
+        job_id: str = "",
+        cancel_event=None,
+        status=None,
+        emit_stage: bool = False,
+    ) -> tuple[Any, Path]:
+        """Authenticate a catalog frame-interpolation bundle's path, file, and SHA-256."""
+        resolved_model_id = str(model_id or DEFAULT_INTERPOLATION_MODEL_ID)
+        if upcoming := coming_soon_model(resolved_model_id):
+            if resolve_standin_checkpoint(resolved_model_id) is None:
                 raise ValueError(coming_soon_error_message(upcoming))
-        model = INTERPOLATION_CATALOG_BY_ID.get(model_id)
-        if model is None:
+        model = INTERPOLATION_CATALOG_BY_ID.get(resolved_model_id)
+        if model is None or getattr(model, "engine_kind", None) != "rife":
             raise ValueError("The frame interpolation model is not in the trusted catalog.")
-        supplied = Path(str(data.get("interpolation_bundle_dir") or ""))
+        if len(model.files) != 1:
+            raise ValueError("The frame interpolation model catalog entry is invalid.")
+        (checkpoint,) = model.files
+        ckpt_path = self.model_store.bundle_file_path(model, checkpoint)
         try:
-            supplied = supplied.resolve(strict=True)
-            expected = self.model_store.bundle_dir_for(model).resolve(strict=True)
+            expected_dir = self.model_store.bundle_dir_for(model).resolve(strict=True)
         except OSError as error:
             raise FileNotFoundError(
                 f"{model.name} is not downloaded. Download it, or turn frame interpolation off."
             ) from error
-        if supplied != expected:
+        if bundle_dir is None and checkpoint_path is None:
             raise ValueError("The frame interpolation model path does not match the catalog.")
-        send_message(VideoStageProgress(job_id=job_id, stage="loading_interpolation"))
+        if bundle_dir is not None:
+            if not bundle_dir:
+                raise FileNotFoundError(
+                    f"{model.name} is not downloaded. Download it, or turn frame interpolation off."
+                )
+            try:
+                supplied_dir = Path(bundle_dir).resolve(strict=True)
+            except OSError as error:
+                raise FileNotFoundError(
+                    f"{model.name} is not downloaded. Download it, or turn frame interpolation off."
+                ) from error
+            if supplied_dir != expected_dir:
+                raise ValueError("The frame interpolation model path does not match the catalog.")
+        if checkpoint_path is not None:
+            if not checkpoint_path:
+                raise FileNotFoundError(
+                    f"{model.name} is not downloaded. Download it, or turn frame interpolation off."
+                )
+            try:
+                supplied_ckpt = Path(checkpoint_path).resolve(strict=True)
+                expected_ckpt = ckpt_path.resolve(strict=True)
+            except OSError as error:
+                raise FileNotFoundError(
+                    f"{model.name} is not downloaded. Download it, or turn frame interpolation off."
+                ) from error
+            if not expected_ckpt.is_file() or supplied_ckpt != expected_ckpt:
+                raise ValueError("The frame interpolation model path does not match the catalog.")
+        if emit_stage:
+            send_message(VideoStageProgress(job_id=job_id, stage="loading_interpolation"))
         if not self._prepare_bundle(
             job_id,
             "Checking the frame interpolation model",
             BUNDLE_CHECK_SECONDS,
             "bundle-check",
             lambda: self.model_store.is_bundle_installed(model),
+            cancel_event=cancel_event,
+            status=status,
         ):
             raise ValueError(
                 f"{model.name} failed its catalog SHA-256 check. "
                 "LocalSR refused to load it; remove it and download it again."
             )
+        return model, ckpt_path
+
+    def _interpolation_synthesizer(self, job_id, data):
+        """Verify the catalog RIFE bundle, then load it for this job's device."""
+        _model, ckpt_path = self._verify_interpolation_bundle(
+            model_id=str(data.get("interpolation_model_id") or DEFAULT_INTERPOLATION_MODEL_ID),
+            bundle_dir=str(data.get("interpolation_bundle_dir") or ""),
+            job_id=job_id,
+            emit_stage=True,
+        )
         from localsr.video_models.rife.engine import RifeSynthesizer, torch_device_for
 
-        (checkpoint,) = model.files
-        ckpt_path = self.model_store.bundle_file_path(model, checkpoint)
         target_dev = torch_device_for(str(data["device"]))
         cached = self.engine.loaded_entry(str(ckpt_path))
         if (
