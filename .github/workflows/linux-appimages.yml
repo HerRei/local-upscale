@@ -351,25 +351,6 @@ jobs:
           ls -la /mnt/lsr/out
           df -h / /mnt
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: ${{ matrix.id }}
-          path: /mnt/lsr/out/*
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 0
-      # The reports alone, a few MB: signing takes the packages from the draft release
-      # (scripts/fetch_release_platforms.py, #180).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: reports-${{ matrix.id }}
-          path: |
-            /mnt/lsr/out/*.json
-            /mnt/lsr/out/*.png
-            /mnt/lsr/out/*.sha256
-          if-no-files-found: error
-          retention-days: 14
-
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install.
@@ -407,19 +388,49 @@ jobs:
         run: |
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
             --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
-            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed
+            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.id }}
+          path: /mnt/lsr/out/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      # The reports alone, a few MB: signing takes the packages from the draft release
+      # (scripts/fetch_release_platforms.py, #180).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reports-${{ matrix.id }}
+          path: |
+            /mnt/lsr/out/*.json
+            /mnt/lsr/out/*.png
+            /mnt/lsr/out/*.sha256
+          if-no-files-found: error
+          retention-days: 14
 
   attach:
     name: Attach verified AppImages and the .deb to the release
     needs: appimage
-    if: ${{ !cancelled() && inputs.release_tag != '' }}
+    if: ${{ success() && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # A ROCm artifact alone exceeds the runner's spare root-disk space.
+      - name: Keep the download on the large disk
+        run: |
+          sudo mkdir -p /mnt/assets
+          sudo chown "$(id -u):$(id -g)" /mnt/assets
+          ln -s /mnt/assets assets
+          df -h / /mnt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: assets
+          pattern: linux-*
           merge-multiple: true
       - name: Upload the AppImages, the .deb and their checksums
         env:
@@ -435,4 +446,4 @@ jobs:
             assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
             assets/*-source-and-notices.tar.gz)
           test "${#files[@]}" -gt 0
-          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"

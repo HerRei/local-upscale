@@ -314,3 +314,297 @@ def test_release_notes_template_directml_wording_and_arm64_row() -> None:
     assert "Windows-QNN-arm64" not in notes_080
     download_doc = (ROOT / "docs" / "download.md").read_text(encoding="utf-8")
     assert expected_directml in download_doc
+
+
+def _step_index(steps: list[dict], predicate, description: str) -> int:
+    matches = [idx for idx, step in enumerate(steps) if predicate(step)]
+    assert len(matches) == 1, f"expected 1 step matching {description}, found {matches}"
+    return matches[0]
+
+
+def test_release_workflows_upload_only_after_all_gates_and_prune_linux_upgrade_probe() -> None:
+    windows_raw = (ROOT / ".github" / "workflows" / "windows-installers.yml").read_text(
+        encoding="utf-8"
+    )
+    windows = yaml.safe_load(windows_raw)
+    win_steps = windows["jobs"]["installer"]["steps"]
+
+    win_pkg_upload = _step_index(
+        win_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "${{ matrix.id }}"
+        ),
+        "windows package upload",
+    )
+    win_report_upload = _step_index(
+        win_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "reports-${{ matrix.id }}"
+        ),
+        "windows report upload",
+    )
+    win_log_upload = _step_index(
+        win_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "logs-${{ matrix.id }}"
+        ),
+        "windows failure log upload",
+    )
+    win_build_gate = _step_index(
+        win_steps,
+        lambda s: (
+            "smoke_tauri_installer.py" in str(s.get("run", ""))
+            and "build_source_bundle.py" in str(s.get("run", ""))
+        ),
+        "windows build/smoke gate",
+    )
+    win_upgrade_gate = _step_index(
+        win_steps,
+        lambda s: (
+            "upgrade_check.py" in str(s.get("run", "")) and "--update-from" in str(s.get("run", ""))
+        ),
+        "windows upgrade/uninstall gate",
+    )
+    win_standard_user_gate = _step_index(
+        win_steps,
+        lambda s: "New-LocalUser" in str(s.get("run", "")),
+        "windows standard-user gate",
+    )
+
+    for gate_idx in (win_build_gate, win_upgrade_gate, win_standard_user_gate):
+        assert win_pkg_upload > gate_idx
+        assert win_report_upload > gate_idx
+    assert win_steps[win_log_upload].get("if") == "failure()"
+    assert win_steps[win_pkg_upload].get("if") is None
+    assert win_steps[win_report_upload].get("if") is None
+
+    linux_raw = (ROOT / ".github" / "workflows" / "linux-appimages.yml").read_text(encoding="utf-8")
+    linux = yaml.safe_load(linux_raw)
+    linux_steps = linux["jobs"]["appimage"]["steps"]
+
+    linux_pkg_upload = _step_index(
+        linux_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "${{ matrix.id }}"
+        ),
+        "linux package upload",
+    )
+    linux_report_upload = _step_index(
+        linux_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "reports-${{ matrix.id }}"
+        ),
+        "linux report upload",
+    )
+    linux_appimage_gate = _step_index(
+        linux_steps,
+        lambda s: "verify_appimage_window.py" in str(s.get("run", "")),
+        "linux AppImage gate",
+    )
+    linux_deb_gate = _step_index(
+        linux_steps,
+        lambda s: "verify_deb_dependencies.py" in str(s.get("run", "")),
+        "linux deb gate",
+    )
+    linux_upgrade_gate = _step_index(
+        linux_steps,
+        lambda s: "upgrade_check.py" in str(s.get("run", "")),
+        "linux CPU upgrade probe gate",
+    )
+
+    for gate_idx in (linux_appimage_gate, linux_deb_gate, linux_upgrade_gate):
+        assert linux_pkg_upload > gate_idx
+        assert linux_report_upload > gate_idx
+    assert linux_steps[linux_pkg_upload].get("if") is None
+    assert linux_steps[linux_report_upload].get("if") is None
+
+    # Linux CPU upgrade probe prunes old cargo targets alongside its probe cache.
+    linux_upgrade_run = str(linux_steps[linux_upgrade_gate]["run"])
+    assert "--probe-cache /mnt/lsr/upgrade-probe-cache" in linux_upgrade_run
+    assert "--prune-cargo-target" in linux_upgrade_run
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "expected_pattern"),
+    [
+        ("windows-installers.yml", "windows-*"),
+        ("linux-appimages.yml", "linux-*"),
+    ],
+)
+def test_release_attach_jobs_require_success_stage_on_mnt_and_retry_uploads(
+    workflow_name: str, expected_pattern: str
+) -> None:
+    parsed = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    )
+    attach = parsed["jobs"]["attach"]
+    condition = str(attach.get("if", ""))
+    assert "success()" in condition
+    assert "inputs.release_tag != ''" in condition
+    assert "cancelled()" not in condition
+    assert "always()" not in condition
+    assert "failure()" not in condition
+
+    steps = attach["steps"]
+    checkout_idx = _step_index(
+        steps,
+        lambda s: str(s.get("uses", "")).startswith("actions/checkout@"),
+        f"{workflow_name} attach checkout",
+    )
+    assert (steps[checkout_idx].get("with") or {}).get("persist-credentials") is False
+
+    stage_idx = _step_index(
+        steps,
+        lambda s: (
+            "/mnt/assets" in str(s.get("run", ""))
+            and "ln -s /mnt/assets assets" in str(s.get("run", ""))
+        ),
+        f"{workflow_name} large-disk staging",
+    )
+    download_idx = _step_index(
+        steps,
+        lambda s: str(s.get("uses", "")).startswith("actions/download-artifact@"),
+        f"{workflow_name} download-artifact",
+    )
+    upload_idx = _step_index(
+        steps,
+        lambda s: "upload_release_assets.py" in str(s.get("run", "")),
+        f"{workflow_name} retried release upload",
+    )
+
+    assert checkout_idx < stage_idx < download_idx < upload_idx
+    download_with = steps[download_idx].get("with") or {}
+    assert download_with.get("path") == "assets"
+    assert download_with.get("pattern") == expected_pattern
+    assert download_with.get("merge-multiple") is True
+
+    upload_run = str(steps[upload_idx]["run"])
+    assert "gh release upload" not in upload_run
+    if workflow_name == "windows-installers.yml":
+        assert '[ -f "$installer.sha256" ]' in upload_run
+        assert '[ -f "$installer.smoke.json" ]' in upload_run
+
+    # Preserve the single-artifact recovery workflow.
+    recovery = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "attach-release-assets.yml").read_text(encoding="utf-8")
+    )
+    assert "attach" in recovery["jobs"]
+    assert "artifact" in recovery[True]["workflow_dispatch"]["inputs"]
+
+
+def test_upload_release_assets_retries_missing_and_verifies_after_last_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    first = tmp_path / "pkg-a.bin"
+    second = tmp_path / "pkg-b.bin"
+    first.write_bytes(b"alpha-payload")
+    second.write_bytes(b"beta-payload")
+    digest_a = uploader.sha256_digest(first)
+    digest_b = uploader.sha256_digest(second)
+
+    published: list[dict[str, str]] = []
+    upload_calls: list[list[str]] = []
+
+    def fake_release_assets(repo: str, tag: str) -> list[dict[str, str]]:
+        assert repo == "owner/repo"
+        assert tag == "v0.8.0-beta"
+        return list(published)
+
+    def fake_run(command: list[str], *, check: bool = False):
+        assert check is False
+        upload_calls.append(list(command))
+        if len(upload_calls) == 1:
+            # First attempt partially succeeds (only pkg-a lands with matching digest).
+            published.append({"name": first.name, "digest": digest_a, "state": "uploaded"})
+            return SimpleNamespace(returncode=1)
+        # Final attempt lands pkg-b; a final digest check must observe it and succeed.
+        published.append({"name": second.name, "digest": digest_b, "state": "uploaded"})
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(uploader.release_asset_lookup, "release_assets", fake_release_assets)
+    monkeypatch.setattr(uploader.subprocess, "run", fake_run)
+    monkeypatch.setattr(uploader.time, "sleep", lambda _: None)
+
+    missing = uploader.upload_assets(
+        "owner/repo", "v0.8.0-beta", [first, second], max_attempts=2, retry_delay=0.0
+    )
+    assert missing == []
+    assert len(upload_calls) == 2
+    assert str(first) in upload_calls[0] and str(second) in upload_calls[0]
+    assert str(first) not in upload_calls[1] and str(second) in upload_calls[1]
+
+
+def test_upload_release_assets_fails_when_digest_missing_after_last_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    asset = tmp_path / "pkg.bin"
+    asset.write_bytes(b"expected-bytes")
+
+    upload_calls: list[list[str]] = []
+    lookup_count = 0
+
+    def fake_release_assets(_repo: str, _tag: str) -> list[dict[str, str]]:
+        nonlocal lookup_count
+        lookup_count += 1
+        # Wrong digest / non-uploaded state must never be accepted.
+        return [
+            {"name": asset.name, "digest": "sha256:" + "0" * 64, "state": "uploaded"},
+            {"name": asset.name, "digest": uploader.sha256_digest(asset), "state": "starter"},
+        ]
+
+    def fake_run(command: list[str], *, check: bool = False):
+        upload_calls.append(list(command))
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(uploader.release_asset_lookup, "release_assets", fake_release_assets)
+    monkeypatch.setattr(uploader.subprocess, "run", fake_run)
+    monkeypatch.setattr(uploader.time, "sleep", lambda _: None)
+
+    exit_code = uploader.main(
+        ["owner/repo", "v0.8.0-beta", str(asset), "--max-attempts", "3", "--retry-delay", "0"]
+    )
+    assert exit_code == 1
+    assert len(upload_calls) == 3
+    # Initial check + one digest verification after each of the 3 attempts.
+    assert lookup_count == 4
+
+
+def test_upload_release_assets_skips_already_uploaded_and_rejects_duplicate_names(
+    tmp_path: Path, monkeypatch
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    file_a = dir_a / "same.bin"
+    file_b = dir_b / "same.bin"
+    file_a.write_bytes(b"one")
+    file_b.write_bytes(b"two")
+
+    with pytest.raises(ValueError, match="duplicate"):
+        uploader.upload_assets("owner/repo", "v0.8.0-beta", [file_a, file_b])
+
+    upload_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        uploader.release_asset_lookup,
+        "release_assets",
+        lambda _r, _t: [
+            {"name": file_a.name, "digest": uploader.sha256_digest(file_a), "state": "uploaded"}
+        ],
+    )
+    monkeypatch.setattr(
+        uploader.subprocess,
+        "run",
+        lambda cmd, **kwargs: upload_calls.append(list(cmd)) or SimpleNamespace(returncode=0),
+    )
+
+    assert uploader.upload_assets("owner/repo", "v0.8.0-beta", [file_a]) == []
+    assert upload_calls == []

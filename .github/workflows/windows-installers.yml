@@ -225,25 +225,6 @@ jobs:
           tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
           Get-ChildItem "$env:LSR\out"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: ${{ matrix.id }}
-          path: C:\lsr\out\*
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 0
-      # The reports alone, a few MB: signing takes the packages from the draft release
-      # (scripts/fetch_release_platforms.py, #180).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: reports-${{ matrix.id }}
-          path: |
-            C:\lsr\out\*.json
-            C:\lsr\out\*.png
-            C:\lsr\out\*.sha256
-          if-no-files-found: error
-          retention-days: 14
-
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. CUDA has no bundled
@@ -313,17 +294,6 @@ jobs:
               --update-from $installers["v0.7.1-beta"]
             if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.1 does not uninstall cleanly" }
           }
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure()
-        with:
-          name: logs-${{ matrix.id }}
-          path: |
-            C:\lm\work\logs\*
-            C:\lm\opencv\build.log
-            C:\lm\opencv\build-report.json
-          if-no-files-found: ignore
-          retention-days: 14
 
       # The smoke test above runs as the runner's administrator. "Just me" must also install
       # for a standard user without administrator rights, and asking for "Everyone" without
@@ -436,6 +406,36 @@ jobs:
           "Administrator uninstall exit code: $($cleanup.ExitCode)"
           if ($cleanup.ExitCode -ne 0) { throw "The administrator could not uninstall the all-users install" }
           Remove-LocalUser -Name $user
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.id }}
+          path: C:\lsr\out\*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      # The reports alone, a few MB: signing takes the packages from the draft release
+      # (scripts/fetch_release_platforms.py, #180).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reports-${{ matrix.id }}
+          path: |
+            C:\lsr\out\*.json
+            C:\lsr\out\*.png
+            C:\lsr\out\*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: logs-${{ matrix.id }}
+          path: |
+            C:\lm\work\logs\*
+            C:\lm\opencv\build.log
+            C:\lm\opencv\build-report.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Withheld in 0.8.0 (ci/tauri-targets.json withheld_targets, docs/licensing-media.md):
   # Qualcomm's QTI AI Stack License and ArmPL terms are unresolved. Remove `if: false`
@@ -622,11 +622,21 @@ jobs:
   attach:
     name: Attach verified installers to the release
     needs: [installer]
-    if: ${{ !cancelled() && inputs.release_tag != '' }}
+    if: ${{ success() && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The combined Windows artifacts can exceed the runner's spare root-disk space.
+      - name: Keep the download on the large disk
+        run: |
+          sudo mkdir -p /mnt/assets
+          sudo chown "$(id -u):$(id -g)" /mnt/assets
+          ln -s /mnt/assets assets
+          df -h / /mnt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: assets
@@ -649,4 +659,4 @@ jobs:
             assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
             assets/*-source-and-notices.tar.gz)
           test "${#files[@]}" -gt 0
-          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"

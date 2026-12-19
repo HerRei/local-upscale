@@ -319,3 +319,55 @@ def test_rust_and_npm_forbidden_plugin_names_cover_both_ecosystems() -> None:
     assert "@tauri-apps/plugin-shell" in architecture.FORBIDDEN_WEBVIEW_PACKAGES
     assert "tauri-plugin-shell" in architecture.FORBIDDEN_TAURI_PLUGINS
     assert architecture.FORBIDDEN_WEBVIEW_PACKAGES.isdisjoint(architecture.FORBIDDEN_TAURI_PLUGINS)
+
+
+def test_rejects_attach_without_success_or_upload_before_upgrade_verification() -> None:
+    gated_workflow = RELEASE_WORKFLOW.replace(
+        "          python scripts/build_source_bundle.py\n",
+        "          python scripts/build_source_bundle.py\n"
+        "      - name: Update from older releases\n"
+        "        run: python scripts/upgrade_check.py\n"
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
+        "        with:\n"
+        "          name: pkg\n"
+        "          path: out/*\n"
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
+        "        if: failure()\n"
+        "        with:\n"
+        "          name: logs\n"
+        "          path: logs/*\n",
+    ).replace(
+        "  attach:\n",
+        "  attach:\n    needs: build\n    if: ${{ success() && inputs.release_tag != '' }}\n",
+    )
+    gates = {"update from older releases": "upgrade_check.py"}
+    assert architecture.release_package_violations("w.yml", gated_workflow, gates) == []
+
+    cancelled_only = gated_workflow.replace(
+        "if: ${{ success() && inputs.release_tag != '' }}",
+        "if: ${{ !cancelled() }}",
+    )
+    cancelled_with_tag = gated_workflow.replace(
+        "if: ${{ success() && inputs.release_tag != '' }}",
+        "if: ${{ !cancelled() && inputs.release_tag != '' }}",
+    )
+    for bad_attach in (cancelled_only, cancelled_with_tag):
+        violations = architecture.release_package_violations("w.yml", bad_attach, gates)
+        assert any("success()" in violation for violation in violations)
+
+    upload_before_upgrade = gated_workflow.replace(
+        "      - name: Update from older releases\n"
+        "        run: python scripts/upgrade_check.py\n"
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
+        "        with:\n"
+        "          name: pkg\n"
+        "          path: out/*\n",
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
+        "        with:\n"
+        "          name: pkg\n"
+        "          path: out/*\n"
+        "      - name: Update from older releases\n"
+        "        run: python scripts/upgrade_check.py\n",
+    )
+    violations = architecture.release_package_violations("w.yml", upload_before_upgrade, gates)
+    assert any("uploads artifacts before" in violation for violation in violations)
