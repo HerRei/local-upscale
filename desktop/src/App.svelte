@@ -8533,14 +8533,30 @@
     if (launchIds.length) input.launch_ids = launchIds;
     if (chosenFolder) input.ask_output_directory = chosenFolder;
     modelDownloads.clearRememberedFailures();
-    // Start runs the whole video: the section preview ends.
-    sectionOn = false;
     // The host takes no paint once a job waits: what was painted is sent first.
-    await savePaints();
-    if (optimisticCancelled) {
+    const saved = await savePaints(ids);
+    if (!saved.ok || optimisticCancelled) {
       releaseOptimistic();
+      if (!saved.ok) {
+        if (adding) {
+          noteAdd(
+            saved.error ? plainError(saved.error).message : $t('paint.session.saveMarksFailed'),
+          );
+        } else {
+          if (saved.held && !saved.error) {
+            reportError($t('paint.session.saveMarksFailed'), '');
+          }
+          await tick();
+          const startButton = settings.batch_mode
+            ? '.button.start:not(.scope-one)'
+            : '.button.start';
+          document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
+        }
+      }
       return false;
     }
+    // Start runs the whole video: the section preview ends.
+    sectionOn = false;
     startingJob = true;
     const key = currentKey;
     try {
@@ -8648,11 +8664,23 @@
     modelDownloads.clearRememberedFailures();
     resumedQueueNote = '';
     clearSavedCopyNote();
+    const saved = await savePaints(ids);
+    if (!saved.ok || optimisticCancelled) {
+      if (!saved.ok) {
+        if (adding) {
+          noteAdd(
+            saved.error ? plainError(saved.error).message : $t('paint.session.saveMarksFailed'),
+          );
+        } else if (saved.held && !saved.error) {
+          reportError($t('paint.session.saveMarksFailed'), '');
+        }
+      }
+      return false;
+    }
     startingJob = true;
     const key = currentKey;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
-      await savePaints();
       measurementAnnouncement.set('');
       settingsHistory = createHistory();
       await settleSettingsForDestination();
