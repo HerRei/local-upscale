@@ -192,16 +192,18 @@ def smoke_macos(artifact: Path, report: Path, env: dict[str, str], timeout: floa
         apps = sorted(mount.glob("*.app"))
         if len(apps) != 1:
             raise RuntimeError(f"expected one app in the DMG, found {len(apps)}")
-        run(
-            # Run before Tauri/WebView/single-instance initialization. A
-            # developer preview may already be open on an acceptance Mac; a
-            # normal --smoke-test launch would then forward to that process
-            # and falsely exit without testing the mounted bundle's worker.
-            [str(app_executable(apps[0])), "--headless-smoke-test"],
-            env=env,
-            timeout=timeout,
-        )
-        verify_backend(report, env, timeout)
+        with temporary_directory(prefix="localsr-macos-smoke-home-") as smoke_home:
+            smoke_env = {**env, "HOME": smoke_home}
+            run(
+                # Run before Tauri/WebView/single-instance initialization. A
+                # developer preview may already be open on an acceptance Mac; a
+                # normal --smoke-test launch would then forward to that process
+                # and falsely exit without testing the mounted bundle's worker.
+                [str(app_executable(apps[0])), "--headless-smoke-test"],
+                env=smoke_env,
+                timeout=timeout,
+            )
+            verify_backend(report, smoke_env, timeout)
     finally:
         detach_dmg(device, env, min(timeout, 30.0))
 
@@ -945,6 +947,57 @@ def check_update_identity(payload: dict[str, object], target_id: str, commit: st
         )
 
 
+def validate_macos_app_smoke(
+    payload: dict[str, object],
+    *,
+    app: Path,
+    expected_version: str,
+    target_id: str,
+    commit: str,
+) -> dict[str, object]:
+    """Validate a macOS .app host smoke payload: handshake, version, worker path and update identity."""
+    if payload.get("passed") is not True or payload.get("worker") != "ready":
+        raise RuntimeError(f"desktop package smoke failed: {payload}")
+    actual_version = payload.get("version")
+    if actual_version != expected_version:
+        raise RuntimeError(
+            f"installed host reported version {actual_version!r}, expected {expected_version!r}"
+        )
+    worker_value = payload.get("worker_path")
+    if not isinstance(worker_value, str) or not worker_value:
+        raise RuntimeError("installed host did not report worker_path")
+    expected_worker = (app / "Contents" / "Resources" / "engine" / "localsr-worker").resolve()
+    actual_worker = Path(worker_value).resolve()
+    if actual_worker != expected_worker:
+        raise RuntimeError(
+            f"installed host ran worker {actual_worker} outside the tested bundle "
+            f"({expected_worker})"
+        )
+    check_update_identity(payload, target_id, commit)
+    return payload
+
+
+def verify_app_smoke_report(
+    report: Path,
+    *,
+    app: Path,
+    expected_version: str,
+    target_id: str,
+    commit: str,
+) -> dict[str, object]:
+    """Read, validate and stamp a macOS .app host smoke report."""
+    payload = validate_report(report)
+    validate_macos_app_smoke(
+        payload,
+        app=app,
+        expected_version=expected_version,
+        target_id=target_id,
+        commit=commit,
+    )
+    record_commit(report, commit)
+    return payload
+
+
 def record_commit(report: Path, commit: str) -> None:
     """Stamp the release commit the build came from into its smoke report.
 
@@ -1082,10 +1135,24 @@ def smoke(artifact: Path, report: Path, timeout: float = 240.0) -> dict[str, obj
     return payload
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--artifact-glob", required=True)
+    parser.add_argument("--artifact-glob")
     parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--verify-report",
+        type=Path,
+        help="Validate an existing macOS .app host smoke report instead of running an installer",
+    )
+    parser.add_argument(
+        "--app",
+        type=Path,
+        help="Tested macOS .app bundle for --verify-report",
+    )
+    parser.add_argument(
+        "--expected-version",
+        help="Expected app version for --verify-report",
+    )
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument(
         "--update-from",
@@ -1105,7 +1172,27 @@ def main() -> int:
         help="Release target whose update identity the installed host must report",
     )
     parser.add_argument("--commit", help="Release commit for --update-target")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.verify_report is not None:
+        if (
+            args.app is None
+            or not args.expected_version
+            or not args.update_target
+            or not args.commit
+        ):
+            parser.error(
+                "--verify-report requires --app, --expected-version, --update-target and --commit"
+            )
+        verify_app_smoke_report(
+            args.verify_report,
+            app=args.app,
+            expected_version=args.expected_version,
+            target_id=args.update_target,
+            commit=args.commit,
+        )
+        return 0
+    if not args.artifact_glob:
+        parser.error("--artifact-glob is required")
     if args.update_from:
         check_windows_update_then_uninstall(
             [path.resolve() for path in args.update_from],

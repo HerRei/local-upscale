@@ -55,6 +55,11 @@ step() { printf '\n==> %s (%s)\n' "$1" "$(date +%H:%M:%S)"; }
 
 # The source bundle archives $COMMIT, so everything the app is built from or ships must be committed.
 test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml uv.lock LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || { echo "uncommitted source changes"; exit 1; }
+python scripts/check_release_version.py
+python scripts/check_beta_readiness.py --require-beta-ready
+python scripts/check_desktop_architecture.py
+python scripts/export_desktop_catalog.py --check
+python scripts/export_desktop_steps.py --check
 python - <<'PYTHON'
 import tomllib
 from importlib.metadata import version
@@ -86,6 +91,9 @@ for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/open
     exit 1
   }
 done
+python scripts/fetch_extra_sources.py --platform macos-arm64 --verify-only \
+  --extra-source libraw=build/extra-sources/rawpy-0.28.0.tar.gz \
+  --extra-source gcc-runtime=build/extra-sources/gcc-11.3.0-2.tar.gz >/dev/null
 python -c 'import dmgbuild' 2>/dev/null || { echo "missing dmgbuild: uv pip install --python .venv/bin/python 'dmgbuild>=1.6.7,<2'"; exit 1; }
 # Suggestions plan from a measured table; the unmeasured pilot never ships.
 python scripts/export_autopilot.py --release-check
@@ -117,7 +125,16 @@ python scripts/verify_macos_deployment.py --tree "$APP" > "$OUT/app-deployment.j
 step "Developer ID signing"
 python scripts/sign_macos_keychain.py "$APP" --identity "$IDENTITY" --report "$OUT/signing-report.json"
 python packaging/smoke_worker.py "$APP/Contents/Resources/engine/localsr-worker"
-"$APP/Contents/MacOS/localsr-next" --headless-smoke-test > "$OUT/host-smoke.json"
+rm -f "$OUT/host-smoke.json"
+HOST_SMOKE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/localsr-host-smoke-home.XXXXXX")
+(
+  trap 'rm -rf "$HOST_SMOKE_HOME"' EXIT
+  HOME="$HOST_SMOKE_HOME" LOCALSR_SMOKE_REPORT="$OUT/host-smoke.json" \
+    "$APP/Contents/MacOS/localsr-next" --headless-smoke-test
+)
+python scripts/smoke_tauri_installer.py --verify-report "$OUT/host-smoke.json" \
+  --app "$APP" --expected-version "$VERSION" \
+  --update-target macos-arm64-mps --commit "$COMMIT"
 
 notarize() {
   local file="$1" report="$2"
@@ -151,6 +168,8 @@ codesign --force --sign "$IDENTITY" --timestamp "$DMG"
 notarize "$DMG" "$OUT/notary-dmg.json"
 xcrun stapler staple "$DMG" && xcrun stapler validate "$DMG"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+python scripts/verify_tauri_release_package.py "$DMG" --platform macos --architecture arm64 \
+  --report "$OUT/dmg-architecture.json"
 rm -f "$OUT/notarize-app.zip"
 
 step "signed update archive"

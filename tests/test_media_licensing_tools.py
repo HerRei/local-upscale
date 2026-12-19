@@ -783,3 +783,110 @@ def test_apt_sources_uses_verified_cache_and_redownloads_corrupt_entries(
     assert len(apt_calls) == 2
     assert (dest3 / tar_name).read_bytes() == archive_body
     assert cached_tars[0].read_bytes() == archive_body
+
+
+def test_fetch_extra_sources_verify_only_rejects_mismatched_bytes_without_downloading(
+    tmp_path: Path, monkeypatch
+):
+    import hashlib
+
+    rawpy_bytes = b"exact rawpy 0.28.0 archive bytes\n"
+    gcc_bytes = b"exact gcc 11.3.0-2 archive bytes\n"
+    rawpy_path = tmp_path / "rawpy-0.28.0.tar.gz"
+    gcc_path = tmp_path / "gcc-11.3.0-2.tar.gz"
+    rawpy_path.write_bytes(rawpy_bytes)
+    gcc_path.write_bytes(gcc_bytes)
+
+    registry = {
+        "schema_version": 1,
+        "sources": {
+            "libraw": {
+                "extra_source": "libraw",
+                "url": "https://example.invalid/rawpy-0.28.0.tar.gz",
+                "sha256": hashlib.sha256(rawpy_bytes).hexdigest(),
+                "platforms": ["macos-arm64"],
+            },
+            "gcc-runtime": {
+                "url": "https://example.invalid/gcc-11.3.0-2.tar.gz",
+                "sha256": hashlib.sha256(gcc_bytes).hexdigest(),
+                "platforms": ["macos-arm64"],
+            },
+        },
+    }
+    registry_file = tmp_path / "extra-sources.json"
+    registry_file.write_text(json.dumps(registry), encoding="utf-8")
+
+    def forbid_download(*_args, **_kwargs):
+        raise AssertionError("verification must never download")
+
+    monkeypatch.setattr(fetch_extra_sources.urllib.request, "urlopen", forbid_download)
+    monkeypatch.setattr(fetch_extra_sources, "REGISTRY", registry_file)
+
+    verified = fetch_extra_sources.verify_local(
+        "macos-arm64",
+        {"libraw": rawpy_path, "gcc-runtime": gcc_path},
+        registry,
+    )
+    assert verified == {"libraw": rawpy_path, "gcc-runtime": gcc_path}
+    assert (
+        fetch_extra_sources.main(
+            [
+                "--platform",
+                "macos-arm64",
+                "--verify-only",
+                "--extra-source",
+                f"libraw={rawpy_path}",
+                "--extra-source",
+                f"gcc-runtime={gcc_path}",
+            ]
+        )
+        == 0
+    )
+
+    # Correctly named archive with different bytes must be rejected without downloading.
+    rawpy_path.write_bytes(b"corrupted rawpy archive bytes\n")
+    with pytest.raises(SystemExit, match="SHA-256"):
+        fetch_extra_sources.verify_local(
+            "macos-arm64",
+            {"libraw": rawpy_path, "gcc-runtime": gcc_path},
+            registry,
+        )
+    with pytest.raises(SystemExit, match="SHA-256"):
+        fetch_extra_sources.main(
+            [
+                "--platform",
+                "macos-arm64",
+                "--verify-only",
+                "--extra-source",
+                f"libraw={rawpy_path}",
+                "--extra-source",
+                f"gcc-runtime={gcc_path}",
+            ]
+        )
+
+    # Restore rawpy and tamper with gcc-runtime instead.
+    rawpy_path.write_bytes(rawpy_bytes)
+    gcc_path.write_bytes(b"corrupted gcc archive bytes\n")
+    with pytest.raises(SystemExit, match="SHA-256"):
+        fetch_extra_sources.verify_local(
+            "macos-arm64",
+            {"libraw": rawpy_path, "gcc-runtime": gcc_path},
+            registry,
+        )
+
+    # Wrong filename or missing file must also fail without downloading.
+    gcc_path.write_bytes(gcc_bytes)
+    wrong_name = tmp_path / "rawpy-0.27.1.tar.gz"
+    wrong_name.write_bytes(rawpy_bytes)
+    with pytest.raises(SystemExit, match="rawpy-0.28.0.tar.gz"):
+        fetch_extra_sources.verify_local(
+            "macos-arm64",
+            {"libraw": wrong_name, "gcc-runtime": gcc_path},
+            registry,
+        )
+    with pytest.raises(SystemExit, match="missing"):
+        fetch_extra_sources.verify_local(
+            "macos-arm64",
+            {"libraw": tmp_path / "missing-rawpy-0.28.0.tar.gz", "gcc-runtime": gcc_path},
+            registry,
+        )
