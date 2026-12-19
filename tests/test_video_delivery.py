@@ -757,3 +757,252 @@ def test_cleaned_audio_and_subtitle_index_collision_remux(tmp_path):
         "Hello index 1",
         "Second cue",
     ]
+
+
+def _write_surround_flac_mkv(
+    path, layout_name: str, *, rate: int = 48000, duration_seconds: float = 0.6
+) -> tuple[list[str], list[int]]:
+    layout = av.AudioLayout(layout_name)
+    names = [channel.name for channel in layout.channels]
+    channels = len(names)
+    total_samples = int(round(rate * duration_seconds))
+    spacing = max(960, (total_samples - 2400) // max(1, channels))
+    impulses = [1200 + idx * spacing for idx in range(channels)]
+    interleaved = np.zeros((1, total_samples * channels), dtype=np.float32)
+    burst_len = 96
+    t = np.arange(burst_len, dtype=np.float32) / rate
+    burst = 0.6 * np.sin(2.0 * np.pi * 1000.0 * t)
+    for ch, pos in enumerate(impulses):
+        interleaved[0, pos * channels + ch : (pos + burst_len) * channels + ch : channels] = burst
+    pcm = (interleaved * (2**30)).astype(np.int32)
+    with av.open(str(path), mode="w", format="matroska") as container:
+        stream = container.add_stream("flac", rate=rate)
+        stream.layout = layout_name
+        stream.format = "s32"
+        frame = av.AudioFrame.from_ndarray(pcm, format="s32", layout=layout_name)
+        frame.sample_rate = rate
+        frame.pts = 0
+        frame.time_base = Fraction(1, rate)
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return names, impulses
+
+
+def _decode_audio_mapping(
+    path,
+    src_names: list[str],
+    impulses: list[int],
+    *,
+    threshold: float = 0.08,
+) -> tuple[str, str, float, dict[str, list[str]]]:
+    with av.open(str(path)) as container:
+        stream = container.streams.audio[0]
+        codec_name = stream.codec_context.name
+        layout_name = stream.codec_context.layout.name
+        dst_names = [channel.name for channel in stream.codec_context.layout.channels]
+        n_dst = len(dst_names)
+        chunks = []
+        rate = stream.codec_context.sample_rate
+        for frame in container.decode(stream):
+            arr = frame.to_ndarray()
+            if frame.format.is_planar:
+                arr = arr.T
+            else:
+                arr = arr.reshape(-1, n_dst)
+            chunks.append(arr.astype(np.float32))
+        pcm = np.concatenate(chunks, axis=0)
+        if chunks and pcm.dtype == np.float32 and np.max(np.abs(pcm)) > 2.0:
+            pcm = pcm / 32768.0
+        duration = (
+            float(stream.duration * stream.time_base)
+            if stream.duration is not None and stream.time_base is not None
+            else len(pcm) / rate
+        )
+        mapping: dict[str, list[str]] = {}
+        for ch, pos in enumerate(impulses):
+            window = np.abs(pcm[pos : pos + 1000])
+            peaks = np.max(window, axis=0)
+            mapping[src_names[ch]] = [dst_names[i] for i in range(n_dst) if peaks[i] > threshold]
+        return codec_name, layout_name, duration, mapping
+
+
+def _tiny_rgb_frames(count: int = 6, fps: int = 10):
+    from localsr.core.video_io import TimedVideoFrame
+
+    rgb = np.full((64, 64, 3), 80, dtype=np.uint8)
+    return [
+        TimedVideoFrame(i, rgb, Fraction(i, fps), Fraction(1, fps), Fraction(1, fps))
+        for i in range(count)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("src_layout", "expected_layout", "expected_mapping", "expect_note"),
+    [
+        (
+            "5.1(side)",
+            "5.1",
+            {
+                "FL": ["FL"],
+                "FR": ["FR"],
+                "FC": ["FC"],
+                "LFE": ["LFE"],
+                "SL": ["BL"],
+                "SR": ["BR"],
+            },
+            False,
+        ),
+        (
+            "quad(side)",
+            "quad",
+            {"FL": ["FL"], "FR": ["FR"], "SL": ["BL"], "SR": ["BR"]},
+            False,
+        ),
+        (
+            "2.1",
+            "stereo",
+            {"FL": ["FL"], "FR": ["FR"], "LFE": []},
+            True,
+        ),
+        (
+            "3.1",
+            "stereo",
+            {"FL": ["FL"], "FR": ["FR"], "FC": ["FL", "FR"], "LFE": []},
+            True,
+        ),
+        (
+            "4.0",
+            "stereo",
+            {"FL": ["FL"], "FR": ["FR"], "FC": ["FL", "FR"], "BC": ["FL", "FR"]},
+            True,
+        ),
+        (
+            "5.0(side)",
+            "stereo",
+            {
+                "FL": ["FL"],
+                "FR": ["FR"],
+                "FC": ["FL", "FR"],
+                "SL": ["FL"],
+                "SR": ["FR"],
+            },
+            True,
+        ),
+    ],
+)
+def test_opus_normalizes_equivalent_and_downmixes_unsupported_surround_layouts(
+    tmp_path, src_layout, expected_layout, expected_mapping, expect_note
+):
+    """ENG-09: libopus rejects layouts like 5.1(side), 3.1, 4.0 and 2.1 with EINVAL."""
+    duration_seconds = 0.6
+    source = tmp_path / f"src_{src_layout}.mkv"
+    src_names, impulses = _write_surround_flac_mkv(
+        source, src_layout, duration_seconds=duration_seconds
+    )
+    output = tmp_path / f"out_{src_layout}.mp4"
+    notes: list[str] = []
+    encode_video(
+        iter(_tiny_rgb_frames(count=6, fps=10)),
+        str(output),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="vp9",
+        container_format="mp4",
+        audio_source=str(source),
+        reencode_audio=True,
+        note_callback=notes.append,
+    )
+    codec_name, layout_name, duration, mapping = _decode_audio_mapping(output, src_names, impulses)
+    assert codec_name == "opus"
+    assert layout_name == expected_layout
+    assert duration == pytest.approx(duration_seconds, abs=0.08)
+    assert mapping == expected_mapping
+    if expect_note:
+        assert any(src_layout in note and "stereo" in note.lower() for note in notes), notes
+    else:
+        assert notes == []
+
+
+@pytest.mark.parametrize(
+    ("container", "expected_codec"),
+    [("mov", "pcm_s16le"), ("mkv", "flac")],
+)
+@pytest.mark.parametrize("src_layout", ["5.1(side)", "3.1"])
+def test_pcm_and_stream_copy_preserve_surround_layouts(
+    tmp_path, container, expected_codec, src_layout
+):
+    from localsr.core.media_bridge import MediaBridge
+
+    duration_seconds = 0.6
+    source = tmp_path / f"src_{src_layout}.mkv"
+    src_names, impulses = _write_surround_flac_mkv(
+        source, src_layout, duration_seconds=duration_seconds
+    )
+    output = tmp_path / f"out_{src_layout}.{container}"
+    notes: list[str] = []
+    extra = {}
+    if container == "mov":
+
+        class StubSystem:
+            def encoder_for(self, codec, *, container="mov", **_kw):
+                return "stub"
+
+            def encode_frames(self, frames, final, *, container, audio=None, **_kw):
+                items = list(frames)
+                with av.open(str(final), mode="w", format="mov") as c:
+                    stream = c.add_stream("mpeg4", rate=10)
+                    stream.width = stream.height = 64
+                    stream.pix_fmt = "yuv420p"
+                    for item in items:
+                        vf = av.VideoFrame.from_ndarray(item.rgb, format="rgb24")
+                        vf.pts = item.index
+                        vf.time_base = Fraction(1, 10)
+                        for pkt in stream.encode(vf):
+                            c.mux(pkt)
+                    for pkt in stream.encode():
+                        c.mux(pkt)
+                return len(items)
+
+        extra = {
+            "video_codec": "hevc",
+            "external_ffmpeg": MediaBridge(system=StubSystem()),
+            "stream_to_system": True,
+            "keep_partial": True,
+        }
+    else:
+        extra = {"video_codec": "vp9"}
+    encode_video(
+        iter(_tiny_rgb_frames(count=6, fps=10)),
+        str(output),
+        fps=10.0,
+        width=64,
+        height=64,
+        container_format=container,
+        audio_source=str(source),
+        reencode_audio=True,
+        note_callback=notes.append,
+        **extra,
+    )
+    codec_name, layout_name, duration, mapping = _decode_audio_mapping(output, src_names, impulses)
+    assert codec_name == expected_codec
+    assert layout_name == src_layout
+    assert duration == pytest.approx(duration_seconds, abs=0.05)
+    assert mapping == {name: [name] for name in src_names}
+    assert notes == []
+
+
+def test_opus_does_not_relabel_unspecified_channel_count(tmp_path):
+    from types import SimpleNamespace
+
+    from localsr.core.video_audio import add_opus_stream
+
+    source_stream = SimpleNamespace(
+        codec_context=SimpleNamespace(channels=6, layout=av.AudioLayout("6 channels")),
+        metadata={},
+    )
+    with av.open(str(tmp_path / "out.mkv"), mode="w", format="matroska") as out:
+        converted = add_opus_stream(out, source_stream)
+        assert converted.layout.name == "6 channels"

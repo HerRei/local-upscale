@@ -2245,6 +2245,7 @@ def _remux_source_streams(
         subtitle_outputs: dict[int, object] = {}
         converted_subtitles: dict[int, tuple[object, object]] = {}
         converted_audio: dict[int, object] = {}
+        audio_notes: list[str] = []
         for stream in audio_inputs:
             # A track without a decoder is copied; a stop cuts it in the packet the video
             # ends in instead of at the exact sample.
@@ -2254,7 +2255,10 @@ def _remux_source_streams(
                 or (reencode_audio and normalize_container(container_format) != "mkv")
             ):
                 converted_audio[stream.index] = add_converted_audio_stream(
-                    output_container, stream, container_format
+                    output_container,
+                    stream,
+                    container_format,
+                    note_callback=audio_notes.append,
                 )
                 continue
             try:
@@ -2264,6 +2268,14 @@ def _remux_source_streams(
                     "audio remux",
                     f"{getattr(stream.codec_context, 'name', 'audio')} is incompatible with {container_format}: {error}",
                 ) from error
+
+        for message in dict.fromkeys(audio_notes):
+            if note_callback:
+                note_callback(message)
+            if warning_callback:
+                warning_callback(message)
+            elif not note_callback:
+                warnings.warn(message, stacklevel=2)
 
         quicktime = normalize_container(container_format) in {"mp4", "mov"}
         omitted_bitmap = False
