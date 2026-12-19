@@ -682,3 +682,216 @@ def test_c16_tiff_sequence_and_proxy_apply_orientation_once(
                     - expected8[ys, xs].astype(np.float32).mean(axis=(0, 1))
                 )
                 assert float(diff.max()) < 30.0
+
+
+def test_c16_pyav_fallback_resizes_frame_exceeding_proxy_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from localsr.core import sequence_proxy
+
+    seq_dir = tmp_path / "large_seq"
+    first_frame = _write_png_sequence(seq_dir, count=3, size=(962, 540))
+    out_mp4 = tmp_path / "cache" / "pyav_large.mp4"
+
+    monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: None)
+
+    seen_arrays: list[tuple[tuple[int, ...], np.dtype, bool]] = []
+    real_from_ndarray = av.VideoFrame.from_ndarray
+
+    def spy_from_ndarray(array: np.ndarray, format: str = "rgb24", **kwargs):
+        seen_arrays.append((array.shape, array.dtype, bool(array.flags["C_CONTIGUOUS"])))
+        return real_from_ndarray(array, format=format, **kwargs)
+
+    monkeypatch.setattr(av.VideoFrame, "from_ndarray", spy_from_ndarray)
+
+    result = sequence_proxy.make_sequence_proxy(
+        first_frame,
+        out_mp4,
+        fps=12.0,
+        max_dimension=sequence_proxy.PROXY_MAX_DIMENSION,
+    )
+
+    assert (result.width, result.height) == (960, 538)
+    assert result.frame_count == 3
+    assert len(seen_arrays) == 3
+    assert all(
+        shape == (538, 960, 3) and dtype == np.uint8 and contiguous
+        for shape, dtype, contiguous in seen_arrays
+    )
+    with av.open(str(out_mp4)) as container:
+        decoded = list(container.decode(video=0))
+        assert len(decoded) == 3
+        assert (decoded[0].width, decoded[0].height) == (960, 538)
+
+
+def _assert_playable_proxy(mp4: Path, expected_frames: int, expected_size: tuple[int, int]) -> None:
+    assert mp4.is_file()
+    with av.open(str(mp4)) as container:
+        decoded = list(container.decode(video=0))
+        assert len(decoded) == expected_frames
+        assert (decoded[0].width, decoded[0].height) == expected_size
+
+
+def _write_irregular_png_sequence(folder: Path, size: tuple[int, int] = (128, 96)) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    w, h = size
+    for idx, name in enumerate(("shot_01.png", "shot_2.png", "shot_003.png"), 1):
+        frame = np.full((h, w, 3), idx * 50, dtype=np.uint8)
+        Image.fromarray(frame).save(folder / name)
+    return folder / "shot_01.png"
+
+
+def test_c16_sequence_proxy_routes_percent_bearing_paths_to_pyav(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from localsr.core import sequence_proxy
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+
+    if sequence_proxy._resolve_h264_ffmpeg(None) is None:
+        fake = ExternalFFmpeg(
+            path="/nonexistent/ffmpeg",
+            version="7.0",
+            encoders=frozenset({"libx264"}),
+        )
+        monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: (fake, "libx264"))
+
+    real_start_child = sequence_proxy.start_child
+    spawned: list[list[str]] = []
+
+    def spy_start_child(command, *args, **kwargs):
+        spawned.append(list(command))
+        return real_start_child(command, *args, **kwargs)
+
+    monkeypatch.setattr(sequence_proxy, "start_child", spy_start_child)
+
+    # 1. Percent-bearing parent directory must route to PyAV without spawning FFmpeg image2.
+    pct_dir = tmp_path / "100% done" / "seq"
+    pct_first = _write_png_sequence(pct_dir, count=3, size=(128, 96))
+    pct_cache = tmp_path / "pct_cache"
+    pct_out = pct_cache / "proxy.mp4"
+    pct_result = sequence_proxy.make_sequence_proxy(pct_first, pct_out, fps=12.0, max_dimension=128)
+    assert spawned == []
+    assert (pct_result.width, pct_result.height, pct_result.frame_count) == (128, 96, 3)
+    _assert_playable_proxy(pct_out, 3, (128, 96))
+    assert sorted(p.name for p in pct_cache.iterdir()) == ["proxy.mp4"]
+
+    # 2. Percent-bearing filename prefix routes directly to PyAV without staging symlinks.
+    prefix_dir = tmp_path / "pct_prefix"
+    prefix_dir.mkdir(parents=True, exist_ok=True)
+    for idx in range(1, 4):
+        Image.fromarray(np.full((96, 128, 3), idx * 40, dtype=np.uint8)).save(
+            prefix_dir / f"clip_50%_{idx:04d}.png"
+        )
+    prefix_cache = tmp_path / "prefix_cache"
+    prefix_out = prefix_cache / "proxy.mp4"
+    prefix_res = sequence_proxy.make_sequence_proxy(
+        prefix_dir / "clip_50%_0001.png", prefix_out, fps=12.0, max_dimension=128
+    )
+    assert spawned == []
+    assert (prefix_res.width, prefix_res.height, prefix_res.frame_count) == (128, 96, 3)
+    _assert_playable_proxy(prefix_out, 3, (128, 96))
+    assert sorted(p.name for p in prefix_cache.iterdir()) == ["proxy.mp4"]
+
+    # 3. Percent-bearing staging cache parent with irregular numbering routes safely to PyAV.
+    irreg_first = _write_irregular_png_sequence(tmp_path / "irregular_for_pct_cache")
+    pct_stage_cache = tmp_path / "50% cache"
+    pct_stage_out = pct_stage_cache / "proxy.mp4"
+    pct_stage_res = sequence_proxy.make_sequence_proxy(
+        irreg_first, pct_stage_out, fps=12.0, max_dimension=128
+    )
+    assert spawned == []
+    assert (pct_stage_res.width, pct_stage_res.height, pct_stage_res.frame_count) == (128, 96, 3)
+    _assert_playable_proxy(pct_stage_out, 3, (128, 96))
+    assert sorted(p.name for p in pct_stage_cache.iterdir()) == ["proxy.mp4"]
+
+
+def test_c16_sequence_proxy_irregular_numbering_symlink_fallback_and_cancel_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from localsr.core import sequence_proxy
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+
+    irreg_first = _write_irregular_png_sequence(tmp_path / "irregular")
+
+    # 1. Genuinely irregular numbering succeeds end-to-end and leaves no staging artifacts.
+    irreg_cache = tmp_path / "irreg_cache"
+    irreg_out = irreg_cache / "proxy.mp4"
+    irreg_result = sequence_proxy.make_sequence_proxy(
+        irreg_first, irreg_out, fps=12.0, max_dimension=128
+    )
+    assert (irreg_result.width, irreg_result.height, irreg_result.frame_count) == (128, 96, 3)
+    _assert_playable_proxy(irreg_out, 3, (128, 96))
+    assert sorted(p.name for p in irreg_cache.iterdir()) == ["proxy.mp4"]
+
+    # Ensure symlink staging is exercised even on hosts without an external FFmpeg binary.
+    if sequence_proxy._resolve_h264_ffmpeg(None) is None:
+        fake = ExternalFFmpeg(
+            path="/nonexistent/ffmpeg",
+            version="7.0",
+            encoders=frozenset({"libx264"}),
+        )
+        monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: (fake, "libx264"))
+
+    real_start_child = sequence_proxy.start_child
+    spawned: list[list[str]] = []
+
+    def spy_start_child(command, *args, **kwargs):
+        spawned.append(list(command))
+        return real_start_child(command, *args, **kwargs)
+
+    monkeypatch.setattr(sequence_proxy, "start_child", spy_start_child)
+
+    # 2. Simulated symlink permission error (e.g. Windows WinError 1314) partway through staging:
+    #    must clean up the incomplete staging directory and fall back to PyAV.
+    real_symlink_to = Path.symlink_to
+    link_calls = 0
+
+    def failing_symlink_to(self: Path, target: Path | str, target_is_directory: bool = False):
+        nonlocal link_calls
+        link_calls += 1
+        if link_calls == 1:
+            return real_symlink_to(self, target, target_is_directory=target_is_directory)
+        raise PermissionError(1314, "A required privilege is not held by the client")
+
+    monkeypatch.setattr(Path, "symlink_to", failing_symlink_to)
+    fallback_cache = tmp_path / "fallback_cache"
+    fallback_out = fallback_cache / "proxy.mp4"
+    fallback_result = sequence_proxy.make_sequence_proxy(
+        irreg_first, fallback_out, fps=12.0, max_dimension=128
+    )
+    assert link_calls == 2
+    assert spawned == []
+    assert (fallback_result.width, fallback_result.height, fallback_result.frame_count) == (
+        128,
+        96,
+        3,
+    )
+    _assert_playable_proxy(fallback_out, 3, (128, 96))
+    assert sorted(p.name for p in fallback_cache.iterdir()) == ["proxy.mp4"]
+
+    # 3. Cancellation during symlink staging must propagate InterruptedError (not fall back to
+    #    PyAV) and remove the incomplete staging directory and partial links.
+    cancel_event = threading.Event()
+    cancel_calls = 0
+
+    def cancelling_symlink_to(self: Path, target: Path | str, target_is_directory: bool = False):
+        nonlocal cancel_calls
+        cancel_calls += 1
+        real_symlink_to(self, target, target_is_directory=target_is_directory)
+        cancel_event.set()
+
+    monkeypatch.setattr(Path, "symlink_to", cancelling_symlink_to)
+    cancel_cache = tmp_path / "cancel_stage_cache"
+    cancel_out = cancel_cache / "cancelled.mp4"
+    with pytest.raises(InterruptedError):
+        sequence_proxy.make_sequence_proxy(
+            irreg_first,
+            cancel_out,
+            fps=12.0,
+            max_dimension=128,
+            cancel_event=cancel_event,
+        )
+    assert cancel_calls == 1
+    assert spawned == []
+    assert not cancel_out.exists()
+    assert list(cancel_cache.iterdir()) == []
