@@ -1493,6 +1493,9 @@ def build_media_helper(target_arch: str | None) -> None:
     build(ENGINE_DIR / "localsr-media", arch=target_arch, force=True)
 
 
+PREVIOUS_APP_FILES = ("engine-chunks.exe",)
+
+
 def write_windows_installer_hooks(
     *, base_hook: Path | None = None, include_shipped: bool = False
 ) -> Path:
@@ -1551,6 +1554,11 @@ def write_windows_installer_hooks(
             ]
         if group is not None:
             lines.append("  ${EndIf}")
+    # Program files earlier releases placed next to LocalSR.exe that this one does not ship.
+    # 0.7.x bundled the engine-chunks release tool as a second binary (Tauri ships every
+    # [[bin]]); it needs the release-tools feature since 0.8.0, so an update left it behind.
+    for name in PREVIOUS_APP_FILES:
+        lines += [f'  Push "{name}"', '  Push "0"', "  Call un.DeletePreviousEngineEntry"]
     if include_shipped:
         lines += [
             '  Push "engine"',
