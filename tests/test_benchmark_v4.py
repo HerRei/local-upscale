@@ -462,6 +462,74 @@ def test_a_device_error_after_the_accuracy_pass_fails_only_that_row(
     assert result["scores"]["gpu"] is None
 
 
+@pytest.mark.parametrize("at", [1, 15], ids=["accuracy pass", "timing"])
+def test_a_smaller_tile_after_running_out_of_memory_fails_the_row(
+    fast, with_devices, monkeypatch, at
+):
+    # process_frame halves the tile and retries when a device runs out of memory, and only
+    # leaves a note (inference._record_tile_fallback). The score times the frozen tile size:
+    # PULSE would be timed with failed attempts in every pass, and RealPLKSR's output changes
+    # with the tile (it would fail as "did not match the CPU", the wrong reason).
+    from localsr.core.inference import InferenceEngine
+
+    original = FakeEngine.process_frame
+    calls = {"mps": 0}
+
+    def frame(self, **kwargs):
+        if self.device == "mps":
+            calls["mps"] += 1
+            if calls["mps"] == at:
+                InferenceEngine._record_tile_fallback(
+                    self, 256, 128, torch.device("mps"), RuntimeError("MPS backend out of memory")
+                )
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(FakeEngine, "process_frame", frame)
+    monkeypatch.setattr(FakeEngine, "add_note", InferenceEngine.add_note, raising=False)
+    monkeypatch.setattr(FakeEngine, "take_notes", InferenceEngine.take_notes, raising=False)
+    monkeypatch.setattr(FakeEngine, "status_callback", None, raising=False)
+    with_devices(CPU, MPS)
+    clock = FakeClock()
+    engine = FakeEngine(clock)
+    engine.notes = ["Tile size reduced from 512 to 256 after running out of memory."]  # a job's
+    result = run([CPU, MPS], engine, clock, fast)
+    rows = rows_by(result)
+    assert rows[("quick", "mps")]["status"] == "memory"
+    assert rows[("quick", "mps")]["part_score"] is None
+    assert rows[("best", "mps")]["status"] == "ok"
+    assert all(rows[(part, "cpu")]["status"] == "ok" for part in spec.PARTS)
+
+
+def test_running_out_of_memory_at_the_smallest_tile_is_a_memory_row(
+    fast, with_devices, monkeypatch
+):
+    from localsr.core.inference import InferenceEngine
+
+    original = FakeEngine.process_frame
+    calls = {"mps": 0}
+
+    def frame(self, **kwargs):
+        if self.device == "mps":
+            calls["mps"] += 1
+            if calls["mps"] == 15:
+                InferenceEngine._record_tile_fallback(
+                    self, 8, 4, torch.device("mps"), RuntimeError("MPS backend out of memory")
+                )
+                raise RuntimeError("Out of memory. Reduced tile size to minimum and still failed.")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(FakeEngine, "process_frame", frame)
+    monkeypatch.setattr(FakeEngine, "add_note", InferenceEngine.add_note, raising=False)
+    monkeypatch.setattr(FakeEngine, "take_notes", InferenceEngine.take_notes, raising=False)
+    monkeypatch.setattr(FakeEngine, "status_callback", None, raising=False)
+    with_devices(CPU, MPS)
+    clock = FakeClock()
+    engine = FakeEngine(clock)
+    engine.notes = []
+    result = run([CPU, MPS], engine, clock, fast)
+    assert rows_by(result)[("quick", "mps")]["status"] == "memory"
+
+
 def test_a_cancel_during_timing_still_cancels_the_run(fast, with_devices, monkeypatch):
     event = threading.Event()
     original = FakeEngine.process_frame

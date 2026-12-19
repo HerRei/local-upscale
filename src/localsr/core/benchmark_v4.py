@@ -60,6 +60,7 @@ TORCH_DEVICE_TYPES = {"cpu": "cpu", "mps": "mps", "cuda": "cuda", "rocm": "cuda"
 ONNX_DEVICE_TYPES = frozenset({"directml", "openvino", "npu"})
 # Worst first. A state the platform does not report ranks with nominal.
 THERMAL_RANK = {"critical": 4, "serious": 3, "wait": 3, "sleep": 3, "fair": 1}
+OUT_OF_MEMORY = "ran out of memory at the frozen tile size"
 # Shown in brackets after the part's name ("Quick Upscale (PULSE 64×8)"); display only.
 PART_LABELS = {
     "quick": "PULSE 64×8",
@@ -313,6 +314,16 @@ def verify_route(engine, device_entry: dict, torch_device: torch.device, precisi
     if getattr(getattr(model, "model", None), "active_unit", None) is not None:
         return "ran through Core ML"
     return None
+
+
+def ran_out_of_memory(engine) -> bool:
+    """True when process_frame fell back to a smaller tile since the last call (it halves the
+    tile after an out-of-memory error and only leaves a note). Clears the engine's notes."""
+    from .inference import TILE_FALLBACK_NOTE
+
+    take = getattr(engine, "take_notes", None)
+    notes = take() if callable(take) else []
+    return any(str(note).startswith(TILE_FALLBACK_NOTE) for note in notes)
 
 
 def worst_thermal_state(states: Iterable[str]) -> str:
@@ -593,6 +604,7 @@ def run_part_on_device(
 
         # Accuracy first, on both scenes (this also compiles every tile shape untimed).
         ctx.emit("started", f"{stage}:warmup")
+        ran_out_of_memory(engine)  # notes of earlier work
         outputs: dict[str, np.ndarray] = {}
         try:
             for scene in spec.SCENES:
@@ -603,9 +615,13 @@ def run_part_on_device(
             raise
         except Exception as error:  # noqa: BLE001
             note = str(error)
+            if ran_out_of_memory(engine):
+                return row.failed("memory", OUT_OF_MEMORY, thermal_state=thermal_before), None
             if "GpuRouteRejected" in type(error).__name__ or "different results" in note.lower():
                 return row.failed("mismatch", "did not match the CPU", matched_cpu=False), None
             return row.failed("error", note, thermal_state=thermal_before), None
+        if ran_out_of_memory(engine):
+            return row.failed("memory", OUT_OF_MEMORY, thermal_state=thermal_before), None
         problem = verify_route(engine, device_entry, torch_device, precision)
         if problem is not None:
             return row.failed("unavailable", problem, thermal_state=thermal_before), None
@@ -706,7 +722,10 @@ def run_part_on_device(
         except InterruptedError:
             raise
         except Exception as error:  # noqa: BLE001
-            return row.failed("error", str(error), thermal_state=thermal_before), None
+            status = "memory" if ran_out_of_memory(engine) else "error"
+            return row.failed(status, str(error), thermal_state=thermal_before), None
+        if ran_out_of_memory(engine):
+            return row.failed("memory", OUT_OF_MEMORY, thermal_state=thermal_before), None
         problem = verify_route(engine, device_entry, torch_device, precision)
         if problem is not None:
             return row.failed("unavailable", problem, thermal_state=thermal_before), None
