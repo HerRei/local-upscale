@@ -20062,7 +20062,7 @@ describe('Dust & scratches', () => {
     expect(document.querySelector('.patch-frame')).toBeNull();
     expect(green2PreviewButton().getAttribute('aria-pressed')).toBe('false');
     expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
-    expect(value()!.textContent?.trim()).toBe('Nothing to fix');
+    expect(value()!.textContent?.trim()).toBe('Paint…');
     expect(value()!.title).toBe('Paint over the marks on this photo');
   });
 
@@ -20400,7 +20400,7 @@ describe('Dust & scratches', () => {
       await waitFor(() => expect(rowTitle()).toBe(WIDE_TITLE));
       expect(within(foot()).queryByText(/to download/)).toBeNull();
       expect(startButton()).toBeNull();
-      expect(value()!.textContent?.trim()).toBe('Nothing to fix');
+      expect(value()!.textContent?.trim()).toBe('Paint…');
     });
 
     it('ticked without marks on the open photo: warns in the panel foot without blocking Start', async () => {
@@ -20422,7 +20422,7 @@ describe('Dust & scratches', () => {
       // The plan line is the open photo's: it has no marks, so the step is not on it.
       expect(green2PlanLine()).not.toContain('Dust & scratches');
       expect(rowTitle()).toBe(`${WIDE_TITLE.slice(0, -1)} · 28 MB download`);
-      expect(value()!.textContent?.trim()).toBe('Nothing to fix');
+      expect(value()!.textContent?.trim()).toBe('Paint…');
     });
 
     it('one photo at a time, only the other painted: nothing is sent, so nothing is asked', async () => {

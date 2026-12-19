@@ -425,6 +425,24 @@ describe('FixList', () => {
       expect(start.paintRemove).toHaveBeenCalledTimes(1);
     });
 
+    it('with nothing painted both Remove objects and Dust & scratches read Paint… (GUI round 2, #11)', () => {
+      render(FixList, {
+        ...props('image', { step_stages: [{ step: 'remove' }, { step: 'repair' }] }, [
+          'image_remove_objects',
+          'image_repair',
+        ]),
+        removeFacts: facts(0),
+        mediaFacts: facts(0),
+        paintRemove: vi.fn(),
+        paintRepair: vi.fn(),
+      });
+      const value = (step: string) =>
+        document.querySelector<HTMLButtonElement>(`.fix-value[data-paints="${step}"]`)!;
+      expect(value('remove').textContent?.trim()).toBe('Paint…');
+      expect(value('repair').textContent?.trim()).toBe('Paint…');
+      expect(value('repair').title).toBe('Paint over the marks on this photo');
+    });
+
     it('the Remove objects and Dust & scratches buttons are closed on the processed photo', () => {
       const closed = {
         ...props('image', { step_stages: [{ step: 'remove' }, { step: 'repair' }] }, [

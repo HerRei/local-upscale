@@ -931,8 +931,10 @@
             title={paintTitle(facts, settingsLocked, objects, $t)}
             on:click={objects ? paintRemove : paintRepair}
           >
+            <!-- Nothing painted yet reads Paint… on both rows: it is what pressing does, and
+                 "Nothing to fix" sounded as if LocalSR had looked (GUI round 2, #11). -->
             <span class="fix-value-text">
-              {facts.open
+              {facts.open && facts.marks > 0
                 ? objects
                   ? areasValue(facts.marks, $t)
                   : marksValue(facts.marks, $t)
