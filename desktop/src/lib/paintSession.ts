@@ -90,6 +90,24 @@ interface PaintSessionOptions {
   onPatchOpener: (step: PatchStepId) => void;
 }
 
+export interface PaintFlushResult {
+  ok: boolean;
+  held: boolean;
+  error?: unknown;
+}
+
+interface PaintSaveState {
+  target: PaintTarget;
+  id: string;
+  revision: number;
+  savedRevision: number;
+  timer?: ReturnType<typeof setTimeout>;
+  inFlight?: Promise<PaintFlushResult>;
+  inFlightRevision?: number;
+  held: boolean;
+  clearWithoutHistory?: boolean;
+}
+
 const PAINT_SAVE_DELAY = 300;
 
 /** Each photo keeps a history per paint target for the window's session. */
@@ -113,10 +131,8 @@ export function createPaintSession({
   const paintBrush = writable(0);
   let paintingId = '';
   let paintBrushes: Record<string, number> = {};
-  const paintSaves = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Every paint waiting to be sent, whichever target it belongs to. */
-  const paintTargets = new Map<string, { target: PaintTarget; id: string }>();
-  const heldSaves = new Set<string>();
+  /** Dirty revisions, debounce timers, and in-flight writes per `(target, mediaId)`. */
+  const paintStates = new Map<string, PaintSaveState>();
 
   const editMaskHover = writable(false);
   const editMaskLinger = writable(false);
@@ -193,7 +209,14 @@ export function createPaintSession({
     const { selectedImage: photo, openPaint, removePreviewBlocked } = read();
     const centre = lastPaintCentre(openPaint.strokes);
     if (!photo || !centre || removePreviewBlocked) return;
-    await savePaint({ kind: 'remove' }, photo.id);
+    const target: PaintTarget = { kind: 'remove' };
+    const key = paintKey(target, photo.id);
+    const state = getOrCreateState(key, target, photo.id);
+    if (!isDirty(state) && !state.inFlight) {
+      state.revision += 1;
+    }
+    const saved = await flushKey(key);
+    if (!saved.ok) return;
     await endPainting(false);
     await tick();
     read().previewPane?.showPatchStep(REMOVE_STEP, centre);
@@ -250,27 +273,39 @@ export function createPaintSession({
     const target: PaintTarget = { kind: 'area', step, label: '' };
     const key = paintKey(target, photo.id);
     const history = get(paintHistories)[key];
+    const state = getOrCreateState(key, target, photo.id);
+    state.target = target;
+    state.revision += 1;
+    clearTimeout(state.timer);
+    state.timer = undefined;
     if (history) {
       paintHistories.update((histories) => ({ ...histories, [key]: commit(history, []) }));
-      paintTargets.set(key, { target, id: photo.id });
-      await savePaint(target, photo.id);
-      return;
+      state.clearWithoutHistory = false;
+    } else {
+      state.clearWithoutHistory = true;
     }
-    try {
-      await api.setStepStrokes(photo.id, step, []);
-      await refresh();
-    } catch (error) {
-      reportError(translate('paint.session.saveMarksFailed'), error);
-    }
+    await persistKey(key);
   }
 
   async function loadPaint(target: PaintTarget, id: string): Promise<void> {
     const key = paintKey(target, id);
     if (get(paintHistories)[key]) return;
+    const revisionBefore = paintStates.get(key)?.revision ?? 0;
     try {
       const strokes = await api.getStepStrokes(id, targetStep(target));
       const histories = get(paintHistories);
-      if (!histories[key]) paintHistories.set({ ...histories, [key]: emptyHistory(strokes) });
+      if (!histories[key]) {
+        const state = paintStates.get(key);
+        const clearedDuringLoad =
+          state !== undefined &&
+          ((state.clearWithoutHistory && isDirty(state)) ||
+            (state.revision > revisionBefore && state.savedRevision >= state.revision));
+        const loaded = emptyHistory(strokes);
+        paintHistories.set({
+          ...histories,
+          [key]: clearedDuringLoad ? commit(loaded, []) : loaded,
+        });
+      }
     } catch (error) {
       void endPainting(false);
       reportError(translate('paint.session.openMarksFailed'), error);
@@ -286,8 +321,14 @@ export function createPaintSession({
       return;
     }
     const previousTarget = get(paintTarget);
-    if (previousTarget && paintSaves.has(paintKey(previousTarget, previous))) {
-      void savePaint(previousTarget, previous);
+    if (previousTarget) {
+      const previousKey = paintKey(previousTarget, previous);
+      const state = paintStates.get(previousKey);
+      if (state && (state.timer !== undefined || isDirty(state))) {
+        clearTimeout(state.timer);
+        state.timer = undefined;
+        void persistKey(previousKey);
+      }
     }
     paintingId = id;
     const target = get(paintTarget);
@@ -304,12 +345,15 @@ export function createPaintSession({
     const histories = get(paintHistories);
     if (!histories[key]) return;
     paintHistories.set({ ...histories, [key]: history });
-    clearTimeout(paintSaves.get(key));
-    paintSaves.set(
-      key,
-      setTimeout(() => void savePaint(target, id), PAINT_SAVE_DELAY),
-    );
-    paintTargets.set(key, { target, id });
+    const state = getOrCreateState(key, target, id);
+    state.target = target;
+    state.revision += 1;
+    state.clearWithoutHistory = false;
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      state.timer = undefined;
+      void persistKey(key);
+    }, PAINT_SAVE_DELAY);
   }
 
   function setPaintSize(size: number): void {
@@ -368,11 +412,13 @@ export function createPaintSession({
       searches.update((state) => failSearch(state, id, plainError(error).message));
     }
     // What was painted while it looked goes to the host now.
-    const waiting = [...heldSaves].filter((key) => key.endsWith(`|${id}`));
-    for (const key of waiting) {
-      heldSaves.delete(key);
-      const entry = paintTargets.get(key);
-      if (entry) void savePaint(entry.target, entry.id);
+    for (const [key, state] of paintStates) {
+      if (state.id === id && state.held) {
+        state.held = false;
+        clearTimeout(state.timer);
+        state.timer = undefined;
+        if (isDirty(state)) void persistKey(key);
+      }
     }
   }
 
@@ -467,37 +513,143 @@ export function createPaintSession({
     stampSearches.update((current) => clearStampSearch(current, photo.id));
   }
 
-  async function savePaint(target: PaintTarget, id: string): Promise<void> {
-    const key = paintKey(target, id);
-    // The host takes no paint while it looks for marks on this photo: the strokes wait for it.
-    if (searchOf(get(searches), id).status === 'searching') {
-      clearTimeout(paintSaves.get(key));
-      paintSaves.delete(key);
-      heldSaves.add(key);
-      paintTargets.set(key, { target, id });
-      return;
+  function getOrCreateState(key: string, target: PaintTarget, id: string): PaintSaveState {
+    let state = paintStates.get(key);
+    if (!state) {
+      state = { target, id, revision: 0, savedRevision: 0, held: false };
+      paintStates.set(key, state);
     }
-    clearTimeout(paintSaves.get(key));
-    paintSaves.delete(key);
-    paintTargets.delete(key);
-    const history = get(paintHistories)[key];
+    return state;
+  }
+
+  function isDirty(state: PaintSaveState): boolean {
+    return state.savedRevision < state.revision;
+  }
+
+  function resolveStrokes(key: string, state: PaintSaveState): RepairStroke[] | null {
     // A photo taken out of the queue took its paint with it.
-    if (!history || !read().snapshot.media.some((media) => media.id === id)) return;
-    try {
-      await api.setStepStrokes(id, targetStep(target), history.strokes);
-      await refresh();
-    } catch (error) {
-      reportError(translate('paint.session.saveMarksFailed'), error);
+    if (!read().snapshot.media.some((media) => media.id === state.id)) return null;
+    const history = get(paintHistories)[key];
+    if (history) return history.strokes;
+    if (state.clearWithoutHistory) return [];
+    return null;
+  }
+
+  async function sendCurrentRevision(
+    key: string,
+    state: PaintSaveState,
+  ): Promise<PaintFlushResult> {
+    // The host takes no paint while it looks for marks on this photo: the strokes wait for it.
+    if (searchOf(get(searches), state.id).status === 'searching') {
+      state.held = true;
+      return { ok: false, held: true };
+    }
+    state.held = false;
+    const strokes = resolveStrokes(key, state);
+    if (!strokes) {
+      clearTimeout(state.timer);
+      state.timer = undefined;
+      paintStates.delete(key);
+      return { ok: true, held: false };
+    }
+    const targetRev = state.revision;
+    state.inFlightRevision = targetRev;
+    let write: Promise<PaintFlushResult> | undefined;
+    write = (async (): Promise<PaintFlushResult> => {
+      try {
+        await api.setStepStrokes(state.id, targetStep(state.target), strokes);
+        state.savedRevision = Math.max(state.savedRevision, targetRev);
+        if (state.savedRevision >= state.revision) {
+          state.clearWithoutHistory = false;
+        }
+        await refresh();
+        return { ok: true, held: false };
+      } catch (error) {
+        reportError(translate('paint.session.saveMarksFailed'), error);
+        return { ok: false, held: false, error };
+      } finally {
+        if (state.inFlight === write) {
+          state.inFlight = undefined;
+          state.inFlightRevision = undefined;
+        }
+      }
+    })();
+    state.inFlight = write;
+    return await write;
+  }
+
+  async function persistKey(key: string): Promise<PaintFlushResult> {
+    const state = paintStates.get(key);
+    if (!state) return { ok: true, held: false };
+    if (state.inFlight) {
+      const waitedRev = state.inFlightRevision ?? state.revision;
+      const outcome = await state.inFlight;
+      if (paintStates.get(key) !== state) return { ok: true, held: false };
+      if (!state.timer && isDirty(state) && (outcome.ok || state.revision > waitedRev)) {
+        return persistKey(key);
+      }
+      return outcome;
+    }
+    if (!isDirty(state)) return { ok: true, held: false };
+    const outcome = await sendCurrentRevision(key, state);
+    if (!outcome.ok || paintStates.get(key) !== state) return outcome;
+    if (!state.timer && isDirty(state)) {
+      return persistKey(key);
+    }
+    return outcome;
+  }
+
+  async function flushKey(key: string): Promise<PaintFlushResult> {
+    const state = paintStates.get(key);
+    if (!state) return { ok: true, held: false };
+    clearTimeout(state.timer);
+    state.timer = undefined;
+    while (true) {
+      if (state.inFlight) {
+        const outcome = await state.inFlight;
+        if (!outcome.ok) return outcome;
+        if (paintStates.get(key) !== state) return { ok: true, held: false };
+        clearTimeout(state.timer);
+        state.timer = undefined;
+      }
+      if (!isDirty(state)) return { ok: true, held: false };
+      const outcome = await sendCurrentRevision(key, state);
+      if (!outcome.ok) return outcome;
+      if (paintStates.get(key) !== state) return { ok: true, held: false };
+      clearTimeout(state.timer);
+      state.timer = undefined;
     }
   }
 
-  async function savePaints(): Promise<void> {
-    await Promise.all(
-      [...paintSaves.keys()].map((key) => {
-        const waiting = paintTargets.get(key);
-        return waiting ? savePaint(waiting.target, waiting.id) : undefined;
-      }),
-    );
+  async function savePaints(mediaIds?: readonly string[]): Promise<PaintFlushResult> {
+    const filter = mediaIds ? new Set(mediaIds) : null;
+    const matchingKeys = () =>
+      [...paintStates.entries()]
+        .filter(([, state]) => {
+          if (filter && !filter.has(state.id)) return false;
+          return state.timer !== undefined || state.inFlight !== undefined || isDirty(state);
+        })
+        .map(([key]) => key);
+
+    let keys = matchingKeys();
+    while (keys.length > 0) {
+      const outcomes = await Promise.all(keys.map((key) => flushKey(key)));
+      let ok = true;
+      let held = false;
+      let lastError: unknown;
+      for (const outcome of outcomes) {
+        if (!outcome.ok) {
+          ok = false;
+          if (outcome.held) held = true;
+          if (outcome.error !== undefined) lastError = outcome.error;
+        }
+      }
+      if (!ok) {
+        return { ok: false, held, ...(lastError !== undefined ? { error: lastError } : {}) };
+      }
+      keys = matchingKeys();
+    }
+    return { ok: true, held: false };
   }
 
   async function endPainting(focusValue: boolean): Promise<void> {
