@@ -388,11 +388,19 @@ describe('native chrome strings bundle', () => {
     const enMap = buildNativeStrings('en');
     expect(enMap['native.menu.file']).toBe('File');
     expect(enMap['native.menu.startProcessing']).toBe('Start Processing');
+    expect(enMap['native.menu.minimize']).toBe('Minimize');
+    expect(enMap['native.menu.maximize']).toBe('Maximize');
+    expect(enMap['native.menu.closeWindow']).toBe('Close Window');
     expect(enMap['native.tray.waiting_one']).toBe('{{count}} file waiting');
     expect(enMap['native.tray.waiting_other']).toBe('{{count}} files waiting');
     expect(enMap['native.notification.fileReady']).toBe('{{name}} is ready.');
     expect(enMap['native.dialog.quitTitle']).toBe('Quit before the run is finished?');
     expect(enMap['statusBar.action.cancel']).toBe('Cancel');
+
+    const deMap = buildNativeStrings('de');
+    expect(deMap['native.menu.minimize']).toBe('Minimieren');
+    expect(deMap['native.menu.maximize']).toBe('Maximieren');
+    expect(deMap['native.menu.closeWindow']).toBe('Fenster schließen');
 
     const pseudoMap = buildNativeStrings('pseudo');
     expect(Object.keys(pseudoMap)).toEqual(Object.keys(enMap));
