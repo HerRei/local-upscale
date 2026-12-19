@@ -9165,11 +9165,13 @@ label.setting-label {
   margin-right: -3px;
 }
 
-/* Categorized Edit prompt examples inside Prompts popover */
+/* Categorized Edit prompt examples inside Prompts popover. Six tabs (with a reference attached)
+   fit on one line with the tighter padding; at a larger text size they wrap instead of losing the
+   last one (GUI round 2, #4). */
 .prompt-cat-bar {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 2px;
   padding: var(--space-1) 0 var(--space-3);
   border-bottom: 1px solid var(--hairline);
   margin-bottom: var(--space-2);
@@ -9177,7 +9179,7 @@ label.setting-label {
 .prompt-cat-pill {
   flex: 1 1 auto;
   min-height: 22px;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
