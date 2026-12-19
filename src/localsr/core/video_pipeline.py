@@ -1275,17 +1275,16 @@ def _run_video_frames(
                     precision_str,
                     _SafeModelInfo(stage.model_info, active_config.safe_memory),
                 )
-        if active_ctx.skip_primary_sr:
-            return
-        # Load the model once and reuse it for every frame.
-        engine.load_model(
-            active_config.model_path,
-            active_config.device_str,
-            precision_str,
-            # safe_memory is enforced at the engine level via model_info.
-            _SafeModelInfo(active_ctx.model_info, active_config.safe_memory),
-        )
-        # If face-aware mode is enabled, also pre-load the face model.
+        if not active_ctx.skip_primary_sr:
+            # Load the model once and reuse it for every frame.
+            engine.load_model(
+                active_config.model_path,
+                active_config.device_str,
+                precision_str,
+                # safe_memory is enforced at the engine level via model_info.
+                _SafeModelInfo(active_ctx.model_info, active_config.safe_memory),
+            )
+        # Pre-load the Faces model independently of primary SR on SDR video.
         if active_config.faces is not None and not preserve_hdr:
             engine.load_model(
                 active_config.faces.model_path,
@@ -1293,6 +1292,7 @@ def _run_video_frames(
                 precision_str,
                 _SafeModelInfo(active_config.faces.model_info, active_config.safe_memory),
             )
+        # If face-aware mode is enabled, also pre-load the companion face model.
         if active_ctx.use_face_aware:
             engine.load_model(
                 active_config.face_model_path,
