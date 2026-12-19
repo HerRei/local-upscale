@@ -11,9 +11,11 @@ import {
   V4_BUCKET_PARTS,
   buildLeaderboardSubmission,
   normalizeHardwareKey,
+  scoreForTask,
   summarizeBenchmark,
 } from './benchmarkScore';
 import fixture from './leaderboard-submission-v4.fixture.json';
+import partScores from './v4-part-scores.fixture.json';
 import versions from './benchmark-versions.fixture.json';
 import type { BenchmarkResult, CapabilityInfo, LeaderboardArchSpeed } from './types';
 
@@ -90,6 +92,14 @@ function m1ProResult(): BenchmarkResult {
 }
 
 describe('benchmark v4', () => {
+  it('scores a part with the very expression the engine and the server use', () => {
+    // 1000 * (ref / s) and 1000 * ref / s round differently for these seconds; the app showed
+    // and uploaded one score, the engine and the board computed the other.
+    for (const [part, seconds, score] of partScores.cases as Array<[string, number, number]>) {
+      expect(scoreForTask(part, seconds, BENCHMARK_V4), `${part} ${seconds}`).toBe(score);
+    }
+  });
+
   it('scores the reference Mac as the engine does', () => {
     const summary = summarizeBenchmark(m1ProResult(), CAPS)!;
     expect(summary.benchmarkVersion).toBe(BENCHMARK_V4);

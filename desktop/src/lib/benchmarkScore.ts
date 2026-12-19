@@ -467,7 +467,9 @@ export function scoreForTask(
   if (!references || (benchmarkVersion !== 'localsr-benchmark-v3' && !(preset in references)))
     return null;
   const ref = references[preset] ?? 1.0;
-  return Math.max(1, Math.round(1000 * (ref / secondsPerInputMp)));
+  // (1000 × ref) ÷ s, as the engine (benchmark_v4_spec.part_score) and the server compute it:
+  // 1000 × (ref ÷ s) rounds differently for some seconds (v4-part-scores.fixture.json).
+  return Math.max(1, Math.round((1000 * ref) / secondsPerInputMp));
 }
 
 function isRowVerified(row: BenchmarkDeviceResult): boolean {

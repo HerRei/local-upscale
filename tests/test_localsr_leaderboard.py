@@ -675,6 +675,16 @@ def test_v4_group_key_separates_gpu_backends(tmp_path):
     assert len(store.groups()) == 2
 
 
+def test_v4_part_scores_use_one_expression_everywhere():
+    # The app (benchmarkScore.ts scoreForTask) reads the same table.
+    from localsr.core import benchmark_v4_spec as spec
+
+    path = Path(__file__).resolve().parents[1] / "desktop/src/lib/v4-part-scores.fixture.json"
+    for part, seconds, score in json.loads(path.read_text("utf-8"))["cases"]:
+        assert spec.part_score(part, seconds) == score
+        assert lb.part_score(part, seconds) == score
+
+
 def test_v4_pins_the_spec_digest(served, sample):
     # A build that changed a frozen constant or workload but kept the version string must not
     # mix into the board: the upload carries the spec's digest and the server pins it.
