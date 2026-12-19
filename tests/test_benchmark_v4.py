@@ -123,11 +123,11 @@ def fast(monkeypatch, tmp_path):
     return tmp_path
 
 
-def run(devices, engine, clock, directory, **kwargs):
+def run(devices, engine, clock, directory, cancel_event=None, **kwargs):
     return benchmark_v4.run_benchmark_v4(
         engine=engine,
         model_adapter=ADAPTER,
-        cancel_event=threading.Event(),
+        cancel_event=cancel_event or threading.Event(),
         capabilities={"devices": []},
         clock=clock,
         directory=directory,
@@ -405,6 +405,31 @@ def test_unscored_work_after_the_score_cannot_change_it(fast, with_devices):
         r["part_score"] for r in plain["device_results"]
     ]
     assert swept["sweep_revision"] == 1
+
+
+@pytest.mark.parametrize(
+    "failure", [InterruptedError("benchmark cancelled"), OSError("No space left on device")]
+)
+def test_a_cancel_or_error_in_the_sweep_keeps_the_finished_score(fast, with_devices, failure):
+    # The sweep is unscored and runs after the score (DESIGN 3.4, 3.11): Cancel during it, or
+    # a disk-full while it writes a profile, must not throw the verified score away.
+    with_devices(CPU, MPS)
+    clock = FakeClock()
+    plain = run([CPU, MPS], FakeEngine(clock), clock, fast)
+    event = threading.Event()
+
+    def sweep(ctx, _rows):
+        if isinstance(failure, InterruptedError):
+            ctx.cancel_event.set()  # what run_sweep sees before it raises
+        raise failure
+
+    clock = FakeClock()
+    result = run([CPU, MPS], FakeEngine(clock), clock, fast, cancel_event=event, after_score=sweep)
+    assert result["scores"] == plain["scores"]
+    assert result["workload_check"] == "ok"
+    assert "model_speeds" not in result and "sweep_revision" not in result
+    # The worker sends the result, not a cancel, and its next job starts clean.
+    assert not event.is_set()
 
 
 def test_a_changed_workload_file_is_rewritten(tmp_path):

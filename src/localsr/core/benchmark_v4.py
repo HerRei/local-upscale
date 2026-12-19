@@ -20,6 +20,7 @@ Checks that make a row count (each fails closed):
 from __future__ import annotations
 
 import contextlib
+import logging
 import math
 import os
 import statistics
@@ -51,6 +52,8 @@ from .benchmark_v3 import (
 )
 from .hardware import cpu_memory_format, cpu_supports_avx2
 from .synthetic_weights import build_state, ensure_file
+
+logger = logging.getLogger(__name__)
 
 CACHE_ENV = "LOCALSR_BENCHMARK_CACHE"
 TORCH_DEVICE_TYPES = {"cpu": "cpu", "mps": "mps", "cuda": "cuda", "rocm": "cuda", "xpu": "xpu"}
@@ -982,7 +985,17 @@ def run_benchmark_v4(
         "scale": 4,
     }
     if after_score is not None and not cancel_event.is_set():
-        result.update(after_score(ctx, [dict(r) for r in verified]))
+        # The score is finished: a cancel or an error in the unscored work after it ends that
+        # work only. Its rows already went out one by one (model_speed_callback).
+        try:
+            result.update(after_score(ctx, [dict(r) for r in verified]))
+        except InterruptedError:
+            logger.info("Benchmark: model sweep cancelled; the score is kept")
+        except Exception:  # noqa: BLE001 - the verified score outlives the sweep
+            logger.warning("Benchmark: model sweep failed; the score is kept", exc_info=True)
+    # A cancel that comes after the score was finished is used up here, so the worker sends
+    # this result and its next job does not start cancelled.
+    cancel_event.clear()
     result["elapsed_seconds"] = round(clock() - started_at, 2)
     return with_v1_fields(result)
 
