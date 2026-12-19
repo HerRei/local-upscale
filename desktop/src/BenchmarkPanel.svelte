@@ -1242,10 +1242,14 @@
             <tr>
               <th>{$t('benchmark.task.defaultModel')}</th><th>
                 {$t('benchmark.speeds.colRole')}
-              </th><th aria-hidden="true">
-                <div class="speed-axis">
+              </th><th class="speed-chart" aria-hidden="true">
+                <div
+                  class="speed-axis"
+                  class:staggered={axisMarks.length > 3}
+                  style:min-width={`${Math.log10(axisMax) * (axisMarks.length > 3 ? 2.5 : 4.5)}em`}
+                >
                   {#each axisMarks as mark}<span
-                      style={`left:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
+                      style={`--axis-position:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
                     >
                       {mark.label}
                     </span>{/each}
@@ -1303,7 +1307,7 @@
                             style={`width:${barWidth(row.estimate.seconds)}%`}
                           ></div>{/if}
                       </div>
-                    </td><td>
+                    </td><td class="speed-time">
                       {row.state === 'running'
                         ? $t('benchmark.speeds.measuring')
                         : row.state === 'skipped' ||
@@ -1848,18 +1852,34 @@
     align-items: center;
     gap: var(--space-3);
   }
+  .speed-chart {
+    width: 140px;
+  }
+  .speed-time {
+    white-space: nowrap;
+  }
   .speed-axis,
   .speed-track {
     position: relative;
-    width: 140px;
   }
   .speed-axis {
     height: 1.5em;
   }
+  /* Leave room for the time column while keeping nearby logarithmic ticks legible. */
+  .speed-axis.staggered {
+    height: 2.6em;
+  }
   .speed-axis span {
     position: absolute;
+    top: 0;
+    left: var(--axis-position);
+    transform: translateX(calc(-1 * var(--axis-position)));
     white-space: nowrap;
     font-weight: normal;
+    line-height: 1.3;
+  }
+  .speed-axis.staggered span:nth-child(even) {
+    top: 1.3em;
   }
   .speed-axis-line {
     position: absolute;
@@ -1881,7 +1901,6 @@
     clip-path: inset(50%);
   }
   .speed-track {
-    width: 140px;
     height: 3px;
     background: var(--hairline);
   }
