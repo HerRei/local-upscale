@@ -183,6 +183,38 @@ def test_plksr_overlap_save_fft_matches_direct_conv_and_preserves_group_norm_hoo
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=5e-5)
 
 
+def test_plksr_optimize_model_patches_only_real_plkblock(monkeypatch):
+    from spandrel.architectures.PLKSR.__arch.PLKSR import PLKBlock as StandardPLKBlock
+    from spandrel.architectures.PLKSR.__arch.RealPLKSR import PLKBlock as RealPLKBlock
+
+    from localsr.core import fast_cnn
+
+    monkeypatch.delenv(fast_cnn.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(fast_cnn.DISABLE_ARCHS_ENV, raising=False)
+
+    torch.manual_seed(148)
+    std_ref = StandardPLKBlock(dim=16, ccm_type="CCM", max_kernel_size=17, split_ratio=0.25).eval()
+    std_opt = copy.deepcopy(std_ref).eval()
+    fast_cnn.optimize_model(std_opt, "PLKSR")
+
+    torch.manual_seed(148)
+    real_ref = RealPLKBlock(dim=16, kernel_size=17, split_ratio=0.25).eval()
+    real_opt = copy.deepcopy(real_ref).eval()
+    fast_cnn.optimize_model(real_opt, "PLKSR")
+
+    x = torch.rand(1, 16, 24, 24)
+    with torch.no_grad():
+        std_expected = std_ref(x.clone())
+        std_actual = std_opt(x.clone())
+        real_expected = real_ref(x.clone())
+        real_actual = real_opt(x.clone())
+
+    assert not hasattr(std_opt, "_lsr_orig_forward")
+    assert hasattr(real_opt, "_lsr_orig_forward")
+    torch.testing.assert_close(std_actual, std_expected, rtol=1e-4, atol=5e-5)
+    torch.testing.assert_close(real_actual, real_expected, rtol=1e-4, atol=5e-5)
+
+
 def test_dat2_optimization_fuses_bn_caches_masks_and_matches_reference(monkeypatch):
     from spandrel.architectures.DAT import DAT
 

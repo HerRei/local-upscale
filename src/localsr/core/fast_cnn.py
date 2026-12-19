@@ -614,7 +614,14 @@ def _optimize_plksr(network: torch.nn.Module) -> None:
                     return self[2](self[1](out))
 
                 module.forward = types.MethodType(_fast_dccm, module)
-        elif name == "PLKBlock" and not hasattr(module, "_lsr_orig_forward"):
+        elif (
+            name == "PLKBlock"
+            and not hasattr(module, "_lsr_orig_forward")
+            and all(
+                isinstance(getattr(module, attr, None), torch.nn.Module)
+                for attr in ("layer_norm", "channel_mixer", "lk", "attn", "refine", "norm")
+            )
+        ):
             orig_blk = module.forward
             module.__dict__["_lsr_orig_forward"] = orig_blk
 
