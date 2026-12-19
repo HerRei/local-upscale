@@ -20284,6 +20284,40 @@ describe('Dust & scratches', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('aborts startJobs when setStepStrokes fails and submits latest strokes on retry', async () => {
+    api.getStepStrokes.mockReset().mockResolvedValue([]);
+    const { user, canvas } = await painting(ticked(scratchedSnapshot([0])));
+    api.setStepStrokes.mockReset().mockResolvedValue(undefined);
+    api.startJobs.mockReset().mockResolvedValue(undefined);
+    api.setStepStrokes.mockRejectedValueOnce(new Error('Disk full'));
+
+    await drag(canvas, [
+      [400, 300],
+      [440, 310],
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.body.textContent).toContain('Could not keep the marks'));
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    const startButton = await screen.findByRole('button', { name: 'Upscale' });
+    expect((startButton as HTMLButtonElement).disabled).toBe(false);
+
+    // Paint another stroke and retry: startJobs runs only after both latest strokes persist.
+    await drag(canvas, [
+      [460, 320],
+      [500, 340],
+    ]);
+    await user.click(startButton);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(2);
+    expect(api.setStepStrokes.mock.calls[1][0]).toBe('photo');
+    expect(api.setStepStrokes.mock.calls[1][1]).toBe('repair');
+    expect(api.setStepStrokes.mock.calls[1][2]).toHaveLength(2);
+  });
+
   it('at Same size with nothing else, a photo without paint has nothing to run', async () => {
     await mountWith(same(ticked(scratchedSnapshot())));
     expect(
@@ -24985,6 +25019,47 @@ describe('Edit mask', () => {
       ),
     );
   });
+
+  it('aborts startEdit when setStepStrokes fails and submits latest strokes on retry', async () => {
+    api.getStepStrokes.mockReset().mockResolvedValue([]);
+    const snapshot = maskedEditSnapshot(2400, 1800);
+    const user = await mountWith(snapshot);
+    const canvas = await setupCanvas();
+
+    await user.click(screen.getByRole('button', { name: 'Paint mask…' }));
+    await screen.findByRole('toolbar', { name: 'Edit: area' });
+    await user.type(screen.getByLabelText('What to change'), 'Remove sign');
+
+    api.setStepStrokes.mockReset().mockResolvedValue(undefined);
+    api.startEdit.mockReset().mockResolvedValue(undefined);
+    api.setStepStrokes.mockRejectedValueOnce(new Error('Disk full'));
+
+    await drag(canvas, [
+      [300, 240],
+      [360, 280],
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.body.textContent).toContain('Could not keep the marks'));
+    expect(api.startEdit).not.toHaveBeenCalled();
+
+    const editButton = await screen.findByRole('button', { name: 'Edit' });
+    expect((editButton as HTMLButtonElement).disabled).toBe(false);
+
+    // Paint a second stroke and retry: the host receives both latest strokes before startEdit.
+    await drag(canvas, [
+      [400, 260],
+      [450, 300],
+    ]);
+    await user.click(editButton);
+
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(2);
+    expect(api.setStepStrokes.mock.calls[1][0]).toBe('photo');
+    expect(api.setStepStrokes.mock.calls[1][1]).toBe('edit');
+    expect(api.setStepStrokes.mock.calls[1][2]).toHaveLength(2);
+  });
 });
 
 describe('Edit references', () => {
@@ -27472,6 +27547,346 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
     expect(api.useSuggestion).not.toHaveBeenCalled();
     expect(api.saveSettings).not.toHaveBeenCalled();
   });
+
+  it('rejects choosing a different custom checkpoint in This photo and cannot start A under B', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.settings.custom_model_path = '/models/a.safetensors';
+    snapshot.settings.custom_models = [
+      { path: '/models/a.safetensors', name: 'Model A' },
+      { path: '/models/b.safetensors', name: 'Model B' },
+    ];
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const library = await openGreen2UpscalerLibrary(user);
+    await user.click(within(library).getByRole('button', { name: /Your own file/ }));
+    await user.click(within(library).getByRole('button', { name: 'Use Model B' }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+    expect(within(library).getByText(/Requires All photos/)).toBeTruthy();
+
+    // Choosing checkpoint B via the file dialog is also rejected before any settings write.
+    api.chooseCustomModel.mockResolvedValueOnce('/models/b.safetensors' as never);
+    await user.click(within(library).getByRole('button', { name: 'Choose checkpoint…' }));
+    await waitFor(() => expect(api.chooseCustomModel).toHaveBeenCalledTimes(1));
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+
+    // Closing the library and starting cannot silently run checkpoint A under B's selection.
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
+    await user.click(screen.getByRole('button', { name: 'Upscale this one' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_id: 'localsr_quick_x4_v1',
+      }),
+    );
+  });
+
+  it('allows selecting the same shared custom checkpoint in This photo and preserves pickle consent', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.settings.custom_model_path = '/models/a.pth';
+    snapshot.settings.custom_models = [{ path: '/models/a.pth', name: 'Model A' }];
+    snapshot.settings.allow_unsafe_pickle_model = false;
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    api.checkpointConsent.mockResolvedValue(false);
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    await waitFor(() => expect(api.checkpointConsent).toHaveBeenCalledWith('/models/a.pth'));
+    api.checkpointConsent.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const library = await openGreen2UpscalerLibrary(user);
+    await user.click(within(library).getByRole('button', { name: /Your own file/ }));
+    await user.click(within(library).getByRole('button', { name: 'Use Model A' }));
+
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalledTimes(1));
+    expect(api.setMediaSettings).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ selected_model_id: '__custom__', quality: 'custom' }),
+    );
+    await waitFor(() => expect(api.checkpointConsent).toHaveBeenCalledWith('/models/a.pth'));
+    expect(
+      (screen.getByRole('checkbox', { name: /Allow this pickle-based/ }) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+  });
+
+  it('rejects Restore to Redraw when This photo has its own settings', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'denoise';
+    snapshot.settings.output_scale = 1;
+    snapshot.settings.fixes = [];
+    snapshot.settings.fix_stages = [];
+    snapshot.settings.selected_model_id = '__custom__';
+    snapshot.settings.custom_model_path = '/models/a.safetensors';
+    snapshot.settings.custom_models = [{ path: '/models/a.safetensors', name: 'Model A' }];
+    snapshot.settings.quality = 'custom';
+    snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
+    snapshot.engine!.features.push('image_kandinsky_sr');
+    for (const model of snapshot.catalog.photo_models ?? []) {
+      model.installed = true;
+    }
+    p1.own_settings = {
+      quality: 'custom',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: '__custom__',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 1,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const library = await openGreen2UpscalerLibrary(user);
+    await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+    expect(within(library).getByText(/Requires All photos/)).toBeTruthy();
+  });
+
+  it('rejects switching to Astro from Upscale when This photo has its own settings', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.catalog.models.push({
+      ...snapshot.catalog.models[0],
+      model_id: 'localsr_astro_denoise_x1',
+      name: 'Astro Denoise',
+      native_scale: 1,
+      purposes: ['denoise'],
+      fixes: ['noise'],
+      content: ['astro'],
+      availability: 'available',
+      installed: true,
+    });
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    await user.click(screen.getByRole('button', { name: /Content, Photo/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: /Astro/ }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByText(/Requires All photos/)).toBeTruthy();
+  });
+
+  it('rejects an incompatible workflow in This photo while keeping compatible recipes item-scoped', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.custom_model_path = '/models/a.safetensors';
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    snapshot.recipes = [
+      {
+        id: 'rec-upscale-ok',
+        name: 'Clean 4x',
+        task: 'upscale',
+        model_id: 'localsr_quick_x4_v1',
+        tile_size: 256,
+        halo: 32,
+        precision: 'fp32',
+        safe_memory: false,
+        quality: 'quick',
+        content: 'photo',
+        fixes: ['noise'],
+        stages: [
+          { kind: 'restore', fix: 'noise', model_id: 'denoise_realplksr_1x' },
+          { kind: 'upscale', model_id: 'localsr_quick_x4_v1' },
+        ],
+        output_scale: 4,
+        output_format: 'png',
+      },
+    ];
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    // Open Browse recipes and try the 1x Restore workflow (Low-light phone photo) while in Upscale.
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
+    await user.click(within(dialog).getByRole('button', { name: /Recommended/ }));
+    await user.click(within(dialog).getByRole('button', { name: /Low-light phone photo/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Use workflow' }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Recipes' })).toBeTruthy();
+    expect(within(dialog).getByText(/Requires All photos/)).toBeTruthy();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Recipes' })).toBeNull());
+
+    // A compatible Upscale recipe still applies only to this photo.
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: /Clean 4x/ }));
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalledTimes(1));
+    expect(api.setMediaSettings).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ output_scale: 4, fixes: ['noise'] }),
+    );
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('rejects changing video scale when a shared target resolution is active in This video', async () => {
+    const v1 = video('v1', true);
+    const v2 = video('v2', false);
+    const snapshot = readySnapshot([v1, v2]);
+    snapshot.settings.task = 'video';
+    snapshot.settings.video_task = 'upscale';
+    snapshot.settings.selected_video_model_id = 'seedvr2_7b_fp8';
+    snapshot.settings.video_target_resolution = 1080;
+    snapshot.settings.output_scale = 2;
+    v1.own_settings = {
+      quality: 'custom',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'seedvr2_7b_fp8',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const size = await screen.findByRole('radiogroup', { name: 'Size' });
+    await user.click(within(size).getByRole('radio', { name: '3×' }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByText(/Requires All videos/)).toBeTruthy();
+  });
+
+  it('rejects leaving Restore via Size in This photo and allows it after switching to All photos', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'denoise';
+    snapshot.settings.output_scale = 1;
+    snapshot.settings.fixes = ['noise'];
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
+    snapshot.settings.selected_model_id = 'denoise_realplksr_1x';
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: ['noise'],
+      preset_pins: {},
+      selected_model_id: 'denoise_realplksr_1x',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      step_stages: [],
+      output_scale: 1,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const size = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(size).getByRole('radio', { name: /2×/ }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByText(/Requires All photos/)).toBeTruthy();
+
+    // Switching back to All photos clears the warning and allows changing to 2x Upscale.
+    const scopeGroup = screen.getByRole('radiogroup', { name: 'Applies to' });
+    await user.click(within(scopeGroup).getByRole('radio', { name: 'All photos' }));
+    await waitFor(() => expect(screen.queryByText(/Requires All photos/)).toBeNull());
+    await user.click(within(size).getByRole('radio', { name: /2×/ }));
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalled());
+    expect(api.saveSettings.mock.calls.at(-1)![0]).toMatchObject({
+      task: 'upscale',
+      output_scale: 2,
+    });
+  });
 });
 
 describe('W-26 queue end summary, skipped photo and disabled Start reason', () => {
@@ -27704,5 +28119,218 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     expect(document.querySelector('.panel-foot .inline-warning')?.textContent?.trim()).toBe(
       'Write what to change first.',
     );
+  });
+
+  it('F-03 / UI-09: cancelling during deferred Edit memory refresh aborts without starting or cancelling host', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.engine!.features.push('edit_memory_preview');
+    const fittingPlan: import('./lib/editing').EditMemoryPreview = {
+      model_id: 'qwen_edit_2511_q3_k_s',
+      device: 'mps',
+      automatic: true,
+      reason: '',
+      message: '',
+      required_bytes: 10 * 1024 ** 3,
+      available_ram: 28 * 1024 ** 3,
+      available_gpu: 24 * 1024 ** 3,
+      missing_bytes: 0,
+      ceiling: 1024,
+      smaller_size: null,
+      sizes: [512, 768, 1024],
+      plan: {
+        max_dimension: 512,
+        required_ram: 10 * 1024 ** 3,
+        reserve_ram: 4 * 1024 ** 3,
+        gpu_budget: 24 * 1024 ** 3,
+        text_encoder: 'gpu',
+        vae: 'gpu',
+        offload: false,
+      },
+    };
+    let deferNext = false;
+    let resolveDeferred: (() => void) | null = null;
+    api.previewEditMemory.mockImplementation(async (device) => {
+      if (deferNext) {
+        deferNext = false;
+        await new Promise<void>((resolve) => {
+          resolveDeferred = resolve;
+        });
+      }
+      return { device, busy: false, results: [fittingPlan] };
+    });
+
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Soften the background');
+    const editBtn = (await screen.findByRole('button', { name: 'Edit' })) as HTMLButtonElement;
+    await waitFor(() => expect(editBtn.disabled).toBe(false));
+
+    deferNext = true;
+    await user.click(editBtn);
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    await waitFor(() => expect(resolveDeferred).not.toBeNull());
+    await user.click(cancelBtn);
+
+    resolveDeferred!();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(api.startEdit).not.toHaveBeenCalled();
+    expect(api.cancelJobs).not.toHaveBeenCalled();
+  });
+
+  it('F-03 / UI-09: cancelling during deferred settings settlement aborts Start without submitting', async () => {
+    const state = readySnapshot([image('p1', true)]);
+    let resolveFirstSave: (() => void) | null = null;
+    let resolveSecondSave: (() => void) | null = null;
+    let saveStep = 0;
+    api.saveSettings.mockImplementation(async (next) => {
+      state.settings = structuredClone(next);
+      if (saveStep === 1) {
+        saveStep = 2;
+        await new Promise<void>((resolve) => {
+          resolveFirstSave = resolve;
+        });
+      } else if (saveStep === 2) {
+        saveStep = 3;
+        await new Promise<void>((resolve) => {
+          resolveSecondSave = resolve;
+        });
+      }
+    });
+    const user = await mountWith(state);
+
+    // Put a settings save in flight so settleSettingsForDestination() awaits it and then resaves.
+    saveStep = 1;
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    await waitFor(() => expect(resolveFirstSave).not.toBeNull());
+
+    const startBtn = screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(false);
+    await user.click(startBtn);
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+
+    // Let Start advance past afterPaint() and savePaints() into settleSettingsForDestination().
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    resolveFirstSave!();
+    await waitFor(() => expect(resolveSecondSave).not.toBeNull());
+
+    // Cancel while settleSettingsForDestination()'s saveSettings IPC is still in flight.
+    await user.click(cancelBtn);
+    resolveSecondSave!();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(api.cancelJobs).not.toHaveBeenCalled();
+  });
+
+  it('F-03 / UI-09: cancelling while startJobs IPC is in flight forwards host cancellation exactly once', async () => {
+    const state = readySnapshot([image('p1', true)]);
+    let resolveStart: (() => void) | null = null;
+    api.startJobs.mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveStart = () => resolve(undefined);
+        }),
+    );
+    const user = await mountWith(state);
+
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    await user.click(cancelBtn);
+
+    resolveStart!();
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledTimes(1));
+    expect(api.cancelJobs).toHaveBeenCalledWith(false);
+  });
+
+  it('F-03 / UI-09: cancelling while startEdit IPC is in flight forwards host cancellation exactly once', async () => {
+    const snapshot = editSnapshot(36);
+    let resolveStartEdit: (() => void) | null = null;
+    api.startEdit.mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveStartEdit = () => resolve(undefined);
+        }),
+    );
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Make the sky warm');
+    const editBtn = (await screen.findByRole('button', { name: 'Edit' })) as HTMLButtonElement;
+    await waitFor(() => expect(editBtn.disabled).toBe(false));
+
+    await user.click(editBtn);
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    await user.click(cancelBtn);
+
+    resolveStartEdit!();
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledTimes(1));
+    expect(api.cancelJobs).toHaveBeenCalledWith(false);
+  });
+
+  it('F-03 / UI-09: a second optimistic Start cannot clear or take over a cancelled attempt', async () => {
+    const state = readySnapshot([image('p1', true)]);
+    const user = await mountWith(state);
+
+    const frames: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        frames.push(cb);
+        return frames.length;
+      });
+    try {
+      // Attempt 1 enters deferred afterPaint() admission and is cancelled.
+      await user.click(screen.getByRole('button', { name: 'Upscale' }));
+      await waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(1));
+      const attempt1Frame = frames.shift()!;
+      await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+
+      // Attempt 2 starts before Attempt 1's afterPaint() resolves.
+      const startAgain = (await screen.findByRole('button', {
+        name: 'Upscale',
+      })) as HTMLButtonElement;
+      expect(startAgain.disabled).toBe(false);
+      await user.click(startAgain);
+      await waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(1));
+      const attempt2Frame = frames.shift()!;
+
+      // Flush both afterPaint() callbacks.
+      attempt1Frame(16);
+      attempt2Frame(32);
+      await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      // Only Attempt 2 submitted; cancelled Attempt 1 did not submit or clobber Attempt 2.
+      expect(api.startJobs).toHaveBeenCalledTimes(1);
+      expect(api.cancelJobs).not.toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+
+  it('F-03 / UI-09: cancelling while startJobs IPC rejects does not cancel host or report an error', async () => {
+    const state = readySnapshot([image('p1', true)]);
+    let rejectStart: ((reason: Error) => void) | null = null;
+    api.startJobs.mockImplementation(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          rejectStart = reject;
+        }),
+    );
+    const user = await mountWith(state);
+
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+    rejectStart!(new Error('host refused'));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(api.cancelJobs).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

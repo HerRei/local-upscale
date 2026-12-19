@@ -27,6 +27,74 @@ export interface ScopeLabels {
   plural: 'photos' | 'videos' | 'files';
 }
 
+export type OwnSettingsIncompatibleReason =
+  'custom_model' | 'task' | 'video_task' | 'video_target_resolution';
+
+/**
+ * Returns the reason `patch` cannot be committed while `media` uses item-scoped settings, or
+ * `null` when it is compatible with the shared settings that `EnhanceSettings` does not store.
+ */
+export function incompatibleOwnSettingsReason(
+  shared: UiSettings,
+  media: MediaItem | undefined,
+  patch: Partial<UiSettings>,
+): OwnSettingsIncompatibleReason | null {
+  if (!media?.own_settings || shared.task === 'edit') return null;
+  if (patch.task !== undefined && patch.task !== shared.task) {
+    return 'task';
+  }
+  const effectiveTask = patch.task ?? shared.task;
+  const sharedVideoTask = shared.video_task === 'denoise' ? 'denoise' : 'upscale';
+  if (effectiveTask === 'video') {
+    if (patch.video_task !== undefined && patch.video_task !== sharedVideoTask) {
+      return 'video_task';
+    }
+    if (
+      sharedVideoTask === 'denoise' &&
+      patch.selected_video_model_id !== undefined &&
+      patch.selected_video_model_id !== 'frame_by_frame'
+    ) {
+      return 'video_task';
+    }
+    if (
+      patch.video_target_resolution !== undefined &&
+      (patch.video_target_resolution ?? 0) !== (shared.video_target_resolution ?? 0)
+    ) {
+      return 'video_target_resolution';
+    }
+  }
+  const current = effectiveSettings(shared, media);
+  const nextModelId = patch.selected_model_id ?? current.selected_model_id;
+  if (
+    nextModelId === '__custom__' &&
+    ((patch.custom_model_path !== undefined &&
+      patch.custom_model_path !== shared.custom_model_path) ||
+      !shared.custom_model_path)
+  ) {
+    return 'custom_model';
+  }
+  return null;
+}
+
+export function incompatibleOwnSettingsError(
+  reason: OwnSettingsIncompatibleReason,
+  labels: ScopeLabels,
+  tr: Translator = translate,
+): { title: string; message: string } {
+  const bodyKey =
+    reason === 'custom_model'
+      ? 'enhance.scope.requiresSharedCustomModel'
+      : reason === 'video_task'
+        ? 'enhance.scope.requiresSharedVideoTask'
+        : reason === 'video_target_resolution'
+          ? 'enhance.scope.requiresSharedTargetResolution'
+          : 'enhance.scope.requiresSharedTask';
+  return {
+    title: tr('enhance.scope.requiresSharedTitle', { all: labels.all }),
+    message: tr(bodyKey, { all: labels.all }),
+  };
+}
+
 /**
  * Extracts only the Enhance panel settings that belong to C18 (`EnhanceSettings`), leaving out
  * output, hardware, advanced settings, edit inputs, and task.

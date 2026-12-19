@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
-import { effectiveSettings, enhancePart, scopeLabel, showScopeSwitch } from './ownSettings';
+import {
+  effectiveSettings,
+  enhancePart,
+  incompatibleOwnSettingsError,
+  incompatibleOwnSettingsReason,
+  scopeLabel,
+  showScopeSwitch,
+} from './ownSettings';
 import type { EnhanceSettings, MediaItem } from './types';
 
 function makePhoto(id: string, own?: EnhanceSettings | null): MediaItem {
@@ -145,5 +152,102 @@ describe('ownSettings', () => {
     expect(showScopeSwitch('denoise', [p1, p2], p1)).toBe(true);
     expect(showScopeSwitch('edit', [p1, p2], p1)).toBe(false);
     expect(showScopeSwitch('video', [v1, { ...v1, id: 'v2' }], v1)).toBe(true);
+  });
+
+  it('rejects incompatible custom-path, task, video-task, and target-resolution patches in item scope', () => {
+    const shared = {
+      ...demoSnapshot().settings,
+      task: 'upscale' as const,
+      video_task: 'upscale' as const,
+      selected_model_id: 'localsr_quick_x4_v1',
+      custom_model_path: '/models/a.safetensors',
+      video_target_resolution: 0,
+    };
+    const own = enhancePart(shared);
+    const photo = makePhoto('p1', own);
+    const sharedPhoto = makePhoto('p2', null);
+
+    // Shared scope never rejects.
+    expect(
+      incompatibleOwnSettingsReason(shared, sharedPhoto, {
+        selected_model_id: '__custom__',
+        custom_model_path: '/models/b.safetensors',
+      }),
+    ).toBeNull();
+
+    // Custom checkpoint path mismatch vs matching shared checkpoint vs catalog model.
+    expect(
+      incompatibleOwnSettingsReason(shared, photo, {
+        selected_model_id: '__custom__',
+        custom_model_path: '/models/b.safetensors',
+      }),
+    ).toBe('custom_model');
+    expect(
+      incompatibleOwnSettingsReason(shared, photo, {
+        selected_model_id: '__custom__',
+        custom_model_path: '/models/a.safetensors',
+      }),
+    ).toBeNull();
+    expect(
+      incompatibleOwnSettingsReason(shared, photo, {
+        selected_model_id: 'localsr_quick_x4_v1',
+        custom_model_path: '',
+      }),
+    ).toBeNull();
+    expect(
+      incompatibleOwnSettingsReason({ ...shared, custom_model_path: '' }, photo, {
+        selected_model_id: '__custom__',
+        custom_model_path: '/models/b.safetensors',
+      }),
+    ).toBe('custom_model');
+
+    // Task changes are rejected; same task is allowed.
+    expect(incompatibleOwnSettingsReason(shared, photo, { task: 'denoise' })).toBe('task');
+    expect(incompatibleOwnSettingsReason(shared, photo, { task: 'edit' })).toBe('task');
+    expect(
+      incompatibleOwnSettingsReason(shared, photo, { task: 'upscale', output_scale: 4 }),
+    ).toBeNull();
+
+    // Video task and target-resolution changes are rejected in video item scope.
+    const videoShared = {
+      ...shared,
+      task: 'video' as const,
+      video_task: 'denoise' as const,
+      video_target_resolution: 1080,
+    };
+    const clip: MediaItem = { ...makePhoto('v1', enhancePart(videoShared)), kind: 'video' };
+    expect(
+      incompatibleOwnSettingsReason(videoShared, clip, {
+        video_task: 'upscale',
+        selected_video_model_id: 'seedvr2_7b_fp8',
+      }),
+    ).toBe('video_task');
+    expect(
+      incompatibleOwnSettingsReason({ ...videoShared, video_task: 'upscale' }, clip, {
+        output_scale: 3,
+        video_target_resolution: 0,
+      }),
+    ).toBe('video_target_resolution');
+    expect(
+      incompatibleOwnSettingsReason(
+        { ...videoShared, video_task: 'upscale', video_target_resolution: 0 },
+        clip,
+        { output_scale: 3, video_target_resolution: 0 },
+      ),
+    ).toBeNull();
+
+    // User-facing errors name the matching shared scope label.
+    expect(incompatibleOwnSettingsError('custom_model', scopeLabel('image', false))).toEqual({
+      title: 'Requires All photos',
+      message:
+        'Choosing a different custom checkpoint is shared. Switch to All photos first, then choose it.',
+    });
+    expect(
+      incompatibleOwnSettingsError('video_target_resolution', scopeLabel('video', false)),
+    ).toEqual({
+      title: 'Requires All videos',
+      message:
+        'Switching between a target resolution and a scale factor is shared. Switch to All videos first.',
+    });
   });
 });

@@ -26,6 +26,7 @@ from localsr.core.disk_space import available_bytes
 from localsr.core.dng_output import write_raw_dng
 from localsr.core.fits_io import (
     auto_stretch,
+    filter_fits_header_cards,
     fits_display_rgb,
     fits_probe_metadata,
     read_fits,
@@ -1976,6 +1977,7 @@ class ImageManager:
             self._save_fits_from_writer(
                 writer_mmap=writer_mmap,
                 destination_path=destination_path,
+                preserve_metadata=preserve_metadata,
                 scale=scale,
                 final_scale=final_scale,
                 temporary_directory=temporary_directory,
@@ -2501,6 +2503,7 @@ class ImageManager:
         *,
         writer_mmap: np.ndarray,
         destination_path: str,
+        preserve_metadata: bool = True,
         scale: int,
         final_scale: int,
         temporary_directory: str | os.PathLike | None,
@@ -2551,7 +2554,18 @@ class ImageManager:
             if fits_mono is not None
             else (bool(fits_header.mono) if fits_header is not None else self.grayscale)
         )
-        header_cards = fits_header.cards if fits_header is not None else None
+        resized = fits_header is not None and (target_w, target_h) != (
+            fits_header.width,
+            fits_header.height,
+        )
+        layout_changed = fits_header is not None and bool(fits_header.interleaved)
+        strip_wcs = resized or layout_changed
+        raw_cards = fits_header.cards if (preserve_metadata and fits_header is not None) else None
+        header_cards, stripped_wcs = filter_fits_header_cards(
+            raw_cards,
+            preserve_metadata=preserve_metadata,
+            strip_wcs=strip_wcs,
+        )
         row_order = fits_header.row_order if fits_header is not None else ""
 
         destination = Path(destination_path)
@@ -2588,6 +2602,8 @@ class ImageManager:
                         header_cards=header_cards,
                         mono=is_mono,
                         row_order=row_order,
+                        preserve_metadata=preserve_metadata,
+                        strip_wcs=strip_wcs,
                     )
                     tmp_handle.flush()
                     staged_identity = file_identity_of_open_file(tmp_handle)
@@ -2600,11 +2616,22 @@ class ImageManager:
                     header_cards=header_cards,
                     mono=is_mono,
                     row_order=row_order,
+                    preserve_metadata=preserve_metadata,
+                    strip_wcs=strip_wcs,
                 )
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
             self.last_published_sha256 = publish_output(tmp_path, destination, **publish_kw)
+            if stripped_wcs:
+                if resized:
+                    self.notes.append(
+                        "FITS WCS coordinates were omitted because the image size changed."
+                    )
+                else:
+                    self.notes.append(
+                        "FITS WCS coordinates were omitted because the image axis layout changed."
+                    )
         except Exception:
             unlink_verified_child(
                 stage_dir,

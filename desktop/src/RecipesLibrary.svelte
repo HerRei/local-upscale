@@ -38,8 +38,8 @@
   export let close: () => void;
   /** Opens the page of an example picture's source. */
   export let openExampleSource: (sourceId: string) => Promise<void> = async () => undefined;
-  export let applyRecipe: (recipe: Recipe) => void;
-  export let applyWorkflow: (workflow: Workflow) => void = () => {};
+  export let applyRecipe: (recipe: Recipe) => boolean | void;
+  export let applyWorkflow: (workflow: Workflow) => boolean | void = () => {};
   export let togglePinRecipe: (id: string) => void;
   export let duplicateRecipe: (recipe: Recipe) => Promise<string | undefined>;
   export let duplicateWorkflow: (workflow: Workflow) => Promise<string | undefined> = async () =>
@@ -217,9 +217,9 @@
 
   function applyAndClose(item: Item): void {
     if (busy || !fitsMedia(item)) return;
-    if (item.kind === 'recipe') applyRecipe(item.recipe);
-    else applyWorkflow(item.workflow);
-    close();
+    const applied =
+      item.kind === 'recipe' ? applyRecipe(item.recipe) : applyWorkflow(item.workflow);
+    if (applied !== false) close();
   }
 
   function focusRow(index: number): void {
