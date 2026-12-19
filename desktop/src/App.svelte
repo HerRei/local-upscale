@@ -59,6 +59,7 @@
     push as pushSettingsHistory,
     redo as redoSettingsHistory,
     undo as undoSettingsHistory,
+    type HistoryTaskMeta,
     type SettingsHistory,
   } from './lib/settingsHistory';
   import {
@@ -5421,6 +5422,7 @@
       keepScale?: boolean;
       preserveSize?: boolean;
       recordHistory?: boolean;
+      coalesceHistory?: boolean;
     } = {},
   ): boolean {
     const current = { ...currentEffectiveSettings(), ...patch };
@@ -5545,7 +5547,13 @@
         patchSettings.safe_memory = quality === 'best' ? current.safe_memory : false;
       }
     }
-    if (!applyEnhance(patchSettings, { recordHistory: options.recordHistory })) return false;
+    if (
+      !applyEnhance(patchSettings, {
+        recordHistory: options.recordHistory,
+        coalesceHistory: options.coalesceHistory,
+      })
+    )
+      return false;
     termsAccepted = {};
     return true;
   }
@@ -6209,6 +6217,7 @@
   interface SettingsUpdateOptions {
     label?: string;
     recordHistory?: boolean;
+    coalesceHistory?: boolean;
   }
 
   const mediaSettingsWrites = createMediaSettingsWriter({
@@ -6301,7 +6310,29 @@
     notePanelStatus(sharedAgainStatus(selectedMedia.name, $t));
   }
 
+  function historyTaskMeta(state: UiSettings): HistoryTaskMeta {
+    return {
+      ...(state.task ? { task: state.task } : {}),
+      ...(state.task === 'video'
+        ? { video_task: effectiveVideoTask(state) }
+        : state.video_task !== undefined
+          ? { video_task: state.video_task }
+          : {}),
+    };
+  }
+
+  function canRestoreHistoryTask(
+    task: HistoryTaskMeta | undefined,
+    media: MediaItem | undefined,
+  ): boolean {
+    if (!task?.task) return true;
+    if (task.task === 'edit') return false;
+    if (media && (task.task === 'video') !== (media.kind === 'video')) return false;
+    return true;
+  }
+
   function stepPanelHistory(direction: 'undo' | 'redo'): boolean {
+    if (!settings.task || settings.task === 'edit') return false;
     let history = settingsHistory;
     while (true) {
       const result =
@@ -6318,8 +6349,11 @@
         settingsHistory = history;
         persistMediaSettings(target.id, result.settings);
       } else {
+        if (!canRestoreHistoryTask(result.task, selectedMedia)) return false;
         settingsHistory = history;
-        updateSettings(result.settings, { recordHistory: false });
+        updateSettings(result.task ? { ...result.settings, ...result.task } : result.settings, {
+          recordHistory: false,
+        });
       }
       notePanelStatus(
         $t(direction === 'undo' ? 'app.history.undone' : 'app.history.redone', {
@@ -6341,10 +6375,14 @@
   function updateSettings(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): void {
     if (settingsLocked) return;
     if (!booting) dismissQueueEndSummary();
-    const beforeEnhance =
-      options.recordHistory !== false && !booting && hasEnhanceKeys(patch)
-        ? enhancePart(snapshot.settings)
-        : null;
+    const recordHistory =
+      options.recordHistory !== false &&
+      !booting &&
+      snapshot.settings.task !== 'edit' &&
+      patch.task !== 'edit' &&
+      hasEnhanceKeys(patch);
+    const beforeEnhance = recordHistory ? enhancePart(snapshot.settings) : null;
+    const beforeTask = recordHistory ? historyTaskMeta(snapshot.settings) : undefined;
     const next = { ...snapshot.settings, ...patch };
     // Apply the model/output contract for selectors, saved recipes and launch presets.
     if (
@@ -6367,6 +6405,9 @@
       settingsHistory = pushSettingsHistory(settingsHistory, beforeEnhance, enhancePart(next), {
         scope: { kind: 'shared' },
         label: options.label,
+        beforeTask,
+        afterTask: historyTaskMeta(next),
+        coalesce: options.coalesceHistory,
       });
     }
     if (api.isTauri()) {
@@ -6530,9 +6571,12 @@
         return;
       }
       if (restoring) return;
-      if (settings.target_size) applyEnhance({ target_size: null });
+      const clearedTarget = Boolean(settings.target_size);
+      if (clearedTarget) applyEnhance({ target_size: null });
       const remembered = activeQuality === 'custom' ? settings.selected_model_id : '';
-      setTask(settings.task === 'video' ? 'video' : 'denoise', 'denoise');
+      setTask(settings.task === 'video' ? 'video' : 'denoise', 'denoise', undefined, {
+        coalesceHistory: clearedTarget,
+      });
       upscalerBeforeSameSize = remembered;
       return;
     }
@@ -6542,11 +6586,17 @@
         reportIncompatibleOwnSettings(settings.task === 'video' ? 'video_task' : 'task', open);
         return;
       }
-      if (settings.target_size) applyEnhance({ target_size: null });
-      setTask(settings.task === 'video' ? 'video' : 'upscale', 'upscale', {
-        scale,
-        modelId: upscalerBeforeSameSize,
-      });
+      const clearedTarget = Boolean(settings.target_size);
+      if (clearedTarget) applyEnhance({ target_size: null });
+      setTask(
+        settings.task === 'video' ? 'video' : 'upscale',
+        'upscale',
+        {
+          scale,
+          modelId: upscalerBeforeSameSize,
+        },
+        { coalesceHistory: clearedTarget },
+      );
       return;
     }
     if (settings.output_scale !== scale || settings.target_size) {
@@ -6558,6 +6608,7 @@
     task: TaskKind,
     nextVideoTask?: 'upscale' | 'denoise',
     enlarge?: { scale: number; modelId: string },
+    options: SettingsUpdateOptions = {},
   ): void {
     if (selectedMedia && (task === 'video') !== (selectedMedia.kind === 'video')) return;
     upscalerBeforeSameSize = '';
@@ -6607,22 +6658,28 @@
       : settings.output_scale >= 2
         ? settings.output_scale
         : 4;
-    updateSettings({
-      task,
-      ...(task === 'video' ? { video_task: targetVideoTask } : {}),
-      ...(videoFixes !== settings.fix_stages
-        ? { fix_stages: videoFixes, fixes: videoFixes.map((selection) => selection.fix) }
-        : {}),
-      ...(targetRestoring ? { selected_video_model_id: 'frame_by_frame' } : {}),
-      ...(enlargeCustom || enlargeCatalog ? { quality: 'custom' } : {}),
-      ...(enlargeCatalog ? { halo: enlargeCatalog.recommended_halo } : {}),
-      selected_model_id: keptId,
-      output_scale: targetRestoring
-        ? 1
-        : keptBundle
-          ? Math.min(4, Math.max(1, settings.output_scale))
-          : Math.min(kept?.native_scale ?? 4, Math.max(2, targetScale)),
-    });
+    const prevTop = settingsHistory.past.at(-1);
+    updateSettings(
+      {
+        task,
+        ...(task === 'video' ? { video_task: targetVideoTask } : {}),
+        ...(videoFixes !== settings.fix_stages
+          ? { fix_stages: videoFixes, fixes: videoFixes.map((selection) => selection.fix) }
+          : {}),
+        ...(targetRestoring ? { selected_video_model_id: 'frame_by_frame' } : {}),
+        ...(enlargeCustom || enlargeCatalog ? { quality: 'custom' } : {}),
+        ...(enlargeCatalog ? { halo: enlargeCatalog.recommended_halo } : {}),
+        selected_model_id: keptId,
+        output_scale: targetRestoring
+          ? 1
+          : keptBundle
+            ? Math.min(4, Math.max(1, settings.output_scale))
+            : Math.min(kept?.native_scale ?? 4, Math.max(2, targetScale)),
+      },
+      { recordHistory: options.recordHistory, coalesceHistory: options.coalesceHistory },
+    );
+    const recordedTaskTransition =
+      options.recordHistory !== false && settingsHistory.past.at(-1) !== prevTop;
     termsAccepted = {};
     if (!keptId) {
       const fallbackQuality =
@@ -6638,7 +6695,12 @@
           fixes: videoFixes.map((selection) => selection.fix),
           ...(task === 'video' ? { video_task: targetVideoTask } : {}),
         },
-        { keepVideoEngine: !targetRestoring, keepScale: true },
+        {
+          keepVideoEngine: !targetRestoring,
+          keepScale: true,
+          recordHistory: options.recordHistory,
+          coalesceHistory: recordedTaskTransition,
+        },
       );
     }
   }
@@ -6647,9 +6709,9 @@
     if (!selectedMedia) return;
     if (selectedMedia.kind === 'video' && settings.task !== 'video') {
       if (settings.task) lastImageTask = settings.task;
-      setTask('video');
+      setTask('video', undefined, undefined, { recordHistory: false });
     } else if (selectedMedia.kind === 'image' && (settings.task === 'video' || !settings.task)) {
-      setTask(lastImageTask);
+      setTask(lastImageTask, undefined, undefined, { recordHistory: false });
     }
   }
 
@@ -7402,16 +7464,22 @@
       return;
     }
     // Switching back to Faithful (photo) or Per frame (video): restore the active Preset's classical model.
+    let switchedTask = false;
     if (chosenPhotoModel && settings.output_scale === 1) {
       const open = currentOpenMedia();
       if (open?.own_settings) {
         reportIncompatibleOwnSettings('task', open);
         return;
       }
+      const prevTop = settingsHistory.past.at(-1);
       setTask('denoise');
+      switchedTask = settingsHistory.past.at(-1) !== prevTop;
     }
     sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
-    resolveRecipe({ quality: targetQuality }, { keepScale: true, preserveSize });
+    resolveRecipe(
+      { quality: targetQuality },
+      { keepScale: true, preserveSize, coalesceHistory: switchedTask },
+    );
   }
 
   function selectPrimaryModel(modelId: string): void {
@@ -10678,15 +10746,22 @@
           return;
         }
         const before = enhancePart(snapshot.settings);
+        const beforeTask = historyTaskMeta(snapshot.settings);
         if (offers?.length) await api.useSuggestion(planId, offers);
         else await api.useSuggestion(planId);
         if (api.isTauri()) await refresh();
-        settingsHistory = pushSettingsHistory(
-          settingsHistory,
-          before,
-          enhancePart(snapshot.settings),
-          { scope: { kind: 'shared' } },
-        );
+        if (beforeTask.task !== 'edit' && snapshot.settings.task !== 'edit') {
+          settingsHistory = pushSettingsHistory(
+            settingsHistory,
+            before,
+            enhancePart(snapshot.settings),
+            {
+              scope: { kind: 'shared' },
+              beforeTask,
+              afterTask: historyTaskMeta(snapshot.settings),
+            },
+          );
+        }
       } catch (error) {
         if (errorMessageText(error) === 'The photo or the settings changed.') await refresh();
         throw error;
@@ -10696,14 +10771,21 @@
     },
     undoSuggestion: async () => {
       const before = enhancePart(snapshot.settings);
+      const beforeTask = historyTaskMeta(snapshot.settings);
       await api.undoSuggestion();
       if (api.isTauri()) await refresh();
-      settingsHistory = pushSettingsHistory(
-        settingsHistory,
-        before,
-        enhancePart(snapshot.settings),
-        { scope: { kind: 'shared' } },
-      );
+      if (beforeTask.task !== 'edit' && snapshot.settings.task !== 'edit') {
+        settingsHistory = pushSettingsHistory(
+          settingsHistory,
+          before,
+          enhancePart(snapshot.settings),
+          {
+            scope: { kind: 'shared' },
+            beforeTask,
+            afterTask: historyTaskMeta(snapshot.settings),
+          },
+        );
+      }
     },
     suggestionCost: api.suggestionCost,
     previewSuggestion: (plan, offers) => void previewSuggestion(plan, offers),

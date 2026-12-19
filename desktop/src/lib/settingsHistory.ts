@@ -1,17 +1,31 @@
 import { translate, type Translator } from './i18n';
 import { fixLabel as localizedFixLabel, stepLabel as localizedStepLabel } from './modelCopy';
 import { STEPS } from './steps';
-import type { EnhanceSettings, FixKind, FixStageSelection, StepStageSelection } from './types';
+import type {
+  EnhanceSettings,
+  FixKind,
+  FixStageSelection,
+  StepStageSelection,
+  TaskKind,
+  UiSettings,
+} from './types';
 
 export const HISTORY_LIMIT = 30;
 export const COALESCE_MS = 500;
 
 export type SettingsScope = { kind: 'shared' } | { kind: 'item'; mediaId: string };
 
+export interface HistoryTaskMeta {
+  task?: TaskKind;
+  video_task?: UiSettings['video_task'];
+}
+
 export interface SettingsHistoryEntry {
   scope: SettingsScope;
   before: EnhanceSettings;
   after: EnhanceSettings;
+  beforeTask?: HistoryTaskMeta;
+  afterTask?: HistoryTaskMeta;
   at: number;
   label?: string;
 }
@@ -25,6 +39,7 @@ export interface HistoryStepResult {
   history: SettingsHistory;
   scope: SettingsScope;
   settings: EnhanceSettings;
+  task?: HistoryTaskMeta;
   label: string;
 }
 
@@ -32,6 +47,9 @@ export interface PushOptions {
   scope?: SettingsScope;
   now?: number;
   label?: string;
+  beforeTask?: HistoryTaskMeta;
+  afterTask?: HistoryTaskMeta;
+  coalesce?: boolean;
 }
 
 function historyFixLabel(fix: string, tr: Translator): string {
@@ -80,6 +98,18 @@ function normalizeEnhance(settings: EnhanceSettings): EnhanceSettings {
     normalized.primary_params = structuredClone(settings.primary_params);
   }
   return normalized;
+}
+
+function normalizeTaskMeta(meta: HistoryTaskMeta | undefined): HistoryTaskMeta | undefined {
+  if (!meta) return undefined;
+  const normalized: HistoryTaskMeta = {};
+  if (meta.task !== undefined) normalized.task = meta.task;
+  if (meta.video_task !== undefined) normalized.video_task = meta.video_task;
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+function taskMetaEquals(a: HistoryTaskMeta | undefined, b: HistoryTaskMeta | undefined): boolean {
+  return canonical(normalizeTaskMeta(a) ?? null) === canonical(normalizeTaskMeta(b) ?? null);
 }
 
 export function enhanceEquals(a: EnhanceSettings, b: EnhanceSettings): boolean {
@@ -237,11 +267,15 @@ export function push(
   options: PushOptions = {},
 ): SettingsHistory {
   const scope: SettingsScope = options.scope ?? { kind: 'shared' };
+  const isShared = scope.kind === 'shared';
   const now = options.now ?? Date.now();
   const label = options.label;
   const cleanBefore = normalizeEnhance(before);
   const cleanAfter = normalizeEnhance(after);
-  if (enhanceEquals(cleanBefore, cleanAfter)) return history;
+  const cleanBeforeTask = isShared ? normalizeTaskMeta(options.beforeTask) : undefined;
+  const cleanAfterTask = isShared ? normalizeTaskMeta(options.afterTask) : undefined;
+  const hasTaskChange = isShared && !taskMetaEquals(cleanBeforeTask, cleanAfterTask);
+  if (enhanceEquals(cleanBefore, cleanAfter) && !hasTaskChange) return history;
 
   const top = history.past.at(-1);
   if (
@@ -249,16 +283,35 @@ export function push(
     sameScope(top.scope, scope) &&
     now - top.at <= COALESCE_MS &&
     top.label === label &&
-    analyzeChange(top.before, top.after).signature ===
-      analyzeChange(cleanBefore, cleanAfter).signature
+    (options.coalesce === true ||
+      analyzeChange(top.before, top.after).signature ===
+        analyzeChange(cleanBefore, cleanAfter).signature)
   ) {
-    if (enhanceEquals(top.before, cleanAfter)) {
+    const topBeforeTask = isShared ? normalizeTaskMeta(top.beforeTask) : undefined;
+    const topAfterTask = isShared ? normalizeTaskMeta(top.afterTask) : undefined;
+    const hasTopTask = Boolean(topBeforeTask || topAfterTask);
+    const mergedBeforeTask = hasTopTask ? topBeforeTask : cleanBeforeTask;
+    const mergedAfterTask = hasTopTask ? (cleanAfterTask ?? topAfterTask) : cleanAfterTask;
+    const keepTaskMeta =
+      isShared &&
+      Boolean(mergedBeforeTask || mergedAfterTask) &&
+      !taskMetaEquals(mergedBeforeTask, mergedAfterTask);
+
+    if (enhanceEquals(top.before, cleanAfter) && !keepTaskMeta) {
       return { past: history.past.slice(0, -1), future: [] };
     }
     const updated: SettingsHistoryEntry = {
-      ...top,
+      scope: top.scope,
+      before: normalizeEnhance(top.before),
       after: cleanAfter,
+      ...(keepTaskMeta
+        ? {
+            ...(mergedBeforeTask ? { beforeTask: mergedBeforeTask } : {}),
+            ...(mergedAfterTask ? { afterTask: mergedAfterTask } : {}),
+          }
+        : {}),
       at: now,
+      ...(top.label ? { label: top.label } : {}),
     };
     return {
       past: [...history.past.slice(0, -1), updated],
@@ -270,6 +323,12 @@ export function push(
     scope,
     before: cleanBefore,
     after: cleanAfter,
+    ...(hasTaskChange
+      ? {
+          ...(cleanBeforeTask ? { beforeTask: cleanBeforeTask } : {}),
+          ...(cleanAfterTask ? { afterTask: cleanAfterTask } : {}),
+        }
+      : {}),
     at: now,
     ...(label ? { label } : {}),
   };
@@ -287,6 +346,7 @@ export function undo(
 ): HistoryStepResult | null {
   if (history.past.length === 0) return null;
   const entry = history.past[history.past.length - 1];
+  const task = entry.scope.kind === 'shared' ? normalizeTaskMeta(entry.beforeTask) : undefined;
   return {
     history: {
       past: history.past.slice(0, -1),
@@ -294,6 +354,7 @@ export function undo(
     },
     scope: entry.scope,
     settings: normalizeEnhance(entry.before),
+    ...(task ? { task } : {}),
     label: entry.label ?? describeChange(entry.before, entry.after, tr),
   };
 }
@@ -304,6 +365,7 @@ export function redo(
 ): HistoryStepResult | null {
   if (history.future.length === 0) return null;
   const [entry, ...rest] = history.future;
+  const task = entry.scope.kind === 'shared' ? normalizeTaskMeta(entry.afterTask) : undefined;
   return {
     history: {
       past: [...history.past, entry],
@@ -311,6 +373,7 @@ export function redo(
     },
     scope: entry.scope,
     settings: normalizeEnhance(entry.after),
+    ...(task ? { task } : {}),
     label: entry.label ?? describeChange(entry.before, entry.after, tr),
   };
 }
