@@ -1254,6 +1254,7 @@
   "estimate.time.anchorTitle": "[Ëšţïɱåţëð ƒŕöɱ ĥöŵ ƒåšţ {{model}} ŕåñ ĥëŕë. ~åëïöü~åëïö]",
   "estimate.time.anchorTitleDate": "[Ëšţïɱåţëð ƒŕöɱ ĥöŵ ƒåšţ {{model}} ŕåñ ĥëŕë öñ {{date}}. ~åëïöü~åëïöü]",
   "estimate.time.anotherModel": "[åñöţĥëŕ ɱöðëĺ ~åëï]",
+  "estimate.time.archTitle": "[Ëšţïɱåţëð ƒŕöɱ šþëëð ţëšţš öƒ šïɱïĺåŕ ɱöðëĺš öñ ţĥïš çöɱþüţëŕ. ~åëïöü~åëïöü~åëïöü~åë]",
   "estimate.time.forCount": "[{{duration}} ƒöŕ {{count}} {{kind}} ~]",
   "estimate.time.fromYourJobs": "[ƒŕöɱ ÿöüŕ ĵöƀš ~åëï]",
   "estimate.time.jobsTitle": "[Ƒŕöɱ ÿöüŕ öŵñ ĵöƀš öñ {{device}}. ~åëïöü~]",

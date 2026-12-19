@@ -49,7 +49,7 @@
     AppSnapshot,
     BenchmarkPlanAnswer,
     BenchmarkSpeedRow,
-    LeaderboardModelSpeed,
+    LeaderboardArchSpeed,
     WorkerEnvelope,
     BenchmarkRender,
     BenchmarkModelSpeedEvent,
@@ -80,7 +80,7 @@
   export let onPlan: () => Promise<BenchmarkPlanAnswer | null> = api.benchmarkPlan;
   export let onRows: () => Promise<BenchmarkSpeedRow[]> = api.benchmarkSpeedRows;
   export let onForget: () => Promise<void> = api.forgetSpeeds;
-  export let onShareSpeeds: (completedAt: number) => Promise<LeaderboardModelSpeed[]> =
+  export let onShareSpeeds: (completedAt: number) => Promise<LeaderboardArchSpeed[]> =
     api.benchmarkShareModelSpeeds;
   export let initialCommunityEntries: unknown = undefined;
   export let onRun: () => Promise<void> | void = () => {};
@@ -103,7 +103,7 @@
   $: if (running || speedRows.some((row) => row.estimate)) hasShownSpeeds = true;
   let modelSpeeds = true;
   let kandinsky = false;
-  let shareSpeeds: LeaderboardModelSpeed[] | undefined;
+  let shareSpeeds: LeaderboardArchSpeed[] | undefined;
   let shareLoading = false;
   let shareRequest = 0;
   let sharePreparedAt: number | null = null;

@@ -1254,6 +1254,7 @@
   "estimate.time.anchorTitle": "Estimated from how fast {{model}} ran here.",
   "estimate.time.anchorTitleDate": "Estimated from how fast {{model}} ran here on {{date}}.",
   "estimate.time.anotherModel": "another model",
+  "estimate.time.archTitle": "Estimated from speed tests of similar models on this computer.",
   "estimate.time.forCount": "{{duration}} for {{count}} {{kind}}",
   "estimate.time.fromYourJobs": "from your jobs",
   "estimate.time.jobsTitle": "From your own jobs on {{device}}.",

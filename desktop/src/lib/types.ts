@@ -1367,6 +1367,9 @@ export interface BenchmarkDeviceResult {
   status?: string;
   status_note?: string | null;
   recommended?: boolean;
+  /** Benchmark v4: the device's index among devices of its type, and the part's score. */
+  device_slot?: number | null;
+  part_score?: number | null;
   scenes: BenchmarkSceneResult[];
 }
 
@@ -1431,6 +1434,16 @@ export interface LeaderboardModelSpeed {
   cv_percent: number;
 }
 
+/** Benchmark v4: one row of the unscored architecture sweep as it is uploaded. */
+export interface LeaderboardArchSpeed {
+  profile_id: string;
+  device_type: string;
+  precision: string;
+  unit: 'out_mp' | 'run' | 'tile1024' | 'frame';
+  seconds: number;
+  cv_percent: number;
+}
+
 export interface BenchmarkPlanAnswer {
   score: Estimate;
   model_speeds: { models: number; estimate: Estimate };
@@ -1446,6 +1459,8 @@ export interface BenchmarkSpeedRow {
   device_name: string;
   estimate: Estimate | null;
   state: 'idle' | 'waiting' | 'running' | 'measured' | 'skipped' | 'rejected';
+  /** False for a catalog model that is not downloaded (benchmark v4 lists those too). */
+  installed?: boolean;
 }
 
 export interface BenchmarkResult {
@@ -1487,6 +1502,15 @@ export interface BenchmarkResult {
   missing_presets?: MissingPresetModel[];
   completed_at_unix?: number;
   benchmarked_models?: BenchmarkedModelSummary[];
+  /** Benchmark v4: "ok" when the workload files and the CPU output matched the frozen ones. */
+  workload_check?: string | null;
+  scores?: {
+    overall: number | null;
+    cpu: number | null;
+    gpu: number | null;
+    npu: number | null;
+  } | null;
+  sweep_revision?: number | null;
 }
 
 export interface VideoComparisonProgress {
@@ -1846,7 +1870,8 @@ export interface ComparisonPair {
   showing: ComparisonSlot;
   against: ComparisonSlot;
 }
-export type EstimateSource = 'job' | 'probe' | 'benchmark' | 'anchor' | 'shared' | 'catalog';
+export type EstimateSource =
+  'job' | 'probe' | 'benchmark' | 'arch' | 'anchor' | 'shared' | 'catalog';
 
 export interface EstimatePart {
   model_id: string;

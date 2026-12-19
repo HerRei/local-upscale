@@ -114,6 +114,10 @@ pub struct CatalogModel {
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_path: Option<String>,
+    #[serde(default)]
+    pub bench_profile: String,
+    #[serde(default)]
+    pub bench_profile_digest: String,
 }
 
 impl CatalogModel {
@@ -1931,7 +1935,23 @@ pub struct BenchmarkDeviceResult {
     pub status_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_slot: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_score: Option<u32>,
     pub scenes: Vec<BenchmarkSceneResult>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BenchmarkScores {
+    #[serde(default)]
+    pub overall: Option<u32>,
+    #[serde(default)]
+    pub cpu: Option<u32>,
+    #[serde(default)]
+    pub gpu: Option<u32>,
+    #[serde(default)]
+    pub npu: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2041,6 +2061,15 @@ pub struct BenchmarkResult {
     pub benchmarked_models: Vec<BenchmarkedModelSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_speeds: Vec<crate::speeds::ModelSpeedMeasurement>,
+    // ---- LocalSR Benchmark v4 (localsr-benchmark-v4) ----
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores: Option<BenchmarkScores>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_revision: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub golden_delta: Option<BTreeMap<String, f64>>,
 }
 
 impl BenchmarkResult {
@@ -2052,9 +2081,13 @@ impl BenchmarkResult {
         self.workload_version.starts_with("localsr-benchmark-v3")
     }
 
+    pub fn is_v4(&self) -> bool {
+        self.workload_version.starts_with("localsr-benchmark-v4")
+    }
+
     pub fn retain_device_scores(&mut self, previous: Option<&Self>, completed_at: u64) {
         self.completed_at_unix = completed_at;
-        if self.is_v3() {
+        if self.is_v3() || self.is_v4() {
             for device in &mut self.device_results {
                 device.completed_at_unix = completed_at;
             }
@@ -3033,5 +3066,105 @@ mod tests {
         });
         let settings: UiSettings = serde_json::from_value(legacy).unwrap();
         assert_eq!(settings.appearance, "dark");
+    }
+
+    #[test]
+    fn bench_v4_result_survives_save_load_and_retains_all_part_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let devices = serde_json::json!([
+            {
+                "device": "mps",
+                "device_type": "mps",
+                "device_name": "Apple M1 Pro GPU",
+                "device_slot": 0,
+                "preset": "quick",
+                "model_id": "bench_v4_pulse_64x8",
+                "thermal_state": "nominal",
+                "warmup_iterations": 2,
+                "stable": true,
+                "cv_percent": 0.88,
+                "score": 1.67,
+                "part_score": 601,
+                "seconds_per_input_mp": 0.598,
+                "matched_cpu": true,
+                "psnr_db": 104.37,
+                "status": "ok",
+                "recommended": true,
+                "scenes": []
+            },
+            {
+                "device": "mps",
+                "device_type": "mps",
+                "device_name": "Apple M1 Pro GPU",
+                "device_slot": 0,
+                "preset": "best",
+                "model_id": "bench_v4_realplksr_64x28",
+                "thermal_state": "nominal",
+                "warmup_iterations": 2,
+                "stable": true,
+                "cv_percent": 0.31,
+                "score": 0.13,
+                "part_score": 1003,
+                "seconds_per_input_mp": 7.683,
+                "matched_cpu": true,
+                "psnr_db": 99.12,
+                "status": "ok",
+                "recommended": true,
+                "scenes": []
+            }
+        ]);
+        let mut raw = serde_json::json!({
+            "workload_version": "localsr-benchmark-v4",
+            "workload_check": "ok",
+            "golden_delta": {"quick": 0.012, "best": 0.034, "cleanup": 0.0},
+            "scores": {"overall": 1003, "cpu": 153, "gpu": 779, "npu": 1003},
+            "sweep_revision": 1,
+            "backend": "mps",
+            "device": "mps",
+            "model_id": "bench_v4_pulse_64x8",
+            "model_name": "Light upscaler (PULSE)",
+            "scale": 4,
+            "input_width": 256,
+            "input_height": 256,
+            "warmup_count": 2,
+            "measured_frame_count": 12,
+            "median_inference_ms": 100.0,
+            "p95_inference_ms": 105.0,
+            "end_to_end_fps": 10.0,
+            "processed_megapixels_per_second": 0.65,
+            "total_elapsed_seconds": 210.5,
+            "peak_memory_bytes": 1024,
+            "score": 1003.0,
+            "recommended_device": "mps",
+            "recommended_device_name": "Apple M1 Pro GPU",
+            "recommended_device_seconds_per_input_mp": 2.14
+        });
+        raw["device_results"] = devices;
+        let mut result: BenchmarkResult = serde_json::from_value(raw).unwrap();
+        assert!(result.is_v4());
+        assert!(!result.is_v3());
+        assert!(!result.is_v2());
+        result.retain_device_scores(None, 7777);
+        assert_eq!(result.device_history.len(), 2);
+        assert_eq!(result.device_history[0].completed_at_unix, 7777);
+        assert_eq!(result.device_history[1].completed_at_unix, 7777);
+
+        crate::settings::save_benchmark(&paths, &result).unwrap();
+        let loaded = crate::settings::load_benchmark(&paths).unwrap();
+        let json = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(json["workload_check"], "ok");
+        assert_eq!(json["sweep_revision"], 1);
+        assert_eq!(
+            json["scores"],
+            serde_json::json!({"overall": 1003, "cpu": 153, "gpu": 779, "npu": 1003})
+        );
+        assert_eq!(
+            json["golden_delta"],
+            serde_json::json!({"quick": 0.012, "best": 0.034, "cleanup": 0.0})
+        );
+        assert_eq!(json["device_results"][0]["device_slot"], 0);
+        assert_eq!(json["device_results"][0]["part_score"], 601);
+        assert_eq!(json["device_results"][1]["part_score"], 1003);
     }
 }

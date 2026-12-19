@@ -18124,8 +18124,17 @@ fn apxh_10_benchmark_lists_only_eligible_neural_engine_routes() {
     .unwrap();
     assert_eq!(plan["model_speeds"]["models"], 3);
     assert_eq!(plan["model_speeds"]["estimate"]["seconds"], 28.0);
-    assert_eq!(rows.as_array().unwrap().len(), 1);
-    assert_eq!(rows[0]["model_id"], "span_photo_x4");
+    let rows = rows.as_array().unwrap();
+    assert!(!rows.iter().any(|r| r["model_id"] == "fbcnn_color"));
+    assert!(!rows
+        .iter()
+        .any(|r| r["model_id"] == "realplksr_nomoswebphoto_x4"));
+    let installed: Vec<_> = rows
+        .iter()
+        .filter(|r| r["installed"] == true)
+        .map(|r| r["model_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(installed, vec!["span_photo_x4"]);
 }
 
 #[test]
@@ -18335,4 +18344,82 @@ fn open_bug_report_opens_normalized_url_without_tabs_or_newlines() {
         .is_err());
         assert!(!called, "invalid URL should never be opened: {invalid}");
     }
+}
+
+#[test]
+fn bench_v4_start_request_and_no_installed_model_required() {
+    let (_directory, state, pipe) = host_probe_state();
+    // Ensure NO model is installed.
+    for model in &mut lock(&state.catalog).unwrap().models {
+        model.installed = false;
+        model.installed_path = None;
+    }
+    let v4_engine = crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: vec!["benchmark_v1".into(), "benchmark_v4".into()],
+        model_formats: vec![],
+        video_engines: vec![],
+    };
+    assert_eq!(benchmark_workload(Some(&v4_engine)).unwrap(), "v4");
+    let v4_only_engine = crate::types::EngineInfo {
+        features: vec!["benchmark_v4".into()],
+        ..v4_engine.clone()
+    };
+    assert_eq!(benchmark_workload(Some(&v4_only_engine)).unwrap(), "v4");
+
+    *lock(&state.engine).unwrap() = Some(v4_engine);
+    start_benchmark_checked(&state, StartBenchmarkInput::default()).unwrap();
+    let raw = pipe.try_recv().unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(sent["type"], "benchmark_request");
+    assert_eq!(sent["data"]["workload"], "v4");
+    assert_eq!(sent["data"]["estimate_all"], true);
+    assert_eq!(sent["data"]["model_id"], "bench_v4_pulse_64x8");
+    assert_eq!(sent["data"]["model_name"], "LocalSR Benchmark v4");
+    assert_eq!(sent["data"]["device"], "cpu");
+    assert!(sent["data"]["model_path"]
+        .as_str()
+        .is_some_and(|p| !p.is_empty()));
+    assert!(sent["data"].get("models").is_none());
+    assert!(sent["data"].get("include_kandinsky").is_none());
+    assert!(sent["data"].get("skip_model_speeds").is_none());
+
+    // Finish active job and test estimate_all: false.
+    lock(&state.runtime).unwrap().take_active_job();
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    start_benchmark_checked(
+        &state,
+        StartBenchmarkInput {
+            device: None,
+            model_speeds: Some(false),
+            kandinsky: Some(true),
+        },
+    )
+    .unwrap();
+    let raw = pipe.try_recv().unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(sent["data"]["workload"], "v4");
+    assert_eq!(sent["data"]["estimate_all"], false);
+    assert!(sent["data"].get("include_kandinsky").is_none());
+
+    // An engine with only benchmark_v1 keeps v3 and requires an installed preset model.
+    lock(&state.runtime).unwrap().take_active_job();
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0.7.0".into(),
+        features: vec!["benchmark_v1".into()],
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    assert_eq!(
+        benchmark_workload(lock(&state.engine).unwrap().as_ref()).unwrap(),
+        "v3"
+    );
+    assert!(start_benchmark_checked(&state, StartBenchmarkInput::default()).is_err());
 }

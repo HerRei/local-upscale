@@ -107,6 +107,12 @@ describe('timeText', () => {
       'measured 12 December',
     );
   });
+  it('labels a time from the benchmark model-type tests as an estimate', () => {
+    const at = new Date('2026-12-12T10:00:00').getTime() / 1000;
+    const text = timeText(estimate({ source: 'arch', measured_at: at }), { form: 'cell' });
+    expect(text.label).toBe('estimate');
+    expect(text.title).toBe('Estimated from speed tests of similar models on this computer.');
+  });
   it('describes mixed sources and does not require optional fields', () => {
     const part = {
       model_id: 'Photo M',

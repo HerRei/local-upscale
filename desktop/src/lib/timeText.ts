@@ -35,6 +35,9 @@ const ESTIMATE_SOURCE_RANK: Record<Estimate['source'], number> = {
   job: 0,
   probe: 1,
   benchmark: 1,
+  // A speed test of a similar model on this computer: weaker than a measured model, stronger
+  // than an anchor scaled from another model's speed.
+  arch: 1.5,
   anchor: 2,
   shared: 3,
   catalog: 4,
@@ -208,6 +211,9 @@ export function timeText(
         : rawImprove;
       title += ` ${tr('estimate.time.roughImproveSuffix', { time: improveTime })}`;
     }
+  } else if (estimate.source === 'arch') {
+    label = tr('modelLibrary.time.cell.estimate');
+    title = tr('estimate.time.archTitle');
   } else if (estimate.source === 'anchor') {
     label = tr('modelLibrary.time.cell.estimate');
     const anchorModel = weakest?.anchor_model_id
@@ -251,7 +257,7 @@ export function timeText(
       const basis =
         part.source === 'catalog'
           ? tr('modelLibrary.time.cell.roughEstimate')
-          : part.source === 'anchor' || part.source === 'shared'
+          : part.source === 'anchor' || part.source === 'shared' || part.source === 'arch'
             ? tr('modelLibrary.time.cell.estimate')
             : day
               ? tr('estimate.time.measuredDate', { date: day })
