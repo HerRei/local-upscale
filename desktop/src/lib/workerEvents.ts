@@ -394,6 +394,36 @@ function framesNameTheStatus(runtime: RuntimeStatus): boolean {
   return runtime.status_title !== deflickeringTitle() && runtime.status_title !== 'De-flickering';
 }
 
+/**
+ * The position in `job_steps` of the stage a message reports, when the steps describe
+ * the stages the engine runs. Mirrors `job_step_index` in `desktop/src-tauri/src/worker.rs`:
+ * steps with `skipped_before_start` were never sent to the engine and are skipped when
+ * mapping `stage_index`.
+ */
+function jobStepIndex(runtime: RuntimeStatus, data: Record<string, unknown>): number | null {
+  const count = data.stage_count;
+  const index = data.stage_index;
+  const jobId = typeof data.job_id === 'string' ? data.job_id : '';
+  if (
+    typeof count !== 'number' ||
+    !Number.isInteger(count) ||
+    count <= 0 ||
+    typeof index !== 'number' ||
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= count ||
+    runtime.active_job_id !== jobId
+  ) {
+    return null;
+  }
+  const activeIndices: number[] = [];
+  for (const [i, step] of (runtime.job_steps ?? []).entries()) {
+    if (!step.skipped_before_start) activeIndices.push(i);
+  }
+  if (activeIndices.length !== count) return null;
+  return activeIndices[index] ?? null;
+}
+
 function previewUrlFromData(data: Record<string, unknown>): string {
   if (typeof data.preview_url === 'string' && data.preview_url) return data.preview_url;
   return typeof data.jpeg_base64 === 'string' && data.jpeg_base64
@@ -528,9 +558,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
     case 'stage_started': {
       const jobId = String(data.job_id ?? '');
       if (next.runtime.active_job_id && jobId && jobId !== next.runtime.active_job_id) break;
-      const index = Number(data.stage_index ?? 0);
+      const stageIndex = Number(data.stage_index ?? 0);
       const count = Number(data.stage_count ?? 1);
-      if (next.runtime.job_steps?.length && index >= 0 && index < next.runtime.job_steps.length) {
+      const index = jobStepIndex(next.runtime, data);
+      if (index !== null && next.runtime.job_steps) {
         next.runtime.job_steps = next.runtime.job_steps.map((step, i) => {
           if (i < index && (step.state === 'waiting' || step.state === 'running')) {
             return { ...step, state: 'done' };
@@ -541,7 +572,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
           return step;
         });
       }
-      const step = next.runtime.job_steps?.[index];
+      const step = index !== null ? next.runtime.job_steps?.[index] : undefined;
       const kind = String(step?.kind || data.step || data.stage_kind || '');
       const fix = String(step?.fix || data.fix || '');
       const activeJob = next.jobs.find((job) => job.id === (jobId || next.runtime.active_job_id));
@@ -564,7 +595,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       }
       next.runtime.status_title =
         count > 1
-          ? translate('worker.detail.stepTitle', { step: index + 1, total: count, name })
+          ? translate('worker.detail.stepTitle', { step: stageIndex + 1, total: count, name })
           : kind === 'edit'
             ? translate('native.tray.action.editing')
             : translate('native.tray.action.enhancing');
@@ -576,15 +607,15 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
     case 'stage_completed': {
       const jobId = String(data.job_id ?? '');
       if (next.runtime.active_job_id && jobId && jobId !== next.runtime.active_job_id) break;
-      const index = Number(data.stage_index ?? 0);
-      if (next.runtime.job_steps?.length && index >= 0 && index < next.runtime.job_steps.length) {
+      const index = jobStepIndex(next.runtime, data);
+      if (index !== null && next.runtime.job_steps) {
         next.runtime.job_steps = next.runtime.job_steps.map((step, i) =>
           i === index && (step.state === 'waiting' || step.state === 'running')
             ? { ...step, state: 'done' }
             : step,
         );
       }
-      const step = next.runtime.job_steps?.[index];
+      const step = index !== null ? next.runtime.job_steps?.[index] : undefined;
       const kind = String(step?.kind || data.step || data.stage_kind || '');
       const fix = String(step?.fix || data.fix || '');
       const activeJob = next.jobs.find((job) => job.id === (jobId || next.runtime.active_job_id));
@@ -598,8 +629,8 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
     case 'stage_result': {
       const jobId = String(data.job_id ?? '');
       if (next.runtime.active_job_id && jobId && jobId !== next.runtime.active_job_id) break;
-      const index = Number(data.stage_index ?? -1);
-      if (next.runtime.job_steps?.length && index >= 0 && index < next.runtime.job_steps.length) {
+      const index = jobStepIndex(next.runtime, data);
+      if (index !== null && next.runtime.job_steps) {
         const skipped = Boolean(data.skipped);
         const note = typeof data.note === 'string' ? data.note : '';
         const previewUrl = skipped ? '' : previewUrlFromData(data);

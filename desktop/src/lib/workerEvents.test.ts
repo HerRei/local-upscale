@@ -1571,6 +1571,254 @@ describe('structural sharing', () => {
     expect(snapshot.runtime.job_steps).toEqual([]);
   });
 
+  it('maps stage_started, stage_result, and stage_completed over dispatched stages when Repair was skipped before start', () => {
+    let snapshot = demoSnapshot();
+    snapshot.settings = { ...snapshot.settings, task: 'upscale', output_scale: 4 };
+    snapshot.runtime.active_job_id = 'job-skip-repair';
+    snapshot.runtime.job_steps = [
+      {
+        kind: 'repair',
+        fix: '',
+        model_id: '',
+        state: 'skipped',
+        note: 'No marks painted on this photo.',
+        preview_url: '',
+        kept: false,
+        skipped_before_start: true,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ];
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-skip-repair',
+        stage_index: 0,
+        stage_count: 1,
+        stage_kind: 'upscale',
+        step: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0]).toMatchObject({
+      kind: 'repair',
+      state: 'skipped',
+      note: 'No marks painted on this photo.',
+      preview_url: '',
+      kept: false,
+      skipped_before_start: true,
+    });
+    expect(snapshot.runtime.job_steps?.[1].state).toBe('running');
+    expect(snapshot.runtime.status_title).toBe('Enhancing');
+    expect(snapshot.runtime.status_detail).toBe('Preparing SPAN ×4 NomosUni.');
+
+    const stepUrl = 'asset://localhost/%2Fcache%2Fpreviews%2Fupscale.jpg';
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_result',
+      data: {
+        job_id: 'job-skip-repair',
+        stage_index: 0,
+        stage_count: 1,
+        step: 'upscale',
+        fix: '',
+        skipped: false,
+        note: 'Upscaled cleanly.',
+        preview_url: stepUrl,
+        image_path: '/work/steps/job-skip-repair/0.png',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0]).toMatchObject({
+      kind: 'repair',
+      state: 'skipped',
+      note: 'No marks painted on this photo.',
+      preview_url: '',
+      kept: false,
+      skipped_before_start: true,
+    });
+    expect(snapshot.runtime.job_steps?.[1]).toMatchObject({
+      kind: 'upscale',
+      state: 'done',
+      note: 'Upscaled cleanly.',
+      preview_url: stepUrl,
+      kept: true,
+    });
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_completed',
+      data: {
+        job_id: 'job-skip-repair',
+        stage_index: 0,
+        stage_count: 1,
+        stage_kind: 'upscale',
+        step: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0]).toMatchObject({
+      kind: 'repair',
+      state: 'skipped',
+      note: 'No marks painted on this photo.',
+      preview_url: '',
+      kept: false,
+      skipped_before_start: true,
+    });
+    expect(snapshot.runtime.job_steps?.[1].state).toBe('done');
+    expect(snapshot.runtime.status_detail).toBe('Upscale 4× done.');
+  });
+
+  it('preserves worker ordinals across a multi-stage job with a skipped_before_start step and rejects invalid indices', () => {
+    let snapshot = demoSnapshot();
+    snapshot.settings = { ...snapshot.settings, task: 'upscale', output_scale: 4 };
+    snapshot.runtime.active_job_id = 'job-skip-multi';
+    snapshot.runtime.job_steps = [
+      {
+        kind: 'repair',
+        fix: '',
+        model_id: '',
+        state: 'skipped',
+        note: 'No marks painted on this photo.',
+        preview_url: '',
+        kept: false,
+        skipped_before_start: true,
+      },
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'denoise_realplksr_1x',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ];
+
+    const invalidPayloads: Array<{ type: string; data: Record<string, unknown> }> = [
+      {
+        type: 'stage_started',
+        data: { job_id: 'job-skip-multi', stage_index: -1, stage_count: 2, stage_kind: 'restore' },
+      },
+      {
+        type: 'stage_started',
+        data: { job_id: 'job-skip-multi', stage_index: 2, stage_count: 2, stage_kind: 'upscale' },
+      },
+      {
+        type: 'stage_started',
+        data: { job_id: 'job-skip-multi', stage_index: 0.5, stage_count: 2, stage_kind: 'restore' },
+      },
+      {
+        type: 'stage_started',
+        data: { job_id: 'job-skip-multi', stage_index: 0, stage_count: 3, stage_kind: 'restore' },
+      },
+      {
+        type: 'stage_started',
+        data: { stage_index: 0, stage_count: 2, stage_kind: 'restore' },
+      },
+      {
+        type: 'stage_completed',
+        data: { job_id: 'job-skip-multi', stage_index: 2, stage_count: 2, stage_kind: 'upscale' },
+      },
+      {
+        type: 'stage_result',
+        data: {
+          job_id: 'job-skip-multi',
+          stage_index: 0,
+          stage_count: 3,
+          skipped: false,
+          note: 'wrong count',
+          image_path: '/bad.png',
+        },
+      },
+      {
+        type: 'stage_result',
+        data: {
+          job_id: 'job-skip-multi',
+          stage_index: -1,
+          stage_count: 2,
+          skipped: false,
+          note: 'negative',
+          image_path: '/bad.png',
+        },
+      },
+    ];
+    for (const bad of invalidPayloads) {
+      const after = applyWorkerEnvelope(snapshot, bad);
+      expect(after.runtime.job_steps, JSON.stringify(bad)).toEqual(snapshot.runtime.job_steps);
+    }
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-skip-multi',
+        stage_index: 0,
+        stage_count: 2,
+        stage_kind: 'restore',
+        step: 'restore',
+        fix: 'noise',
+        model_id: 'denoise_realplksr_1x',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.map((s) => s.state)).toEqual([
+      'skipped',
+      'running',
+      'waiting',
+    ]);
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 2 · Noise');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'progress',
+      data: { job_id: 'job-skip-multi', percentage: 50, completed_tiles: 2, total_tiles: 4 },
+    });
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 2 · Noise');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_completed',
+      data: {
+        job_id: 'job-skip-multi',
+        stage_index: 0,
+        stage_count: 2,
+        stage_kind: 'restore',
+        step: 'restore',
+        fix: 'noise',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.map((s) => s.state)).toEqual(['skipped', 'done', 'waiting']);
+    expect(snapshot.runtime.status_detail).toBe('Noise done.');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-skip-multi',
+        stage_index: 1,
+        stage_count: 2,
+        stage_kind: 'upscale',
+        step: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.map((s) => s.state)).toEqual(['skipped', 'done', 'running']);
+    expect(snapshot.runtime.status_title).toBe('Step 2 of 2 · Upscale 4×');
+  });
+
   it('ignores late progress and terminal envelopes for a previous job_id while another job is active', () => {
     let snapshot = demoSnapshot();
     snapshot = applyWorkerEnvelope(snapshot, {
