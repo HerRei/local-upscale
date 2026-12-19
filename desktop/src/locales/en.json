@@ -170,6 +170,7 @@
   "app.status.stepSkipped": "Step {{step}} of {{total}} · {{name}} skipped",
   "app.status.stoppedSummary": "Stopped. {{finished}} of {{total}} finished.",
   "app.status.stoppedSummaryKept": "Stopped. {{finished}} of {{total}} finished, {{kept}} kept unfinished.",
+  "app.stop.endedBeforeStop": "The run for {{name}} ended before it could be stopped.",
   "app.stop.nothingBeforeMain": "Nothing can be kept before the main model starts.",
   "app.stop.savingFinishedPart": "Finishing the current step and saving the finished part…",
   "app.stop.stoppingPhotos": "Stopping {{count}} photos; waiting for the engine.",

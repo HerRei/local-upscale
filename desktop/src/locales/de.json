@@ -170,6 +170,7 @@
   "app.status.stepSkipped": "Schritt {{step}} von {{total}} · {{name}} übersprungen",
   "app.status.stoppedSummary": "Gestoppt. {{finished}} von {{total}} fertig.",
   "app.status.stoppedSummaryKept": "Gestoppt. {{finished}} von {{total}} fertig, {{kept}} unvollständig behalten.",
+  "app.stop.endedBeforeStop": "Die Verarbeitung von {{name}} war bereits beendet, bevor sie gestoppt werden konnte.",
   "app.stop.nothingBeforeMain": "Vor dem Start des Hauptmodells kann nichts behalten werden.",
   "app.stop.savingFinishedPart": "Aktueller Schritt wird abgeschlossen, fertiger Teil wird gespeichert …",
   "app.stop.stoppingPhotos": "{{count}} Fotos werden gestoppt; warten auf die Engine.",
