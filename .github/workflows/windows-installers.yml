@@ -277,7 +277,7 @@ jobs:
             $older = "$env:LSR\older-installers"
             New-Item -ItemType Directory -Force -Path $older | Out-Null
             $installers = @{}
-            foreach ($tag in @("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta")) {
+            foreach ($tag in @("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta", "v0.7.4-beta")) {
               $name = "LocalSR-$tag-${{ matrix.suffix }}"
               gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $older --clobber
               if ($LASTEXITCODE -ne 0) { throw "Could not download $name" }
@@ -293,6 +293,9 @@ jobs:
             python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
               --update-from $installers["v0.7.1-beta"]
             if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.1 does not uninstall cleanly" }
+            python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
+              --update-from $installers["v0.7.4-beta"]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.4 does not uninstall cleanly" }
           }
 
       # The smoke test above runs as the runner's administrator. "Just me" must also install
