@@ -73,6 +73,8 @@ export interface BuildStartInputOptions {
   steps?: readonly StepDefinition[];
   /** Run only this part of the one video (the section preview); Start sends none. */
   videoRange?: VideoRange | null;
+  /** Keep the user's chosen output format/depth unpromoted so batch admission resolves alpha per photo. */
+  preserveOutputFormat?: boolean;
 }
 
 /** Pure builder for the `StartBatchInput` payload sent to `start_jobs`. */
@@ -96,6 +98,9 @@ export function buildStartInput(
   const stepStages = activeStepStages(settings, hidesSteps, options.steps).map(
     ({ selection }) => selection,
   );
+  const outputFormat = options.preserveOutputFormat
+    ? settings.output_format
+    : outputFormatKeepingAlpha(stepStages, settings.output_format, options.steps);
   const recipeName =
     options.recipeName ??
     (options.recipes && options.catalog
@@ -141,7 +146,7 @@ export function buildStartInput(
     ...(options.videoRange ? { video_range: { ...options.videoRange } } : {}),
     custom_model_path: settings.custom_model_path,
     output_directory: settings.output_directory,
-    output_format: outputFormatKeepingAlpha(stepStages, settings.output_format, options.steps),
+    output_format: outputFormat,
     output_scale: settings.output_scale,
     // Photos only; omitted when empty, as the host writes it.
     ...(settings.task === 'upscale' && settings.target_size
@@ -193,7 +198,7 @@ export function buildStartInput(
     video_audio_model: settings.video_audio_model ?? '',
     output_bit_depth: outputBitDepthFor(
       settings.output_format,
-      outputFormatKeepingAlpha(stepStages, settings.output_format, options.steps),
+      outputFormat,
       settings.output_bit_depth ?? 8,
     ),
     ...(settings.photo_bit_depth && settings.photo_bit_depth !== 'auto'

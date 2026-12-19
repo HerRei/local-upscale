@@ -7577,6 +7577,7 @@
     batchMode: boolean,
     videoRange: FrameRange | null = null,
     current: UiSettings = settings,
+    preserveOutputFormat = false,
   ): StartBatchInput {
     return buildStartInput(current, {
       mediaIds: ids,
@@ -7586,6 +7587,7 @@
       hasAudio: audioHasSource,
       catalog: snapshot.catalog,
       recipeName: snapshot.recipes.find((recipe) => activeRecipeIds.has(recipe.id))?.name ?? '',
+      preserveOutputFormat,
     });
   }
 
@@ -8780,12 +8782,14 @@
         return false;
       }
       const batchMode = mediaIds ? ids.length > 1 : settings.batch_mode;
+      const isBatchInput = batchMode || ids.length > 1;
       const input = makeStartInput(
         ids,
         settings.task,
         batchMode,
         null,
-        batchMode || ids.length > 1 ? sharedSettings : settings,
+        isBatchInput ? sharedSettings : settings,
+        isBatchInput,
       );
       if (adding) input.append = true;
       if (launchIds.length) input.launch_ids = launchIds;
