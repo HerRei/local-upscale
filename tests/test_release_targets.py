@@ -608,3 +608,14 @@ def test_upload_release_assets_skips_already_uploaded_and_rejects_duplicate_name
 
     assert uploader.upload_assets("owner/repo", "v0.8.0-beta", [file_a]) == []
     assert upload_calls == []
+
+
+def test_linux_engine_chunks_gets_the_engine_folder_without_the_build_symlink() -> None:
+    # CI links build/ to /mnt/lsr/build, and engine-chunks opens every path component
+    # without following links, so a path through build/ fails with "not a plain directory".
+    raw = (ROOT / ".github" / "workflows" / "linux-appimages.yml").read_text(encoding="utf-8")
+    assert "ln -s /mnt/lsr/build build" in raw
+    block = raw.split('"$CARGO_TARGET_DIR/release/engine-chunks" build', 1)[1].split("verify", 1)[0]
+    engine_dir = block.split("--engine-dir", 1)[1].split("\\", 1)[0].strip()
+    assert "$GITHUB_WORKSPACE/build/" not in engine_dir
+    assert engine_dir.strip('"').startswith("/mnt/lsr/build/")
