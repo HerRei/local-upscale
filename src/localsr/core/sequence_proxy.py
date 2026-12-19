@@ -7,6 +7,7 @@ files on cancellation or failure.
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from PIL import Image
@@ -261,6 +263,17 @@ def _encode_via_ffmpeg_image2(
     return True
 
 
+def _variable_time_base(intervals: tuple[Fraction, ...], codec_name: str) -> Fraction:
+    # MPEG-4 Part 2 limits vop_time_increment_resolution to 16 bits (<= 65535).
+    max_denominator = 65_535 if codec_name == "mpeg4" else 1_000_000
+    denominator = 1
+    for interval in intervals:
+        denominator = math.lcm(denominator, interval.denominator)
+        if denominator > max_denominator:
+            return Fraction(1, max_denominator)
+    return Fraction(1, denominator)
+
+
 def _encode_via_pyav(
     sequence: ImageSequence,
     tmp_output: Path,
@@ -282,14 +295,35 @@ def _encode_via_pyav(
     if codec_name is None:
         raise RuntimeError("No H.264 or MP4 video encoder is available for sequence playback.")
 
+    variable_timing = bool(sequence.intervals)
+    time_base = _variable_time_base(sequence.intervals, codec_name) if variable_timing else None
     options = {"crf": str(int(crf)), "preset": "veryfast"} if codec_name == "libx264" else {}
+    if variable_timing and codec_name == "libx264":
+        # Keep packets in presentation order so MP4 stts assigns the final recorded duration
+        # to the last displayed frame rather than the last B-frame in decode order.
+        options["bf"] = "0"
     with av.open(str(tmp_output), mode="w", format="mp4", options={"movflags": "faststart"}) as out:
         stream = out.add_stream(codec_name, rate=sequence.rate)
+        if time_base is not None:
+            stream.time_base = time_base
+            stream.codec_context.time_base = time_base
+            stream.codec_context.max_b_frames = 0
         stream.width = width
         stream.height = height
         stream.pix_fmt = "yuv420p"
         if options:
             stream.options = options
+        durations: dict[Fraction, Fraction] = {}
+        cumulative = Fraction(0)
+        previous_pts: int | None = None
+
+        def mux(packet) -> None:
+            if variable_timing and packet.pts is not None and packet.time_base is not None:
+                duration = durations.pop(packet.pts * packet.time_base, None)
+                if duration is not None:
+                    packet.duration = max(1, round(duration / packet.time_base))
+            out.mux(packet)
+
         for idx, frame_path in enumerate(sequence.files, 1):
             _check_cancelled(cancel_event)
             pixels = rgb8(read_frame(frame_path))
@@ -303,13 +337,23 @@ def _encode_via_pyav(
             else:
                 pixels = np.ascontiguousarray(pixels, dtype=np.uint8)
             video_frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+            if time_base is not None:
+                interval = sequence.intervals[idx - 1]
+                pts = round(cumulative / time_base)
+                if previous_pts is not None and pts <= previous_pts:
+                    pts = previous_pts + 1
+                previous_pts = pts
+                video_frame.pts = pts
+                video_frame.time_base = time_base
+                durations[pts * time_base] = interval
+                cumulative += interval
             for packet in stream.encode(video_frame):
-                out.mux(packet)
+                mux(packet)
             if progress is not None:
                 progress(idx, total, min(1.0, idx / float(total)))
         _check_cancelled(cancel_event)
         for packet in stream.encode(None):
-            out.mux(packet)
+            mux(packet)
 
 
 def make_sequence_proxy(
@@ -342,12 +386,12 @@ def make_sequence_proxy(
         f".{destination.name}.{os.getpid()}.{threading.get_ident()}.tmp.mp4"
     )
     try:
-        # External FFmpeg's image2 demuxer ignores EXIF orientation on older versions (e.g.
-        # FFmpeg 6 on TIFFs, and PNG eXIf generally). Decode oriented sequences through
-        # read_frame() via PyAV so proxy pixels always match the actual decoded frame.
+        # External FFmpeg's image2 demuxer is constant-rate and ignores EXIF orientation on
+        # older versions (e.g. FFmpeg 6 on TIFFs, and PNG eXIf generally). Route recorded
+        # variable intervals and oriented sequences through PyAV so timing and pixels match.
         resolved_ffmpeg = (
             None
-            if _has_non_default_orientation(sequence.files[0])
+            if sequence.intervals or _has_non_default_orientation(sequence.files[0])
             else _resolve_h264_ffmpeg(external_ffmpeg)
         )
         encoded = False

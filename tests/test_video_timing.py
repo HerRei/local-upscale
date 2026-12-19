@@ -686,3 +686,161 @@ def test_cuda_seedvr2_worker_uses_the_planned_temporal_window(tmp_path, monkeypa
         build,
     )
     assert received == [(9, 9, 0), (9, 9, 8)]
+
+
+def _write_timed_png_sequence(folder, intervals, *, nominal_fps="24", size=(64, 48)):
+    import json
+
+    from PIL import Image
+
+    folder.mkdir(parents=True, exist_ok=True)
+    width, height = size
+    for idx in range(len(intervals)):
+        rgb = np.full((height, width, 3), (idx * 37 + 20) % 256, dtype=np.uint8)
+        Image.fromarray(rgb).save(folder / f"frame_{idx + 1:04d}.png")
+    metadata = {
+        "version": 1,
+        "first_frame": "frame_0001.png",
+        "frame_rate": nominal_fps,
+        "frame_count": len(intervals),
+        "frame_durations": [str(value) for value in intervals],
+    }
+    (folder / "sequence.json").write_text(json.dumps(metadata), encoding="utf-8")
+    return folder / "frame_0001.png"
+
+
+@pytest.mark.parametrize(
+    "intervals",
+    [
+        (Fraction("0.5"), Fraction("0.5")),
+        (
+            Fraction("0.5"),
+            Fraction("0.125"),
+            Fraction("0.375"),
+            Fraction("0.25"),
+            Fraction("0.1"),
+            Fraction("0.65"),
+        ),
+        (Fraction(1, 3), Fraction(2, 3), Fraction(1, 6), Fraction(5, 6)),
+        tuple(Fraction(n, 10) for n in (1, 5, 2, 1, 4, 1, 3, 2, 1, 7)),
+        (Fraction("0.0416667"), Fraction("0.0833333"), Fraction("0.5")),
+    ],
+    ids=[
+        "pye09-two-frame",
+        "unequal-with-bframes",
+        "rational-thirds",
+        "ten-frame-delayed-tail",
+        "high-denominator-capped",
+    ],
+)
+def test_sequence_proxy_preserves_variable_frame_timing(tmp_path, intervals):
+    from localsr.core.sequence_proxy import make_sequence_proxy
+
+    first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
+    proxy = tmp_path / "cache" / "proxy.mp4"
+    result = make_sequence_proxy(first, proxy, max_dimension=128)
+
+    expected_pts = []
+    cumulative = Fraction(0)
+    for interval in intervals:
+        expected_pts.append(float(cumulative))
+        cumulative += interval
+    expected_duration = float(cumulative)
+
+    assert result.frame_count == len(intervals)
+    assert result.duration_seconds == pytest.approx(expected_duration, abs=0.002)
+
+    out_times = timestamps(proxy)
+    assert len(out_times) == len(intervals)
+    assert out_times == pytest.approx(expected_pts, abs=0.001)
+
+    with av.open(str(proxy)) as container:
+        stream = container.streams.video[0]
+        packets = [
+            pkt
+            for pkt in container.demux(stream)
+            if pkt.size > 0 and pkt.pts is not None and pkt.time_base is not None
+        ]
+        assert len(packets) == len(intervals)
+        packets_by_pts = sorted(packets, key=lambda pkt: float(pkt.pts * pkt.time_base))
+        packet_durations = [float((pkt.duration or 0) * pkt.time_base) for pkt in packets_by_pts]
+        packet_ends = [
+            float((pkt.pts + (pkt.duration or 0)) * pkt.time_base) for pkt in packets_by_pts
+        ]
+        last_packet_duration = packet_durations[-1]
+        stream_duration = float(stream.duration * stream.time_base) if stream.duration else 0.0
+        container_duration = float(container.duration) / 1_000_000.0 if container.duration else 0.0
+
+    assert packet_durations == pytest.approx([float(v) for v in intervals], abs=0.002)
+    assert last_packet_duration == pytest.approx(float(intervals[-1]), abs=0.002)
+    assert packet_ends[-1] == pytest.approx(expected_duration, abs=0.002)
+    assert stream_duration == pytest.approx(expected_duration, abs=0.002)
+    assert container_duration == pytest.approx(expected_duration, abs=0.002)
+    assert probe_video(str(proxy)).duration_seconds == pytest.approx(expected_duration, abs=0.002)
+
+
+def test_sequence_proxy_variable_timing_bypasses_ffmpeg_image2(tmp_path, monkeypatch):
+    from localsr.core import sequence_proxy
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+
+    fake = ExternalFFmpeg(
+        path="/nonexistent/ffmpeg",
+        version="7.0",
+        encoders=frozenset({"libx264"}),
+    )
+    monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: (fake, "libx264"))
+
+    def forbid_image2(*_args, **_kwargs):
+        raise AssertionError("FFmpeg image2 path must not run for variable-interval sequences")
+
+    monkeypatch.setattr(sequence_proxy, "_encode_via_ffmpeg_image2", forbid_image2)
+
+    intervals = (Fraction("0.5"), Fraction("0.125"), Fraction("0.375"))
+    first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
+    proxy = tmp_path / "cache" / "proxy_pyav.mp4"
+    result = sequence_proxy.make_sequence_proxy(first, proxy, max_dimension=128)
+    assert result.duration_seconds == pytest.approx(1.0, abs=0.002)
+    assert timestamps(proxy) == pytest.approx([0.0, 0.5, 0.625], abs=0.001)
+    assert probe_video(str(proxy)).duration_seconds == pytest.approx(1.0, abs=0.002)
+
+
+def test_sequence_proxy_variable_timing_mpeg4_time_base_cap(tmp_path, monkeypatch):
+    from localsr.core import sequence_proxy
+
+    if "mpeg4" not in av.codecs_available:
+        pytest.skip("mpeg4 encoder unavailable")
+
+    real_codecs = av.codecs_available
+    monkeypatch.setattr(av, "codecs_available", real_codecs - {"libx264", "h264"})
+
+    intervals = (Fraction("0.0416667"), Fraction("0.0833333"), Fraction("0.5"))
+    assert sequence_proxy._variable_time_base(intervals, "mpeg4") == Fraction(1, 65_535)
+    assert sequence_proxy._variable_time_base(intervals, "libx264") == Fraction(1, 1_000_000)
+
+    first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
+    proxy = tmp_path / "cache" / "proxy_mpeg4.mp4"
+    result = sequence_proxy.make_sequence_proxy(first, proxy, max_dimension=128)
+    expected_duration = float(sum(intervals))
+    assert result.duration_seconds == pytest.approx(expected_duration, abs=0.002)
+    assert timestamps(proxy) == pytest.approx([0.0, 0.0416667, 0.125], abs=0.001)
+    assert probe_video(str(proxy)).duration_seconds == pytest.approx(expected_duration, abs=0.002)
+
+
+def test_sequence_proxy_explicit_fps_override_uses_constant_rate(tmp_path):
+    from localsr.core.sequence_proxy import make_sequence_proxy
+
+    intervals = (
+        Fraction("0.5"),
+        Fraction("0.125"),
+        Fraction("0.375"),
+        Fraction("0.25"),
+    )
+    first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
+    proxy = tmp_path / "cache" / "proxy_cfr.mp4"
+    result = make_sequence_proxy(first, proxy, fps=10.0, max_dimension=128)
+
+    expected_duration = len(intervals) / 10.0
+    assert result.fps == pytest.approx(10.0)
+    assert result.duration_seconds == pytest.approx(expected_duration, abs=0.002)
+    assert timestamps(proxy) == pytest.approx([i / 10.0 for i in range(len(intervals))], abs=0.001)
+    assert probe_video(str(proxy)).duration_seconds == pytest.approx(expected_duration, abs=0.002)
