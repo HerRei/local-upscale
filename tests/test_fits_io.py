@@ -983,3 +983,98 @@ def test_fits_target_size_resize_strips_wcs_and_omits_note_without_wcs(tmp_path)
         "SITELAT" not in direct_keys and "CAMSN" not in direct_keys and "EXPTIME" not in direct_keys
     )
     assert "private comment" not in direct_text
+
+
+def _read_raw_fits_f32(path: Path) -> np.ndarray:
+    """Decode raw BITPIX=-32 FITS physical pixel values without re-normalizing."""
+    from localsr.core.fits_io import read_fits_header
+
+    raw_bytes = path.read_bytes()
+    header = read_fits_header(raw_bytes, name=path.name)
+    assert header.bitpix == -32
+    payload = np.frombuffer(
+        raw_bytes[header.data_offset : header.data_offset + header.data_bytes], dtype=">f4"
+    )
+    if header.mono:
+        arr = payload.reshape((header.height, header.width))
+    else:
+        arr = payload.reshape((3, header.height, header.width)).transpose(1, 2, 0)
+    if header.row_order == "BOTTOM-UP":
+        arr = arr[::-1]
+    return np.ascontiguousarray(arr, dtype=np.float32)
+
+
+def test_fits_float_normalization_and_restoration_preserves_near_unit_and_constant_samples(
+    tmp_path,
+):
+    from localsr.core.fits_io import read_fits
+
+    # 1. Near-unit mixed negative and above-one samples (BITPIX=-32 mono, RGB, and BITPIX=-64)
+    near_unit = np.tile(np.array([-0.02, 0.1, 1.03], dtype=np.float32), (8, 4))
+    for label, arr, bitpix in [
+        ("mono_f32", near_unit, -32),
+        ("rgb_f32", np.repeat(near_unit[..., None], 3, axis=-1), -32),
+        ("mono_f64", near_unit.astype(np.float64), -64),
+    ]:
+        src = _make_raw_fits(tmp_path / f"{label}.fits", arr, bitpix=bitpix)
+        loaded = read_fits(src)
+        assert float(loaded.data.min()) >= 0.0 and float(loaded.data.max()) <= 1.0
+        restored_direct = loaded.data * np.float32(loaded.value_scale) + np.float32(
+            loaded.value_offset
+        )
+        assert np.allclose(restored_direct, arr.astype(np.float32), atol=1e-5), label
+
+        out = tmp_path / f"{label}_out.fits"
+        emitted = _run_job(tmp_path, src, out, "fits", scale=1, preserve_metadata=True)
+        assert any(isinstance(m, JobCompleted) for m in emitted), emitted
+        assert np.allclose(_read_raw_fits_f32(out), arr.astype(np.float32), atol=1e-5), label
+
+    # 2. Negative-only and positive-overshoot near-unit samples stay bright and reversible
+    neg_only = np.tile(np.array([-0.04, -0.02, -0.005], dtype=np.float32), (8, 4))
+    src_neg = _make_raw_fits(tmp_path / "neg_only.fits", neg_only, bitpix=-32)
+    out_neg = tmp_path / "neg_only_out.fits"
+    emitted_neg = _run_job(tmp_path, src_neg, out_neg, "fits", scale=1, preserve_metadata=False)
+    assert any(isinstance(m, JobCompleted) for m in emitted_neg), emitted_neg
+    assert np.allclose(_read_raw_fits_f32(out_neg), neg_only, atol=1e-5)
+
+    above_one = np.tile(np.array([0.2, 0.5, 1.03], dtype=np.float32), (8, 4))
+    src_above = _make_raw_fits(tmp_path / "above_one.fits", above_one, bitpix=-32)
+    loaded_above = read_fits(src_above)
+    # Must stay near unit brightness for models/previews rather than dividing by 65535.
+    assert float(np.median(loaded_above.data)) > 0.4
+    out_above = tmp_path / "above_one_out.fits"
+    emitted_above = _run_job(tmp_path, src_above, out_above, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_above), emitted_above
+    assert np.allclose(_read_raw_fits_f32(out_above), above_one, atol=1e-5)
+
+    # 3. Constant-valued float images across all regimes round-trip without clipping
+    for idx, value in enumerate([0.0, 0.5, 1.0, -0.02, 1.03, 1000.0, -5.0, 100000.0]):
+        const_arr = np.full((8, 12), value, dtype=np.float32)
+        src_c = _make_raw_fits(tmp_path / f"const_{idx}.fits", const_arr, bitpix=-32)
+        loaded_c = read_fits(src_c)
+        assert np.isfinite(loaded_c.data).all()
+        assert float(loaded_c.data.min()) >= 0.0 and float(loaded_c.data.max()) <= 1.0
+        restored_c = loaded_c.data * np.float32(loaded_c.value_scale) + np.float32(
+            loaded_c.value_offset
+        )
+        assert np.allclose(restored_c, const_arr, rtol=1e-5, atol=1e-5), value
+
+        out_c = tmp_path / f"const_{idx}_out.fits"
+        emitted_c = _run_job(tmp_path, src_c, out_c, "fits", scale=1)
+        assert any(isinstance(m, JobCompleted) for m in emitted_c), emitted_c
+        assert np.allclose(_read_raw_fits_f32(out_c), const_arr, rtol=1e-5, atol=1e-5), value
+
+    # 4. Ordinary unit-range and 16-bit integer-scale float inputs keep established scaling
+    unit_arr = np.tile(np.array([0.0, 0.25, 1.0], dtype=np.float32), (8, 4))
+    loaded_unit = read_fits(_make_raw_fits(tmp_path / "unit.fits", unit_arr, bitpix=-32))
+    assert (loaded_unit.value_offset, loaded_unit.value_scale) == (0.0, 1.0)
+    assert np.allclose(loaded_unit.data, unit_arr, atol=1e-6)
+
+    adu_arr = np.tile(np.array([0.0, 1000.0, 65535.0], dtype=np.float32), (8, 4))
+    src_adu = _make_raw_fits(tmp_path / "adu.fits", adu_arr, bitpix=-32)
+    loaded_adu = read_fits(src_adu)
+    assert (loaded_adu.value_offset, loaded_adu.value_scale) == (0.0, 65535.0)
+    out_adu = tmp_path / "adu_out.fits"
+    emitted_adu = _run_job(tmp_path, src_adu, out_adu, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_adu), emitted_adu
+    assert np.allclose(_read_raw_fits_f32(out_adu), adu_arr, atol=1e-2)

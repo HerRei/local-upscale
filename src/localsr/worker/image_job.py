@@ -2045,6 +2045,9 @@ class ImageJobRunner:
                         "icc_profile": image.get("icc_profile"),
                         "safe_exif": image.get("safe_exif", {}),
                     }
+                    for key in ("fits_header", "fits_mono", "fits_value_range"):
+                        if image.get(key) is not None:
+                            save_image[key] = image[key]
                     inf_start = (
                         progress.inference_started_at
                         if progress.inference_started_at is not None
