@@ -918,6 +918,7 @@ def run_benchmark_v4(
         paths[part] = path
         workload_ok = workload_ok and ok
     previous_threads = torch.get_num_threads()
+    previous_cv_threads = cv2.getNumThreads()
     previous_neural_engine = getattr(engine, "neural_engine_enabled", True)
     previous_governor = getattr(engine, "_cpu_threads", None)
     rows: list[PartRow] = []
@@ -931,6 +932,8 @@ def run_benchmark_v4(
             threads_info = probe_threads(ctx, paths["quick"], infos["quick"], devices[0])
             threads = int(threads_info["recommended_threads"])  # type: ignore[arg-type]
             torch.set_num_threads(threads)
+            # The clean-up part is OpenCV, which keeps its own count: the same frozen rule.
+            cv2.setNumThreads(threads)
             done = 0
             for part in ("quick", "best"):
                 references: dict[str, np.ndarray] | None = None
@@ -963,6 +966,7 @@ def run_benchmark_v4(
             rows.append(cleanup_row)
     finally:
         torch.set_num_threads(previous_threads)
+        cv2.setNumThreads(previous_cv_threads)
         engine.neural_engine_enabled = previous_neural_engine
         engine._cpu_threads = previous_governor
 

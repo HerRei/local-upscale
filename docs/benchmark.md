@@ -40,7 +40,9 @@ workloads into its cache and times them on every device it finds:
   That can only make the row slower, so a Neural Engine score is a lower bound.
 - Timing: at least two warm-up passes (more until the spread settles, at most 8 s); then at
   least four passes and 5 s per scene, or two passes once 14 s have gone by. The CPU parts use
-  the thread count a short probe found fastest (physical or logical cores).
+  the thread count a short probe found fastest (physical or logical cores), in PyTorch and in
+  OpenCV (the clean-up step), whatever else is running. A part that runs out of memory at the
+  frozen tile size fails as `memory`; it is never timed with smaller tiles.
 - Integrity: the workload files must hold the frozen tensors, and the CPU output must match the
   frozen 8×8 block means within 0.25. Otherwise the result says `workload_check: failed` and
   cannot be uploaded.

@@ -400,6 +400,33 @@ def test_the_linux_thread_governor_cannot_change_the_pinned_count(fast, with_dev
         torch.set_num_threads(before)
 
 
+def test_the_clean_up_step_runs_opencv_on_the_pinned_thread_count(fast, with_devices, monkeypatch):
+    # The clean-up part is OpenCV (GaussianBlur, erode, dilate, filter2D), which keeps its own
+    # thread count; the score's thread rule is for every CPU part.
+    state = {"threads": 3, "set": []}
+
+    def set_threads(count):
+        state["set"].append(count)
+        state["threads"] = count
+
+    fake_cv2 = SimpleNamespace(getNumThreads=lambda: state["threads"], setNumThreads=set_threads)
+    seen = []
+
+    def cleanup(tensor):
+        seen.append(state["threads"])
+        return tensor
+
+    monkeypatch.setattr(benchmark_v4, "cv2", fake_cv2)
+    monkeypatch.setattr(benchmark_v4, "cleanup_pass", cleanup)
+    monkeypatch.setattr(benchmark_v4, "cpu_thread_counts", lambda: (10, 10))
+    with_devices(CPU)
+    clock = FakeClock()
+    result = run([CPU], FakeEngine(clock), clock, fast)
+    assert result["recommended_cpu_threads"] == 10
+    assert seen and set(seen) == {10}
+    assert state["threads"] == 3  # given back for the jobs
+
+
 def test_warm_up_takes_two_passes_even_when_the_first_is_slow():
     clock = FakeClock()
 
