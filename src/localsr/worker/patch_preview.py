@@ -1271,15 +1271,9 @@ class PatchRunner:
             factory = resolve_video_engine(engine_kind)
             if factory is None:
                 raise ValueError(f"Video AI engine '{engine_kind}' is unavailable.")
-            if engine_kind == "seedvr2":
-                engine = factory(
-                    bundle_dir,
-                    str(job["device"]),
-                    str(job["precision"]),
-                    model_id=model_id,
-                )
-            else:
-                engine = factory(bundle_dir, str(job["device"]), str(job["precision"]))
+            engine = factory(
+                bundle_dir, str(job["device"]), str(job["precision"]), model_id=model_id
+            )
             self.cache.temporal_engine = (engine_key, engine)
 
         def on_progress(_stage: str, completed: int = 0, total: int = 0) -> None:

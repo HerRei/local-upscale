@@ -2747,6 +2747,12 @@ class WorkerServer:
                     low_memory=bool(data.get("video_low_memory", True)),
                     model_id=str(data.get("video_model_id") or ""),
                 )
+            elif model_kind == "flashvsr":
+                from functools import partial
+
+                engine_factory = partial(
+                    engine_factory, model_id=str(data.get("video_model_id") or "")
+                )
             self._run_temporal_video_job(job_id, data, engine_factory)
             return
 

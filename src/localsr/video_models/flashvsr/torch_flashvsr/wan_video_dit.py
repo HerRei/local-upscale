@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 ModelScope / DiffSynth-Studio and OpenImagingLab FlashVSR authors.
 # Modified for LocalSR: pruned CUDA block_sparse_attn, flash_attn/sageattn, training forward,
-# and state-dict converters; routed sparse attention through sparse_attention (gather default).
+# and state-dict converters; routed sparse attention through sparse_attention (gather default);
+# added FlashVSR+ joint top-k, whole-window KV cache and Turbo sliding layers.
 
 import math
 from typing import Optional, Tuple
@@ -267,13 +268,10 @@ class SelfAttention(nn.Module):
         pre_cache_k=None,
         pre_cache_v=None,
         local_range=9,
+        joint_topk=False,
     ):
         del local_num, train_img, block_id, is_full_block
         B, L, D = x.shape
-        if is_stream and pre_cache_k is not None and pre_cache_v is not None:
-            assert f == 2, "f must be 2"
-        if is_stream and (pre_cache_k is None or pre_cache_v is None):
-            assert f == 6, "start f must be 6"
         assert L == f * h * w, "Sequence length mismatch with provided (f,h,w)."
 
         q = self.norm_q(self.q(x))
@@ -340,7 +338,8 @@ class SelfAttention(nn.Module):
         attention_mask = generate_draft_block_mask(
             B,
             self.num_heads,
-            seqlen,
+            # FlashVSR+ ranks the blocks of all temporal windows of a chunk together.
+            1 if joint_topk else seqlen,
             q_w,
             k_w,
             topk=topk,
@@ -349,14 +348,9 @@ class SelfAttention(nn.Module):
 
         x = self.attn(reorder_q, reorder_k, reorder_v, attention_mask)
 
-        cur_block_n, _cur_block_s, _ = k_w.shape
-        cache_num = cur_block_n // one_len
-        if cache_num > kv_len:
-            cache_k = k_w[one_len:, :, :]
-            cache_v = v_w[one_len:, :, :]
-        else:
-            cache_k = k_w
-            cache_v = v_w
+        cache_blocks = min(k_w.shape[0], kv_len * one_len)
+        cache_k = k_w[-cache_blocks:]
+        cache_v = v_w[-cache_blocks:]
 
         x = rearrange(
             x, "b (block_n block_s) d -> (b block_n) (block_s) d", block_n=block_n, block_s=block_s
@@ -456,6 +450,7 @@ class DiTBlock(nn.Module):
         pre_cache_k=None,
         pre_cache_v=None,
         local_range=9,
+        joint_topk=False,
     ):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
             self.modulation.to(dtype=t_mod.dtype, device=t_mod.device) + t_mod
@@ -477,6 +472,7 @@ class DiTBlock(nn.Module):
             pre_cache_k=pre_cache_k,
             pre_cache_v=pre_cache_v,
             local_range=local_range,
+            joint_topk=joint_topk,
         )
 
         x = self.gate(x, gate_msa, self_attn_output)

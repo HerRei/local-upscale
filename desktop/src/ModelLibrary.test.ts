@@ -2031,7 +2031,7 @@ describe('Sizes', () => {
     const user = userEvent.setup();
     renderLibrary(timedMac);
     const videoRail = screen.getByRole('button', { name: /^Video \(Labs\)/ });
-    expect(videoRail.textContent).toBe('Video (Labs)4');
+    expect(videoRail.textContent).toBe('Video (Labs)6');
     await user.click(videoRail);
     const list = within(screen.getByLabelText('Models'));
     expect(list.getAllByRole('button', { name: /^SeedVR2-3B/ })).toHaveLength(1);

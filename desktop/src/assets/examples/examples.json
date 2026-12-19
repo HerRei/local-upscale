@@ -979,6 +979,76 @@
     }
   },
   {
+    "id": "flashvsr_plus_turbo",
+    "kind": "video",
+    "model_id": "flashvsr_plus_turbo",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "flashvsr-plus-turbo-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by FlashVSR+ Turbo, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.4",
+      "settings": "Video 4\u00d7 \u00b7 FlashVSR+ Turbo",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "NVIDIA GeForce RTX 4060 Ti (cuda:0)",
+      "seconds": 35.5
+    }
+  },
+  {
+    "id": "flashvsr_plus_base",
+    "kind": "video",
+    "model_id": "flashvsr_plus_base",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "flashvsr-plus-base-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by FlashVSR+ Base, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.4",
+      "settings": "Video 4\u00d7 \u00b7 FlashVSR+ Base",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "NVIDIA GeForce RTX 4060 Ti (cuda:0)",
+      "seconds": 99.3
+    }
+  },
+  {
     "id": "rife_4_26",
     "kind": "interpolate",
     "model_id": "rife_4_26",

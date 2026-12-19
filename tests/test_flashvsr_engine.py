@@ -218,6 +218,18 @@ def test_padded_frame_count_is_8n_plus_1_and_covers_input(n_in: int):
         assert (n_pad - 8) - 4 < n_in
 
 
+@pytest.mark.parametrize("n_in", [1, 13, 14, 29, 30, 45, 46, 61])
+def test_plus_padded_frame_count_is_16n_plus_1_and_covers_input(n_in: int):
+    n_pad = padded_frame_count(n_in, "plus_turbo")
+    assert (n_pad - 1) % 16 == 0
+    assert n_pad - 4 >= n_in > n_pad - 16 - 4
+
+
+def test_flashvsr_plus_is_refused_on_apple_gpu():
+    with pytest.raises(ValueError, match="FlashVSR\\+ runs on NVIDIA CUDA or AMD ROCm"):
+        FlashVSREngine("/nonexistent", "mps", "bf16", model_id="flashvsr_plus_base")
+
+
 def test_odd_size_padding_to_128_multiples_and_crop_back_is_exact():
     frames = _synthetic_frames(3, width=97, height=61)
     engine, calls = _stub_engine(budget_bytes=20_000_000_000)
