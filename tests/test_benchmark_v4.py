@@ -275,6 +275,29 @@ def test_the_pin_sets_cudnn_conv_and_cuda_matmul_to_ieee():
             setattr(target, name, value)
 
 
+def test_golden_delta_is_infinite_for_a_wrong_or_broken_output():
+    golden = [100.0] * (3 * spec.GOLDEN_GRID * spec.GOLDEN_GRID)
+    ok = np.full((3, 64, 64), 100, dtype=np.uint8)
+    assert benchmark_v4.golden_delta(ok, golden) == 0.0
+    assert benchmark_v4.golden_delta(ok[:1], golden) == float("inf")
+    broken = ok.astype(np.float64)
+    broken[0, 0, 0] = np.nan
+    assert benchmark_v4.golden_delta(broken, golden) == float("inf")
+
+
+def test_the_result_never_carries_infinity(fast, with_devices, monkeypatch):
+    # json.dumps writes Infinity, which the app cannot parse: the whole result would be lost.
+    import json as json_module
+
+    monkeypatch.setattr(benchmark_v4, "golden_delta", lambda *_a: float("inf"))
+    with_devices(CPU, MPS)
+    clock = FakeClock()
+    result = run([CPU, MPS], FakeEngine(clock), clock, fast)
+    assert result["workload_check"] == "failed"
+    json_module.dumps(result, allow_nan=False)
+    assert set(result["golden_delta"].values()) == {benchmark_v4.GOLDEN_DELTA_WORST}
+
+
 def test_thresholds_do_not_follow_the_live_gates(fast, with_devices, monkeypatch):
     from localsr.core import coreml_runtime, onnx_runtime
 

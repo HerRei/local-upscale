@@ -61,6 +61,9 @@ ONNX_DEVICE_TYPES = frozenset({"directml", "openvino", "npu"})
 # Worst first. A state the platform does not report ranks with nominal.
 THERMAL_RANK = {"critical": 4, "serious": 3, "wait": 3, "sleep": 3, "fair": 1}
 OUT_OF_MEMORY = "ran out of memory at the frozen tile size"
+# How an infinite golden difference (golden_delta) is reported: JSON has no infinity. It is the
+# largest difference two 8-bit block means can have.
+GOLDEN_DELTA_WORST = 255.0
 # How a bit-identical accelerator output (infinite PSNR) is reported: every accelerator row
 # carries a number, and real differences on s1 and s2 stay below about 118 dB.
 PSNR_IDENTICAL_DB = 200.0
@@ -277,11 +280,13 @@ def compute_psnr(first: np.ndarray, second: np.ndarray) -> float:
 
 
 def golden_delta(output: np.ndarray, golden: list[float]) -> float:
-    """Largest difference of the 8 x 8 block means per channel from the frozen ones."""
+    """Largest difference of the 8 x 8 block means per channel from the frozen ones; infinite
+    for an output of another shape or with a value that is not a number."""
     means = spec.block_means(output)
     if len(means) != len(golden):
         return math.inf
-    return max(abs(a - b) for a, b in zip(means, golden, strict=True))
+    deltas = [abs(a - b) for a, b in zip(means, golden, strict=True)]
+    return max(deltas) if all(math.isfinite(d) for d in deltas) else math.inf
 
 
 def verify_route(engine, device_entry: dict, torch_device: torch.device, precision) -> str | None:
@@ -993,7 +998,10 @@ def run_benchmark_v4(
         "workload_check": workload_check,
         # What the frozen constants and workloads hash to; uploaded and pinned by the server.
         "spec_digest": spec.spec_digest(),
-        "golden_delta": {part: round(value, 3) for part, value in golden.items()},
+        "golden_delta": {
+            part: round(value, 3) if math.isfinite(value) else GOLDEN_DELTA_WORST
+            for part, value in golden.items()
+        },
         "scores": scores,
         "device_results": serialized,
         "benchmarked_models": [],
