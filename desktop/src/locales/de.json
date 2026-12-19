@@ -1,8 +1,15 @@
 {
   "benchmark.ineligible.oldVersion": "Dieses Ergebnis stammt aus einer älteren Version des Benchmarks. Führe den Benchmark erneut aus, um es in der Bestenliste einzureichen.",
   "benchmark.ineligible.workloadCheck": "Die Testdateien oder ihre Ausgabe stimmten nicht mit dem festgelegten Benchmark überein, deshalb kann dieses Ergebnis nicht eingereicht werden. Führe den Benchmark erneut aus.",
+  "benchmark.plan.estimateAll": "Geschwindigkeit aller Modelle schätzen",
+  "benchmark.plan.estimateAllMore": "Etwa {{time}} länger",
+  "benchmark.plan.estimateAllTip": "LocalSR testet, wie schnell dieser Computer verschiedene Arten von Modellen verarbeitet. Mit diesen Ergebnissen schätzt es die Zeiten für Modelle, die du nicht heruntergeladen hast.",
+  "benchmark.running.testingTypes": "Modelltypen werden getestet · {{index}} von {{total}}",
   "benchmark.share.archSpeedsSummary_one": "{{formatted}} Modelltyp: Typ, Gerät, Genauigkeit, Sekunden pro Ausgabe-Megapixel, pro Durchgang oder pro 1024-px-Kachel, Streuung",
   "benchmark.share.archSpeedsSummary_other": "{{formatted}} Modelltypen: Typ, Gerät, Genauigkeit, Sekunden pro Ausgabe-Megapixel, pro Durchgang oder pro 1024-px-Kachel, Streuung",
   "benchmark.share.field.archSpeeds": "Geschwindigkeiten der Modelltypen",
+  "benchmark.speeds.colSource": "Quelle",
+  "benchmark.speeds.notDownloaded": "Nicht heruntergeladen",
+  "benchmark.speeds.sourceCounts": "{{measured}} gemessen · {{estimated}} geschätzt",
   "estimate.time.archTitle": "Geschätzt aus Geschwindigkeitstests ähnlicher Modelle auf diesem Computer."
 }

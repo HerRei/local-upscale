@@ -297,6 +297,20 @@
     ? (timeText(totalEstimate, { form: 'line' }, $t).bareText ??
       timeText(totalEstimate, { form: 'line' }, $t).text)
     : '';
+  // Benchmark v4: the score needs no download, and the unscored phase tests each kind of model
+  // so every catalog model gets a time, downloaded or not.
+  $: v4 = snapshot.engine?.features.includes('benchmark_v4') === true;
+  $: sourceCounts = sortedRows.reduce(
+    (counts, row) => {
+      // As the Source column reads: measured, or an estimate from this computer's tests
+      // (model types, another model's speed, shared results); rough estimates are not counted.
+      if (!row.estimate || row.device_id === 'neural-engine') return counts;
+      if (['job', 'benchmark', 'probe'].includes(row.estimate.source)) counts.measured += 1;
+      else if (row.estimate.source !== 'catalog') counts.estimated += 1;
+      return counts;
+    },
+    { measured: 0, estimated: 0 },
+  );
   $: phases = snapshot.runtime.benchmark?.phases ?? [];
   $: phase = snapshot.runtime.benchmark?.phase ?? 'quick';
   $: phaseNames = {
@@ -940,27 +954,31 @@
             type="checkbox"
             bind:checked={modelSpeeds}
             aria-describedby="model-speeds-time"
-            disabled={running || plan.model_speeds.models === 0 || noOtherModels}
-            title={plan.model_speeds.models === 0 || noOtherModels
+            disabled={running || (!v4 && (plan.model_speeds.models === 0 || noOtherModels))}
+            title={!v4 && (plan.model_speeds.models === 0 || noOtherModels)
               ? $t('benchmark.plan.noOtherModels')
               : undefined}
             on:change={saveTicks}
           />
-          {$t('benchmark.plan.timeEachModel')}
+          {v4 ? $t('benchmark.plan.estimateAll') : $t('benchmark.plan.timeEachModel')}
         </label>
         <span id="model-speeds-time">
-          {$t('benchmark.plan.modelSpeedsEstimate', {
-            count: plan.model_speeds.models,
-            formatted: fmtInt(plan.model_speeds.models),
-            time: formatRoughDuration(plan.model_speeds.estimate.seconds).replace(/^≈ /, ''),
-          })}
+          {v4
+            ? $t('benchmark.plan.estimateAllMore', {
+                time: formatRoughDuration(plan.model_speeds.estimate.seconds).replace(/^≈ /, ''),
+              })
+            : $t('benchmark.plan.modelSpeedsEstimate', {
+                count: plan.model_speeds.models,
+                formatted: fmtInt(plan.model_speeds.models),
+                time: formatRoughDuration(plan.model_speeds.estimate.seconds).replace(/^≈ /, ''),
+              })}
         </span>
         <HelpTip
-          label={$t('benchmark.plan.timeEachModel')}
-          text={$t('benchmark.plan.timeEachModelTip')}
+          label={v4 ? $t('benchmark.plan.estimateAll') : $t('benchmark.plan.timeEachModel')}
+          text={v4 ? $t('benchmark.plan.estimateAllTip') : $t('benchmark.plan.timeEachModelTip')}
         />
       </div>
-      {#if modelSpeeds && plan.kandinsky?.installed}<div class="benchmark-tick">
+      {#if !v4 && modelSpeeds && plan.kandinsky?.installed}<div class="benchmark-tick">
           <label>
             <input
               type="checkbox"
@@ -1003,16 +1021,21 @@
     <div class="setting-block benchmark-live-card">
       <div class="benchmark-live-head">
         <span class="setting-label">
-          {phase === 'model_speeds' && snapshot.runtime.benchmark?.model_total
-            ? $t('benchmark.running.headingModels', {
-                phase: phaseNames[phase],
+          {v4 && phase === 'model_speeds' && snapshot.runtime.benchmark?.model_total
+            ? $t('benchmark.running.testingTypes', {
                 index: fmtInt(snapshot.runtime.benchmark.model_index ?? 0),
                 total: fmtInt(snapshot.runtime.benchmark.model_total),
               })
-            : $t('benchmark.running.headingPercent', {
-                phase: phaseNames[phase],
-                percent: fmtInt(progressPercent),
-              })}
+            : phase === 'model_speeds' && snapshot.runtime.benchmark?.model_total
+              ? $t('benchmark.running.headingModels', {
+                  phase: phaseNames[phase],
+                  index: fmtInt(snapshot.runtime.benchmark.model_index ?? 0),
+                  total: fmtInt(snapshot.runtime.benchmark.model_total),
+                })
+              : $t('benchmark.running.headingPercent', {
+                  phase: phaseNames[phase],
+                  percent: fmtInt(progressPercent),
+                })}
         </span>
       </div>
       <div
@@ -1088,7 +1111,7 @@
         {/if}
       </div>
 
-      {#if snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v3.1' && !snapshot.latest_benchmark.model_speeds?.length}
+      {#if (snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v3.1' || snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v4') && !snapshot.latest_benchmark.model_speeds?.length}
         <p class="setting-desc">{$t('benchmark.hero.modelSpeedsNotMeasured')}</p>
       {/if}
       <div class="benchmark-accel-grid">
@@ -1189,7 +1212,14 @@
             label={$t('benchmark.speeds.tableLabel')}
             text={$t('benchmark.speeds.tableTip')}
           />
-        </span><span class="setting-desc">{$t('benchmark.speeds.shorterIsFaster')}</span>
+        </span><span class="setting-desc">
+          {v4 && !running && summary && sourceCounts.measured + sourceCounts.estimated > 0
+            ? `${$t('benchmark.speeds.sourceCounts', {
+                measured: fmtInt(sourceCounts.measured),
+                estimated: fmtInt(sourceCounts.estimated),
+              })} · `
+            : ''}{$t('benchmark.speeds.shorterIsFaster')}
+        </span>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex: the scrollable table region must be keyboard reachable -->
       <div
@@ -1213,7 +1243,7 @@
                 </div>
               </th><th>{$t('benchmark.speeds.colTime')}</th><th>
                 {$t('benchmark.col.device')}
-              </th><th>{$t('benchmark.speeds.colMeasured')}</th>
+              </th><th>{$t('benchmark.speeds.colSource')}</th>
             </tr>
           </thead>
           {#each ['upscale', 'fix', 'redraw'] as group}
@@ -1244,7 +1274,11 @@
                           class="speed-hidden"
                         >
                           {row.name}
-                        </span>{:else}{row.name}{/if}
+                        </span>{:else}{row.name}{#if row.installed === false}<span
+                            class="speed-not-downloaded"
+                          >
+                            {$t('benchmark.speeds.notDownloaded')}
+                          </span>{/if}{/if}
                     </th><td>
                       {row.device_id === 'neural-engine' ? '' : speedRole(snapshot, row, $t)}
                     </td><td aria-hidden="true">
@@ -1276,7 +1310,9 @@
                             : row.estimate
                               ? cell.text
                               : $t('benchmark.speeds.noTimeYet')}
-                    </td><td>{row.device_name}</td><td>
+                    </td><td>{row.device_name}</td><td
+                      title={row.estimate ? cell.title : undefined}
+                    >
                       {failedRows.has(rowKey(row)) || row.state === 'rejected'
                         ? $t('benchmark.speeds.couldNotRun', { device: row.device_name })
                         : skipped
@@ -1775,6 +1811,12 @@
   }
   .benchmark-live-card {
     container-type: inline-size;
+  }
+  .speed-not-downloaded {
+    display: block;
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    font-weight: normal;
   }
   .benchmark-tick {
     display: flex;

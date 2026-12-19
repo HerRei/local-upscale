@@ -57,10 +57,11 @@ TORCH_DEVICE_TYPES = {"cpu": "cpu", "mps": "mps", "cuda": "cuda", "rocm": "cuda"
 ONNX_DEVICE_TYPES = frozenset({"directml", "openvino", "npu"})
 # Worst first. A state the platform does not report ranks with nominal.
 THERMAL_RANK = {"critical": 4, "serious": 3, "wait": 3, "sleep": 3, "fair": 1}
+# Shown in brackets after the part's name ("Quick Upscale (PULSE 64×8)"); display only.
 PART_LABELS = {
-    "quick": "Light upscaler (PULSE)",
-    "best": "Heavy upscaler (RealPLKSR)",
-    "cleanup": "Clean-up (sharpen + de-halo)",
+    "quick": "PULSE 64×8",
+    "best": "RealPLKSR 64×28",
+    "cleanup": "sharpen + de-halo",
 }
 
 
