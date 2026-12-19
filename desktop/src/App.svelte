@@ -130,7 +130,7 @@
     CANNOT_REMOVE,
     beingWorkedOn,
     isSaving,
-    photoRuns,
+    mediaRuns,
     plainFailureReason,
   } from './lib/rowRun';
   import {
@@ -1954,7 +1954,8 @@
   $: selectedModel = compatibleModels.find(
     (model) => model.model_id === settings.selected_model_id,
   );
-  $: selectedVideoModel = available(snapshot.catalog.video_models).find(
+  $: availableVideoModels = available(snapshot.catalog.video_models);
+  $: selectedVideoModel = availableVideoModels.find(
     (model) => model.model_id === settings.selected_video_model_id,
   );
   // The fixes this job runs, in order. In Restore the last one is the model itself.
@@ -2327,11 +2328,12 @@
   $: unreadableTaskMedia = taskMedia.filter(
     (media) => !inflightMediaIds.has(media.id) && media.probe_status === 'failed',
   );
-  $: runnableMedia = taskMedia.filter(
-    (media) =>
-      media.probe_status !== 'failed' &&
-      photoRuns(media, paintOnlyWork, settings, usingTemporalVideo),
-  );
+  $: rowRuns = (media: MediaItem): boolean =>
+    mediaRuns(media, sharedSettings, {
+      interpolationSupported,
+      videoModels: availableVideoModels,
+    });
+  $: runnableMedia = taskMedia.filter((media) => media.probe_status !== 'failed' && rowRuns(media));
   $: queueableMedia = runnableMedia.filter((media) => !inflightMediaIds.has(media.id));
   // While a queue runs only new input can be added: a picture with any job in this run
   // (waiting, running, finished, failed or cancelled) is not offered again.
@@ -2385,7 +2387,7 @@
         : queueableMedia
       : selectedMedia &&
           mediaMatchesTask &&
-          photoRuns(selectedMedia, paintOnlyWork, settings, usingTemporalVideo) &&
+          rowRuns(selectedMedia) &&
           !(snapshot.runtime.active_job_id ? runMedia : inflightMediaIds).has(selectedMedia.id)
         ? [selectedMedia]
         : [];
@@ -2546,7 +2548,7 @@
   $: selectedOnly =
     selectedMedia &&
     mediaMatchesTask &&
-    photoRuns(selectedMedia, paintOnlyWork, settings, usingTemporalVideo) &&
+    rowRuns(selectedMedia) &&
     !inflightMediaIds.has(selectedMedia.id)
       ? [selectedMedia]
       : [];
@@ -3754,7 +3756,9 @@
     return planLine(stages, itemSettings, media, {}, $t).join(' → ');
   }
   $: allHasOwnSettings =
-    settings.task !== 'edit' && queueableMedia.some((media) => Boolean(media.own_settings));
+    settings.task !== 'edit' &&
+    (Boolean(selectedMedia?.own_settings) ||
+      queueableMedia.some((media) => Boolean(media.own_settings)));
   $: allQueuePlanInfo = ((): {
     stages: PlanStage[];
     runnableCount: number;
@@ -8904,12 +8908,20 @@
         return false;
       }
       const isBatchInput = batchMode || ids.length > 1;
+      const singleTarget =
+        !isBatchInput && ids.length === 1
+          ? snapshot.media.find((media) => media.id === ids[0])
+          : undefined;
       const input = makeStartInput(
         ids,
         task,
         batchMode,
         null,
-        isBatchInput ? sharedSettings : settings,
+        isBatchInput
+          ? sharedSettings
+          : singleTarget
+            ? effectiveSettings(sharedSettings, singleTarget)
+            : settings,
         isBatchInput,
       );
       if (adding) input.append = true;
