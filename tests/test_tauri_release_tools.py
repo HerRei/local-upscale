@@ -2699,17 +2699,111 @@ def test_macos_base_config_sets_minimum_system_version_14() -> None:
     assert config["bundle"]["macOS"]["minimumSystemVersion"] == "14.0"
 
 
-def test_mac_release_script_preflight_snapshot_thinning_and_trap() -> None:
+def test_mac_release_script_preflight_snapshot_thinning_and_trap(tmp_path: Path) -> None:
     script_path = ROOT / "scripts/release_macos_beta.sh"
     syntax = subprocess.run(
         ["bash", "-n", str(script_path)], capture_output=True, text=True, check=False
     )
     assert syntax.returncode == 0, syntax.stderr
     script = script_path.read_text(encoding="utf-8")
-    assert "trap " in script and "upgrade-check" in script
-    assert "tmutil thinlocalsnapshots" in script
-    assert "45" in script and "48" in script
-    assert "--from" in script and "thin_snapshots" in script
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert "trap cleanup EXIT" in code and "upgrade-check" in code
+    assert "tmutil thinlocalsnapshots" in code
+    assert "45" in code and "48" in code
+
+    # Upgrade-check section retains per-tag coverage, snapshot thinning, free-space guard,
+    # and bounds Cargo disk consumption via probe cache + pruning + debugless non-incremental probes.
+    upgrade_match = re.search(
+        r'(?ms)^step "updates from older releases.*?(?=^step ")',
+        code,
+    )
+    assert upgrade_match is not None
+    upgrade_block = upgrade_match.group(0)
+    assert "thin_snapshots" in upgrade_block
+    assert "require_free_gb 25" in upgrade_block
+    assert "upgrade_check.OLDER_RELEASES" in upgrade_block
+    assert "for tag in $UPGRADE_TAGS; do" in upgrade_block
+    assert '--from "$tag"' in upgrade_block
+    assert "--fetch-delta-seed" in upgrade_block
+    assert "--test-engine-delta" in upgrade_block
+    assert '--app-archive "$UPDATE"' in upgrade_block
+    assert "CARGO_INCREMENTAL=0" in upgrade_block
+    assert "CARGO_PROFILE_TEST_DEBUG=0" in upgrade_block
+    assert "CARGO_INCREMENTAL=0" not in code[: upgrade_match.start()]
+    assert "CARGO_PROFILE_TEST_DEBUG=0" not in code[: upgrade_match.start()]
+    assert "--prune-cargo-target" in upgrade_block
+    assert '--probe-cache "$UPGRADE_PROBE_CACHE"' in upgrade_block
+    assert '--cargo-target "$UPGRADE_CARGO_TARGET"' in upgrade_block
+    assert 'rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"' in upgrade_block
+    assert "desktop/src-tauri/target" not in upgrade_block
+
+    # Temporary notarization zip is deleted immediately after successful app notarization.
+    notarize_match = re.search(
+        r'(?ms)^step "notarize app".*?(?=^step "portable zip")',
+        code,
+    )
+    assert notarize_match is not None
+    notarize_block = notarize_match.group(0)
+    notarize_call = 'notarize "$OUT/notarize-app.zip" "$OUT/notary-app.json"'
+    notarize_pos = notarize_block.find(notarize_call)
+    assert notarize_pos != -1
+    after_notarize = notarize_block[notarize_pos + len(notarize_call) :]
+    assert 'rm -f "$OUT/notarize-app.zip"' in after_notarize
+    after_portable = code[notarize_match.end() :]
+    assert "notarize-app.zip" not in after_portable
+
+    # Exit cleanup removes only the upgrade work dir and dedicated old-host debug target,
+    # keeping the release target, probe cache, production Cargo target, and release inputs intact.
+    assign_lines = [
+        line
+        for line in code.splitlines()
+        if re.match(r"^(?:OUT|UPGRADE_CARGO_TARGET|UPGRADE_PROBE_CACHE)=", line)
+    ]
+    cleanup_match = re.search(r"(?ms)^cleanup\(\)\s*\{.*?^\}", code)
+    assert cleanup_match is not None
+
+    upgrade_work = tmp_path / "build/release-0.8.0-beta/upgrade-check/from-v0.7.4-beta"
+    old_host_debug = tmp_path / "build/upgrade-check-target/debug/deps/old.d"
+    old_host_release = tmp_path / "build/upgrade-check-target/release/engine-chunks"
+    probe_cache_bin = tmp_path / "build/upgrade-probe-cache/v0.7.4-beta-parts"
+    prod_target = tmp_path / "desktop/src-tauri/target/release/localsr-next"
+    media_source = tmp_path / "build/lgpl-media/dist/corresponding-source/marker"
+    extra_source = tmp_path / "build/extra-sources/rawpy-0.28.0.tar.gz"
+    release_dmg = tmp_path / "build/release-0.8.0-beta/LocalSR-v0.8.0-beta-macOS-arm64.dmg"
+    for path in (
+        upgrade_work,
+        old_host_debug,
+        old_host_release,
+        probe_cache_bin,
+        prod_target,
+        media_source,
+        extra_source,
+        release_dmg,
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"ok")
+
+    harness = "\n".join(
+        [
+            "set -euo pipefail",
+            'VERSION="0.8.0-beta"',
+            *assign_lines,
+            cleanup_match.group(0),
+            "cleanup",
+        ]
+    )
+    cleaned = subprocess.run(
+        ["bash", "-c", harness], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert not (tmp_path / "build/release-0.8.0-beta/upgrade-check").exists()
+    assert not (tmp_path / "build/upgrade-check-target/debug").exists()
+    assert old_host_release.is_file()
+    assert probe_cache_bin.is_file()
+    assert prod_target.is_file()
+    assert media_source.is_file()
+    assert extra_source.is_file()
+    assert release_dmg.is_file()
 
 
 def test_verify_prepared_release_rejects_missing_last_published_version(tmp_path: Path) -> None:
