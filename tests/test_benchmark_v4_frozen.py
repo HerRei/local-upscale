@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 
 from localsr.core import benchmark_v4
 from localsr.core import benchmark_v4_spec as spec
@@ -142,32 +143,55 @@ def test_cross_language_fixture_matches_the_spec():
     assert fixture["psnr_floor_db"] == spec.PSNR_FLOOR_DB
 
 
-def _cpu_golden_delta(part: str, folder: Path) -> float:
-    from localsr.core.inference import InferenceEngine
-    from localsr.core.model_adapter import ModelAdapter
+# The golden checks run in a child process: the heavy one needs about 2.5 GB on a Mac CPU (an
+# unfolded 17x17 kernel), and a test worker would hold that memory for the rest of the run.
+GOLDEN_CHILD = """
+import sys, threading
+from pathlib import Path
 
-    path, ok = benchmark_v4.prepare_workload(spec.WORKLOAD_IDS[part], folder)
-    assert ok
-    adapter = ModelAdapter()
-    engine = InferenceEngine(adapter)
-    engine.neural_engine_enabled = False
-    info = adapter.inspect(str(path))
-    device, precision = engine.load_model(str(path), "cpu", spec.SCORE_PRECISION, info)
-    assert precision == torch.float32
-    scene = spec.SCENES[1]
-    output = engine.process_frame(
-        img_tensor=spec.scene_tensor(scene).contiguous(),
-        model_info=info,
-        tile_size=scene.tile_size,
-        halo=spec.HALO,
-        cancel_event=threading.Event(),
-        progress_callback=lambda *_args: None,
-        safe_memory=False,
-        device=device,
+import torch
+
+from localsr.core import benchmark_v4
+from localsr.core import benchmark_v4_spec as spec
+from localsr.core.inference import InferenceEngine
+from localsr.core.model_adapter import ModelAdapter
+
+part, folder = sys.argv[1], Path(sys.argv[2])
+path, ok = benchmark_v4.prepare_workload(spec.WORKLOAD_IDS[part], folder)
+assert ok
+adapter = ModelAdapter()
+engine = InferenceEngine(adapter)
+engine.neural_engine_enabled = False
+info = adapter.inspect(str(path))
+device, precision = engine.load_model(str(path), "cpu", spec.SCORE_PRECISION, info)
+assert precision == torch.float32, precision
+scene = spec.SCENES[1]
+output = engine.process_frame(
+    img_tensor=spec.scene_tensor(scene).contiguous(),
+    model_info=info,
+    tile_size=scene.tile_size,
+    halo=spec.HALO,
+    cancel_event=threading.Event(),
+    progress_callback=lambda *_args: None,
+    safe_memory=False,
+    device=device,
+)
+engine.release_model(str(path))
+golden = spec.workloads()["workloads"][spec.WORKLOAD_IDS[part]]["golden_s2"]
+print(benchmark_v4.golden_delta(output, golden))
+"""
+
+
+def _cpu_golden_delta(part: str, folder: Path) -> float:
+    child = subprocess.run(
+        [sys.executable, "-c", GOLDEN_CHILD, part, str(folder)],
+        env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+        capture_output=True,
+        text=True,
+        timeout=280,
     )
-    engine.release_model(str(path))
-    golden = spec.workloads()["workloads"][spec.WORKLOAD_IDS[part]]["golden_s2"]
-    return benchmark_v4.golden_delta(output, golden)
+    assert child.returncode == 0, child.stderr[-4000:]
+    return float(child.stdout.strip().splitlines()[-1])
 
 
 @pytest.mark.parametrize("part", ["quick", "best"])

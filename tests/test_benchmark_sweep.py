@@ -3,6 +3,9 @@ sends, and that it leaves nothing behind."""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -218,32 +221,51 @@ def test_a_buffer_the_architecture_reads_keeps_its_values():
     assert state["w"].shape == (2, 2) and state["w"].dtype.name == "float32"
 
 
+# Run in a child process: the NAFNet stand-ins are 0.3 and 0.5 GB of weights, and a test
+# worker would hold that memory for the rest of the run.
+GUARD_CHILD = """
+import sys
+
+import spandrel
+import torch
+
+from localsr.core import benchmark_sweep
+from localsr.core import synthetic_weights as sw
+from localsr.core.benchmark_v4_spec import Scene, scene_tensor
+from localsr.core.inference import _nafnet_unstable
+from localsr.core.model_adapter import MODEL_REGISTRY
+
+chosen = [
+    p for p in benchmark_sweep.profiles()["profiles"].values() if p["architecture"] == sys.argv[1]
+]
+assert chosen
+source = scene_tensor(Scene("guard", 96, 96, 96)).unsqueeze(0)
+for profile in chosen:
+    state = {k: torch.from_numpy(v) for k, v in sw.build_state(profile["entries"]).items()}
+    model = spandrel.ModelLoader(registry=MODEL_REGISTRY).load_from_state_dict(state).model
+    del state
+    with torch.inference_mode():
+        output = model.eval().float()(source)
+    del model
+    assert not bool(_nafnet_unstable(output, source)), profile["models"]
+print("ok", len(chosen))
+"""
+
+
 @pytest.mark.parametrize("architecture", ["NAFNet"])
 def test_a_stand_in_passes_the_output_guard_a_real_job_runs(architecture):
     """The engine refuses NAFNet output that adds faint patterns (inference._nafnet_unstable);
     a stand-in it refuses is retried with more context and then reported as failed, never timed.
     """
-    import spandrel
-    import torch
-
-    from localsr.core import synthetic_weights as sw
-    from localsr.core.benchmark_v4_spec import Scene, scene_tensor
-    from localsr.core.inference import _nafnet_unstable
-    from localsr.core.model_adapter import MODEL_REGISTRY
-
-    chosen = [
-        p
-        for p in benchmark_sweep.profiles()["profiles"].values()
-        if p["architecture"] == architecture
-    ]
-    assert chosen
-    source = scene_tensor(Scene("guard", 96, 96, 96)).unsqueeze(0)
-    for profile in chosen:
-        state = {k: torch.from_numpy(v) for k, v in sw.build_state(profile["entries"]).items()}
-        model = spandrel.ModelLoader(registry=MODEL_REGISTRY).load_from_state_dict(state).model
-        with torch.inference_mode():
-            output = model.eval().float()(source)
-        assert not bool(_nafnet_unstable(output, source)), profile["models"]
+    child = subprocess.run(
+        [sys.executable, "-c", GUARD_CHILD, architecture],
+        env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
+        capture_output=True,
+        text=True,
+        timeout=280,
+    )
+    assert child.returncode == 0, child.stderr[-4000:]
+    assert child.stdout.strip().splitlines()[-1].startswith("ok ")
 
 
 GIB = 1024**3
