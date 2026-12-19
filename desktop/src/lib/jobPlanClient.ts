@@ -45,6 +45,7 @@ export type PlanFetcher = (
   snapshot: AppSnapshot,
   settings: UiSettings,
   options: PlanJobOptions,
+  extras?: PlanRequestExtras,
 ) => Promise<PlanStage[]>;
 
 const PLAN_TIMEOUT_MS = 5000;
@@ -285,10 +286,12 @@ export function createPlanClient(fetchStages: PlanFetcher = fetchPlan): {
     snapshot: AppSnapshot;
     settings: UiSettings;
     options: PlanJobOptions;
+    extras?: PlanRequestExtras;
   }
 
   let newestKey: string | null = null;
   let settledKey: string | null = null;
+  let settledState: PlanState | null = null;
   let lastValidStages: PlanStage[] | null = null;
   let lastRequest: PendingRequest | null = null;
   let queued: PendingRequest | null = null;
@@ -317,7 +320,9 @@ export function createPlanClient(fetchStages: PlanFetcher = fetchPlan): {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const stages = await Promise.race([
-        fetchStages(req.snapshot, req.settings, req.options),
+        req.extras !== undefined
+          ? fetchStages(req.snapshot, req.settings, req.options, req.extras)
+          : fetchStages(req.snapshot, req.settings, req.options),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(new Error(translate('startReasons.planTimeout')));
@@ -325,16 +330,20 @@ export function createPlanClient(fetchStages: PlanFetcher = fetchPlan): {
         }),
       ]);
       if (req.key === newestKey && !queued) {
+        const next: PlanState = { status: 'ready', stages };
         settledKey = req.key;
+        settledState = next;
         lastValidStages = stages;
-        setState({ status: 'ready', stages });
+        setState(next);
       }
     } catch (error) {
       if (req.key === newestKey && !queued) {
-        settledKey = req.key;
-        lastValidStages = null;
         const message = error instanceof Error ? error.message : String(error);
-        setState({ status: 'error', stages: [], message });
+        const next: PlanState = { status: 'error', stages: [], message };
+        settledKey = req.key;
+        settledState = next;
+        lastValidStages = null;
+        setState(next);
       }
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -367,14 +376,14 @@ export function createPlanClient(fetchStages: PlanFetcher = fetchPlan): {
     ): void {
       const effective = effectivePlanSettings(snapshot, settings, extras);
       const key = planKey(snapshot, effective, options, extras);
-      const entry: PendingRequest = { key, snapshot, settings: effective, options };
+      const entry: PendingRequest = { key, snapshot, settings: effective, options, extras };
       lastRequest = entry;
       newestKey = key;
       if (queued && key === queued.key) return;
       if (!inflight && key === settledKey) {
         queued = null;
-        if (lastValidStages !== null && current.status !== 'ready') {
-          setState({ status: 'ready', stages: lastValidStages });
+        if (settledState !== null && current !== settledState) {
+          setState(settledState);
         }
         notifyWaiters();
         return;
@@ -402,6 +411,7 @@ export function createPlanClient(fetchStages: PlanFetcher = fetchPlan): {
     retry(): void {
       if (!lastRequest) return;
       settledKey = null;
+      settledState = null;
       newestKey = lastRequest.key;
       queued = lastRequest;
       setState({

@@ -631,4 +631,71 @@ describe('jobPlanClient', () => {
       {},
     );
   });
+
+  it('keeps own-setting raw_denoise absent for a non-RAW request with omitRawDenoise', async () => {
+    const own = {
+      quality: 'best' as const,
+      content: 'photo' as const,
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'span_photo_x4',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [{ step: 'raw_denoise', model_id: 'rawdenoise_treenet' }],
+      output_scale: 4,
+      target_size: null,
+    };
+    const snapshot = demoSnapshot({ ownSettings: own });
+    snapshot.media[0].selected = true;
+    const shared: UiSettings = {
+      ...snapshot.settings,
+      task: 'upscale',
+      step_stages: [],
+    };
+    api.planJob.mockResolvedValueOnce([]);
+
+    const client = createPlanClient();
+    client.request(snapshot, shared, {}, { omitRawDenoise: true });
+    await client.settled();
+
+    expect(api.planJob).toHaveBeenCalledTimes(1);
+    const [calledSettings] = api.planJob.mock.calls[0] as unknown as [UiSettings];
+    expect(calledSettings.step_stages).toEqual([]);
+  });
+
+  it('restores the settled error state when a queued request reverts synchronously and allows retry', async () => {
+    const snapshot = demoSnapshot();
+    const settingsA: UiSettings = {
+      ...snapshot.settings,
+      task: 'upscale',
+      output_scale: 2,
+      selected_model_id: 'span_photo_x4',
+    };
+    const settingsB: UiSettings = {
+      ...snapshot.settings,
+      task: 'upscale',
+      output_scale: 4,
+      selected_model_id: 'span_photo_x4',
+    };
+    const expectedA = planLocally(snapshot, settingsA, {});
+    api.planJob.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce(expectedA);
+
+    const client = createPlanClient();
+    client.request(snapshot, settingsA, {});
+    expect(await client.settled()).toEqual({ status: 'error', stages: [], message: 'boom' });
+
+    client.request(snapshot, settingsB, {});
+    client.request(snapshot, settingsA, {});
+
+    expect(get(client.state)).toEqual({ status: 'error', stages: [], message: 'boom' });
+    expect(await client.settled()).toEqual({ status: 'error', stages: [], message: 'boom' });
+    expect(api.planJob).toHaveBeenCalledTimes(1);
+
+    client.retry();
+    expect(await client.settled()).toEqual({
+      status: 'ready',
+      stages: expectedA.map((stage) => hydrateStage(stage, snapshot)),
+    });
+    expect(api.planJob).toHaveBeenCalledTimes(2);
+  });
 });
