@@ -248,6 +248,17 @@ describe('benchmark v4 in the window', () => {
     expect(screen.getByText(/1 measured · 1 estimated · shorter is faster/)).toBeTruthy();
   });
 
+  it('keeps estimated ranges in the non-wrapping time column', async () => {
+    render(BenchmarkPanel, {
+      snapshot: v4Snapshot(),
+      onRows: async () => [
+        { ...rows[1], estimate: { ...estimate(100, 'catalog'), low: 40, high: 180 } },
+      ],
+    });
+    const time = await screen.findByRole('cell', { name: '≈ 40 s to 3 min' });
+    expect(time.classList.contains('speed-time')).toBe(true);
+  });
+
   it('says which model type it is testing while the phase runs', async () => {
     const snap = v4Snapshot();
     snap.runtime.benchmark = {

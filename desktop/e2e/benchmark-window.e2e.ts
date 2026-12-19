@@ -94,6 +94,73 @@ test('a model that is not downloaded is listed with an estimate and marked', asy
   );
 });
 
+test('German time ranges and logarithmic axis labels fit at the default window size', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1376, height: 900 });
+  const [quick, slow] = scenario.benchmarkWindow!.rows;
+  await openApp(page, {
+    ...scenario,
+    settings: { ...ready.settings, language: 'de' },
+    benchmarkWindow: {
+      ...scenario.benchmarkWindow!,
+      rows: [
+        {
+          ...quick,
+          name: 'SPAN 4x NomosUni — Quick',
+          device_name: 'CPU',
+          installed: false,
+          estimate: { ...estimate(3), low: 1, high: 6 },
+        },
+        {
+          ...slow,
+          name: 'Real-ESRGAN ×2 — Compact',
+          device_name: 'CPU',
+          estimate: { ...estimate(100), low: 40, high: 180 },
+        },
+        {
+          ...slow,
+          model_id: 'slow',
+          name: 'Slow Model',
+          device_name: 'CPU',
+          estimate: estimate(600),
+        },
+      ],
+    },
+  });
+  await emit(page, 'native-menu-action', 'app.settings');
+  const settings = page.getByRole('dialog', { name: 'Einstellungen' });
+  await settings.getByRole('tab', { name: 'Benchmark' }).click();
+  const table = settings.getByRole('table', { name: 'Laufzeit der Modelle auf diesem Computer' });
+  for (const name of [/≈ 1 bis 6 s/, /≈ 40 s bis 3 min/]) {
+    const cell = table.getByRole('cell', { name });
+    await expect(cell).toBeVisible();
+    const lineCount = await cell.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size;
+    });
+    expect.soft(lineCount, name.toString()).toBe(1);
+    await expect.soft(cell).toHaveCSS('white-space', 'nowrap');
+  }
+  const axis = (await table.locator('.speed-axis').boundingBox())!;
+  expect(axis.width).toBeLessThan(140);
+  const labels = table.locator('.speed-axis span');
+  await expect(labels).toHaveCount(4);
+  const boxes = await labels.evaluateAll((elements) =>
+    elements.map((element) => element.getBoundingClientRect().toJSON()),
+  );
+  for (const [index, box] of boxes.entries()) {
+    expect.soft(box.left).toBeGreaterThanOrEqual(axis.x - 1);
+    expect.soft(box.right).toBeLessThanOrEqual(axis.x + axis.width + 1);
+    for (const other of boxes.slice(index + 1)) {
+      expect
+        .soft(box.right <= other.left || box.bottom <= other.top || other.bottom <= box.top)
+        .toBe(true);
+    }
+  }
+});
+
 test('the benchmark table and model library show the same reference time', async ({ page }) => {
   const reference = scenario.benchmarkWindow!.rows[0].estimate;
   await openApp(page, {
