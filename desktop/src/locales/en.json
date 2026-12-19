@@ -165,6 +165,8 @@
   "app.secondCopy.title": "Only one LocalSR can run at a time",
   "app.status.downloadedPressStart": "Downloaded. Press Start.",
   "app.status.moreFailed": "{{detail}} {{count}} more failed.",
+  "app.status.startCancelledSelectionChanged": "Start cancelled because the selection changed. Press Start again.",
+  "app.status.startCancelledSettingsChanged": "Start cancelled because the settings changed. Press Start again.",
   "app.status.stepSkipped": "Step {{step}} of {{total}} · {{name}} skipped",
   "app.status.stoppedSummary": "Stopped. {{finished}} of {{total}} finished.",
   "app.status.stoppedSummaryKept": "Stopped. {{finished}} of {{total}} finished, {{kept}} kept unfinished.",

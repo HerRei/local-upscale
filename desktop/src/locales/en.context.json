@@ -165,6 +165,8 @@
   "app.secondCopy.title": "Modal title when a second copy of LocalSR is started from another location.",
   "app.status.downloadedPressStart": "Status bar note after a model download finishes while idle.",
   "app.status.moreFailed": "Download failure status detail when additional model downloads also failed.",
+  "app.status.startCancelledSelectionChanged": "Status bar note when a pending Start is cancelled because the selected photo or batch changed before submission.",
+  "app.status.startCancelledSettingsChanged": "Status bar note when a pending Start is cancelled because task settings or the edit prompt changed before submission.",
   "app.status.stepSkipped": "Viewer step badge when an unstable fix step was skipped during processing.",
   "app.status.stoppedSummary": "Status bar note after stopping a multi-job queue with no partial results kept.",
   "app.status.stoppedSummaryKept": "Status bar note after stopping a multi-job queue when some partial results were kept.",
