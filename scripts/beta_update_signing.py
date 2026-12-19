@@ -317,11 +317,17 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
             f"{target['id']}: the engine payload is not the one the installed package was "
             "tested with"
         )
+    require_engine_chunks = _require_engine_chunks()
     chunks_path: Path | None = None
     chunks_digest: tuple[str, int] | None = None
     chunk_packs: list[Path] = []
     candidate_chunks = directory / files["engine_chunks"]
-    if candidate_chunks.exists():
+    if not candidate_chunks.exists() and not candidate_chunks.is_symlink():
+        if require_engine_chunks:
+            raise ValueError(
+                f"{target['id']}: missing required engine chunk index {candidate_chunks.name}"
+            )
+    else:
         chunks_path = _regular(candidate_chunks)
         chunks_digest = _sha256([chunks_path])
         pack_prefix = files["engine_chunks_pack_prefix"]
@@ -334,6 +340,8 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
             raise ValueError(
                 f"{target['id']}: {chunks_path.name} is present without any {pack_prefix}* packs"
             )
+        if len(chunk_packs) > 64:
+            raise ValueError(f"{target['id']}: expected at most 64 engine chunk packs")
         for index, pack in enumerate(chunk_packs, start=1):
             expected_pack = f"{pack_prefix}{index:04d}"
             if pack.name != expected_pack:
@@ -365,6 +373,10 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
     }
 
 
+def _require_engine_chunks() -> bool:
+    return os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1"
+
+
 def _find_engine_chunks_binary() -> Path | None:
     env_bin = os.environ.get("LOCALSR_ENGINE_CHUNKS_BIN")
     if env_bin:
@@ -382,7 +394,7 @@ def _find_engine_chunks_binary() -> Path | None:
 def _verify_chunk_store_cli(chunks_path: Path, files_path: Path, packs_dir: Path) -> None:
     binary = _find_engine_chunks_binary()
     if binary is None:
-        if os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+        if _require_engine_chunks():
             raise ValueError(
                 f"engine-chunks binary is required to verify {chunks_path.name} but was not found"
             )
@@ -576,6 +588,8 @@ def platform_entries(
                     {"name": pack.name, "url": f"{host}/{pack.name}"}
                     for pack in item.get("chunk_packs", [])
                 ]
+            elif _require_engine_chunks():
+                raise ValueError(f"{target['id']}: missing required engine chunk store for signing")
             identity = engine_id(target, commit)
             engine_unpacked = item["manifest"]["unpacked_bytes"]
             # Room to install: the package itself (an NSIS installer unpacks its bundled
@@ -605,6 +619,8 @@ def platform_entries(
             if chunks_entry is not None and packs_entries:
                 engine_block["chunks"] = chunks_entry
                 engine_block["packs"] = packs_entries
+            elif _require_engine_chunks():
+                raise ValueError(f"{target['id']}: engine.chunks and engine.packs are required")
             contract["engine"] = engine_block
             key = expected_update_identity(target, commit)["target"]
             _sign_statement(contract, release_version, key, workspace, sign)

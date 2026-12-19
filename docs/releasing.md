@@ -152,29 +152,33 @@ macOS build, from the workflow runs at the same commit:
    (`windows-x86_64-cpu`, …). The full run artifacts (about 45 GB) are no longer needed;
    `gh run download` still works as a fallback. Signing needs room for one more copy of the
    largest package.
-2. `python scripts/beta_update_signing.py platforms build/release-<version>/platforms
-   --feed build/release-<version>/beta.json --commit <sha>` checks every package
-   against its checksum file, its installed smoke report (version and update
-   identity) and its engine package (including that its `*.engine-files.json` lists
-   exactly the files of its archive), and signs nothing unless all of them pass. It
+2. `LOCALSR_REQUIRE_ENGINE_CHUNKS=1 python scripts/beta_update_signing.py platforms
+   build/release-<version>/platforms --feed build/release-<version>/beta.json --commit <sha>`
+   checks every package against its checksum file, its installed smoke report (version and
+   update identity), its engine package (including that its `*.engine-files.json` lists
+   exactly the files of its archive), and its complete engine chunk store
+   (`*.engine-chunks.json.zst` and `*.engine-chunks.pack-*`, verified by the compiled
+   `engine-chunks` binary), and signs nothing unless all of them pass. It
    then signs private copies of exactly those files with the Keychain key, adds the
    entries with their signed release statements next to the macOS entry, and prints
    the `.sig` files it wrote. The copies need room for the largest package once more.
 3. Nothing is signed for the .deb: apt installs its updates. It reads the signed
    `linux-x86_64-cpu-native` entry to report a new version and the `native` engine
    entries to download GPU engines, so the feed has no entry for it.
-4. `python scripts/verify_prepared_release.py --feed
-   build/release-<version>/beta.json --commit <sha> --files build/release-<version>
-   --files build/release-<version>/platforms` must pass: one entry per release
+4. `LOCALSR_REQUIRE_ENGINE_CHUNKS=1 LOCALSR_REQUIRE_APP_CHUNKS=1 python
+   scripts/verify_prepared_release.py --feed build/release-<version>/beta.json
+   --commit <sha> --files build/release-<version> --files
+   build/release-<version>/platforms` must pass: one entry per release
    target except the .deb, with its backend, kind, protocol, engine id, engine package and
    chunk store (`*.engine-chunks.json.zst` and `*.engine-chunks.pack-*`), and every
    statement and signature verified against the public key over the local files.
-   When the compiled `engine-chunks` binary is present (always built by `release_macos_beta.sh`
-   and CI; set `LOCALSR_REQUIRE_ENGINE_CHUNKS=1` to require it and `LOCALSR_REQUIRE_APP_CHUNKS=1`
-   to require macOS `.app` bundle chunks), the gate also runs the app's own Rust reader
-   (`engine-chunks verify-app-archive`, `engine-chunks verify`, and `engine-chunks verify-app`)
-   automatically on the Mac app archive, the Mac `.app` bundle chunk store, and every engine
-   chunk store.
+   `LOCALSR_REQUIRE_ENGINE_CHUNKS=1` requires a complete engine chunk store on every
+   feed target and the compiled `engine-chunks` binary (always built by
+   `release_macos_beta.sh` and CI); `LOCALSR_REQUIRE_APP_CHUNKS=1` requires the macOS
+   `.app` bundle chunk store. With the binary present, the gate also runs the app's own
+   Rust reader (`engine-chunks verify-app-archive`, `engine-chunks verify`, and
+   `engine-chunks verify-app`) automatically on the Mac app archive, the Mac `.app`
+   bundle chunk store, and every engine chunk store.
 5. Attach the packages, their parts and engine packages from the same runs
    (`release_tag`, or `attach-release-assets.yml`; the engine file lists are among
    them), and upload the printed `.sig` files from the Mac to the release. The signatures cover the exact files of those
