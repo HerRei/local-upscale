@@ -2357,7 +2357,7 @@
                     <svelte:fragment slot="trigger">
                       {targetOn
                         ? `${settings.video_target_resolution}p`
-                        : $t('enhance.panel.size.target')} ▾
+                        : $t('enhance.panel.size.target')}
                     </svelte:fragment>
                     <div class="video-target-pop">
                       <div class="video-target-head">{$t('enhance.panel.size.targetHead')}</div>

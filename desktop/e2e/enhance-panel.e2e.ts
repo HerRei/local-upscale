@@ -444,7 +444,9 @@ test('a hand-picked temporal video model has its own controls', async ({ page })
   await flash.click();
   await library.getByRole('button', { name: 'Use for this job' }).click();
   await expect(
-    page.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name: 'Target ▾' }),
+    page
+      .getByRole('radiogroup', { name: 'Size' })
+      .getByRole('radio', { name: 'Target', exact: true }),
   ).toBeVisible();
   await expect(page.getByLabel('FlashVSR memory')).toBeVisible();
   await expect(

@@ -101,8 +101,8 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await expect(page.getByLabel('Reduce GPU memory')).toHaveCount(0);
   const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
   await expect(sizeGroup).toBeVisible();
-  await expect(sizeGroup.getByRole('radio')).toHaveText(['2×', '3×', '4×', 'Target ▾']);
-  await sizeGroup.getByRole('radio', { name: 'Target ▾' }).click();
+  await expect(sizeGroup.getByRole('radio')).toHaveText(['2×', '3×', '4×', 'Target']);
+  await sizeGroup.getByRole('radio', { name: 'Target', exact: true }).click();
   const targetPop = page.getByRole('group', { name: 'Target resolution' });
   await expect(targetPop.getByRole('button')).toHaveText([
     '256p',

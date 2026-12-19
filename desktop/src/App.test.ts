@@ -3880,7 +3880,7 @@ describe('LocalSR desktop interface', () => {
       within(size)
         .getAllByRole('radio')
         .map((radio) => radio.textContent?.trim()),
-    ).toEqual(['2×', '3×', '4×', 'Target ▾']);
+    ).toEqual(['2×', '3×', '4×', 'Target']);
     expect(screen.getByText(/Above 4×, FlashVSR runs at 4× and resizes the rest/)).toBeTruthy();
     // The only Advanced control is the foot's Advanced settings sheet.
     expect(
@@ -14100,7 +14100,7 @@ describe('Size decides', () => {
       within(size)
         .getAllByRole('radio')
         .map((radio) => radio.textContent?.trim()),
-    ).toEqual(['2×', '3×', '4×', 'Target ▾']);
+    ).toEqual(['2×', '3×', '4×', 'Target']);
     await user.click(within(size).getByRole('radio', { name: '3×' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({ output_scale: 3, video_target_resolution: 0 }),
