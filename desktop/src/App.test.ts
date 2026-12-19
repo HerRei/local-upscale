@@ -1983,7 +1983,7 @@ it.each(['realplksr_nomoswebphoto_x4', 'realplksr_hfa2k_anime_x4'])(
     const user = await mountWith(snapshot);
     expect(screen.getByRole('note', { name: 'Model license' }).textContent).toContain('CC BY 4.0');
     await user.click(screen.getByRole('button', { name: /Model source/ }));
-    await user.click(screen.getByRole('button', { name: /License terms/ }));
+    await user.click(screen.getByRole('button', { name: /Licence terms/ }));
     expect(api.openModelSource).toHaveBeenCalledWith(modelId);
     expect(api.openModelLicense).toHaveBeenCalledWith(modelId);
     // One download control: the Start button.

@@ -77,7 +77,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     const detail = screen.getByLabelText('Model details');
 
     await user.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
-    expect(within(detail).getByText('License')).toBeTruthy();
+    expect(within(detail).getByText('Licence')).toBeTruthy();
     expect(within(detail).getByText('Source')).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
 
@@ -100,7 +100,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
       within(quantisations).getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ }),
     );
     expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
-    expect(within(detail).getByText('License')).toBeTruthy();
+    expect(within(detail).getByText('Licence')).toBeTruthy();
     expect(within(detail).getByText('Source')).toBeTruthy();
     expect(within(detail).getByText('SHA-256 checked before use')).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
@@ -1783,7 +1783,7 @@ describe('Library rows', () => {
       'Memory',
       'Scale',
       'Download',
-      'License',
+      'Licence',
       'Source',
       'Architecture',
       'File',

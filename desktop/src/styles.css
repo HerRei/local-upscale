@@ -8838,6 +8838,9 @@ label.setting-label {
   font-size: var(--text-xs);
   font-weight: 400;
   text-overflow: ellipsis;
+  /* The time's second line wraps: an ellipsis cut off "rough estimate", the part that says how
+     far to trust the number (GUI round 2, #20). */
+  white-space: normal;
 }
 .sizes {
   flex-shrink: 0;
