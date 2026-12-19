@@ -1517,12 +1517,10 @@
     snapshot.runtime.active_batch_job_ids?.length ||
     snapshot.jobs.some((job) => job.status === 'starting'),
   );
-  $: if (
-    hasEditPreview &&
-    !editMemoryBusy &&
-    (settings.task === 'edit' || libraryOpen) &&
-    editRequestKey
-  ) {
+  // The worker emits a state change after each preview reply. A new snapshot with the
+  // same task and request key must not launch the same memory check again.
+  $: editTaskSelected = settings.task === 'edit';
+  $: if (hasEditPreview && !editMemoryBusy && (editTaskSelected || libraryOpen) && editRequestKey) {
     void refreshEditMemory(editRequestKey);
   }
   $: visibleEditPreviews = hasEditPreview
@@ -1605,8 +1603,14 @@
       if (generation !== editCheckGeneration || key !== editRequestKey || reply.device !== device)
         return undefined;
       if (reply.busy) {
-        editCheckState = editCheckedKey === key ? 'ready' : 'checking';
-        return editCheckedKey === key ? editPreviews : undefined;
+        if (editCheckedKey === key) {
+          editCheckState = editPreviews.length || !candidates.length ? 'ready' : 'unknown';
+          return editPreviews;
+        }
+        editPreviews = [];
+        editCheckedKey = key;
+        editCheckState = 'unknown';
+        return undefined;
       }
       editPreviews = reply.results;
       editCheckedKey = key;
@@ -1780,6 +1784,23 @@
     if (alternative && first?.smaller_size) return first.message;
     if (alternative && model)
       return $t('app.edit.blockWontFit', { model: model.name, message: first?.message ?? '' });
+    if (
+      previews?.length &&
+      previews.length === editCandidates.length &&
+      previews.every(
+        (entry) =>
+          !entry.plan &&
+          !entry.sizes.length &&
+          [
+            'unsupported_device',
+            'host_memory',
+            'gpu_memory',
+            'gpu_minimum',
+            'mac_minimum',
+          ].includes(entry.reason),
+      )
+    )
+      return $t('modelSizes.emptyWithAlternative', { alternative: $t('recipes.plan.fix') });
     if (first?.reason === 'runtime') return first.message;
     if (first?.reason === 'mac_minimum') {
       const minimum = previews
