@@ -27705,4 +27705,217 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
       'Write what to change first.',
     );
   });
+
+  it('F-03 / UI-09: cancelling during deferred Edit memory refresh aborts without starting or cancelling host', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.engine!.features.push('edit_memory_preview');
+    const fittingPlan: import('./lib/editing').EditMemoryPreview = {
+      model_id: 'qwen_edit_2511_q3_k_s',
+      device: 'mps',
+      automatic: true,
+      reason: '',
+      message: '',
+      required_bytes: 10 * 1024 ** 3,
+      available_ram: 28 * 1024 ** 3,
+      available_gpu: 24 * 1024 ** 3,
+      missing_bytes: 0,
+      ceiling: 1024,
+      smaller_size: null,
+      sizes: [512, 768, 1024],
+      plan: {
+        max_dimension: 512,
+        required_ram: 10 * 1024 ** 3,
+        reserve_ram: 4 * 1024 ** 3,
+        gpu_budget: 24 * 1024 ** 3,
+        text_encoder: 'gpu',
+        vae: 'gpu',
+        offload: false,
+      },
+    };
+    let deferNext = false;
+    let resolveDeferred: (() => void) | null = null;
+    api.previewEditMemory.mockImplementation(async (device) => {
+      if (deferNext) {
+        deferNext = false;
+        await new Promise<void>((resolve) => {
+          resolveDeferred = resolve;
+        });
+      }
+      return { device, busy: false, results: [fittingPlan] };
+    });
+
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Soften the background');
+    const editBtn = (await screen.findByRole('button', { name: 'Edit' })) as HTMLButtonElement;
+    await waitFor(() => expect(editBtn.disabled).toBe(false));
+
+    deferNext = true;
+    await user.click(editBtn);
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    await waitFor(() => expect(resolveDeferred).not.toBeNull());
+    await user.click(cancelBtn);
+
+    resolveDeferred!();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(api.startEdit).not.toHaveBeenCalled();
+    expect(api.cancelJobs).not.toHaveBeenCalled();
+  });
+
+  it('F-03 / UI-09: cancelling during deferred settings settlement aborts Start without submitting', async () => {
+    const state = readySnapshot([image('p1', true)]);
+    let resolveFirstSave: (() => void) | null = null;
+    let resolveSecondSave: (() => void) | null = null;
+    let saveStep = 0;
+    api.saveSettings.mockImplementation(async (next) => {
+      state.settings = structuredClone(next);
+      if (saveStep === 1) {
+        saveStep = 2;
+        await new Promise<void>((resolve) => {
+          resolveFirstSave = resolve;
+        });
+      } else if (saveStep === 2) {
+        saveStep = 3;
+        await new Promise<void>((resolve) => {
+          resolveSecondSave = resolve;
+        });
+      }
+    });
+    const user = await mountWith(state);
+
+    // Put a settings save in flight so settleSettingsForDestination() awaits it and then resaves.
+    saveStep = 1;
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    await waitFor(() => expect(resolveFirstSave).not.toBeNull());
+
+    const startBtn = screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(false);
+    await user.click(startBtn);
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+
+    // Let Start advance past afterPaint() and savePaints() into settleSettingsForDestination().
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    resolveFirstSave!();
+    await waitFor(() => expect(resolveSecondSave).not.toBeNull());
+
+    // Cancel while settleSettingsForDestination()'s saveSettings IPC is still in flight.
+    await user.click(cancelBtn);
+    resolveSecondSave!();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(api.cancelJobs).not.toHaveBeenCalled();
+  });
+
+  it('F-03 / UI-09: cancelling while startJobs IPC is in flight forwards host cancellation exactly once', async () => {
+    const state = readySnapshot([image('p1', true)]);
+    let resolveStart: (() => void) | null = null;
+    api.startJobs.mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveStart = () => resolve(undefined);
+        }),
+    );
+    const user = await mountWith(state);
+
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    await user.click(cancelBtn);
+
+    resolveStart!();
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledTimes(1));
+    expect(api.cancelJobs).toHaveBeenCalledWith(false);
+  });
+
+  it('F-03 / UI-09: cancelling while startEdit IPC is in flight forwards host cancellation exactly once', async () => {
+    const snapshot = editSnapshot(36);
+    let resolveStartEdit: (() => void) | null = null;
+    api.startEdit.mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveStartEdit = () => resolve(undefined);
+        }),
+    );
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Make the sky warm');
+    const editBtn = (await screen.findByRole('button', { name: 'Edit' })) as HTMLButtonElement;
+    await waitFor(() => expect(editBtn.disabled).toBe(false));
+
+    await user.click(editBtn);
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    await user.click(cancelBtn);
+
+    resolveStartEdit!();
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledTimes(1));
+    expect(api.cancelJobs).toHaveBeenCalledWith(false);
+  });
+
+  it('F-03 / UI-09: a second optimistic Start cannot clear or take over a cancelled attempt', async () => {
+    const state = readySnapshot([image('p1', true)]);
+    const user = await mountWith(state);
+
+    const frames: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        frames.push(cb);
+        return frames.length;
+      });
+    try {
+      // Attempt 1 enters deferred afterPaint() admission and is cancelled.
+      await user.click(screen.getByRole('button', { name: 'Upscale' }));
+      await waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(1));
+      const attempt1Frame = frames.shift()!;
+      await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+
+      // Attempt 2 starts before Attempt 1's afterPaint() resolves.
+      const startAgain = (await screen.findByRole('button', {
+        name: 'Upscale',
+      })) as HTMLButtonElement;
+      expect(startAgain.disabled).toBe(false);
+      await user.click(startAgain);
+      await waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(1));
+      const attempt2Frame = frames.shift()!;
+
+      // Flush both afterPaint() callbacks.
+      attempt1Frame(16);
+      attempt2Frame(32);
+      await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      // Only Attempt 2 submitted; cancelled Attempt 1 did not submit or clobber Attempt 2.
+      expect(api.startJobs).toHaveBeenCalledTimes(1);
+      expect(api.cancelJobs).not.toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+
+  it('F-03 / UI-09: cancelling while startJobs IPC rejects does not cancel host or report an error', async () => {
+    const state = readySnapshot([image('p1', true)]);
+    let rejectStart: ((reason: Error) => void) | null = null;
+    api.startJobs.mockImplementation(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          rejectStart = reject;
+        }),
+    );
+    const user = await mountWith(state);
+
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+    rejectStart!(new Error('host refused'));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(api.cancelJobs).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });

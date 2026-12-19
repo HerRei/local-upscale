@@ -260,6 +260,21 @@
     type FrameRange,
     type SectionRange,
   } from './lib/videoSection';
+  import {
+    beginAttemptSubmission,
+    cancelStartAttempt,
+    captureStartIntent,
+    claimAttemptCancelForward,
+    completeAttemptSubmission,
+    createStartAttempt,
+    failAttemptSubmission,
+    isAttemptSettling,
+    markAttemptCancelHandled,
+    validateStartIntent,
+    type CapturedStartIntent,
+    type StartAttempt,
+    type StartIntentMismatch,
+  } from './lib/startAttempt';
   import { createSectionPreview, type SectionClip, type SectionRun } from './lib/sectionPreview';
   import {
     NO_PICKS,
@@ -2837,9 +2852,14 @@
   let bootSavingFallbackJobId = '';
 
   let optimisticRun: { count: number } | null = null;
-  let optimisticCancelled = false;
+  let activeStartAttempt: StartAttempt | null = null;
   let ignoreCancelUntilMicrotask = false;
   let unmounted = false;
+
+  interface StartAdmissionContext {
+    attempt: StartAttempt | null;
+    intent: CapturedStartIntent | null;
+  }
 
   type PendingEngineStart =
     | {
@@ -2849,10 +2869,124 @@
         editPromptOverride?: string;
         chosenFolder?: string;
         pressedAt?: number;
+        intent: CapturedStartIntent;
+        attempt: StartAttempt;
       }
-    | { kind: 'scope'; batch: boolean; pressedAt?: number };
+    | {
+        kind: 'scope';
+        batch: boolean;
+        pressedAt?: number;
+        intent: CapturedStartIntent;
+        attempt: StartAttempt;
+      };
   let pendingEngineStart: PendingEngineStart | null = null;
   let engineRestartRequested = false;
+
+  function targetIdsForScope(batch: boolean): string[] {
+    if (cancelling) return [];
+    if (batch) {
+      return (snapshot.runtime.active_job_id ? newMedia : queueableMedia).map((media) => media.id);
+    }
+    return selectedMedia &&
+      mediaMatchesTask &&
+      photoRuns(selectedMedia, paintOnlyWork, settings, usingTemporalVideo) &&
+      !(snapshot.runtime.active_job_id ? runMedia : inflightMediaIds).has(selectedMedia.id)
+      ? [selectedMedia.id]
+      : [];
+  }
+
+  function captureCurrentStartIntent(
+    batch: boolean,
+    targetIds: readonly string[],
+    editPromptOverride?: string,
+  ): CapturedStartIntent {
+    // Derive from `snapshot` directly so a synchronous `flushTargetSizeDraft()` or selection
+    // update before `tick()` is already reflected in the captured identity.
+    const currentSelected = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
+    const currentShared = withListedDevice(
+      { ...snapshot.settings, ...sessionChoice },
+      snapshot.capabilities,
+    );
+    const currentSettings = effectiveSettings(currentShared, currentSelected);
+    const editIdentity =
+      currentShared.task === 'edit'
+        ? {
+            modelId: editModel?.model_id ?? currentSettings.edit_model_id ?? '',
+            prompt: editPromptOverride !== undefined ? editPromptOverride : editPrompt,
+            maxDimension: editSizeShown,
+            speed: editSpeedNow ?? 'full',
+            steps: editModel
+              ? editStepsFor(currentSettings, editModel, editSpeedNow, editAddon)
+              : currentSettings.edit_steps,
+            seed: currentSettings.edit_seed,
+            thenUpscale: Boolean(currentSettings.then_upscale),
+            thenScale: currentSettings.then_upscale
+              ? thenScaleFor(currentSettings.then_scale)
+              : null,
+            referenceIds: editReferences.map((ref) => ref.id),
+            textEncoder: editExpertState.textEncoder,
+            vae: editExpertState.vae,
+            vramLimitMb: editExpertState.vramLimitMb,
+            allowAnySize: editExpertState.allowAnySize,
+            allowOverMinimum: editExpertState.allowOverMinimum,
+          }
+        : null;
+    return captureStartIntent({
+      batch,
+      targetIds,
+      sharedSettings: currentShared,
+      selectedMedia: currentSelected,
+      media: snapshot.media,
+      edit: editIdentity,
+    });
+  }
+
+  function validateCurrentStartIntent(
+    captured: CapturedStartIntent,
+    editPromptOverride?: string,
+  ): StartIntentMismatch {
+    const currentIds = targetIdsForScope(captured.batch);
+    const current = captureCurrentStartIntent(captured.batch, currentIds, editPromptOverride);
+    return validateStartIntent(captured, current);
+  }
+
+  function noteStartIntentChanged(mismatch: Exclude<StartIntentMismatch, null>): void {
+    dismissQueueEndSummary();
+    downloadedNote =
+      mismatch === 'targets'
+        ? $t('app.status.startCancelledSelectionChanged')
+        : $t('app.status.startCancelledSettingsChanged');
+  }
+
+  function beginOptimisticAttempt(
+    count: number,
+    intent: CapturedStartIntent | null,
+    armThresholds: boolean,
+  ): StartAttempt {
+    const attempt = createStartAttempt(count, intent);
+    activeStartAttempt = attempt;
+    optimisticRun = { count };
+    ignoreCancelUntilMicrotask = true;
+    if (armThresholds) armRunThresholds();
+    queueMicrotask(() => {
+      ignoreCancelUntilMicrotask = false;
+    });
+    return attempt;
+  }
+
+  function finishStartAttempt(attempt: StartAttempt | null): void {
+    if (!attempt) return;
+    attempt.finished = true;
+    if (activeStartAttempt === attempt) {
+      activeStartAttempt = null;
+      optimisticRun = null;
+    }
+  }
+
+  async function forwardAttemptCancellation(attempt: StartAttempt | null): Promise<void> {
+    if (!attempt || !claimAttemptCancelForward(attempt)) return;
+    await performCancelWork(false);
+  }
 
   function clearRunThresholdTimers(): void {
     if (progressShowTimer) clearTimeout(progressShowTimer);
@@ -2941,25 +3075,43 @@
   $: if (pendingEngineStart && snapshot.runtime.worker === 'ready') {
     const pending = pendingEngineStart;
     pendingEngineStart = null;
-    if (pending.kind === 'scope') {
-      void startScope(pending.batch, pending.pressedAt);
+    if (pending.attempt.cancelled) {
+      finishStartAttempt(pending.attempt);
     } else {
-      void start(
-        pending.mediaIds,
-        pending.launchIds,
-        pending.editPromptOverride,
-        undefined,
-        false,
-        pending.chosenFolder,
-        pending.pressedAt,
+      const mismatch = validateCurrentStartIntent(
+        pending.intent,
+        pending.kind === 'start' ? pending.editPromptOverride : undefined,
       );
+      if (mismatch) {
+        cancelStartAttempt(pending.attempt);
+        finishStartAttempt(pending.attempt);
+        noteStartIntentChanged(mismatch);
+      } else if (pending.kind === 'scope') {
+        void startScope(pending.batch, pending.pressedAt, {
+          attempt: pending.attempt,
+          intent: pending.intent,
+        });
+      } else {
+        void start(
+          pending.mediaIds,
+          pending.launchIds,
+          pending.editPromptOverride,
+          undefined,
+          false,
+          pending.chosenFolder,
+          pending.pressedAt,
+          { attempt: pending.attempt, intent: pending.intent },
+        );
+      }
     }
   } else if (
     pendingEngineStart &&
     (snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable')
   ) {
+    const pending = pendingEngineStart;
     pendingEngineStart = null;
-    optimisticRun = null;
+    cancelStartAttempt(pending.attempt);
+    finishStartAttempt(pending.attempt);
   }
 
   // Past the save-start status only the file is left to write: nothing remains to estimate.
@@ -5894,68 +6046,86 @@
 
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
    *  and automatic starts repeat it. */
-  async function startScope(batch: boolean, pressedAtOverride?: number): Promise<void> {
+  async function startScope(
+    batch: boolean,
+    pressedAtOverride?: number,
+    resumed?: StartAdmissionContext,
+  ): Promise<void> {
+    if (
+      !resumed &&
+      (isAttemptSettling(activeStartAttempt) ||
+        (activeStartAttempt && !activeStartAttempt.cancelled))
+    ) {
+      return;
+    }
     const pressedAt =
       pressedAtOverride ?? (snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined);
-    if (!flushTargetSizeDraft()) return;
+    if (!flushTargetSizeDraft()) {
+      finishStartAttempt(resumed?.attempt ?? null);
+      return;
+    }
     const chainMultiplier = settings.task === 'edit' && settings.then_upscale ? 2 : 1;
+    const targetIds = targetIdsForScope(batch);
+    const intent = resumed?.intent ?? captureCurrentStartIntent(batch, targetIds);
     if (isEngineBootingWorker(snapshot.runtime.worker)) {
-      optimisticRun = {
-        count: (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
-      };
-      optimisticCancelled = false;
-      ignoreCancelUntilMicrotask = true;
-      pendingEngineStart = { kind: 'scope', batch, pressedAt };
-      queueMicrotask(() => {
-        ignoreCancelUntilMicrotask = false;
-      });
+      if (!intent.targetIds.length) {
+        finishStartAttempt(resumed?.attempt ?? null);
+        return;
+      }
+      downloadedNote = '';
+      const attempt =
+        resumed?.attempt ??
+        beginOptimisticAttempt(
+          (batch ? Math.max(2, intent.targetIds.length) : 1) * chainMultiplier,
+          intent,
+          false,
+        );
+      pendingEngineStart = { kind: 'scope', batch, pressedAt, intent, attempt };
       return;
     }
     const immediateSwap =
       !(batch ? canPrepareAll : canPrepareOne) &&
       settings.output_location !== 'ask' &&
       (batch ? canStartAll : canStartOne);
-    if (immediateSwap) {
-      optimisticRun = {
-        count: (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
-      };
-      optimisticCancelled = false;
-      ignoreCancelUntilMicrotask = true;
-      armRunThresholds();
-      queueMicrotask(() => {
-        ignoreCancelUntilMicrotask = false;
-      });
-    }
+    const attempt =
+      resumed?.attempt ??
+      (immediateSwap
+        ? beginOptimisticAttempt(
+            (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
+            intent,
+            true,
+          )
+        : null);
+    let handedOffToStart = false;
     try {
+      if (attempt?.cancelled) return;
       await tick();
       const settled = await planClient.settled();
-      if (settled.status === 'error' || optimisticCancelled) {
-        optimisticRun = null;
-        return;
-      }
+      if (settled.status === 'error' || attempt?.cancelled) return;
       if (settings.batch_mode !== batch) updateSettings({ batch_mode: batch });
       await tick();
-      if (settings.batch_mode !== batch || optimisticCancelled) {
-        optimisticRun = null;
-        return;
-      }
+      if (settings.batch_mode !== batch || attempt?.cancelled) return;
       const settledAfter = await planClient.settled();
-      if (settledAfter.status === 'error' || optimisticCancelled) {
-        optimisticRun = null;
+      if (settledAfter.status === 'error' || attempt?.cancelled) return;
+      await tick();
+      if (attempt?.cancelled) return;
+      const mismatch = validateCurrentStartIntent(intent);
+      if (mismatch) {
+        noteStartIntentChanged(mismatch);
         return;
       }
-      await tick();
       if (batch ? canPrepareAll : canPrepareOne) {
-        optimisticRun = null;
+        finishStartAttempt(attempt);
         await prepareAndStart(batch ? allPhrase : startVerb, pressedAt, batch);
       } else {
-        await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
+        handedOffToStart = true;
+        await start(undefined, [], undefined, undefined, false, undefined, pressedAt, {
+          attempt,
+          intent,
+        });
       }
     } finally {
-      if (immediateSwap && !startingJob) {
-        optimisticRun = null;
-        optimisticCancelled = false;
-      }
+      if (!handedOffToStart) finishStartAttempt(attempt);
     }
   }
 
@@ -8414,12 +8584,38 @@
     adding = false,
     chosenFolder?: string,
     pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
+    resumed?: StartAdmissionContext,
   ): Promise<boolean> {
-    if (!mediaIds && !flushTargetSizeDraft()) return false;
+    if (
+      !adding &&
+      !resumed &&
+      (isAttemptSettling(activeStartAttempt) ||
+        (!mediaIds && activeStartAttempt && !activeStartAttempt.cancelled))
+    ) {
+      return false;
+    }
+    if (!mediaIds && !flushTargetSizeDraft()) {
+      finishStartAttempt(resumed?.attempt ?? null);
+      return false;
+    }
+    const intent =
+      !mediaIds && !adding
+        ? (resumed?.intent ??
+          captureCurrentStartIntent(
+            settings.batch_mode,
+            targetIdsForScope(settings.batch_mode),
+            editPromptOverride,
+          ))
+        : null;
     if (!mediaIds && !adding && isEngineBootingWorker(snapshot.runtime.worker)) {
-      optimisticRun = { count: Math.max(1, queueSelection.length) };
-      optimisticCancelled = false;
-      ignoreCancelUntilMicrotask = true;
+      if (!intent?.targetIds.length) {
+        finishStartAttempt(resumed?.attempt ?? null);
+        return false;
+      }
+      downloadedNote = '';
+      const attempt =
+        resumed?.attempt ??
+        beginOptimisticAttempt(Math.max(1, intent.targetIds.length), intent, false);
       pendingEngineStart = {
         kind: 'start',
         mediaIds,
@@ -8427,14 +8623,14 @@
         editPromptOverride,
         chosenFolder,
         pressedAt,
+        intent,
+        attempt,
       };
-      queueMicrotask(() => {
-        ignoreCancelUntilMicrotask = false;
-      });
       return true;
     }
     const ownsOptimistic =
-      !optimisticRun &&
+      !resumed?.attempt &&
+      !activeStartAttempt &&
       !adding &&
       !mediaIds &&
       chosenFolder === undefined &&
@@ -8444,154 +8640,158 @@
       Boolean(selectedMedia) &&
       Boolean(settings.task) &&
       queueSelection.length > 0;
-    if (ownsOptimistic) {
-      optimisticRun = { count: queueSelection.length };
-      optimisticCancelled = false;
-      ignoreCancelUntilMicrotask = true;
-      armRunThresholds();
-      queueMicrotask(() => {
-        ignoreCancelUntilMicrotask = false;
-      });
-    }
-    const releaseOptimistic = () => {
-      if (ownsOptimistic || optimisticRun) {
-        optimisticRun = null;
-        optimisticCancelled = false;
-      }
-    };
-    const settled = await planClient.settled();
-    if (settled.status === 'error' || optimisticCancelled) {
-      releaseOptimistic();
-      return false;
-    }
-    await tick();
-    if (
-      expectedSettings &&
-      JSON.stringify(snapshot.settings) !== JSON.stringify(expectedSettings)
-    ) {
-      releaseOptimistic();
-      return false;
-    }
-    if (
-      movingModels ||
-      (!mediaIds && !(settings.batch_mode && allHasOwnSettings ? canStartAll : canQueue)) ||
-      !selectedMedia ||
-      !settings.task
-    ) {
-      releaseOptimistic();
-      return false;
-    }
-    const ids = mediaIds ?? queueSelection.map((media) => media.id);
-    if (!ids.length) {
-      releaseOptimistic();
-      return false;
-    }
-    if (!mediaIds && !adding && chosenFolder === undefined) {
-      const chosen = await pickStartFolder();
-      if (chosen === null) {
-        releaseOptimistic();
-        return false;
-      }
-      chosenFolder = chosen;
-    }
-    if (optimisticRun) {
-      // Wait until the Cancel swap has painted before invoking the host (FINAL U1 / F-1b).
-      await afterPaint();
-      if (unmounted || optimisticCancelled) {
-        releaseOptimistic();
-        return false;
-      }
-    }
-    downloadedNote = '';
-    resumedQueueNote = '';
-    skippedStartNote = '';
-    dismissQueueEndSummary();
-    clearSavedCopyNote();
-    if (settings.task === 'edit') {
-      const ok = await startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder);
-      releaseOptimistic();
-      return ok;
-    }
-    if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
-      ffmpegNotice = { context: 'export', paths: [] };
-      releaseOptimistic();
-      return false;
-    }
-    const batchMode = mediaIds ? ids.length > 1 : settings.batch_mode;
-    const input = makeStartInput(
-      ids,
-      settings.task,
-      batchMode,
-      null,
-      batchMode || ids.length > 1 ? sharedSettings : settings,
-    );
-    if (adding) input.append = true;
-    if (launchIds.length) input.launch_ids = launchIds;
-    if (chosenFolder) input.ask_output_directory = chosenFolder;
-    modelDownloads.clearRememberedFailures();
-    // Start runs the whole video: the section preview ends.
-    sectionOn = false;
-    // The host takes no paint once a job waits: what was painted is sent first.
-    await savePaints();
-    if (optimisticCancelled) {
-      releaseOptimistic();
-      return false;
-    }
-    startingJob = true;
-    const key = currentKey;
+    const attempt =
+      resumed?.attempt ??
+      (ownsOptimistic ? beginOptimisticAttempt(queueSelection.length, intent, true) : null);
     try {
-      measurementAnnouncement.set('');
-      settingsHistory = createHistory();
-      await settleSettingsForDestination();
-      if (pressedAt === undefined) await api.startJobs(input);
-      else await api.startJobs(input, pressedAt);
-      keepBenchmarkModelsUsed([
-        input.model_id,
-        input.video_model_id,
-        ...input.fix_stages.map((stage) => stage.model_id),
-        ...(input.step_stages ?? []).map((stage) => stage.model_id),
-      ]);
-      editBatch = null;
-      unpinResults(ids);
-      // An add during a run never moves the view or the selected file (EQ-2).
-      if (!adding) {
-        mainTab = 'preview';
-        page = 'preview';
+      if (attempt?.cancelled) return false;
+      const settled = await planClient.settled();
+      if (settled.status === 'error' || attempt?.cancelled) return false;
+      await tick();
+      if (attempt?.cancelled) return false;
+      if (
+        expectedSettings &&
+        JSON.stringify(snapshot.settings) !== JSON.stringify(expectedSettings)
+      ) {
+        return false;
       }
-      rememberQueued(ids, key);
-      await refresh();
-      const startedIdSet = new Set(ids);
-      const skippedItems = snapshot.media.filter(
-        (item) => startedIdSet.has(item.id) && Boolean(item.skip_reason),
+      if (
+        movingModels ||
+        (!mediaIds && !(settings.batch_mode && allHasOwnSettings ? canStartAll : canQueue)) ||
+        !selectedMedia ||
+        !settings.task
+      ) {
+        return false;
+      }
+      if (intent) {
+        const mismatch = validateCurrentStartIntent(intent, editPromptOverride);
+        if (mismatch) {
+          noteStartIntentChanged(mismatch);
+          return false;
+        }
+      }
+      const ids = mediaIds ?? queueSelection.map((media) => media.id);
+      if (!ids.length) return false;
+      if (!mediaIds && !adding && chosenFolder === undefined) {
+        const chosen = await pickStartFolder();
+        if (chosen === null || attempt?.cancelled) return false;
+        chosenFolder = chosen;
+      }
+      if (attempt && activeStartAttempt === attempt && optimisticRun) {
+        // Wait until the Cancel swap has painted before invoking the host (FINAL U1 / F-1b).
+        await afterPaint();
+        if (unmounted || attempt.cancelled) return false;
+      }
+      downloadedNote = '';
+      resumedQueueNote = '';
+      skippedStartNote = '';
+      dismissQueueEndSummary();
+      clearSavedCopyNote();
+      if (settings.task === 'edit') {
+        return await startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder, {
+          attempt,
+          intent,
+        });
+      }
+      if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
+        ffmpegNotice = { context: 'export', paths: [] };
+        return false;
+      }
+      const batchMode = mediaIds ? ids.length > 1 : settings.batch_mode;
+      const input = makeStartInput(
+        ids,
+        settings.task,
+        batchMode,
+        null,
+        batchMode || ids.length > 1 ? sharedSettings : settings,
       );
-      if (skippedItems.length > 0) {
-        const noun = isMixedMedia(skippedItems)
-          ? 'file'
-          : skippedItems[0].kind === 'video'
-            ? 'video'
-            : 'photo';
-        skippedStartNote = skippedNote(
-          skippedItems.map((item) => item.skip_reason ?? ''),
-          noun,
-          $t,
+      if (adding) input.append = true;
+      if (launchIds.length) input.launch_ids = launchIds;
+      if (chosenFolder) input.ask_output_directory = chosenFolder;
+      modelDownloads.clearRememberedFailures();
+      // Start runs the whole video: the section preview ends.
+      sectionOn = false;
+      // The host takes no paint once a job waits: what was painted is sent first.
+      await savePaints();
+      if (attempt?.cancelled) return false;
+      startingJob = true;
+      const key = currentKey;
+      try {
+        measurementAnnouncement.set('');
+        settingsHistory = createHistory();
+        await settleSettingsForDestination();
+        if (attempt?.cancelled) return false;
+        if (intent) {
+          const mismatch = validateCurrentStartIntent(intent, editPromptOverride);
+          if (mismatch) {
+            noteStartIntentChanged(mismatch);
+            return false;
+          }
+        }
+        if (attempt && !beginAttemptSubmission(attempt)) return false;
+        if (pressedAt === undefined) await api.startJobs(input);
+        else await api.startJobs(input, pressedAt);
+        if (attempt && completeAttemptSubmission(attempt)) {
+          await forwardAttemptCancellation(attempt);
+          return false;
+        }
+        keepBenchmarkModelsUsed([
+          input.model_id,
+          input.video_model_id,
+          ...input.fix_stages.map((stage) => stage.model_id),
+          ...(input.step_stages ?? []).map((stage) => stage.model_id),
+        ]);
+        editBatch = null;
+        unpinResults(ids);
+        // An add during a run never moves the view or the selected file (EQ-2).
+        if (!adding) {
+          mainTab = 'preview';
+          page = 'preview';
+        }
+        rememberQueued(ids, key);
+        await refresh();
+        if (attempt?.cancelled) {
+          await forwardAttemptCancellation(attempt);
+          return false;
+        }
+        const startedIdSet = new Set(ids);
+        const skippedItems = snapshot.media.filter(
+          (item) => startedIdSet.has(item.id) && Boolean(item.skip_reason),
         );
-      }
-      return true;
-    } catch (error) {
-      if (adding) {
-        noteAdd(plainError(error).message);
-      } else {
+        if (skippedItems.length > 0) {
+          const noun = isMixedMedia(skippedItems)
+            ? 'file'
+            : skippedItems[0].kind === 'video'
+              ? 'video'
+              : 'photo';
+          skippedStartNote = skippedNote(
+            skippedItems.map((item) => item.skip_reason ?? ''),
+            noun,
+            $t,
+          );
+        }
+        return true;
+      } catch (error) {
+        if (attempt) failAttemptSubmission(attempt);
+        if (attempt?.cancelled) return false;
+        if (adding) {
+          noteAdd(plainError(error).message);
+        } else {
+          startingJob = false;
+          finishStartAttempt(attempt);
+          await tick();
+          const startButton = settings.batch_mode
+            ? '.button.start:not(.scope-one)'
+            : '.button.start';
+          document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
+          reportError($t('app.error.start'), error);
+        }
+        return false;
+      } finally {
         startingJob = false;
-        releaseOptimistic();
-        await tick();
-        const startButton = settings.batch_mode ? '.button.start:not(.scope-one)' : '.button.start';
-        document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
-        reportError($t('app.error.start'), error);
       }
-      return false;
     } finally {
-      startingJob = false;
-      releaseOptimistic();
+      finishStartAttempt(attempt);
     }
   }
 
@@ -8632,15 +8832,20 @@
     promptOverride?: string,
     adding = false,
     chosenFolder?: string,
+    admission?: StartAdmissionContext,
   ): Promise<boolean> {
-    if (!editModel || !editingDevice || !ids.length) return false;
+    const attempt = admission?.attempt ?? null;
+    const intent = admission?.intent ?? null;
+    if (!editModel || !editingDevice || !ids.length || attempt?.cancelled) return false;
     const modelId = editModel.model_id;
     const agreedSize = editSizeShown;
     if (hasEditPreview) {
       const refreshed = await refreshEditMemory();
+      if (attempt?.cancelled) return false;
       const checked = editPreviewChoice(refreshed ?? [], settings.edit_model_id ?? '');
       if (checked?.model_id !== modelId || checked.plan?.max_dimension !== agreedSize) return false;
     }
+    if (attempt?.cancelled) return false;
     modelDownloads.clearRememberedFailures();
     resumedQueueNote = '';
     clearSavedCopyNote();
@@ -8649,15 +8854,30 @@
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
       await savePaints();
+      if (attempt?.cancelled) return false;
       measurementAnnouncement.set('');
       settingsHistory = createHistory();
       await settleSettingsForDestination();
+      if (attempt?.cancelled) return false;
+      if (intent) {
+        const mismatch = validateCurrentStartIntent(intent, promptOverride);
+        if (mismatch) {
+          noteStartIntentChanged(mismatch);
+          return false;
+        }
+      }
+      if (!editModel || !editingDevice) return false;
+      if (attempt && !beginAttemptSubmission(attempt)) return false;
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
         media_ids: ids,
         ...(chosenFolder ? { ask_output_directory: chosenFolder } : {}),
         ...(launchIds.length ? { launch_ids: launchIds } : {}),
       });
+      if (attempt && completeAttemptSubmission(attempt)) {
+        await forwardAttemptCancellation(attempt);
+        return false;
+      }
       if (!(rest && editBatch)) {
         editBatch =
           ids.length > 1
@@ -8678,6 +8898,10 @@
       }
       rememberQueued(ids, key);
       await refresh();
+      if (attempt?.cancelled) {
+        await forwardAttemptCancellation(attempt);
+        return false;
+      }
       const startedIdSet = new Set(ids);
       const skippedItems = snapshot.media.filter(
         (item) => startedIdSet.has(item.id) && Boolean(item.skip_reason),
@@ -8696,6 +8920,8 @@
       }
       return true;
     } catch (error) {
+      if (attempt) failAttemptSubmission(attempt);
+      if (attempt?.cancelled) return false;
       if (adding) noteAdd(plainError(error).message);
       else reportError($t('app.error.startEdit'), error);
       return false;
@@ -8860,6 +9086,7 @@
 
   async function performCancelWork(keepPartial: boolean, cannotKeepJobId = ''): Promise<void> {
     if (cancelling) return;
+    markAttemptCancelHandled(activeStartAttempt);
     requestingCancel = true;
     keepingStoppedPart = keepPartial;
     stoppedNote = '';
@@ -8881,14 +9108,24 @@
   async function cancelWork(): Promise<void> {
     if (ignoreCancelUntilMicrotask || cancelling || stopPrompt) return;
     if (pendingEngineStart) {
+      const pending = pendingEngineStart;
       pendingEngineStart = null;
-      optimisticRun = null;
-      optimisticCancelled = true;
+      cancelStartAttempt(pending.attempt);
+      finishStartAttempt(pending.attempt);
       return;
     }
-    if (optimisticRun && !snapshot.runtime.active_job_id) {
-      optimisticCancelled = true;
+    if ((activeStartAttempt || optimisticRun) && !snapshot.runtime.active_job_id) {
+      const attempt = activeStartAttempt;
       optimisticRun = null;
+      if (!attempt) return;
+      const needsForward = cancelStartAttempt(attempt);
+      if (needsForward) {
+        await forwardAttemptCancellation(attempt);
+        return;
+      }
+      if (!isAttemptSettling(attempt) && activeStartAttempt === attempt) {
+        activeStartAttempt = null;
+      }
       return;
     }
     // Once the write has begun on a lone photo, the photo is kept (FINAL U3).

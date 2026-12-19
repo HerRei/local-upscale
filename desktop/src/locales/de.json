@@ -165,6 +165,8 @@
   "app.secondCopy.title": "Es kann nur eine LocalSR-Instanz gleichzeitig laufen",
   "app.status.downloadedPressStart": "Heruntergeladen. Jetzt starten.",
   "app.status.moreFailed": "{{detail}} {{count}} weitere fehlgeschlagen.",
+  "app.status.startCancelledSelectionChanged": "Start abgebrochen, weil sich die Auswahl geändert hat. Erneut starten.",
+  "app.status.startCancelledSettingsChanged": "Start abgebrochen, weil sich die Einstellungen geändert haben. Erneut starten.",
   "app.status.stepSkipped": "Schritt {{step}} von {{total}} · {{name}} übersprungen",
   "app.status.stoppedSummary": "Gestoppt. {{finished}} von {{total}} fertig.",
   "app.status.stoppedSummaryKept": "Gestoppt. {{finished}} von {{total}} fertig, {{kept}} unvollständig behalten.",
