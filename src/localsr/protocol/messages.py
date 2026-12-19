@@ -267,10 +267,19 @@ class BenchmarkRequest:
     include_kandinsky: bool | None = None
     precision: str | None = None
     tile: int | None = None
+    # v4: the unscored architecture sweep after the score.
+    estimate_all: bool | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
-        for key in ("models", "skip_model_speeds", "include_kandinsky", "precision", "tile"):
+        for key in (
+            "models",
+            "skip_model_speeds",
+            "include_kandinsky",
+            "precision",
+            "tile",
+            "estimate_all",
+        ):
             if data[key] is None:
                 del data[key]
         return json.dumps({"type": "benchmark_request", "data": data})

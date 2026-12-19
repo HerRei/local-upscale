@@ -1789,3 +1789,40 @@ def test_no_lanes_once_the_normal_path_gave_up_on_core_ml(fake_coreml, monkeypat
     assert descriptor.batch_lanes(image(*shape)[None], shape, gpu=False) == []
     assert len(fake_coreml.loads) == loads  # no runner was loaded for lanes
     assert messages[-1] == "SPAN runs on the GPU, not the Neural Engine."
+
+
+def test_benchmark_gate_takes_a_slower_neural_engine_on_accuracy_alone(fake_coreml, monkeypatch):
+    # The jobs' speed margin would keep PyTorch here (see test_slower_core_ml_keeps_pytorch);
+    # the benchmark's Neural Engine row asks only whether the result matches.
+    timings = iter([100.0, 10.0])
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+    )
+    converted = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE,), identity="bench"
+    )
+    with coreml_runtime.benchmark_gate(45.0):
+        run(converted)
+    verdict = FakeProgram.stores[("bench", (32, 32))][NEURAL_ENGINE]
+    assert verdict == {**verdict, "accepted": True, "reason": "matched", "coreml_ms": None}
+    assert converted.model.active_unit == NEURAL_ENGINE
+    assert coreml_runtime._benchmark_floor is None
+
+
+def test_benchmark_gate_still_refuses_a_result_that_does_not_match(fake_coreml):
+    fake_coreml.behaviours[NEURAL_ENGINE] = "garbage"
+    converted = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE,), identity="bench-garbage"
+    )
+    with coreml_runtime.benchmark_gate(45.0):
+        run(converted)
+    assert converted.model.active_unit is None
+
+
+def test_benchmark_gate_verdicts_are_never_read_by_a_job(real_program):
+    with coreml_runtime.benchmark_gate(45.0):
+        real_program.store_verdict(NEURAL_ENGINE, {"accepted": True, "reason": "matched"})
+        assert real_program.verdict(NEURAL_ENGINE)["accepted"]
+    assert real_program.verdict(NEURAL_ENGINE) is None

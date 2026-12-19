@@ -74,6 +74,12 @@ COMPUTE_UNITS_BY_CHECKPOINT: dict[str, tuple[str, ...]] = {
 # PyTorch path is clearly faster on this Mac (newer GPUs can be).
 NEURAL_ENGINE_SPEED_MARGIN = 1.3
 MINIMUM_PSNR = 45.0
+# Set by `benchmark_gate` while the benchmark scores its own synthetic workloads: the gate then
+# checks accuracy alone, at the benchmark's frozen floor. Whether the Neural Engine beats this
+# Mac's GPU is what the benchmark measures, so the jobs' speed margin must not decide whether
+# its Neural Engine row runs. The workload files are no catalog model, and their verdicts are
+# stored under a key of their own, so no job ever reads them.
+_benchmark_floor: float | None = None
 # A gate tile needs this much input detail: a blank tile can hide FP16
 # overflow that occurs on detailed content.
 MINIMUM_GATE_DETAIL = 4 / 255
@@ -114,6 +120,18 @@ CACHE_ENV = "LOCALSR_COREML_CACHE"
 DISABLE_ENV = "LOCALSR_DISABLE_COREML"
 
 UNIT_LABELS = {NEURAL_ENGINE: "the Neural Engine", CORE_ML_GPU: "the GPU (Core ML)"}
+
+
+@contextlib.contextmanager
+def benchmark_gate(minimum_psnr: float):
+    """Gate Core ML on accuracy alone, at ``minimum_psnr``, while the block runs (see
+    `_benchmark_floor`). Only the benchmark uses this, around its own synthetic workloads."""
+    global _benchmark_floor
+    previous, _benchmark_floor = _benchmark_floor, float(minimum_psnr)
+    try:
+        yield
+    finally:
+        _benchmark_floor = previous
 
 
 @functools.cache
@@ -389,7 +407,8 @@ class _Program:
         return self.shape
 
     def _verdict_key(self, unit: str) -> str:
-        return f"{unit}|{self.chip}|{self.macos}"
+        key = f"{unit}|{self.chip}|{self.macos}"
+        return key if _benchmark_floor is None else f"{key}|benchmark-{_benchmark_floor:g}"
 
     def verdict(self, unit: str) -> dict | None:
         try:
@@ -1075,9 +1094,12 @@ class _CoreMLImage(torch.nn.Module):
             self._give_up(state, error, [unit])
             return None
         psnr = _psnr(candidate.numpy(), reference_cpu.numpy())
-        accepted = bool(np.isfinite(candidate.numpy()).all()) and psnr >= MINIMUM_PSNR
+        floor = _benchmark_floor
+        accepted = bool(np.isfinite(candidate.numpy()).all()) and psnr >= (
+            MINIMUM_PSNR if floor is None else floor
+        )
         coreml_ms = torch_ms = None
-        if accepted:
+        if accepted and floor is None:
             coreml_ms = self._time(lambda: self._predict(runner, padded))
             torch_ms = self._time(
                 lambda: self._run_fallback(padded), synchronize=self.fallback_device
@@ -1085,7 +1107,7 @@ class _CoreMLImage(torch.nn.Module):
             margin = NEURAL_ENGINE_SPEED_MARGIN if unit == NEURAL_ENGINE else 1.0
             accepted = coreml_ms <= torch_ms * margin
         reason = (
-            "matched and fast enough"
+            ("matched" if floor is not None else "matched and fast enough")
             if accepted
             else ("slower than PyTorch" if coreml_ms is not None else "did not match PyTorch")
         )

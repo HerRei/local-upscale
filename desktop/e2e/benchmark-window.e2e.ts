@@ -12,8 +12,11 @@ const estimate = (seconds: number, source: 'catalog' | 'benchmark' = 'catalog') 
   measured_at: null,
   parts: [],
 });
+// An engine with Benchmark v4: nothing to download, and an optional model-type phase that
+// estimates every model, downloaded or not.
 const scenario: Scenario = {
   ...ready,
+  features: ['image', 'remove_find', 'benchmark_v4'],
   benchmark: 'idle' as const,
   leaderboard: { entries: [] },
   benchmarkWindow: {
@@ -42,13 +45,14 @@ const scenario: Scenario = {
         device_name: 'Apple GPU',
         estimate: estimate(40),
         state: 'idle',
+        installed: false,
       },
     ],
     shared: [
       {
-        model_id: 'localsr_quick_x4_v1',
+        profile_id: 'pulse_cacbe07b',
         device_type: 'mps',
-        precision: 'float16',
+        precision: 'fp16',
         unit: 'out_mp',
         seconds: 1.5,
         cv_percent: 2,
@@ -63,16 +67,31 @@ async function panel(page: Page) {
   return settings;
 }
 
-test('the time before Run follows the ticks and sends the selected options', async ({ page }) => {
+test('the time before Run follows the tick and sends the selected option', async ({ page }) => {
   await openApp(page, scenario);
   const settings = await panel(page);
   await expect(settings.getByText(/Takes about 5 min/)).toBeVisible();
-  await settings.getByLabel('Include Kandinsky').check();
-  await expect(settings.getByText(/Takes about 6 min/)).toBeVisible();
-  await settings.getByRole('button', { name: 'Run with what is installed' }).click();
+  // v4 times model types, not installed models: no Kandinsky tick, nothing to download.
+  await expect(settings.getByLabel('Include Kandinsky')).toHaveCount(0);
+  await expect(settings.getByText('About 2 min more')).toBeVisible();
+  await settings.getByRole('checkbox', { name: 'Estimate speeds for all models' }).uncheck();
+  await expect(settings.getByText(/Takes about 3 min/)).toBeVisible();
+  await settings.getByRole('checkbox', { name: 'Estimate speeds for all models' }).check();
+  await settings.getByRole('button', { name: 'Run benchmark', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_benchmark')).length).toBe(1);
   const call = (await hostCalls(page, 'start_benchmark'))[0];
-  expect(call.args).toMatchObject({ input: { model_speeds: true, kandinsky: true } });
+  expect(call.args).toMatchObject({ input: { model_speeds: true } });
+});
+
+test('a model that is not downloaded is listed with an estimate and marked', async ({ page }) => {
+  await openApp(page, scenario);
+  const settings = await panel(page);
+  const table = settings.getByRole('table', { name: 'How long models take on this computer' });
+  await expect(table.getByRole('columnheader', { name: 'Source' })).toBeVisible();
+  await expect(table.getByRole('rowheader', { name: /NAFNet/ })).toContainText('Not downloaded');
+  await expect(table.getByRole('rowheader', { name: /Quick Model/ })).not.toContainText(
+    'Not downloaded',
+  );
 });
 
 test('the benchmark table and model library show the same reference time', async ({ page }) => {
@@ -99,11 +118,15 @@ test('share lists the model speeds and sends the exact displayed bytes', async (
   await page.waitForTimeout(300);
   await benchmarkRun(page, 'finish');
   const dialog = page.getByRole('dialog', { name: 'Share this result on the public leaderboard?' });
-  await expect(dialog.getByText('Model speeds', { exact: true })).toBeVisible();
-  await expect(dialog).toContainText('1 model:');
+  await expect(dialog.getByText('Model type speeds', { exact: true })).toBeVisible();
+  await expect(dialog).toContainText('1 model type:');
   await dialog.getByRole('button', { name: /Show the exact data/ }).click();
   const shown = (await dialog.locator('pre').textContent()) ?? '';
-  expect(JSON.parse(shown).model_speeds).toEqual(scenario.benchmarkWindow!.shared);
+  const body = JSON.parse(shown);
+  expect(body.schema_version).toBe(3);
+  expect(body.arch_speeds).toEqual(scenario.benchmarkWindow!.shared);
+  expect(body.sweep_revision).toBe(1);
+  expect(body).not.toHaveProperty('model_speeds');
   expect(shown).not.toContain('private_custom_model');
   await dialog.getByRole('button', { name: 'Share', exact: true }).click();
   const calls = await hostCalls(page, 'submit_benchmark_leaderboard');
@@ -144,20 +167,22 @@ test('skipping model speeds keeps the old measurements and explains the result',
 }) => {
   await openApp(page, scenario);
   const settings = await panel(page);
-  await settings.getByRole('checkbox', { name: 'Time each installed model' }).uncheck();
-  await settings.getByRole('button', { name: 'Run with what is installed' }).click();
+  await settings.getByRole('checkbox', { name: 'Estimate speeds for all models' }).uncheck();
+  await settings.getByRole('button', { name: 'Run benchmark', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_benchmark')).length).toBe(1);
   expect((await hostCalls(page, 'start_benchmark'))[0].args).toMatchObject({
-    input: { model_speeds: false, kandinsky: false },
+    input: { model_speeds: false },
   });
   await benchmarkRun(page, 'finish');
   const dialog = page.getByRole('dialog', { name: 'Share this result on the public leaderboard?' });
   const speedsLine = dialog
-    .getByText('Model speeds', { exact: true })
+    .getByText('Model type speeds', { exact: true })
     .locator('xpath=following-sibling::dd[1]');
   await expect(speedsLine).toHaveText('none');
   await dialog.getByRole('button', { name: /Show the exact data/ }).click();
-  expect(JSON.parse((await dialog.locator('pre').textContent()) ?? '').model_speeds).toEqual([]);
+  const body = JSON.parse((await dialog.locator('pre').textContent()) ?? '');
+  expect(body.arch_speeds).toEqual([]);
+  expect(body.sweep_revision).toBe(0);
   expect(await hostCalls(page, 'submit_benchmark_leaderboard')).toHaveLength(0);
   await dialog.getByRole('button', { name: "Don't share" }).click();
   await expect(settings.getByText('Model speeds were not measured in this run.')).toBeVisible();
@@ -205,7 +230,7 @@ for (const theme of ['light', 'dark'] as const) {
     const dialog = page.getByRole('dialog', {
       name: 'Share this result on the public leaderboard?',
     });
-    await expect(dialog.getByText('Model speeds', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Model type speeds', { exact: true })).toBeVisible();
     await expect(dialog).toHaveScreenshot(`benchmark-share-speeds-${theme}.png`);
     await dialog.getByRole('button', { name: "Don't share" }).click();
     const doneViolations = await new AxeBuilder({ page }).include('.benchmark-panel').analyze();

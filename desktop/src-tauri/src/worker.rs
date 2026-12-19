@@ -3987,7 +3987,8 @@ pub(crate) fn apply_job_envelope(
             runtime.begin_active_job(string(data, "job_id"));
             let version = string(data, "workload_version");
             let is_multi_stage = version.starts_with("localsr-benchmark-v2")
-                || version.starts_with("localsr-benchmark-v3");
+                || version.starts_with("localsr-benchmark-v3")
+                || version.starts_with("localsr-benchmark-v4");
             runtime.status_title = "Benchmark running".into();
             runtime.status_detail = if is_multi_stage {
                 format!(
@@ -4084,7 +4085,7 @@ pub(crate) fn apply_job_envelope(
             runtime.take_active_job();
             runtime.progress = 100.0;
             runtime.status_title = "Benchmark complete".into();
-            runtime.status_detail = if result.is_v3() {
+            runtime.status_detail = if result.is_v3() || result.is_v4() {
                 if let (Some(name), Some(sec)) = (
                     result.recommended_device_name.as_deref(),
                     result.recommended_device_seconds_per_input_mp,
@@ -4124,7 +4125,7 @@ pub(crate) fn apply_job_envelope(
                 )
             };
             runtime.elapsed_seconds = result.total_elapsed_seconds;
-            if result.is_v3() {
+            if result.is_v3() || result.is_v4() {
                 runtime.throughput = result
                     .recommended_device_seconds_per_input_mp
                     .unwrap_or_default();

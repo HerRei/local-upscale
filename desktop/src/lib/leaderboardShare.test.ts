@@ -107,6 +107,38 @@ describe('the readable list of what is sent', () => {
     }
   });
 
+  it('describes every leaf of a schema 3 body, with or without model type speeds', () => {
+    const row = {
+      profile_id: 'plksr_b4243d4d',
+      device_type: 'mps',
+      precision: 'fp32',
+      unit: 'out_mp' as const,
+      seconds: 0.41,
+      cv_percent: 2,
+    };
+    for (const arch of [[], [row, { ...row, device_type: 'coreml', precision: 'fp16' }]]) {
+      const base = submission();
+      const sub: LeaderboardSubmission = {
+        ...base,
+        schema_version: 3,
+        benchmark_version: 'localsr-benchmark-v4',
+        workloads: base.workloads.map((workload) => ({ ...workload, device_slot: 0 })),
+        integrity: { ...base.integrity, workload_check: 'ok' },
+        sweep_revision: arch.length ? 1 : 0,
+        arch_speeds: arch,
+      };
+      const lines = submissionLines(sub);
+      const covered = new Set(lines.flatMap((line) => line.fields));
+      expect(submissionLeafPaths(sub).filter((path) => !covered.has(path))).toEqual([]);
+      expect(lines.find((line) => line.label === 'Model type speeds')?.value).toBe(
+        arch.length
+          ? '1 model type: type, device, precision, seconds per output megapixel, per run or per 1024 px tile, variation'
+          : 'none',
+      );
+      expect(lines.some((line) => line.label === 'Model speeds')).toBe(false);
+    }
+  });
+
   it('counts a model once when it was timed on two devices', () => {
     const one = {
       model_id: 'model_x4',
@@ -293,6 +325,7 @@ describe('sharing details match the public result', () => {
         combo: canonical,
         cpu: 'Label Target M9',
         gpu: 'Label Target M9',
+        gpuBackend: 'Metal',
         npu: null,
         ramGb: 36,
         unifiedMemory: true,
