@@ -68,6 +68,9 @@ export interface CatalogModel {
   parameters?: string[];
   installed: boolean;
   installed_path?: string;
+  /** Benchmark v4: the model type profile whose sweep row estimates this model, and its digest. */
+  bench_profile?: string;
+  bench_profile_digest?: string;
 }
 
 export type Quality = 'quick' | 'best' | 'custom';
@@ -1511,6 +1514,8 @@ export interface BenchmarkResult {
     npu: number | null;
   } | null;
   sweep_revision?: number | null;
+  /** Benchmark v4: largest difference from the frozen CPU block means, per part. */
+  golden_delta?: Record<string, number> | null;
 }
 
 export interface VideoComparisonProgress {

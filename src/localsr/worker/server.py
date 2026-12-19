@@ -3113,8 +3113,8 @@ class WorkerServer:
     def _run_benchmark_v4(self, job_id: str, data: dict) -> None:
         """Run localsr-benchmark-v4 (synthetic workloads, nothing to download) on every device,
         then, when asked (``estimate_all``), the unscored architecture sweep."""
-        from localsr.core import benchmark_v4
-        from localsr.core import benchmark_v4_spec as spec
+        import localsr.core.benchmark_v4 as benchmark_v4
+        import localsr.core.benchmark_v4_spec as spec
         from localsr.core.hardware import get_capability_report
 
         capabilities = get_capability_report()
@@ -3122,7 +3122,7 @@ class WorkerServer:
         sweep = None
         extra_stages = 0
         if data.get("estimate_all"):
-            from localsr.core import benchmark_sweep
+            import localsr.core.benchmark_sweep as benchmark_sweep
 
             sweep, extra_stages = benchmark_sweep.after_score(
                 devices,
@@ -5046,7 +5046,10 @@ DEFERRED_IMPORTS = (
     "localsr.core.backend_validation",
     "localsr.core.benchmark",
     "localsr.core.benchmark_v2",
+    "localsr.core.benchmark_sweep",
     "localsr.core.benchmark_v3",
+    "localsr.core.benchmark_v4",
+    "localsr.core.benchmark_v4_spec",
     "localsr.core.child_processes",
     "localsr.core.dereflect",
     "localsr.core.external_ffmpeg",
