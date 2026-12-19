@@ -52,6 +52,7 @@ import type {
   ComparePick,
   DeviceInfo,
   EngineDownloadStatus,
+  EnhanceSettings,
   JobRecord,
   LaunchIntent,
   MediaItem,
@@ -167,7 +168,7 @@ const api = vi.hoisted(() => ({
   dismissUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<void> => undefined),
   selectMedia: vi.fn(async (_id: string): Promise<void> => undefined),
   setMediaSettings: vi.fn(
-    async (_mediaId: string, _settings: Record<string, unknown> | null): Promise<void> => undefined,
+    async (_mediaId: string, _settings: EnhanceSettings | null): Promise<void> => undefined,
   ),
   getStepStrokes: vi.fn(async (_id: string, _step: string): Promise<RepairStroke[]> => []),
   setStepStrokes: vi.fn(
@@ -629,8 +630,16 @@ function keepSavedSettings(snapshot: AppSnapshot): void {
   // What the window already saved on opening (the task it chose) is the host's by now.
   const saved = api.saveSettings.mock.calls.at(-1)?.[0];
   if (saved) live.settings = structuredClone(saved);
+  for (const [mediaId, own] of api.setMediaSettings.mock.calls) {
+    const item = live.media.find((entry) => entry.id === mediaId);
+    if (item) item.own_settings = own ? structuredClone(own) : null;
+  }
   api.saveSettings.mockImplementation(async (settings: UiSettings) => {
     live.settings = structuredClone(settings);
+  });
+  api.setMediaSettings.mockImplementation(async (mediaId, own) => {
+    const item = live.media.find((entry) => entry.id === mediaId);
+    if (item) item.own_settings = own ? structuredClone(own) : null;
   });
   api.refreshSnapshot.mockImplementation(async () => structuredClone(live));
 }
@@ -27329,6 +27338,7 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
 
     // 1. Shared scope (no own_settings): Use warns in its title.
     const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
     const useBtn = await screen.findByRole('button', { name: 'Use' });
     expect(useBtn.getAttribute('title')).toBe(
       'Changes the settings of every photo. Choose This photo above to change only this one.',
