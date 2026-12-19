@@ -162,6 +162,7 @@ _MEMORY_FRAGMENTS = (
     "bad allocation",
     "bad_alloc",
     "allocation failed",
+    "cudaerrormemoryallocation",
     "out of gpu resources",
     "cl_out_of_resources",
     "cl_mem_object_allocation_failure",

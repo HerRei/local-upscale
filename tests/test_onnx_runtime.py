@@ -1961,3 +1961,33 @@ def test_non_npu_routes_still_enable_profiling_and_use_the_profile(monkeypatch, 
     finally:
         if ov_trace is not None:
             ov_trace.cleanup()
+
+
+def test_cuda_allocation_failure_is_not_persisted_as_rejected_verdict(monkeypatch, tmp_path):
+    from onnxruntime.capi.onnxruntime_pybind11_state import RuntimeException
+
+    from localsr.core import onnx_runtime
+
+    error_text = "CUDA failure 2: cudaErrorMemoryAllocation"
+    assert onnx_runtime._is_memory_error(RuntimeException(error_text))
+    assert onnx_runtime._is_memory_error(RuntimeError(error_text))
+
+    converted, _ = gated(monkeypatch, tmp_path, ("a", "b"))
+
+    def cuda_oom(self, session, image):
+        raise RuntimeException(error_text)
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_run", cuda_oom)
+    with pytest.raises(RuntimeError, match="Out of memory in the ONNX"):
+        converted(torch.rand(1, 3, 8, 8))
+    assert not (tmp_path / "verdicts.json").exists()
+    assert not converted.model.sessions
+    assert not converted.execution_verified
+
+    def cuda_oom_open(self, graph, config, graph_hash=""):
+        raise RuntimeException(error_text)
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", cuda_oom_open)
+    with pytest.raises(RuntimeError, match="Out of memory in the ONNX"):
+        converted(torch.rand(1, 3, 8, 8))
+    assert not (tmp_path / "verdicts.json").exists()

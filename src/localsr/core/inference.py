@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 
 from . import cpu_threads, fast_cnn
-from .memory_errors import DeviceOutOfMemoryError
+from .memory_errors import DeviceOutOfMemoryError, is_out_of_memory
 from .model_catalog import file_stamp
 from .mps_quantise import quantise_core, quantise_core_hwc
 from .output_writer import OutputWriter
@@ -959,6 +959,8 @@ WHOLE_FRAME_CAP_SHARE = 0.5
 
 
 def _out_of_memory(error: BaseException) -> bool:
+    if is_out_of_memory(error):
+        return True
     text = str(error).lower()
     return "out of memory" in text or "not enough memory" in text or "allocate" in text
 
@@ -2035,11 +2037,8 @@ class InferenceEngine:
                 output = run(region)
             except UnstableRestorationError:
                 continue
-            except RuntimeError as error:
-                if any(
-                    word in str(error).lower()
-                    for word in ("out of memory", "not enough memory", "allocate")
-                ):
+            except (RuntimeError, MemoryError) as error:
+                if _out_of_memory(error):
                     # The outer OOM loop must not shrink this region back to
                     # the known-bad crop and keep retrying indefinitely.
                     raise UnstableRestorationError(
@@ -2619,9 +2618,10 @@ class InferenceEngine:
 
         from .cuda_tuning import select_cuda_tile_size
 
-        current_tile_size = select_cuda_tile_size(
+        configured_tile_size = select_cuda_tile_size(
             getattr(model_info, "architecture", ""), tile_size, device, workload="video"
         )
+        current_tile_size = configured_tile_size
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
         frame_shape = getattr(model, "whole_frame_shape", None)
         whole = bool(whole_frame and callable(frame_shape) and frame_shape(h, w, halo))
@@ -2652,7 +2652,7 @@ class InferenceEngine:
 
         ahead: _GpuAhead | _NeuralEngineAhead | None = None
         try:
-            while current_tile_size >= min_tile_size:
+            while whole or whole_on_gpu or current_tile_size >= min_tile_size:
                 try:
                     tiles = list(generate_tiles(w, h, current_tile_size, halo, scale))
                     total_tiles = len(tiles)
@@ -2743,7 +2743,7 @@ class InferenceEngine:
                                 # Recovered tile by tile, as before: a whole frame
                                 # can only be retried whole.
                                 raise _TilesInstead from None
-                            except RuntimeError as error:
+                            except (RuntimeError, MemoryError) as error:
                                 if _out_of_memory(error):
                                     raise
                                 # Another refusal of the large buffers (a size limit):
@@ -2812,8 +2812,9 @@ class InferenceEngine:
                     return out_array
 
                 except _TilesInstead:
+                    whole = False
                     whole_on_gpu = False
-                    current_tile_size = tile_size
+                    current_tile_size = configured_tile_size
                     if tile_callback is not None:
                         tile_callback(
                             "reset", None, None, 0, 0, w * scale, h * scale, current_tile_size
@@ -2821,13 +2822,8 @@ class InferenceEngine:
                     out_hwc, out_array = new_output()
                     continue
 
-                except RuntimeError as e:
-                    err_str = str(e).lower()
-                    if (
-                        "out of memory" in err_str
-                        or "not enough memory" in err_str
-                        or "allocate" in err_str
-                    ):
+                except (RuntimeError, MemoryError) as e:
+                    if _out_of_memory(e):
                         if ahead is not None:
                             ahead.close()  # its queued tile holds device memory
                             ahead = None
@@ -2838,21 +2834,24 @@ class InferenceEngine:
                             self._drop_prepared_backends(self._active_path)
                         self._cleared_after_out_of_memory(device)
 
-                        was_whole_on_gpu = whole_on_gpu
-                        if whole_on_gpu:
-                            # Remembered: later frames of this size go straight to tiles.
-                            self._whole_frames_too_large.add((self._active_path, h, w))
+                        was_whole = whole or whole_on_gpu
+                        if was_whole:
+                            if whole_on_gpu:
+                                # Remembered: later frames of this size go straight to tiles.
+                                self._whole_frames_too_large.add((self._active_path, h, w))
+                            whole = False
                             whole_on_gpu = False
-                            current_tile_size = tile_size * 2
-                        previous_tile_size = current_tile_size
-                        current_tile_size = current_tile_size // 2
+                            current_tile_size = configured_tile_size
+                        else:
+                            previous_tile_size = current_tile_size
+                            current_tile_size = current_tile_size // 2
                         if current_tile_size < min_tile_size:
                             self.release_model(memory_pressure=True)
                             raise DeviceOutOfMemoryError(
                                 "Out of memory. Reduced tile size to minimum and still failed.",
                                 device_type=device.type,
                             ) from e
-                        if not was_whole_on_gpu and current_tile_size < previous_tile_size:
+                        if not was_whole and current_tile_size < previous_tile_size:
                             self._record_tile_fallback(
                                 previous_tile_size, current_tile_size, device, e
                             )
@@ -3179,13 +3178,8 @@ class InferenceEngine:
 
                     return writer
 
-                except RuntimeError as e:
-                    err_str = str(e).lower()
-                    if (
-                        "out of memory" in err_str
-                        or "not enough memory" in err_str
-                        or "allocate" in err_str
-                    ):
+                except (RuntimeError, MemoryError) as e:
+                    if _out_of_memory(e):
                         if ahead is not None:
                             ahead.close()  # its queued tile holds device memory
                             ahead = None
