@@ -51,8 +51,10 @@ export function createCrashReports({
   const crashReports = writable<StoredCrashReport[]>([]);
   const crashNotice = writable(false);
   const reviewedCrash = writable<StoredCrashReport | null>(null);
+  let requestGeneration = 0;
 
   async function showReport(): Promise<void> {
+    const generation = ++requestGeneration;
     closeModal();
     reviewedCrash.set(null);
     reportOpen.set(true);
@@ -62,12 +64,17 @@ export function createCrashReports({
     reportDiagnostics.set('');
     reportLoading.set(true);
     try {
-      reportDiagnostics.set(redactDiagnostics(await api.diagnosticSummary()));
+      const summary = await api.diagnosticSummary();
+      if (generation !== requestGeneration) return;
+      reportDiagnostics.set(redactDiagnostics(summary));
     } catch (error) {
+      if (generation !== requestGeneration) return;
       reportDiagnostics.set('');
       reportMessage.set(plainError(error).message);
     } finally {
-      reportLoading.set(false);
+      if (generation === requestGeneration) {
+        reportLoading.set(false);
+      }
     }
   }
 
@@ -76,13 +83,16 @@ export function createCrashReports({
   }
 
   function closeReport(): void {
+    requestGeneration += 1;
     reportOpen.set(false);
+    reportLoading.set(false);
     reviewedCrash.set(null);
   }
 
   function reviewCrash(): void {
     const crash = get(crashReports)[0];
     if (!crash) return;
+    requestGeneration += 1;
     closeModal();
     crashNotice.set(false);
     reviewedCrash.set(crash);
@@ -117,6 +127,8 @@ export function createCrashReports({
   }
 
   async function openReport(appVersion: string, build?: AppSnapshot['build']): Promise<void> {
+    const generation = requestGeneration;
+    const reviewed = get(reviewedCrash);
     try {
       const diagnostics = get(reportDiagnostics);
       let platform = '';
@@ -134,7 +146,6 @@ export function createCrashReports({
       } catch {
         /* No diagnostic platform available. */
       }
-      const reviewed = get(reviewedCrash);
       const happened = get(reportHappened);
       const title = reviewed
         ? happened.startsWith('Crash:')
@@ -145,20 +156,24 @@ export function createCrashReports({
       let url = reportUrl(happened, appVersion, platform, body, title, build);
       if (url.length > 7000 && body) {
         await navigator.clipboard.writeText(body);
+        if (generation !== requestGeneration) return;
         body = translate('report.diagnosticsCopied');
         reportMessage.set(body);
         url = reportUrl(happened, appVersion, platform, body, title, build);
       }
       await api.openBugReport(url);
-      const activeReviewed = get(reviewedCrash);
-      if (activeReviewed) {
-        await api.deleteCrashReport(activeReviewed.id);
+      if (reviewed) {
+        await api.deleteCrashReport(reviewed.id);
         await refreshCrashReports();
-        reviewedCrash.set(null);
-        reportOpen.set(false);
+        if (generation === requestGeneration && get(reviewedCrash)?.id === reviewed.id) {
+          reviewedCrash.set(null);
+          reportOpen.set(false);
+        }
       }
     } catch (error) {
-      reportMessage.set(plainError(error).message);
+      if (generation === requestGeneration) {
+        reportMessage.set(plainError(error).message);
+      }
     }
   }
 

@@ -327,4 +327,191 @@ describe('createCrashReports', () => {
     expect(plainUrl.searchParams.get('operating-system')).toBe('');
     expect(plainUrl.searchParams.get('hardware')).toBe('plain text diagnostics');
   });
+
+  it('ignores stale diagnosticSummary resolution, rejection, and finally after close, review, or newer show', async () => {
+    const crash = sampleCrash({ message: 'GPU worker segfault', exit: 'signal: 11' });
+    let resolveFirst!: (value: string) => void;
+    let rejectSecond!: (reason?: unknown) => void;
+    let resolveThird!: (value: string) => void;
+    let resolveFourth!: (value: string) => void;
+    const diagnosticSummary = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((_resolve, reject) => {
+            rejectSecond = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveThird = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveFourth = resolve;
+          }),
+      );
+
+    const controller = createCrashReports({
+      api: makeApi({
+        diagnosticSummary,
+        listCrashReports: vi.fn(async () => [crash]),
+      }),
+      reportError: vi.fn(),
+      closeModal: vi.fn(),
+    });
+    await controller.refreshCrashReports();
+
+    // 1. Delayed general diagnostics resolve after close + reviewCrash
+    const firstShow = controller.showReport();
+    expect(get(controller.reportLoading)).toBe(true);
+    controller.closeReport();
+    controller.reviewCrash();
+    const crashDiagnostics = get(controller.reportDiagnostics);
+    expect(crashDiagnostics).toContain('GPU worker segfault');
+
+    resolveFirst(JSON.stringify({ platform: 'linux', info: 'stale general summary' }));
+    await firstShow;
+
+    expect(get(controller.reviewedCrash)).toEqual(crash);
+    expect(get(controller.reportDiagnostics)).toBe(crashDiagnostics);
+    expect(get(controller.reportDiagnostics)).not.toContain('stale general summary');
+    expect(get(controller.reportMessage)).toBe('');
+    expect(get(controller.reportLoading)).toBe(false);
+
+    // 2. Delayed general diagnostics reject after close + reviewCrash
+    const secondShow = controller.showReport();
+    controller.closeReport();
+    expect(get(controller.reportLoading)).toBe(false);
+    controller.reviewCrash();
+
+    rejectSecond(new Error('stale diagnostics failure'));
+    await secondShow;
+
+    expect(get(controller.reviewedCrash)).toEqual(crash);
+    expect(get(controller.reportDiagnostics)).toBe(crashDiagnostics);
+    expect(get(controller.reportMessage)).toBe('');
+    expect(get(controller.reportLoading)).toBe(false);
+
+    // 3. Stale showReport finally does not clear loading for a newer showReport
+    const thirdShow = controller.showReport();
+    const fourthShow = controller.showReport();
+    expect(get(controller.reportLoading)).toBe(true);
+
+    resolveThird(JSON.stringify({ platform: 'linux', info: 'older summary' }));
+    await thirdShow;
+
+    expect(get(controller.reportLoading)).toBe(true);
+    expect(get(controller.reportDiagnostics)).toBe('');
+
+    resolveFourth(JSON.stringify({ platform: 'linux', info: 'latest summary' }));
+    await fourthShow;
+
+    expect(get(controller.reportLoading)).toBe(false);
+    expect(get(controller.reportDiagnostics)).toContain('latest summary');
+  });
+
+  it('deletes only the opened crash and never deletes or closes a newly selected review', async () => {
+    const firstCrash: StoredCrashReport = {
+      id: 'crash-1',
+      report: { os: 'macos', message: 'First crash', exit: 'signal: 11' },
+    };
+    const secondCrash: StoredCrashReport = {
+      id: 'crash-2',
+      report: { os: 'macos', message: 'Second crash', exit: 'signal: 6' },
+    };
+
+    let resolveOpenFirst!: () => void;
+    let resolveOpenGeneral!: () => void;
+    let rejectOpenStale!: (reason?: unknown) => void;
+    const openBugReport = vi
+      .fn<(url: string) => Promise<void>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveOpenFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveOpenGeneral = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectOpenStale = reject;
+          }),
+      );
+    const deleteCrashReport = vi.fn(async () => undefined);
+    const listCrashReports = vi
+      .fn<() => Promise<StoredCrashReport[]>>()
+      .mockResolvedValueOnce([firstCrash, secondCrash])
+      .mockResolvedValue([secondCrash]);
+
+    const controller = createCrashReports({
+      api: makeApi({ openBugReport, deleteCrashReport, listCrashReports }),
+      reportError: vi.fn(),
+      closeModal: vi.fn(),
+    });
+
+    // 1. Switch from crash-1 to crash-2 while opening crash-1's report
+    await controller.refreshCrashReports();
+    controller.reviewCrash();
+    expect(get(controller.reviewedCrash)).toEqual(firstCrash);
+
+    const openFirst = controller.openReport('0.8.0-beta');
+    controller.crashReports.set([secondCrash]);
+    controller.reviewCrash();
+    expect(get(controller.reviewedCrash)).toEqual(secondCrash);
+
+    resolveOpenFirst();
+    await openFirst;
+
+    expect(deleteCrashReport).toHaveBeenCalledTimes(1);
+    expect(deleteCrashReport).toHaveBeenCalledWith('crash-1');
+    expect(deleteCrashReport).not.toHaveBeenCalledWith('crash-2');
+    expect(get(controller.reviewedCrash)).toEqual(secondCrash);
+    expect(get(controller.reportOpen)).toBe(true);
+    expect(get(controller.reportDiagnostics)).toContain('Second crash');
+
+    // 2. Switch from a general report to crash-2 while opening the general report
+    await controller.showReport();
+    const openGeneral = controller.openReport('0.8.0-beta');
+    controller.closeReport();
+    controller.crashReports.set([secondCrash]);
+    controller.reviewCrash();
+
+    resolveOpenGeneral();
+    await openGeneral;
+
+    expect(deleteCrashReport).toHaveBeenCalledTimes(1);
+    expect(get(controller.reviewedCrash)).toEqual(secondCrash);
+    expect(get(controller.reportOpen)).toBe(true);
+
+    // 3. Stale openBugReport rejection does not overwrite the newer review's message
+    controller.crashReports.set([firstCrash]);
+    controller.reviewCrash();
+    const openStale = controller.openReport('0.8.0-beta');
+    controller.crashReports.set([secondCrash]);
+    controller.reviewCrash();
+
+    rejectOpenStale(new Error('stale browser launch error'));
+    await openStale;
+
+    expect(deleteCrashReport).toHaveBeenCalledTimes(1);
+    expect(get(controller.reportMessage)).toBe('');
+    expect(get(controller.reviewedCrash)).toEqual(secondCrash);
+    expect(get(controller.reportOpen)).toBe(true);
+  });
 });
