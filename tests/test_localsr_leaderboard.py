@@ -747,6 +747,19 @@ def test_v4_elapsed_cap_holds_the_slowest_rows_it_accepts(sample):
     assert lb.validate(sample)["integrity"]["elapsed_seconds"] > 7200
 
 
+def test_v4_stores_the_scores_it_recomputes(sample):
+    # The one-point slack is for rounding between the app and the server, not a free point:
+    # what is stored and ranked is the server's own score from the reported seconds.
+    honest = lb.validate(copy.deepcopy(sample))
+    inflated = copy.deepcopy(sample)
+    for w in inflated["workloads"]:
+        w["score"] += 1
+    recompute_v4(inflated)
+    stored = lb.validate(inflated)
+    assert stored["scores"] == honest["scores"]
+    assert [w["score"] for w in stored["workloads"]] == [w["score"] for w in honest["workloads"]]
+
+
 def test_v4_part_scores_use_one_expression_everywhere():
     # The app (benchmarkScore.ts scoreForTask) reads the same table.
     from localsr.core import benchmark_v4_spec as spec

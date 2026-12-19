@@ -383,7 +383,10 @@ def validate(data) -> dict:
             MAX_SECONDS_PER_MP,
         )
         score = _num(w["score"], f"workloads[{i}].score", 1, MAX_SCORE, integer=True)
-        if abs(score - part_score(preset, seconds, out["benchmark_version"])) > 1:
+        # Stored and ranked: the server's own score from the reported seconds. The slack only
+        # absorbs rounding differences between the app and here.
+        recomputed = part_score(preset, seconds, out["benchmark_version"])
+        if abs(score - recomputed) > 1:
             raise Invalid(f"workloads[{i}].score does not match seconds_per_input_mp")
         if bucket == "cpu":
             if w["psnr_db"] is not None:
@@ -400,7 +403,7 @@ def validate(data) -> dict:
                 "model_id": model_id,
                 "device_type": device,
                 "device_slot": slot,
-                "score": score,
+                "score": recomputed,
                 "seconds_per_input_mp": seconds,
                 "psnr_db": psnr,
                 "cv_percent": cv,
@@ -432,6 +435,7 @@ def validate(data) -> dict:
         raise Invalid("workloads must include quick, best, and cleanup")
     if abs(scores["overall"] - expected_overall) > 1:
         raise Invalid("scores.overall does not match the workloads")
+    recomputed_scores: dict[str, int | None] = {"overall": expected_overall}
     for name in ("cpu", "gpu", "npu"):
         expect = bucket_score(workloads, name)
         if expect is None:
@@ -439,7 +443,8 @@ def validate(data) -> dict:
                 raise Invalid(f"scores.{name} without a complete {name} device")
         elif scores[name] is None or abs(scores[name] - expect) > 1:
             raise Invalid(f"scores.{name} does not match the workloads")
-    out["scores"] = scores
+        recomputed_scores[name] = expect
+    out["scores"] = recomputed_scores
 
     ig = _obj(
         top["integrity"],
