@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """LocalSR public benchmark leaderboard.
 
-Accepts the anonymised result the app uploads after the user agrees (schema versions 1 and 2,
-desktop/src/lib/benchmarkScore.ts `LeaderboardSubmission`), keeps it in its own SQLite
-file and publishes it as JSON (the app) and as a plain HTML page (people).
+Accepts the anonymised result the app uploads after the user agrees (schema version 3,
+Benchmark v4, desktop/src/lib/benchmarkScore.ts `LeaderboardSubmission`), keeps it in its own
+SQLite file and publishes it as JSON (the app) and as a plain HTML page (people).
 
 Privacy by construction: nothing but the submission is stored. No IP address, no hash of
 one, no cookie, no user or device id and no request log ever reaches disk. The per-client
@@ -49,29 +49,41 @@ MAX_HANDLERS = 32
 PUBLIC_URL = "https://leaderboard.localsr.com/"
 OS_NAMES = ("macOS", "Windows", "Linux", "Desktop")
 BUCKETS = ("overall", "gpu", "cpu", "npu")
-# Seconds per input megapixel at the fixed reference score, keyed by workload version.
-REF_SEC_PER_MP = {"quick": 0.48, "best": 1.85, "cleanup": 0.35, "restoration": 1.2}
+BENCHMARK_VERSION = "localsr-benchmark-v4"
+# Seconds per input megapixel at the fixed reference score, keyed by benchmark version.
 REFERENCES = {
-    "localsr-benchmark-v3": REF_SEC_PER_MP,
-    "localsr-benchmark-v3.1": {"quick": 0.3591, "best": 6.3049, "cleanup": 0.047743},
+    BENCHMARK_VERSION: {"quick": 0.3591, "best": 7.706, "cleanup": 0.047743},
+}
+V4_WORKLOAD_IDS = {
+    "quick": "bench_v4_pulse_64x8",
+    "best": "bench_v4_realplksr_64x28",
+    "cleanup": "bench_v4_cleanup",
 }
 PRESET_WEIGHTS = {"quick": 0.42, "best": 0.43, "cleanup": 0.15}
+ALL_PRESETS = ("quick", "best", "cleanup")
 PRESET_LABELS = {
     "quick": "Quick",
     "best": "Best",
     "cleanup": "Cleanup",
-    "restoration": "Restoration",
 }
-MIN_PSNR_DB = 40.0  # the engine's own gates are 45 to 50 dB
+CPU_DEVICES = frozenset({"cpu"})
+GPU_DEVICES = frozenset({"mps", "cuda", "rocm", "xpu", "directml", "openvino"})
+NPU_DEVICES = frozenset({"coreml", "npu"})
+BUCKET_PRESETS = {
+    "cpu": ("quick", "best", "cleanup"),
+    "gpu": ("quick", "best"),
+    "npu": ("quick",),
+}
+PSNR_FLOORS = {"gpu": 50.0, "npu": 45.0}
 MAX_CV_PERCENT = 8.0
+MAX_SCORE = 100_000_000
+THERMAL_STATES = frozenset({"nominal", "fair", "unknown", "not exposed by this backend"})
 APP_VERSION = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[0-9A-Za-z.]{1,16})?")
-BENCH_VERSION = re.compile(r"localsr-benchmark-v3(?:\.[0-9]{1,3}){0,2}")
-# Catalog model ids are letters, digits, "_" and "-" only; no dot or colon, so no domain or address
-# can reach the public page through one.
-MODEL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 BACKEND = re.compile(r"[A-Za-z0-9 ._+-]{1,24}")
 ARCH = re.compile(r"[a-z0-9_]{0,12}")
-THERMAL = re.compile(r"[A-Za-z0-9 ._-]{1,32}")
+ARCH_PROFILE_ID = re.compile(r"[a-z0-9_]{1,48}")
+ARCH_PRECISION = re.compile(r"[a-z0-9_]{1,12}")
+ARCH_UNITS = frozenset({"out_mp", "run", "tile1024", "frame"})
 URLISH = re.compile(r"https?:|://|\S+@\S+\.[A-Za-z]{2,}|[A-Za-z]:\\|^/", re.IGNORECASE)
 # A bare domain: dot-separated labels ending in a letters-only, TLD-like label ("www.example.com",
 # "evil.io"). "2.80GHz" and "ATI-4.8.101" do not match: their last label is not letters only.
@@ -187,62 +199,82 @@ def _addressish(value: str) -> bool:
 
 
 def bucket_of(device_type: str) -> str:
-    kind = device_type.lower()
-    if kind == "cpu":
+    if not isinstance(device_type, str):
+        raise Invalid("device_type must be a string")
+    if device_type in CPU_DEVICES:
         return "cpu"
-    if kind in ("coreml", "npu"):
+    if device_type in GPU_DEVICES:
+        return "gpu"
+    if device_type in NPU_DEVICES:
         return "npu"
-    return "gpu"
+    raise Invalid(f"unknown device_type {device_type!r}")
 
 
-def task_score(preset: str, seconds: float, version="localsr-benchmark-v3") -> int:
-    return max(1, round(1000 * REFERENCES[version][preset] / seconds))
+def _js_round(value: float) -> int:
+    """Match JavaScript Math.round() for positive values (half away from zero)."""
+    return math.floor(value + 0.5)
 
 
-def weighted_geomean(pairs):
+def part_score(preset: str, seconds: float, version: str = BENCHMARK_VERSION) -> int:
+    return max(1, _js_round(1000 * REFERENCES[version][preset] / seconds))
+
+
+def weighted_geomean(pairs) -> int | None:
     pairs = [(s, w) for s, w in pairs if s > 0 and w > 0]
     if not pairs:
         return None
     total = sum(w for _, w in pairs)
-    return round(math.exp(sum(w / total * math.log(s) for s, w in pairs)))
+    return _js_round(math.exp(sum((w / total) * math.log(s) for s, w in pairs)))
 
 
-def _bucket_score(workloads, bucket=None):
+def overall_score(workloads: list[dict]) -> int | None:
     best: dict[str, int] = {}
     for w in workloads:
-        if bucket is not None and bucket_of(w["device_type"]) != bucket:
-            continue
         best[w["preset"]] = max(best.get(w["preset"], 0), w["score"])
-    return weighted_geomean([(s, PRESET_WEIGHTS.get(p, 0.25)) for p, s in best.items()]), bool(best)
+    if set(best) != set(ALL_PRESETS):
+        return None
+    return weighted_geomean([(best[p], PRESET_WEIGHTS[p]) for p in ALL_PRESETS])
 
 
-def _close(a: int, b: int) -> bool:
-    return abs(a - b) <= max(2, 0.02 * b)
+def bucket_score(workloads: list[dict], bucket: str) -> int | None:
+    required = BUCKET_PRESETS[bucket]
+    by_device: dict[tuple[str, int], dict[str, int]] = {}
+    for w in workloads:
+        if bucket_of(w["device_type"]) != bucket:
+            continue
+        by_device.setdefault((w["device_type"], w["device_slot"]), {})[w["preset"]] = w["score"]
+    complete = [
+        weighted_geomean([(parts[p], PRESET_WEIGHTS[p]) for p in required])
+        for parts in by_device.values()
+        if all(p in parts for p in required)
+    ]
+    return max(complete) if complete else None
 
 
 def validate(data) -> dict:
     """Return the submission as a canonical dict, or raise Invalid."""
-    schema = data.get("schema_version") if isinstance(data, dict) else None
-    if type(schema) is not int or schema not in (1, 2):
-        raise Invalid("schema_version must be 1 or 2")
-    fields = "schema_version benchmark_version app_version suite_tier hardware_combo hardware scores workloads integrity"
-    if schema == 2:
-        fields += " model_speeds"
+    if not isinstance(data, dict):
+        raise Invalid("submission must be an object")
+    schema = data.get("schema_version")
+    if type(schema) is not int or schema != 3:
+        raise Invalid("schema_version must be 3")
     top = _obj(
         data,
-        dict.fromkeys(fields.split()),
+        dict.fromkeys(
+            "schema_version benchmark_version app_version suite_tier hardware_combo "
+            "hardware scores workloads integrity sweep_revision arch_speeds".split()
+        ),
         "submission",
     )
-    out: dict = {"schema_version": schema}
-    out["benchmark_version"] = _text(
-        top["benchmark_version"], "benchmark_version", 32, BENCH_VERSION
-    )
-    if out["benchmark_version"] not in REFERENCES:
+    out: dict = {"schema_version": 3}
+    bench_ver = top["benchmark_version"]
+    if not isinstance(bench_ver, str) or bench_ver != BENCHMARK_VERSION:
         raise Invalid("unsupported benchmark_version")
+    out["benchmark_version"] = bench_ver
     out["app_version"] = _text(top["app_version"], "app_version", 24, APP_VERSION)
     tier = top["suite_tier"]
-    if not isinstance(tier, str) or tier not in ("standard", "quick"):
-        raise Invalid("suite_tier must be standard or quick")
+    if not isinstance(tier, str) or tier != "standard":
+        raise Invalid("suite_tier must be standard")
     out["suite_tier"] = tier
     out["hardware_combo"] = _text(top["hardware_combo"], "hardware_combo", 180)
 
@@ -272,7 +304,7 @@ def validate(data) -> dict:
         ogpu = {
             "name": _text(gpu["name"], "gpu.name", 80),
             "backend": _text(gpu["backend"], "gpu.backend", 24, BACKEND),
-            "vram_gb": _num(gpu["vram_gb"], "gpu.vram_gb", 1, 512, integer=True, nullable=True),
+            "vram_gb": _num(gpu["vram_gb"], "gpu.vram_gb", 1, 4096, integer=True, nullable=True),
             "unified_memory": _bool(gpu["unified_memory"], "gpu.unified_memory"),
         }
     onpu = None
@@ -297,124 +329,173 @@ def validate(data) -> dict:
         raise Invalid("hardware_combo does not match the hardware")
 
     wl = top["workloads"]
-    if not isinstance(wl, list) or not 1 <= len(wl) <= 24:
-        raise Invalid("workloads must hold 1 to 24 entries")
+    if not isinstance(wl, list) or not 1 <= len(wl) <= 32:
+        raise Invalid("workloads must hold 1 to 32 entries")
     workloads = []
+    seen_workloads: set[tuple[str, str, int]] = set()
+    has_gpu_row = False
+    has_npu_row = False
     for i, item in enumerate(wl):
         w = _obj(
             item,
             dict.fromkeys(
-                "preset model_id device_type score seconds_per_input_mp psnr_db cv_percent".split()
+                "preset model_id device_type device_slot score seconds_per_input_mp psnr_db cv_percent".split()
             ),
             f"workloads[{i}]",
         )
-        # A dict lookup with a list or object would raise TypeError: check the type first.
-        if (
-            not isinstance(w["preset"], str)
-            or w["preset"] not in REFERENCES[out["benchmark_version"]]
-        ):
+        preset = w["preset"]
+        if not isinstance(preset, str) or preset not in V4_WORKLOAD_IDS:
             raise Invalid(f"workloads[{i}].preset is unknown")
-        device = _text(
-            w["device_type"], f"workloads[{i}].device_type", 24, re.compile(r"[a-z0-9_.-]{1,24}")
-        )
+        model_id = w["model_id"]
+        if not isinstance(model_id, str) or model_id != V4_WORKLOAD_IDS[preset]:
+            raise Invalid(f"workloads[{i}].model_id does not match {preset}")
+        device = w["device_type"]
+        bucket = bucket_of(device)
+        if preset not in BUCKET_PRESETS[bucket]:
+            raise Invalid(f"workloads[{i}]: {preset} is not allowed on {bucket}")
+        slot = _num(w["device_slot"], f"workloads[{i}].device_slot", 0, 15, integer=True)
+        key = (preset, device, slot)
+        if key in seen_workloads:
+            raise Invalid(f"workloads[{i}] duplicates an earlier workload entry")
+        seen_workloads.add(key)
+        if bucket == "gpu":
+            has_gpu_row = True
+        elif bucket == "npu":
+            has_npu_row = True
         seconds = _num(
-            w["seconds_per_input_mp"], f"workloads[{i}].seconds_per_input_mp", 0.005, 10_000
+            w["seconds_per_input_mp"], f"workloads[{i}].seconds_per_input_mp", 1e-4, 10_000
         )
-        score = _num(w["score"], f"workloads[{i}].score", 1, 999_999, integer=True)
-        if not _close(score, task_score(w["preset"], seconds, out["benchmark_version"])):
+        score = _num(w["score"], f"workloads[{i}].score", 1, MAX_SCORE, integer=True)
+        if abs(score - part_score(preset, seconds, out["benchmark_version"])) > 1:
             raise Invalid(f"workloads[{i}].score does not match seconds_per_input_mp")
-        psnr = _num(w["psnr_db"], f"workloads[{i}].psnr_db", 0, 200, nullable=True)
-        # A null PSNR means the output was bit-identical; a measured one must pass the accuracy gate.
-        if psnr is not None and bucket_of(device) != "cpu" and psnr < MIN_PSNR_DB:
-            raise Invalid(f"workloads[{i}].psnr_db is below the accuracy gate")
+        if bucket == "cpu":
+            if w["psnr_db"] is not None:
+                raise Invalid(f"workloads[{i}].psnr_db must be null for cpu")
+            psnr = None
+        else:
+            psnr = _num(
+                w["psnr_db"],
+                f"workloads[{i}].psnr_db",
+                PSNR_FLOORS[bucket],
+                200,
+                nullable=True,
+            )
         cv = _num(w["cv_percent"], f"workloads[{i}].cv_percent", 0, MAX_CV_PERCENT)
         workloads.append(
             {
-                "preset": w["preset"],
-                "model_id": _text(w["model_id"], f"workloads[{i}].model_id", 64, MODEL_ID),
+                "preset": preset,
+                "model_id": model_id,
                 "device_type": device,
+                "device_slot": slot,
                 "score": score,
                 "seconds_per_input_mp": seconds,
                 "psnr_db": psnr,
                 "cv_percent": cv,
             }
         )
+    if has_gpu_row and ogpu is None:
+        raise Invalid("gpu workload without hardware.gpu")
+    if has_npu_row and onpu is None:
+        raise Invalid("npu workload without hardware.npu")
     out["workloads"] = workloads
-    presets = {w["preset"] for w in workloads}
-    expected_tier = "standard" if {"quick", "best"} <= presets else "quick"
-    if not presets & {"quick", "best"} or tier != expected_tier:
-        raise Invalid("suite_tier does not match the workloads")
 
     sc = _obj(top["scores"], dict.fromkeys("overall cpu gpu npu".split()), "scores")
-    scores = {"overall": _num(sc["overall"], "scores.overall", 1, 999_999, integer=True)}
+    scores = {"overall": _num(sc["overall"], "scores.overall", 1, MAX_SCORE, integer=True)}
     for name in ("cpu", "gpu", "npu"):
-        scores[name] = _num(sc[name], f"scores.{name}", 1, 999_999, integer=True, nullable=True)
-    if scores["gpu"] is not None and ogpu is None:
-        raise Invalid("scores.gpu without a GPU")
-    if scores["npu"] is not None and onpu is None:
-        raise Invalid("scores.npu without an NPU")
-    overall, _ = _bucket_score(workloads)
-    if overall is None or not _close(scores["overall"], overall):
+        scores[name] = _num(sc[name], f"scores.{name}", 1, MAX_SCORE, integer=True, nullable=True)
+    expected_overall = overall_score(workloads)
+    if expected_overall is None:
+        raise Invalid("workloads must include quick, best, and cleanup")
+    if abs(scores["overall"] - expected_overall) > 1:
         raise Invalid("scores.overall does not match the workloads")
     for name in ("cpu", "gpu", "npu"):
-        expect, present = _bucket_score(workloads, name)
-        if present and (scores[name] is None or not _close(scores[name], expect)):
+        expect = bucket_score(workloads, name)
+        if expect is None:
+            if scores[name] is not None:
+                raise Invalid(f"scores.{name} without a complete {name} device")
+        elif scores[name] is None or abs(scores[name] - expect) > 1:
             raise Invalid(f"scores.{name} does not match the workloads")
-        if not present and scores[name] is not None:
-            raise Invalid(f"scores.{name} without a workload on that device")
     out["scores"] = scores
 
     ig = _obj(
         top["integrity"],
-        dict.fromkeys("stable max_cv_percent min_psnr_db thermal_state elapsed_seconds".split()),
+        dict.fromkeys(
+            "stable max_cv_percent min_psnr_db thermal_state elapsed_seconds workload_check".split()
+        ),
         "integrity",
     )
     if _bool(ig["stable"], "integrity.stable") is not True:
         raise Invalid("only stable runs are accepted")
-    thermal = _text(ig["thermal_state"], "integrity.thermal_state", 32, THERMAL)
-    if re.search(r"serious|critical|throttl", thermal, re.IGNORECASE):
-        raise Invalid("throttled runs are not accepted")
+    max_cv = _num(ig["max_cv_percent"], "integrity.max_cv_percent", 0, MAX_CV_PERCENT)
+    expected_max_cv = max(w["cv_percent"] for w in workloads)
+    if abs(max_cv - expected_max_cv) > 0.01 + 1e-9:
+        raise Invalid("integrity.max_cv_percent does not match workloads")
+    non_cpu_psnrs = [
+        w["psnr_db"]
+        for w in workloads
+        if bucket_of(w["device_type"]) != "cpu" and w["psnr_db"] is not None
+    ]
+    if not non_cpu_psnrs:
+        if ig["min_psnr_db"] is not None:
+            raise Invalid("integrity.min_psnr_db must be null when no non-cpu psnr is present")
+        min_psnr = None
+    else:
+        min_psnr = _num(ig["min_psnr_db"], "integrity.min_psnr_db", 0, 200)
+        if abs(min_psnr - min(non_cpu_psnrs)) > 0.01 + 1e-9:
+            raise Invalid("integrity.min_psnr_db does not match workloads")
+    thermal = ig["thermal_state"]
+    if not isinstance(thermal, str) or thermal not in THERMAL_STATES:
+        raise Invalid("integrity.thermal_state is not accepted")
+    workload_check = ig["workload_check"]
+    if not isinstance(workload_check, str) or workload_check != "ok":
+        raise Invalid("integrity.workload_check must be ok")
     out["integrity"] = {
         "stable": True,
-        "max_cv_percent": _num(ig["max_cv_percent"], "integrity.max_cv_percent", 0, MAX_CV_PERCENT),
-        "min_psnr_db": _num(
-            ig["min_psnr_db"], "integrity.min_psnr_db", MIN_PSNR_DB, 200, nullable=True
-        ),
+        "max_cv_percent": max_cv,
+        "min_psnr_db": min_psnr,
         "thermal_state": thermal,
-        "elapsed_seconds": _num(ig["elapsed_seconds"], "integrity.elapsed_seconds", 0, 7200),
+        "elapsed_seconds": _num(ig["elapsed_seconds"], "integrity.elapsed_seconds", 10, 7200),
+        "workload_check": workload_check,
     }
-    if schema == 2:
-        rows = top["model_speeds"]
-        if not isinstance(rows, list) or len(rows) > 40:
-            raise Invalid("model_speeds must hold at most 40 entries")
-        out["model_speeds"] = []
-        for i, item in enumerate(rows):
-            where = f"model_speeds[{i}]"
-            row = _obj(
-                item,
-                dict.fromkeys("model_id device_type precision unit seconds cv_percent".split()),
-                where,
-            )
-            unit = row["unit"]
-            if not isinstance(unit, str) or unit not in ("out_mp", "run", "tile1024"):
-                raise Invalid(f"{where}.unit is unknown")
-            out["model_speeds"].append(
-                {
-                    "model_id": _text(row["model_id"], f"{where}.model_id", 64, MODEL_ID),
-                    "device_type": _text(
-                        row["device_type"],
-                        f"{where}.device_type",
-                        24,
-                        re.compile(r"[a-z0-9_.-]{1,24}"),
-                    ),
-                    "precision": _text(
-                        row["precision"], f"{where}.precision", 24, re.compile(r"[a-z0-9_.-]{1,24}")
-                    ),
-                    "unit": unit,
-                    "seconds": _num(row["seconds"], f"{where}.seconds", 0.000001, 7200),
-                    "cv_percent": _num(row["cv_percent"], f"{where}.cv_percent", 0, 100),
-                }
-            )
+
+    sweep_revision = _num(top["sweep_revision"], "sweep_revision", 0, 999, integer=True)
+    rows = top["arch_speeds"]
+    if not isinstance(rows, list) or len(rows) > 64:
+        raise Invalid("arch_speeds must hold at most 64 entries")
+    if rows and sweep_revision < 1:
+        raise Invalid("sweep_revision must be at least 1 when arch_speeds is non-empty")
+    out["sweep_revision"] = sweep_revision
+    arch_speeds = []
+    seen_arch: set[tuple[str, str, str, str]] = set()
+    for i, item in enumerate(rows):
+        where = f"arch_speeds[{i}]"
+        row = _obj(
+            item,
+            dict.fromkeys("profile_id device_type precision unit seconds cv_percent".split()),
+            where,
+        )
+        profile_id = _text(row["profile_id"], f"{where}.profile_id", 48, ARCH_PROFILE_ID)
+        device = row["device_type"]
+        bucket_of(device)
+        precision = _text(row["precision"], f"{where}.precision", 12, ARCH_PRECISION)
+        unit = row["unit"]
+        if not isinstance(unit, str) or unit not in ARCH_UNITS:
+            raise Invalid(f"{where}.unit is unknown")
+        key = (profile_id, device, precision, unit)
+        if key in seen_arch:
+            raise Invalid(f"{where} duplicates an earlier arch_speeds entry")
+        seen_arch.add(key)
+        arch_speeds.append(
+            {
+                "profile_id": profile_id,
+                "device_type": device,
+                "precision": precision,
+                "unit": unit,
+                "seconds": _num(row["seconds"], f"{where}.seconds", 1e-6, 7200),
+                "cv_percent": _num(row["cv_percent"], f"{where}.cv_percent", 0, 100),
+            }
+        )
+    out["arch_speeds"] = arch_speeds
     return out
 
 
@@ -433,20 +514,18 @@ def _chip(name: str | None) -> str:
 
 def group_key(sub: dict) -> str:
     hw = sub["hardware"]
+    gpu = hw["gpu"] or {}
     return "|".join(
         [
             _chip(hw["cpu"]["name"]),
-            _chip((hw["gpu"] or {}).get("name")),
+            _chip(gpu.get("name")),
+            (gpu.get("backend") or "").strip().lower(),
             _chip((hw["npu"] or {}).get("name")),
             str(hw["ram_gb"]),
             "u" if hw["unified_memory"] else "d",
             hw["os"].lower(),
             sub["suite_tier"],
-            *(
-                []
-                if sub["benchmark_version"] == "localsr-benchmark-v3"
-                else [sub["benchmark_version"]]
-            ),
+            sub["benchmark_version"],
         ]
     )
 
@@ -592,7 +671,7 @@ class Store:
                 "hardware": payloads[labels[key]]["hardware"],
                 "workloads": full["workloads"],
                 "suite_tier": full["suite_tier"],
-                "benchmark_version": full.get("benchmark_version", "localsr-benchmark-v3"),
+                "benchmark_version": full.get("benchmark_version", BENCHMARK_VERSION),
             }
             out.append(
                 {
@@ -715,7 +794,7 @@ def entry_json(g: dict) -> dict:
         "id": g["id"],
         "hardware_combo": combo_of(hw),
         "suite_tier": sub["suite_tier"],
-        "benchmark_version": sub.get("benchmark_version", "localsr-benchmark-v3"),
+        "benchmark_version": sub.get("benchmark_version", BENCHMARK_VERSION),
         "hardware": {
             "cpu": {"name": hw["cpu"]["name"]},
             "gpu": hw["gpu"]
@@ -738,7 +817,7 @@ def board_payload(groups: list[dict], now: float) -> dict:
     ranked = sorted(
         groups,
         key=lambda g: (
-            g["sub"].get("benchmark_version", "localsr-benchmark-v3"),
+            g["sub"].get("benchmark_version", BENCHMARK_VERSION),
             -g["overall"],
             combo_of(g["sub"]["hardware"]).lower(),
             g["id"],
@@ -758,11 +837,9 @@ def board_payload(groups: list[dict], now: float) -> dict:
 
 def placement(groups: list[dict], group_id: str) -> dict:
     candidate = next((g for g in groups if g["id"] == group_id), None)
-    version = (
-        candidate["sub"].get("benchmark_version", "localsr-benchmark-v3") if candidate else None
-    )
+    version = candidate["sub"].get("benchmark_version", BENCHMARK_VERSION) if candidate else None
     ranked = rank_groups(
-        [g for g in groups if g["sub"].get("benchmark_version", "localsr-benchmark-v3") == version],
+        [g for g in groups if g["sub"].get("benchmark_version", BENCHMARK_VERSION) == version],
         "overall",
     )
     mine = next((g for g in ranked if g["id"] == group_id), None)
@@ -813,10 +890,10 @@ def render_page(
     out = [
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width,initial-scale=1">',
-        "<title>LocalSR benchmark leaderboard</title>",
+        "<title>LocalSR Benchmark v4 leaderboard</title>",
         '<meta name="description" content="Community benchmark results for LocalSR: seconds per megapixel on real hardware.">',
         f"<style>{CSS}</style></head><body><main>",
-        "<h1>LocalSR benchmark leaderboard</h1>",
+        "<h1>LocalSR Benchmark v4 leaderboard</h1>",
         '<p class="mut">Results that people chose to share from the Benchmark panel in LocalSR. '
         "Nothing here is a demo or an estimate. The score is speed: <strong>higher is better</strong>. "
         "1,000 is a fixed reference score. A score of 2,000 means twice the speed on this test. "
@@ -831,17 +908,9 @@ def render_page(
         out.append(
             f'<p class="mut">{len(groups):,} hardware combination{"" if len(groups) == 1 else "s"} from {total_runs:,} run{"" if total_runs == 1 else "s"}.</p>'
         )
-    for version in sorted(
-        {g["sub"].get("benchmark_version", "localsr-benchmark-v3") for g in groups}
-    ):
-        out.append(f"<h2>Benchmark {_e(version.removeprefix('localsr-benchmark-'))}</h2>")
-        version_groups = [
-            g
-            for g in groups
-            if g["sub"].get("benchmark_version", "localsr-benchmark-v3") == version
-        ]
+    if groups:
         for bucket in BUCKETS:
-            ranked = rank_groups(version_groups, bucket, os_name)
+            ranked = rank_groups(groups, bucket, os_name)
             title = "Overall" if bucket == "overall" else bucket.upper()
             out.append(f"<h2>{title}</h2>")
             if not ranked:
@@ -856,7 +925,7 @@ def render_page(
                 hw = g["sub"]["hardware"]
                 label = _clip(combo_of(hw), 140)
                 times = "; ".join(
-                    f"{_e(PRESET_LABELS[w['preset']])} {w['seconds_per_input_mp']:.3g} "
+                    f"{_e(PRESET_LABELS[w['preset']])} {w['seconds_per_input_mp']:.4g} "
                     f'<span class="mut">({_e(_clip(w["model_id"], 28))})</span>'
                     for w in time_summary(g["sub"], bucket)
                 )
@@ -879,7 +948,6 @@ def render_page(
         '<p class="mut">Updated '
         + _e(time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now)))
         + ". Uploads are optional, anonymous and only happen when a user presses the share button. "
-        "Model speeds include the model, device, precision, unit, time and variation for matching catalog checkpoints. "
         "Machine data is self-reported by the app and not independently verified.</p>"
         '<p class="mut">The service stores the submission and time rounded to the hour, '
         "but no IP address or other information about the sender. To request removal, "

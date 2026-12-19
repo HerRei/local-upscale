@@ -1,3 +1,8 @@
 {
+  "benchmark.ineligible.oldVersion": "Dieses Ergebnis stammt aus einer älteren Version des Benchmarks. Führe den Benchmark erneut aus, um es in der Bestenliste einzureichen.",
+  "benchmark.ineligible.workloadCheck": "Die Testdateien oder ihre Ausgabe stimmten nicht mit dem festgelegten Benchmark überein, deshalb kann dieses Ergebnis nicht eingereicht werden. Führe den Benchmark erneut aus.",
+  "benchmark.share.archSpeedsSummary_one": "{{formatted}} Modelltyp: Typ, Gerät, Genauigkeit, Sekunden pro Ausgabe-Megapixel, pro Durchgang oder pro 1024-px-Kachel, Streuung",
+  "benchmark.share.archSpeedsSummary_other": "{{formatted}} Modelltypen: Typ, Gerät, Genauigkeit, Sekunden pro Ausgabe-Megapixel, pro Durchgang oder pro 1024-px-Kachel, Streuung",
+  "benchmark.share.field.archSpeeds": "Geschwindigkeiten der Modelltypen",
   "estimate.time.archTitle": "Geschätzt aus Geschwindigkeitstests ähnlicher Modelle auf diesem Computer."
 }

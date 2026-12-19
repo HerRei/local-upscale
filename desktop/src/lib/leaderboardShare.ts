@@ -41,6 +41,7 @@ export function submissionLines(
 ): ShareLine[] {
   const { cpu, gpu, npu } = sub.hardware;
   const modelCount = new Set((sub.model_speeds ?? []).map((row) => row.model_id)).size;
+  const archCount = new Set((sub.arch_speeds ?? []).map((row) => row.profile_id)).size;
   const tier =
     sub.suite_tier === 'quick' ? tr('benchmark.share.tierQuick') : tr('benchmark.share.tierFull');
   const version = sub.benchmark_version.startsWith('localsr-benchmark-')
@@ -69,6 +70,7 @@ export function submissionLines(
   const subKey = normalizeHardwareKey({
     cpu: cpu.name,
     gpu: gpu?.name ?? null,
+    gpuBackend: gpu?.backend ?? null,
     npu: npu?.name ?? null,
     ramGb: hw.ram_gb,
     unifiedMemory: hw.unified_memory,
@@ -179,6 +181,7 @@ export function submissionLines(
         'workloads[].preset',
         'workloads[].model_id',
         'workloads[].device_type',
+        ...(sub.schema_version === 3 ? ['workloads[].device_slot'] : []),
         'workloads[].score',
         'workloads[].seconds_per_input_mp',
         'workloads[].psnr_db',
@@ -208,6 +211,32 @@ export function submissionLines(
           },
         ]
       : []),
+    ...(sub.schema_version === 3
+      ? [
+          {
+            label: tr('benchmark.share.field.archSpeeds'),
+            value: sub.arch_speeds?.length
+              ? tr('benchmark.share.archSpeedsSummary', {
+                  count: archCount,
+                  formatted: plainNumber(archCount),
+                })
+              : none,
+            fields: [
+              'sweep_revision',
+              ...(sub.arch_speeds?.length
+                ? [
+                    'arch_speeds[].profile_id',
+                    'arch_speeds[].device_type',
+                    'arch_speeds[].precision',
+                    'arch_speeds[].unit',
+                    'arch_speeds[].seconds',
+                    'arch_speeds[].cv_percent',
+                  ]
+                : ['arch_speeds']),
+            ],
+          },
+        ]
+      : []),
     {
       label: tr('benchmark.share.field.run'),
       value: tr('benchmark.share.runSummary', {
@@ -225,6 +254,7 @@ export function submissionLines(
         'integrity.thermal_state',
         'integrity.max_cv_percent',
         'integrity.min_psnr_db',
+        ...(sub.schema_version === 3 ? ['integrity.workload_check'] : []),
       ],
     },
     {
