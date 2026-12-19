@@ -62,6 +62,9 @@ jobs:
         shell: pwsh
     env:
       PIP_VERSION: "26.2.1"
+      # The public benchmark leaderboard is compiled in only when this repository variable
+      # holds its https address (docs/releasing.md); unset, the app has no board.
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
       LSR: C:\lsr
     steps:
       - name: Enable Win32 long paths
@@ -453,6 +456,9 @@ jobs:
         shell: pwsh
     env:
       PIP_VERSION: "26.2.1"
+      # The public benchmark leaderboard is compiled in only when this repository variable
+      # holds its https address (docs/releasing.md); unset, the app has no board.
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
       LSR: C:\lsr
       TARGET_ID: windows-arm64-qnn
       TARGET_SUFFIX: Windows-QNN-arm64.exe

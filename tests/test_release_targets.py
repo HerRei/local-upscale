@@ -619,3 +619,21 @@ def test_linux_engine_chunks_gets_the_engine_folder_without_the_build_symlink() 
     engine_dir = block.split("--engine-dir", 1)[1].split("\\", 1)[0].strip()
     assert "$GITHUB_WORKSPACE/build/" not in engine_dir
     assert engine_dir.strip('"').startswith("/mnt/lsr/build/")
+
+
+@pytest.mark.parametrize("name", ["linux-appimages.yml", "windows-installers.yml"])
+def test_release_builds_take_the_leaderboard_address_from_a_repository_variable(name: str) -> None:
+    # The leaderboard is a compile-time switch (LOCALSR_LEADERBOARD_URL). Reading it from a
+    # repository variable lets the release turn the board on without a code change; unset, the
+    # value is empty and the app has no board (commands.rs leaderboard_endpoint).
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    builds = {
+        job_id: job
+        for job_id, job in workflow["jobs"].items()
+        if any("build_tauri_preview.py" in str(step.get("run", "")) for step in job["steps"])
+    }
+    assert builds
+    for job_id, job in builds.items():
+        assert job.get("env", {}).get("LOCALSR_LEADERBOARD_URL") == (
+            "${{ vars.LOCALSR_LEADERBOARD_URL }}"
+        ), job_id

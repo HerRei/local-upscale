@@ -61,6 +61,9 @@ jobs:
             source: Linux-ROCm-source-and-notices.tar.gz
     env:
       PIP_VERSION: "26.2.1"
+      # The public benchmark leaderboard is compiled in only when this repository variable
+      # holds its https address (docs/releasing.md); unset, the app has no board.
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

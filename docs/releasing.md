@@ -52,8 +52,9 @@ Benchmark panel shows no board and no *Share result* button. For a release with 
 1. Deploy the service first (`packaging/hosting/leaderboard/README.md`: install, Caddy site
    block, DNS for the host name) and check `GET /v1/leaderboard` from outside.
 2. Set `LOCALSR_LEADERBOARD_URL=https://leaderboard.localsr.com/v1/leaderboard` for every
-   release build (the macOS build shell and the Windows and Linux release workflows), and
-   check one built app shows the board.
+   release build: in the macOS build shell, and as the repository variable of the same name
+   for the Windows and Linux release workflows (`gh variable set LOCALSR_LEADERBOARD_URL`).
+   Check one built app shows the board.
 3. Add the leaderboard row to the site's privacy table and keep the README's
    "What leaves your computer" entry in step with what the app sends.
 
