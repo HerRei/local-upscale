@@ -132,5 +132,8 @@ def test_cuda_bundle_drops_the_nvshmem_network_transports_but_keeps_nvshmem():
     unused = _unused_bundle_entry_rule()
     for name in ("libfabric", "ibrc", "ibgda", "ibdevx", "ucx"):
         assert unused(f"nvidia/nvshmem/lib/nvshmem_transport_{name}.so.6")
+    # Its bootstrap plugins for MPI, PMIx and OpenSHMEM link cluster libraries the same way.
+    for name in ("mpi", "pmix", "shmem", "pmi", "pmi2", "uid"):
+        assert unused(f"nvidia/nvshmem/lib/nvshmem_bootstrap_{name}.so.3")
     assert not unused("nvidia/nvshmem/lib/libnvshmem_host.so.3")
     assert not unused("nvidia/cudnn/lib/libcudnn_ops.so.9")
