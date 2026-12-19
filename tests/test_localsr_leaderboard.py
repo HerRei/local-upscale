@@ -160,9 +160,14 @@ def test_rejects(name):
         lb.validate(BAD[name]())
 
 
-def test_accepts_null_psnr_for_a_gpu_workload_with_identical_output(sample):
+def test_every_accelerator_row_carries_its_psnr(sample):
+    # Stored for every GPU and NPU row, so the board can later apply a stricter floor as a
+    # filter without changing any score. A bit-identical output is reported as 200 dB.
     sample["workloads"][1]["psnr_db"] = None
-    lb.validate(sample)
+    with pytest.raises(lb.Invalid, match="psnr_db"):
+        lb.validate(sample)
+    sample["workloads"][1]["psnr_db"] = lb.PSNR_IDENTICAL_DB
+    assert lb.validate(sample)["workloads"][1]["psnr_db"] == 200.0
 
 
 # ------------------------------------------------------------ benchmark v4 contract
@@ -624,13 +629,11 @@ def test_v4_psnr_floors_and_null_min_psnr(sample):
     with pytest.raises(lb.Invalid):
         lb.validate(gpu_edge)
 
-    # All non-cpu psnr null -> integrity.min_psnr_db must be null.
+    # Accelerator rows without a psnr are refused, so min_psnr_db is null only without them.
     all_null = copy.deepcopy(sample)
     for w in all_null["workloads"]:
         w["psnr_db"] = None
     all_null["integrity"]["min_psnr_db"] = None
-    lb.validate(all_null)
-    all_null["integrity"]["min_psnr_db"] = 60.0
     with pytest.raises(lb.Invalid):
         lb.validate(all_null)
 

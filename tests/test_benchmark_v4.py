@@ -238,6 +238,42 @@ def test_a_gpu_output_below_the_frozen_floor_is_a_mismatch(fast, with_devices):
     assert row["psnr_db"] < spec.PSNR_FLOOR_DB["gpu"]
 
 
+def test_a_bit_identical_accelerator_output_reports_200_db(fast, with_devices):
+    # PSNR is infinite then; JSON has no infinity, and the server needs a number for every
+    # accelerator row. Real differences on these scenes stay below about 118 dB.
+    with_devices(CPU, MPS)
+    clock = FakeClock()
+    result = run([CPU, MPS], FakeEngine(clock), clock, fast)
+    row = rows_by(result)[("quick", "mps")]
+    assert row["status"] == "ok"
+    assert row["psnr_db"] == benchmark_v4.PSNR_IDENTICAL_DB == 200.0
+
+
+def test_the_pin_sets_cudnn_conv_and_cuda_matmul_to_ieee():
+    # No GPU needed: the switches live on torch.backends. TF32 or reduced-precision matmul on
+    # CUDA (PSNR about 66 dB) would pass the 50 dB floor; only this pin keeps CUDA at FP32.
+    flags = benchmark_v4._precision_flags()
+    before = [getattr(target, name) for target, name in flags]
+    benchmark_before = torch.backends.cudnn.benchmark
+    torch.backends.cuda.matmul.fp32_precision = "tf32"
+    torch.backends.cudnn.conv.fp32_precision = "tf32"
+    torch.backends.cudnn.benchmark = True
+    try:
+        with benchmark_v4.pinned_float32():
+            assert torch.backends.cudnn.conv.fp32_precision == "ieee"
+            assert torch.backends.cuda.matmul.fp32_precision == "ieee"
+            assert torch.backends.mkldnn.conv.fp32_precision == "ieee"
+            assert torch.backends.mkldnn.matmul.fp32_precision == "ieee"
+            assert torch.backends.cudnn.benchmark is False
+        assert torch.backends.cudnn.conv.fp32_precision == "tf32"
+        assert torch.backends.cuda.matmul.fp32_precision == "tf32"
+        assert torch.backends.cudnn.benchmark is True
+    finally:
+        torch.backends.cudnn.benchmark = benchmark_before
+        for (target, name), value in zip(flags, before, strict=True):
+            setattr(target, name, value)
+
+
 def test_thresholds_do_not_follow_the_live_gates(fast, with_devices, monkeypatch):
     from localsr.core import coreml_runtime, onnx_runtime
 

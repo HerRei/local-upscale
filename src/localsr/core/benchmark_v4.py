@@ -61,6 +61,9 @@ ONNX_DEVICE_TYPES = frozenset({"directml", "openvino", "npu"})
 # Worst first. A state the platform does not report ranks with nominal.
 THERMAL_RANK = {"critical": 4, "serious": 3, "wait": 3, "sleep": 3, "fair": 1}
 OUT_OF_MEMORY = "ran out of memory at the frozen tile size"
+# How a bit-identical accelerator output (infinite PSNR) is reported: every accelerator row
+# carries a number, and real differences on s1 and s2 stay below about 118 dB.
+PSNR_IDENTICAL_DB = 200.0
 # Shown in brackets after the part's name ("Quick Upscale (PULSE 64×8)"); display only.
 PART_LABELS = {
     "quick": "PULSE 64×8",
@@ -638,7 +641,7 @@ def run_part_on_device(
                 values.append(compute_psnr(got, want))
             psnr = min(values)
             floor = spec.psnr_floor(device_type) or 0.0
-            shown = None if math.isinf(psnr) else round(psnr, 2)
+            shown = round(min(psnr, PSNR_IDENTICAL_DB), 2)
             if psnr < floor:
                 return (
                     row.failed(

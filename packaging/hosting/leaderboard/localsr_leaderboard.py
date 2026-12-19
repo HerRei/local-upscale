@@ -75,6 +75,9 @@ BUCKET_PRESETS = {
     "npu": ("quick",),
 }
 PSNR_FLOORS = {"gpu": 50.0, "npu": 45.0}
+# Every accelerator row carries its PSNR against the CPU; a bit-identical output is reported
+# as this (real differences on the v4 scenes stay below about 118 dB).
+PSNR_IDENTICAL_DB = 200.0
 MAX_CV_PERCENT = 8.0
 MAX_SCORE = 100_000_000
 THERMAL_STATES = frozenset({"nominal", "fair", "unknown", "not exposed by this backend"})
@@ -374,11 +377,7 @@ def validate(data) -> dict:
             psnr = None
         else:
             psnr = _num(
-                w["psnr_db"],
-                f"workloads[{i}].psnr_db",
-                PSNR_FLOORS[bucket],
-                200,
-                nullable=True,
+                w["psnr_db"], f"workloads[{i}].psnr_db", PSNR_FLOORS[bucket], PSNR_IDENTICAL_DB
             )
         cv = _num(w["cv_percent"], f"workloads[{i}].cv_percent", 0, MAX_CV_PERCENT)
         workloads.append(
@@ -440,7 +439,7 @@ def validate(data) -> dict:
             raise Invalid("integrity.min_psnr_db must be null when no non-cpu psnr is present")
         min_psnr = None
     else:
-        min_psnr = _num(ig["min_psnr_db"], "integrity.min_psnr_db", 0, 200)
+        min_psnr = _num(ig["min_psnr_db"], "integrity.min_psnr_db", 0, PSNR_IDENTICAL_DB)
         if abs(min_psnr - min(non_cpu_psnrs)) > 0.01 + 1e-9:
             raise Invalid("integrity.min_psnr_db does not match workloads")
     thermal = ig["thermal_state"]
