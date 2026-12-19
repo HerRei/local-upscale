@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -470,6 +472,417 @@ def test_isolated_gfx906_worker_passes_exact_env_and_streams_messages(monkeypatc
     assert len(out_disable) == 1
     assert out_disable[0]["type"] == "job_completed"
     assert out_disable[0]["data"] == {"job_id": "j-disable", "gemm": "0", "isolated": "1"}
+
+
+class _QueueReader:
+    """Line iterator backed by a queue; ``None`` signals EOF."""
+
+    def __init__(self) -> None:
+        self._q: queue.Queue[str | None] = queue.Queue()
+        self.closed = False
+
+    def push(self, line: str) -> None:
+        self._q.put(line)
+
+    def eof(self) -> None:
+        self._q.put(None)
+
+    def __iter__(self):
+        while True:
+            item = self._q.get()
+            if item is None:
+                return
+            yield item
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _DuplexFakeChild:
+    """In-process duplex Popen stand-in that stays alive until shutdown or termination."""
+
+    def __init__(
+        self,
+        on_message,
+        *,
+        fail_stdin_error: BaseException | None = None,
+        emit_ready: bool = True,
+    ) -> None:
+        self.pid = 424242
+        self.returncode: int | None = None
+        self.stdout = _QueueReader()
+        self.stderr = _QueueReader()
+        self._on_message = on_message
+        self._fail_stdin_error = fail_stdin_error
+        self._exited = threading.Event()
+        self.received: list[dict[str, object]] = []
+        self.wait_calls = 0
+        self.terminated = False
+        self.killed = False
+        self.stdin_closed = False
+
+        child = self
+
+        class _Stdin:
+            def write(self, data: str) -> int:
+                if child.stdin_closed:
+                    raise ValueError("I/O operation on closed file.")
+                if child._fail_stdin_error is not None:
+                    raise child._fail_stdin_error
+                for raw in data.splitlines():
+                    if not raw.strip():
+                        continue
+                    msg = json.loads(raw)
+                    child.received.append(msg)
+                    if msg.get("type") == "shutdown_request":
+                        child.finish(0)
+                    else:
+                        child._on_message(child, msg)
+                return len(data)
+
+            def flush(self) -> None:
+                if child.stdin_closed:
+                    raise ValueError("I/O operation on closed file.")
+
+            def close(self) -> None:
+                child.stdin_closed = True
+
+        self.stdin = _Stdin()
+        if emit_ready:
+            self.emit({"type": "worker_ready", "data": {}})
+
+    def emit(self, payload: dict[str, object]) -> None:
+        self.stdout.push(json.dumps(payload) + "\n")
+
+    def emit_json(self, raw_json: str) -> None:
+        self.stdout.push(raw_json + "\n")
+
+    def emit_stderr(self, line: str) -> None:
+        self.stderr.push(line + "\n")
+
+    def finish(self, code: int = 0) -> None:
+        if self.returncode is None:
+            self.returncode = code
+        self.stdout.eof()
+        self.stderr.eof()
+        self._exited.set()
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.wait_calls += 1
+        if not self._exited.wait(timeout):
+            raise subprocess.TimeoutExpired(cmd=["fake-child"], timeout=timeout or 0.0)
+        assert self.returncode is not None
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.finish(-15)
+
+    def kill(self) -> None:
+        self.killed = True
+        self.finish(-9)
+
+
+def _run_isolated_with_timeout(server, msg: dict[str, object], desired: str, child, timeout=2.0):
+    errors: list[BaseException] = []
+
+    def _target() -> None:
+        try:
+            server._run_isolated_gfx906_request(msg, desired)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    worker = threading.Thread(target=_target, daemon=True)
+    worker.start()
+    worker.join(timeout=timeout)
+    if worker.is_alive():
+        child.terminate()
+        worker.join(timeout=2.0)
+        pytest.fail(
+            "Isolated gfx906 worker deadlocked waiting for terminal message "
+            f"(received on child stdin: {[m.get('type') for m in child.received]})"
+        )
+    if errors:
+        raise errors[0]
+
+
+def test_isolated_gfx906_patch_completes_without_deadlock_and_is_tracked(monkeypatch, capsys):
+    """Patch completion emits patch_completed; the parent must recognize it, shut down and
+    reap the duplex child, track it via child_processes, and clear active_job_id."""
+    from localsr.core import child_processes
+    from localsr.protocol.messages import PatchCompleted, PatchFailed, PatchStage, PatchStarted
+    from localsr.worker import server as server_mod
+    from localsr.worker.server import WorkerServer
+
+    tracked_on_request: list[bool] = []
+
+    def _on_msg(child: _DuplexFakeChild, msg: dict[str, object]) -> None:
+        tracked_on_request.append(child in child_processes._running)
+        if msg["type"] == "patch_request":
+            pid = str(msg["data"]["patch_id"])  # type: ignore[index]
+            child.emit_json(PatchStarted(patch_id=pid).to_json())
+            child.emit_json(
+                PatchStage(patch_id=pid, stage_index=0, stage_count=1, state="done").to_json()
+            )
+            child.emit_json(PatchCompleted(patch_id=pid, elapsed_seconds=0.12).to_json())
+            # Stay alive until the parent sends shutdown_request.
+
+    child = _DuplexFakeChild(_on_msg)
+    monkeypatch.setattr(server_mod.subprocess, "Popen", lambda _cmd, **_kw: child)
+
+    sent: list[object] = []
+    monkeypatch.setattr(server_mod, "send_message", sent.append)
+    server = WorkerServer()
+
+    _run_isolated_with_timeout(
+        server,
+        {"type": "patch_request", "data": {"patch_id": "p-1"}},
+        "disable",
+        child,
+    )
+
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert [m["type"] for m in out] == ["patch_started", "patch_stage", "patch_completed"]
+    assert out[-1]["data"]["patch_id"] == "p-1"
+    assert [m.get("type") for m in child.received] == ["patch_request", "shutdown_request"]
+    assert tracked_on_request == [True]
+    assert child.wait_calls >= 1
+    assert child.poll() == 0
+    assert server.active_job_id is None
+    assert not any(isinstance(m, PatchFailed) for m in sent)
+
+
+@pytest.mark.parametrize(
+    "req_type,data,expected_cls,id_attr",
+    [
+        ("patch_request", {"patch_id": "p-pipe"}, "PatchFailed", "patch_id"),
+        ("job_request", {"job_id": "j-pipe"}, "JobFailed", "job_id"),
+    ],
+)
+def test_isolated_gfx906_broken_pipe_emits_single_failure_and_reaps_child(
+    monkeypatch, capsys, req_type, data, expected_cls, id_attr
+):
+    """A BrokenPipeError writing to child stdin must terminate/reap the child, clear activity,
+    and emit exactly one terminal failure instead of escaping or hanging."""
+    from localsr.protocol import messages as protocol_messages
+    from localsr.worker import server as server_mod
+    from localsr.worker.server import WorkerServer
+
+    child = _DuplexFakeChild(
+        lambda _c, _m: None,
+        fail_stdin_error=BrokenPipeError("broken pipe"),
+    )
+    monkeypatch.setattr(server_mod.subprocess, "Popen", lambda _cmd, **_kw: child)
+
+    sent: list[object] = []
+    monkeypatch.setattr(server_mod, "send_message", sent.append)
+    server = WorkerServer()
+
+    _run_isolated_with_timeout(server, {"type": req_type, "data": data}, "disable", child)
+    capsys.readouterr()
+
+    failure_cls = getattr(protocol_messages, expected_cls)
+    failures = [m for m in sent if isinstance(m, failure_cls)]
+    assert len(failures) == 1
+    assert getattr(failures[0], id_attr) == data[id_attr]
+    assert child.terminated or child.killed
+    assert child.wait_calls >= 1
+    assert child.poll() is not None
+    assert server.active_job_id is None
+
+
+def test_isolated_gfx906_failed_launch_clears_activity_and_emits_failure(monkeypatch):
+    """If spawning the isolated worker fails, active job/batch state must be cleared and one
+    failure emitted for every outstanding ID."""
+    from localsr.protocol.messages import JobFailed, PatchFailed
+    from localsr.worker import server as server_mod
+    from localsr.worker.server import WorkerServer
+
+    def _boom(_cmd, **_kw):
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(server_mod.subprocess, "Popen", _boom)
+    sent: list[object] = []
+    monkeypatch.setattr(server_mod, "send_message", sent.append)
+    server = WorkerServer()
+
+    server._run_isolated_gfx906_request(
+        {"type": "patch_request", "data": {"patch_id": "p-launch"}}, "disable"
+    )
+    assert server.active_job_id is None
+    patch_failures = [m for m in sent if isinstance(m, PatchFailed)]
+    assert [m.patch_id for m in patch_failures] == ["p-launch"]
+
+    sent.clear()
+    server._run_isolated_gfx906_request(
+        {"type": "job_request", "data": {"job_id": "j-launch"}}, "disable"
+    )
+    assert server.active_job_id is None
+    job_failures = [m for m in sent if isinstance(m, JobFailed)]
+    assert [m.job_id for m in job_failures] == ["j-launch"]
+
+    sent.clear()
+    server._early_batch_announced.add("b1")
+    server._run_isolated_gfx906_request(
+        {"type": "image_batch_request", "data": {"jobs": [{"job_id": "b1"}, {"job_id": "b2"}]}},
+        "disable",
+    )
+    assert server.active_job_id is None
+    assert server.active_batch_job_ids == set()
+    assert server._early_batch_announced == set()
+    batch_failures = [m for m in sent if isinstance(m, JobFailed)]
+    assert [m.job_id for m in batch_failures] == ["b1", "b2"]
+
+
+def test_isolated_gfx906_batch_tracks_outstanding_ids_without_duplicates_or_misses(
+    monkeypatch, capsys
+):
+    """An isolated batch that completes one item (even with a duplicate terminal) and then
+    crashes must fail only the remaining IDs and never duplicate terminals."""
+    from localsr.protocol.messages import JobCompleted, JobFailed
+    from localsr.worker import server as server_mod
+    from localsr.worker.server import WorkerServer
+
+    def _on_msg(child: _DuplexFakeChild, msg: dict[str, object]) -> None:
+        if msg["type"] == "image_batch_request":
+            done = JobCompleted(job_id="b1", elapsed_seconds=0.1, output_path="/tmp/b1.png")
+            child.emit_json(done.to_json())
+            # Duplicate terminal for b1 must neither be forwarded twice nor satisfy b2/b3.
+            child.emit_json(done.to_json())
+            child.emit_stderr("rocm fault")
+            child.finish(1)
+
+    child = _DuplexFakeChild(_on_msg)
+    monkeypatch.setattr(server_mod.subprocess, "Popen", lambda _cmd, **_kw: child)
+    sent: list[object] = []
+    monkeypatch.setattr(server_mod, "send_message", sent.append)
+    server = WorkerServer()
+    server._early_batch_announced.add("b1")
+
+    _run_isolated_with_timeout(
+        server,
+        {
+            "type": "image_batch_request",
+            "data": {"jobs": [{"job_id": "b1"}, {"job_id": "b2"}, {"job_id": "b3"}]},
+        },
+        "disable",
+        child,
+    )
+
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert [(m["type"], m["data"]["job_id"]) for m in out] == [("job_completed", "b1")]
+    failures = [m for m in sent if isinstance(m, JobFailed)]
+    assert [m.job_id for m in failures] == ["b2", "b3"]
+    assert all("rocm fault" in m.error_message for m in failures)
+    assert child.wait_calls >= 1
+    assert child.poll() == 1
+    assert server.active_job_id is None
+    assert server.active_batch_job_ids == set()
+    assert server._early_batch_announced == set()
+
+
+def test_isolated_gfx906_cancellation_and_normal_job_completion(monkeypatch, capsys):
+    """Exercise normal job completion and live cancellation for both jobs and patches."""
+    from localsr.protocol.messages import (
+        JobCancelled,
+        JobCompleted,
+        JobFailed,
+        PatchCancelled,
+        PatchFailed,
+    )
+    from localsr.worker import server as server_mod
+    from localsr.worker.server import WorkerServer
+
+    sent: list[object] = []
+    monkeypatch.setattr(server_mod, "send_message", sent.append)
+    server = WorkerServer()
+
+    # 1. Normal job completion with a duplex child staying alive until shutdown_request.
+    def _on_job_ok(child: _DuplexFakeChild, msg: dict[str, object]) -> None:
+        if msg["type"] == "job_request":
+            child.emit_json(
+                JobCompleted(
+                    job_id="j-ok", elapsed_seconds=0.2, output_path="/tmp/ok.png"
+                ).to_json()
+            )
+
+    ok_child = _DuplexFakeChild(_on_job_ok)
+    monkeypatch.setattr(server_mod.subprocess, "Popen", lambda _cmd, **_kw: ok_child)
+    _run_isolated_with_timeout(
+        server, {"type": "job_request", "data": {"job_id": "j-ok"}}, "disable", ok_child
+    )
+    out_ok = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert [(m["type"], m["data"]["job_id"]) for m in out_ok] == [("job_completed", "j-ok")]
+    assert [m.get("type") for m in ok_child.received] == ["job_request", "shutdown_request"]
+    assert ok_child.wait_calls >= 1 and ok_child.poll() == 0
+    assert server.active_job_id is None
+    assert not any(isinstance(m, JobFailed) for m in sent)
+
+    # 2. Job cancellation forwards cancel_request (including keep_partial) and shuts down cleanly.
+    sent.clear()
+
+    def _on_job_cancel(child: _DuplexFakeChild, msg: dict[str, object]) -> None:
+        if msg["type"] == "job_request":
+            server._request_cancel("j-cancel", keep_partial=True)
+        elif msg["type"] == "cancel_request":
+            child.emit_json(JobCancelled(job_id="j-cancel").to_json())
+
+    cancel_job_child = _DuplexFakeChild(_on_job_cancel)
+    monkeypatch.setattr(server_mod.subprocess, "Popen", lambda _cmd, **_kw: cancel_job_child)
+    _run_isolated_with_timeout(
+        server,
+        {"type": "job_request", "data": {"job_id": "j-cancel"}},
+        "disable",
+        cancel_job_child,
+    )
+    out_cancel = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert [(m["type"], m["data"]["job_id"]) for m in out_cancel] == [("job_cancelled", "j-cancel")]
+    assert [m.get("type") for m in cancel_job_child.received] == [
+        "job_request",
+        "cancel_request",
+        "shutdown_request",
+    ]
+    assert cancel_job_child.received[1]["data"] == {"job_id": "j-cancel", "keep_partial": True}
+    assert cancel_job_child.wait_calls >= 1 and cancel_job_child.poll() == 0
+    assert server.active_job_id is None
+    assert not server.cancel_event.is_set()
+    assert not any(isinstance(m, JobFailed) for m in sent)
+
+    # 3. Patch cancellation forwards cancel_request and shuts down cleanly.
+    sent.clear()
+
+    def _on_patch_cancel(child: _DuplexFakeChild, msg: dict[str, object]) -> None:
+        if msg["type"] == "patch_request":
+            server._request_cancel("p-cancel")
+        elif msg["type"] == "cancel_request":
+            child.emit_json(PatchCancelled(patch_id="p-cancel").to_json())
+
+    cancel_patch_child = _DuplexFakeChild(_on_patch_cancel)
+    monkeypatch.setattr(server_mod.subprocess, "Popen", lambda _cmd, **_kw: cancel_patch_child)
+    _run_isolated_with_timeout(
+        server,
+        {"type": "patch_request", "data": {"patch_id": "p-cancel"}},
+        "disable",
+        cancel_patch_child,
+    )
+    out_pcancel = [
+        json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()
+    ]
+    assert [(m["type"], m["data"]["patch_id"]) for m in out_pcancel] == [
+        ("patch_cancelled", "p-cancel")
+    ]
+    assert [m.get("type") for m in cancel_patch_child.received] == [
+        "patch_request",
+        "cancel_request",
+        "shutdown_request",
+    ]
+    assert cancel_patch_child.wait_calls >= 1 and cancel_patch_child.poll() == 0
+    assert server.active_job_id is None
+    assert not server.cancel_event.is_set()
+    assert not any(isinstance(m, PatchFailed) for m in sent)
 
 
 # ----- Item 2: precision guard on gfx906 -----------------------------------------------------
