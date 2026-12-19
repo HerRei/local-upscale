@@ -297,7 +297,7 @@ key cannot reach a release.
 Older releases must be able to update to this one, with their own code
 (`upgrade_check.py`, see [Older releases](#older-releases)): in the Windows CUDA
 and Linux CPU jobs and in `release_macos_beta.sh`. The Windows CPU and DirectML jobs
-instead install the published 0.6.4 and 0.7.0 installers for one user, update them to
+instead install the published 0.6.4, 0.7.0, 0.7.1 and 0.7.4 installers for one user, update them to
 this release as the in-app updater does and uninstall them
 (`smoke_tauri_installer.py --update-from`): exit 0, and only the user's own files left.
 

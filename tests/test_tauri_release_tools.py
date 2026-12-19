@@ -2797,3 +2797,71 @@ def test_upgrade_check_prune_removes_debug_and_keeps_release(tmp_path: Path) -> 
 
     assert not (tmp_path / "debug").exists()
     assert release_bin.is_file()
+
+
+def test_repository_previous_engine_files_covers_last_published_release() -> None:
+    current_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["version"]
+    verify_prepared.check_previous_engine_files(current_version)
+    prev_mod = load_script("previous_engine_files")
+    recorded = prev_mod.read_releases()
+    assert {"0.7.2-beta", "0.7.3-beta", "0.7.4-beta"}.issubset(recorded)
+
+
+def test_check_release_version_rejects_stale_previous_engine_files(tmp_path: Path) -> None:
+    current_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["version"]
+    metadata_files = [
+        "pyproject.toml",
+        "src/localsr/__init__.py",
+        "README.md",
+        "CHANGELOG.md",
+        "docs/releasing.md",
+        f"docs/releases/v{current_version}.md",
+        "desktop/package.json",
+        "desktop/package-lock.json",
+        "desktop/src-tauri/Cargo.toml",
+        "desktop/src-tauri/Cargo.lock",
+        "desktop/src-tauri/tauri.conf.json",
+        "desktop/src-tauri/resources/autopilot.json",
+        "ci/tauri-targets.json",
+        "ci/tauri-release-artifacts.json",
+        "ci/public-beta-release.json",
+        "ci/public-beta-readiness.json",
+        "packaging/updates/production.pub",
+        "packaging/windows/previous-engine-files.txt",
+    ]
+    for relative in metadata_files:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+
+    release_version = load_script("check_release_version")
+    stale_history = tmp_path / "packaging/windows/previous-engine-files.txt"
+    stale_history.write_text(
+        "# Files earlier Windows releases placed in the engine folder.\n"
+        "# Releases: 0.7.1-beta\n"
+        "localsr-engine-id.txt\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="previous-engine-files.txt"):
+        release_version.check(f"v{current_version}", tmp_path)
+
+    # Restoring the repository's history in the fixture makes the same check pass.
+    shutil.copyfile(ROOT / "packaging/windows/previous-engine-files.txt", stale_history)
+    assert release_version.check(f"v{current_version}", tmp_path) == current_version
+
+
+def test_windows_installers_workflow_smokes_074_update_and_keeps_regression_chains() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "windows-installers.yml").read_text(
+        encoding="utf-8"
+    )
+    for tag in ("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta", "v0.7.4-beta"):
+        assert f'"{tag}"' in workflow
+    assert '--update-from $installers["v0.6.4-beta"] --update-from $installers["v0.7.0-beta"]' in (
+        workflow
+    )
+    assert '--update-from $installers["v0.7.1-beta"]' in workflow
+    assert '--update-from $installers["v0.7.4-beta"]' in workflow
