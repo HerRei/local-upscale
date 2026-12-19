@@ -52,6 +52,7 @@
     splitEnhancePatch,
     type OwnSettingsIncompatibleReason,
   } from './lib/ownSettings';
+  import { createMediaSettingsWriter } from './lib/mediaSettingsWrites';
   import {
     createHistory,
     pruneMedia,
@@ -4889,6 +4890,7 @@
       previewSquare.clearRequestTimers();
       if (etaTimer) clearInterval(etaTimer);
       // A pending run-time request must not reach the host once the window is gone.
+      mediaSettingsWrites.dispose();
       startEstimate.dispose();
       editEstimate.dispose();
       window.removeEventListener('resize', syncWindowSize);
@@ -4919,13 +4921,12 @@
    *  host's settings from before it, so it keeps the window's settings; the next refresh
    *  brings the saved ones. */
   let settingsWrites = 0;
-  let mediaSettingsWrites = 0;
 
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
     const writesBefore = settingsWrites;
-    const mediaWritesBefore = mediaSettingsWrites;
+    const mediaRefresh = mediaSettingsWrites.beginRefresh();
     try {
       // The parts of `latest` are shared with the next answer (`api.refreshSnapshot`): replace
       // them, never change them in place.
@@ -4933,12 +4934,7 @@
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
-      if (mediaSettingsWrites !== mediaWritesBefore) {
-        const ownById = new Map(snapshot.media.map((item) => [item.id, item.own_settings]));
-        latest.media = latest.media.map((item) =>
-          ownById.has(item.id) ? { ...item, own_settings: ownById.get(item.id) } : item,
-        );
-      }
+      latest.media = mediaSettingsWrites.applyRefresh(latest.media, mediaRefresh);
       // An answer from before a click must not take its highlight back.
       if (selecting && order <= selecting.before)
         latest.media = withSelected(latest.media, selecting.id);
@@ -6215,6 +6211,11 @@
     recordHistory?: boolean;
   }
 
+  const mediaSettingsWrites = createMediaSettingsWriter({
+    write: (mediaId, next) => api.setMediaSettings(mediaId, next),
+    onError: (error) => reportError($t('app.error.saveSettings'), error),
+  });
+
   function persistMediaSettings(mediaId: string, next: EnhanceSettings | null): void {
     snapshot = {
       ...snapshot,
@@ -6222,13 +6223,8 @@
         item.id === mediaId ? { ...item, own_settings: next } : item,
       ),
     };
-    mediaSettingsWrites += 1;
     if (api.isTauri()) {
-      const saved = api
-        .setMediaSettings(mediaId, next)
-        .catch((error) => reportError($t('app.error.saveSettings'), error));
-      pendingSettingsSaves.add(saved);
-      void saved.then(() => pendingSettingsSaves.delete(saved));
+      mediaSettingsWrites.enqueue(mediaId, next);
     }
   }
 
@@ -7714,6 +7710,18 @@
     keepBenchmarkModelsUsed,
     refresh,
     reportError,
+    api: {
+      startJobs: async (input) => {
+        if (api.isTauri()) {
+          const settled = await mediaSettingsWrites.settle(input.media_ids);
+          if (!settled.ok) {
+            throw settled.error ?? new Error($t('app.error.saveSettings'));
+          }
+        }
+        return api.startJobs(input);
+      },
+      cancelJobsForMedia: (mediaId) => api.cancelJobsForMedia(mediaId),
+    },
   });
   $: sectionOffered = sectionPreview.isOffered(selectedMedia, settings);
   $: sectionJob = sectionPreview.jobFor(sectionRun, snapshot);
@@ -8782,18 +8790,7 @@
         return false;
       }
       const batchMode = mediaIds ? ids.length > 1 : settings.batch_mode;
-      const isBatchInput = batchMode || ids.length > 1;
-      const input = makeStartInput(
-        ids,
-        settings.task,
-        batchMode,
-        null,
-        isBatchInput ? sharedSettings : settings,
-        isBatchInput,
-      );
-      if (adding) input.append = true;
-      if (launchIds.length) input.launch_ids = launchIds;
-      if (chosenFolder) input.ask_output_directory = chosenFolder;
+      const task = settings.task;
       modelDownloads.clearRememberedFailures();
       // The host takes no paint once a job waits: what was painted is sent first.
       const saved = await savePaints(ids);
@@ -8816,6 +8813,40 @@
         }
         return false;
       }
+      const mediaSettingsSaved = api.isTauri()
+        ? await mediaSettingsWrites.settle(ids)
+        : ({ ok: true } as const);
+      if (unmounted || attempt?.cancelled) return false;
+      if (!mediaSettingsSaved.ok) {
+        if (adding) {
+          noteAdd(
+            mediaSettingsSaved.error
+              ? plainError(mediaSettingsSaved.error).message
+              : $t('app.error.saveSettings'),
+          );
+        } else {
+          reportError($t('app.error.saveSettings'), mediaSettingsSaved.error ?? '');
+          finishStartAttempt(attempt);
+          await tick();
+          const startButton = settings.batch_mode
+            ? '.button.start:not(.scope-one)'
+            : '.button.start';
+          document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
+        }
+        return false;
+      }
+      const isBatchInput = batchMode || ids.length > 1;
+      const input = makeStartInput(
+        ids,
+        task,
+        batchMode,
+        null,
+        isBatchInput ? sharedSettings : settings,
+        isBatchInput,
+      );
+      if (adding) input.append = true;
+      if (launchIds.length) input.launch_ids = launchIds;
+      if (chosenFolder) input.ask_output_directory = chosenFolder;
       // Start runs the whole video: the section preview ends.
       sectionOn = false;
       startingJob = true;
@@ -10107,6 +10138,7 @@
     try {
       if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
       await api.removeMedia(id);
+      mediaSettingsWrites.forget(id);
       settingsHistory = pruneMedia(settingsHistory, id);
       histories = without(histories, id);
       historyFailures = without(historyFailures, id);
@@ -10156,6 +10188,7 @@
         clearActionError();
         try {
           await api.clearMedia();
+          mediaSettingsWrites.clear();
           await refresh();
         } catch (error) {
           reportError($t('app.clearList.failed'), error);

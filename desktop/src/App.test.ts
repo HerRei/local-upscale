@@ -27887,6 +27887,266 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
       output_scale: 2,
     });
   });
+
+  it('serializes per-photo scale updates, keeps the local overlay across stale refreshes, and awaits the final write before Start', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const base = readySnapshot([p1, p2]);
+    base.settings.task = 'upscale';
+    base.settings.selected_model_id = 'localsr_quick_x4_v1';
+    base.settings.output_scale = 2;
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 3,
+      target_size: null,
+    };
+
+    const persisted = new Map<string, EnhanceSettings | null>([
+      ['p1', structuredClone(p1.own_settings)],
+      ['p2', null],
+    ]);
+    const pendingWrites: Array<{
+      mediaId: string;
+      own: EnhanceSettings | null;
+      resolve: () => void;
+      reject: (error: unknown) => void;
+    }> = [];
+
+    const user = await mountWith(base);
+    await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+    const emitStateChange = api.listenForStateChange.mock.calls.at(-1)![0] as () => void;
+
+    api.refreshSnapshot.mockImplementation(async () => {
+      const next = structuredClone(base);
+      next.media = next.media.map((item) => ({
+        ...item,
+        own_settings: persisted.get(item.id) ? structuredClone(persisted.get(item.id)!) : null,
+      }));
+      return next;
+    });
+    api.setMediaSettings.mockReset().mockImplementation(
+      (mediaId: string, own: EnhanceSettings | null) =>
+        new Promise<void>((resolve, reject) => {
+          pendingWrites.push({
+            mediaId,
+            own: own ? structuredClone(own) : null,
+            resolve: () => {
+              persisted.set(mediaId, own ? structuredClone(own) : null);
+              resolve();
+            },
+            reject,
+          });
+        }),
+    );
+    api.startJobs.mockReset().mockResolvedValue(undefined);
+
+    // 1. Defer the 2× write.
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    await waitFor(() => expect(pendingWrites).toHaveLength(1));
+    expect(pendingWrites[0].mediaId).toBe('p1');
+    expect(pendingWrites[0].own?.output_scale).toBe(2);
+
+    // 2. Change to 4× while 2× is still in flight: must wait for 2× instead of launching concurrently.
+    await user.click(screen.getByRole('radio', { name: '4×' }));
+    expect(screen.getByRole('radio', { name: '4×' }).getAttribute('aria-checked')).toBe('true');
+    expect(pendingWrites).toHaveLength(1);
+
+    // 3. A stale snapshot arrives (still holding 3×) before the first write completes.
+    const refreshesBefore = api.refreshSnapshot.mock.calls.length;
+    emitStateChange();
+    await waitFor(() =>
+      expect(api.refreshSnapshot.mock.calls.length).toBeGreaterThan(refreshesBefore),
+    );
+    expect(screen.getByRole('radio', { name: '4×' }).getAttribute('aria-checked')).toBe('true');
+
+    // 4. Press Start while writes are pending: admission must await the final 4× write.
+    await user.click(screen.getByRole('button', { name: 'Upscale this one' }));
+    await Promise.resolve();
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    // 5. Release the first (2×) write: the queued 4× write starts only now, and a stale 2× refresh
+    //    must still keep the UI at 4× while Start continues waiting.
+    pendingWrites[0].resolve();
+    await waitFor(() => expect(pendingWrites).toHaveLength(2));
+    expect(pendingWrites[1].mediaId).toBe('p1');
+    expect(pendingWrites[1].own?.output_scale).toBe(4);
+    expect(persisted.get('p1')?.output_scale).toBe(2);
+
+    const refreshesMid = api.refreshSnapshot.mock.calls.length;
+    emitStateChange();
+    await waitFor(() =>
+      expect(api.refreshSnapshot.mock.calls.length).toBeGreaterThan(refreshesMid),
+    );
+    expect(screen.getByRole('radio', { name: '4×' }).getAttribute('aria-checked')).toBe('true');
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    // 6. Release the final (4×) write: Start now runs and both UI and persisted state are 4×.
+    pendingWrites[1].resolve();
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(persisted.get('p1')?.output_scale).toBe(4);
+    expect(screen.getByRole('radio', { name: '4×' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('serializes an own-settings update followed by reset to null and awaits the reset before Start', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const base = readySnapshot([p1, p2]);
+    base.settings.task = 'upscale';
+    base.settings.selected_model_id = 'localsr_quick_x4_v1';
+    base.settings.output_scale = 2;
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 3,
+      target_size: null,
+    };
+
+    const persisted = new Map<string, EnhanceSettings | null>([
+      ['p1', structuredClone(p1.own_settings)],
+      ['p2', null],
+    ]);
+    const pendingWrites: Array<{
+      mediaId: string;
+      own: EnhanceSettings | null;
+      resolve: () => void;
+    }> = [];
+
+    const user = await mountWith(base);
+    await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+    const emitStateChange = api.listenForStateChange.mock.calls.at(-1)![0] as () => void;
+
+    api.refreshSnapshot.mockImplementation(async () => {
+      const next = structuredClone(base);
+      next.media = next.media.map((item) => ({
+        ...item,
+        own_settings: persisted.get(item.id) ? structuredClone(persisted.get(item.id)!) : null,
+      }));
+      return next;
+    });
+    api.setMediaSettings.mockReset().mockImplementation(
+      (mediaId: string, own: EnhanceSettings | null) =>
+        new Promise<void>((resolve) => {
+          pendingWrites.push({
+            mediaId,
+            own: own ? structuredClone(own) : null,
+            resolve: () => {
+              persisted.set(mediaId, own ? structuredClone(own) : null);
+              resolve();
+            },
+          });
+        }),
+    );
+    api.startJobs.mockReset().mockResolvedValue(undefined);
+
+    // 1. Defer an own-settings update (4×).
+    await user.click(screen.getByRole('radio', { name: '4×' }));
+    await waitFor(() => expect(pendingWrites).toHaveLength(1));
+    expect(pendingWrites[0].own?.output_scale).toBe(4);
+
+    // 2. Reset back to shared settings (null) while 4× is in flight.
+    const scopeGroup = screen.getByRole('radiogroup', { name: 'Applies to' });
+    await user.click(within(scopeGroup).getByRole('radio', { name: 'All photos' }));
+    expect(
+      within(scopeGroup).getByRole('radio', { name: 'All photos' }).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(pendingWrites).toHaveLength(1);
+
+    // 3. A stale snapshot carrying 3× must not undo the local reset to null.
+    const refreshesBefore = api.refreshSnapshot.mock.calls.length;
+    emitStateChange();
+    await waitFor(() =>
+      expect(api.refreshSnapshot.mock.calls.length).toBeGreaterThan(refreshesBefore),
+    );
+    expect(
+      within(scopeGroup).getByRole('radio', { name: 'All photos' }).getAttribute('aria-checked'),
+    ).toBe('true');
+
+    // 4. Press Start: must wait for both the 4× write and the following null reset.
+    await user.click(screen.getByRole('button', { name: 'Upscale this one' }));
+    await Promise.resolve();
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    pendingWrites[0].resolve();
+    await waitFor(() => expect(pendingWrites).toHaveLength(2));
+    expect(pendingWrites[1].mediaId).toBe('p1');
+    expect(pendingWrites[1].own).toBeNull();
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    pendingWrites[1].resolve();
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(persisted.get('p1')).toBeNull();
+    expect(
+      within(scopeGroup).getByRole('radio', { name: 'All photos' }).getAttribute('aria-checked'),
+    ).toBe('true');
+  });
+
+  it('aborts Start and reports an error when a per-photo settings write fails instead of using stale host state', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const base = readySnapshot([p1, p2]);
+    base.settings.task = 'upscale';
+    base.settings.selected_model_id = 'localsr_quick_x4_v1';
+    base.settings.output_scale = 2;
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+
+    const user = await mountWith(base);
+    let rejectFirst!: (error: unknown) => void;
+    api.setMediaSettings
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+    api.startJobs.mockReset().mockResolvedValue(undefined);
+
+    await user.click(screen.getByRole('radio', { name: '4×' }));
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('button', { name: 'Upscale this one' }));
+    await Promise.resolve();
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    rejectFirst(new Error('Database busy'));
+
+    await waitFor(() => expect(document.body.textContent).toContain('Could not save settings'));
+    const startButton = await screen.findByRole('button', { name: 'Upscale this one' });
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(screen.getByRole('radio', { name: '4×' }).getAttribute('aria-checked')).toBe('true');
+
+    // Retrying Start persists the unsaved 4× overlay and only then admits the job.
+    await user.click(startButton);
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.setMediaSettings).toHaveBeenCalledTimes(2);
+    expect(api.setMediaSettings.mock.calls[1][0]).toBe('p1');
+    expect(api.setMediaSettings.mock.calls[1][1]).toMatchObject({ output_scale: 4 });
+  });
 });
 
 describe('W-26 queue end summary, skipped photo and disabled Start reason', () => {
