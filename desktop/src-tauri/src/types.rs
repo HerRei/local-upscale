@@ -2064,6 +2064,9 @@ pub struct BenchmarkResult {
     // ---- LocalSR Benchmark v4 (localsr-benchmark-v4) ----
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload_check: Option<String>,
+    /// benchmark_v4_spec.spec_digest() of the engine that ran it; uploaded, pinned by the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scores: Option<BenchmarkScores>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3117,6 +3120,7 @@ mod tests {
         let mut raw = serde_json::json!({
             "workload_version": "localsr-benchmark-v4",
             "workload_check": "ok",
+            "spec_digest": "4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9",
             "golden_delta": {"quick": 0.012, "best": 0.034, "cleanup": 0.0},
             "scores": {"overall": 1003, "cpu": 153, "gpu": 779, "npu": 1003},
             "sweep_revision": 1,
@@ -3154,6 +3158,10 @@ mod tests {
         let loaded = crate::settings::load_benchmark(&paths).unwrap();
         let json = serde_json::to_value(&loaded).unwrap();
         assert_eq!(json["workload_check"], "ok");
+        assert_eq!(
+            json["spec_digest"],
+            "4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9"
+        );
         assert_eq!(json["sweep_revision"], 1);
         assert_eq!(
             json["scores"],

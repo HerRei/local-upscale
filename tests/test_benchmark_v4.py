@@ -158,6 +158,7 @@ def test_v4_scores_every_part_with_nothing_downloaded(fast, with_devices):
     rows = rows_by(result)
     assert result["workload_version"] == "localsr-benchmark-v4"
     assert result["workload_check"] == "ok"
+    assert result["spec_digest"] == spec.spec_digest()
     assert set(rows) == {
         ("quick", "cpu"),
         ("quick", "mps"),

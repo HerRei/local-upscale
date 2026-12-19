@@ -70,6 +70,7 @@ function m1ProResult(): BenchmarkResult {
   return {
     workload_version: BENCHMARK_V4,
     workload_check: 'ok',
+    spec_digest: '4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9',
     stable: true,
     cv_percent: 2.05,
     thermal_state: 'nominal',
@@ -131,6 +132,9 @@ describe('benchmark v4', () => {
     expect(summarizeBenchmark(failed, CAPS)!.uploadEligible).toBe(false);
     const mixed = { ...m1ProResult(), thermal_state: 'mixed' };
     expect(summarizeBenchmark(mixed, CAPS)!.uploadEligible).toBe(false);
+    // A v4 result from before the spec digest was part of the result.
+    const undigested = { ...m1ProResult(), spec_digest: undefined };
+    expect(summarizeBenchmark(undigested, CAPS)!.uploadEligible).toBe(false);
     const old = { ...m1ProResult(), workload_version: 'localsr-benchmark-v3.1' };
     const summary = summarizeBenchmark(old, CAPS)!;
     expect(summary.uploadEligible).toBe(false);

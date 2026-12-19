@@ -254,7 +254,7 @@ export function submissionLines(
         'integrity.thermal_state',
         'integrity.max_cv_percent',
         'integrity.min_psnr_db',
-        ...(sub.schema_version === 3 ? ['integrity.workload_check'] : []),
+        ...(sub.schema_version === 3 ? ['integrity.workload_check', 'spec_digest'] : []),
       ],
     },
     {

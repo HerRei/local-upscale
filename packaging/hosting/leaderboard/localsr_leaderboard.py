@@ -50,6 +50,8 @@ PUBLIC_URL = "https://leaderboard.localsr.com/"
 OS_NAMES = ("macOS", "Windows", "Linux", "Desktop")
 BUCKETS = ("overall", "gpu", "cpu", "npu")
 BENCHMARK_VERSION = "localsr-benchmark-v4"
+# benchmark_v4_spec.spec_digest(): a build whose frozen constants or workloads differ is not v4.
+SPEC_DIGEST = "4801508cf3b12ce25d93b07f4c0854138ffd0e5d87ef0667c7079adf272f4ac9"
 # Seconds per input megapixel at the fixed reference score, keyed by benchmark version.
 REFERENCES = {
     BENCHMARK_VERSION: {"quick": 0.3591, "best": 7.706, "cleanup": 0.047743},
@@ -264,8 +266,8 @@ def validate(data) -> dict:
     top = _obj(
         data,
         dict.fromkeys(
-            "schema_version benchmark_version app_version suite_tier hardware_combo "
-            "hardware scores workloads integrity sweep_revision arch_speeds".split()
+            "schema_version benchmark_version spec_digest app_version suite_tier "
+            "hardware_combo hardware scores workloads integrity sweep_revision arch_speeds".split()
         ),
         "submission",
     )
@@ -274,6 +276,9 @@ def validate(data) -> dict:
     if not isinstance(bench_ver, str) or bench_ver != BENCHMARK_VERSION:
         raise Invalid("unsupported benchmark_version")
     out["benchmark_version"] = bench_ver
+    if not isinstance(top["spec_digest"], str) or top["spec_digest"] != SPEC_DIGEST:
+        raise Invalid("spec_digest does not match localsr-benchmark-v4")
+    out["spec_digest"] = SPEC_DIGEST
     out["app_version"] = _text(top["app_version"], "app_version", 24, APP_VERSION)
     tier = top["suite_tier"]
     if not isinstance(tier, str) or tier != "standard":

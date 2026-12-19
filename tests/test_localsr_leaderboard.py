@@ -675,6 +675,25 @@ def test_v4_group_key_separates_gpu_backends(tmp_path):
     assert len(store.groups()) == 2
 
 
+def test_v4_pins_the_spec_digest(served, sample):
+    # A build that changed a frozen constant or workload but kept the version string must not
+    # mix into the board: the upload carries the spec's digest and the server pins it.
+    from localsr.core import benchmark_v4_spec as spec
+
+    assert lb.SPEC_DIGEST == spec.spec_digest() == sample["spec_digest"]
+    assert lb.validate(copy.deepcopy(sample))["spec_digest"] == lb.SPEC_DIGEST
+    missing = copy.deepcopy(sample)
+    del missing["spec_digest"]
+    with pytest.raises(lb.Invalid, match="spec_digest"):
+        lb.validate(missing)
+    _, base = served
+    changed = copy.deepcopy(sample)
+    changed["spec_digest"] = "0" * 64
+    status, body, _ = post(base, changed)
+    assert status == 422
+    assert "spec_digest" in json.loads(body)["message"]
+
+
 def test_v4_groups_cpus_by_their_brand(tmp_path):
     # Windows and Linux CPUs used to be named "CPU"; machines with different processors but
     # the same GPU, memory and core count then fell into one group.

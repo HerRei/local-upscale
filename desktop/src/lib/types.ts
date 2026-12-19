@@ -1507,6 +1507,8 @@ export interface BenchmarkResult {
   benchmarked_models?: BenchmarkedModelSummary[];
   /** Benchmark v4: "ok" when the workload files and the CPU output matched the frozen ones. */
   workload_check?: string | null;
+  /** benchmark_v4_spec.spec_digest() of the engine that ran it; uploaded, pinned by the server. */
+  spec_digest?: string | null;
   scores?: {
     overall: number | null;
     cpu: number | null;

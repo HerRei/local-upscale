@@ -79,6 +79,8 @@ export interface FairBenchmarkSummary {
   hardware: HardwareCombo;
   /** Benchmark v4: "ok" when the frozen workloads and outputs matched. */
   workloadCheck: string;
+  /** Benchmark v4: the digest of the frozen spec the engine ran (null before 19 Dec). */
+  specDigest: string | null;
   sweepRevision: number | null;
 }
 
@@ -178,6 +180,8 @@ export interface LeaderboardSubmission {
   schema_version: 1 | 2 | 3;
   model_speeds?: LeaderboardModelSpeed[];
   benchmark_version: string;
+  /** Benchmark v4: the frozen spec's digest (benchmark_v4_spec.spec_digest). */
+  spec_digest?: string;
   app_version: string;
   suite_tier: BenchmarkSuiteTier;
   hardware_combo: string;
@@ -657,13 +661,15 @@ export function summarizeBenchmark(
     ? !V4_THERMAL_STATES.has(thermalState)
     : /serious|critical|throttl/i.test(thermalState);
   const workloadCheck = result.workload_check ?? '';
+  const specDigest = result.spec_digest || null;
 
   let uploadEligible = true;
   let ineligibleReason = '';
   if (!overallScore) {
     uploadEligible = false;
     ineligibleReason = tr('benchmark.ineligible.noVerified');
-  } else if (!v4) {
+  } else if (!v4 || !specDigest) {
+    // A v4 result without the spec digest came from a build before the freeze.
     uploadEligible = false;
     ineligibleReason = tr('benchmark.ineligible.oldVersion');
   } else if (workloadCheck !== 'ok') {
@@ -702,6 +708,7 @@ export function summarizeBenchmark(
     ineligibleReason,
     hardware,
     workloadCheck,
+    specDigest,
     sweepRevision: result.sweep_revision ?? null,
   };
 }
@@ -715,7 +722,8 @@ export function buildLeaderboardSubmission(
   cpuAvx2 = false,
   archSpeeds?: LeaderboardArchSpeed[],
 ): LeaderboardSubmission | null {
-  if (!summary.overallScore || summary.benchmarkVersion !== BENCHMARK_V4) return null;
+  if (!summary.overallScore || summary.benchmarkVersion !== BENCHMARK_V4 || !summary.specDigest)
+    return null;
   const verifiedWorkloads = summary.tasks
     .filter((t) => t.verified && t.score !== null && t.secondsPerInputMp !== null)
     .map((t) => ({
@@ -733,6 +741,7 @@ export function buildLeaderboardSubmission(
   return {
     schema_version: 3,
     benchmark_version: summary.benchmarkVersion,
+    spec_digest: summary.specDigest,
     app_version: appVersion,
     suite_tier: summary.suiteTier,
     hardware_combo: summary.hardware.display,

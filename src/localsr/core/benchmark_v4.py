@@ -991,6 +991,8 @@ def run_benchmark_v4(
     result: dict[str, object] = {
         "workload_version": spec.VERSION,
         "workload_check": workload_check,
+        # What the frozen constants and workloads hash to; uploaded and pinned by the server.
+        "spec_digest": spec.spec_digest(),
         "golden_delta": {part: round(value, 3) for part, value in golden.items()},
         "scores": scores,
         "device_results": serialized,
