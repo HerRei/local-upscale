@@ -365,6 +365,11 @@ _SAVE_NATIVE = {8: 5, 16: 15}  # the picture at the model's size
 _SAVE_RESIZED = {8: 7, 16: 40}  # the copies of a resize and the encoder, per output pixel
 _SAVE_WEBP = 6
 _SAVE_ALPHA = {8: 1, 16: 8}
+# FITS saves convert source planes to float32 (up to 8 B/px for conversion/resize per native
+# pixel) and simultaneously hold the float32 RGB array (12 B/px), contiguous big-endian >f4
+# buffer (12 B/px) and serialized bytes (12 B/px) per output pixel.
+_SAVE_FITS_NATIVE = 8
+_SAVE_FITS_SERIALIZE = 36
 # A save may hold this share of the computer's memory; beyond it the computer swaps for
 # minutes or runs out after the whole model run.
 _SAVE_MEMORY_SHARE = 0.7
@@ -376,6 +381,8 @@ def save_memory_bytes(
     """The memory one photo's save holds at its peak (an estimate that errs high).
 
     ``native_pixels`` is the picture the model made, ``out_pixels`` the file's."""
+    if fmt.lower() == "fits":
+        return _SAVE_FITS_NATIVE * native_pixels + _SAVE_FITS_SERIALIZE * out_pixels
     depth = 16 if bit_depth == 16 else 8
     total = _SAVE_NATIVE[depth] * native_pixels
     if out_pixels != native_pixels:
@@ -404,7 +411,9 @@ def require_save_memory(
     need = save_memory_bytes(native_pixels, out_width * out_height, fmt, alpha, bit_depth)
     if need > _SAVE_MEMORY_SHARE * total_memory:
         gib = 1024**3
-        advice = " or save it as 8-bit" if bit_depth == 16 else ""
+        advice = (
+            " or save it as 8-bit" if bit_depth == 16 and fmt.lower() not in ("fits", "dng") else ""
+        )
         raise ValueError(
             f"Saving a {out_width} \N{MULTIPLICATION SIGN} {out_height} px picture "
             f"({bit_depth}-bit {fmt.upper()}) needs about {need / gib:.0f} GB of memory, and "

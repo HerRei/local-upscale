@@ -100,12 +100,45 @@ _PHOTO_FIELDS = frozenset(
 )
 
 
+def _has_resolved_depth(data: Mapping[str, Any]) -> bool:
+    """Whether ``output_bit_depth`` already states the single effective depth for this request."""
+    raw_depth = data.get("output_bit_depth")
+    if raw_depth is None:
+        numeric_depth = 8
+    elif isinstance(raw_depth, bool):
+        return False
+    else:
+        try:
+            numeric_depth = int(raw_depth)
+        except (TypeError, ValueError):
+            return False
+    if numeric_depth not in (8, 16):
+        return False
+    fmt = str(data.get("output_format") or "").lower()
+    if fmt == "dng" and numeric_depth != 16:
+        return False
+    photo_bit_depth = data.get("photo_bit_depth")
+    if photo_bit_depth is None:
+        return True
+    if photo_bit_depth == "8":
+        return numeric_depth == 8
+    if photo_bit_depth == "16":
+        return numeric_depth == 16
+    return False
+
+
 def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
     """The recipe a photo shares with its batch, or None when it needs the normal runner."""
     if data.get("device") != "mps" or not data.get("neural_engine", True):
         return None
     if data.get("target_size") is not None:
         # Each photo resolves its own size from its own pixels; the normal runner does that.
+        return None
+    if str(data.get("output_format") or "").lower() == "fits":
+        # FITS float serialization holds multiple full-resolution copies; keep it off parallel encoders.
+        return None
+    if not _has_resolved_depth(data):
+        # Unresolved ("auto") or inconsistent direct depth requests resolve per photo on the normal runner.
         return None
     try:
         pipeline = resolve_image_pipeline(
@@ -259,17 +292,26 @@ def _format_possible(item: Mapping[str, Any], info: NormalizedModelInfo) -> bool
 
 
 def save_bytes(
-    width: int, height: int, scale: int, output_scale: int, alpha: bool, bit_depth: int = 8
+    width: int,
+    height: int,
+    scale: int,
+    output_scale: int,
+    alpha: bool,
+    bit_depth: int = 8,
+    output_format: str = "",
 ) -> int:
     """Peak bytes one save holds for a ``width`` x ``height`` native-scale output.
 
     Pillow copies the transposed output (3 B/px) into an RGB image (4 B/px), and
     the save reads the output's pages; the estimate uses 8 B/px. A smaller
     output scale adds the resized RGB copy; alpha adds the RGBA image (4 B/px) and
-    its scaled alpha plane (1 B/px). At 16 bits, sample buffers double.
+    its scaled alpha plane (1 B/px). At 16 bits, sample buffers double. FITS uses
+    its float-buffer serialization estimate.
     """
     native = width * height
     final = round(width * output_scale / scale) * round(height * output_scale / scale)
+    if output_format.lower() == "fits":
+        return disk_space.save_memory_bytes(native, final, "fits", alpha=alpha, bit_depth=bit_depth)
     total = 8 * native
     if output_scale != scale:
         total += 4 * final
@@ -439,6 +481,7 @@ class _Photo:
             int(data.get("output_scale") or info.scale),
             getattr(manager, "alpha_channel", None) is not None,
             bit_depth=self.bit_depth,
+            output_format=str(data.get("output_format") or ""),
         )
         self.writer = OutputWriter(
             (info.out_channels, self.height, self.width),

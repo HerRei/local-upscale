@@ -22,7 +22,12 @@ from PIL import Image
 
 import localsr.core.steps as step_registry
 from localsr.core import kandinsky_sr, raw_denoise, repair, vosr_sr
-from localsr.core.disk_space import failure_fields, low_step_room, require_image_room
+from localsr.core.disk_space import (
+    failure_fields,
+    low_step_room,
+    require_image_room,
+    save_memory_bytes,
+)
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.faces.model import NonFiniteOutput
@@ -176,16 +181,52 @@ class ResultPicturePreview:
             self.previews.remember(self._message, RESULT_PREVIEW_MAX_DIMENSION)
 
 
-def overlap_pixel_threshold(bit_depth: int = 8) -> int:
-    """Maximum output pixel count for overlapping a save with the next photo."""
+def _overlap_memory_budget() -> int:
     try:
         available = int(psutil.virtual_memory().available)
     except (OSError, RuntimeError, AttributeError):
         available = 0
     if available <= 0:
         available = _FALLBACK_AVAILABLE_MEMORY
+    return available // 4
+
+
+def _overlap_save_bytes(
+    native_pixels: int,
+    bit_depth: int = 8,
+    *,
+    output_format: str = "",
+    out_pixels: int | None = None,
+    alpha: bool = False,
+) -> int:
+    if output_format.lower() == "fits":
+        target = native_pixels if out_pixels is None else out_pixels
+        return save_memory_bytes(native_pixels, target, "fits", alpha=alpha, bit_depth=bit_depth)
     bytes_per_pixel = _OVERLAP_BYTES_PER_PIXEL * (2 if bit_depth == 16 else 1)
-    return max(1, (available // 4) // bytes_per_pixel)
+    return max(0, int(native_pixels)) * bytes_per_pixel
+
+
+def _planned_output_pixels(
+    data: Mapping[str, Any], native_width: int, native_height: int, native_scale: int
+) -> int:
+    target = data.get("target_pixels")
+    if target is not None:
+        return int(target[0]) * int(target[1])
+    final = int(data.get("output_scale") or native_scale)
+    if final != native_scale and native_scale > 0:
+        return round(native_width * final / native_scale) * round(
+            native_height * final / native_scale
+        )
+    return native_width * native_height
+
+
+def overlap_pixel_threshold(bit_depth: int = 8, output_format: str = "") -> int:
+    """Maximum output pixel count for overlapping a save with the next photo."""
+    if output_format.lower() == "fits":
+        bytes_per_pixel = save_memory_bytes(1, 1, "fits", bit_depth=bit_depth)
+    else:
+        bytes_per_pixel = _OVERLAP_BYTES_PER_PIXEL * (2 if bit_depth == 16 else 1)
+    return max(1, _overlap_memory_budget() // bytes_per_pixel)
 
 
 class StepsStopped(InterruptedError):
@@ -230,6 +271,7 @@ class _SaveTask:
     log: Callable[[str], None]
     progress: ImageJobProgress | None = None
     preview: ResultPicturePreview | None = None
+    save_bytes: int = 0
 
 
 def _alpha_plane_8bit(alpha: Any) -> Image.Image:
@@ -384,19 +426,64 @@ class SavePipeline:
         self._cond = threading.Condition()
         self._pending: _SaveTask | None = None
         self._active = False
+        self._active_bytes = 0
         self._closed = False
         self._thread: threading.Thread | None = None
 
-    def exceeds_threshold(self, output_pixels: int, bit_depth: int = 8) -> bool:
-        limit = (
-            self._pixel_threshold
-            if self._pixel_threshold is not None
-            else overlap_pixel_threshold(bit_depth)
-        )
-        return output_pixels > limit
+    def exceeds_threshold(
+        self,
+        output_pixels: int,
+        bit_depth: int = 8,
+        *,
+        output_format: str = "",
+        out_pixels: int | None = None,
+        alpha: bool = False,
+    ) -> bool:
+        if self._pixel_threshold is not None:
+            return output_pixels > self._pixel_threshold
+        if output_format.lower() == "fits":
+            need = _overlap_save_bytes(
+                output_pixels,
+                bit_depth,
+                output_format=output_format,
+                out_pixels=out_pixels,
+                alpha=alpha,
+            )
+            return need > _overlap_memory_budget()
+        return output_pixels > overlap_pixel_threshold(bit_depth)
 
-    def wait_if_large(self, output_pixels: int, bit_depth: int = 8) -> None:
-        if self.exceeds_threshold(output_pixels, bit_depth):
+    def wait_if_large(
+        self,
+        output_pixels: int,
+        bit_depth: int = 8,
+        *,
+        output_format: str = "",
+        out_pixels: int | None = None,
+        alpha: bool = False,
+    ) -> None:
+        if self.exceeds_threshold(
+            output_pixels,
+            bit_depth,
+            output_format=output_format,
+            out_pixels=out_pixels,
+            alpha=alpha,
+        ):
+            self.drain()
+            return
+        if self._pixel_threshold is not None:
+            return
+        with self._cond:
+            active_bytes = self._active_bytes if self._active else 0
+        if active_bytes <= 0:
+            return
+        need = _overlap_save_bytes(
+            output_pixels,
+            bit_depth,
+            output_format=output_format,
+            out_pixels=out_pixels,
+            alpha=alpha,
+        )
+        if active_bytes + need > _overlap_memory_budget():
             self.drain()
 
     def submit(self, task: _SaveTask) -> None:
@@ -412,6 +499,7 @@ class SavePipeline:
                 self._thread.start()
             self._pending = task
             self._active = True
+            self._active_bytes = max(0, int(task.save_bytes))
             self._cond.notify_all()
 
     def drain(self) -> None:
@@ -444,6 +532,7 @@ class SavePipeline:
             finally:
                 with self._cond:
                     self._active = False
+                    self._active_bytes = 0
                     self._cond.notify_all()
 
     def _execute(self, task: _SaveTask) -> None:
@@ -1801,7 +1890,7 @@ class ImageJobRunner:
             source_path=data.get("image_path"),
             expected_source_file_identity=data.get("expected_source_file_identity"),
         )
-        if photo_bit_depth is not None or fmt == "fits":
+        if photo_bit_depth is not None or fmt in ("fits", "dng"):
             data = {**data, "output_bit_depth": bit_depth}
         require_output_format(
             str(data["output_format"]),
@@ -2034,11 +2123,20 @@ class ImageJobRunner:
                 if self._discard_signal().is_set():
                     raise InterruptedError("Cancelled before the output was saved.")
                 shape = getattr(writer, "shape", None)
-                output_pixels = int(shape[1]) * int(shape[2]) if shape is not None else 0
+                native_h, native_w = (int(shape[1]), int(shape[2])) if shape is not None else (0, 0)
+                output_pixels = native_w * native_h
+                save_out_pixels = _planned_output_pixels(data, native_w, native_h, info.scale)
+                has_alpha = manager.alpha_channel is not None
                 if (
                     self.save_pipeline is not None
                     and self.overlap_save
-                    and not self.save_pipeline.exceeds_threshold(output_pixels, bit_depth)
+                    and not self.save_pipeline.exceeds_threshold(
+                        output_pixels,
+                        bit_depth,
+                        output_format=fmt,
+                        out_pixels=save_out_pixels,
+                        alpha=has_alpha,
+                    )
                 ):
                     notes.extend(self._take_engine_notes())
                     save_image = {
@@ -2052,6 +2150,13 @@ class ImageJobRunner:
                         progress.inference_started_at
                         if progress.inference_started_at is not None
                         else processing_started_at
+                    )
+                    task_save_bytes = _overlap_save_bytes(
+                        output_pixels,
+                        bit_depth,
+                        output_format=fmt,
+                        out_pixels=save_out_pixels,
+                        alpha=has_alpha,
                     )
                     kept_writer[0] = writer
                     del image, working_image
@@ -2071,6 +2176,7 @@ class ImageJobRunner:
                                 log=self._log,
                                 progress=progress,
                                 preview=self._result_preview(job_id, data),
+                                save_bytes=task_save_bytes,
                             )
                         )
                     except BaseException:
@@ -2651,10 +2757,17 @@ class ImageJobRunner:
     ) -> tuple[OutputWriter, NormalizedModelInfo]:
         primary = pipeline.primary
         height, width = image["tensor"].shape[-2:]
+        fmt = str(data.get("output_format") or "")
+        bit_depth = int(data.get("output_bit_depth") or 8)
+        has_alpha = image.get("alpha_image") is not None
         if primary is None:
             if self.save_pipeline is not None:
                 self.save_pipeline.wait_if_large(
-                    width * height, int(data.get("output_bit_depth") or 8)
+                    width * height,
+                    bit_depth,
+                    output_format=fmt,
+                    out_pixels=_planned_output_pixels(data, width, height, 1),
+                    alpha=has_alpha,
                 )
             return self._passthrough_1x(image, data, resources, width, height, kept_writer)
         assert pipeline.primary_index is not None
@@ -2676,14 +2789,22 @@ class ImageJobRunner:
         if data.get("output_scale") == 1 and info.scale > 1:
             if self.save_pipeline is not None:
                 self.save_pipeline.wait_if_large(
-                    width * height, int(data.get("output_bit_depth") or 8)
+                    width * height,
+                    bit_depth,
+                    output_format=fmt,
+                    out_pixels=_planned_output_pixels(data, width, height, 1),
+                    alpha=has_alpha,
                 )
             progress.complete(pipeline.primary_index, primary)
             return self._passthrough_1x(image, data, resources, width, height, kept_writer)
         if self.save_pipeline is not None:
+            native_w, native_h = width * info.scale, height * info.scale
             self.save_pipeline.wait_if_large(
-                width * info.scale * height * info.scale,
-                int(data.get("output_bit_depth") or 8),
+                native_w * native_h,
+                bit_depth,
+                output_format=fmt,
+                out_pixels=_planned_output_pixels(data, native_w, native_h, info.scale),
+                alpha=has_alpha,
             )
         # Before any memmap exists: a photo that cannot be written must not start.
         require_image_room(data, width, height, info.scale, image.get("alpha_image") is not None)
@@ -2773,7 +2894,14 @@ class ImageJobRunner:
         height, width = (int(size) for size in tensor.shape[-2:])
         bit_depth = int(data.get("output_bit_depth") or 8)
         if self.save_pipeline is not None:
-            self.save_pipeline.wait_if_large(width * factor * height * factor, bit_depth)
+            native_w, native_h = width * factor, height * factor
+            self.save_pipeline.wait_if_large(
+                native_w * native_h,
+                bit_depth,
+                output_format=str(data.get("output_format") or ""),
+                out_pixels=_planned_output_pixels(data, native_w, native_h, factor),
+                alpha=image.get("alpha_image") is not None,
+            )
         require_image_room(data, width, height, factor, image.get("alpha_image") is not None)
         info = NormalizedModelInfo(
             "VOSR 2.0" if is_vosr else "Kandinsky ImageSR",

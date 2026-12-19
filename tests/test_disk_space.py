@@ -786,3 +786,50 @@ def test_available_bytes_on_macos_uses_real_corefoundation_for_home(monkeypatch)
     assert isinstance(available, int) and available > 0
     assert cf_free >= statvfs_free - GB
     assert available >= statvfs_free - GB
+
+
+def test_fits_save_memory_rejects_reported_large_case_and_admits_normal_case(tmp_path, monkeypatch):
+    import psutil
+
+    gib = 1024**3
+    large_w, large_h = 24_000, 16_000
+    large_px = large_w * large_h
+
+    # At least the three identifiable 32-bit float RGB copies (13.824 GB) must be budgeted.
+    large_need = disk_space.save_memory_bytes(large_px, large_px, "fits", bit_depth=16)
+    assert large_need >= 36 * large_px
+    # Source-plane work is still counted when downscaling from a large native output.
+    resized_need = disk_space.save_memory_bytes(large_px, 6_000 * 4_000, "fits", bit_depth=16)
+    assert resized_need > disk_space.save_memory_bytes(
+        6_000 * 4_000, 6_000 * 4_000, "fits", bit_depth=16
+    )
+
+    with pytest.raises(ValueError, match="needs about .* GB of memory.*8 GB"):
+        disk_space.require_save_memory(
+            "fits", large_px, large_w, large_h, bit_depth=16, total_memory=8 * gib
+        )
+
+    # Normal-sized FITS outputs fit on an 8 GiB computer.
+    disk_space.require_save_memory(
+        "fits", 4096 * 4096, 4096, 4096, bit_depth=16, total_memory=8 * gib
+    )
+    disk_space.require_save_memory(
+        "fits", 8000 * 6000, 8000, 6000, bit_depth=16, total_memory=8 * gib
+    )
+
+    # End-to-end admission through require_image_room refuses 6000x4000 @ 4x without allocating.
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=8 * gib))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    base = {
+        "output_path": str(out_dir / "result.fits"),
+        "scratch_directory": str(scratch),
+        "output_temporary_directory": str(scratch),
+        "output_format": "fits",
+        "output_bit_depth": 16,
+    }
+    with pytest.raises(ValueError, match="needs about .* GB of memory.*8 GB"):
+        disk_space.require_image_room(base, 6000, 4000, scale=4)
+    disk_space.require_image_room(base, 2048, 2048, scale=2)
