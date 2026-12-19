@@ -386,10 +386,12 @@ def _is_unused_bundle_entry(dest_name: str) -> bool:
     lower = normalized.lower()
     if normalized.startswith("torch/bin/protoc"):
         return True
-    # NVSHMEM's multi-node network transports (InfiniBand, libfabric, UCX) come with torch 2.15's
-    # CUDA wheels. A desktop never loads them, and the libfabric one links a library no desktop
-    # has, which made linuxdeploy refuse the Linux CUDA AppImage. libnvshmem_host stays.
-    if Path(normalized).name.lower().startswith("nvshmem_transport_"):
+    # NVSHMEM's multi-node network transports (InfiniBand, libfabric, UCX) and its bootstrap
+    # plugins (MPI, PMIx, OpenSHMEM, PMI, UID) come with torch 2.15's CUDA wheels. They only
+    # serve multi-process jobs a desktop never starts, and several link cluster libraries no
+    # desktop has (libfabric, libpmix, libmpi), which made linuxdeploy refuse the Linux CUDA
+    # AppImage. libnvshmem_host stays.
+    if Path(normalized).name.lower().startswith(("nvshmem_transport_", "nvshmem_bootstrap_")):
         return True
     if normalized == "hf_xet" or normalized.startswith(("hf_xet/", "hf_xet-")):
         return True
