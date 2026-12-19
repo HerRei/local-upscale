@@ -2455,7 +2455,7 @@
       selectedMedia.proxy.url
     ) {
       videoComparison = {
-        original_url: selectedMedia.proxy.url,
+        original_url: api.resolveSequenceProxyUrl(selectedMedia.proxy.url),
         enhanced_url: '',
         playback_note: '',
       };
@@ -2469,8 +2469,8 @@
       videoResultProxy.url
     ) {
       videoComparison = {
-        original_url: selectedMedia.proxy.url,
-        enhanced_url: videoResultProxy.url,
+        original_url: api.resolveSequenceProxyUrl(selectedMedia.proxy.url),
+        enhanced_url: api.resolveSequenceProxyUrl(videoResultProxy.url),
         playback_note: '',
       };
       return;

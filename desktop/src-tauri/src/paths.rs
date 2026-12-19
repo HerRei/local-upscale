@@ -58,6 +58,7 @@ impl AppPaths {
         std::fs::create_dir_all(&paths.model_root)?;
         std::fs::create_dir_all(&paths.work_root)?;
         std::fs::create_dir_all(&paths.preview_root)?;
+        std::fs::create_dir_all(&paths.sequence_proxies_root)?;
         Ok(paths)
     }
 

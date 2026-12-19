@@ -44,6 +44,7 @@ import {
   getStepStrokes,
   importImageSequence,
   makeSequenceProxy,
+  resolveSequenceProxyUrl,
   setRepairStrokes,
   setMediaSettings,
   setPreference,
@@ -644,6 +645,39 @@ it('starts and cancels a sequence playback proxy', async () => {
   invoke.mockResolvedValueOnce(undefined);
   await cancelSequenceProxy('seq-1');
   expect(invoke).toHaveBeenLastCalledWith('cancel_sequence_proxy', { mediaId: 'seq-1' });
+});
+
+it('converts local sequence proxy paths through convertFileSrc and preserves HTTP and asset URLs', async () => {
+  const { convertFileSrc } = await import('@tauri-apps/api/core');
+  const mockConvert = vi.mocked(convertFileSrc);
+  mockConvert
+    .mockReset()
+    .mockImplementation((path) => `http://asset.localhost/${encodeURIComponent(path)}`);
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+  const winPath = 'C:\\Users\\alice\\AppData\\Local\\LocalSR\\sequence-proxies\\proxy.mp4';
+  expect(resolveSequenceProxyUrl(winPath)).toBe(
+    `http://asset.localhost/${encodeURIComponent(winPath)}`,
+  );
+  expect(mockConvert).toHaveBeenCalledTimes(1);
+  expect(mockConvert).toHaveBeenCalledWith(winPath);
+
+  mockConvert.mockClear();
+  expect(resolveSequenceProxyUrl('http://127.0.0.1:54321/proxy-id')).toBe(
+    'http://127.0.0.1:54321/proxy-id',
+  );
+  expect(resolveSequenceProxyUrl('https://127.0.0.1:54321/proxy-id')).toBe(
+    'https://127.0.0.1:54321/proxy-id',
+  );
+  expect(resolveSequenceProxyUrl('asset://localhost/proxy.mp4')).toBe(
+    'asset://localhost/proxy.mp4',
+  );
+  expect(resolveSequenceProxyUrl('')).toBe('');
+  expect(mockConvert).not.toHaveBeenCalled();
+
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  expect(resolveSequenceProxyUrl(winPath)).toBe(winPath);
+  expect(mockConvert).not.toHaveBeenCalled();
 });
 
 it('adds a folder or answers the sequence question with addFolderAs', async () => {
