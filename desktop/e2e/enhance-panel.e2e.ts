@@ -690,6 +690,22 @@ for (const scale of [100, 125]) {
     await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
     await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise · Light');
     await expect(value(page, 'Noise')).toHaveAttribute('title', 'RealPLKSR Denoise · Light');
+    // As drawn, a space stands between the name and the dot (GUI round 2, #12): a flex row
+    // drops a bare space between its items, which drew "RealPLKSR Denoise· Light".
+    const dotGap = await value(page, 'Noise').evaluate((button) => {
+      const name = button.querySelector('.fix-value-name')!;
+      const strength = button.querySelector('.fix-value-strength')!.firstChild!;
+      const dotAt = strength.textContent!.indexOf('·');
+      const dot = document.createRange();
+      dot.setStart(strength, dotAt);
+      dot.setEnd(strength, dotAt + 1);
+      return dot.getBoundingClientRect().left - name.getBoundingClientRect().right;
+    });
+    expect(dotGap).toBeGreaterThanOrEqual(2);
+    // Spoken with its row first, as the other fix values are.
+    await expect(value(page, 'Noise')).toHaveAccessibleName(
+      'Noise options, RealPLKSR Denoise · Light',
+    );
     // Whatever shortens, the value is whole and inside its row.
     const valueText = value(page, 'Noise').locator('.fix-value-text');
     expect(await valueText.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);

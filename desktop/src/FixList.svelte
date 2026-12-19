@@ -1343,8 +1343,18 @@
             : 0}
           {@const displayStrength = blurHasAmount ? `${blurAmountPct}%` : parts?.strength}
           {@const modelRoleText = model ? modelRole(model, $t) : ''}
+          <!-- The strength part carries its own leading space: a flex row drops a bare space
+               between its items. The spoken name starts with the row, as the other fix values'
+               do, and says what the hidden ring and the pick mean (GUI round 2, #12). -->
           <Popover
             label={$t('enhance.fix.optionsAria', { row: row.label })}
+            triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+              row: row.label,
+              value: `${parts?.name ?? ''}${displayStrength ? ` · ${displayStrength}` : ''}${
+                pick ? $t('enhance.fix.chosenByYouSr') : ''
+              }`,
+              area: areaPainted(row.id) ? $t('enhance.fix.areaPaintedSuffix') : '',
+            })}
             triggerClass={`fix-value${parts?.warn ? ' warn' : ''}`}
             triggerTitle={valueTitle}
             disabled={settingsLocked}
@@ -1355,14 +1365,10 @@
               {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
                 class="fix-value-text fix-value-split"
               >
-                <span class="fix-value-name">{parts?.name}</span>{#if displayStrength}{' '}<span
+                <span class="fix-value-name">{parts?.name}</span>{#if displayStrength}<span
                     class="fix-value-strength"
                   >
-                    {`· ${displayStrength}`}
-                  </span>{/if}{#if pick}<span class="visually-hidden">
-                    {$t('enhance.fix.chosenByYouSr')}
-                  </span>{/if}{#if areaPainted(row.id)}<span class="visually-hidden">
-                    {$t('enhance.fix.areaPaintedSuffix')}
+                    {` · ${displayStrength}`}
                   </span>{/if}
               </span><svg
                 class="pop-chevron"

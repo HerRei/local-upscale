@@ -7373,7 +7373,9 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
     // The popover closes when opening the library, which returns focus to the row's value button;
     // the row's value names the new model.
-    const noiseValue = within(cleanUpGroup()).getByRole('button', { name: /^NAFNet SIDD Width64/ });
+    const noiseValue = within(cleanUpGroup()).getByRole('button', {
+      name: /^Noise options, NAFNet SIDD Width64/,
+    });
     await waitFor(() => expect(document.activeElement).toBe(noiseValue));
     expect(noiseValue).toBeTruthy();
     await waitFor(() =>
@@ -13821,7 +13823,7 @@ describe('Size decides', () => {
     const noise = await within(screen.getByRole('group', { name: 'Clean up' })).findByRole(
       'button',
       {
-        name: 'RealPLKSR Denoise',
+        name: 'Noise options, RealPLKSR Denoise',
       },
     );
     expect(noise.querySelector('.visually-hidden')).toBeNull();
@@ -15353,7 +15355,9 @@ describe('Fix list', () => {
         }),
       ),
     );
-    const noiseBtn = await within(group).findByRole('button', { name: 'RealPLKSR Denoise' });
+    const noiseBtn = await within(group).findByRole('button', {
+      name: 'Noise options, RealPLKSR Denoise',
+    });
     expect(noiseBtn.textContent?.trim()).toBe('RealPLKSR Denoise');
 
     await user.click(within(group).getByRole('checkbox', { name: 'Blur' }));
@@ -15382,7 +15386,9 @@ describe('Fix list', () => {
 
     const group = screen.getByRole('group', { name: 'Clean up' });
     await user.click(within(group).getByRole('checkbox', { name: 'Noise' }));
-    const value = await within(group).findByRole('button', { name: 'RealPLKSR Denoise' });
+    const value = await within(group).findByRole('button', {
+      name: 'Noise options, RealPLKSR Denoise',
+    });
     expect(value.textContent?.trim()).toBe('RealPLKSR Denoise');
     // The redesign puts the download total on Start.
     expect(
@@ -18510,14 +18516,14 @@ describe('Strength', () => {
 
   async function tickNoise(user: ReturnType<typeof userEvent.setup>) {
     await user.click(within(fixGroup()).getByRole('checkbox', { name: 'Noise' }));
-    return within(fixGroup()).findByRole('button', { name: 'RealPLKSR Denoise' });
+    return within(fixGroup()).findByRole('button', { name: 'Noise options, RealPLKSR Denoise' });
   }
 
   it('shows the model name at Full, with the segments before the model in its popover', async () => {
     const user = await mountWith(strengthSnapshot());
     await user.click(within(cleanUpGroup()).getByRole('checkbox', { name: 'Noise' }));
     const value = await within(cleanUpGroup()).findByRole('button', {
-      name: /^RealPLKSR Denoise$/,
+      name: /^Noise options, RealPLKSR Denoise$/,
     });
     expect(value.textContent?.trim()).toBe('RealPLKSR Denoise');
     expect(value.getAttribute('title')).toBe('RealPLKSR Denoise');
@@ -18539,7 +18545,7 @@ describe('Strength', () => {
     );
     const value = await within(screen.getByRole('group', { name: 'Clean up' })).findByRole(
       'button',
-      { name: 'RealPLKSR Denoise' },
+      { name: 'Noise options, RealPLKSR Denoise' },
     );
     expect(value.textContent?.trim()).toBe('RealPLKSR Denoise');
     const tray = await openFixOptions(user, 'Noise');
@@ -18560,7 +18566,7 @@ describe('Strength', () => {
     );
     expect(screen.getByRole('radio', { name: 'Light' }).getAttribute('aria-checked')).toBe('true');
     const lightBtn = within(cleanUpGroup()).getByRole('button', {
-      name: /^RealPLKSR Denoise · Light$/,
+      name: /^Noise options, RealPLKSR Denoise · Light$/,
     });
     expect(lightBtn.textContent?.trim()).toBe('RealPLKSR Denoise · Light');
     expect(lightBtn.getAttribute('title')).toBe('RealPLKSR Denoise · Light');
@@ -18605,7 +18611,7 @@ describe('Strength', () => {
     await user.click(within(cleanUpGroup()).getByRole('checkbox', { name: 'Noise' }));
     await user.click(within(cleanUpGroup()).getByRole('checkbox', { name: 'Noise' }));
     const resetValue = await within(cleanUpGroup()).findByRole('button', {
-      name: /^RealPLKSR Denoise$/,
+      name: /^Noise options, RealPLKSR Denoise$/,
     });
     expect(resetValue.getAttribute('title')).toBe('RealPLKSR Denoise');
   });
@@ -18619,7 +18625,7 @@ describe('Strength', () => {
     );
     const value = await within(screen.getByRole('group', { name: 'Clean up' })).findByRole(
       'button',
-      { name: 'DDColor' },
+      { name: 'Colour options, DDColor' },
     );
     expect(value.textContent?.trim()).toBe('DDColor');
     const tray = await openFixOptions(user, 'Colour');
@@ -18729,7 +18735,7 @@ describe('Strength', () => {
     ];
     const user = await mountWith(snapshot);
     const value = await within(cleanUpGroup()).findByRole('button', {
-      name: /^RealPLKSR Denoise · Light$/,
+      name: /^Noise options, RealPLKSR Denoise · Light$/,
     });
     expect(value.textContent?.trim()).toBe('RealPLKSR Denoise · Light');
     expect(value.getAttribute('title')).toBe('RealPLKSR Denoise · Light');
@@ -22013,7 +22019,9 @@ describe('The area of a step', () => {
   it('a photo with paint reads Painted, shows the ring, and Whole photo writes an empty list', async () => {
     const user = await mountWith(areaSnapshot({ step_areas: { noise: 2 } }));
     expect(noiseValue().querySelector('.area-mark')).not.toBeNull();
-    expect(noiseValue().querySelector('.visually-hidden')!.textContent).toBe(', on a painted area');
+    expect(noiseValue().getAttribute('aria-label')).toBe(
+      'Noise options, RealPLKSR Denoise, on a painted area',
+    );
     const tray = await openGreen2FixTray(user, 'Noise');
     expect(within(tray).getByText('Painted')).toBeTruthy();
     await user.click(within(tray).getByRole('button', { name: 'Whole photo' }));
