@@ -2470,33 +2470,43 @@ def test_app_archive_engine_rejects_excess_trailing_data(tmp_path: Path) -> None
 def test_platform_tool_signs_and_verifies_engine_chunk_stores(tmp_path: Path, monkeypatch) -> None:
     downloads = platform_downloads(tmp_path)
     feed_path = tmp_path / "beta.json"
-    mac, _ = mac_feed(tmp_path)
-    target = release_targets.target("linux-x86_64-cpu")
-    files = release_targets.update_files(target, "1.2.3-beta")
-    cpu_dir = downloads / "linux-x86_64-cpu"
+    mac, mac_only_feed = mac_feed(tmp_path)
     binary = verify_prepared._find_engine_chunks_binary()
-    if binary is not None:
-        stem = files["engine_chunks"].removesuffix(".engine-chunks.json.zst")
-        subprocess.run(
-            [
-                str(binary),
-                "build",
-                "--engine-dir",
-                str(tmp_path / "linux-x86_64-cpu" / "engine"),
-                "--engine-files",
-                str(cpu_dir / files["engine_files"]),
-                "--out-dir",
-                str(cpu_dir),
-                "--stem",
-                stem,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    else:
-        (cpu_dir / files["engine_chunks"]).write_bytes(b"synthetic-zstd-index")
-        (cpu_dir / f"{files['engine_chunks_pack_prefix']}0001").write_bytes(b"pack-bytes")
+
+    def write_chunk_store(target_dict: dict, out_dir: Path, engine_dir: Path) -> dict[str, str]:
+        target_files = release_targets.update_files(target_dict, "1.2.3-beta")
+        if binary is not None:
+            stem = target_files["engine_chunks"].removesuffix(".engine-chunks.json.zst")
+            subprocess.run(
+                [
+                    str(binary),
+                    "build",
+                    "--engine-dir",
+                    str(engine_dir),
+                    "--engine-files",
+                    str(out_dir / target_files["engine_files"]),
+                    "--out-dir",
+                    str(out_dir),
+                    "--stem",
+                    stem,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        else:
+            (out_dir / target_files["engine_chunks"]).write_bytes(b"synthetic-zstd-index")
+            (out_dir / f"{target_files['engine_chunks_pack_prefix']}0001").write_bytes(
+                b"pack-bytes"
+            )
+        return target_files
+
+    target = release_targets.target("linux-x86_64-cpu")
+    cpu_dir = downloads / "linux-x86_64-cpu"
+    files = write_chunk_store(target, cpu_dir, tmp_path / "linux-x86_64-cpu" / "engine")
+
+    # Legacy mode (LOCALSR_REQUIRE_ENGINE_CHUNKS unset): optional per-target chunk stores still pass.
+    monkeypatch.delenv("LOCALSR_REQUIRE_ENGINE_CHUNKS", raising=False)
     signatures = update_signing.add_platforms(
         downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
     )
@@ -2514,9 +2524,99 @@ def test_platform_tool_signs_and_verifies_engine_chunk_stores(tmp_path: Path, mo
     with pytest.raises(ValueError, match="appear together"):
         verify_feed(feed_path, [downloads, mac])
 
-    # Requiring the Rust verifier fails closed when the binary cannot be found.
+    # Strict mode: a feed missing both engine.chunks and engine.packs on any target must fail.
     feed_path.write_text(json.dumps(feed))
     monkeypatch.setenv("LOCALSR_REQUIRE_ENGINE_CHUNKS", "1")
+    with pytest.raises(ValueError, match="missing required engine.chunks/engine.packs"):
+        verify_feed(feed_path, [downloads, mac])
+
+    # Strict mode: signing fails before signing anything when any platform lacks its chunk index.
+    feed_path.write_text(json.dumps(mac_only_feed, indent=2) + "\n")
+    original_mac_feed = feed_path.read_text()
+    signed: list[str] = []
+
+    def recording_sign(path: Path) -> None:
+        signed.append(path.name)
+        fake_sign(path)
+
+    with pytest.raises(ValueError, match="missing required engine chunk index"):
+        update_signing.add_platforms(
+            downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=recording_sign
+        )
+    assert signed == []
+    assert feed_path.read_text() == original_mac_feed
+
+    # Populate complete engine chunk stores for every remaining production feed target.
+    for entry_target in release_targets.feed_targets():
+        if entry_target["platform"] == "macos" or entry_target["id"] == "linux-x86_64-cpu":
+            continue
+        write_chunk_store(
+            entry_target,
+            downloads / entry_target["id"],
+            tmp_path / entry_target["id"] / "engine",
+        )
+    mac_target = release_targets.target("macos-arm64-mps")
+    mac_files = write_chunk_store(mac_target, mac, tmp_path / "mac-engine" / "engine")
+    mac_chunks_path = mac / mac_files["engine_chunks"]
+    fake_sign(mac_chunks_path)
+    mac_with_chunks = json.loads(original_mac_feed)
+    mac_host = mac_with_chunks["platforms"]["darwin-aarch64-mps-native"]["url"].rsplit("/", 1)[0]
+    mac_engine = mac_with_chunks["platforms"]["darwin-aarch64-mps-native"]["localsr"]["engine"]
+    mac_engine["chunks"] = {
+        "name": mac_files["engine_chunks"],
+        "url": f"{mac_host}/{mac_files['engine_chunks']}",
+        "size": mac_chunks_path.stat().st_size,
+        "sha256": hashlib.sha256(mac_chunks_path.read_bytes()).hexdigest(),
+        "signature": mac_chunks_path.with_name(mac_chunks_path.name + ".sig").read_text(),
+    }
+    mac_pack_name = f"{mac_files['engine_chunks_pack_prefix']}0001"
+    mac_engine["packs"] = [{"name": mac_pack_name, "url": f"{mac_host}/{mac_pack_name}"}]
+    mac_with_chunks_text = json.dumps(mac_with_chunks, indent=2) + "\n"
+    feed_path.write_text(mac_with_chunks_text)
+
+    # Strict mode: signing fails before signing anything when the verifier binary is absent.
+    with monkeypatch.context() as ctx:
+        ctx.setattr(update_signing, "_find_engine_chunks_binary", lambda: None)
+        with pytest.raises(ValueError, match="engine-chunks binary is required"):
+            update_signing.add_platforms(
+                downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=recording_sign
+            )
+    assert signed == []
+    assert feed_path.read_text() == mac_with_chunks_text
+
+    # Strict mode: complete stores + verifier sign and verify every target cleanly.
+    if binary is None:
+        if os.name == "nt":
+            fake_verifier = tmp_path / "fake-engine-chunks.cmd"
+            fake_verifier.write_text("@exit /b 0\r\n", encoding="utf-8")
+        else:
+            fake_verifier = tmp_path / "fake-engine-chunks"
+            fake_verifier.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_verifier.chmod(0o755)
+        monkeypatch.setenv("LOCALSR_ENGINE_CHUNKS_BIN", str(fake_verifier))
+
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    complete_feed = json.loads(feed_path.read_text())
+    for key, entry in complete_feed["platforms"].items():
+        assert "chunks" in entry["localsr"]["engine"], f"{key} missing engine.chunks"
+        assert "packs" in entry["localsr"]["engine"], f"{key} missing engine.packs"
+    verify_feed(feed_path, [downloads, mac])
+
+    # Strict mode: dropping both engine delta fields on a single Windows target must fail.
+    missing_win = json.loads(feed_path.read_text())
+    del missing_win["platforms"]["windows-x86_64-cpu-native"]["localsr"]["engine"]["chunks"]
+    del missing_win["platforms"]["windows-x86_64-cpu-native"]["localsr"]["engine"]["packs"]
+    feed_path.write_text(json.dumps(missing_win))
+    with pytest.raises(
+        ValueError,
+        match=r"windows-x86_64-cpu-native.*missing required engine\.chunks/engine\.packs",
+    ):
+        verify_feed(feed_path, [downloads, mac])
+
+    # Requiring the Rust verifier fails closed when the binary cannot be found on a complete feed.
+    feed_path.write_text(json.dumps(complete_feed))
     monkeypatch.setattr(verify_prepared, "_find_engine_chunks_binary", lambda: None)
     with pytest.raises(ValueError, match="verifier binary is required"):
         verify_feed(feed_path, [downloads, mac])

@@ -816,6 +816,8 @@ def verify_feed(
                     raise ValueError(f"{key} chunk pack {index} must be {expected_pack}")
                 _https_under(pack.get("url"), base, expected_pack, f"{key} chunk pack {index}")
             chunk_packs = raw_packs
+        elif os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+            raise ValueError(f"{key}: feed entry is missing required engine.chunks/engine.packs")
         has_app_chunks = "app_chunks" in contract and contract["app_chunks"] is not None
         has_app_packs = "app_packs" in contract and contract["app_packs"] is not None
         if has_app_chunks != has_app_packs:
