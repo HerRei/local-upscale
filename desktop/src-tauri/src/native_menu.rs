@@ -323,7 +323,7 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
         &NativeStrings::default(),
         false,
         false,
-        cfg!(target_os = "macos"),
+        std::env::consts::OS,
     )
 }
 
@@ -331,7 +331,7 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
 fn menu_layout_for_platform(
     recipes: &[Recipe],
     pins: &[String],
-    macos: bool,
+    platform: &str,
 ) -> Vec<SubmenuLayout> {
     menu_layout_with(
         recipes,
@@ -339,7 +339,7 @@ fn menu_layout_for_platform(
         &NativeStrings::default(),
         false,
         false,
-        macos,
+        platform,
     )
 }
 
@@ -349,8 +349,9 @@ fn menu_layout_with(
     strings: &NativeStrings,
     job_running: bool,
     reference_is_result: bool,
-    macos: bool,
+    platform: &str,
 ) -> Vec<SubmenuLayout> {
+    let macos = platform == "macos";
     let start = start_label_with(job_running, strings);
     let (compare_original, compare_enhanced) = comparison_labels_with(reference_is_result, strings);
     let mut file_items = vec![
@@ -472,12 +473,34 @@ fn menu_layout_with(
         ),
     ];
 
-    let mut window_items = vec![
-        LayoutEntry::Minimize,
-        LayoutEntry::Maximize,
-        LayoutEntry::Separator,
-        LayoutEntry::CloseWindow,
-    ];
+    let mut window_items = if platform == "linux" {
+        // GTK does not support these predefined items; normal items emit menu events.
+        vec![
+            entry(
+                "window.minimize",
+                strings.get("native.menu.minimize", "Minimize"),
+                Some("CmdOrCtrl+M"),
+            ),
+            entry(
+                "window.maximize",
+                strings.get("native.menu.maximize", "Maximize"),
+                None,
+            ),
+            LayoutEntry::Separator,
+            entry(
+                "window.close",
+                strings.get("native.menu.closeWindow", "Close Window"),
+                Some("Alt+F4"),
+            ),
+        ]
+    } else {
+        vec![
+            LayoutEntry::Minimize,
+            LayoutEntry::Maximize,
+            LayoutEntry::Separator,
+            LayoutEntry::CloseWindow,
+        ]
+    };
     // Closing the window only hides it on macOS, so the menu needs a way back to it.
     if macos {
         window_items.push(LayoutEntry::Separator);
@@ -608,7 +631,7 @@ fn build_menu<R: Runtime, M: Manager<R>>(
         strings,
         job_running,
         reference_is_result,
-        cfg!(target_os = "macos"),
+        std::env::consts::OS,
     ) {
         let mut builder = SubmenuBuilder::new(manager, submenu.title);
         for item in submenu.items {
@@ -689,12 +712,40 @@ pub fn reconcile(app: &AppHandle) {
     });
 }
 
+#[cfg(target_os = "linux")]
+type WindowMenuAction = fn(&tauri::WebviewWindow) -> tauri::Result<()>;
+
+#[cfg(target_os = "linux")]
+fn window_menu_action(id: &str) -> Option<WindowMenuAction> {
+    match id {
+        "window.minimize" => Some(tauri::WebviewWindow::minimize),
+        "window.maximize" => Some(|window| {
+            if window.is_maximized()? {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+        }),
+        "window.close" => Some(tauri::WebviewWindow::close),
+        _ => None,
+    }
+}
+
 pub fn dispatch(app: &AppHandle, id: &str) {
     if id == "app.quit" {
         app.exit(0);
         return;
     }
     if crate::tray::handle_menu_event(app, id) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(action) = window_menu_action(id) {
+        if let Some(window) = app.get_webview_window("main") {
+            if let Err(error) = action(&window) {
+                eprintln!("LocalSR: could not perform {id}: {error}");
+            }
+        }
         return;
     }
     if id == "window.main" {
@@ -923,10 +974,13 @@ mod tests {
             ("native.menu.addToQueue", "Zur Warteschlange hinzufügen"),
             ("native.menu.showReference", "Referenz anzeigen"),
             ("native.menu.showShowingResult", "Angezeigtes Ergebnis"),
+            ("native.menu.minimize", "Minimieren"),
+            ("native.menu.maximize", "Maximieren"),
+            ("native.menu.closeWindow", "Fenster schließen"),
             ("native.menu.help", "Hilfe"),
             ("about.title", "Über LocalSR"),
         ]);
-        let layout = menu_layout_with(&[], &[], &strings, true, true, false);
+        let layout = menu_layout_with(&[], &[], &strings, true, true, "linux");
         let file = layout
             .iter()
             .find(|s| s.title == "Ablage")
@@ -953,6 +1007,19 @@ mod tests {
             "Angezeigtes Ergebnis",
             None
         )));
+        let window = layout
+            .iter()
+            .find(|s| s.title == "Window")
+            .expect("Window submenu");
+        assert_eq!(
+            window.items,
+            [
+                entry("window.minimize", "Minimieren", Some("CmdOrCtrl+M")),
+                entry("window.maximize", "Maximieren", None),
+                LayoutEntry::Separator,
+                entry("window.close", "Fenster schließen", Some("Alt+F4")),
+            ]
+        );
         let help = layout
             .iter()
             .find(|s| s.title == "Hilfe")
@@ -1133,23 +1200,69 @@ mod tests {
         assert_eq!(super::NEXT_RESULT_ACCELERATOR, "CmdOrCtrl+Alt+Right");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn help_ends_with_about_localsr_on_windows_and_linux() {
-        let win_linux = menu_layout_for_platform(&[], &[], false);
-        let help = win_linux.iter().find(|s| s.title == "Help").unwrap();
-        let tail = &help.items[help.items.len() - 4..];
+    fn linux_window_menu_uses_enabled_custom_window_actions() {
+        let layout = menu_layout(&[], &[]);
+        let window = layout.iter().find(|s| s.title == "Window").unwrap();
+        // LayoutEntry::Item builds an enabled MenuItem with the given event id.
         assert_eq!(
-            tail,
-            &[
+            window.items,
+            [
+                entry("window.minimize", "Minimize", Some("CmdOrCtrl+M")),
+                entry("window.maximize", "Maximize", None),
                 LayoutEntry::Separator,
-                entry("app.updates", "Check for Updates…", None),
-                LayoutEntry::Separator,
-                entry(ABOUT_ID, "About LocalSR", None),
+                entry("window.close", "Close Window", Some("Alt+F4")),
             ]
         );
+        for id in collect_menu_ids(&layout)
+            .iter()
+            .filter(|id| id.starts_with("window."))
+        {
+            assert!(window_menu_action(id).is_some(), "missing action for {id}");
+        }
+    }
+
+    #[test]
+    fn windows_and_macos_keep_their_predefined_window_items() {
+        for platform in ["windows", "macos"] {
+            let layout = menu_layout_for_platform(&[], &[], platform);
+            let window = layout.iter().find(|s| s.title == "Window").unwrap();
+            let mut expected = vec![
+                LayoutEntry::Minimize,
+                LayoutEntry::Maximize,
+                LayoutEntry::Separator,
+                LayoutEntry::CloseWindow,
+            ];
+            if platform == "macos" {
+                expected.extend([
+                    LayoutEntry::Separator,
+                    entry("window.main", "LocalSR", None),
+                ]);
+            }
+            assert_eq!(window.items, expected);
+        }
+    }
+
+    #[test]
+    fn help_ends_with_about_localsr_on_windows_and_linux() {
+        for platform in ["windows", "linux"] {
+            let layout = menu_layout_for_platform(&[], &[], platform);
+            let help = layout.iter().find(|s| s.title == "Help").unwrap();
+            let tail = &help.items[help.items.len() - 4..];
+            assert_eq!(
+                tail,
+                &[
+                    LayoutEntry::Separator,
+                    entry("app.updates", "Check for Updates…", None),
+                    LayoutEntry::Separator,
+                    entry(ABOUT_ID, "About LocalSR", None),
+                ]
+            );
+        }
         assert_eq!(ABOUT_ID, "open_about");
 
-        let mac = menu_layout_for_platform(&[], &[], true);
+        let mac = menu_layout_for_platform(&[], &[], "macos");
         let mac_help = mac.iter().find(|s| s.title == "Help").unwrap();
         assert!(
             !mac_help
