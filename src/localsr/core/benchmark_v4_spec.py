@@ -51,8 +51,8 @@ DEVICE_TYPES = frozenset({"cpu"}) | GPU_DEVICE_TYPES | NPU_DEVICE_TYPES
 
 # PSNR of a device's 8-bit output against the CPU's, on s1 and on s2. Measured on the M1 Pro
 # with these workloads: MPS FP32 93-102 dB, Neural Engine (FP16) 61 dB. The floors are those
-# of the engine's own gates on 21 Dec 2026 (ONNX GPU 50 dB, NPUs and Core ML 45 dB), now one
-# rule per bucket and no longer read from the live gates.
+# of the engine's own gates in 0.8.0 (ONNX GPU 50 dB, NPUs and Core ML 45 dB), now one rule
+# per bucket and no longer read from the live gates.
 PSNR_FLOOR_DB = {"gpu": 50.0, "npu": 45.0}
 
 # Timing rules.
