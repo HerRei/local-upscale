@@ -506,3 +506,254 @@ def test_the_engine_names_its_video_delivery_features():
     for name in ("video_high_depth_sdr", "video_sequence_output", "video_sequence_input"):
         assert name in features
     assert len(features) == len(set(features))
+
+
+def _write_flac_audio_mkv(path, *, tracks: int = 2, duration_seconds: float = 1.2) -> None:
+    rate = 48000
+    chunk = 1024
+    total_samples = int(rate * duration_seconds)
+    with av.open(str(path), mode="w", format="matroska") as container:
+        streams = []
+        for idx in range(tracks):
+            layout = "mono" if idx == 0 else "stereo"
+            stream = container.add_stream("flac", rate=rate)
+            stream.layout = layout
+            streams.append((stream, 1 if layout == "mono" else 2, 440.0 * (idx + 1)))
+        for start in range(0, total_samples, chunk):
+            count = min(chunk, total_samples - start)
+            t = (np.arange(start, start + count, dtype=np.float32)) / rate
+            for stream, channels, freq in streams:
+                wave = (0.2 * np.sin(2 * np.pi * freq * t) * 32767).astype(np.int16)
+                samples = wave[None, :] if channels == 1 else np.repeat(wave[None, :], 2, axis=0)
+                frame = av.AudioFrame.from_ndarray(
+                    samples,
+                    format="s16p" if channels > 1 else "s16",
+                    layout="mono" if channels == 1 else "stereo",
+                )
+                frame.sample_rate = rate
+                frame.pts = start
+                frame.time_base = Fraction(1, rate)
+                for packet in stream.encode(frame):
+                    container.mux(packet)
+        for stream, _, _ in streams:
+            for packet in stream.encode():
+                container.mux(packet)
+
+
+def _write_video_with_index1_srt_mkv(path, *, duration_seconds: float = 1.2) -> None:
+    import io
+
+    srt = (
+        b"1\n00:00:00,000 --> 00:00:00,450\nHello index 1\n\n"
+        b"2\n00:00:00,600 --> 00:00:01,000\nSecond cue\n"
+    )
+    fps = 10
+    frame_count = int(round(duration_seconds * fps))
+    with (
+        av.open(io.BytesIO(srt), format="srt") as sub_in,
+        av.open(str(path), mode="w", format="matroska") as out,
+    ):
+        v_stream = out.add_stream("libvpx-vp9", rate=fps)
+        v_stream.width = v_stream.height = 64
+        v_stream.pix_fmt = "yuv420p"
+        s_in = sub_in.streams.subtitles[0]
+        s_out = out.add_stream_from_template(s_in)
+        s_out.metadata["language"] = "eng"
+        a_stream = out.add_stream("libopus", rate=48000)
+        a_stream.layout = "mono"
+        for idx in range(frame_count):
+            frame = av.VideoFrame.from_ndarray(
+                np.full((64, 64, 3), (idx * 20) % 255, dtype=np.uint8), format="rgb24"
+            )
+            frame.pts = idx
+            for packet in v_stream.encode(frame):
+                out.mux(packet)
+        for packet in v_stream.encode():
+            out.mux(packet)
+        for packet in sub_in.demux(s_in):
+            if packet.pts is not None or packet.dts is not None:
+                packet.stream = s_out
+                out.mux(packet)
+        samples = np.zeros((1, int(48000 * duration_seconds)), dtype=np.float32)
+        for start in range(0, samples.shape[1], 960):
+            af = av.AudioFrame.from_ndarray(
+                samples[:, start : start + 960], format="flt", layout="mono"
+            )
+            af.sample_rate = 48000
+            af.pts = start
+            af.time_base = Fraction(1, 48000)
+            for packet in a_stream.encode(af):
+                out.mux(packet)
+        for packet in a_stream.encode():
+            out.mux(packet)
+
+
+def _decode_subtitle_dialogues(path) -> list[tuple[float, str]]:
+    with av.open(str(path)) as container:
+        sub = container.streams.subtitles[0]
+        results = []
+        for packet in container.demux(sub):
+            if packet.pts is None and packet.dts is None:
+                continue
+            pts_sec = float(packet.pts * packet.time_base) if packet.pts is not None else 0.0
+            for item in packet.decode():
+                dialogue = getattr(item, "dialogue", b"")
+                if dialogue:
+                    results.append((pts_sec, dialogue.decode("utf-8", errors="ignore")))
+        return results
+
+
+def test_cleaned_audio_and_subtitle_index_collision_remux(tmp_path):
+    """ENG-06 & ENG-12: two cleaned FLAC tracks colliding with subtitle index 1 across
+    streamed MP4/MOV and bundled MP4/MKV exports."""
+    from localsr.core.media_bridge import MediaBridge
+    from localsr.core.video_io import TimedVideoFrame
+
+    original = tmp_path / "original.mkv"
+    cleaned = tmp_path / "cleaned_audio.mkv"
+    _write_video_with_index1_srt_mkv(original)
+    _write_flac_audio_mkv(cleaned, tracks=2)
+
+    with av.open(str(original)) as orig_c, av.open(str(cleaned)) as clean_c:
+        assert [s.index for s in orig_c.streams.subtitles] == [1]
+        assert [s.index for s in clean_c.streams.audio] == [0, 1]
+        assert [s.codec_context.name for s in clean_c.streams.audio] == ["flac", "flac"]
+
+    class StubSystem:
+        def encoder_for(self, codec, *, container="mp4", **_kw):
+            if (codec, container) in {("hevc", "mp4"), ("hevc", "mov")}:
+                return "stub"
+            raise RuntimeError(f"unsupported {(codec, container)}")
+
+        def encode_frames(self, frames, final, *, container, audio=None, **_kw):
+            assert audio is None
+            items = list(frames)
+            with av.open(str(final), mode="w", format="mov" if container == "mov" else "mp4") as c:
+                stream = c.add_stream("mpeg4", rate=10)
+                stream.width = stream.height = 64
+                stream.pix_fmt = "yuv420p"
+                origin = items[0].timestamp
+                for item in items:
+                    vf = av.VideoFrame.from_ndarray(item.rgb, format="rgb24")
+                    vf.pts = int(round((item.timestamp - origin) * 10))
+                    vf.time_base = Fraction(1, 10)
+                    for pkt in stream.encode(vf):
+                        c.mux(pkt)
+                for pkt in stream.encode():
+                    c.mux(pkt)
+            return len(items)
+
+    def make_frames(start_index: int = 0, count: int = 12):
+        rgb = np.full((64, 64, 3), 80, dtype=np.uint8)
+        return [
+            TimedVideoFrame(i, rgb, Fraction(start_index + i, 10), Fraction(1, 10), Fraction(1, 10))
+            for i in range(count)
+        ]
+
+    bridge = MediaBridge(system=StubSystem())
+
+    # 1. Streamed system MP4 with keep_partial=True and reencode_audio=True:
+    #    must forward reencode_audio (Opus, not raw FLAC), convert index-1 SRT to mov_text,
+    #    and keep exactly the 2 cleaned tracks without duplicates.
+    streamed_mp4 = tmp_path / "streamed.mp4"
+    encode_video(
+        iter(make_frames()),
+        str(streamed_mp4),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format="mp4",
+        audio_source=str(cleaned),
+        subtitle_source=str(original),
+        reencode_audio=True,
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        keep_partial=True,
+    )
+    with av.open(str(streamed_mp4)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == ["opus", "opus"]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name == "mov_text"
+        assert out.streams.subtitles[0].metadata.get("language") == "eng"
+    assert [text for _, text in _decode_subtitle_dialogues(streamed_mp4)] == [
+        "Hello index 1",
+        "Second cue",
+    ]
+
+    # 2. Streamed system MOV with keep_partial=True and reencode_audio=True:
+    #    MOV destination policy converts cleaned FLAC to pcm_s16le and SRT to mov_text.
+    streamed_mov = tmp_path / "streamed.mov"
+    encode_video(
+        iter(make_frames()),
+        str(streamed_mov),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format="mov",
+        audio_source=str(cleaned),
+        subtitle_source=str(original),
+        reencode_audio=True,
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        keep_partial=True,
+    )
+    with av.open(str(streamed_mov)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == ["pcm_s16le", "pcm_s16le"]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name == "mov_text"
+    assert [text for _, text in _decode_subtitle_dialogues(streamed_mov)] == [
+        "Hello index 1",
+        "Second cue",
+    ]
+
+    # 3. Bundled trimmed MP4 (starting at 0.5s): verifies collision fix AND trim alignment.
+    trimmed_mp4 = tmp_path / "trimmed.mp4"
+    encode_video(
+        iter(make_frames(start_index=5, count=7)),
+        str(trimmed_mp4),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="vp9",
+        container_format="mp4",
+        audio_source=str(cleaned),
+        subtitle_source=str(original),
+        reencode_audio=True,
+    )
+    with av.open(str(trimmed_mp4)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == ["opus", "opus"]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name == "mov_text"
+    trimmed_cues = _decode_subtitle_dialogues(trimmed_mp4)
+    assert [text for _, text in trimmed_cues] == ["Second cue"]
+    assert abs(trimmed_cues[0][0] - 0.1) < 0.05
+
+    # 4. Bundled MKV with reencode_audio=True: MKV keeps both cleaned FLAC tracks losslessly
+    #    and preserves the subtitle stream without duplicates.
+    bundled_mkv = tmp_path / "bundled.mkv"
+    encode_video(
+        iter(make_frames()),
+        str(bundled_mkv),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="vp9",
+        container_format="mkv",
+        audio_source=str(cleaned),
+        subtitle_source=str(original),
+        reencode_audio=True,
+    )
+    with av.open(str(bundled_mkv)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == ["flac", "flac"]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name in {"srt", "subrip"}
+    assert [text for _, text in _decode_subtitle_dialogues(bundled_mkv)] == [
+        "Hello index 1",
+        "Second cue",
+    ]
