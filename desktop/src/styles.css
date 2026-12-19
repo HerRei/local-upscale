@@ -3045,6 +3045,9 @@ select:focus-visible {
   scrollbar-gutter: stable;
   container-type: scroll-state;
   padding: 0 var(--space-6);
+  /* A control that Tab scrolls to clears the 14 px fades below, with its 3 px focus ring
+     (GUI round 2, #27). */
+  scroll-padding-block: 18px;
 }
 .inspector-scroll:focus-visible {
   outline: 2px solid var(--focus);
