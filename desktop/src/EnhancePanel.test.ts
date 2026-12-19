@@ -412,6 +412,36 @@ describe('EnhancePanel', () => {
     expect(within(upscale).queryByRole('button', { name: /this frame/ })).toBeNull();
   });
 
+  it('an unreadable file has no input-to-output size in the Upscale heading (GUI round 2, #26)', () => {
+    const { view } = makeView();
+    const panel = (selectedMedia: MediaItem) => ({
+      props: {
+        view: { ...view, selectedMedia },
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    const heading = () =>
+      screen.getByRole('region', { name: 'Upscale' }).querySelector('.panel-head-value');
+    render(
+      EnhancePanel,
+      panel({
+        ...view.selectedMedia!,
+        probe_status: 'failed',
+        probe_error_code: 'video_as_image',
+        error: 'Could not decode TIFF header.',
+      }),
+    );
+    expect(heading()).toBeNull();
+    cleanup();
+    // A readable photo keeps its sizes.
+    render(EnhancePanel, panel(view.selectedMedia!));
+    expect(heading()?.textContent?.trim()).toBe('1600×1067 → 6400 × 4268');
+  });
+
   it('Edit is disabled for a video and says why; a photo has no such title (GUI round 2, #8)', () => {
     const video = makeView({}, { task: 'video', content: 'photo' });
     const clip: MediaItem = {

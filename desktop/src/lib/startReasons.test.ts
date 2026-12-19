@@ -321,6 +321,33 @@ cases('first unready medium', reasons.unreadyMedia, { media: readyItems }, [
 cases('preparing note', reasons.preparingNote, { media: pending }, [
   ['asks to wait for a pending probe', {}, preview],
   ['reports a failed probe', { media: unreadable }, failedPreview],
+  // GUI round 2, #26: a coded failure uses the viewer's plain sentence, not the raw error.
+  [
+    'a coded probe failure uses the plain sentence (video as image)',
+    {
+      media: {
+        ...unreadable,
+        error: 'Could not decode TIFF header.',
+        probe_error_code: 'video_as_image',
+      },
+    },
+    "photo.png is a video with a picture's ending. Rename it to .mp4 or .mov and add it again.",
+  ],
+  [
+    'a coded probe failure uses the plain sentence (no video)',
+    { media: { ...unreadable, error: 'no streams', probe_error_code: 'no_video' } },
+    'photo.png has no picture, only sound.',
+  ],
+  [
+    'an unknown code keeps the name and the host error',
+    { media: { ...unreadable, probe_error_code: 'something_new' } },
+    failedPreview,
+  ],
+  [
+    'a pending item with a stale code still asks to wait',
+    { media: { ...pending, probe_error_code: 'video_as_image' } },
+    preview,
+  ],
 ]);
 
 cases(

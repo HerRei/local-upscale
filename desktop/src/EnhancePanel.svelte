@@ -1521,6 +1521,8 @@
   }
 
   $: upscaleDimsText = (() => {
+    // An unreadable file has no sizes to show, whatever the host kept (GUI round 2, #26).
+    if (selectedMedia?.probe_status === 'failed') return '';
     const out = sizeResult
       ? `${usingTemporalVideo ? outputDimensions.split(' · ')[0] : sizeResult}${
           outputFps !== null && outputFps !== fps ? ` · ${Number(outputFps.toFixed(3))} fps` : ''
