@@ -1,20 +1,71 @@
 import { paintedSteps } from './fixRows';
 import { formatNumber, translate, type Translator } from './i18n';
+import { effectiveSettings } from './ownSettings';
 import { activeStepStages } from './plan';
 import { plainError } from './plainError';
 import { stepLabel, type StepNameSettings } from './jobSteps';
 import { queueModelState } from './queue-timing';
+import { deriveStartFlags } from './startInput';
+import type { StepDefinition } from './steps';
 import { timeText } from './timeText';
-import type { JobRecord, JobStep, MediaItem, UiSettings } from './types';
+import type { CatalogVideoModel, JobRecord, JobStep, MediaItem, UiSettings } from './types';
+import { hidesVideoSteps } from './videoEngines';
 
 export const photoRuns = (
   media: MediaItem,
   paintOnly: boolean,
   currentSettings: Pick<UiSettings, 'task' | 'step_stages'>,
   temporalVideo: boolean,
+  steps?: readonly StepDefinition[],
 ): boolean =>
   !paintOnly ||
-  activeStepStages(currentSettings, temporalVideo, undefined, paintedSteps(media)).length > 0;
+  activeStepStages(currentSettings, temporalVideo, steps, paintedSteps(media)).length > 0;
+
+export interface MediaRunOptions {
+  /** Whether frame interpolation is supported by the active engine. */
+  interpolationSupported?: boolean;
+  /** Available catalog video models, used to resolve `keeps_steps` on temporal engines. */
+  videoModels?: readonly Pick<CatalogVideoModel, 'model_id' | 'keeps_steps'>[];
+  /** Custom step registry (tests). */
+  steps?: readonly StepDefinition[];
+}
+
+/**
+ * Whether `media` is eligible to run under its own effective settings (`effectiveSettings(shared, media)`),
+ * evaluating paint-only and temporal-video exclusions per row rather than from the selected item.
+ */
+export function mediaRuns(
+  media: MediaItem,
+  sharedSettings: UiSettings,
+  options?: MediaRunOptions,
+): boolean {
+  const itemSettings = effectiveSettings(sharedSettings, media);
+  const { usingTemporalVideo, noRestoreModel, audioDisabled } = deriveStartFlags(
+    itemSettings,
+    media.has_audio !== false,
+  );
+  const videoModel = options?.videoModels?.find(
+    (model) => model.model_id === itemSettings.selected_video_model_id,
+  );
+  const temporalHidesSteps = hidesVideoSteps(usingTemporalVideo, videoModel);
+  const preservingHdr =
+    itemSettings.task === 'video' &&
+    itemSettings.video_hdr_mode === 'preserve' &&
+    !temporalHidesSteps &&
+    Boolean(media.hdr_format);
+  const hasVideoOnlyWork =
+    itemSettings.task === 'video' &&
+    ((Boolean(itemSettings.deflicker) && !preservingHdr) ||
+      ((itemSettings.video_interpolation ?? 'off') !== 'off' &&
+        (options?.interpolationSupported ?? true)) ||
+      (Boolean(itemSettings.video_clean_audio) && !audioDisabled));
+  const paintOnly =
+    noRestoreModel &&
+    !hasVideoOnlyWork &&
+    activeStepStages(itemSettings, temporalHidesSteps, options?.steps, []).length === 0 &&
+    activeStepStages(itemSettings, temporalHidesSteps, options?.steps).length > 0;
+  return photoRuns(media, paintOnly, itemSettings, temporalHidesSteps, options?.steps);
+}
 
 /** How long after the user last used the list it keeps its scroll position. */
 export const FOLLOW_IDLE_MS = 10_000;

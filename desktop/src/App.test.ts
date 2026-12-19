@@ -27781,3 +27781,134 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     );
   });
 });
+
+describe('per-photo paint-only batch eligibility', () => {
+  function mixedPaintOnlyBatch(selectedId: 'a' | 'b' | 'c'): AppSnapshot {
+    const a: MediaItem = {
+      ...image('a', selectedId === 'a'),
+      repair_marks: 2,
+      repair_rev: 1,
+    };
+    const b: MediaItem = {
+      ...image('b', selectedId === 'b'),
+      own_settings: {
+        quality: 'quick',
+        content: 'photo',
+        fixes: ['noise'],
+        preset_pins: {},
+        selected_model_id: 'denoise_realplksr_1x',
+        selected_video_model_id: 'frame_by_frame',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        step_stages: [],
+        output_scale: 1,
+        target_size: null,
+      },
+    };
+    const c: MediaItem = {
+      ...image('c', selectedId === 'c'),
+    };
+    const state = readySnapshot([a, b, c]);
+    state.engine!.features.push('image_repair', 'stage_params_and_masks');
+    Object.assign(state.settings, {
+      task: 'denoise',
+      output_scale: 1,
+      selected_model_id: '',
+      fixes: [],
+      fix_stages: [],
+      step_stages: [{ step: 'repair' }],
+    });
+    return state;
+  }
+
+  it.each(['a', 'b', 'c'] as const)(
+    'Restore all submits painted Repair A and unpainted independent Noise B and excludes unpainted Repair-only C when %s is selected',
+    async (selectedId) => {
+      const state = mixedPaintOnlyBatch(selectedId);
+      const user = await mountWith(state);
+      keepSavedSettings(state);
+
+      const allBtn = (await screen.findByRole('button', {
+        name: 'Restore all 2',
+      })) as HTMLButtonElement;
+      expect(allBtn.disabled).toBe(false);
+      const oneBtn = screen.getByRole('button', {
+        name: 'Restore this one',
+      }) as HTMLButtonElement;
+      expect(oneBtn.disabled).toBe(selectedId === 'c');
+
+      await user.click(allBtn);
+      await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+      expect(api.startJobs.mock.calls[0][0].media_ids).toEqual(['a', 'b']);
+    },
+  );
+
+  it('Add sends the added photo effective settings rather than the selected photo own settings', async () => {
+    const state = mixedPaintOnlyBatch('b');
+    state.runtime.active_job_id = 'job-b';
+    state.jobs = [
+      {
+        id: 'job-b',
+        media_id: 'b',
+        media_name: 'b.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 25,
+        output_path: '',
+        error: '',
+        created_at: 1000,
+      },
+    ];
+    const user = await mountWith(state);
+    keepSavedSettings(state);
+
+    const addBtn = (await screen.findByRole('button', {
+      name: 'Add 1 to queue',
+    })) as HTMLButtonElement;
+    expect(addBtn.disabled).toBe(false);
+
+    await user.click(addBtn);
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs.mock.calls[0][0]).toMatchObject({
+      media_ids: ['a'],
+      append: true,
+      model_id: '',
+      fix_stages: [],
+      step_stages: [{ step: 'repair' }],
+    });
+  });
+
+  it.each(['a', 'b', 'c'] as const)(
+    'Add during a run offers unpainted independent Noise B and excludes unpainted Repair-only C when %s is selected',
+    async (selectedId) => {
+      const state = mixedPaintOnlyBatch(selectedId);
+      state.runtime.active_job_id = 'job-a';
+      state.jobs = [
+        {
+          id: 'job-a',
+          media_id: 'a',
+          media_name: 'a.png',
+          media_kind: 'image',
+          status: 'running',
+          progress: 25,
+          output_path: '',
+          error: '',
+          created_at: 1000,
+        },
+      ];
+      const user = await mountWith(state);
+      keepSavedSettings(state);
+
+      const expectedLabel = selectedId === 'b' ? 'Add to queue' : 'Add 1 to queue';
+      const addBtn = (await screen.findByRole('button', {
+        name: expectedLabel,
+      })) as HTMLButtonElement;
+      expect(addBtn.disabled).toBe(false);
+      expect(screen.queryByRole('button', { name: 'Add 2 to queue' })).toBeNull();
+
+      await user.click(addBtn);
+      await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+      expect(api.startJobs.mock.calls[0][0].media_ids).toEqual(['b']);
+      expect(api.startJobs.mock.calls[0][0].append).toBe(true);
+    },
+  );
+});

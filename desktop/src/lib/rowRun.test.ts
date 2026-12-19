@@ -5,13 +5,16 @@ import {
   formatTook,
   keepSameRows,
   liveQueueRow,
+  mediaRuns,
   plainFailureReason,
   photoRuns,
   queueRowStates,
   rowRun,
   waitingOrder,
 } from './rowRun';
-import type { JobRecord, JobStep, MediaItem, UiSettings } from './types';
+import { demoSnapshot } from './demo';
+import { STEPS, type StepDefinition } from './steps';
+import type { EnhanceSettings, JobRecord, JobStep, MediaItem, UiSettings } from './types';
 
 const job = (id: string, media: string, extra: Partial<JobRecord> = {}): JobRecord => ({
   id,
@@ -432,6 +435,215 @@ it('runs paint-only work for photos with marks for an enabled step', () => {
   expect(photoRuns(photo, true, settings, false)).toBe(false);
   expect(photoRuns({ ...photo, repair_marks: 1 }, true, settings, false)).toBe(false);
   expect(photoRuns({ ...photo, remove_marks: 1 }, true, settings, false)).toBe(true);
+});
+
+describe('mediaRuns', () => {
+  const basePhoto = (id: string, extra: Partial<MediaItem> = {}): MediaItem => ({
+    id,
+    path: `/${id}.png`,
+    name: `${id}.png`,
+    kind: 'image',
+    width: 1000,
+    height: 800,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: '',
+    probe_status: 'ready',
+    error: '',
+    selected: false,
+    ...extra,
+  });
+
+  const baseVideo = (id: string, extra: Partial<MediaItem> = {}): MediaItem => ({
+    ...basePhoto(id, extra),
+    path: `/${id}.mp4`,
+    name: `${id}.mp4`,
+    kind: 'video',
+    frame_count: 60,
+    fps: 30,
+    duration_seconds: 2,
+    has_audio: true,
+    ...extra,
+  });
+
+  const ownBase: EnhanceSettings = {
+    quality: 'quick',
+    content: 'photo',
+    fixes: [],
+    preset_pins: {},
+    selected_model_id: '',
+    selected_video_model_id: 'frame_by_frame',
+    fix_stages: [],
+    step_stages: [],
+    output_scale: 1,
+    target_size: null,
+  };
+
+  const restoreSettings = (overrides: Partial<UiSettings> = {}): UiSettings => ({
+    ...demoSnapshot().settings,
+    task: 'denoise',
+    output_scale: 1,
+    selected_model_id: '',
+    fixes: [],
+    fix_stages: [],
+    step_stages: [{ step: 'repair' }],
+    ...overrides,
+  });
+
+  it('evaluates paint-only eligibility from each photo effective settings', () => {
+    const sharedRepairOnly = restoreSettings();
+    const paintedRepair = basePhoto('a', { repair_marks: 2, repair_rev: 1 });
+    const unpaintedOwnNoise = basePhoto('b', {
+      own_settings: {
+        ...ownBase,
+        fixes: ['noise'],
+        selected_model_id: 'denoise_realplksr_1x',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      },
+    });
+    const unpaintedRepairOnly = basePhoto('c');
+    const wrongPaintOnly = basePhoto('d', { remove_marks: 2, remove_rev: 1 });
+    const ownNonMaskStep = basePhoto('e', {
+      own_settings: {
+        ...ownBase,
+        step_stages: [{ step: 'remove_bg', model_id: 'birefnet_lite' }],
+      },
+    });
+    const ownCustomModel = basePhoto('f', {
+      own_settings: {
+        ...ownBase,
+        selected_model_id: '__custom__',
+      },
+    });
+
+    expect(mediaRuns(paintedRepair, sharedRepairOnly)).toBe(true);
+    expect(mediaRuns(unpaintedOwnNoise, sharedRepairOnly)).toBe(true);
+    expect(mediaRuns(unpaintedRepairOnly, sharedRepairOnly)).toBe(false);
+    expect(mediaRuns(wrongPaintOnly, sharedRepairOnly)).toBe(false);
+    expect(mediaRuns(ownNonMaskStep, sharedRepairOnly)).toBe(true);
+    expect(mediaRuns(ownCustomModel, sharedRepairOnly)).toBe(true);
+  });
+
+  it('excludes unpainted independent paint-only photos even when shared settings have Noise', () => {
+    const sharedNoise = restoreSettings({
+      fixes: ['noise'],
+      selected_model_id: 'denoise_realplksr_1x',
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      step_stages: [],
+    });
+    const sharedNoisePhoto = basePhoto('shared');
+    const unpaintedOwnRepair = basePhoto('unpainted-own', {
+      own_settings: { ...ownBase, step_stages: [{ step: 'repair' }] },
+    });
+    const paintedOwnRepair = basePhoto('painted-own', {
+      repair_marks: 1,
+      repair_rev: 1,
+      own_settings: { ...ownBase, step_stages: [{ step: 'repair' }] },
+    });
+
+    expect(mediaRuns(sharedNoisePhoto, sharedNoise)).toBe(true);
+    expect(mediaRuns(unpaintedOwnRepair, sharedNoise)).toBe(false);
+    expect(mediaRuns(paintedOwnRepair, sharedNoise)).toBe(true);
+  });
+
+  it('keeps upscale photos runnable even when a paint-only step is ticked without marks', () => {
+    const upscaleWithRepair = restoreSettings({
+      task: 'upscale',
+      output_scale: 2,
+      selected_model_id: 'span_photo_x4',
+      step_stages: [{ step: 'repair' }],
+    });
+    expect(mediaRuns(basePhoto('unpainted'), upscaleWithRepair)).toBe(true);
+  });
+
+  it('preserves temporal-video and video-only work rules per row', () => {
+    const videoRepairStep: StepDefinition = {
+      ...STEPS.find((step) => step.id === 'repair')!,
+      media: ['image', 'video'],
+    };
+    const stepsWithVideoRepair = STEPS.map((step) =>
+      step.id === 'repair' ? videoRepairStep : step,
+    );
+
+    const temporalUpscale = restoreSettings({
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'seedvr2_3b',
+      step_stages: [{ step: 'repair' }],
+    });
+    expect(mediaRuns(baseVideo('v1'), temporalUpscale, { steps: stepsWithVideoRepair })).toBe(true);
+    expect(
+      photoRuns(
+        baseVideo('v1-painted', { repair_marks: 1, repair_rev: 1 }),
+        true,
+        { task: 'video', step_stages: [{ step: 'repair' }] },
+        true,
+        stepsWithVideoRepair,
+      ),
+    ).toBe(false);
+    expect(
+      photoRuns(
+        baseVideo('v1-painted', { repair_marks: 1, repair_rev: 1 }),
+        true,
+        { task: 'video', step_stages: [{ step: 'repair' }] },
+        false,
+        stepsWithVideoRepair,
+      ),
+    ).toBe(true);
+
+    const videoRestorePaintOnly = restoreSettings({
+      task: 'video',
+      video_task: 'denoise',
+      selected_video_model_id: 'frame_by_frame',
+      step_stages: [{ step: 'repair' }],
+    });
+    expect(
+      mediaRuns(baseVideo('v-empty'), videoRestorePaintOnly, { steps: stepsWithVideoRepair }),
+    ).toBe(false);
+    expect(
+      mediaRuns(
+        baseVideo('v-audio', { has_audio: true }),
+        { ...videoRestorePaintOnly, video_clean_audio: true },
+        { steps: stepsWithVideoRepair },
+      ),
+    ).toBe(true);
+    expect(
+      mediaRuns(
+        baseVideo('v-muted', { has_audio: false }),
+        { ...videoRestorePaintOnly, video_clean_audio: true },
+        { steps: stepsWithVideoRepair },
+      ),
+    ).toBe(false);
+    expect(
+      mediaRuns(
+        baseVideo('v-hdr', { hdr_format: 'PQ' }),
+        { ...videoRestorePaintOnly, deflicker: true, video_hdr_mode: 'preserve' },
+        { steps: stepsWithVideoRepair },
+      ),
+    ).toBe(false);
+    expect(
+      mediaRuns(
+        baseVideo('v-sdr'),
+        { ...videoRestorePaintOnly, deflicker: true, video_hdr_mode: 'preserve' },
+        { steps: stepsWithVideoRepair },
+      ),
+    ).toBe(true);
+    expect(
+      mediaRuns(
+        baseVideo('v-interp'),
+        { ...videoRestorePaintOnly, video_interpolation: 'x2' },
+        { interpolationSupported: false, steps: stepsWithVideoRepair },
+      ),
+    ).toBe(false);
+    expect(
+      mediaRuns(
+        baseVideo('v-interp'),
+        { ...videoRestorePaintOnly, video_interpolation: 'x2' },
+        { interpolationSupported: true, steps: stepsWithVideoRepair },
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('waitingOrder', () => {
