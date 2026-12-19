@@ -187,6 +187,57 @@ test.describe('keyboard navigation', () => {
   });
 });
 
+// GUI round 2, #27: the Enhance panel fades its top and bottom 14 px while it can scroll that
+// way. A control Tab focuses, with its 3 px ring, must land clear of the fade, not under it.
+test.describe('keyboard focus in the Enhance panel', () => {
+  test('a control focused by Tab or Shift+Tab clears the panel fades', async ({
+    page,
+    browserName,
+  }) => {
+    await openApp(page, dusty);
+    await showPane(page, 'enhance');
+    for (const name of ['Noise', 'Blur', 'JPEG artifacts']) {
+      const box = page.getByRole('checkbox', { name, exact: true });
+      if (await box.count()) await box.check();
+    }
+    const key = tabKey(browserName);
+    await page.locator('.inspector-scroll').focus();
+    const misses: string[] = [];
+    let seen = 0;
+    const check = async (step: string) => {
+      const found = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('.inspector-scroll')!;
+        const el = document.activeElement as HTMLElement | null;
+        if (!el || el === scroller || !scroller.contains(el)) return null;
+        const box = el.getBoundingClientRect();
+        const port = scroller.getBoundingClientRect();
+        const ring = 3;
+        const fade = 14;
+        const fadeTop = scroller.scrollTop > 0;
+        const fadeEnd = scroller.scrollTop < scroller.scrollHeight - scroller.clientHeight - 1;
+        return {
+          name: `${el.tagName} ${el.getAttribute('aria-label') ?? el.textContent?.trim().slice(0, 30)}`,
+          top: !fadeTop || box.top - ring >= port.top + fade - 0.5,
+          bottom: !fadeEnd || box.bottom + ring <= port.bottom - fade + 0.5,
+        };
+      });
+      if (!found) return;
+      seen += 1;
+      if (!found.top || !found.bottom) misses.push(`${step}: ${found.name}`);
+    };
+    for (let stop = 1; stop <= 45; stop++) {
+      await page.keyboard.press(key);
+      await check(`Tab ${stop}`);
+    }
+    for (let stop = 1; stop <= 45; stop++) {
+      await page.keyboard.press(`Shift+${key}`);
+      await check(`Shift+Tab ${stop}`);
+    }
+    expect(seen).toBeGreaterThan(20);
+    expect(misses).toEqual([]);
+  });
+});
+
 test.describe('keyboard navigation, the preview on the photo', () => {
   test('Tab goes from the head button through the bar in reading order, each stop with a focus ring', async ({
     page,

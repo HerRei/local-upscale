@@ -381,6 +381,100 @@ describe('EnhancePanel', () => {
     expect(screen.queryByText('Locked while running')).toBeNull();
   });
 
+  it('a video says Try others on this frame, a photo on this photo (GUI round 2, #7)', () => {
+    const video = makeView({}, { task: 'video', content: 'photo' });
+    const clip: MediaItem = {
+      ...video.view.selectedMedia!,
+      kind: 'video',
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+    };
+    const panel = (view: EnhancePanelView) => ({
+      props: {
+        view,
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    render(EnhancePanel, panel({ ...video.view, selectedMedia: clip }));
+    let upscale = screen.getByRole('region', { name: 'Upscale' });
+    expect(within(upscale).getByRole('button', { name: 'Try others on this frame' })).toBeTruthy();
+    expect(within(upscale).queryByRole('button', { name: /this photo/ })).toBeNull();
+
+    cleanup();
+    render(EnhancePanel, panel(makeView().view));
+    upscale = screen.getByRole('region', { name: 'Upscale' });
+    expect(within(upscale).getByRole('button', { name: 'Try others on this photo' })).toBeTruthy();
+    expect(within(upscale).queryByRole('button', { name: /this frame/ })).toBeNull();
+  });
+
+  it('an unreadable file has no input-to-output size in the Upscale heading (GUI round 2, #26)', () => {
+    const { view } = makeView();
+    const panel = (selectedMedia: MediaItem) => ({
+      props: {
+        view: { ...view, selectedMedia },
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    const heading = () =>
+      screen.getByRole('region', { name: 'Upscale' }).querySelector('.panel-head-value');
+    render(
+      EnhancePanel,
+      panel({
+        ...view.selectedMedia!,
+        probe_status: 'failed',
+        probe_error_code: 'video_as_image',
+        error: 'Could not decode TIFF header.',
+      }),
+    );
+    expect(heading()).toBeNull();
+    cleanup();
+    // A readable photo keeps its sizes.
+    render(EnhancePanel, panel(view.selectedMedia!));
+    expect(heading()?.textContent?.trim()).toBe('1600×1067 → 6400 × 4268');
+  });
+
+  it('Edit is disabled for a video and says why; a photo has no such title (GUI round 2, #8)', () => {
+    const video = makeView({}, { task: 'video', content: 'photo' });
+    const clip: MediaItem = {
+      ...video.view.selectedMedia!,
+      kind: 'video',
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+    };
+    const panel = (view: EnhancePanelView) => ({
+      props: {
+        view,
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    const editRadio = () =>
+      within(screen.getByRole('radiogroup', { name: 'Task' })).getByRole('radio', {
+        name: 'Edit',
+      }) as HTMLButtonElement;
+    render(EnhancePanel, panel({ ...video.view, selectedMedia: clip }));
+    expect(editRadio().disabled).toBe(true);
+    expect(editRadio().title).toBe('Edit is for photos.');
+
+    cleanup();
+    render(EnhancePanel, panel(makeView().view));
+    expect(editRadio().disabled).toBe(false);
+    expect(editRadio().hasAttribute('title')).toBe(false);
+  });
+
   it('uses shared ModelPicker at Upscale, keeps "Try others on this photo", and blocks stand-ins by pointer and keyboard', async () => {
     const user = userEvent.setup();
     const { view } = makeView({}, { task: 'upscale', content: 'illustration' });

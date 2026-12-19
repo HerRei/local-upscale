@@ -187,6 +187,17 @@ describe('modelTime', () => {
     // A fix runs at the photo's own size.
     expect(referenceFor({ native_scale: 1 }, { width: 4000, height: 3000 }).megapixels).toBe(12);
   });
+
+  it('a video job is timed for this frame (GUI round 2, #17)', () => {
+    const reference = referenceFor(model('light'), { width: 768, height: 576 }, undefined, 'frame');
+    expect(reference.job).toBe('this frame, 768 × 576');
+    expect(reference.spoken).toBe('this frame');
+    expect(reference.megapixels).toBeCloseTo((768 * 576 * 16) / 1e6);
+    // A photo keeps its words.
+    expect(referenceFor(model('light'), { width: 768, height: 576 }).job).toBe(
+      'this photo, 768 × 576',
+    );
+  });
 });
 
 describe('the words of a time', () => {

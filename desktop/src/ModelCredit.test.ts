@@ -28,7 +28,7 @@ it('credits the author and license with source and terms, without imposing non-c
   expect(note.textContent).toContain('unchanged');
   expect(note.textContent).not.toMatch(/non-commercial|clarification|unverified/);
   await user.click(screen.getByRole('button', { name: 'Model source' }));
-  await user.click(screen.getByRole('button', { name: 'License terms' }));
+  await user.click(screen.getByRole('button', { name: 'Licence terms' }));
   expect(p.openSource).toHaveBeenCalledTimes(1);
   expect(p.openLicense).toHaveBeenCalledTimes(1);
 });

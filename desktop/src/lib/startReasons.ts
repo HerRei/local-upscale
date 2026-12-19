@@ -4,11 +4,12 @@ import { formatBytes } from './format';
 import { cpuHint } from './hardwareRoutes';
 import { translate, type Translator } from './i18n';
 import type { PlanState } from './jobPlanClient';
+import { probeErrorSentence } from './plainError';
 import type { FfmpegPlatform } from './platform';
 import type { AppSnapshot, JobRecord, MediaItem, UiSettings } from './types';
 import { formatEngineStatus } from './workerEvents';
 
-type ProbeMedia = Pick<MediaItem, 'name' | 'probe_status' | 'error'>;
+type ProbeMedia = Pick<MediaItem, 'name' | 'probe_status' | 'error' | 'probe_error_code'>;
 
 const MEMORY_FAILURE =
   /\b(?:out of memory|not enough (?:free )?memory|memory limit|vram|oom|insufficient memory|allocat\w*[^.\n]*memory)\b/i;
@@ -176,10 +177,16 @@ export function unreadyMedia({ media }: { media: readonly MediaItem[] }) {
   return media.find((media) => media.probe_status !== 'ready');
 }
 
+/**
+ * Why Start waits for a file. A failure the host gave a code says the viewer's plain sentence,
+ * so one problem has one text (GUI round 2, #26); other failures keep the name and the error.
+ */
 export function preparingNote({ media }: { media: ProbeMedia }, tr: Translator = translate) {
-  return media.probe_status === 'failed'
-    ? tr('startReasons.preparingFailed', { name: media.name, error: media.error })
-    : tr('startReasons.preparingWait', { name: media.name });
+  if (media.probe_status !== 'failed')
+    return tr('startReasons.preparingWait', { name: media.name });
+  return media.probe_error_code === 'no_video' || media.probe_error_code === 'video_as_image'
+    ? probeErrorSentence(media, tr)
+    : tr('startReasons.preparingFailed', { name: media.name, error: media.error });
 }
 
 export function incompatibleNote(

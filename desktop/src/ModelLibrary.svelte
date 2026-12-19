@@ -1215,14 +1215,26 @@
     systemRamBytes: snapshot.capabilities?.system_ram_total,
   } satisfies HardwareContext;
   $: classicForVideo = group === 'job' && context.task === 'video';
+  // A video job's classic times are for one frame of the selected clip, the one the host times
+  // too (GUI round 2, #17). Before its size is known they use a 1080p frame and say only "per
+  // frame", never a size the clip may not have.
+  $: jobFrame = (() => {
+    const media = classicForVideo ? snapshot.media.find((item) => item.selected) : undefined;
+    return media?.kind === 'video' && media.width > 0 && media.height > 0
+      ? { width: media.width, height: media.height }
+      : undefined;
+  })();
   /** A classic model's time for the job its list is for, with the job. */
   $: timeOf = (model: CatalogModel) => {
-    const videoFrameRef = classicForVideo ? (jobPhoto ?? { width: 1920, height: 1080 }) : undefined;
-    const reference = referenceFor(
-      model,
-      classicForVideo ? videoFrameRef : group === 'job' ? jobPhoto : undefined,
-      $t,
-    );
+    const frameSize = jobFrame ?? jobPhoto;
+    const reference = classicForVideo
+      ? frameSize
+        ? referenceFor(model, frameSize, $t, 'frame')
+        : {
+            ...referenceFor(model, { width: 1920, height: 1080 }, $t, 'frame'),
+            job: $t('modelLibrary.time.perFrame'),
+          }
+      : referenceFor(model, group === 'job' ? jobPhoto : undefined, $t);
     if (hostTimesSupported) {
       const estimate = hostTimes.get(model.model_id) ?? null;
       return { time: undefined, reference, cell: hostCell(estimate, classicForVideo) };
@@ -1741,6 +1753,15 @@
     return { before, after };
   })();
 
+  /** A video's content in the panel's own words; plain video has none. */
+  $: videoContentWord = (content: string | undefined): string =>
+    ({
+      illustration: $t('enhance.panel.content.animation'),
+      film: $t('enhance.stepRows.scan.film'),
+      old_video: $t('enhance.panel.content.oldVideo'),
+      astro: $t('enhance.panel.content.astro'),
+    })[content ?? ''] ?? '';
+
   $: choosingContextTarget = (() => {
     const taskPart =
       context.task === 'video'
@@ -1760,16 +1781,10 @@
           ? $t('benchmark.role.best')
           : $t('modelLibrary.context.custom');
     // A video names its content with the panel's own words; plain video adds nothing to Video.
-    const videoContent: Record<string, string> = {
-      illustration: $t('enhance.panel.content.animation'),
-      film: $t('enhance.stepRows.scan.film'),
-      old_video: $t('enhance.panel.content.oldVideo'),
-      astro: $t('enhance.panel.content.astro'),
-    };
     const contentName = restoring
       ? ''
       : context.task === 'video'
-        ? (videoContent[context.content ?? ''] ?? '')
+        ? videoContentWord(context.content)
         : context.content === 'illustration'
           ? $t('modelLibrary.group.illustration')
           : $t('recipes.media.photo');
@@ -4468,9 +4483,11 @@
                           ? $t('benchmark.role.quick')
                           : $t('benchmark.role.best'),
                       content:
-                        context.content === 'illustration'
-                          ? $t('modelLibrary.group.illustration')
-                          : $t('recipes.media.photo'),
+                        context.task === 'video'
+                          ? videoContentWord(context.content) || $t('recipes.media.video')
+                          : context.content === 'illustration'
+                            ? $t('modelLibrary.group.illustration')
+                            : $t('recipes.media.photo'),
                     })}
                   </button>
                 {/if}

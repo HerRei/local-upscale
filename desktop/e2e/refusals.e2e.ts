@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { answer, hostCalls, refuse } from './fake-host';
-import { webpTooBig, withOutputs } from './fixtures';
+import { ready, webpTooBig, withOutputs } from './fixtures';
 
 // The host refuses a command (an unsupported file, a queue that just became busy). The
 // window says so in a Level 2 status-bar alert with Details on demand instead of an OK-only modal.
@@ -425,4 +425,26 @@ test.describe('inline errors, row badges, and single-file retry fixes (G-2, G-3b
     await expect.poll(async () => (await hostCalls(page, 'retry_job')).length).toBe(1);
     expect((await hostCalls(page, 'retry_job'))[0].args).toEqual({ jobId: 'job-src' });
   });
+});
+
+// GUI round 2, #26: an unreadable file says one thing, in the viewer and in the panel foot,
+// and the Upscale heading shows no size for it.
+test('an unreadable file with a coded failure says the same sentence everywhere', async ({
+  page,
+}) => {
+  await openApp(page, {
+    ...ready,
+    unreadable: { name: 'corrupt_scan.tif', error: 'Could not decode TIFF header.' },
+    probeErrorCode: 'video_as_image',
+  });
+  const sentence =
+    "corrupt_scan.tif is a video with a picture's ending. Rename it to .mp4 or .mov and add it again.";
+  await showPane(page, 'preview');
+  await expect(page.locator('.preview-error')).toContainText(sentence);
+  await showPane(page, 'enhance');
+  await expect(page.locator('.panel-foot')).toContainText(sentence);
+  await expect(page.locator('body')).not.toContainText('Could not decode TIFF header.');
+  await expect(
+    page.getByRole('region', { name: 'Upscale' }).locator('.panel-head-value'),
+  ).toHaveCount(0);
 });

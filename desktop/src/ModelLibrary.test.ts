@@ -77,7 +77,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     const detail = screen.getByLabelText('Model details');
 
     await user.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
-    expect(within(detail).getByText('License')).toBeTruthy();
+    expect(within(detail).getByText('Licence')).toBeTruthy();
     expect(within(detail).getByText('Source')).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
 
@@ -100,7 +100,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
       within(quantisations).getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ }),
     );
     expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
-    expect(within(detail).getByText('License')).toBeTruthy();
+    expect(within(detail).getByText('Licence')).toBeTruthy();
     expect(within(detail).getByText('Source')).toBeTruthy();
     expect(within(detail).getByText('SHA-256 checked before use')).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
@@ -1783,7 +1783,7 @@ describe('Library rows', () => {
       'Memory',
       'Scale',
       'Download',
-      'License',
+      'Licence',
       'Source',
       'Architecture',
       'File',
@@ -2994,6 +2994,55 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
     expect(screen.getByText(/^Choosing for /).textContent?.trim()).toBe(
       'Choosing for Upscale · Best · Photo',
     );
+  });
+
+  it('a video job never says Photo: header, pin button and time card (GUI round 2, #17)', async () => {
+    const user = userEvent.setup();
+    const clip = (snapshot: AppSnapshot) => {
+      timedMac(snapshot);
+      snapshot.media = [
+        {
+          id: 'clip-1',
+          name: 'tape.mp4',
+          path: '/video/tape.mp4',
+          kind: 'video',
+          width: 768,
+          height: 576,
+          fps: 25,
+          frame_count: 250,
+          duration_seconds: 10,
+          probe_status: 'ready',
+          preview_data_url: '',
+          error: '',
+          selected: true,
+          beside_folder: '/video',
+        },
+      ];
+    };
+    const open = async (content: Exclude<ContentKind, 'face'>) => {
+      renderLibrary(
+        clip,
+        { task: 'video', slot: 'primary', quality: 'quick', content },
+        speedsOf(measuredNomos),
+      );
+      await user.click(rowOf(/^RealPLKSR ×4 NomosWebPhoto/));
+      return screen.getByLabelText('Model details');
+    };
+    let detail = await open('photo');
+    expect(screen.getByText(/^Choosing for /).textContent?.trim()).toBe(
+      'Choosing for Video · Quick',
+    );
+    expect(within(detail).getByRole('button', { name: 'Make my Quick · Video' })).toBeTruthy();
+    // The time is per frame, for this clip's own frame size, never a photo's.
+    const timeHere = () =>
+      [...detail.querySelectorAll('.facts > div')]
+        .find((fact) => fact.querySelector('dt')?.textContent === 'Time here')
+        ?.querySelector('dd small')?.textContent ?? '';
+    await waitFor(() => expect(timeHere()).toBe('this frame, 768 × 576'));
+    expect(detail.textContent).not.toMatch(/this photo|· Photo/);
+    cleanup();
+    detail = await open('illustration');
+    expect(within(detail).getByRole('button', { name: 'Make my Quick · Animation' })).toBeTruthy();
   });
 
   it('a model without a picture says so, in the picture’s place', async () => {

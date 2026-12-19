@@ -81,12 +81,13 @@ describe('FixList', () => {
 
   describe('a ticked fix row', () => {
     const noise = { fix: 'noise' as const, model_id: 'denoise_realplksr_1x' };
-    const value = () => screen.getByRole('button', { name: /^RealPLKSR Denoise/ });
+    const value = () => screen.getByRole('button', { name: /^Noise options, RealPLKSR Denoise/ });
 
     it('names its model and nothing after it at Full', () => {
       render(FixList, props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']));
       expect(value().textContent?.trim()).toBe('RealPLKSR Denoise');
       expect(value().getAttribute('title')).toBe('RealPLKSR Denoise');
+      expect(value().getAttribute('aria-label')).toBe('Noise options, RealPLKSR Denoise');
       expect(value().querySelector('.fix-value-strength')).toBeNull();
     });
 
@@ -102,7 +103,16 @@ describe('FixList', () => {
       expect(value().textContent?.trim()).toBe('RealPLKSR Denoise · Light');
       expect(value().getAttribute('title')).toBe('RealPLKSR Denoise · Light');
       expect(value().querySelector('.fix-value-name')?.textContent).toBe('RealPLKSR Denoise');
-      expect(value().querySelector('.fix-value-strength')?.textContent).toBe('· Light');
+      // GUI round 2, #12: the space before the dot is inside the strength part, because a
+      // flex row drops a bare space between its items ("RealPLKSR Denoise· Light").
+      expect(value().querySelector('.fix-value-strength')?.textContent).toBe(' · Light');
+      const split = value().querySelector('.fix-value-split')!;
+      const bareSpaces = [...split.childNodes].filter(
+        (node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim() === '',
+      );
+      expect(bareSpaces).toHaveLength(0);
+      // The spoken name starts with the row, as the other fix values' do.
+      expect(value().getAttribute('aria-label')).toBe('Noise options, RealPLKSR Denoise · Light');
     });
 
     it('a hand-picked fix model shows no dot and keeps its spoken text and the preset name', () => {
@@ -117,11 +127,11 @@ describe('FixList', () => {
         ],
         qualityName: 'Quick',
       });
-      const button = screen.getByRole('button', { name: /^SCUNet Color/ });
+      const button = screen.getByRole('button', { name: /^Noise options, SCUNet Color/ });
       expect(button.querySelector('.pick-mark')).toBeNull();
-      expect(button.querySelector('.visually-hidden')!.textContent).toBe(', chosen by you');
+      expect(button.getAttribute('aria-label')).toBe('Noise options, SCUNet Color, chosen by you');
       expect(button.getAttribute('title')).toBe('Chosen by you. Quick uses RealPLKSR Denoise.');
-      expect(button.textContent?.trim()).toBe('SCUNet Color, chosen by you');
+      expect(button.textContent?.trim()).toBe('SCUNet Color');
     });
 
     it('the Fix tip says a row lets you change its model or strength', async () => {
@@ -150,7 +160,10 @@ describe('FixList', () => {
       render(FixList, view);
       await user.click(
         screen.getByRole('button', {
-          name: model.model_id === noise.model_id ? /^RealPLKSR Denoise/ : /^NAFNet SIDD/,
+          name:
+            model.model_id === noise.model_id
+              ? /^Noise options, RealPLKSR Denoise/
+              : /^Noise options, NAFNet SIDD/,
         }),
       );
       return { user, view };
@@ -209,7 +222,7 @@ describe('FixList', () => {
       const user = userEvent.setup();
       const start = props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']);
       render(FixList, { ...start, presetFixModel: presets, pickFixModel: vi.fn() });
-      screen.getByRole('button', { name: /^RealPLKSR Denoise/ }).focus();
+      screen.getByRole('button', { name: /^Noise options, RealPLKSR Denoise/ }).focus();
       await user.keyboard('{Enter}');
       await waitFor(() => {
         const focused = document.activeElement as HTMLElement | null;
@@ -230,7 +243,7 @@ describe('FixList', () => {
         [],
       );
       render(FixList, { ...start, presetFixModel: presets });
-      await user.click(screen.getByRole('button', { name: /^DDColor/ }));
+      await user.click(screen.getByRole('button', { name: /^Colour options, DDColor/ }));
       expect(screen.queryByRole('menu')).toBeNull();
       expect(screen.getByRole('button', { name: 'Open in the library…' })).toBeTruthy();
       expect(screen.queryByText(/^All \d+ models/)).toBeNull();
@@ -425,6 +438,24 @@ describe('FixList', () => {
       expect(start.paintRemove).toHaveBeenCalledTimes(1);
     });
 
+    it('with nothing painted both Remove objects and Dust & scratches read Paint… (GUI round 2, #11)', () => {
+      render(FixList, {
+        ...props('image', { step_stages: [{ step: 'remove' }, { step: 'repair' }] }, [
+          'image_remove_objects',
+          'image_repair',
+        ]),
+        removeFacts: facts(0),
+        mediaFacts: facts(0),
+        paintRemove: vi.fn(),
+        paintRepair: vi.fn(),
+      });
+      const value = (step: string) =>
+        document.querySelector<HTMLButtonElement>(`.fix-value[data-paints="${step}"]`)!;
+      expect(value('remove').textContent?.trim()).toBe('Paint…');
+      expect(value('repair').textContent?.trim()).toBe('Paint…');
+      expect(value('repair').title).toBe('Paint over the marks on this photo');
+    });
+
     it('the Remove objects and Dust & scratches buttons are closed on the processed photo', () => {
       const closed = {
         ...props('image', { step_stages: [{ step: 'remove' }, { step: 'repair' }] }, [
@@ -491,7 +522,7 @@ describe('FixList', () => {
       ...extra,
     });
     const open = async (user: ReturnType<typeof userEvent.setup>) =>
-      user.click(screen.getByRole('button', { name: /^RealPLKSR Denoise/ }));
+      user.click(screen.getByRole('button', { name: /^Noise options, RealPLKSR Denoise/ }));
 
     it('is absent without the host feature, for a video and for a step that takes no area', async () => {
       const user = userEvent.setup();
@@ -504,7 +535,7 @@ describe('FixList', () => {
         ...props('video', { task: 'video', fix_stages: [noise], fixes: ['noise'] }, []),
         areas: areas(),
       });
-      await user.click(screen.getByRole('button', { name: /^RealPLKSR Denoise/ }));
+      await user.click(screen.getByRole('button', { name: /^Noise options, RealPLKSR Denoise/ }));
       expect(screen.queryByText('Area')).toBeNull();
       cleanup();
       // Colour takes a mask in the engine but has no area in 0.7.0.
@@ -564,14 +595,16 @@ describe('FixList', () => {
 
     it('the row carries a ring and its hidden text only for a painted area', () => {
       render(FixList, noiseProps({ areas: areas({ noise: 1 }) }));
-      const value = screen.getByRole('button', { name: /^RealPLKSR Denoise/ });
+      const value = screen.getByRole('button', { name: /^Noise options, RealPLKSR Denoise/ });
       expect(value.querySelector('.area-mark')).not.toBeNull();
-      expect(value.querySelector('.visually-hidden')!.textContent).toBe(', on a painted area');
+      expect(value.getAttribute('aria-label')).toBe(
+        'Noise options, RealPLKSR Denoise, on a painted area',
+      );
       cleanup();
       render(FixList, noiseProps());
-      expect(
-        screen.getByRole('button', { name: /^RealPLKSR Denoise/ }).querySelector('.area-mark'),
-      ).toBeNull();
+      const plain = screen.getByRole('button', { name: /^Noise options, RealPLKSR Denoise/ });
+      expect(plain.querySelector('.area-mark')).toBeNull();
+      expect(plain.getAttribute('aria-label')).toBe('Noise options, RealPLKSR Denoise');
     });
 
     it('Low light has the line too, with the ring in its label', async () => {
@@ -896,7 +929,7 @@ describe('FixList', () => {
         astroDeconv,
       ],
     });
-    const trigger = screen.getByRole('button', { name: /^AstroDeconv/ });
+    const trigger = screen.getByRole('button', { name: /^Blur options, AstroDeconv · 50%$/ });
     expect(trigger.textContent?.trim()).toBe('AstroDeconv · 50%');
     await user.click(trigger);
     const pop = screen.getByRole('group', { name: 'Blur options' });
@@ -921,7 +954,7 @@ describe('FixList', () => {
       ['fix_strength'],
     );
     render(FixList, normalBlur);
-    await user.click(screen.getByRole('button', { name: /^NAFNet GoPro/ }));
+    await user.click(screen.getByRole('button', { name: /^Blur options, NAFNet GoPro/ }));
     const normalPop = screen.getByRole('group', { name: 'Blur options' });
     expect(within(normalPop).queryByRole('slider', { name: 'Amount' })).toBeNull();
   });

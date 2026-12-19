@@ -753,6 +753,27 @@ test.describe('Model library times and sizes', () => {
     );
   });
 
+  test('the details show the whole time line, rough estimate included (GUI round 2, #20)', async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, videoEngines: ['spandrel_image', 'flashvsr'] });
+    const library = await openLibrary(page, /^Video/);
+    await library.getByRole('button', { name: /^FlashVSR v1\.1/ }).click();
+    const fact = library
+      .getByLabel('Model details')
+      .locator('.facts > div')
+      .filter({ has: page.locator('dt', { hasText: 'Time here' }) });
+    const line = fact.locator('dd small');
+    await expect(line).toHaveText('1080p target · per frame · rough estimate');
+    // It wraps inside its cell instead of losing "rough estimate" to an ellipsis.
+    const fits = await line.evaluate((small) => {
+      const cell = small.closest('dd')!.getBoundingClientRect();
+      const box = small.getBoundingClientRect();
+      return small.scrollWidth <= small.clientWidth && box.right <= cell.right + 0.5;
+    });
+    expect(fits).toBe(true);
+  });
+
   test('Tab goes from the switch to About this picture, the size controls, then the license link', async ({
     page,
   }) => {

@@ -1,4 +1,4 @@
-import { available } from './comingSoon';
+import { available, isComingSoon } from './comingSoon';
 import { formatNumber, translate, type Translator } from './i18n';
 import { modelDescription, modelSummary } from './modelCopy';
 import type {
@@ -168,7 +168,11 @@ export function vsrAmountOf(
     : VSR_TUNING_DEFAULTS[key];
 }
 
-/** Temporal video models offered alongside frame-by-frame models in video Upscale. */
+/**
+ * Temporal video models offered alongside frame-by-frame models in video Upscale. With
+ * `includeSoon`, a coming-soon stand-in is listed only if it upscales: the same-size ones
+ * (deinterlace, denoise, flicker) have their own step menus.
+ */
 export function videoModelsForJob(
   catalog: Pick<CatalogManifest, 'video_models'>,
   task: TaskKind | '',
@@ -177,7 +181,9 @@ export function videoModelsForJob(
 ): CatalogVideoModel[] {
   return task === 'video' && videoTask !== 'denoise'
     ? includeSoon
-      ? [...catalog.video_models]
+      ? catalog.video_models.filter(
+          (model) => !isComingSoon(model) || (model.scales ?? []).some((scale) => scale > 1),
+        )
       : available(catalog.video_models)
     : [];
 }

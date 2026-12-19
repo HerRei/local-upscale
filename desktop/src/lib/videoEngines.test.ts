@@ -305,6 +305,27 @@ describe('per-model availability and library helpers', () => {
     expect(videoModelsForJob(catalog, '')).toEqual([]);
   });
 
+  it('the upscale list with stand-ins leaves out same-size stand-ins (GUI round 2, #6)', () => {
+    const catalog = rawCatalog as unknown as CatalogManifest;
+    const listed = videoModelsForJob(catalog, 'video', 'upscale', true);
+    const ids = listed.map((model) => model.model_id);
+    expect(listed).toHaveLength(9);
+    for (const sameSize of [
+      'localsr_video_denoise',
+      'localsr_deint_clean',
+      'localsr_analog_vhs_dvd',
+      'localsr_video_flicker',
+    ]) {
+      expect(ids).not.toContain(sameSize);
+    }
+    expect(ids).toEqual(expect.arrayContaining(['localsr_vsr_x2', 'localsr_vsr_x4']));
+    expect(comingSoon(listed).map((model) => model.model_id)).toEqual([
+      'localsr_vsr_x2',
+      'localsr_vsr_x4',
+    ]);
+    expect(available(listed)).toEqual(videoModelsForJob(catalog, 'video', 'upscale'));
+  });
+
   it('derives short names and row summaries for catalog video models', () => {
     expect(videoModelShortName({ name: 'FlashVSR v1.1 — Labs' })).toBe('FlashVSR v1.1');
     expect(videoModelShortName({ name: 'SeedVR2-3B FP8 — Labs' })).toBe('SeedVR2-3B FP8');

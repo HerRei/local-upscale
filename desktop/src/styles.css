@@ -3045,6 +3045,9 @@ select:focus-visible {
   scrollbar-gutter: stable;
   container-type: scroll-state;
   padding: 0 var(--space-6);
+  /* A control that Tab scrolls to clears the 14 px fades below, with its 3 px focus ring
+     (GUI round 2, #27). */
+  scroll-padding-block: 18px;
 }
 .inspector-scroll:focus-visible {
   outline: 2px solid var(--focus);
@@ -8838,6 +8841,9 @@ label.setting-label {
   font-size: var(--text-xs);
   font-weight: 400;
   text-overflow: ellipsis;
+  /* The time's second line wraps: an ellipsis cut off "rough estimate", the part that says how
+     far to trust the number (GUI round 2, #20). */
+  white-space: normal;
 }
 .sizes {
   flex-shrink: 0;
@@ -9159,11 +9165,13 @@ label.setting-label {
   margin-right: -3px;
 }
 
-/* Categorized Edit prompt examples inside Prompts popover */
+/* Categorized Edit prompt examples inside Prompts popover. Six tabs (with a reference attached)
+   fit on one line with the tighter padding; at a larger text size they wrap instead of losing the
+   last one (GUI round 2, #4). */
 .prompt-cat-bar {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 2px;
   padding: var(--space-1) 0 var(--space-3);
   border-bottom: 1px solid var(--hairline);
   margin-bottom: var(--space-2);
@@ -9171,7 +9179,7 @@ label.setting-label {
 .prompt-cat-pill {
   flex: 1 1 auto;
   min-height: 22px;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;

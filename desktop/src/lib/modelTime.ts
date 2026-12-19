@@ -78,22 +78,30 @@ export interface JobPhoto {
   height: number;
 }
 
-/** The job a model's time is for: the list's own, or the selected photo when one is open. */
+/**
+ * The job a model's time is for: the list's own, or the selected photo when one is open. A
+ * video job (`unit` `frame`) is timed for one frame of the video: `this frame, 768 × 576`.
+ */
 export function referenceFor(
   model: Pick<TimedModel, 'native_scale'>,
   jobPhoto?: JobPhoto,
   tr: Translator = translate,
+  unit: 'photo' | 'frame' = 'photo',
 ): Reference {
   const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const scale = Math.max(1, model.native_scale);
   if (jobPhoto && jobPhoto.width > 0 && jobPhoto.height > 0) {
+    const size = { width: fmtInt(jobPhoto.width), height: fmtInt(jobPhoto.height) };
     return {
       megapixels: (jobPhoto.width * jobPhoto.height * scale * scale) / 1e6,
-      job: tr('modelLibrary.time.job.thisPhoto', {
-        width: fmtInt(jobPhoto.width),
-        height: fmtInt(jobPhoto.height),
-      }),
-      spoken: tr('modelLibrary.context.thisPhoto'),
+      job:
+        unit === 'frame'
+          ? tr('modelLibrary.time.job.thisFrame', size)
+          : tr('modelLibrary.time.job.thisPhoto', size),
+      spoken:
+        unit === 'frame'
+          ? tr('modelLibrary.context.thisFrame')
+          : tr('modelLibrary.context.thisPhoto'),
     };
   }
   if (scale > 1) {

@@ -1521,6 +1521,8 @@
   }
 
   $: upscaleDimsText = (() => {
+    // An unreadable file has no sizes to show, whatever the host kept (GUI round 2, #26).
+    if (selectedMedia?.probe_status === 'failed') return '';
     const out = sizeResult
       ? `${usingTemporalVideo ? outputDimensions.split(' · ')[0] : sizeResult}${
           outputFps !== null && outputFps !== fps ? ` · ${Number(outputFps.toFixed(3))} fps` : ''
@@ -1681,6 +1683,9 @@
               aria-checked={settings.task === 'edit'}
               tabindex={settings.task === 'edit' ? 0 : -1}
               disabled={selectedMedia?.kind === 'video'}
+              title={selectedMedia?.kind === 'video'
+                ? $t('enhance.panel.task.editPhotosOnly')
+                : undefined}
               class:active={settings.task === 'edit'}
               on:keydown={radioGroupKeydown}
               on:click={() => setTask('edit')}
@@ -2354,7 +2359,7 @@
                     <svelte:fragment slot="trigger">
                       {targetOn
                         ? `${settings.video_target_resolution}p`
-                        : $t('enhance.panel.size.target')} ▾
+                        : $t('enhance.panel.size.target')}
                     </svelte:fragment>
                     <div class="video-target-pop">
                       <div class="video-target-head">{$t('enhance.panel.size.targetHead')}</div>
@@ -2572,7 +2577,9 @@
                           : undefined}
                       on:click={openUpscaleLibrary}
                     >
-                      {$t('enhance.panel.model.tryOthers')}
+                      {selectedMedia?.kind === 'video'
+                        ? $t('enhance.panel.model.tryOthersFrame')
+                        : $t('enhance.panel.model.tryOthers')}
                     </button>
                   </p>
                 {/if}

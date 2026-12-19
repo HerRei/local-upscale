@@ -30,6 +30,46 @@ async function paintOnWell(page: Page): Promise<void> {
   await page.mouse.up();
 }
 
+// GUI round 2, #4: with a reference attached the Examples popover has six category tabs, and
+// the last one, Subject, was cut off at the right edge of the 296 px popover.
+test('every Examples category tab is whole inside its bar', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await openApp(page, composerScenario);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Add reference image' }).click();
+  await expect(
+    page.getByRole('list', { name: 'Images for this edit' }).locator('.ref-tile'),
+  ).toHaveCount(2);
+  await page.getByRole('button', { name: 'Examples' }).click();
+  const examples = page.getByRole('group', { name: 'Prompt examples' });
+  const bar = examples.getByRole('tablist');
+  await expect(bar.getByRole('tab')).toHaveText([
+    'All',
+    'Reference',
+    'Restore',
+    'Light',
+    'Scene',
+    'Subject',
+  ]);
+  const cut = await bar.evaluate((node) => {
+    const right = node.getBoundingClientRect().right;
+    return [...node.querySelectorAll<HTMLElement>('[role="tab"]')]
+      .filter(
+        (tab) =>
+          tab.getBoundingClientRect().right > right + 0.5 || tab.scrollWidth > tab.clientWidth,
+      )
+      .map((tab) => tab.textContent?.trim());
+  });
+  expect(cut).toEqual([]);
+  // At the default text size they still sit on one line; the wrap is for larger sizes.
+  const lines = await bar
+    .getByRole('tab')
+    .evaluateAll(
+      (tabs) => new Set(tabs.map((tab) => Math.round(tab.getBoundingClientRect().top))).size,
+    );
+  expect(lines).toBe(1);
+});
+
 test.describe('Edit composer and mask', () => {
   test('paints an edit mask, focuses Painted area on Done, previews on hover, and clears', async ({
     page,
