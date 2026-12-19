@@ -3745,7 +3745,8 @@ describe('LocalSR desktop interface', () => {
     expect(within(library).queryByText('SeedVR2 engines')).toBeNull();
     const row = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
     expect(within(row).getByText('Needs 16 GB')).toBeTruthy();
-    expect(within(library).getAllByText(/^Needs 16 GB$|^Unavailable$/)).toHaveLength(1);
+    // FlashVSR+ Turbo and Base are Unavailable on any Mac.
+    expect(within(library).getAllByText(/^Needs 16 GB$|^Unavailable$/)).toHaveLength(3);
     await user.click(row);
     expect(
       within(library).getByText('FlashVSR needs 16 GB of memory. This Mac has 8 GB.'),

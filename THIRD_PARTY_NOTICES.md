@@ -136,8 +136,10 @@ notice, not a replacement for their license texts.
   (Apache-2.0, OpenImagingLab/FlashVSR, built on DiffSynth-Studio and Wan2.1, both Apache-2.0),
   with the TCDecoder from TAEHV (MIT, copyright 2025 Ollin Boer Bohan) and attention code
   adapted from MLX (MIT, copyright 2023 Apple Inc.). The license texts and the list of changes
-  are in `src/localsr/video_models/flashvsr/NOTICE.md`. The FlashVSR v1.1 weights (Apache-2.0)
-  are an optional, checksum-pinned download and are not included in installers.
+  are in `src/localsr/video_models/flashvsr/NOTICE.md`, which also covers the FlashVSR+
+  stream and attention layout (Apache-2.0, OpenImagingLab/FlashVSR_Plus) ported into the PyTorch
+  pipeline. The FlashVSR v1.1 and FlashVSR+ Turbo and Base weights (Apache-2.0) are optional,
+  checksum-pinned downloads and are not included in installers.
 - **MLX** (Apple silicon packages only): the `mlx` and `mlx-metal` wheels, MIT, copyright 2023
   Apple Inc.; they run FlashVSR on the GPU.
 - **RIFE frame interpolation** — the IFNet network code from Practical-RIFE (MIT, copyright

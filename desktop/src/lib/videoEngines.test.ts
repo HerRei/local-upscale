@@ -58,6 +58,14 @@ describe('FlashVSR availability', () => {
     expect(videoModelUnavailable(flash, macEngine, mac(64), 'mps')).toBeUndefined();
   });
 
+  it('runs FlashVSR+ on CUDA but not on a Mac', () => {
+    const plus = { ...flash, model_id: 'flashvsr_plus_turbo' };
+    expect(videoModelUnavailable(plus, macEngine, pc, 'cuda:0')).toBeUndefined();
+    expect(videoModelUnavailable(plus, macEngine, mac(64), 'mps')?.reason).toMatch(
+      /NVIDIA and AMD GPUs only/,
+    );
+  });
+
   it('does not run on the CPU or unsupported backends', () => {
     const wrongDevice = {
       reason:
@@ -192,7 +200,7 @@ describe('per-model availability and library helpers', () => {
     );
     const state = videoAvailability(shipped, macEngine, mac(16), 'mps');
     expect(Object.keys(state)).toContain('flashvsr_v11');
-    expect(ids(state)).toEqual([]);
+    expect(ids(state)).toEqual(['flashvsr_plus_turbo', 'flashvsr_plus_base']);
 
     const byId = Object.fromEntries(shipped.map((model) => [model.model_id, model]));
     expect([byId.seedvr2_3b.quality_tier, byId.seedvr2_3b.speed_tier]).toEqual([4, 0]);
@@ -228,7 +236,7 @@ describe('per-model availability and library helpers', () => {
 
   it('lists video models only for video Upscale', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
-    expect(videoModelsForJob(catalog, 'video', 'upscale')).toHaveLength(6);
+    expect(videoModelsForJob(catalog, 'video', 'upscale')).toHaveLength(8);
     expect(videoModelsForJob(catalog, 'video', 'denoise')).toEqual([]);
     expect(videoModelsForJob(catalog, 'upscale')).toEqual([]);
     expect(videoModelsForJob(catalog, 'denoise')).toEqual([]);
