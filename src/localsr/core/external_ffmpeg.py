@@ -40,6 +40,8 @@ from .pixel_budget import MAX_INPUT_PIXELS
 
 ENVIRONMENT_VARIABLE = "LOCALSR_EXTERNAL_FFMPEG"
 _VERSION_PATTERN = re.compile(r"^ffmpeg version (\S+)", re.MULTILINE)
+# A path in a line FFmpeg or the system's loader wrote: /…, ~/…, C:\… or \\server\….
+_PATH_IN_TEXT = re.compile(r"(?:(?<!\w)[A-Za-z]:|~)?[\\/][^\s:'\"`()\[\]{},;]*")
 _PIX_FMTS_PATTERN = re.compile(r"Supported pixel formats:\s*(.+)")
 _HEVC_MIN_DIMENSION = 64
 _H264_ENCODERS = (
@@ -191,6 +193,23 @@ def _file(path: str | os.PathLike[str]) -> str:
     return "file:" + os.fspath(path)
 
 
+def _start_failure(selected: str, executable: str, result: subprocess.CompletedProcess) -> str:
+    """Why the selected FFmpeg did not answer ``-version``: how it ended and the last line it
+    wrote, such as the library the system's loader could not use. Other paths in that line
+    keep only their file name, so the message names no folder but the selected one."""
+    code = result.returncode
+    ended = f"signal {-code}" if code < 0 else f"exit code {code if code < 256 else hex(code)}"
+    lines = [line.strip() for line in (result.stderr or "").splitlines() if line.strip()]
+    if not lines:
+        return f"The selected FFmpeg could not run ({selected}, {ended})."
+    last = lines[-1].replace(executable, "\0")
+    last = _PATH_IN_TEXT.sub(lambda path: ntpath.basename(path.group().rstrip("/\\")), last)
+    last = last.removeprefix("\0: ").replace("\0", selected)
+    if len(last) > 200:
+        last = last[:199] + "…"
+    return f"The selected FFmpeg could not run ({selected}, {ended}): {last}"
+
+
 def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
     """Validate the user's selected FFmpeg; ``None`` or empty means disabled."""
     selected = (path or os.environ.get(ENVIRONMENT_VARIABLE, "")).strip()
@@ -201,32 +220,32 @@ def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
         raise ExternalFFmpegError(
             f"The selected external FFmpeg is not an executable file: {selected}"
         )
-    # Every launch of the user's FFmpeg gets the system's library path: a frozen Linux engine
-    # has its own libraries first on it, and a newer FFmpeg would load those and not start.
-    try:
-        version = subprocess.run(
-            [str(executable), "-hide_banner", "-version"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=20,
-            creationflags=_creation_flags(),
-            env=native_environment(),
-        )
-        encoders = subprocess.run(
-            [str(executable), "-hide_banner", "-encoders"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=20,
-            creationflags=_creation_flags(),
-            env=native_environment(),
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise ExternalFFmpegError(f"Could not run the selected FFmpeg: {error}") from error
+
+    # Every launch of the user's FFmpeg gets the system's libraries (native_environment): a
+    # frozen Linux engine, and an AppImage around it, put their own first, and a newer FFmpeg
+    # would load those and not start (#264).
+    def ask(option: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(
+                [str(executable), "-hide_banner", option],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=20,
+                creationflags=_creation_flags(),
+                env=native_environment(),
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ExternalFFmpegError(f"Could not run the selected FFmpeg: {error}") from error
+
+    version = ask("-version")
+    if version.returncode != 0:
+        raise ExternalFFmpegError(_start_failure(selected, str(executable), version))
     match = _VERSION_PATTERN.search(version.stdout)
-    if version.returncode != 0 or match is None:
+    if match is None:
         raise ExternalFFmpegError(f"The selected program does not identify as FFmpeg: {selected}")
+    encoders = ask("-encoders")
     names = frozenset(
         parts[1]
         for line in encoders.stdout.splitlines()

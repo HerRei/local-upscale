@@ -330,3 +330,16 @@ pub(super) fn add_estimates(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bench_v4_arch_estimate_is_not_precise() {
+        assert!(!precise(EstimateSource::Arch));
+        assert!(precise(EstimateSource::Job));
+        assert!(precise(EstimateSource::Probe));
+        assert!(precise(EstimateSource::Benchmark));
+    }
+}

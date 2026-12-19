@@ -6814,9 +6814,15 @@ fn benchmark_preset_candidates(models: &[CatalogModel]) -> Vec<(&'static str, &C
 /// would not take the request.
 const BENCHMARK_FEATURE: &str = "benchmark_v1";
 const BENCHMARK_WORKLOAD: &str = "v3";
+const BENCHMARK_V4_FEATURE: &str = "benchmark_v4";
+const BENCHMARK_V4_WORKLOAD: &str = "v4";
+const BENCHMARK_V4_MODEL_ID: &str = "bench_v4_pulse_64x8";
+const BENCHMARK_V4_MODEL_NAME: &str = "LocalSR Benchmark v4";
 
 fn benchmark_workload(engine: Option<&crate::types::EngineInfo>) -> AppResult<&'static str> {
-    if engine.is_some_and(|engine| engine.features.iter().any(|f| f == BENCHMARK_FEATURE)) {
+    if engine.is_some_and(|engine| engine.features.iter().any(|f| f == BENCHMARK_V4_FEATURE)) {
+        Ok(BENCHMARK_V4_WORKLOAD)
+    } else if engine.is_some_and(|engine| engine.features.iter().any(|f| f == BENCHMARK_FEATURE)) {
         Ok(BENCHMARK_WORKLOAD)
     } else {
         Err(AppError::Validation(
@@ -6858,59 +6864,76 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
     }
     let engine = lock(&state.engine)?.clone();
     let workload = benchmark_workload(engine.as_ref())?;
-    let model_speeds_supported = engine
-        .as_ref()
-        .is_some_and(|e| e.features.iter().any(|f| f == "speed_probe_v1"));
-    let include_speeds = model_speeds_supported && input.model_speeds.unwrap_or(true);
+    let is_v4 = workload == BENCHMARK_V4_WORKLOAD;
     // The scored phase always compares all available devices.
     let _requested_device = input.device;
 
-    let installed_models = {
-        let catalog = lock(&state.catalog)?;
-        let candidates = benchmark_preset_candidates(&catalog.models);
-        if candidates.is_empty() {
-            return Err(AppError::Config(
-                "benchmark preset models are missing from the catalog".into(),
-            ));
-        }
-        let installed: Vec<serde_json::Value> = candidates
-            .into_iter()
-            .filter(|(_, model)| model.installed)
-            .map(|(preset, model)| {
-                json!({
-                    "preset": preset,
-                    "model_id": model.model_id,
-                    "model_name": model.name,
-                    "model_path": model.installed_path.clone().unwrap_or_default(),
-                })
-            })
-            .collect();
-        if installed.is_empty() {
-            return Err(AppError::Validation(
-                "download at least one preset model (Quick or Best Quality) before running the benchmark".into(),
-            ));
-        }
-        installed
-    };
-    let primary = &installed_models[0];
     let job_id = format!("benchmark-{}", Uuid::new_v4());
-    let mut message = json!({"type":"benchmark_request", "data": {
-        "job_id": job_id,
-        "model_path": primary["model_path"],
-        "model_id": primary["model_id"],
-        "model_name": primary["model_name"],
-        "workload": workload,
-        "device": "all",
-        "models": installed_models,
-    }});
-    if model_speeds_supported {
-        let settings = lock(&state.settings)?;
-        message["data"]["skip_model_speeds"] = json!(!include_speeds);
-        message["data"]["include_kandinsky"] =
-            json!(input.kandinsky.unwrap_or(false) && include_speeds);
-        message["data"]["precision"] = json!(settings.precision);
-        message["data"]["tile"] = json!(settings.tile_size.clamp(64, 1024));
-    }
+    let (include_speeds, mut message) = if is_v4 {
+        let include_speeds = input.model_speeds.unwrap_or(true);
+        let message = json!({"type":"benchmark_request", "data": {
+            "job_id": job_id,
+            "model_path": BENCHMARK_V4_MODEL_ID,
+            "model_id": BENCHMARK_V4_MODEL_ID,
+            "model_name": BENCHMARK_V4_MODEL_NAME,
+            "workload": workload,
+            "device": "cpu",
+            "estimate_all": include_speeds,
+        }});
+        (include_speeds, message)
+    } else {
+        let model_speeds_supported = engine
+            .as_ref()
+            .is_some_and(|e| e.features.iter().any(|f| f == "speed_probe_v1"));
+        let include_speeds = model_speeds_supported && input.model_speeds.unwrap_or(true);
+
+        let installed_models = {
+            let catalog = lock(&state.catalog)?;
+            let candidates = benchmark_preset_candidates(&catalog.models);
+            if candidates.is_empty() {
+                return Err(AppError::Config(
+                    "benchmark preset models are missing from the catalog".into(),
+                ));
+            }
+            let installed: Vec<serde_json::Value> = candidates
+                .into_iter()
+                .filter(|(_, model)| model.installed)
+                .map(|(preset, model)| {
+                    json!({
+                        "preset": preset,
+                        "model_id": model.model_id,
+                        "model_name": model.name,
+                        "model_path": model.installed_path.clone().unwrap_or_default(),
+                    })
+                })
+                .collect();
+            if installed.is_empty() {
+                return Err(AppError::Validation(
+                    "download at least one preset model (Quick or Best Quality) before running the benchmark".into(),
+                ));
+            }
+            installed
+        };
+        let primary = &installed_models[0];
+        let mut message = json!({"type":"benchmark_request", "data": {
+            "job_id": job_id,
+            "model_path": primary["model_path"],
+            "model_id": primary["model_id"],
+            "model_name": primary["model_name"],
+            "workload": workload,
+            "device": "all",
+            "models": installed_models,
+        }});
+        if model_speeds_supported {
+            let settings = lock(&state.settings)?;
+            message["data"]["skip_model_speeds"] = json!(!include_speeds);
+            message["data"]["include_kandinsky"] =
+                json!(input.kandinsky.unwrap_or(false) && include_speeds);
+            message["data"]["precision"] = json!(settings.precision);
+            message["data"]["tile"] = json!(settings.tile_size.clamp(64, 1024));
+        }
+        (include_speeds, message)
+    };
     {
         // Lock order: cancellation before runtime. Busy is checked before `prepare`, which
         // would otherwise replace a running benchmark's or batch's scratch bookkeeping.
@@ -6927,7 +6950,11 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
             include_speeds,
         ));
         runtime.status_title = "Benchmark preparing".into();
-        runtime.status_detail = "Loading the LocalSR v3 benchmark workload.".into();
+        runtime.status_detail = if is_v4 {
+            "Loading the LocalSR v4 benchmark workload.".into()
+        } else {
+            "Loading the LocalSR v3 benchmark workload.".into()
+        };
         runtime.progress = 0.0;
     }
     if let Err(error) = worker::send(state, &message) {
@@ -10071,11 +10098,19 @@ pub async fn choose_benchmark_export(
         return Ok(None);
     };
     let strings = state.native_strings_snapshot();
+    let default_name = if lock(&state.latest_benchmark)?
+        .as_ref()
+        .is_some_and(crate::types::BenchmarkResult::is_v4)
+    {
+        "localsr-benchmark-v4.json"
+    } else {
+        "localsr-benchmark-v3.json"
+    };
     let mut dialog = app
         .dialog()
         .file()
         .set_title(strings.get("native.dialog.exportBenchmarkTitle", "Export benchmark"))
-        .set_file_name("localsr-benchmark-v3.json")
+        .set_file_name(default_name)
         .add_filter("JSON", &["json"]);
     if cfg!(target_os = "linux") {
         let configured = lock(&state.settings)?.output_directory.clone();

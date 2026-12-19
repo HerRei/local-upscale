@@ -16,7 +16,7 @@ import type {
   ModelTimeAnswer,
   BenchmarkPlanAnswer,
   BenchmarkSpeedRow,
-  LeaderboardModelSpeed,
+  LeaderboardArchSpeed,
   QueueSummary,
   ScanChoice,
   StampRegion,
@@ -144,7 +144,7 @@ export interface Scenario {
   benchmarkWindow?: {
     plan: BenchmarkPlanAnswer;
     rows: BenchmarkSpeedRow[];
-    shared: LeaderboardModelSpeed[];
+    shared: LeaderboardArchSpeed[];
   };
   /**
    * The public leaderboard the host reaches: the entries as the server lists them. Without it
@@ -1251,20 +1251,26 @@ function hostScript(scenario: Scenario): void {
     },
     finishBenchmark: () => {
       snapshot.latest_benchmark = benchmarkResult();
-      if (scenario.benchmarkWindow) {
-        snapshot.latest_benchmark.workload_version = 'localsr-benchmark-v3.1';
-        if (benchmarkEnabled)
-          snapshot.latest_benchmark.model_speeds = [
-            ...scenario.benchmarkWindow.shared,
-            {
-              model_id: 'private_custom_model',
-              device_type: 'mps',
-              precision: 'float16',
-              unit: 'run',
-              seconds: 2,
-              cv_percent: 1,
-            },
-          ];
+      if (!benchmarkEnabled) {
+        snapshot.latest_benchmark.model_speeds = [];
+        snapshot.latest_benchmark.sweep_revision = 0;
+      } else if (scenario.benchmarkWindow) {
+        // The sweep's rows as the engine reports them; only model types are ever shared.
+        snapshot.latest_benchmark.sweep_revision = 1;
+        snapshot.latest_benchmark.model_speeds = [
+          ...scenario.benchmarkWindow.shared.map((speed) => ({
+            ...speed,
+            model_id: `arch-${speed.profile_id}`,
+          })),
+          {
+            model_id: 'private_custom_model',
+            device_type: 'mps',
+            precision: 'float16',
+            unit: 'run',
+            seconds: 2,
+            cv_percent: 1,
+          },
+        ];
       }
       snapshot.runtime.active_job_id = '';
       snapshot.runtime.benchmark = undefined;
@@ -1272,29 +1278,37 @@ function hostScript(scenario: Scenario): void {
     },
   };
 
-  // A Mac with an M3 Pro: CPU, GPU and Neural Engine rows of the v3 benchmark.
+  // A Mac with an M3 Pro: CPU, GPU and Neural Engine rows of benchmark v4 (the parts score
+  // as the v3 fixture did, so the board's numbers stay the same).
   function benchmarkResult(): Json {
+    const workload: Record<string, [string, string]> = {
+      quick: ['bench_v4_pulse_64x8', 'PULSE 64×8'],
+      best: ['bench_v4_realplksr_64x28', 'RealPLKSR 64×28'],
+      cleanup: ['bench_v4_cleanup', 'sharpen + de-halo'],
+    };
     const row = (
       device: string,
       type: string,
       name: string,
       preset: string,
-      model: string,
       seconds: number,
+      partScore: number,
       psnr: number | null,
     ) => ({
       device,
       device_type: type,
       device_name: name,
+      device_slot: 0,
       preset,
-      model_id: model,
-      model_name: preset === 'best' ? 'RealPLKSR x4' : 'LocalSR Quick x4',
+      model_id: workload[preset][0],
+      model_name: workload[preset][1],
       thermal_state: 'nominal',
       warmup_iterations: 2,
       stable: true,
       cv_percent: 1.2,
       score: 1,
       seconds_per_input_mp: seconds,
+      part_score: partScore,
       matched_cpu: true,
       psnr_db: psnr,
       status: 'ok',
@@ -1303,7 +1317,9 @@ function hostScript(scenario: Scenario): void {
       scenes: [],
     });
     return {
-      workload_version: 'localsr-benchmark-v3',
+      workload_version: 'localsr-benchmark-v4',
+      workload_check: 'ok',
+      spec_digest: '2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13',
       completed_at_unix: 1796430000,
       stable: true,
       cv_percent: 1.2,
@@ -1316,19 +1332,27 @@ function hostScript(scenario: Scenario): void {
         tested: false,
       },
       device_results: [
-        row('cpu', 'cpu', 'Apple M3 Pro', 'quick', 'localsr_quick_x4_v1', 0.53, null),
-        row('mps', 'mps', 'Apple M3 Pro', 'quick', 'localsr_quick_x4_v1', 0.27, 55.1),
-        row(
-          'neural-engine',
-          'coreml',
-          'Apple Neural Engine',
-          'quick',
-          'localsr_quick_x4_v1',
-          0.3,
-          52.3,
-        ),
-        row('mps', 'mps', 'Apple M3 Pro', 'best', 'realplksr_nomoswebphoto_x4', 1.05, 56.4),
-        row('cpu', 'cpu', 'Apple M3 Pro', 'cleanup', 'builtin_cleanup', 0.38, null),
+        row('cpu', 'cpu', 'Apple M3 Pro', 'quick', 0.3964, 906, null),
+        row('mps', 'mps', 'Apple M3 Pro', 'quick', 0.202, 1778, 55.1),
+        row('neural-engine', 'coreml', 'Apple Neural Engine', 'quick', 0.2244, 1600, 52.3),
+        row('cpu', 'cpu', 'Apple M3 Pro', 'best', 8.468, 910, null),
+        row('mps', 'mps', 'Apple M3 Pro', 'best', 4.373, 1762, 56.4),
+        row('cpu', 'cpu', 'Apple M3 Pro', 'cleanup', 0.05184, 921, null),
+      ],
+      // The model-type phase is on by default: one row of it, never part of a score.
+      sweep_revision: 1,
+      model_speeds: [
+        {
+          model_id: 'arch-pulse_cacbe07b',
+          device: 'mps',
+          backend: 'mps',
+          precision: 'float16',
+          unit: 'out_mp',
+          seconds: 0.31,
+          cv_percent: 1.4,
+          status: 'ok',
+          neural_engine: false,
+        },
       ],
     };
   }
@@ -4252,6 +4276,7 @@ function hostScript(scenario: Scenario): void {
           id: 'comm-mine',
           hardware_combo: sent.hardware_combo,
           suite_tier: sent.suite_tier,
+          benchmark_version: sent.benchmark_version,
           hardware: {
             cpu: { name: sent.hardware.cpu.name },
             gpu: sent.hardware.gpu,

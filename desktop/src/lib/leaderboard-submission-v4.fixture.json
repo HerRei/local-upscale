@@ -1,0 +1,107 @@
+{
+  "schema_version": 3,
+  "benchmark_version": "localsr-benchmark-v4",
+  "spec_digest": "2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13",
+  "app_version": "0.8.0",
+  "suite_tier": "standard",
+  "hardware_combo": "Apple M1 Pro (8c) · Apple M1 Pro GPU (Metal) · Apple Neural Engine · 16 GB Unified · macOS (arm64)",
+  "hardware": {
+    "cpu": { "name": "Apple M1 Pro", "physical_cores": 8, "logical_cores": 10, "avx2": false },
+    "gpu": { "name": "Apple M1 Pro GPU", "backend": "Metal", "vram_gb": null, "unified_memory": true },
+    "npu": { "name": "Apple Neural Engine", "backend": "Core ML" },
+    "ram_gb": 16,
+    "unified_memory": true,
+    "os": "macOS",
+    "arch": "arm64"
+  },
+  "scores": { "overall": 1003, "cpu": 153, "gpu": 779, "npu": 1003 },
+  "workloads": [
+    {
+      "preset": "quick",
+      "model_id": "bench_v4_pulse_64x8",
+      "device_type": "cpu",
+      "device_slot": 0,
+      "score": 120,
+      "seconds_per_input_mp": 3.001,
+      "psnr_db": null,
+      "cv_percent": 1.21
+    },
+    {
+      "preset": "quick",
+      "model_id": "bench_v4_pulse_64x8",
+      "device_type": "mps",
+      "device_slot": 0,
+      "score": 601,
+      "seconds_per_input_mp": 0.598,
+      "psnr_db": 104.37,
+      "cv_percent": 0.88
+    },
+    {
+      "preset": "quick",
+      "model_id": "bench_v4_pulse_64x8",
+      "device_type": "coreml",
+      "device_slot": 0,
+      "score": 1003,
+      "seconds_per_input_mp": 0.3582,
+      "psnr_db": 52.41,
+      "cv_percent": 1.46
+    },
+    {
+      "preset": "best",
+      "model_id": "bench_v4_realplksr_64x28",
+      "device_type": "cpu",
+      "device_slot": 0,
+      "score": 101,
+      "seconds_per_input_mp": 76.55,
+      "psnr_db": null,
+      "cv_percent": 0.52
+    },
+    {
+      "preset": "best",
+      "model_id": "bench_v4_realplksr_64x28",
+      "device_type": "mps",
+      "device_slot": 0,
+      "score": 1003,
+      "seconds_per_input_mp": 7.683,
+      "psnr_db": 99.12,
+      "cv_percent": 0.31
+    },
+    {
+      "preset": "cleanup",
+      "model_id": "bench_v4_cleanup",
+      "device_type": "cpu",
+      "device_slot": 0,
+      "score": 1003,
+      "seconds_per_input_mp": 0.0476,
+      "psnr_db": null,
+      "cv_percent": 2.05
+    }
+  ],
+  "integrity": {
+    "stable": true,
+    "max_cv_percent": 2.05,
+    "min_psnr_db": 52.41,
+    "thermal_state": "nominal",
+    "elapsed_seconds": 402.5,
+    "workload_check": "ok"
+  },
+  "sweep_revision": 1,
+  "arch_speeds": [
+    {
+      "profile_id": "realplksr_64x28_x4",
+      "device_type": "mps",
+      "precision": "fp16",
+      "unit": "out_mp",
+      "seconds": 0.4117,
+      "cv_percent": 2.0
+    },
+    {
+      "profile_id": "span_48x6_x4",
+      "device_type": "coreml",
+      "precision": "fp16",
+      "unit": "out_mp",
+      "seconds": 0.02113,
+      "cv_percent": 3.4
+    }
+  ]
+}

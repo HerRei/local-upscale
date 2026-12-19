@@ -68,6 +68,9 @@ export interface CatalogModel {
   parameters?: string[];
   installed: boolean;
   installed_path?: string;
+  /** Benchmark v4: the model type profile whose sweep row estimates this model, and its digest. */
+  bench_profile?: string;
+  bench_profile_digest?: string;
 }
 
 export type Quality = 'quick' | 'best' | 'custom';
@@ -515,7 +518,7 @@ export interface DeviceInfo {
   id: string;
   type: string;
   name: string;
-  /** Apple Silicon chip brand string (e.g. `Apple M1 Pro`) when reported by the engine. */
+  /** CPU brand name reported by the engine on macOS, Windows or Linux, when available. */
   chip?: string;
   total_memory: number;
   free_memory: number;
@@ -1339,6 +1342,7 @@ export interface BenchmarkSceneResult {
   median_ms: number;
   p05_ms: number;
   p95_ms: number;
+  /** V4 robust CV (0.7413 × inclusive IQR / median) in percent, null if unmeasurable. */
   cv_percent: number | null;
   megapixels_per_second: number;
   seconds_per_input_mp?: number | null;
@@ -1367,6 +1371,9 @@ export interface BenchmarkDeviceResult {
   status?: string;
   status_note?: string | null;
   recommended?: boolean;
+  /** Benchmark v4: the device's index among devices of its type, and the part's score. */
+  device_slot?: number | null;
+  part_score?: number | null;
   scenes: BenchmarkSceneResult[];
 }
 
@@ -1431,6 +1438,16 @@ export interface LeaderboardModelSpeed {
   cv_percent: number;
 }
 
+/** Benchmark v4: one row of the unscored architecture sweep as it is uploaded. */
+export interface LeaderboardArchSpeed {
+  profile_id: string;
+  device_type: string;
+  precision: string;
+  unit: 'out_mp' | 'run' | 'tile1024' | 'frame';
+  seconds: number;
+  cv_percent: number;
+}
+
 export interface BenchmarkPlanAnswer {
   score: Estimate;
   model_speeds: { models: number; estimate: Estimate };
@@ -1446,6 +1463,8 @@ export interface BenchmarkSpeedRow {
   device_name: string;
   estimate: Estimate | null;
   state: 'idle' | 'waiting' | 'running' | 'measured' | 'skipped' | 'rejected';
+  /** False for a catalog model that is not downloaded (benchmark v4 lists those too). */
+  installed?: boolean;
 }
 
 export interface BenchmarkResult {
@@ -1472,6 +1491,7 @@ export interface BenchmarkResult {
   system_score?: number | null;
   cpu_score?: number | null;
   stable?: boolean;
+  /** V4 maximum robust CV across verified rows, null if any measurement is missing. */
   cv_percent?: number | null;
   result_elapsed_seconds?: number;
   thermal_state?: string;
@@ -1487,6 +1507,19 @@ export interface BenchmarkResult {
   missing_presets?: MissingPresetModel[];
   completed_at_unix?: number;
   benchmarked_models?: BenchmarkedModelSummary[];
+  /** Benchmark v4: "ok" when the workload files and the CPU output matched the frozen ones. */
+  workload_check?: string | null;
+  /** benchmark_v4_spec.spec_digest() of the engine that ran it; uploaded, pinned by the server. */
+  spec_digest?: string | null;
+  scores?: {
+    overall: number | null;
+    cpu: number | null;
+    gpu: number | null;
+    npu: number | null;
+  } | null;
+  sweep_revision?: number | null;
+  /** Benchmark v4: largest difference from the frozen CPU block means, per part. */
+  golden_delta?: Record<string, number> | null;
 }
 
 export interface VideoComparisonProgress {
@@ -1846,7 +1879,8 @@ export interface ComparisonPair {
   showing: ComparisonSlot;
   against: ComparisonSlot;
 }
-export type EstimateSource = 'job' | 'probe' | 'benchmark' | 'anchor' | 'shared' | 'catalog';
+export type EstimateSource =
+  'job' | 'probe' | 'benchmark' | 'arch' | 'anchor' | 'shared' | 'catalog';
 
 export interface EstimatePart {
   model_id: string;
