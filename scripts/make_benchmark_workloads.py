@@ -2,10 +2,11 @@
 """Make the synthetic-weight manifests the benchmark times.
 
 ``workloads`` writes src/localsr/core/benchmark_v4_workloads.json, the two frozen score
-networks of localsr-benchmark-v4 (it was run once, on 21 Dec 2026; rerunning it must
+networks of localsr-benchmark-v4 (it was run once, on 18 Dec 2026; rerunning it must
 reproduce the file byte for byte, which tests/test_benchmark_v4_frozen.py checks through the
 digests). ``profiles`` writes src/localsr/core/benchmark_profiles.json.gz, the unscored
-architecture sweep, from the real catalog checkpoints given on the command line.
+architecture sweep, from the real catalog checkpoints given on the command line, and
+``profile-memory`` then adds each profile's measured memory peak (macOS, Apple GPU).
 
 A manifest lists every tensor of the real checkpoint as name, shape, scale and offset; the
 values come from localsr.core.synthetic_weights. Weights with two or more dimensions get
@@ -20,7 +21,12 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import os
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +39,10 @@ if str(SRC) not in sys.path:
 from localsr.core import synthetic_weights as sw  # noqa: E402
 
 OUTPUT_STD = 0.05
+# A stand-in whose output the engine's own guard would refuse is retried and then reported as
+# failed, never timed. NAFNet's guard (inference._nafnet_unstable) refuses a denoiser that adds
+# more than 4/255 of a two-pixel pattern, so its stand-in only adds a faint residual.
+PROFILE_OUTPUT_STD = {"NAFNet": 0.002}
 NORM_WEIGHT_SUFFIXES = ("norm.weight", "norm1.weight", "norm2.weight", "norm3.weight", "ln.weight")
 
 
@@ -153,8 +163,10 @@ def output_layer(model, image) -> str:
     return order[-1]
 
 
-def calibrate(entries: list[dict], *, in_channels: int = 3, side: int = 256) -> dict:
-    """Scale the output layer to ``OUTPUT_STD`` and shift its bias to the input's mean.
+def calibrate(
+    entries: list[dict], *, in_channels: int = 3, side: int = 256, output_std: float = OUTPUT_STD
+) -> dict:
+    """Scale the output layer to ``output_std`` and shift its bias to the input's mean.
 
     Returns {"layer", "gain", "shift", "clipped"}; ``entries`` are updated in place."""
     import torch
@@ -194,14 +206,14 @@ def calibrate(entries: list[dict], *, in_channels: int = 3, side: int = 256) -> 
     base = run(0.0, 0.0, 0.0)
     full = run(lecun, 0.0, 0.0) - base
     std = float(full.std())
-    gain = OUTPUT_STD / std if std > 0 else 1.0
+    gain = output_std / std if std > 0 else 1.0
     target_mean = float(image.float().mean())
     shift = target_mean - float((base + gain * full).mean())
     weight["scale"] = float(lecun * gain)
     if bias is not None:
         bias["offset"] = float(shift)
-        bias["scale"] = float(0.01 * OUTPUT_STD)
-    out = run(weight["scale"], shift, 0.01 * OUTPUT_STD if bias is not None else 0.0)
+        bias["scale"] = float(0.01 * output_std)
+    out = run(weight["scale"], shift, 0.01 * output_std if bias is not None else 0.0)
     clipped = float(((out < 0.0) | (out > 1.0)).mean())
     return {"layer": layer, "gain": float(gain), "shift": float(shift), "clipped": clipped}
 
@@ -367,9 +379,13 @@ def sweep_profiles(search: list[Path], downloads: Path, out: Path) -> None:
         info = adapter.inspect(str(path))
         if key not in found:
             # A 64 px crop: HAT-S on a 256 px image needs over 7 GB on the CPU.
-            calibration = calibrate(entries, side=PROFILE_CALIBRATION_SIDE)
-            tensors = sw.build_state(entries)
             architecture = str(info.architecture)
+            calibration = calibrate(
+                entries,
+                side=PROFILE_CALIBRATION_SIDE,
+                output_std=PROFILE_OUTPUT_STD.get(architecture, OUTPUT_STD),
+            )
+            tensors = sw.build_state(entries)
             found[key] = {
                 "architecture": architecture,
                 "scale": int(info.scale),
@@ -402,6 +418,107 @@ def sweep_profiles(search: list[Path], downloads: Path, out: Path) -> None:
     out.write_bytes(gzip.compress(blob, mtime=0))
 
 
+# A child that would pass this footprint stops and reports it as its peak: a lower bound that
+# already keeps the profile off any machine with less than 4x this much memory.
+PEAK_ABORT_BYTES = int(6.9 * 1024**3)
+
+
+def _footprint() -> int:
+    """This process's phys_footprint (Metal buffers included), from proc_pid_rusage."""
+    import ctypes
+
+    buffer = ctypes.create_string_buffer(512)
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    if libproc.proc_pid_rusage(os.getpid(), 2, buffer) != 0:  # RUSAGE_INFO_V2
+        raise OSError("proc_pid_rusage failed")
+    offset = 16 + 7 * 8  # ri_uuid[16], then ri_phys_footprint is the 8th uint64
+    return int.from_bytes(buffer.raw[offset : offset + 8], "little")
+
+
+def profile_peak(profiles_path: Path, profile_id: str, tile: int) -> int:
+    """Footprint added by timing one profile the way the sweep does (child process)."""
+    import torch
+
+    from localsr.core import benchmark_sweep, speed_probe
+    from localsr.core.inference import InferenceEngine
+    from localsr.core.model_adapter import ModelAdapter
+
+    profile = json.loads(gzip.decompress(profiles_path.read_bytes()))["profiles"][profile_id]
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    adapter = ModelAdapter()
+    engine = InferenceEngine(adapter)
+    peak = {"value": 0, "stop": False}
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / f"{profile_id}.safetensors"
+        sw.write_safetensors(sw.build_state(profile["entries"]), path)
+        base = _footprint()
+
+        def watch() -> None:
+            while not peak["stop"]:
+                now = _footprint()
+                peak["value"] = max(peak["value"], now)
+                if now > PEAK_ABORT_BYTES:
+                    print(PEAK_ABORT_BYTES - base, flush=True)
+                    os._exit(0)
+                time.sleep(0.02)
+
+        threading.Thread(target=watch, daemon=True).start()
+        item = speed_probe.ProbeItem(
+            device=device,
+            neural_engine=False,
+            model_id=benchmark_sweep.ID_PREFIX + profile_id,
+            kind="tiled",
+            precision="auto",
+            tile=tile,
+            halo=int(profile["halo"]),
+        )
+        speed_probe.probe_item(
+            item,
+            "profile-memory",
+            engine=engine,
+            model_adapter=adapter,
+            resolve=lambda _item: str(path),
+            kandinsky=None,
+            cancel_event=threading.Event(),
+            minimum_seconds=benchmark_sweep.MINIMUM_SECONDS,
+            cap_seconds=benchmark_sweep.CAP_SECONDS,
+        )
+        peak["stop"] = True
+    return max(0, peak["value"] - base)
+
+
+def profile_memory(profiles_path: Path, tiles: list[int]) -> None:
+    """Add ``peak_bytes`` {tile: bytes} to every profile, each measured in a fresh process."""
+    document = json.loads(gzip.decompress(profiles_path.read_bytes()))
+    for profile_id in sorted(document["profiles"]):
+        profile = document["profiles"][profile_id]
+        peaks = profile.get("peak_bytes")
+        peaks = dict(peaks) if isinstance(peaks, dict) else {}
+        for tile in tiles:
+            child = subprocess.run(
+                [
+                    sys.executable,
+                    __file__,
+                    "profile-peak",
+                    str(profiles_path),
+                    profile_id,
+                    str(tile),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            peaks[str(tile)] = int(child.stdout.strip().splitlines()[-1])
+            print(
+                f"{profile_id} tile {tile}: {peaks[str(tile)] / 1024**3:.2f} GB",
+                file=sys.stderr,
+                flush=True,
+            )
+        profile["peak_bytes"] = dict(sorted(peaks.items(), key=lambda kv: -int(kv[0])))
+    blob = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    profiles_path.write_bytes(gzip.compress(blob, mtime=0))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -419,7 +536,22 @@ def main() -> int:
     sweep.add_argument(
         "--out", type=Path, default=SRC / "localsr" / "core" / "benchmark_profiles.json.gz"
     )
+    memory = sub.add_parser("profile-memory", help="add each profile's measured peak (macOS)")
+    memory.add_argument(
+        "--out", type=Path, default=SRC / "localsr" / "core" / "benchmark_profiles.json.gz"
+    )
+    memory.add_argument("--tiles", type=int, nargs="+", default=[256, 128])
+    child = sub.add_parser("profile-peak", help=argparse.SUPPRESS)
+    child.add_argument("profiles", type=Path)
+    child.add_argument("profile_id")
+    child.add_argument("tile", type=int)
     args = parser.parse_args()
+    if args.command == "profile-memory":
+        profile_memory(args.out, args.tiles)
+        return 0
+    if args.command == "profile-peak":
+        print(profile_peak(args.profiles, args.profile_id, args.tile), flush=True)
+        return 0
     if args.command == "profiles":
         args.downloads.mkdir(parents=True, exist_ok=True)
         sweep_profiles(args.search, args.downloads, args.out)

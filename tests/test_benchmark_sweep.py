@@ -57,7 +57,7 @@ def two_profiles(monkeypatch):
         "profiles",
         lambda: {"sweep_revision": 1, "profiles": {"hat_b": HEAVY, "span_a": TINY}},
     )
-    monkeypatch.setattr(benchmark_sweep, "fits_memory", lambda profile, device: True)
+    monkeypatch.setattr(benchmark_sweep, "probe_tile", lambda profile, device: 256)
 
 
 def score_rows(best_seconds=7.683):
@@ -216,3 +216,89 @@ def test_a_buffer_the_architecture_reads_keeps_its_values():
     assert state["rpe"].tolist() == [[0.0, -3.0], [3.0, 7.0]]
     assert state["index"].dtype.name == "int64" and not state["index"].any()
     assert state["w"].shape == (2, 2) and state["w"].dtype.name == "float32"
+
+
+@pytest.mark.parametrize("architecture", ["NAFNet"])
+def test_a_stand_in_passes_the_output_guard_a_real_job_runs(architecture):
+    """The engine refuses NAFNet output that adds faint patterns (inference._nafnet_unstable);
+    a stand-in it refuses is retried with more context and then reported as failed, never timed.
+    """
+    import spandrel
+    import torch
+
+    from localsr.core import synthetic_weights as sw
+    from localsr.core.benchmark_v4_spec import Scene, scene_tensor
+    from localsr.core.inference import _nafnet_unstable
+    from localsr.core.model_adapter import MODEL_REGISTRY
+
+    chosen = [
+        p
+        for p in benchmark_sweep.profiles()["profiles"].values()
+        if p["architecture"] == architecture
+    ]
+    assert chosen
+    source = scene_tensor(Scene("guard", 96, 96, 96)).unsqueeze(0)
+    for profile in chosen:
+        state = {k: torch.from_numpy(v) for k, v in sw.build_state(profile["entries"]).items()}
+        model = spandrel.ModelLoader(registry=MODEL_REGISTRY).load_from_state_dict(state).model
+        with torch.inference_mode():
+            output = model.eval().float()(source)
+        assert not bool(_nafnet_unstable(output, source)), profile["models"]
+
+
+GIB = 1024**3
+
+
+def test_a_profile_is_timed_on_the_largest_tile_whose_measured_peak_fits(monkeypatch):
+    """HAT-L's weights are 160 MB, but timing it on a 256 px tile takes over 6 GB."""
+    memory = SimpleNamespace(total=8 * GIB, available=6 * GIB)
+    monkeypatch.setattr(benchmark_sweep.psutil, "virtual_memory", lambda: memory)
+    tile = benchmark_sweep.probe_tile
+    assert tile({**TINY, "peak_bytes": {"256": 1 * GIB, "128": GIB // 2}}, "mps") == 256
+    assert tile({**HEAVY, "peak_bytes": {"256": 4 * GIB, "128": 1 * GIB}}, "mps") == 128
+    assert tile({**HEAVY, "peak_bytes": {"256": 6 * GIB, "128": 3 * GIB}}, "mps") is None
+    memory.total, memory.available = 32 * GIB, 20 * GIB
+    assert tile({**HEAVY, "peak_bytes": {"256": 4 * GIB, "128": 1 * GIB}}, "mps") == 256
+    # A profile without a measured peak is not guessed at.
+    assert tile(TINY, "mps") is None
+
+
+def test_every_shipped_profile_carries_its_measured_peak_per_tile():
+    for profile_id, profile in benchmark_sweep.profiles()["profiles"].items():
+        peaks = profile.get("peak_bytes") or {}
+        for tile in benchmark_sweep.PROBE_TILES:
+            assert isinstance(peaks.get(str(tile)), int) and peaks[str(tile)] > 0, profile_id
+
+
+def test_the_sweep_first_hands_back_the_scores_memory(two_profiles, monkeypatch, tmp_path):
+    clock = Clock()
+    calls = []
+    engine = SimpleNamespace(
+        neural_engine_enabled=False,
+        release_model=lambda path: calls.append(("release", path)),
+        release_under_memory_pressure=lambda: calls.append(("free all", None)),
+    )
+    monkeypatch.setattr(
+        benchmark_sweep, "_clear_device_cache", lambda device: calls.append(("cache", str(device)))
+    )
+
+    def fake_probe(item, job_id, **kwargs):
+        calls.append(("probe", item.model_id))
+        tiles.append(item.tile)
+        return speed_probe._row(item, job_id, speed_probe.OK, seconds=0.5, samples=4)
+
+    tiles = []
+    monkeypatch.setattr(
+        benchmark_sweep, "probe_tile", lambda profile, device: 128 if profile is HEAVY else 256
+    )
+
+    monkeypatch.setattr(speed_probe, "probe_item", fake_probe)
+    benchmark_sweep.run_sweep(
+        context(clock, engine), score_rows(), [CPU, MPS], work_directory=tmp_path
+    )
+    assert calls[:2] == [("free all", None), ("cache", "mps")]
+    # After each profile its model goes and the device's cache is emptied before the next one.
+    first = calls.index(("probe", "arch-span_a"))
+    assert calls[first + 1][0] == "release" and calls[first + 2] == ("cache", "mps")
+    # Each profile runs on the tile its memory allows.
+    assert tiles == [256, 128]

@@ -17,6 +17,7 @@ digest, which the catalog carries as ``bench_profile_digest``.
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import json
 import shutil
@@ -30,6 +31,7 @@ import psutil
 import torch
 
 from . import speed_probe
+from .inference import _clear_device_cache
 from .synthetic_weights import build_state, write_safetensors
 
 SWEEP_REVISION = 1
@@ -44,6 +46,8 @@ MINIMUM_SECONDS = 2.0
 CAP_SECONDS = 4.0
 # A profile is timed only if about this much memory stays free beside it.
 RESERVE_BYTES = 1536 * 1024 * 1024
+# Tiles a profile may be timed at, largest first; each has its measured memory peak.
+PROBE_TILES = (256, 128)
 # Programs for the Neural Engine are converted on first use and kept; keep that to small nets.
 NEURAL_ENGINE_MAX_BYTES = 80 * 1024 * 1024
 
@@ -64,10 +68,22 @@ def profile_bytes(profile: dict) -> int:
     return total
 
 
-def fits_memory(profile: dict, device: str) -> bool:
-    """Weights three times over (file, model, a converted copy) plus activations must leave
+def probe_tile(profile: dict, device: str) -> int | None:
+    """The largest of PROBE_TILES whose measured peak fits (``fits_memory``), or None."""
+    peaks = profile.get("peak_bytes") or {}
+    for tile in PROBE_TILES:
+        peak = int(peaks.get(str(tile)) or 0)
+        if peak > 0 and fits_memory(profile, device, peak):
+            return tile
+    return None
+
+
+def fits_memory(profile: dict, device: str, peak: int) -> bool:
+    """A measured peak (``peak_bytes``: timing the profile on one tile size, on an Apple GPU,
+    scripts/make_benchmark_workloads.py profile-memory) with a quarter more, and at least the
+    weights three times over (file, model, a converted copy) and 512 MB, must leave
     RESERVE_BYTES free, use at most a quarter of RAM, and fit the GPU's free memory."""
-    need = 3 * profile_bytes(profile) + 512 * 1024 * 1024
+    need = max(peak + peak // 4, 3 * profile_bytes(profile) + 512 * 1024 * 1024)
     memory = psutil.virtual_memory()
     if need > min(memory.total // 4, memory.available - RESERVE_BYTES):
         return False
@@ -78,6 +94,14 @@ def fits_memory(profile: dict, device: str) -> bool:
             return False
         return need <= free - RESERVE_BYTES // 2
     return True
+
+
+def _empty_cache(device: str) -> None:
+    try:
+        target = torch.device(device)
+    except (RuntimeError, ValueError):
+        return  # an ONNX route (DirectML, OpenVINO) has no PyTorch cache to empty
+    _clear_device_cache(target)
 
 
 def predicted_seconds(profile: dict, rows: list[dict], device: str) -> float | None:
@@ -167,6 +191,12 @@ def run_sweep(
     folder = Path(tempfile.mkdtemp(prefix="localsr-sweep-", dir=work_directory))
     previous_neural_engine = getattr(ctx.engine, "neural_engine_enabled", True)
     items = plan(rows, devices)
+    # The score's models and caches go first: the memory check below reads what is free.
+    free_all = getattr(ctx.engine, "release_under_memory_pressure", None)
+    if callable(free_all):
+        free_all()
+    if items:
+        _empty_cache(items[0].device)
     try:
         for index, item in enumerate(items):
             if ctx.cancel_event.is_set():
@@ -180,12 +210,10 @@ def run_sweep(
             guess = predicted_seconds(profile, rows, item.device)
             # One warm pass, then passes until CAP_SECONDS (or the warm pass alone if longer).
             cost = None if guess is None else guess + max(guess, CAP_SECONDS)
-            if (
-                remaining <= 0
-                or (cost is not None and cost > remaining)
-                or not fits_memory(profile, item.device)
-            ):
+            tile = probe_tile(profile, item.device)
+            if remaining <= 0 or (cost is not None and cost > remaining) or tile is None:
                 continue
+            item = dataclasses.replace(item, tile=tile)
             ctx.emit("started", stage)
             path = folder / f"{profile_id}.safetensors"
             if not path.exists():
@@ -222,6 +250,7 @@ def run_sweep(
             following = items[index + 1].model_id if index + 1 < len(items) else None
             if following != item.model_id:
                 ctx.engine.release_model(str(path))
+                _empty_cache(item.device)
                 path.unlink(missing_ok=True)
     finally:
         ctx.engine.neural_engine_enabled = previous_neural_engine
@@ -229,4 +258,4 @@ def run_sweep(
     return {"model_speeds": sent, "sweep_revision": SWEEP_REVISION}
 
 
-__all__ = ["SWEEP_REVISION", "after_score", "plan", "profiles", "run_sweep"]
+__all__ = ["SWEEP_REVISION", "after_score", "plan", "probe_tile", "profiles", "run_sweep"]
