@@ -1350,9 +1350,9 @@
             let:close
           >
             <svelte:fragment slot="trigger">
-              {#if pick}<span class="pick-mark" aria-hidden="true"
-                ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
-                ></span>{/if}<span class="fix-value-text fix-value-split">
+              {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
+                class="fix-value-text fix-value-split"
+              >
                 <span class="fix-value-name">{parts?.name}</span>{#if displayStrength}{' '}<span
                     class="fix-value-strength"
                   >

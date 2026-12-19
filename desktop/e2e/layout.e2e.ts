@@ -592,7 +592,7 @@ test.describe('overflow and alignment', () => {
           ];
           const full = [
             ...document.querySelectorAll(
-              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting, .panel-label, .field-label, .seg-inline button.active, select, .upscale-model-trigger, .edit-model-trigger), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting, .field-label, select:disabled, .sheet-model-trigger), .pane-heading',
+              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting, .panel-label, .field-label, .seg-inline button.active, select, .select-trigger, .upscale-model-trigger, .edit-model-trigger), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting, .field-label, select:disabled, .sheet-model-trigger), .pane-heading',
             ),
           ];
           return {
@@ -1014,7 +1014,7 @@ test.describe('hold M and hint (spec A)', () => {
     await expect(page.locator('.original-chip')).toHaveText('Original');
   });
 
-  test('preview square shows hold-M pill, ignores click and Space, and flips with M from On and Off', async ({
+  test('preview square shows hold-M pill, ignores a click, toggles with Space, and flips with M from On and Off', async ({
     page,
   }) => {
     await openApp(page, grainy);
@@ -1031,13 +1031,15 @@ test.describe('hold M and hint (spec A)', () => {
     await expect(pill).toHaveCount(0);
     await page.locator('.preview-pane .canvas-well').hover();
     await expect(pill).toHaveText('Hold M for the original');
-    await expect(page.locator('.patch-layer')).not.toContainText('Space');
 
-    // Clicking the square or pressing Space does not flip it.
+    // Clicking the square does not flip it; Space does, and Space again flips it back.
     const fBox = await box(frame);
     await page.mouse.click(fBox.x + fBox.width * 0.5, fBox.y + fBox.height * 0.5);
     await expect(pill).toHaveCount(0);
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
     await page.keyboard.press('Space');
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import HelpTip from './HelpTip.svelte';
   import { formatBytes } from './lib/format';
   import { quantBlurb, type SizeLine } from './lib/families';
   import { activeLocale, t } from './lib/i18n';
@@ -25,16 +26,8 @@
   } as Record<string, string>;
   $: fmtBytes = (bytes: number) => formatBytes(bytes, undefined, $activeLocale);
 
-  let expanded = false;
   let containerEl: HTMLDivElement | undefined;
   let listEl: HTMLUListElement | undefined;
-  let lastFamilyKey = '';
-
-  $: familyKey = lines.map((line) => line.model_id).join('|');
-  $: if (familyKey !== lastFamilyKey) {
-    lastFamilyKey = familyKey;
-    expanded = false;
-  }
 
   $: isQuant =
     lines[0]?.kind === 'edit' ||
@@ -108,11 +101,6 @@
     };
   });
 
-  $: visibleItems =
-    expanded || lines.length <= 1
-      ? items
-      : items.filter((item) => item.line.model_id === currentLine?.model_id);
-
   async function pickSize(modelId: string): Promise<void> {
     const keepFocus = Boolean(
       containerEl && document.activeElement && containerEl.contains(document.activeElement),
@@ -135,7 +123,11 @@
   class:compact-boxes={compactBoxes}
 >
   <div class="sizes-bar">
-    <div class="list-head sizes-head" id="sizes-heading">{$t('modelSizes.heading')}</div>
+    <!-- Every size is listed (GUI check 18 Dec, item 7b); the ? says what a size is. -->
+    <div class="sizes-title">
+      <div class="list-head sizes-head" id="sizes-heading">{$t('modelSizes.heading')}</div>
+      {#if isQuant}<HelpTip label={$t('modelSizes.heading')} text={$t('modelSizes.tip')} />{/if}
+    </div>
     <span class="sizes-actions">
       {#if showingUserChoice && validRecommendedId}
         <button
@@ -146,20 +138,10 @@
           {$t('modelSizes.action.useRecommended')}
         </button>
       {/if}
-      {#if lines.length > 1}
-        <button
-          type="button"
-          class="link-button sizes-toggle"
-          aria-expanded={expanded}
-          on:click={() => (expanded = !expanded)}
-        >
-          {expanded ? $t('modelSizes.action.fewerSizes') : $t('modelSizes.action.moreSizes')}
-        </button>
-      {/if}
     </span>
   </div>
   <ul bind:this={listEl} class="size-boxes" role="list" aria-labelledby="sizes-heading">
-    {#each visibleItems as { line, end, note, blocked, recommended, userChoice, transfer, blurb, name } (line.model_id)}
+    {#each items as { line, end, note, blocked, recommended, userChoice, transfer, blurb, name } (line.model_id)}
       {@const active = line.model_id === current}
       <li>
         <button

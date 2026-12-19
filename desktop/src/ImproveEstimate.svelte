@@ -262,6 +262,7 @@
   :global(.foot-cost) .progress-text {
     flex: 1 1 0;
     min-width: 0;
+    text-align: right;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

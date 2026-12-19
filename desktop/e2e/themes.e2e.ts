@@ -51,7 +51,7 @@ for (const [name, appearance, colourBlind, contrast] of [
   ['high-contrast-dark', 'dark', false, 'high'],
   ['high-contrast-light', 'light', false, 'high'],
 ] as const) {
-  test(`the changed line and the mark have a contrast of at least 4.5 in ${name}`, async ({
+  test(`the changed line and the model name have a contrast of at least 4.5 in ${name}`, async ({
     page,
   }) => {
     await openApp(page, {
@@ -80,28 +80,8 @@ for (const [name, appearance, colourBlind, contrast] of [
     expect(await contrastOnPage(page.locator('.upscale-model-name-text'))).toBeGreaterThanOrEqual(
       4.5,
     );
-    // The dot is drawn in the text colour on the row's own background.
-    const dot = await page.locator('.upscale-model-row .pick-mark').evaluate((element) => {
-      const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
-      let back = [0, 0, 0];
-      for (let node = element.parentElement; node; node = node.parentElement) {
-        const parts = (getComputedStyle(node).backgroundColor.match(/[\d.]+/g) ?? []).map(Number);
-        if ((parts[3] ?? 1) >= 1 && parts.length >= 3) {
-          back = parts.slice(0, 3);
-          break;
-        }
-      }
-      const lum = (c: number[]) =>
-        c
-          .map((v) => v / 255)
-          .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
-          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-      const [hi, lo] = [lum(rgb(getComputedStyle(element).backgroundColor)), lum(back)].sort(
-        (x, y) => y - x,
-      );
-      return (hi + 0.05) / (lo + 0.05);
-    });
-    expect(dot).toBeGreaterThanOrEqual(4.5);
+    // No dot before the model name (GUI check 18 Dec, item 10).
+    await expect(page.locator('.upscale-model-row .pick-mark')).toHaveCount(0);
   });
 }
 

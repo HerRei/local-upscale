@@ -421,6 +421,8 @@ export interface EnhancePanelView {
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
   startAnswer: Estimate | null;
+  /** An estimate request for the current settings is on its way (`createStartEstimate`). */
+  estimatePending?: boolean;
   estimateScope: ImproveEstimateScope | null;
   /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
   costCount: number;

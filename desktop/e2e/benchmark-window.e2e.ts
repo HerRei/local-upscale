@@ -124,10 +124,10 @@ test('live rows fill and cancel keeps completed measurements without saving a sc
   await advanceBenchmark(page);
   await expect(table.getByText('measuring…')).toBeVisible();
   await advanceBenchmark(page);
-  await expect(table.getByText('measured today')).toBeVisible();
+  await expect(table.getByText('measured', { exact: true })).toBeVisible();
   expect((await table.getByRole('rowheader', { name: 'NAFNet' }).boundingBox())!.y).toBe(before);
   await settings.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(table.getByText('measured today')).toBeVisible();
+  await expect(table.getByText('measured', { exact: true })).toBeVisible();
   await expect(settings.locator('.benchmark-hero-score')).toHaveCount(0);
   await expect(
     settings.getByRole('status').filter({ hasText: 'Benchmark cancelled. 1 model was timed.' }),
@@ -194,7 +194,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(settings).toHaveScreenshot(`benchmark-running-score-${theme}.png`);
     await advanceBenchmark(page);
     await advanceBenchmark(page);
-    await expect(window.getByText('measured today')).toBeVisible();
+    await expect(window.getByText('measured', { exact: true })).toBeVisible();
     const violations = await new AxeBuilder({ page }).include('.benchmark-panel').analyze();
     expect(
       violations.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious'),
@@ -227,7 +227,7 @@ for (const theme of ['light', 'dark'] as const) {
     await benchmarkRun(page, 'start');
     await advanceBenchmark(page);
     await advanceBenchmark(page);
-    await expect(settings.getByText('measured today')).toBeVisible();
+    await expect(settings.getByText('measured', { exact: true })).toBeVisible();
     await settings.locator('.benchmark-speed-card').scrollIntoViewIfNeeded();
     await expect(settings).toHaveScreenshot(`benchmark-running-models-${theme}-colour-blind.png`);
   });

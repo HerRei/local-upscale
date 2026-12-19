@@ -105,7 +105,7 @@ describe('FixList', () => {
       expect(value().querySelector('.fix-value-strength')?.textContent).toBe('· Light');
     });
 
-    it('marks a row whose model was chosen for this job, with hidden text and the preset name', () => {
+    it('a hand-picked fix model shows no dot and keeps its spoken text and the preset name', () => {
       const snapshot = demoSnapshot();
       const byId = (id: string) => snapshot.catalog.models.find((model) => model.model_id === id)!;
       const picked = { ...noise, model_id: 'scunet_color_real_psnr' };
@@ -118,7 +118,7 @@ describe('FixList', () => {
         qualityName: 'Quick',
       });
       const button = screen.getByRole('button', { name: /^SCUNet Color/ });
-      expect(button.querySelector('.pick-mark')).not.toBeNull();
+      expect(button.querySelector('.pick-mark')).toBeNull();
       expect(button.querySelector('.visually-hidden')!.textContent).toBe(', chosen by you');
       expect(button.getAttribute('title')).toBe('Chosen by you. Quick uses RealPLKSR Denoise.');
       expect(button.textContent?.trim()).toBe('SCUNet Color, chosen by you');

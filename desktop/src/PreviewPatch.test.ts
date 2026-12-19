@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetHoldMHint } from './lib/holdMHint';
 import PreviewPatch from './PreviewPatch.svelte';
 import type { PatchState } from './lib/types';
@@ -91,7 +91,7 @@ describe('PreviewPatch', () => {
     expect(screen.getByRole('button', { name: 'Drag handle to move preview square' })).toBeTruthy();
   });
 
-  it('does not flip when clicking or pressing Enter/Space on the square; the switch is the toggle', async () => {
+  it('does not flip when clicking or pressing Enter on the square; the switch is the toggle', async () => {
     const { onMove } = renderPatch();
     const frame = screen.getByTestId('patch-frame');
     const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
@@ -102,12 +102,11 @@ describe('PreviewPatch', () => {
     expect(frame.querySelector('img')).toBeTruthy();
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(toggle.textContent?.trim()).toBe('On');
-    expect(toggle.getAttribute('title')).toBe('Show the original · hold M to peek');
+    expect(toggle.getAttribute('title')).toBe('Show the original (Space) · hold M to peek');
 
     await fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
     await fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 301, clientY: 300 });
     await fireEvent.keyDown(frame, { key: 'Enter' });
-    await fireEvent.keyDown(frame, { key: ' ' });
 
     expect(frame.querySelector('img')).toBeTruthy();
     expect(toggle.getAttribute('aria-checked')).toBe('true');
@@ -117,7 +116,7 @@ describe('PreviewPatch', () => {
     await fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     expect(toggle.textContent?.trim()).toBe('Off');
-    expect(toggle.getAttribute('title')).toBe('Show the result · hold M to peek');
+    expect(toggle.getAttribute('title')).toBe('Show the result (Space) · hold M to peek');
     expect(frame.querySelector('img')).toBeNull();
   });
 
@@ -368,7 +367,7 @@ describe('PreviewPatch', () => {
     expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
   });
 
-  it('shows the hold-M pill when ready, never mentions Space, dismisses on M or 4s, and holds M to flip from On or Off', async () => {
+  it('shows the hold-M pill when ready, dismisses on M or 4s, and holds M to flip from On or Off', async () => {
     vi.useFakeTimers();
     try {
       const { container, rerender } = renderPatch({ patch: runningPatch() });
@@ -380,25 +379,13 @@ describe('PreviewPatch', () => {
       // Hint stays hidden while running.
       expect(container.querySelector('.hold-m-hint')).toBeNull();
 
-      // Finishing keeps hint hidden until pointer-over; then reveals once with no mention of Space.
+      // Finishing keeps hint hidden until pointer-over; then reveals once.
       await rerender({ patch: donePatch() });
       expect(container.querySelector('.hold-m-hint')).toBeNull();
       await fireEvent.pointerEnter(frame);
       const hint = container.querySelector('.hold-m-hint');
       expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hold M for the original');
       expect(hint?.querySelector('kbd')?.textContent).toBe('M');
-      expect(container.textContent).not.toContain('Space');
-      expect(
-        Array.from(container.querySelectorAll('[title], [aria-label]')).some(
-          (el) =>
-            (el.getAttribute('title') ?? '').includes('Space') ||
-            (el.getAttribute('aria-label') ?? '').includes('Space'),
-        ),
-      ).toBe(false);
-
-      // Pressing Space does NOT toggle On/Off.
-      await fireEvent.keyDown(handle, { key: ' ' });
-      await fireEvent.keyDown(window, { key: ' ' });
       expect(toggle.getAttribute('aria-checked')).toBe('true');
       expect(toggle.textContent?.trim()).toBe('On');
 
@@ -711,7 +698,7 @@ describe('PreviewPatch', () => {
     await fireEvent.click(useB);
     expect(onUseB).toHaveBeenCalledTimes(1);
 
-    // Plan comparison has Compare plans and omits Use B.
+    // A suggestion's Preview (plan comparison) draws no A/B group and no Use B: just On/Off.
     await rerender({
       compare: {
         kind: 'plan',
@@ -722,9 +709,11 @@ describe('PreviewPatch', () => {
       },
       patchB: donePatch(),
     });
-    expect(screen.getByRole('group', { name: 'Compare plans' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^[AB] / })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
+    expect(screen.getByRole('switch', { name: 'Toggle enhanced preview' })).toBeTruthy();
   });
 
   it('a comparison that ends on a settings change says so', async () => {
@@ -764,15 +753,15 @@ describe('PreviewPatch', () => {
       patch: donePatch(),
       patchB: donePatch(),
       compare: {
-        kind: 'plan',
-        groupLabel: 'Compare plans',
-        aName: 'As set',
-        bName: 'Suggested',
-        bEntries: PLAN,
+        kind: 'model',
+        aName: 'Quick ×4',
+        bName: 'HAT-S ×4',
+        fix: 'upscale',
+        modelId: 'hat_s_x4',
       },
       side: 'a',
     });
-    const compareGroup = screen.getByRole('group', { name: 'Compare plans' });
+    const compareGroup = screen.getByRole('group', { name: 'Compare models' });
     const [aBtn, bBtn] = [...compareGroup.querySelectorAll('button')];
     aBtn.focus();
     expect(document.activeElement).toBe(aBtn);
@@ -785,7 +774,7 @@ describe('PreviewPatch', () => {
     expect(aBtn.getAttribute('aria-pressed')).toBe('true');
     expect(document.activeElement).toBe(aBtn);
 
-    // Focus outside the Compare plans group is left untouched when pressing X.
+    // Focus outside the Compare models group is left untouched when pressing X.
     const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
     handle.focus();
     await fireEvent.keyDown(window, { key: 'x' });
@@ -808,5 +797,128 @@ describe('PreviewPatch', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => {
+  const wide = (width: number) =>
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  afterEach(() => wide(1024));
+  const toggle = () =>
+    screen.getByRole('switch', { name: 'Toggle enhanced preview' }) as HTMLButtonElement;
+  const label = () => toggle().querySelector('.patch-switch-label')?.textContent?.trim();
+
+  it('the switch carries a Space key cap and Space toggles the square once per press', async () => {
+    wide(1440);
+    renderPatch();
+    const cap = toggle().querySelector('kbd.patch-key');
+    expect(cap?.textContent?.trim()).toBe('Space');
+    expect(cap?.getAttribute('aria-hidden')).toBe('true');
+    expect(toggle().getAttribute('aria-keyshortcuts')).toBe('Space');
+    expect(label()).toBe('On');
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    expect(label()).toBe('Off');
+    // A held key repeats: no second toggle.
+    await fireEvent.keyDown(window, { key: ' ', repeat: true });
+    expect(label()).toBe('Off');
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('On');
+    // From the Move handle too, which has no Space action of its own.
+    const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
+    await fireEvent.keyDown(handle, { key: ' ' });
+    expect(label()).toBe('Off');
+    // Enter does nothing; neither does Space with a modifier.
+    await fireEvent.keyDown(window, { key: 'Enter' });
+    await fireEvent.keyDown(window, { key: ' ', metaKey: true });
+    expect(label()).toBe('Off');
+  });
+
+  it('under 1100 px the key cap goes and Space still toggles', async () => {
+    wide(1024);
+    renderPatch();
+    expect(toggle().querySelector('kbd')).toBeNull();
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('Off');
+  });
+
+  it('Space does not toggle while painting, in a text field, outside the viewer or on the switch', async () => {
+    wide(1440);
+    const { rerender } = renderPatch({ painting: true });
+    expect(toggle().querySelector('kbd')).toBeNull();
+    expect(toggle().getAttribute('aria-keyshortcuts')).toBeNull();
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('On');
+    await rerender({ painting: false });
+    const field = document.createElement('input');
+    document.body.append(field);
+    try {
+      await fireEvent.keyDown(field, { key: ' ' });
+      expect(label()).toBe('On');
+    } finally {
+      field.remove();
+    }
+    // The switch answers Space itself (a button): no second toggle from the window.
+    await fireEvent.keyDown(toggle(), { key: ' ' });
+    expect(label()).toBe('On');
+    // Focus outside the viewer (the viewer's own rule says no).
+    await rerender({ keyInViewer: () => false });
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('On');
+  });
+
+  it('Space does nothing until the result is ready, and the switch then reads Off', async () => {
+    wide(1440);
+    renderPatch({ patch: runningPatch() });
+    expect(toggle().disabled).toBe(true);
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    expect(label()).toBe('Off');
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('Off');
+  });
+
+  it('a plan comparison shows no A/B group, starts on the suggestion, and X does nothing', async () => {
+    renderPatch({
+      patch: donePatch(),
+      patchB: donePatch(),
+      compare: {
+        kind: 'plan',
+        groupLabel: 'Compare plans',
+        aName: 'As set',
+        bName: 'Suggested',
+        bEntries: PLAN,
+      },
+      side: 'b',
+    });
+    expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
+    const controls = screen.getByRole('group', { name: 'Preview square controls' });
+    const names = Array.from(controls.querySelectorAll('button')).map(
+      (button) => button.getAttribute('aria-label') ?? button.textContent?.trim(),
+    );
+    expect(names).toEqual([
+      'Drag handle to move preview square',
+      'Toggle enhanced preview',
+      'Close preview',
+    ]);
+    await fireEvent.keyDown(window, { key: 'x' });
+    expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
+  });
+
+  it('a model comparison keeps A/B and Use B', () => {
+    renderPatch({
+      patch: donePatch(),
+      patchB: donePatch(),
+      compare: {
+        kind: 'model',
+        aName: 'Quick ×4',
+        bName: 'HAT-S ×4',
+        fix: 'upscale',
+        modelId: 'hat_s_x4',
+      },
+      side: 'b',
+    });
+    const group = screen.getByRole('group', { name: 'Compare models' });
+    expect(group.querySelectorAll('button')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Use B' })).toBeTruthy();
   });
 });

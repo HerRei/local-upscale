@@ -49,9 +49,28 @@ export function green2Upscale(): HTMLElement {
   return screen.getByRole('region', { name: 'Upscale' });
 }
 
-/** The Content select of the Upscale section. */
-export function green2Content(): HTMLSelectElement {
-  return screen.getByRole('combobox', { name: 'Content' }) as HTMLSelectElement;
+/** The Content menu button of the Upscale section. */
+export function green2Content(): HTMLButtonElement {
+  return screen.getByRole('button', { name: /^Content,/ }) as HTMLButtonElement;
+}
+
+/** Chooses a Content value from its menu. */
+export async function chooseGreen2Content(user: User, name: RegExp | string): Promise<void> {
+  await user.click(green2Content());
+  const menu = screen.getByRole('menu', { name: 'Content' });
+  await user.click(within(menu).getByRole('menuitemradio', { name }));
+}
+
+/** The values the Content menu lists, read with the menu open; it is closed again after. */
+export async function green2ContentNames(user: User): Promise<string[]> {
+  await user.click(green2Content());
+  const names = within(screen.getByRole('menu', { name: 'Content' }))
+    .getAllByRole('menuitemradio')
+    .map(
+      (item) => item.querySelector('.picker-name')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    );
+  await user.keyboard('{Escape}');
+  return names;
 }
 
 /**

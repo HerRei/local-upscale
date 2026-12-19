@@ -83,12 +83,16 @@ test('fresh estimate shows its range and measures without downloading', async ({
   await expect(line).toContainText('Measuring');
   expect((await line.boundingBox())?.height).toBe(initialHeight);
   await advance(page);
-  await expect(line).toContainText('about 4 min · measured today');
+  // The Time row's value carries no date (GUI check 18 Dec, item 3).
+  await expect(line).toContainText(/Time\s*about 4 min · measured/);
+  // The date stays in the title and its description, not in the value shown.
+  await expect(line.locator('.foot-cost-time > [aria-hidden="true"]')).not.toContainText('today');
+  await expect(line.locator('.foot-cost-time')).toHaveAttribute('title', /today/);
   await expect(line.getByRole('button', { name: 'Improve estimate' })).toHaveCount(0);
   expect((await line.boundingBox())?.height).toBe(initialHeight);
   await expect(line).toBeFocused();
   await expect(page.getByRole('status', { name: 'Estimate measurement' })).toHaveText(
-    'Measured. about 4 minutes, measured today.',
+    'Measured. about 4 minutes, measured.',
   );
   expect(await hostCalls(page, 'improve_estimate')).toHaveLength(1);
   expect(await hostCalls(page, 'download_model')).toHaveLength(0);
@@ -399,7 +403,7 @@ for (const appearance of ['light', 'dark'] as const) {
       await expect(line).toBeVisible();
       if (state === 'rough' || state === 'measuring' || state === 'busy')
         await expect(line).toContainText('about 2 to 8 min · rough estimate');
-      if (state === 'measured') await expect(line).toContainText('about 4 min · measured today');
+      if (state === 'measured') await expect(line).toContainText('about 4 min · measured');
       if (state === 'measuring') {
         await line.getByRole('button', { name: 'Improve estimate' }).click();
         await expect(line.getByRole('button', { name: 'Stop' })).toBeVisible();
@@ -409,7 +413,14 @@ for (const appearance of ['light', 'dark'] as const) {
           'aria-disabled',
           'true',
         );
-      if (state === 'old') await expect(line).toContainText('last measured 3 Aug');
+      if (state === 'old') {
+        await expect(line).toContainText('about 4 min · old measurement');
+        // The date stays in the title and its description, not in the value shown.
+        await expect(line.locator('.foot-cost-time > [aria-hidden="true"]')).not.toContainText(
+          '3 Aug',
+        );
+        await expect(line.locator('.foot-cost-time')).toHaveAttribute('title', /3 Aug/);
+      }
       const box = await line.boundingBox();
       const button = line.getByRole('button');
       if (box && (await button.count())) {
@@ -433,7 +444,7 @@ for (const appearance of ['light', 'dark'] as const) {
     await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library.getByText('rough estimate').first()).toBeVisible();
-    await expect(library.getByText('measured today').first()).toBeVisible();
+    await expect(library.getByText('measured', { exact: true }).first()).toBeVisible();
     await expect(library.getByText('estimate', { exact: true }).first()).toBeVisible();
     await expect(library).toHaveScreenshot(`library-times-labels-${appearance}.png`);
   });

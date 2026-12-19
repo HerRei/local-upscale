@@ -5,7 +5,8 @@ import { qwenCard, qwenMac16 } from './fixtures';
 
 const MODEL = 'qwen_edit_2511_q2_k';
 const FILE = 'qwen_edit_2511_lightning_4step';
-const NOTE = 'Compact · Needs most of the memory';
+// Qwen has several sizes: the Size row names Compact, the note under Model only the fit.
+const NOTE = 'Needs most of the memory';
 
 const tabKey = (browserName: string) =>
   browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
@@ -61,6 +62,7 @@ test.describe('Edit quality', () => {
     const advancedRow = await box(page.getByRole('button', { name: /^Advanced/ }));
     expect(advancedRow.y).toBeGreaterThan(modelRow.y + modelRow.height - 0.5);
     await expect(page.getByText(NOTE)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Size, Compact · Q2_K' })).toBeVisible();
     await expect(lightning(page)).toBeChecked();
     // The note stays on one line at the wide and at the narrow panel.
     expect((await box(page.getByText(NOTE))).height).toBeLessThan(20);

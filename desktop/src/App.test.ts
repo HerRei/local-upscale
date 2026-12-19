@@ -24,7 +24,9 @@ import {
   tryUpscalerOnPhoto,
 } from './testing/green1';
 import {
+  chooseGreen2Content,
   green2Content,
+  green2ContentNames,
   green2CustomLine,
   green2PlanLine,
   green2PreviewButton,
@@ -1009,7 +1011,7 @@ describe('Edit task', () => {
     );
     const stages = screen.getByRole('list', { name: 'Stages' });
     expect(within(stages).getByText('Qwen Image Edit 2511')).toBeTruthy();
-    expect(within(stages).getByText('Compact')).toBeTruthy();
+    expect(within(stages).getByRole('button', { name: 'Size, Compact · Q3_K_S' })).toBeTruthy();
     expect(screen.queryByRole('group', { name: 'Quality' })).toBeNull();
     const start = screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
@@ -1038,6 +1040,77 @@ describe('Edit task', () => {
       }),
     );
     expect(api.startJobs).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Model row and its menu in place while the memory check answers a new choice (GUI check 18 Dec, items 4 and 9)', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.engine!.features.push('edit_memory_preview');
+    const held: (() => void)[] = [];
+    let hold = false;
+    api.previewEditMemory.mockImplementation(async (device, candidates) => {
+      if (hold) await new Promise<void>((resolve) => held.push(resolve));
+      return {
+        device,
+        busy: false,
+        results: candidates.map((candidate) => ({
+          model_id: candidate.model_id,
+          device,
+          plan: {
+            max_dimension: 768,
+            required_ram: 8 * 1024 ** 3,
+            reserve_ram: 4 * 1024 ** 3,
+            gpu_budget: 20 * 1024 ** 3,
+            text_encoder: 'gpu' as const,
+            vae: 'gpu' as const,
+            offload: false,
+          },
+          automatic: candidate.model_id === 'qwen_edit_2511_q3_k_s',
+          reason: '',
+          message: '',
+          required_bytes: 0,
+          available_ram: 0,
+          available_gpu: 0,
+          missing_bytes: 0,
+          ceiling: 768,
+          smaller_size: null,
+          sizes: [512, 768],
+        })),
+      };
+    });
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    const qwenTrigger = await screen.findByRole('button', {
+      name: 'Edit model, Qwen Image Edit 2511',
+    });
+    hold = true;
+    await user.click(qwenTrigger);
+    const menu = screen.getByRole('menu', { name: 'Edit model' });
+    const order = () =>
+      within(menu)
+        .getAllByRole('menuitemradio')
+        .map((item) => item.querySelector('.picker-name')?.textContent?.trim());
+    const before = order();
+    // Opening the menu checks memory again: nothing moves or turns off while it runs.
+    expect(within(menu).getByRole('menuitemradio', { name: /^FLUX\.2 klein 4B/ })).toHaveProperty(
+      'disabled',
+      false,
+    );
+    await user.click(within(menu).getByRole('menuitemradio', { name: /^FLUX\.2 klein 4B/ }));
+    // The new choice is checked: its row stays, named, while the answer is pending.
+    await waitFor(() => expect(held.length).toBeGreaterThanOrEqual(2));
+    expect(screen.getByRole('button', { name: 'Edit model, FLUX.2 klein 4B' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Edit model, FLUX.2 klein 4B' }));
+    const reopened = screen.getByRole('menu', { name: 'Edit model' });
+    expect(
+      within(reopened)
+        .getAllByRole('menuitemradio')
+        .map((item) => item.querySelector('.picker-name')?.textContent?.trim()),
+    ).toEqual(before);
+    hold = false;
+    held.splice(0).forEach((resolve) => resolve());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Edit model, FLUX.2 klein 4B' })).toBeTruthy(),
+    );
   });
 
   it('downloads a missing bundle from the footer before the first edit', async () => {
@@ -1079,7 +1152,7 @@ describe('Edit task', () => {
     );
     const stages = screen.getByRole('list', { name: 'Stages' });
     expect(within(stages).getByText('FLUX.2 klein 4B')).toBeTruthy();
-    expect(within(stages).getByText('Balanced')).toBeTruthy();
+    expect(within(stages).getByRole('button', { name: 'Size, Balanced · Q4_0' })).toBeTruthy();
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await user.click(screen.getByRole('button', { name: 'Edit' }));
     await waitFor(() =>
@@ -1328,7 +1401,6 @@ describe('Edit task', () => {
     const heavyFamily = within(dialog).getByRole('button', { name: /^Qwen Image Edit 2511/ });
     await user.click(heavyFamily);
     const quants = within(dialog).getByRole('list', { name: 'Sizes of this model' });
-    await user.click(within(dialog).getByRole('button', { name: 'More sizes' }));
     const heavy = within(quants).getByRole('button', {
       name: /^Full detail, Q8_0, .*, graphics card 24 GB\+ · Mac 48 GB\+, too heavy/,
     }) as HTMLButtonElement;
@@ -3058,7 +3130,7 @@ describe('LocalSR desktop interface', () => {
     expect((within(output).getByLabelText('Colour output') as HTMLSelectElement).value).toBe(
       'preserve',
     );
-    await useGreen2Upscaler(user, /^SeedVR2-3B\d quantisations/);
+    await useGreen2Upscaler(user, /^SeedVR2-3B\d sizes/);
     output = await openOutputSheet(user);
     const hdrAfterSeed = within(output).getByLabelText('Colour output') as HTMLSelectElement;
     expect(hdrAfterSeed.value).toBe('tone_map');
@@ -3552,7 +3624,7 @@ describe('LocalSR desktop interface', () => {
     expect(screen.getByLabelText(/Video quality · CRF/i)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Upscale' })).toBeTruthy();
 
-    await useGreen2Upscaler(user, /^SeedVR2-3B\d quantisations/);
+    await useGreen2Upscaler(user, /^SeedVR2-3B\d sizes/);
     expect(api.saveSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({
         selected_video_model_id: 'seedvr2_3b_q4',
@@ -3566,7 +3638,7 @@ describe('LocalSR desktop interface', () => {
     expect(within(stages).getByText('SeedVR2-3B Q4')).toBeTruthy();
     expect(within(stages).getByText('Labs · several frames at once')).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Upscale' })).toBeTruthy();
-    expect(screen.queryByRole('combobox', { name: 'Content' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Content,/ })).toBeNull();
     expect(screen.queryByRole('checkbox', { name: 'De-flicker' })).toBeNull();
     expect(screen.queryByRole('checkbox', { name: /Safe memory mode/i })).toBeNull();
   });
@@ -3585,7 +3657,7 @@ describe('LocalSR desktop interface', () => {
         video_interpolation: 'x2',
       });
       const user = await mountWith(snapshot);
-      await useGreen2Upscaler(user, /^SeedVR2-3B\d quantisations/);
+      await useGreen2Upscaler(user, /^SeedVR2-3B\d sizes/);
       await useGreen2Upscaler(user, /^HAT-L ×4 ImageNet/);
       expect(
         (screen.getByRole('checkbox', { name: 'De-flicker' }) as HTMLInputElement).checked,
@@ -3745,7 +3817,7 @@ describe('LocalSR desktop interface', () => {
     snapshot.settings.video_interpolation = 'x2';
     snapshot.catalog.interpolation_models.forEach((model) => (model.installed = true));
     const user = await mountWith(snapshot);
-    await useGreen2Upscaler(user, /^SeedVR2-3B\d quantisations/);
+    await useGreen2Upscaler(user, /^SeedVR2-3B\d sizes/);
     expect(screen.queryByLabelText('Frames')).toBeNull();
     expect(screen.queryByText('Interpolate 2×')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Upscale' }));
@@ -3908,9 +3980,7 @@ describe('LocalSR desktop interface', () => {
           .disabled,
       ).toBe(true);
 
-      await user.click(
-        within(library).getByRole('button', { name: /^SeedVR2-3B\d quantisations/ }),
-      );
+      await user.click(within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ }));
       const useButton = within(library).getByRole('button', {
         name: 'Use for this job',
       }) as HTMLButtonElement;
@@ -4013,9 +4083,7 @@ describe('LocalSR desktop interface', () => {
     snapshot.engine!.video_engines.push('flashvsr', 'kandinsky_vsr');
     const user = await mountWith(snapshot);
     const library = await openGreen2UpscalerLibrary(user);
-    expect(
-      within(library).getByRole('button', { name: /^SeedVR2-3B\d quantisations/ }),
-    ).toBeTruthy();
+    expect(within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ })).toBeTruthy();
     expect(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toBeTruthy();
     expect(
       within(library).getByRole('button', { name: /^Kandinsky VSR 2\.0 — Labs/ }),
@@ -4079,7 +4147,7 @@ describe('LocalSR desktop interface', () => {
 
     // The library still shows every Video AI model with its requirement.
     const library = await openGreen2UpscalerLibrary(user);
-    const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B\d quantisations/ });
+    const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ });
     expect(within(seed3bRow).getByText('Needs 8 GB GPU')).toBeTruthy();
     const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
     expect(within(flashRow).getByText('Needs 12 GB GPU')).toBeTruthy();
@@ -7134,7 +7202,7 @@ describe('LocalSR desktop interface', () => {
   it('resolves Quick and Best for illustrations and keeps the choice in the recipe', async () => {
     const snapshot = readySnapshot([image('frame', true)]);
     const user = await mountWith(snapshot);
-    await user.selectOptions(green2Content(), 'illustration');
+    await chooseGreen2Content(user, /^Illustration/);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -7764,7 +7832,7 @@ describe('LocalSR desktop interface', () => {
         }),
       ),
     );
-    await user.selectOptions(green2Content(), 'illustration');
+    await chooseGreen2Content(user, /^Illustration/);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -13572,7 +13640,7 @@ describe('Size decides', () => {
     );
     const content2x = green2Content();
     expect(content2x.disabled).toBe(false);
-    expect([...content2x.options].map((option) => option.textContent?.trim())).toEqual(
+    expect(await green2ContentNames(user)).toEqual(
       expect.arrayContaining([
         expect.stringMatching(/^Photo/),
         expect.stringMatching(/^Illustration/),
@@ -13587,7 +13655,7 @@ describe('Size decides', () => {
     // Best then Illustration at 2× keep output_scale at 2.
     await user.click(screen.getByRole('radio', { name: /^Best/ }));
     await waitFor(() => expect(lastSaved()).toMatchObject({ quality: 'best', output_scale: 2 }));
-    await user.selectOptions(green2Content(), 'illustration');
+    await chooseGreen2Content(user, /^Illustration/);
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({ content: 'illustration', output_scale: 2 }),
     );
@@ -13744,15 +13812,20 @@ describe('Size decides', () => {
     expect(screen.getByRole('radio', { name: /^Quick/ }).getAttribute('aria-checked')).toBe('true');
   });
 
-  it('the marked row carries its hidden text, its title and the preset name', async () => {
+  it('the picked row carries its hidden text, its title and the preset name, and no dot', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
     await useGreen2Upscaler(user, /HAT-L ×4 ImageNet/);
-    await waitFor(() => expect(green2UpscalerName()?.querySelector('.pick-mark')).not.toBeNull());
+    await waitFor(() =>
+      expect(green2UpscalerName()?.querySelector('.visually-hidden')?.textContent).toBe(
+        ', chosen by you',
+      ),
+    );
     const row = green2UpscalerName()!;
+    expect(row.querySelector('.pick-mark')).toBeNull();
     expect(row.textContent).toContain('HAT-L ×4 ImageNet');
     expect(row.querySelector('.visually-hidden')!.textContent).toBe(', chosen by you');
     expect(row.getAttribute('title')).toBe('Chosen by you. Quick uses LocalSR Photo S.');
-    // An unchanged row has no mark.
+    // An unchanged row has no hidden text.
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     const noise = await within(screen.getByRole('group', { name: 'Clean up' })).findByRole(
       'button',
@@ -13760,7 +13833,7 @@ describe('Size decides', () => {
         name: 'RealPLKSR Denoise',
       },
     );
-    expect(noise.querySelector('.pick-mark')).toBeNull();
+    expect(noise.querySelector('.visually-hidden')).toBeNull();
   });
 
   it('says Custom model, chosen by you, with Reset to Best, when neither segment is pressed', async () => {
@@ -13786,7 +13859,7 @@ describe('Size decides', () => {
     snapshot.settings.fixes = ['noise'];
     await mountWith(snapshot);
     expect(changedLine()).toBeNull();
-    expect(document.querySelector('.pick-mark')).toBeNull();
+    expect(document.body.textContent).not.toContain(', chosen by you');
   });
 
   it('nothing is written to preset_pins', async () => {
@@ -14025,7 +14098,7 @@ describe('Size decides', () => {
     const user = await mountWith(snapshot);
     const library = await openGreen2UpscalerLibrary(user);
     // SeedVR2-3B is what Quick takes for a video now; the 7B one is chosen by hand.
-    await user.click(within(library).getByRole('button', { name: /^SeedVR2-7B\d quantisations/ }));
+    await user.click(within(library).getByRole('button', { name: /^SeedVR2-7B\d sizes/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
 
     // The scales and the shorter-edge targets now sit in Size: 2×, 3×, 4× and the Target popover.
@@ -15341,8 +15414,7 @@ describe('Fix list', () => {
     const user = await mountWith(snapshot);
 
     expect(screen.getByText('24 fps · 12 s · HLG')).toBeTruthy();
-    const content = green2Content();
-    expect([...content.options].map((option) => option.textContent?.trim())).toEqual(
+    expect(await green2ContentNames(user)).toEqual(
       expect.arrayContaining([
         expect.stringMatching(/^Video/),
         expect.stringMatching(/^Animation/),
@@ -17833,13 +17905,10 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     expect(reqB.region).toEqual({ x: 256, y: 96, width: 384, height: 384 });
     expect(previewButton.getAttribute('aria-pressed')).toBe('true');
 
-    // Same square pill with Compare plans (A/B) and no Use B or Keep A.
+    // Same square pill, showing the suggestion: no A/B (GUI check 18 Dec, item 5), no Use B or Keep A.
     const pill = screen.getByRole('group', { name: 'Preview square controls' });
-    const compare = within(pill).getByRole('group', { name: 'Compare plans' });
-    const [a, b] = within(compare).getAllByRole('button');
-    expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set');
-    expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested');
-    expect(b.getAttribute('aria-pressed')).toBe('true');
+    expect(within(pill).queryByRole('group', { name: 'Compare plans' })).toBeNull();
+    expect(within(pill).getByRole('switch', { name: 'Toggle enhanced preview' })).toBeTruthy();
     expect(within(pill).queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(within(pill).queryByRole('button', { name: 'Keep A' })).toBeNull();
     cleanup();
@@ -17869,15 +17938,16 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
         name: 'Preview',
       }),
     );
-    await screen.findByRole('group', { name: 'Compare plans' });
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
 
     // Selecting another photo ends the comparison.
     const nextPhoto = structuredClone(snapshot);
     nextPhoto.media = [image('photo', false), image('other', true)];
     nextPhoto.runtime.autopilot = suggestPlan({ plan_id: 'ap-2', media_id: 'other' });
+    api.cancelPatchPreview.mockClear();
     api.refreshSnapshot.mockResolvedValue(nextPhoto);
     stateChanged();
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('b'));
     cleanup();
 
     // Try on this photo replaces a suggestion comparison.
@@ -17889,11 +17959,10 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
         name: 'Preview',
       }),
     );
-    await screen.findByRole('group', { name: 'Compare plans' });
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
     const library = await openUpscalerLibrary(user2);
     await user2.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     await user2.click(within(library).getByRole('button', { name: 'Try on this photo' }));
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
     await screen.findByRole('group', { name: 'Compare models' });
     const lastB = sent()
       .filter((r) => r.slot === 'b')
@@ -17913,9 +17982,12 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     api.refreshSnapshot.mockResolvedValue(ready);
     stateChanged();
     const pill = screen.getByRole('group', { name: 'Preview square controls' });
-    expect(within(pill).getByRole('group', { name: 'Compare plans' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Preview' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
     expect(within(pill).queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(within(pill).queryByRole('button', { name: 'Keep A' })).toBeNull();
+    api.cancelPatchPreview.mockClear();
 
     api.saveSettings.mockClear();
     const applied = structuredClone(ready);
@@ -17927,7 +17999,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     await user.click(within(card).getByRole('button', { name: 'Use' }));
     expect(api.useSuggestion).toHaveBeenCalledExactlyOnceWith('ap-1');
     expect(api.saveSettings).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('b'));
     // Single-square preview stays open after the card applies the suggestion.
     expect(screen.getByRole('group', { name: 'Preview square controls' })).toBeTruthy();
     expect(
@@ -17946,13 +18018,15 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
         name: 'Preview',
       }),
     );
-    await screen.findByRole('group', { name: 'Compare plans' });
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
     const pill = screen.getByRole('group', { name: 'Preview square controls' });
     api.useSuggestion.mockClear();
     api.saveSettings.mockClear();
+    api.cancelPatchPreview.mockClear();
     await user.click(within(pill).getByRole('button', { name: 'Close preview' }));
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
-    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull(),
+    );
     expect(api.useSuggestion).not.toHaveBeenCalled();
     expect(api.saveSettings).not.toHaveBeenCalled();
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
@@ -17963,10 +18037,10 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     const user = await mountWith(snapshot);
     const card = screen.getByRole('group', { name: 'Custom recipe' });
     await user.click(within(card).getByRole('button', { name: 'Preview' }));
-    await screen.findByRole('group', { name: 'Compare plans' });
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
+    api.cancelPatchPreview.mockClear();
     await user.click(within(card).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
-    expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('b'));
   });
 });
 
@@ -18146,7 +18220,7 @@ describe('Scan', () => {
     const row = select()!;
     expect(row.value).toBe('auto');
     expect(row.selectedOptions[0].textContent).toBe('Automatic · interlaced');
-    const content = screen.getByRole('combobox', { name: 'Content' });
+    const content = screen.getByRole('button', { name: /^Content,/ });
     const motion = screen.getByRole('group', { name: 'Motion & timing' });
     const fix = cleanUpGroup();
     expect(content.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -20478,12 +20552,11 @@ describe('Kandinsky ImageSR', () => {
     expect(within(library).getByText('Generative · Labs')).toBeTruthy();
     const familyRow = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     expect(familyRow.textContent).toContain('MIT · Apache-2.0');
-    expect(
-      Array.from(familyRow.querySelectorAll('.quant-chip')).map((chip) => chip.textContent?.trim()),
-    ).toEqual(['Q8', 'BF16']);
+    // One row with its size count; the sizes are in the details (GUI check 18 Dec, item 7).
+    expect(familyRow.querySelector('.name small')?.textContent?.trim()).toBe('2 sizes');
+    expect(familyRow.querySelector('.quant-chip')).toBeNull();
     await user.click(familyRow);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
-    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const buttons = within(quants).getAllByRole('button');
     expect(buttons).toHaveLength(2);
     expect(buttons[0].getAttribute('aria-label')).toMatch(/^Compact, Q8, (?:Download )?4\.4 GB/);
@@ -20693,7 +20766,6 @@ describe('Kandinsky ImageSR', () => {
     expect(creativityStop('Balanced').getAttribute('aria-checked')).toBe('true');
     const library = await openGreen2UpscalerLibrary(user);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
-    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const bf16Btn = within(quants).getByRole('button', {
       name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 24 gb memory/i,
     });
@@ -20730,7 +20802,6 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
-    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const q8Btn = within(quants).getByRole('button', {
       name: /^Compact, Q8, .*, graphics card 4 GB\+ · Mac 16 GB\+/,
     });
@@ -23841,9 +23912,11 @@ describe('video3 regressions', () => {
     const firstSnap = makeSnap('old_video');
     const user = await mountWith(firstSnap);
     keepSavedSettings(firstSnap);
-    const select = (await screen.findByLabelText('Content')) as HTMLSelectElement;
-    await user.selectOptions(select, 'photo');
-    await waitFor(() => expect(select.value).toBe('photo'));
+    await user.click(await screen.findByRole('button', { name: /^Content,/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: /^Video/ }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Content, Video' })).toBeTruthy(),
+    );
     cleanup();
 
     // Restart: persisted settings have content='photo'. Auto-detect must NOT overwrite it back to Old video (Auto).
@@ -23856,9 +23929,8 @@ describe('video3 regressions', () => {
       expect(document.querySelector('.status-copy strong')?.textContent ?? '').toMatch(/^Ready/),
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const selectAfter = (await screen.findByLabelText('Content')) as HTMLSelectElement;
-    expect(selectAfter.value).toBe('photo');
-    expect(selectAfter.options[selectAfter.selectedIndex]?.textContent).not.toContain('(Auto)');
+    // The trigger names the choice, without (Auto).
+    expect(await screen.findByRole('button', { name: 'Content, Video' })).toBeTruthy();
     expect(
       api.saveSettings.mock.calls.some(([saved]) => (saved as UiSettings).content === 'old_video'),
     ).toBe(false);

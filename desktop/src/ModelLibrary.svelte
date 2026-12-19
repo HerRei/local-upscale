@@ -124,6 +124,7 @@
     editFitFor,
     editFitLabel,
     editHardwareLabel,
+    editTimeUnit,
     editModelOverMinimum,
     editNeededMemory,
     editRecommendedSize,
@@ -651,36 +652,12 @@
       pool[0]
     );
   }
-  function familySizeRange(members: ReadonlyArray<{ total_size_bytes: number }>): string {
-    if (!members.length) return '';
-    const sizes = members.map((m) => m.total_size_bytes);
-    const min = Math.min(...sizes);
-    const max = Math.max(...sizes);
-    if (min === max) return fmtBytes(min);
-    const minStr = fmtBytes(min);
-    const maxStr = fmtBytes(max);
-    const minMatch = /^([\d.,]+)\s+(\S+)$/.exec(minStr);
-    const maxMatch = /^([\d.,]+)\s+(\S+)$/.exec(maxStr);
-    if (minMatch && maxMatch && minMatch[2] === maxMatch[2]) {
-      return `${minMatch[1]}–${maxMatch[1]} ${maxMatch[2]}`;
-    }
-    return `${minStr}–${maxStr}`;
-  }
-
   interface VideoFamily {
     id: string;
     label: string;
     summary: string;
     engine_kind: string;
     members: CatalogVideoModel[];
-  }
-
-  function videoQuantChipLabel(model: CatalogVideoModel): string {
-    const short = videoModelShortName(model);
-    const match = /\b(Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)\b/i.exec(short);
-    if (match) return match[1];
-    if (/full/i.test(model.variant ?? '')) return 'FP16';
-    return model.variant || short;
   }
 
   $: groupVideoFamilies = (list: CatalogVideoModel[]): VideoFamily[] => {
@@ -952,8 +929,18 @@
   $: splitLegacy =
     context.slot !== 'try' &&
     (group === 'job' || group === 'photos' || group === 'illustration' || group === 'fix');
+  // HAT at 17 to 43 min per frame is no choice for a clip: a video's job list leaves the Strict
+  // faithful block out unless one of them is the chosen model (GUI check 18 Dec, item 7e).
   $: strictFaithfulRows = splitLegacy
-    ? rows.filter((model) => isStrictFaithfulModel(model.model_id))
+    ? rows.filter(
+        (model) =>
+          isStrictFaithfulModel(model.model_id) &&
+          !(
+            context.task === 'video' &&
+            group === 'job' &&
+            model.model_id !== settings.selected_model_id
+          ),
+      )
     : [];
   $: legacyRows = splitLegacy ? rows.filter((model) => isLegacyModel(model.model_id)) : [];
   $: primaryRows = splitLegacy
@@ -1326,7 +1313,7 @@
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null);
     if (dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) === 'too_heavy')
       return undefined;
-    const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model, undefined, $t);
+    const unitName = editTimeUnit(editGpu, model, $t);
     const run = runOf(editRuns, model.model_id);
     if (run) {
       const cell = runCell(run, $t);
@@ -1354,7 +1341,7 @@
   ): BundleEstimate | undefined => {
     if (model.model_id === '__custom__' || editFit(model) === 'too_heavy') return undefined;
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null);
-    const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model, undefined, $t);
+    const unitName = editTimeUnit(editGpu, model, $t);
     const run =
       model.kind === 'speed_addon' ? addonRun(model) : runOf(editRuns, model.model_id, speedMode);
     if (run) {
@@ -1428,6 +1415,12 @@
     });
     return recId ? members.find((model) => model.model_id === recId) : undefined;
   }
+  // No size of the shown family runs here (a model without sizes: the model itself). Its Download
+  // then is a plain button with the reason as its title, not the primary action.
+  $: noSizeFits = (tooHeavy: boolean): boolean =>
+    tooHeavy &&
+    (sizeLines.length < 2 ||
+      sizeLines.every((line) => line.fit === 'too_heavy' || line.fit === 'unavailable'));
   $: familyRecommendedId = recommendedSizeForFamily(sizeLines, snapshot, {
     quality: context.quality === 'quick' ? 'quick' : 'best',
     device,
@@ -1766,13 +1759,21 @@
         : context.quality === 'best'
           ? $t('benchmark.role.best')
           : $t('modelLibrary.context.custom');
-    const contentPart = restoring
+    // A video names its content with the panel's own words; plain video adds nothing to Video.
+    const videoContent: Record<string, string> = {
+      illustration: $t('enhance.panel.content.animation'),
+      film: $t('enhance.stepRows.scan.film'),
+      old_video: $t('enhance.panel.content.oldVideo'),
+      astro: $t('enhance.panel.content.astro'),
+    };
+    const contentName = restoring
       ? ''
-      : ` · ${
-          context.content === 'illustration'
-            ? $t('modelLibrary.group.illustration')
-            : $t('recipes.media.photo')
-        }`;
+      : context.task === 'video'
+        ? (videoContent[context.content ?? ''] ?? '')
+        : context.content === 'illustration'
+          ? $t('modelLibrary.group.illustration')
+          : $t('recipes.media.photo');
+    const contentPart = contentName ? ` · ${contentName}` : '';
     return `${taskPart} · ${qualityPart}${contentPart}`;
   })();
 
@@ -2156,9 +2157,6 @@
         {#if family.members.length === 1}
           {@render videoRow(family.members[0])}
         {:else}
-          {@const sorted = [...family.members].sort(
-            (left, right) => left.total_size_bytes - right.total_size_bytes,
-          )}
           {@const rep = videoFamilyRepresentative(family)}
           {@const bundle = photoBundles.some((item) => item.model_id === rep.model_id)}
           {@const unavailMap = bundle ? photoUnavailable : videoUnavailable}
@@ -2176,13 +2174,12 @@
             Boolean(unavailMap[model.model_id]),
           )}
           {@const unavailableTag = allUnavailable ? unavailMap[rep.model_id]?.tag : ''}
-          {@const anyInstalled = family.members.some((model) => model.installed)}
-          {@const activeDl = family.members
-            .map((model) => downloadMap.get(model.model_id))
-            .find(Boolean)}
-          {@const activeErr = family.members
-            .map((model) => downloadErrors[model.model_id])
-            .find(Boolean)}
+          <!-- Time, size and state are those of one size: the one the details open with. A
+               download of another size still shows while it runs. -->
+          {@const activeDl =
+            downloadMap.get(activeMember.model_id) ??
+            family.members.map((model) => downloadMap.get(model.model_id)).find(Boolean)}
+          {@const activeErr = downloadErrors[activeMember.model_id]}
           <button
             class="row"
             type="button"
@@ -2193,32 +2190,13 @@
             <div>
               <div class="name">
                 {family.label}<small class="tech">
-                  {$t('modelLibrary.quantisations', {
+                  {$t('modelLibrary.sizesCount', {
                     count: family.members.length,
                     formatted: fmtInt(family.members.length),
                   })}
                 </small>
               </div>
               <div class="role">{family.summary}</div>
-              <div class="quant-strip" aria-hidden="true">
-                {#each sorted as member (member.model_id)}
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <span
-                    class="quant-chip"
-                    class:active={(isSelected && activeMember.model_id === member.model_id) ||
-                      (bundle
-                        ? chosenPhotoId === member.model_id
-                        : isChosen && settings.selected_video_model_id === member.model_id)}
-                    class:installed={member.installed}
-                    class:dimmed={Boolean(unavailMap[member.model_id])}
-                    title={`${videoModelShortName(member)} · ${fmtBytes(member.total_size_bytes)}`}
-                    on:click|stopPropagation={() => selectRow(member)}
-                  >
-                    {videoQuantChipLabel(member)}
-                  </span>
-                {/each}
-              </div>
               <div class="pills">
                 <span class="pill labs">{$t('common.labs')}</span><span class="pill">
                   {bundle ? photoModelLicences(rep) : rep.license_name}
@@ -2231,19 +2209,15 @@
             </div>
             {@render timeCellView(bundleOrVideoEstimate(activeMember)?.cell)}
             <div class="right">
-              <b>{familySizeRange(family.members)}</b>{#if activeDl}<span
+              <b>{fmtBytes(activeMember.total_size_bytes)}</b>{#if activeDl}<span
                   class:downloading={activeDl.status === 'downloading'}
                 >
-                  {activeDl.status === 'queued'
-                    ? $t('modelLibrary.download.waiting')
-                    : $t('modelLibrary.download.downloading')}
+                  {downloadRowStatus(activeDl)}
                 </span>{:else if activeErr}<span class="error">
                   {$t('modelLibrary.status.failed')}
-                </span>{:else if anyInstalled}<span class="ok">
+                </span>{:else if activeMember.installed}<span class="ok">
                   {$t('engine.meta.installed')}
-                </span>{:else}<span class="quant-pick-hint">
-                  {$t('modelLibrary.status.pickQuantisation')}
-                </span>{/if}
+                </span>{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
             </div>
           </button>
         {/if}
@@ -2543,10 +2517,6 @@
           {@const visible = family.fitting.length > 0 || (showHeavyEdit && family.heavy.length > 0)}
           {@const rep = familyRepresentative(family)}
           {#if visible && rep}
-            {@const pool = family.fitting.length > 0 ? family.fitting : family.heavy}
-            {@const sortedMembers = [...family.members].sort(
-              (left, right) => left.total_size_bytes - right.total_size_bytes,
-            )}
             {@const isSelected = Boolean(
               selectedEdit &&
               selectedEdit.model_id !== '__custom__' &&
@@ -2559,13 +2529,10 @@
             {@const isChosen = family.members.some(
               (model) => model.model_id === settings.edit_model_id,
             )}
-            {@const anyInstalled = family.members.some((model) => model.installed)}
-            {@const activeDl = family.members
-              .map((model) => downloadMap.get(model.model_id))
-              .find(Boolean)}
-            {@const activeErr = family.members
-              .map((model) => downloadErrors[model.model_id])
-              .find(Boolean)}
+            {@const activeDl =
+              downloadMap.get(activeEdit.model_id) ??
+              family.members.map((model) => downloadMap.get(model.model_id)).find(Boolean)}
+            {@const activeErr = downloadErrors[activeEdit.model_id]}
             <button
               class="row"
               type="button"
@@ -2575,41 +2542,16 @@
             >
               <div>
                 <div class="name">
-                  {family.label}<small class="tech">
-                    {family.members.length > 1
-                      ? $t('modelLibrary.quantisations', {
-                          count: family.members.length,
-                          formatted: fmtInt(family.members.length),
-                        })
-                      : rep.quantization}
-                  </small>
+                  {family.label}{#if family.members.length > 1}<small class="tech">
+                      {$t('modelLibrary.sizesCount', {
+                        count: family.members.length,
+                        formatted: fmtInt(family.members.length),
+                      })}
+                    </small>{/if}
                 </div>
                 <div class="role">
                   {editFamilySummary(family.id, $t)}
                 </div>
-                {#if family.members.length > 1}
-                  <div class="quant-strip" aria-hidden="true">
-                    {#each sortedMembers as member (member.model_id)}
-                      {@const heavyMember = editCannotUse(member)}
-                      <!-- svelte-ignore a11y_click_events_have_key_events -->
-                      <!-- svelte-ignore a11y_no_static_element_interactions -->
-                      <span
-                        class="quant-chip"
-                        class:active={(isSelected && activeEdit.model_id === member.model_id) ||
-                          settings.edit_model_id === member.model_id}
-                        class:installed={member.installed}
-                        class:dimmed={heavyMember}
-                        title={`${editVariantName(member, $t)} · ${member.quantization} · ${fmtBytes(member.total_size_bytes)}`}
-                        on:click|stopPropagation={() => {
-                          if (heavyMember) showHeavyEdit = true;
-                          selectRow(member);
-                        }}
-                      >
-                        {member.quantization}
-                      </span>
-                    {/each}
-                  </div>
-                {/if}
                 {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required || rep.support_tier === 'labs'}
                   <div class="pills">
                     {#if isChosen}<span class="pill quick">
@@ -2631,19 +2573,15 @@
               </div>
               {@render timeCellView(editEstimate(activeEdit, 'full')?.cell)}
               <div class="right">
-                <b>{familySizeRange(pool)}</b>{#if activeDl}<span
+                <b>{fmtBytes(activeEdit.total_size_bytes)}</b>{#if activeDl}<span
                     class:downloading={activeDl.status === 'downloading'}
                   >
-                    {activeDl.status === 'queued'
-                      ? $t('modelLibrary.download.waiting')
-                      : $t('modelLibrary.download.downloading')}
+                    {downloadRowStatus(activeDl)}
                   </span>{:else if activeErr}<span class="error">
                     {$t('modelLibrary.status.failed')}
-                  </span>{:else if anyInstalled}<span class="ok">
+                  </span>{:else if activeEdit.installed}<span class="ok">
                     {$t('engine.meta.installed')}
-                  </span>{:else if family.members.length > 1}<span class="quant-pick-hint">
-                    {$t('modelLibrary.status.pickQuantisation')}
-                  </span>{/if}
+                  </span>{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
               </div>
             </button>
           {/if}
@@ -2857,13 +2795,10 @@
                 dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) !== 'too_heavy',
             ) ??
             sortedRefl[0]}
-          {@const anyReflInstalled = reflectionShown.some((model) => model.installed)}
-          {@const activeReflDl = reflectionShown
-            .map((model) => downloadMap.get(model.model_id))
-            .find(Boolean)}
-          {@const activeReflErr = reflectionShown
-            .map((model) => downloadErrors[model.model_id])
-            .find(Boolean)}
+          {@const activeReflDl =
+            downloadMap.get(repRefl.model_id) ??
+            reflectionShown.map((model) => downloadMap.get(model.model_id)).find(Boolean)}
+          {@const activeReflErr = downloadErrors[repRefl.model_id]}
           <div class="list-head">
             {$t('modelLibrary.listHead.reflections')}<span>{dereflectFamilySummary($t)}</span>
           </div>
@@ -2876,34 +2811,14 @@
           >
             <div>
               <div class="name">
-                {DEREFLECT_FAMILY.label}<small class="tech">
-                  {$t('modelLibrary.quantisations', {
-                    count: reflectionShown.length,
-                    formatted: fmtInt(reflectionShown.length),
-                  })}
-                </small>
+                {DEREFLECT_FAMILY.label}{#if reflectionShown.length > 1}<small class="tech">
+                    {$t('modelLibrary.sizesCount', {
+                      count: reflectionShown.length,
+                      formatted: fmtInt(reflectionShown.length),
+                    })}
+                  </small>{/if}
               </div>
               <div class="role">{dereflectFamilySummary($t)}</div>
-              <div class="quant-strip" aria-hidden="true">
-                {#each sortedRefl as member (member.model_id)}
-                  {@const heavyRefl =
-                    dereflectSizeFit(member, snapshot.capabilities, reflectionDevice) ===
-                    'too_heavy'}
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <span
-                    class="quant-chip"
-                    class:active={(isReflSelected && repRefl.model_id === member.model_id) ||
-                      reflectionChosen?.model_id === member.model_id}
-                    class:installed={member.installed}
-                    class:dimmed={heavyRefl}
-                    title={`${dereflectSizeName(member, reflectionSizes, $t)} · ${dereflectTech(member)} · ${dereflectDownload(member)}`}
-                    on:click|stopPropagation={() => selectRow(member)}
-                  >
-                    {dereflectTech(member)}
-                  </span>
-                {/each}
-              </div>
               <div class="pills">
                 <span class="pill labs">{$t('common.labs')}</span><span class="pill">
                   {repRefl.license_name}
@@ -2914,19 +2829,15 @@
             </div>
             {@render timeCellView(reflectionEstimate(repRefl)?.cell)}
             <div class="right">
-              <b>{familySizeRange(reflectionShown)}</b>{#if activeReflDl}<span
+              <b>{fmtBytes(repRefl.total_size_bytes)}</b>{#if activeReflDl}<span
                   class:downloading={activeReflDl.status === 'downloading'}
                 >
-                  {activeReflDl.status === 'queued'
-                    ? $t('modelLibrary.download.waiting')
-                    : $t('modelLibrary.download.downloading')}
+                  {downloadRowStatus(activeReflDl)}
                 </span>{:else if activeReflErr}<span class="error">
                   {$t('modelLibrary.status.failed')}
-                </span>{:else if anyReflInstalled}<span class="ok">
+                </span>{:else if repRefl.installed}<span class="ok">
                   {$t('engine.meta.installed')}
-                </span>{:else}<span class="quant-pick-hint">
-                  {$t('modelLibrary.status.pickQuantisation')}
-                </span>{/if}
+                </span>{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
             </div>
           </button>
         {/if}
@@ -3149,6 +3060,10 @@
               : examplePartner(subject, examplePool, undefined, $t)}
             openSource={openExampleSource}
           />
+        {:else}
+          <!-- No own picture and none from a size of the same family: say so, in the picture's
+               place (GUI check 18 Dec, item 7d). -->
+          <p class="example-honest">{$t('modelExample.none')}</p>
         {/if}
       {/snippet}
       {#snippet estFact(est: BundleEstimate | undefined)}
@@ -3638,7 +3553,8 @@
               )}
               {#if dlError}<InlineMessage raw={dlError} context={modelLine(selectedVideo)} />{/if}
               <button
-                class="button primary"
+                class="button"
+                class:primary={!noSizeFits(videoTooHeavy)}
                 type="button"
                 disabled={busy || Boolean(dl) || (Boolean(videoUnavail) && !videoTooHeavy)}
                 title={videoTooHeavy ? tooHeavyDownloadTitle : undefined}
@@ -4247,7 +4163,8 @@
                   ? fit === 'too_heavy'
                   : editCannotUse(selectedEdit)}
                 <button
-                  class="button primary"
+                  class="button"
+                  class:primary={!noSizeFits(editTooHeavy)}
                   type="button"
                   disabled={busy ||
                     Boolean(dl) ||

@@ -31,31 +31,56 @@ describe('timeText', () => {
   it('uses the old host number as a job estimate', () => {
     expect(timeText(240, { form: 'cell' })).toMatchObject({ text: '≈ 4 min', label: '' });
   });
-  it('formats today, another year, and an old measurement', () => {
+  it('labels a measurement without its date, and an old one as old measurement', () => {
     const today = new Date('2026-12-13T10:00:00').getTime() / 1000;
-    expect(
-      timeText(estimate({ source: 'probe', measured_at: today }), { form: 'line' }).label,
-    ).toBe('measured today');
+    const measured = timeText(estimate({ source: 'probe', measured_at: today }), { form: 'line' });
+    expect(measured.label).toBe('measured');
+    expect(measured.title).toBe('Measured on Apple GPU today.');
     const old = new Date('2025-08-03T10:00:00').getTime() / 1000;
-    expect(
-      timeText(
-        estimate({
-          source: 'probe',
-          measured_at: old,
-          parts: [
-            {
-              model_id: 'x',
-              stage: 'x',
-              seconds: 240,
-              source: 'probe',
-              measured_at: old,
-              stale: 'age',
-            },
-          ],
-        }),
-        { form: 'line' },
-      ).label,
-    ).toBe('last measured 3 Aug 2025');
+    const stale = timeText(
+      estimate({
+        source: 'probe',
+        measured_at: old,
+        parts: [
+          {
+            model_id: 'x',
+            stage: 'x',
+            seconds: 240,
+            source: 'probe',
+            measured_at: old,
+            stale: 'age',
+          },
+        ],
+      }),
+      { form: 'line' },
+    );
+    expect(stale.label).toBe('old measurement');
+    expect(stale.spoken).toBe('about 4 minutes, old measurement');
+  });
+  it('a stale estimate is labelled old measurement and keeps the date in its title', () => {
+    const at = new Date('2026-12-05T10:00:00').getTime() / 1000;
+    const text = timeText(
+      estimate({
+        source: 'probe',
+        measured_at: at,
+        parts: [
+          {
+            model_id: 'x',
+            stage: 'x',
+            seconds: 240,
+            source: 'probe',
+            measured_at: at,
+            stale: 'version',
+          },
+        ],
+      }),
+      { form: 'line' },
+    );
+    expect(text.label).toBe('old measurement');
+    expect(text.label).not.toContain('5 Dec');
+    expect(text.title).toBe(
+      'Measured on 5 Dec, before an update. Improve estimate measures it again.',
+    );
   });
   it('collapses equal range ends and keeps differing units', () => {
     expect(timeText(estimate({ low: 120, high: 120 }), { form: 'line' }).text).toBe('about 2 min');
@@ -103,9 +128,11 @@ describe('timeText', () => {
         }),
       ).title,
     ).toBe('Measured on 12 Dec, before an update. Improve estimate measures it again.');
-    expect(timeText(estimate({ source: 'probe', measured_at: at })).spoken).toContain(
-      'measured 12 December',
-    );
+    // The date is only in the title: the label and the spoken text say measured.
+    const measured = timeText(estimate({ source: 'probe', measured_at: at }));
+    expect(measured.label).toBe('measured');
+    expect(measured.spoken).toBe('about 4 minutes, measured');
+    expect(measured.title).toBe('Measured on Apple GPU on 12 Dec.');
   });
   it('describes mixed sources and does not require optional fields', () => {
     const part = {

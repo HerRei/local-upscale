@@ -313,6 +313,25 @@ describe('Suggestions in YOUR PHOTO', () => {
     expect(start.use).toHaveBeenCalledExactlyOnceWith('p1');
   });
 
+  it('Dismiss sits in the button row before Preview and Use (GUI check 18 Dec, item 6)', async () => {
+    const user = userEvent.setup();
+    const dismiss = vi.fn();
+    const view = render(SuggestionRows, { ...props(plan(found)), card: true, dismiss });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    await screen.findByRole('button', { name: 'Use' });
+    const head = document.querySelector('.recipe-draft-head') as HTMLElement;
+    expect(head.textContent?.trim()).toBe('Custom recipe');
+    expect(head.querySelector('button')).toBeNull();
+    const row = document.querySelector('.suggestion-buttons') as HTMLElement;
+    const buttons = Array.from(row.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(buttons[0]).toBe('Dismiss');
+    expect(buttons.at(-1)).toBe('Use');
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
+
   it('the ? behind Found lists the evidence', () => {
     render(SuggestionRows, props(plan({ ...found, regions: Array(9).fill({}) as never })));
     const tip = document.querySelector('.help-tip-text') as HTMLElement;

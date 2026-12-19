@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { chooseContent, contentButton, openApp, showPane } from './app';
 import {
   emit,
   failDownload,
@@ -160,7 +160,7 @@ test('settings the check does not cover explain why and offer switching back', a
   page,
 }, testInfo) => {
   await open(page, scenario());
-  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await chooseContent(page, /^Illustration/);
   await suggestButton(page).click();
   await expect(
     card(page).getByText('Content is set to Illustration. Suggestions are tuned for photos.'),
@@ -169,7 +169,7 @@ test('settings the check does not cover explain why and offer switching back', a
   await expect(card(page).getByRole('button', { name: 'Switch to Photo & suggest' })).toBeVisible();
   await shot(page, '6-not-offered', testInfo);
   await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
-  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(contentButton(page)).toHaveAccessibleName(/^Content, Photo/);
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });
 
@@ -178,10 +178,10 @@ test('switching content for Suggest keeps the chosen size', async ({ page }) => 
     ...scenario(),
     settings: { ...ready.settings, quality: 'best', suggestions: true, output_scale: 3 },
   });
-  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await chooseContent(page, /^Illustration/);
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
-  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(contentButton(page)).toHaveAccessibleName(/^Content, Photo/);
   await expect(
     card(page).getByText('Size is 3×. Suggestions are measured at Same, 2× and 4×.'),
   ).toBeVisible();
@@ -203,10 +203,10 @@ test('switching content for Suggest keeps a custom pixel target', async ({ page 
       target_size,
     },
   });
-  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await chooseContent(page, /^Illustration/);
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
-  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(contentButton(page)).toHaveAccessibleName(/^Content, Photo/);
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
   const saves = await hostCalls(page, 'save_settings');
   const settings = (
@@ -386,16 +386,11 @@ test('Preview opens the square with side B shown, and at 1024 switches to Viewer
 
   await expect(page.locator('.patch-bar')).toHaveCount(0);
   await expect(squareControls(page)).toBeVisible();
-  const compare = squareControls(page).getByRole('group', { name: 'Compare plans' });
-  await expect(compare).toBeVisible();
-  await expect(compare.getByRole('button', { name: 'A As set' })).toHaveAttribute(
-    'aria-pressed',
-    'false',
-  );
-  await expect(compare.getByRole('button', { name: 'B Suggested' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  // The square shows the suggestion; On/Off compares it with the original, with no A/B.
+  await expect(squareControls(page).getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
+  await expect(
+    squareControls(page).getByRole('switch', { name: 'Toggle enhanced preview' }),
+  ).toBeVisible();
   await expect(squareControls(page).getByRole('button', { name: 'Use B' })).toHaveCount(0);
   await expect(squareControls(page).getByRole('button', { name: 'Keep A' })).toHaveCount(0);
   await expect
@@ -429,7 +424,8 @@ test('the square can be moved while plans are compared, and both sides follow it
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Preview' }).click();
   const controls = squareControls(page);
-  await expect(controls.getByRole('group', { name: 'Compare plans' })).toBeVisible();
+  await expect(controls).toBeVisible();
+  await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
   const move = controls.getByRole('button', { name: 'Drag handle to move preview square' });
   await expect(move).toBeVisible();
   await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toBeVisible();
@@ -469,7 +465,7 @@ test('the square can be moved while plans are compared, and both sides follow it
     await page.screenshot({ path: `${SHOTS}/autopilot-compare-move-${testInfo.project.name}.png` });
 });
 
-test('plan comparison uses the same square pill plus A/B and shows the progress pill under the square while B runs', async ({
+test('plan comparison uses the same square pill with no A/B and shows the progress pill under the square while B runs', async ({
   page,
 }, testInfo) => {
   await open(page, {
@@ -488,15 +484,8 @@ test('plan comparison uses the same square pill plus A/B and shows the progress 
   ).toBeVisible();
   const toggle = controls.getByRole('switch', { name: 'Toggle enhanced preview' });
   await expect(toggle).toBeVisible();
-  const compare = controls.getByRole('group', { name: 'Compare plans' });
-  await expect(compare.getByRole('button', { name: 'A As set' })).toHaveAttribute(
-    'aria-pressed',
-    'false',
-  );
-  await expect(compare.getByRole('button', { name: 'B Suggested' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
+  await expect(controls.getByRole('button', { name: /^[AB] / })).toHaveCount(0);
   await expect(controls.getByRole('button', { name: 'Close preview' })).toBeVisible();
   await expect(controls.getByRole('button', { name: 'Use B' })).toHaveCount(0);
   await expect(controls.getByRole('button', { name: 'Keep A' })).toHaveCount(0);
@@ -545,21 +534,24 @@ test('plan comparison uses the same square pill plus A/B and shows the progress 
     await page.screenshot({ path: `${SHOTS}/pt-model-compare-${testInfo.project.name}.png` });
 });
 
-test('flipping shows the two pictures of the same square, and the pill stays inside the canvas', async ({
+test('a suggestion shows in the square, Space and On/Off compare it with the original, X does nothing, and the pill stays inside the canvas', async ({
   page,
 }) => {
   await open(page, patchScenario());
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Preview' }).click();
   const controls = squareControls(page);
-  const compare = controls.getByRole('group', { name: 'Compare plans' });
-  await expect(compare).toBeVisible();
-  await expect(compare.getByRole('button', { name: 'B Suggested' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
+  const toggle = controls.getByRole('switch', { name: 'Toggle enhanced preview' });
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
   const srcB = await patchFrame(page).locator('img').getAttribute('src');
+  // The suggestion's own picture (slot b), not the As-set one.
+  const lastB = (await hostCalls(page, 'request_patch_preview'))
+    .map((c) => c.args as { slot: string })
+    .filter((a) => a.slot === 'b');
+  expect(lastB.length).toBeGreaterThan(0);
 
   const pillBox = (await controls.boundingBox())!;
   const wellBox = (await page.locator('.canvas-well').boundingBox())!;
@@ -568,24 +560,22 @@ test('flipping shows the two pictures of the same square, and the pill stays ins
   expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(wellBox.x + wellBox.width + 1);
   expect(pillBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
 
+  // X flipped A/B before; with no A/B it does nothing.
+  await page.locator('.preview-pane .canvas-well').hover();
   await page.keyboard.press('x');
-  await expect(compare.getByRole('button', { name: 'A As set' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  const srcA = await patchFrame(page).locator('img').getAttribute('src');
-  expect(srcA).toBeTruthy();
-  expect(srcA).not.toBe(srcB);
+  await expect(patchFrame(page).locator('img')).toHaveAttribute('src', srcB!);
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
 
-  await page.keyboard.press('x');
-  await expect(compare.getByRole('button', { name: 'B Suggested' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  // Space shows the original, and Space again the suggestion.
+  await page.keyboard.press('Space');
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await expect(patchFrame(page).locator('img')).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
   await expect(patchFrame(page).locator('img')).toHaveAttribute('src', srcB!);
 });
 
-test('a suggestion whose model is missing marks B incomplete, offers download under the square, and completes B once done', async ({
+test('a suggestion whose model is missing offers download under the square, and shows the suggestion once done', async ({
   page,
 }) => {
   await open(page, {
@@ -596,12 +586,8 @@ test('a suggestion whose model is missing marks B incomplete, offers download un
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Preview' }).click();
 
-  const compare = squareControls(page).getByRole('group', { name: 'Compare plans' });
-  const segA = compare.getByRole('button', { name: 'A As set' });
-  const segB = compare.getByRole('button', { name: 'B Suggested' });
-  await expect(segA).not.toHaveClass(/incomplete/);
-  await expect(segB).toHaveClass(/incomplete/);
-  await expect(segB).toHaveAttribute('title', 'NAFNet SIDD Width64 is not downloaded.');
+  await expect(squareControls(page)).toBeVisible();
+  await expect(squareControls(page).getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
   await expect(squareControls(page).getByRole('button', { name: 'Use B' })).toHaveCount(0);
   await expect(squareControls(page).getByRole('button', { name: 'Keep A' })).toHaveCount(0);
 
@@ -612,7 +598,6 @@ test('a suggestion whose model is missing marks B incomplete, offers download un
   await dl.click();
   await finishDownload(page, NAFNET);
 
-  await expect(segB).not.toHaveClass(/incomplete/);
   await expect(dl).toHaveCount(0);
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
 });
@@ -624,7 +609,9 @@ test('Close ends a plan comparison without changing fixes; Use on the card ticks
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Preview' }).click();
   const controls = squareControls(page);
-  await expect(controls.getByRole('group', { name: 'Compare plans' })).toBeVisible();
+  const cardPreview = card(page).getByRole('button', { name: 'Preview' });
+  await expect(controls).toBeVisible();
+  await expect(cardPreview).toHaveAttribute('aria-pressed', 'true');
 
   await controls.getByRole('button', { name: 'Close preview' }).click();
   await expect(controls).toHaveCount(0);
@@ -632,15 +619,24 @@ test('Close ends a plan comparison without changing fixes; Use on the card ticks
   await expect(fix(page, 'Noise')).not.toBeChecked();
   await expect(card(page).getByRole('button', { name: 'Use' })).toBeVisible();
 
-  await card(page).getByRole('button', { name: 'Preview' }).click();
-  await expect(controls.getByRole('group', { name: 'Compare plans' })).toBeVisible();
+  await cardPreview.click();
+  await expect(controls).toBeVisible();
   await showPane(page, 'enhance');
+  await expect(cardPreview).toHaveAttribute('aria-pressed', 'true');
+  const cancelsBefore = (await hostCalls(page, 'cancel_patch_preview')).length;
   await card(page).getByRole('button', { name: 'Use' }).click();
   await expect(fix(page, 'Noise')).toBeChecked();
   await expect(card(page).getByText('Custom recipe active')).toBeVisible();
   await showPane(page, 'preview');
   await expect(controls).toBeVisible();
-  await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
+  // The comparison ended: the suggestion's slot is let go.
+  await expect
+    .poll(async () =>
+      (await hostCalls(page, 'cancel_patch_preview'))
+        .slice(cancelsBefore)
+        .map((c) => (c.args as { slot?: string }).slot),
+    )
+    .toContain('b');
 });
 
 test('Why this plan opens by keyboard and is remembered after restart', async ({

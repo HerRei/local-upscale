@@ -605,20 +605,18 @@ describe('SPEC Delivery checks row D: 84 profiles and presentation invariants', 
         },
       },
     });
+    // Every size is listed at once (GUI check 18 Dec, item 7b: no More sizes toggle).
     const list = within(document.body).getByRole('list', { name: 'Sizes of this model' });
-    expect(within(list).getAllByRole('button')).toHaveLength(1);
+    const sizeButtons = within(list).getAllByRole('button');
+    expect(sizeButtons).toHaveLength(lines.length);
+    expect(sizeButtons.length).toBeGreaterThan(1);
     expect(list.textContent).toContain('Your choice');
     expect(list.textContent).toContain('Installed');
     expect(within(document.body).getByRole('button', { name: 'Use recommended' })).toBeTruthy();
+    expect(within(document.body).queryByRole('button', { name: 'More sizes' })).toBeNull();
 
-    // Keyboard-only flow: focus "More sizes" and press Enter to expand, then select FP8 with Enter.
-    const moreBtn = within(document.body).getByRole('button', { name: 'More sizes' });
-    moreBtn.focus();
-    await user.keyboard('{Enter}');
-    expect(within(document.body).getByRole('button', { name: 'Fewer sizes' })).toBeTruthy();
-    const expandedButtons = within(list).getAllByRole('button');
-    expect(expandedButtons.length).toBeGreaterThan(1);
-    const fp8Button = expandedButtons.find((btn) =>
+    // Keyboard-only flow: select FP8 with Enter.
+    const fp8Button = sizeButtons.find((btn) =>
       btn.getAttribute('aria-label')?.includes('Recommended for this computer'),
     )!;
     expect(fp8Button).toBeTruthy();
@@ -627,12 +625,7 @@ describe('SPEC Delivery checks row D: 84 profiles and presentation invariants', 
     expect(current).toBe('seedvr2_3b_fp8');
     // Focus is restored to the active size button after switching.
     expect(document.activeElement?.getAttribute('aria-current')).toBe('true');
-
-    // Collapse back with "Fewer sizes" using Space.
-    const fewerBtn = within(document.body).getByRole('button', { name: 'Fewer sizes' });
-    fewerBtn.focus();
-    await user.keyboard(' ');
-    expect(within(list).getAllByRole('button')).toHaveLength(1);
+    expect(within(list).getAllByRole('button')).toHaveLength(lines.length);
   });
 
   it('matches Apple M1 Pro and calibrated VOSR estimate, and formats SPEC §12 estimate lines', () => {

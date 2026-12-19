@@ -192,8 +192,9 @@ export function timeText(
   const modelName = options.modelName ?? ((id: string) => id);
   let label = '';
   let title = '';
+  // Labels carry no date (GUI check 18 Dec): the title keeps when it was measured.
   if (stale && date) {
-    label = tr('estimate.time.lastMeasuredDate', { date });
+    label = tr('estimate.time.oldMeasurement');
     title =
       stale === 'version'
         ? tr('estimate.time.staleVersionTitle', { date })
@@ -227,9 +228,7 @@ export function timeText(
       ? tr('estimate.time.jobsTitleDate', { device, date })
       : tr('estimate.time.jobsTitle', { device });
   } else {
-    label = date
-      ? tr('estimate.time.measuredDate', { date })
-      : tr('modelLibrary.time.cell.measured');
+    label = tr('modelLibrary.time.cell.measured');
     if (estimate.source === 'job') {
       title = !date
         ? tr('estimate.time.measuredJobTitle', { device })
@@ -260,10 +259,7 @@ export function timeText(
     });
     title += ` ${details.join('; ')}.`;
   }
-  const spokenDate = dateText(estimate.measured_at, true, tr).text;
-  const spokenLabel =
-    (label && date && spokenDate ? label.replace(date, spokenDate) : label) ||
-    (estimate.source === 'job' ? tr('estimate.time.fromYourJobs') : '');
+  const spokenLabel = label || (estimate.source === 'job' ? tr('estimate.time.fromYourJobs') : '');
   const spokenFigure = spokenDuration(figure, underOneShort, tr);
   const spokenCore = isUnder ? spokenFigure : tr('estimate.time.about', { duration: spokenFigure });
   const plainSpoken = hasCount

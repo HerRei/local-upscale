@@ -29,13 +29,22 @@
   import { fixLabel } from './lib/modelCopy';
   import { paintedSteps, shownFit } from './lib/fixRows';
   import { chooseFixModel, mayBeUnstable } from './lib/fixStages';
-  import { bundlePickerOptions, editModelPickerOptions, pickerOptions } from './lib/modelPicker';
+  import {
+    bundlePickerOptions,
+    editFamilySize,
+    editModelPickerOptions,
+    editSizeChoosable,
+    editSizeLabel,
+    editSizePickerOptions,
+    pickerOptions,
+    type EditPickContext,
+    type PickerOption,
+  } from './lib/modelPicker';
   import { editHint } from './lib/editKind';
   import {
     editExpert,
     editExpertChanges,
     editFamilyLabel,
-    editFitFor,
     editFitLabel,
     editRecommendedSize,
     editRunsQuick,
@@ -126,7 +135,7 @@
   import { examplesFor } from './lib/promptExamples';
   import { detectPlatform } from './lib/platform';
   import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
-  import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
+  import type { EditModel, InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
   import {
     hidesVideoSteps,
     keepsSteps,
@@ -340,6 +349,7 @@
     patchLink,
     suggestionPreviewing,
     startAnswer,
+    estimatePending = false,
     estimateScope,
     costCount,
     repairFacts,
@@ -863,6 +873,41 @@
     if (ownsProbe && footCost) reservedCostHeight = footCost.getBoundingClientRect().height;
     previouslyOwnedProbe = ownsProbe;
   }
+  // The Time row keeps its place while the plan and then the estimate refresh for the same
+  // files and task (GUI check 18 Dec, item 4): it says "…" instead of the old time, so an open
+  // popover above it does not jump when the row would otherwise go and come back.
+  $: costAnswerShown = Boolean(
+    startAnswer || (estimateScope && engineFeatures.includes('speed_probe_v1')),
+  );
+  $: costKey = JSON.stringify([settings.task ?? '', selectedMedia?.id ?? '', costCount]);
+  $: costRefreshing = (planState.status === 'loading' && !planState.first) || estimatePending;
+  let costHeldKey = '';
+  $: costHeldKey = nextCostHeldKey(
+    costHeldKey,
+    costKey,
+    planState.status === 'error' || (planState.status === 'loading' && planState.first),
+    costAnswerShown,
+    costRefreshing,
+  );
+  function nextCostHeldKey(
+    held: string,
+    key: string,
+    reset: boolean,
+    shown: boolean,
+    refreshing: boolean,
+  ): string {
+    if (reset || (held && held !== key)) return '';
+    if (refreshing) return held;
+    // Settled: a row that shows may be held next time; no row means no estimate at all.
+    return shown ? key : '';
+  }
+  $: costHolding = Boolean(costHeldKey) && costRefreshing && !startAnswer;
+  let costHoldHeight = 0;
+  let previouslyHolding = false;
+  $: if (costHolding !== previouslyHolding) {
+    costHoldHeight = costHolding && footCost ? footCost.getBoundingClientRect().height : 0;
+    previouslyHolding = costHolding;
+  }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: thenUpscale = Boolean(settings.then_upscale);
@@ -1047,6 +1092,45 @@
   $: contentSelectValue = ['illustration', 'film', 'old_video', 'astro'].includes(settings.content)
     ? settings.content
     : 'photo';
+  // The Content menu (GUI check 18 Dec, item 1): the app's own list, as Model and Deinterlacer.
+  let contentOpen = false;
+  $: if (settingsLocked || contentDisabledBySame) contentOpen = false;
+  $: contentNames = {
+    photo: settings.task === 'video' ? $t('recipes.media.video') : $t('recipes.media.photo'),
+    illustration:
+      settings.task === 'video'
+        ? $t('enhance.panel.content.animation')
+        : $t('modelLibrary.group.illustration'),
+    film: $t('enhance.stepRows.scan.film'),
+    old_video: $t('enhance.panel.content.oldVideo'),
+    astro: $t('enhance.panel.content.astro'),
+  } as const;
+  const CONTENT_IDS = ['photo', 'illustration', 'film', 'old_video', 'astro'] as const;
+  $: contentOptions = CONTENT_IDS.filter((id) => astroListed || id !== 'astro').map(
+    (id): PickerOption => {
+      const soon = id === 'astro' && !astroAvailable;
+      return {
+        modelId: id,
+        name:
+          !soon && contentAuto && contentSelectValue === id
+            ? $t('enhance.panel.content.autoSuffix', { label: contentNames[id] })
+            : contentNames[id],
+        presets: [],
+        role: '',
+        notes: [],
+        chosen: contentSelectValue === id,
+        disabled: soon,
+        disabledReason: '',
+        own: false,
+        soon: soon || undefined,
+        title: soon ? $t('modelPicker.comingInUpdate') : undefined,
+      };
+    },
+  );
+  $: contentValue =
+    contentSelectValue === 'astro' && !astroAvailable
+      ? $t('enhance.panel.content.astroSoon')
+      : (contentOptions.find((option) => option.chosen)?.name ?? contentNames.photo);
   $: presetTip = $t('enhance.panel.preset.tip');
   const VIDEO_TARGET_RESOLUTIONS = [256, 512, 720, 1080, 1440, 2160] as const;
   $: activeUpscaleModelValue = usingTemporalVideo
@@ -1114,20 +1198,39 @@
   }
   let editPickerOpen = false;
   $: if (editPickerOpen && checkEditMemory) checkEditMemory();
+  // The Edit model and Size lists judge a size the same way: the worker's answer when it has
+  // one, else the estimate, so nothing is disabled or moves while the memory check runs.
+  let editPickContext: EditPickContext;
+  $: editPickContext = {
+    snapshot,
+    device: editingDevice,
+    previews: editPreviews,
+    quickFor: (model) =>
+      editRunsQuick(settings, model, snapshot.edit.addons, snapshot.engine?.features ?? []),
+  };
+  $: editChosenId = editModel?.model_id ?? settings.edit_model_id ?? '';
+  /** Choose this exact size (the Size list, or a hint naming one size). */
   function chooseEditModel(modelId: string): void {
     if (settingsLocked) return;
     const model = snapshot.edit.models.find((candidate) => candidate.model_id === modelId);
-    if (
-      !model ||
-      isComingSoon(model) ||
-      (editPreviews
-        ? !editPreviews.some((entry) => entry.model_id === modelId && entry.plan)
-        : editFitFor(model, snapshot.capabilities, editingDevice) === 'too_heavy')
-    ) {
-      return;
-    }
+    if (!model || !editSizeChoosable(model, editPickContext, $t)) return;
     updateSettings({ edit_model_id: model.model_id, edit_steps: 0 });
   }
+  /** Choose a family from the Edit model list: the size its entry names. */
+  function chooseEditFamily(modelId: string): void {
+    const family = snapshot.edit.models.find((candidate) => candidate.model_id === modelId)?.family;
+    const size = family ? editFamilySize(family, editChosenId, editPickContext, $t) : undefined;
+    if (size) chooseEditModel(size.model_id);
+  }
+  let editSizeOpen = false;
+  // The Size row follows the model the plan shows, so it stays put while a new choice's plan
+  // is on its way (GUI check 18 Dec, item 4).
+  $: editSizeOptionsFor = (model: EditModel | undefined): PickerOption[] =>
+    model && model.model_id !== '__custom__'
+      ? editSizePickerOptions(model.family, model.model_id, editPickContext, $t)
+      : [];
+  $: editSizeOptions = editSizeOptionsFor(editModel);
+  $: if (settingsLocked || !editSizeOptions.length) editSizeOpen = false;
   $: presetUpscalers = (['quick', 'best'] as const).map((quality) =>
     upscalerListed && settings.task
       ? choosePresetModel(
@@ -1220,10 +1323,8 @@
       ? available(photoBundleList).length
       : available(upscalerModels).length;
   $: editPickerOptions = editModelPickerOptions(
-    snapshot.edit.models,
-    settings.edit_model_id === '__custom__' ? '__custom__' : (editModel?.model_id ?? ''),
-    snapshot.capabilities,
-    editingDevice,
+    editPickContext,
+    settings.edit_model_id === '__custom__' ? '__custom__' : editChosenId,
     settings.edit_model_id === '__custom__' && snapshot.edit.custom_model
       ? {
           id: '__custom__',
@@ -1231,7 +1332,6 @@
           line: $t('modelLibrary.own.label'),
         }
       : undefined,
-    editPreviews,
     $t,
   );
   $: editModelCount = available(snapshot.edit.models).length;
@@ -1279,8 +1379,11 @@
         ? downloadMap.get(selectedModel.model_id)
         : undefined;
   $: upscaleModelNote = (() => {
+    // A hand pick says so first in every branch: the Model row has no other mark (no dot).
+    const chosenByYou = upscalerPick ? $t('enhance.fix.chosenByYou').replace(/\.$/, '') : '';
     if (usingTemporalVideo && selectedVideoModel) {
       return [
+        chosenByYou,
         $t('enhance.panel.model.severalFramesAtOnce'),
         $t('common.labs'),
         selectedVideoModel.installed
@@ -1297,6 +1400,7 @@
     }
     if (chosenPhotoModel) {
       return [
+        chosenByYou,
         $t('enhance.panel.model.inventsFineTexture'),
         $t('common.labs'),
         chosenPhotoModel.installed
@@ -1314,7 +1418,7 @@
     if (primaryStage?.model) {
       const fit = shownFit(primaryStage.model, activeDevice, snapshot.capabilities.devices);
       return [
-        upscalerPick ? $t('enhance.fix.chosenByYou').replace(/\.$/, '') : '',
+        chosenByYou,
         primaryStage.model.support_tier === 'labs' ? $t('common.labs') : '',
         primaryStage.model.commercial_use_allowed === false
           ? $t('modelLibrary.rights.nonCommercial')
@@ -2058,7 +2162,6 @@
                     aria-checked={methodIsGenerative}
                     tabindex={methodIsGenerative ? 0 : -1}
                     class:active={methodIsGenerative}
-                    class:active-accent={methodIsGenerative}
                     disabled={settings.task === 'video'
                       ? !preferredVideoBundle && !usingTemporalVideo
                       : !preferredPhotoBundle && !chosenPhotoModel}
@@ -2090,72 +2193,58 @@
                 : contentAuto && contentAutoReason
                   ? $t('enhance.panel.content.autoDetected', { reason: contentAutoReason })
                   : undefined}
-              {@const photoContentLabel =
-                settings.task === 'video' ? $t('recipes.media.video') : $t('recipes.media.photo')}
-              {@const artContentLabel =
-                settings.task === 'video'
-                  ? $t('enhance.panel.content.animation')
-                  : $t('modelLibrary.group.illustration')}
               <div class="panel-row" title={contentTitle}>
                 <div class="panel-key">
-                  <label class="panel-label" for="upscale-content">
+                  <span class="panel-label" id="content-label">
                     {$t('enhance.panel.content.label')}
-                  </label><HelpTip
+                  </span><HelpTip
                     label={$t('enhance.panel.content.label')}
                     text={settings.task === 'video'
                       ? $t('enhance.panel.content.tipVideo')
                       : $t('enhance.panel.content.tipPhoto')}
                   />
                 </div>
-                <select
-                  id="upscale-content"
-                  class="upscale-content-select"
-                  value={contentSelectValue}
-                  disabled={contentDisabledBySame}
-                  title={contentTitle}
-                  on:change={(event) =>
-                    setContent(event.currentTarget.value as typeof settings.content)}
-                >
-                  <option value="photo">
-                    {contentAuto && contentSelectValue === 'photo'
-                      ? $t('enhance.panel.content.autoSuffix', { label: photoContentLabel })
-                      : photoContentLabel}
-                  </option>
-                  <option value="illustration">
-                    {contentAuto && contentSelectValue === 'illustration'
-                      ? $t('enhance.panel.content.autoSuffix', { label: artContentLabel })
-                      : artContentLabel}
-                  </option>
-                  <option value="film">
-                    {contentAuto && contentSelectValue === 'film'
-                      ? $t('enhance.panel.content.autoSuffix', {
-                          label: $t('enhance.stepRows.scan.film'),
-                        })
-                      : $t('enhance.stepRows.scan.film')}
-                  </option>
-                  <option value="old_video">
-                    {contentAuto && contentSelectValue === 'old_video'
-                      ? $t('enhance.panel.content.autoSuffix', {
-                          label: $t('enhance.panel.content.oldVideo'),
-                        })
-                      : $t('enhance.panel.content.oldVideo')}
-                  </option>
-                  {#if astroListed}
-                    <option
-                      value="astro"
-                      disabled={!astroAvailable && contentSelectValue !== 'astro'}
-                      title={!astroAvailable ? $t('modelPicker.comingInUpdate') : undefined}
-                    >
-                      {!astroAvailable
-                        ? $t('enhance.panel.content.astroSoon')
-                        : contentAuto && contentSelectValue === 'astro'
-                          ? $t('enhance.panel.content.autoSuffix', {
-                              label: $t('enhance.panel.content.astro'),
-                            })
-                          : $t('enhance.panel.content.astro')}
-                    </option>
-                  {/if}
-                </select>
+                <div class="upscale-model-control">
+                  <Popover
+                    bind:open={contentOpen}
+                    label={$t('enhance.panel.content.label')}
+                    triggerClass="select-trigger upscale-content-trigger"
+                    triggerLabel={$t('enhance.panel.content.triggerAria', { value: contentValue })}
+                    triggerTitle={contentTitle}
+                    disabled={contentDisabledBySame}
+                    width={230}
+                    let:close
+                  >
+                    <svelte:fragment slot="trigger">
+                      <span class="select-trigger-text">{contentValue}</span><svg
+                        class="pop-chevron"
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </svelte:fragment>
+                    <ModelPicker
+                      compact
+                      showHead={false}
+                      options={contentOptions}
+                      menuName={$t('enhance.panel.content.label')}
+                      disabled={contentDisabledBySame}
+                      choose={(id) => {
+                        setContent(id as typeof settings.content);
+                        close(true);
+                      }}
+                    />
+                  </Popover>
+                </div>
               </div>
             {/if}
             {#if fitsStretchShown}
@@ -2402,8 +2491,7 @@
                   >
                     <svelte:fragment slot="trigger">
                       <span class="upscale-model-name" title={upscalerTitle}>
-                        {#if upscalerPick}<span class="pick-mark" aria-hidden="true"
-                          ></span>{/if}<span class="upscale-model-name-text">
+                        <span class="upscale-model-name-text">
                           {primaryName}
                         </span>{#if upscalerPick}<span class="visually-hidden">
                             {$t('enhance.fix.chosenByYouSr')}
@@ -3079,13 +3167,25 @@
                       : editFit !== 'unknown' && editFit !== 'runs'
                         ? editFitLabel(editFit, $t)
                         : ''}
-                {@const baseMeta = stage.editModel
-                  ? `${editVariantName(stage.editModel, $t)}${fitText ? ` · ${fitText}` : ''}`
+                {@const sizeOptions =
+                  stage.kind === 'edit' && stage.role === 'primary'
+                    ? editSizeOptionsFor(stage.editModel)
+                    : []}
+                {@const sizeRow = Boolean(stage.editModel && sizeOptions.length)}
+                {@const baseParts = stage.editModel
+                  ? [sizeRow ? '' : editVariantName(stage.editModel, $t), fitText].filter(Boolean)
+                  : []}
+                {@const meta = stage.editModel
+                  ? [
+                      ...baseParts,
+                      expertChanges.length ? $t('enhance.panel.edit.expertSettings') : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                   : ''}
-                {@const meta = baseMeta
-                  ? `${baseMeta}${expertChanges.length ? ` · ${$t('enhance.panel.edit.expertSettings')}` : ''}`
+                {@const metaTitle = stage.editModel
+                  ? [...baseParts, ...expertChanges].join(' · ')
                   : ''}
-                {@const metaTitle = baseMeta ? [baseMeta, ...expertChanges].join(' · ') : ''}
                 <div class="plan-row edit-model-row" role="listitem">
                   <span class="stage">{stage.label}</span>
                   {#if stage.editModel}
@@ -3133,7 +3233,7 @@
                             openLibrary('edit');
                           }}
                           choose={(modelId) => {
-                            chooseEditModel(modelId);
+                            chooseEditFamily(modelId);
                             close(true);
                           }}
                         />
@@ -3148,6 +3248,61 @@
                       <span class="state" class:warn={stage.needsFile}>
                         {stage.needsFile && !stage.installed ? $t('recipes.step.needsFile') : ''}
                       </span>
+                    </div>
+                  {/if}
+                  {#if sizeRow && stage.editModel}
+                    {@const sizeValue = editSizeLabel(stage.editModel, $t)}
+                    <span class="stage edit-size-key">
+                      <span>{$t('enhance.panel.edit.size')}</span><HelpTip
+                        label={$t('enhance.panel.edit.size')}
+                        text={$t('modelSizes.tip')}
+                      />
+                    </span>
+                    <div class="upscale-model-control edit-size-control">
+                      <Popover
+                        label={$t('enhance.panel.edit.sizeOptionsAria')}
+                        bind:open={editSizeOpen}
+                        width={308}
+                        triggerClass="fix-value edit-model-trigger edit-size-trigger"
+                        triggerLabel={$t('enhance.panel.edit.sizeTriggerAria', {
+                          value: sizeValue,
+                        })}
+                        triggerTitle={settingsLocked ? lockedTitle : sizeValue}
+                        disabled={settingsLocked}
+                        let:close
+                      >
+                        <svelte:fragment slot="trigger">
+                          <span class="upscale-model-name">
+                            <span class="upscale-model-name-text">{sizeValue}</span>
+                          </span><svg
+                            class="pop-chevron"
+                            aria-hidden="true"
+                            xmlns="http://www.w3.org/2000/svg"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.25"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <path d="m6 9 6 6 6-6" />
+                          </svg>
+                        </svelte:fragment>
+                        <div class="fix-pop-head">{$t('enhance.panel.edit.size')}</div>
+                        <ModelPicker
+                          compact
+                          showHead={false}
+                          options={sizeOptions}
+                          menuName={$t('enhance.panel.edit.size')}
+                          disabled={settingsLocked}
+                          choose={(modelId) => {
+                            chooseEditModel(modelId);
+                            close(true);
+                          }}
+                        />
+                      </Popover>
                     </div>
                   {/if}
                   {#if meta || stage.custom !== undefined}<p
@@ -3553,33 +3708,39 @@
             onOpenFfmpegSettings={() => openSettings('storage', 'ffmpeg')}
           />
         </Popover>
-      {/if}{#if startAnswer || (estimateScope && engineFeatures.includes('speed_probe_v1'))}
+      {/if}{#if costAnswerShown || costHolding}
         <div
           class="foot-line foot-cost"
           bind:this={footCost}
-          style:min-height={reservedCostHeight ? `${reservedCostHeight}px` : undefined}
-          class:has-improve={Boolean(
-            estimateScope && (engineFeatures.includes('speed_probe_v1') || startAnswer?.improve),
-          )}
+          style:min-height={reservedCostHeight || costHoldHeight
+            ? `${Math.max(reservedCostHeight, costHoldHeight)}px`
+            : undefined}
+          class:has-improve={!costHolding &&
+            Boolean(
+              estimateScope && (engineFeatures.includes('speed_probe_v1') || startAnswer?.improve),
+            )}
+          aria-busy={costHolding ? 'true' : undefined}
         >
-          {#if !ownsProbe}<span
-              class="foot-cost-time"
-              title={costTitle}
-              aria-describedby="start-estimate-description"
-            >
-              <span aria-hidden="true">
-                {costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}
-              </span><span class="visually-hidden">{costTime.spoken}</span>
-            </span><span id="start-estimate-description" class="visually-hidden">
-              {costTitle}
-            </span>{/if}
-          {#if engineFeatures.includes('speed_probe_v1') || startAnswer?.improve}<ImproveEstimate
-              estimate={startAnswer}
-              scope={estimateScope}
-              progress={snapshot.runtime.speed_probe}
-              busy={runBusy}
-              modelName={(id) => modelDisplayName(snapshot, id, true)}
-            />{/if}
+          <span class="foot-output-key">{$t('enhance.panel.foot.time')}</span>
+          {#if costHolding}<span class="foot-cost-time">…</span>
+          {:else}{#if !ownsProbe}<span
+                class="foot-cost-time"
+                title={costTitle}
+                aria-describedby="start-estimate-description"
+              >
+                <span aria-hidden="true">
+                  {costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}
+                </span><span class="visually-hidden">{costTime.spoken}</span>
+              </span><span id="start-estimate-description" class="visually-hidden">
+                {costTitle}
+              </span>{/if}
+            {#if engineFeatures.includes('speed_probe_v1') || startAnswer?.improve}<ImproveEstimate
+                estimate={startAnswer}
+                scope={estimateScope}
+                progress={snapshot.runtime.speed_probe}
+                busy={runBusy}
+                modelName={(id) => modelDisplayName(snapshot, id, true)}
+              />{/if}{/if}
         </div>
       {/if}
     </div>
@@ -3785,15 +3946,6 @@
     color: var(--secondary);
     text-align: right;
   }
-  .method-switch button.active-accent {
-    background: color-mix(in srgb, var(--accent) 18%, var(--raised));
-    color: var(--accent-text);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 52%, transparent);
-  }
-  .upscale-content-select {
-    width: 100%;
-    min-width: 0;
-  }
   .video-target-pop {
     display: flex;
     flex-direction: column;
@@ -3890,6 +4042,17 @@
   .edit-model-row .plan-note {
     padding-left: var(--space-3);
     grid-column: 2 / -1;
+  }
+  /* The Size row sits in the Edit stage's row, right under its Model. */
+  .edit-size-key {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+    margin-top: var(--space-1);
+  }
+  .edit-size-control {
+    margin-top: var(--space-1);
   }
   .edit-model-row .edit-kind-hint {
     display: flex;

@@ -337,7 +337,7 @@ describe('design tokens: base fixes', () => {
       "styles.css: .processing-settings:disabled .fix-row:has(input[type='checkbox']:checked) :is(.fix-check, .fix-name, .fix-value, input[type='checkbox']): 1",
       'styles.css: .processing-settings:disabled .help-tip: 1',
       'styles.css: .processing-settings:disabled .seg-inline button.active: 1',
-      'styles.css: .processing-settings:disabled :is(.upscale-model-trigger, .edit-model-trigger, .fix-value): 1',
+      'styles.css: .processing-settings:disabled :is(.upscale-model-trigger, .edit-model-trigger, .fix-value, .select-trigger): 1',
       "styles.css: .processing-settings:disabled input[type='range']: 1",
       "styles.css: .processing-settings:disabled input[type='range']::-moz-range-thumb: 0",
       "styles.css: .processing-settings:disabled input[type='range']::-webkit-slider-thumb: 0",

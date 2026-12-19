@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
+import { contentButton, openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 import { video as videoScenario } from './fixtures';
 
@@ -205,7 +205,6 @@ test('on a Windows PC each video model is judged by its own rule in the library'
   const seedFamily = library.getByRole('button', { name: /^SeedVR2-3B/ });
   await expect(seedFamily.locator('.pill.bad')).toHaveText('Unavailable');
   await seedFamily.click();
-  await library.getByRole('button', { name: 'More sizes' }).click();
   for (const quant of [/FP8/, /^Full detail/]) {
     await library
       .getByRole('list', { name: 'Sizes of this model' })
@@ -477,7 +476,7 @@ test('a multi-frame upscaler with tuning keeps Scan and Frames', async ({ page }
   if (await notNow.isVisible()) await notNow.click();
 
   // Content is hidden under Video AI, while Size is limited to the model's scales (2×).
-  await expect(page.locator('#upscale-content')).toHaveCount(0);
+  await expect(contentButton(page)).toHaveCount(0);
   const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
   await expect(sizeGroup.getByRole('radio', { name: '2×' })).toHaveAttribute(
     'aria-checked',

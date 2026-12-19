@@ -203,6 +203,8 @@ describe('benchmark model timing controls', () => {
     expect(within(table).getByRole('rowheader', { name: 'One' })).toBeTruthy();
     expect(within(table).getByText(/measured/)).toBeTruthy();
     expect(within(table).getByText('rough estimate')).toBeTruthy();
+    // The column says where each time comes from: measured, or a rough estimate (GUI check 18 Dec).
+    expect(within(table).getByRole('columnheader', { name: 'Source' })).toBeTruthy();
   });
 
   it('marks Kandinsky skipped when it was not opted in', async () => {

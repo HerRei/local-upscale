@@ -208,6 +208,51 @@ test.describe('preview patch', () => {
     expect(await requests(page)).toHaveLength(before);
   });
 
+  test('Space shows the original and the result, once per press, with its key cap on wide windows', async ({
+    page,
+  }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    const toggle = toggleSwitch(page);
+    await expect(toggle).toBeEnabled({ timeout: 10_000 });
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(toggle).toHaveAttribute('aria-keyshortcuts', 'Space');
+    await expect(toggle).toHaveAttribute('title', 'Show the original (Space) · hold M to peek');
+    const cap = toggle.locator('kbd.patch-key');
+    if ((page.viewportSize()?.width ?? 0) >= 1100) await expect(cap).toHaveText('Space');
+    else await expect(cap).toHaveCount(0);
+    const label = toggle.locator('.patch-switch-label');
+    const before = (await requests(page)).length;
+
+    // Focus on nothing: Space flips the square to the original.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(label).toHaveText('Off');
+    await expect(frame(page).locator('img')).toHaveCount(0);
+
+    // A held Space repeats; it flips once.
+    await page.keyboard.down('Space');
+    await page.keyboard.down('Space');
+    await page.keyboard.down('Space');
+    await page.keyboard.up('Space');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(label).toHaveText('On');
+    await expect(frame(page).locator('img')).toHaveCount(1);
+
+    // From the Move handle too; on the focused switch Space flips it once, not twice.
+    await moveHandle(page).focus();
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await toggle.focus();
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(toggle).toHaveAttribute('title', 'Show the original (Space) · hold M to peek');
+
+    // Flipping shows what is there; it asks for nothing.
+    expect(await requests(page)).toHaveLength(before);
+  });
+
   test('a removed background still shows the final preview, also in a comparison', async ({
     page,
   }) => {
