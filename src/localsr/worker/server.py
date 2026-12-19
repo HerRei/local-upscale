@@ -2488,13 +2488,26 @@ class WorkerServer:
                     self.running = False
                     break
                 announced_job = False
-                announced_video = False
                 if req_type == "job_request" and isinstance(data, dict):
                     announced_job = self._finish_prepare_for_job(data)
                 elif req_type == "image_batch_request" and isinstance(data, dict):
                     self._finish_prepare_for_batch(data)
                 elif req_type == "video_job_request" and isinstance(data, dict):
-                    announced_video = self._finish_prepare_for_video(data)
+                    if not _accepts(data, validate_video_job):
+                        continue
+                    if self.active_job_id is not None:
+                        send_message(
+                            JobFailed(
+                                job_id=data["job_id"],
+                                error_message="A job is already running.",
+                                error_code="errors.worker.jobAlreadyRunning",
+                            )
+                        )
+                        continue
+                    if self._prepare_gfx906_gemm_for_request(msg):
+                        continue
+                    self._run_video_request(data)
+                    continue
                 elif req_type not in LIGHT_REQUESTS:
                     # The engine's models are this request's alone from here on.
                     self.preparer.finish(self._prepared_for(data))
@@ -2676,78 +2689,6 @@ class WorkerServer:
                         self._deactivate_job(job_id)
                         _flush_cuda_cache_if_loaded()
 
-                elif req_type == "video_job_request":
-                    if not announced_video:
-                        if not _accepts(data, validate_video_job):
-                            continue
-                        if self.active_job_id is not None:
-                            send_message(
-                                JobFailed(
-                                    job_id=data["job_id"],
-                                    error_message="A job is already running.",
-                                    error_code="errors.worker.jobAlreadyRunning",
-                                )
-                            )
-                            continue
-
-                    job_id = data["job_id"]
-                    previous_checkpoint_policy = getattr(
-                        self.model_adapter, "allow_unverified_checkpoints", False
-                    )
-                    previous_approved_checkpoint = getattr(
-                        self.model_adapter, "approved_checkpoint", None
-                    )
-                    digest = data.get("approved_checkpoint_sha256")
-                    self.model_adapter.approved_checkpoint = (
-                        (data["model_path"], digest) if digest else None
-                    )
-                    requested_checkpoint_policy = data.get("allow_unverified_checkpoint")
-                    self.model_adapter.allow_unverified_checkpoints = (
-                        previous_checkpoint_policy
-                        if requested_checkpoint_policy is None
-                        else bool(requested_checkpoint_policy)
-                    )
-
-                    try:
-                        if not announced_video:
-                            self._activate_job(job_id)
-                            send_message(JobStarted(job_id=job_id))
-                        self._check_approved_checkpoint(data)
-                        self._run_video_job(job_id, data)
-                    except InterruptedError:
-                        send_message(JobCancelled(job_id=job_id))
-                    except Exception as e:  # noqa: BLE001
-                        traceback.print_exc(file=sys.stderr)
-                        self.restart_after_job = _device_lost(e)
-                        if self._engine is not None:
-                            _release_engine_under_pressure(self._engine)
-                        send_message(
-                            JobFailed(
-                                job_id=job_id,
-                                restart_required=self.restart_after_job,
-                                **failure_fields(
-                                    e, data.get("output_video_path"), video_request=data
-                                ),
-                            )
-                        )
-                        self._restart_if_required()
-                    finally:
-                        self._deactivate_job(job_id)
-                        self.model_adapter.release()
-                        self.model_adapter.allow_unverified_checkpoints = previous_checkpoint_policy
-                        self.model_adapter.approved_checkpoint = previous_approved_checkpoint
-                        # Exception frames and per-frame tensors have been released;
-                        # return their cached allocations to other applications too.
-                        try:
-                            import torch
-
-                            if torch.cuda.is_available():
-                                torch.cuda.empty_cache()
-                            elif torch.backends.mps.is_available():
-                                torch.mps.empty_cache()
-                        except RuntimeError:
-                            pass
-
                 elif req_type == "benchmark_request":
                     try:
                         validate_benchmark_request(data)
@@ -2882,7 +2823,72 @@ class WorkerServer:
         ):
             self.preparer.finish(key)
 
-    def _finish_prepare_for_video(self, data: dict) -> bool:
+    def _run_video_request(self, data: dict) -> None:
+        """One validated video job: preparation handoff, activation, checkpoint policy and
+        unconditional deactivation with one terminal result."""
+        job_id = str(data["job_id"])
+        adapter = None
+        previous_checkpoint_policy = False
+        previous_approved_checkpoint = None
+        try:
+            announced_video = self._finish_prepare_for_video(data, validated=True)
+            if not announced_video:
+                self._activate_job(job_id)
+                send_message(JobStarted(job_id=job_id))
+            self._release_lowlight_analyses()
+            candidate = self.model_adapter
+            previous_checkpoint_policy = getattr(candidate, "allow_unverified_checkpoints", False)
+            previous_approved_checkpoint = getattr(candidate, "approved_checkpoint", None)
+            adapter = candidate
+            digest = data.get("approved_checkpoint_sha256")
+            adapter.approved_checkpoint = (data["model_path"], digest) if digest else None
+            requested_checkpoint_policy = data.get("allow_unverified_checkpoint")
+            adapter.allow_unverified_checkpoints = (
+                previous_checkpoint_policy
+                if requested_checkpoint_policy is None
+                else bool(requested_checkpoint_policy)
+            )
+            self._check_approved_checkpoint(data)
+            self._run_video_job(job_id, data)
+        except InterruptedError:
+            send_message(JobCancelled(job_id=job_id))
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc(file=sys.stderr)
+            self.restart_after_job = _device_lost(e)
+            if self._engine is not None:
+                _release_engine_under_pressure(self._engine)
+            send_message(
+                JobFailed(
+                    job_id=job_id,
+                    restart_required=self.restart_after_job,
+                    **failure_fields(e, data.get("output_video_path"), video_request=data),
+                )
+            )
+            self._restart_if_required()
+        finally:
+            self._deactivate_job(job_id)
+            if adapter is not None:
+                adapter.release()
+                adapter.allow_unverified_checkpoints = previous_checkpoint_policy
+                adapter.approved_checkpoint = previous_approved_checkpoint
+            # Exception frames and per-frame tensors have been released;
+            # return their cached allocations to other applications too.
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                elif torch.backends.mps.is_available():
+                    torch.mps.empty_cache()
+            except RuntimeError:
+                pass
+
+    def _finish_prepare_for_video(self, data: dict, *, validated: bool = False) -> bool:
+        if not validated:
+            try:
+                validate_video_job(data)
+            except InvalidRequest:
+                return False
         key = self._prepared_for(data)
         wait_for = getattr(self.preparer, "wait_for", None)
         if self.active_job_id is not None or not callable(wait_for):
