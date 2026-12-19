@@ -424,13 +424,31 @@ def require_image_room(
         if out_width * out_height > MAX_PIXELS:
             raise ValueError(TOO_LARGE_MESSAGE)
     require_format_edges(data["output_format"], out_width, out_height)
+    fmt = str(data["output_format"]).lower()
+    bit_depth = int(data.get("output_bit_depth") or 8)
+    if fmt in ("tif", "tiff") and bit_depth == 8:
+        from localsr.core import png_writer
+
+        if not png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
+            from localsr.core.image_io_16bit import tiff_requires_bigtiff
+
+            channels = 4 if alpha else 3
+            rowsperstrip = max(1, 65_536 // max(1, out_width * channels))
+            if tiff_requires_bigtiff(
+                out_width, out_height, channels, "uint8", rowsperstrip=rowsperstrip
+            ):
+                raise ValueError(
+                    f"A {out_width} \N{MULTIPLICATION SIGN} {out_height} px TIFF needs BigTIFF, "
+                    "which the fallback TIFF writer cannot produce. Choose a smaller size "
+                    "or enable the fast TIFF writer."
+                )
     require_save_memory(
-        str(data["output_format"]),
+        fmt,
         width * scale * height * scale,
         out_width,
         out_height,
         alpha,
-        int(data.get("output_bit_depth") or 8),
+        bit_depth,
     )
     need = image_need(
         width,

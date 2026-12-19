@@ -439,3 +439,190 @@ def test_webp_uses_method_4_by_default_and_method_6_when_switch_off(tmp_path, mo
         planes, str(tmp_path / "custom.webp"), "webp", 98, False, None, {}, 1
     )
     assert seen_methods == [4, 6, 2]
+
+
+# --- 6. BigTIFF selection for oversized compressed TIFF outputs (PYE-03) ---
+
+_CLASSIC_TIFF_LIMIT = 2**32 - 2**25
+
+
+def _height_just_below_and_above(
+    width: int, channels: int, itemsize: int, *, rowsperstrip: int | None
+) -> tuple[int, int]:
+    """Find consecutive heights whose conservative deflated TIFF bound crosses CLASSIC_TIFF_LIMIT."""
+    row_bytes = width * channels * itemsize
+    effective_rps = (
+        max(1, 262_144 // max(1, row_bytes)) if rowsperstrip is None else max(1, rowsperstrip)
+    )
+
+    def _bound(h: int) -> int:
+        raw = row_bytes * h
+        strips = (h + effective_rps - 1) // effective_rps
+        deflate = (raw >> 12) + (raw >> 14) + (raw >> 25) + strips * 16
+        return 1024 + raw + deflate + strips * 8
+
+    # Binary search for the smallest height whose bound exceeds _CLASSIC_TIFF_LIMIT.
+    lo, hi = 1, _CLASSIC_TIFF_LIMIT // row_bytes + 100
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _bound(mid) > _CLASSIC_TIFF_LIMIT:
+            hi = mid
+        else:
+            lo = mid + 1
+    assert _bound(lo - 1) <= _CLASSIC_TIFF_LIMIT < _bound(lo)
+    return lo - 1, lo
+
+
+def test_write_tiff_strips_selects_bigtiff_across_classic_limit(monkeypatch):
+    calls: list[dict] = []
+    monkeypatch.setattr(image_io_16bit.tifffile, "imwrite", lambda *_a, **kw: calls.append(kw))
+    monkeypatch.setattr(image_io_16bit, "_tiff_compress_strip", lambda *_a, **_kw: b"")
+
+    below_h, above_h = _height_just_below_and_above(10_000, 3, 2, rowsperstrip=64)
+
+    for w, h, ch, dtype, icc in [
+        (8_000, 6_000, 3, np.uint16, None),
+        (10_000, below_h, 3, np.uint16, None),
+        (10_000, above_h, 3, np.uint16, None),
+        (32_000, 24_000, 3, np.uint16, None),
+        (10_000, below_h, 3, np.uint16, b"x" * 200_000),
+    ]:
+        image_io_16bit.write_tiff_strips(
+            io.BytesIO(),
+            (w, h),
+            ch,
+            dtype,
+            lambda _t, _b, _ch=ch, _dt=dtype: np.empty((1, 1, _ch), dtype=_dt),
+            icc_profile=icc,
+            rowsperstrip=64,
+            threads=1,
+        )
+
+    assert [c.get("bigtiff") for c in calls] == [False, False, True, True, True]
+
+
+def test_write_tiff_16_fallback_selects_bigtiff_across_classic_limit(monkeypatch):
+    monkeypatch.setenv("LOCALSR_TIFF_FAST", "0")
+    calls: list[dict] = []
+    monkeypatch.setattr(image_io_16bit.tifffile, "imwrite", lambda *_a, **kw: calls.append(kw))
+
+    class _FakeArray:
+        def __init__(self, shape: tuple[int, ...], dtype: np.dtype):
+            self.shape = shape
+            self.ndim = len(shape)
+            self.dtype = dtype
+
+    monkeypatch.setattr(image_io_16bit.np, "ascontiguousarray", lambda arr, dtype=None: arr)
+
+    below_h, above_h = _height_just_below_and_above(10_000, 3, 2, rowsperstrip=None)
+
+    for h in (6_000, below_h, above_h, 24_000):
+        w = 32_000 if h == 24_000 else 10_000
+        image_io_16bit.write_tiff_16(io.BytesIO(), _FakeArray((h, w, 3), np.dtype(np.uint16)))
+
+    assert [c.get("bigtiff") for c in calls] == [False, False, True, True]
+
+
+def test_save_tiff_8bit_pillow_fallback_refuses_bigtiff(monkeypatch):
+    monkeypatch.setenv("LOCALSR_TIFF_FAST", "0")
+
+    class _FakeImage:
+        width = 32_000
+        height = 35_000
+        mode = "RGBA"
+
+        def getbands(self):
+            return ("R", "G", "B", "A")
+
+        def save(self, *_a, **_kw):
+            raise AssertionError("Pillow compressed TIFF writer must not be called for BigTIFF")
+
+    with pytest.raises(ValueError, match="BigTIFF"):
+        image_io._save_tiff_8bit(_FakeImage(), io.BytesIO(), {}, None, None)
+
+
+def test_require_image_room_rejects_8bit_tiff_needing_bigtiff_on_fallback(tmp_path, monkeypatch):
+    from localsr.core.disk_space import require_image_room
+
+    monkeypatch.setenv("LOCALSR_TIFF_FAST", "0")
+    data = {
+        "output_path": str(tmp_path / "huge.tif"),
+        "output_format": "tif",
+        "output_bit_depth": 8,
+        "target_pixels": [32_000, 35_000],
+    }
+    with pytest.raises(ValueError, match="BigTIFF"):
+        require_image_room(data, 8_000, 8_750, 4, alpha=True)
+
+
+def test_write_tiff_strips_simulated_4gb_plus_succeeds_as_bigtiff(monkeypatch):
+    class _FakeBytes(bytes):
+        def __new__(cls, nbytes: int):
+            obj = super().__new__(cls, b"\x00")
+            obj._fake_len = nbytes
+            return obj
+
+        def __len__(self) -> int:
+            return self._fake_len
+
+    class _CountingFile(io.RawIOBase):
+        def __init__(self):
+            self.pos = 0
+            self.end = 0
+            self.header = bytearray()
+
+        def writable(self) -> bool:
+            return True
+
+        def seekable(self) -> bool:
+            return True
+
+        def tell(self) -> int:
+            return self.pos
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            if whence == 0:
+                self.pos = offset
+            elif whence == 1:
+                self.pos += offset
+            elif whence == 2:
+                self.pos = self.end + offset
+            return self.pos
+
+        def write(self, b) -> int:
+            data = bytes(b)
+            if self.pos < 16:
+                end = min(16, self.pos + len(data))
+                if len(self.header) < end:
+                    self.header.extend(b"\x00" * (end - len(self.header)))
+                self.header[self.pos : end] = data[: end - self.pos]
+            self.pos += len(data)
+            self.end = max(self.end, self.pos)
+            return len(data)
+
+    orig_write = tifffile.FileHandle.write
+
+    def _fake_write(self, data):
+        if isinstance(data, _FakeBytes):
+            self._fh.seek(data._fake_len, 1)
+            return data._fake_len
+        return orig_write(self, data)
+
+    width, height, channels, rowsperstrip = 32_000, 24_000, 3, 64
+    strip_nbytes = width * rowsperstrip * channels * 2
+    monkeypatch.setattr(tifffile.FileHandle, "write", _fake_write)
+    monkeypatch.setattr(
+        image_io_16bit, "_tiff_compress_strip", lambda *_a, **_kw: _FakeBytes(strip_nbytes)
+    )
+
+    fh = _CountingFile()
+    image_io_16bit.write_tiff_strips(
+        fh,
+        (width, height),
+        channels,
+        np.uint16,
+        lambda _t, _b: None,
+        rowsperstrip=rowsperstrip,
+        threads=1,
+    )
+    assert bytes(fh.header[:4]) in (b"II+\x00", b"MM\x00+")

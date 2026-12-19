@@ -45,6 +45,7 @@ from localsr.core.image_io_16bit import (
     apply_exif_orientation,
     read_png_16,
     read_tiff_16,
+    tiff_requires_bigtiff,
     write_png_16,
     write_png_16_strips,
     write_tiff_16,
@@ -1144,6 +1145,30 @@ def _save_png(picture: Any, target: BinaryIO | Path, options: dict, cancel_event
     picture.save(target, format="PNG", **options)
 
 
+def _require_pillow_classic_tiff(
+    width: int, height: int, channels: int, options: dict[str, Any], ppi: int | None
+) -> None:
+    """Reject deflated TIFFs requiring BigTIFF on Pillow's libtiff path (no BigTIFF output)."""
+    exif = options.get("exif")
+    exif_dict = dict(exif) if exif else None
+    rowsperstrip = max(1, 65_536 // max(1, width * channels))
+    if tiff_requires_bigtiff(
+        width,
+        height,
+        channels,
+        np.uint8,
+        rowsperstrip=rowsperstrip,
+        icc_profile=options.get("icc_profile"),
+        exif_dict=exif_dict,
+        ppi=ppi,
+    ):
+        raise ValueError(
+            f"A {width} \N{MULTIPLICATION SIGN} {height} px TIFF needs BigTIFF, "
+            "which the fallback TIFF writer cannot produce. Choose a smaller size "
+            "or enable the fast TIFF writer."
+        )
+
+
 def _save_tiff_8bit(
     picture: Any,
     target: BinaryIO | Path,
@@ -1154,7 +1179,12 @@ def _save_tiff_8bit(
     """Write an 8-bit deflated TIFF using multi-threaded zlib-ng strips (or Pillow if disabled)."""
     if not png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
         if isinstance(picture, png_writer.PlanesPicture):
+            _require_pillow_classic_tiff(picture.size[0], picture.size[1], 3, options, ppi)
             picture = _picture_of_planes(picture.planes)
+        else:
+            _require_pillow_classic_tiff(
+                picture.width, picture.height, len(picture.getbands()), options, ppi
+            )
         picture.save(target, format="TIFF", compression="tiff_deflate", **options)
         return
 
@@ -1198,6 +1228,9 @@ def _save_tiff_8bit(
         )
         return
 
+    _require_pillow_classic_tiff(
+        picture.width, picture.height, len(picture.getbands()), options, ppi
+    )
     picture.save(target, format="TIFF", compression="tiff_deflate", **options)
 
 
