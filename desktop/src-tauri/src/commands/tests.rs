@@ -4752,6 +4752,46 @@ fn persisted_grants_survive_restart_and_removal_drops_them() {
     assert!(after_removal.grants.check_output_folder(&out_dir2).is_ok());
 }
 
+fn test_png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(33);
+    bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 2, 0, 0, 0]);
+    bytes.extend_from_slice(&[0u8; 4]);
+    bytes
+}
+
+/// Mirrors `App.svelte`'s `addDroppedMedia`: probe every dropped path with `add_folder`
+/// first and fall back to `add_media` only on the frontend's accepted error substrings.
+fn drop_paths_folder_first(state: &AppState, paths: &[PathBuf]) -> AppResult<Vec<AddFolderReply>> {
+    let mut replies = Vec::new();
+    let mut file_paths = Vec::new();
+    for path in paths {
+        let text_path = path.to_string_lossy().into_owned();
+        match add_folder_checked(state, &text_path, false) {
+            Ok((reply, _)) => replies.push(reply),
+            Err(error) => {
+                let text = error.to_string().to_ascii_lowercase();
+                if text.contains("not a directory")
+                    || text.contains("unknown command")
+                    || text.contains("not allowed")
+                {
+                    file_paths.push(text_path);
+                } else {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    if !file_paths.is_empty() {
+        add_media_checked(state, file_paths, false)?;
+    }
+    Ok(replies)
+}
+
 #[test]
 fn host_flows_for_drop_launch_folder_import_and_result_reuse_work_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
@@ -4759,25 +4799,210 @@ fn host_flows_for_drop_launch_folder_import_and_result_reuse_work_end_to_end() {
     let paths = AppPaths::under(&dir_root.as_path().join("app"));
     let state = AppState::from_paths(paths).unwrap();
 
-    // 1. Drag and drop a file and a folder.
+    // 1. Native drag and drop exercises the frontend's folder-first sequence:
+    //    single JPEG, single video, mixed file + folder, ungranted sibling refusal,
+    //    and unsupported file validation.
+    let dropped_jpeg = dir_root.as_path().join("dropped.jpg");
+    let dropped_video = dir_root.as_path().join("dropped_clip.mp4");
+    let ungranted_sibling = dir_root.as_path().join("sibling.jpg");
+    let dropped_unsupported = dir_root.as_path().join("notes.txt");
     let dropped_file = dir_root.as_path().join("dropped.png");
     let dropped_folder = dir_root.as_path().join("dropped_folder");
     fs::create_dir_all(&dropped_folder).unwrap();
     let inside_dropped = dropped_folder.join("clip.mp4");
+    fs::write(&dropped_jpeg, b"jpg").unwrap();
+    fs::write(&dropped_video, b"vid").unwrap();
+    fs::write(&ungranted_sibling, b"secret").unwrap();
+    fs::write(&dropped_unsupported, b"plain text").unwrap();
     fs::write(&dropped_file, b"img").unwrap();
     fs::write(&inside_dropped, b"vid").unwrap();
+
+    // Single granted JPEG drop.
+    state
+        .grants
+        .grant_dropped_media(std::slice::from_ref(&dropped_jpeg));
+    let jpeg_folder_err = add_folder_checked(&state, &dropped_jpeg.to_string_lossy(), false)
+        .expect_err("a dropped JPEG is not a folder");
+    assert_eq!(
+        jpeg_folder_err.to_string(),
+        "selected path is not a directory"
+    );
+    drop_paths_folder_first(&state, std::slice::from_ref(&dropped_jpeg)).unwrap();
+
+    // Single granted video drop.
+    state
+        .grants
+        .grant_dropped_media(std::slice::from_ref(&dropped_video));
+    let video_folder_err = add_folder_checked(&state, &dropped_video.to_string_lossy(), false)
+        .expect_err("a dropped video is not a folder");
+    assert_eq!(
+        video_folder_err.to_string(),
+        "selected path is not a directory"
+    );
+    drop_paths_folder_first(&state, std::slice::from_ref(&dropped_video)).unwrap();
+
+    // Mixed drop (file + folder).
     state
         .grants
         .grant_dropped_media(&[dropped_file.clone(), dropped_folder.clone()]);
-    add_media_checked(
+    let mixed_replies =
+        drop_paths_folder_first(&state, &[dropped_file.clone(), dropped_folder.clone()]).unwrap();
+    assert_eq!(mixed_replies.len(), 1);
+    assert!(matches!(
+        &mixed_replies[0],
+        AddFolderReply::Added(added) if added.mode == "photos" && added.media_ids.len() == 1
+    ));
+
+    let media_paths: std::collections::HashSet<String> = lock(&state.database)
+        .unwrap()
+        .list_media()
+        .unwrap()
+        .into_iter()
+        .map(|item| item.path)
+        .collect();
+    for expected in [
+        &dropped_jpeg,
+        &dropped_video,
+        &dropped_file,
+        &inside_dropped,
+    ] {
+        let canonical = fs::canonicalize(expected)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            media_paths.contains(&canonical),
+            "expected dropped media {canonical} to be added"
+        );
+    }
+
+    // Ungranted sibling in the same directory must stay inaccessible (media refusal, not
+    // "selected path is not a directory").
+    let sibling_err = add_folder_checked(&state, &ungranted_sibling.to_string_lossy(), false)
+        .expect_err("ungranted sibling must be refused");
+    assert!(
+        !sibling_err
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("not a directory"),
+        "ungranted sibling must not produce a not-a-directory fallback: {sibling_err}"
+    );
+    assert!(drop_paths_folder_first(&state, std::slice::from_ref(&ungranted_sibling)).is_err());
+    assert!(add_media_checked(
         &state,
-        vec![
-            dropped_file.to_string_lossy().into_owned(),
-            dropped_folder.to_string_lossy().into_owned(),
-        ],
-        false,
+        vec![ungranted_sibling.to_string_lossy().into_owned()],
+        false
+    )
+    .is_err());
+    assert!(state.grants.check_media_input(&ungranted_sibling).is_err());
+
+    // An unsupported granted file still hits add_media's format validation.
+    state
+        .grants
+        .grant_dropped_media(std::slice::from_ref(&dropped_unsupported));
+    assert_eq!(
+        add_folder_checked(&state, &dropped_unsupported.to_string_lossy(), false)
+            .unwrap_err()
+            .to_string(),
+        "selected path is not a directory"
+    );
+    assert!(drop_paths_folder_first(&state, std::slice::from_ref(&dropped_unsupported)).is_err());
+
+    // Dropped folder with eight numbered frames: answer Photos and save the returned
+    // LocalSR Results directory in folder-output mode.
+    let dropped_frames = dir_root.as_path().join("dropped_frames");
+    fs::create_dir_all(&dropped_frames).unwrap();
+    for i in 1..=8u32 {
+        fs::write(
+            dropped_frames.join(format!("frame_{i:04}.png")),
+            test_png_header(320, 240),
+        )
+        .unwrap();
+    }
+    state
+        .grants
+        .grant_dropped_media(std::slice::from_ref(&dropped_frames));
+    let frame_replies =
+        drop_paths_folder_first(&state, std::slice::from_ref(&dropped_frames)).unwrap();
+    assert_eq!(frame_replies.len(), 1);
+    let question_folder = match &frame_replies[0] {
+        AddFolderReply::Question {
+            question,
+            count,
+            folder,
+            ..
+        } => {
+            assert_eq!(*question, "sequence");
+            assert_eq!(*count, 8);
+            folder.clone()
+        }
+        other => panic!("expected sequence question for 8 numbered frames, got {other:?}"),
+    };
+    let (photos_added, _) =
+        add_folder_as_checked(&state, &question_folder, "photos", false, false).unwrap();
+    assert_eq!(photos_added.mode, "photos");
+    assert_eq!(photos_added.media_ids.len(), 8);
+    let results_dir = photos_added
+        .output_directory
+        .expect("folder-output mode should return LocalSR Results");
+    assert_eq!(
+        PathBuf::from(&results_dir),
+        dropped_frames.join("LocalSR Results")
+    );
+    save_settings_checked(
+        &state,
+        UiSettings {
+            output_directory: results_dir.clone(),
+            batch_mode: true,
+            ..UiSettings::default()
+        },
     )
     .unwrap();
+    assert!(prepare_output_directory(&state, &results_dir).is_ok());
+
+    // A LocalSR Results symlink escaping the dropped folder must stay refused.
+    #[cfg(unix)]
+    {
+        let escaped_drop = dir_root.as_path().join("escaped_drop");
+        let outside_dir = dir_root.as_path().join("outside_results");
+        fs::create_dir_all(&escaped_drop).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        for i in 1..=8u32 {
+            fs::write(
+                escaped_drop.join(format!("shot_{i:04}.png")),
+                test_png_header(320, 240),
+            )
+            .unwrap();
+        }
+        let escaping_results = escaped_drop.join("LocalSR Results");
+        std::os::unix::fs::symlink(&outside_dir, &escaping_results).unwrap();
+
+        state
+            .grants
+            .grant_dropped_media(std::slice::from_ref(&escaped_drop));
+        let (escaped_added, _) = add_folder_as_checked(
+            &state,
+            &escaped_drop.to_string_lossy(),
+            "photos",
+            false,
+            false,
+        )
+        .unwrap();
+        let escaped_out = escaped_added
+            .output_directory
+            .expect("folder-output mode returns the LocalSR Results path");
+        assert!(save_settings_checked(
+            &state,
+            UiSettings {
+                output_directory: escaped_out,
+                batch_mode: true,
+                ..UiSettings::default()
+            },
+        )
+        .is_err());
+        assert!(state.grants.check_output_folder(&escaping_results).is_err());
+        assert!(state.grants.check_output_folder(&outside_dir).is_err());
+    }
 
     // 2. Open With / launch intent files.
     let opened_file = dir_root.as_path().join("opened.jpg");

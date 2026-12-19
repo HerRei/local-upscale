@@ -1492,7 +1492,19 @@ pub(crate) fn add_folder_checked(
     replace: bool,
 ) -> AppResult<(AddFolderReply, Vec<String>)> {
     crate::updates::ensure_not_installing(state)?;
-    state.grants.check_media_folder(Path::new(folder))?;
+    let folder_path = Path::new(folder);
+    if let Err(error) = state.grants.check_media_folder(folder_path) {
+        if state
+            .grants
+            .check_media_input(folder_path)
+            .is_ok_and(|canonical| canonical.is_file())
+        {
+            return Err(AppError::Validation(
+                "selected path is not a directory".into(),
+            ));
+        }
+        return Err(error);
+    }
     let directory = canonical_directory(folder)?;
     let folder_frames = lock(&state.settings)?.folder_frames.clone();
     if folder_frames != "photos" {
