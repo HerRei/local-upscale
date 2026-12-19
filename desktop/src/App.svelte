@@ -2897,7 +2897,7 @@
     }
     return selectedMedia &&
       mediaMatchesTask &&
-      photoRuns(selectedMedia, paintOnlyWork, settings, usingTemporalVideo) &&
+      rowRuns(selectedMedia) &&
       !(snapshot.runtime.active_job_id ? runMedia : inflightMediaIds).has(selectedMedia.id)
       ? [selectedMedia.id]
       : [];

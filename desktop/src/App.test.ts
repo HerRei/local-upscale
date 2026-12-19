@@ -29147,4 +29147,24 @@ describe('per-photo paint-only batch eligibility', () => {
       expect(api.startJobs.mock.calls[0][0].append).toBe(true);
     },
   );
+
+  it('Restore this one starts unpainted independent Noise B via single-item scope eligibility', async () => {
+    const state = mixedPaintOnlyBatch('b');
+    const user = await mountWith(state);
+    keepSavedSettings(state);
+
+    const oneBtn = (await screen.findByRole('button', {
+      name: 'Restore this one',
+    })) as HTMLButtonElement;
+    expect(oneBtn.disabled).toBe(false);
+
+    await user.click(oneBtn);
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs.mock.calls[0][0]).toMatchObject({
+      media_ids: ['b'],
+      batch_mode: false,
+      model_id: 'denoise_realplksr_1x',
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    });
+  });
 });
