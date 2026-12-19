@@ -284,6 +284,44 @@ def test_user_ffmpeg_selection_is_validated(tmp_path, monkeypatch):
         load_external_ffmpeg(str(impostor))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script stands in for FFmpeg")
+def test_an_ffmpeg_that_does_not_start_is_refused_with_the_reason(tmp_path, monkeypatch):
+    # #264: "does not identify as FFmpeg" left the user nothing to act on. What the dynamic
+    # loader printed when Fedora 45's FFmpeg got the 0.7.4 AppImage's libraries:
+    monkeypatch.delenv("LOCALSR_EXTERNAL_FFMPEG", raising=False)
+    calls = tmp_path / "calls.txt"
+    fake = tmp_path / "my tools" / "ffmpeg"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{calls}"\n'
+        "m=/tmp/.mount_LocalSbPhbGN/usr/lib\n"
+        'echo "$0: $m/LocalSR/engine/_internal/libstdc++.so.6: version'
+        " \\`CXXABI_1.3.15' not found (required by /lib64/libopenal.so.1)\" >&2\n"
+        "echo \"$0: $m/libgnutls.so.30: version \\`GNUTLS_3_7_7' not found"
+        ' (required by /home/someone/.local/lib/libsamba-hostconfig.so.0)" >&2\n'
+        "echo >&2\n"
+        "exit 1\n"
+    )
+    fake.chmod(0o755)
+    with pytest.raises(ExternalFFmpegError) as refused:
+        load_external_ffmpeg(str(fake))
+    assert str(refused.value) == (
+        f"The selected FFmpeg could not run ({fake}, exit code 1): libgnutls.so.30: version "
+        "`GNUTLS_3_7_7' not found (required by libsamba-hostconfig.so.0)"
+    )
+    # It is not asked for its encoders once it has failed to start.
+    assert calls.read_text().splitlines() == ["-hide_banner -version"]
+
+    fake.write_text(f"#!/bin/sh\necho '{'x' * 2000}' >&2\nkill -SEGV $$\n")
+    with pytest.raises(ExternalFFmpegError) as crashed:
+        load_external_ffmpeg(str(fake))
+    message = str(crashed.value)
+    assert message.startswith(f"The selected FFmpeg could not run ({fake}, signal 11): xxx")
+    detail = message.split("): ", 1)[1]
+    assert len(detail) == 200 and detail.endswith("…")
+
+
 @pytest.fixture
 def frozen_engine_library_path(tmp_path, monkeypatch):
     """A frozen Linux engine: PyInstaller put the bundle's own libraries on LD_LIBRARY_PATH."""
