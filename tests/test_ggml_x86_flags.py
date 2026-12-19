@@ -246,3 +246,34 @@ def test_verify_deb_tree_rejects_frozen_worker_missing_edit_runtime(tmp_path: Pa
 
     with pytest.raises(ValueError, match="without an edit runtime"):
         verify_package.verify_deb_tree(tree, "x86_64", artifact_name="LocalSR.deb")
+
+
+def _fake_appimage(path: Path, runtime_size: int, decoy: bool) -> None:
+    """An ELF runtime of runtime_size bytes (section headers at its end), then a squashfs superblock."""
+    elf = bytearray(runtime_size)
+    elf[:4] = b"\x7fELF"
+    elf[4] = 2  # 64-bit
+    elf[5] = 1  # little-endian
+    shentsize, shnum = 64, 4
+    struct.pack_into("<Q", elf, 0x28, runtime_size - shentsize * shnum)  # e_shoff
+    struct.pack_into("<H", elf, 0x3A, shentsize)
+    struct.pack_into("<H", elf, 0x3C, shnum)
+    if decoy:
+        # The AppImage runtime checks for the squashfs magic itself, so the bytes appear in its code.
+        elf[1000:1004] = b"hsqs"
+    path.write_bytes(bytes(elf) + b"hsqs" + bytes(96))
+
+
+def test_squashfs_offset_is_the_end_of_the_appimage_runtime_not_a_magic_in_its_code(
+    tmp_path: Path,
+) -> None:
+    image = tmp_path / "LocalSR.AppImage"
+    _fake_appimage(image, 194_560, decoy=True)
+    assert verify_package._find_squashfs_offset(image) == 194_560
+
+
+def test_squashfs_offset_without_a_squashfs_after_the_runtime_is_none(tmp_path: Path) -> None:
+    image = tmp_path / "LocalSR.AppImage"
+    _fake_appimage(image, 4096, decoy=False)
+    image.write_bytes(image.read_bytes()[:4096] + b"nope" + bytes(96))
+    assert verify_package._find_squashfs_offset(image) is None
