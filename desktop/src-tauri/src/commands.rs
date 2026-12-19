@@ -3899,8 +3899,21 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
     }
     let appending = input.append && lock(&state.database)?.has_inflight_jobs()?;
     let _ = state.reconcile_catalog_on_disk();
-    omit_raw_denoise_for_non_raw_batch(state, &mut input)?;
-    prepare_start_input(state, &mut input, StartScope::Job)?;
+    if input.media_ids.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation("invalid batch size".into()));
+    }
+    input.device = resolve_device(state, &input.device)?;
+    state.programs.check(&input.external_ffmpeg_path)?;
+    if !input.output_directory.trim().is_empty()
+        && input.launch_ids.is_empty()
+        && input.video_range.is_none()
+        && lock(&state.settings)?.output_location.unwrap_or_default()
+            == crate::types::OutputLocation::Folder
+    {
+        state
+            .grants
+            .check_output_folder(Path::new(&input.output_directory))?;
+    }
 
     // Do not hash the complete model library on the UI command path. A
     // SeedVR2 installation alone can exceed 6 GB; refreshing every catalog
@@ -3917,8 +3930,6 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
     // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
     let (launch_bindings, launch_media_paths) =
         validate_launch_outputs(state, &input.media_ids, &input.launch_ids)?;
-    let selection = resolve_model_selection(state, &input)?;
-    validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     // A file whose other jobs wait or run is taken (EQ H-2); the same job twice is refused
     // when it is admitted.
     let media = {
@@ -3978,20 +3989,18 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
             ));
         }
     }
-    if (upscale_skips_sr(&input) || no_restore_model(&input))
-        && input.fix_stages.is_empty()
-        && !(input.task == "video"
-            && input.video_model_id == "frame_by_frame"
-            && (input.deflicker || input.video_interpolation != "off"))
-        && input.task == "video"
-        && input.video_clean_audio
-        && media.iter().all(|item| !item.has_audio)
-    {
-        return Err(AppError::coded(
-            "errors.host.videoNoAudio",
-            "Nothing to run: the selected video has no audio track.",
-        ));
-    }
+    // Prepare and resolve shared settings once only when at least one row uses them, leaving
+    // `input` unnormalized so independent rows derive alpha promotion from the user's format.
+    let shared = if media.iter().any(|item| item.own_settings.is_none()) {
+        let mut shared_input = input.clone();
+        omit_raw_denoise_for_non_raw_batch(state, &mut shared_input)?;
+        prepare_start_input(state, &mut shared_input, StartScope::Job)?;
+        let shared_selection = resolve_model_selection(state, &shared_input)?;
+        validate_checkpoint_engine(&shared_selection, lock(&state.engine)?.as_ref())?;
+        Some((shared_input, shared_selection))
+    } else {
+        None
+    };
     // A step that needs paint runs on the photos that have it. A photo left with nothing to run
     // is not queued.
     let mut painted_inputs = Vec::with_capacity(media.len());
@@ -4012,7 +4021,12 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
                 }
             },
         };
-        let base_input = base_input.as_ref().unwrap_or(&input);
+        let base_input = base_input.as_ref().unwrap_or_else(|| {
+            &shared
+                .as_ref()
+                .expect("shared settings prepared when used")
+                .0
+        });
         let photo_input = input_for_photo(state, base_input, &item, true)?;
         if photo_has_work(&photo_input) {
             let refusal = if let Some(target) = photo_input
@@ -4055,6 +4069,22 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
             painted_inputs.push((item, photo_input, own_selection));
         }
     }
+    if !painted_inputs.is_empty()
+        && painted_inputs.iter().all(|(item, photo_input, _)| {
+            photo_input.task == "video"
+                && !item.has_audio
+                && photo_input.video_clean_audio
+                && (upscale_skips_sr(photo_input) || no_restore_model(photo_input))
+                && photo_input.fix_stages.is_empty()
+                && !(photo_input.video_model_id == "frame_by_frame"
+                    && (photo_input.deflicker || photo_input.video_interpolation != "off"))
+        })
+    {
+        return Err(AppError::coded(
+            "errors.host.videoNoAudio",
+            "Nothing to run: the selected video has no audio track.",
+        ));
+    }
     // A painted photo takes the Dust & scratches model with it; it is refused, not started
     // without it, while the model is missing.
     let mut runnable = Vec::with_capacity(painted_inputs.len());
@@ -4070,8 +4100,13 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
                 Some(&item),
                 None,
             )?;
-            let photo_selection =
-                selection_with_step_models(own_selection.as_ref().unwrap_or(&selection), extra);
+            let base_selection = own_selection.as_ref().unwrap_or_else(|| {
+                &shared
+                    .as_ref()
+                    .expect("shared settings prepared when used")
+                    .1
+            });
+            let photo_selection = selection_with_step_models(base_selection, extra);
             runnable.push((item, photo_input, photo_selection));
         }
     }

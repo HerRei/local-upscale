@@ -14586,6 +14586,32 @@ fn live_deleted_model_flips_uninstalled_in_snapshot_and_refuses_start_jobs() {
         "snapshot must reconcile deleted model files in model_root"
     );
 
+    let photo = directory.path().join("photo.png");
+    fs::write(&photo, "source").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let database = lock(&state.database).unwrap();
+        database
+            .insert_media("media", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+        database
+            .update_media_probe(
+                photo.to_str().unwrap(),
+                "image",
+                640,
+                480,
+                1,
+                0.0,
+                0.0,
+                "preview",
+                "",
+                "",
+                true,
+                "",
+            )
+            .unwrap();
+    }
+
     let mut start_in = input("upscale");
     start_in.model_id = "localsr_quick_x4_v1".into();
     let err = start_jobs_checked(&state, start_in)
@@ -17590,6 +17616,159 @@ mod own_settings_and_queue_end {
         );
         let json = serde_json::to_value(state.snapshot().unwrap().runtime).unwrap();
         assert_eq!(json["queue_summary"]["skipped"], 1);
+    }
+
+    fn enable_remove_background(directory: &Path, state: &AppState) {
+        let bg_checkpoint = directory.join("birefnet.safetensors");
+        fs::write(&bg_checkpoint, "weights").unwrap();
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "birefnet_general" {
+                model.installed = true;
+                model.installed_path = Some(bg_checkpoint.to_string_lossy().into_owned());
+            }
+        }
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_background_removal".into());
+    }
+
+    fn remove_bg_stage() -> crate::types::StepStageSelection {
+        crate::types::StepStageSelection {
+            step: "remove_background".into(),
+            model_id: Some("birefnet_general".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn independent_photo_keeps_jpeg_when_shared_removes_background_in_either_order() {
+        let (directory, state) = estimate_state();
+        enable_remove_background(directory.path(), &state);
+
+        // Case 1: shared removes background, "a" is independent ordinary, "b" uses shared.
+        set_media_settings_checked(&state, "a", Some(&own_of(2, false))).unwrap();
+        for order in [["a", "b"], ["b", "a"]] {
+            let mut input = batch(&order);
+            input.output_format = "jpg".into();
+            input.fix_stages.clear();
+            input.step_stages = vec![remove_bg_stage()];
+            start_jobs_checked(&state, input).unwrap();
+            let queued = requests(&state);
+            assert_eq!(queued.len(), 2, "order={order:?}");
+            let ordinary = queued.iter().find(|r| r["media_id"] == "a").unwrap();
+            let bg = queued.iter().find(|r| r["media_id"] == "b").unwrap();
+            assert_eq!(ordinary["data"]["output_format"], "jpg", "order={order:?}");
+            assert!(
+                ordinary["data"]["output_path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(".jpg"),
+                "order={order:?} path={}",
+                ordinary["data"]["output_path"]
+            );
+            assert_eq!(bg["data"]["output_format"], "png", "order={order:?}");
+            assert!(
+                bg["data"]["output_path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(".png"),
+                "order={order:?} path={}",
+                bg["data"]["output_path"]
+            );
+        }
+
+        // Case 2: shared is ordinary, "a" is independent with background removal, "b" uses shared.
+        let mut own_bg = own_of(2, false);
+        own_bg.step_stages = vec![remove_bg_stage()];
+        set_media_settings_checked(&state, "a", Some(&own_bg)).unwrap();
+        for order in [["a", "b"], ["b", "a"]] {
+            let mut input = batch(&order);
+            input.output_format = "jpg".into();
+            input.fix_stages.clear();
+            input.step_stages.clear();
+            start_jobs_checked(&state, input).unwrap();
+            let queued = requests(&state);
+            assert_eq!(queued.len(), 2, "order={order:?}");
+            let bg = queued.iter().find(|r| r["media_id"] == "a").unwrap();
+            let ordinary = queued.iter().find(|r| r["media_id"] == "b").unwrap();
+            assert_eq!(bg["data"]["output_format"], "png", "order={order:?}");
+            assert!(
+                bg["data"]["output_path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(".png"),
+                "order={order:?} path={}",
+                bg["data"]["output_path"]
+            );
+            assert_eq!(ordinary["data"]["output_format"], "jpg", "order={order:?}");
+            assert!(
+                ordinary["data"]["output_path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(".jpg"),
+                "order={order:?} path={}",
+                ordinary["data"]["output_path"]
+            );
+        }
+    }
+
+    #[test]
+    fn all_independent_batch_starts_with_missing_shared_model_until_shared_row_added() {
+        let (_directory, state) = estimate_state();
+        let missing_model_id = lock(&state.catalog)
+            .unwrap()
+            .models
+            .iter()
+            .find(|model| {
+                validate_model_for_task(model, "upscale").is_ok()
+                    && model.native_scale >= 4
+                    && !model.installed
+                    && !model.is_coming_soon()
+            })
+            .expect("catalog should include an uninstalled 4x upscaler")
+            .model_id
+            .clone();
+
+        set_media_settings_checked(&state, "a", Some(&own_of(2, false))).unwrap();
+        set_media_settings_checked(&state, "b", Some(&own_of(4, false))).unwrap();
+
+        // All rows have installed own models; the unused shared model is not installed.
+        let mut independent_only = batch(&["a", "b"]);
+        independent_only.model_id = missing_model_id.clone();
+        independent_only.fix_stages.clear();
+        start_jobs_checked(&state, independent_only.clone()).unwrap();
+        let queued = requests(&state);
+        assert_eq!(queued.len(), 2);
+        let a = queued.iter().find(|r| r["media_id"] == "a").unwrap();
+        let b = queued.iter().find(|r| r["media_id"] == "b").unwrap();
+        assert_eq!(scale_of(a), 2);
+        assert_eq!(scale_of(b), 4);
+
+        // Common checks (device, output folder grant) still apply to an all-independent batch.
+        let mut bad_device = independent_only.clone();
+        bad_device.device = "no_such_device".into();
+        let device_err = start_jobs_checked(&state, bad_device)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            device_err.contains("selected device is not available"),
+            "{device_err}"
+        );
+
+        // Adding a shared row ("c") restores the missing shared model check.
+        let mut with_shared = batch(&["a", "b", "c"]);
+        with_shared.model_id = missing_model_id;
+        with_shared.fix_stages.clear();
+        let error = start_jobs_checked(&state, with_shared)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("download and verify the selected model first"),
+            "{error}"
+        );
     }
 }
 

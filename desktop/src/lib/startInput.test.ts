@@ -197,3 +197,56 @@ describe('W-13 batch edit and chained upscale start input', () => {
     }
   });
 });
+
+describe('batch admission original-format handoff', () => {
+  const removeBackground = [{ step: 'remove_background', model_id: 'birefnet_general' }];
+
+  it('preserves chosen output format and depth when preserveOutputFormat is set, leaving single start unchanged', () => {
+    const snap = demoSnapshot();
+    const base: UiSettings = {
+      ...snap.settings,
+      task: 'upscale',
+      output_format: 'jpg',
+      output_bit_depth: 8,
+      step_stages: removeBackground,
+    };
+
+    const single = buildStartInput(base, {
+      mediaIds: ['a'],
+      task: 'upscale',
+      batchMode: false,
+    });
+    expect(single.output_format).toBe('png');
+    expect(single.output_bit_depth).toBe(8);
+
+    const batch = buildStartInput(base, {
+      mediaIds: ['a', 'b'],
+      task: 'upscale',
+      batchMode: true,
+      preserveOutputFormat: true,
+    });
+    expect(batch.output_format).toBe('jpg');
+    expect(batch.output_bit_depth).toBe(8);
+
+    const dngSingle = buildStartInput(
+      { ...base, output_format: 'dng', output_bit_depth: 8 },
+      { mediaIds: ['a'], task: 'upscale', batchMode: false },
+    );
+    expect(dngSingle.output_format).toBe('png');
+    expect(dngSingle.output_bit_depth).toBe(16);
+
+    const dngBatch = buildStartInput(
+      { ...base, output_format: 'dng', output_bit_depth: 8 },
+      { mediaIds: ['a', 'b'], task: 'upscale', batchMode: true, preserveOutputFormat: true },
+    );
+    expect(dngBatch.output_format).toBe('dng');
+    expect(dngBatch.output_bit_depth).toBe(16);
+
+    const heicBatch = buildStartInput(
+      { ...base, output_format: 'heic', output_bit_depth: 8 },
+      { mediaIds: ['a', 'b'], task: 'upscale', batchMode: true, preserveOutputFormat: true },
+    );
+    expect(heicBatch.output_format).toBe('heic');
+    expect(heicBatch.output_bit_depth).toBe(8);
+  });
+});
