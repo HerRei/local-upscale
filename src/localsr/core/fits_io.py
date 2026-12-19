@@ -537,8 +537,11 @@ def _normalize_physical(
     else:
         lo = float(physical.min())
         hi = float(physical.max())
-        if lo >= -0.05 and hi <= 1.05:
+        if lo >= 0.0 and hi <= 1.0:
             offset, scale = 0.0, 1.0
+        elif lo >= -0.05 and hi <= 1.05:
+            offset = min(lo, 0.0)
+            scale = max(hi, 1.0) - offset
         elif lo >= 0.0 and hi <= 65535.0:
             offset, scale = 0.0, 65535.0
         elif hi > lo:

@@ -800,3 +800,147 @@ def test_overlapping_photo_preview_warning_keeps_its_own_job_id(tmp_path, monkey
     assert all(w["job_id"] == "0" and "broken preview frame" in w["message"] for w in warnings), (
         warnings
     )
+
+
+def _read_raw_fits_f32(path) -> np.ndarray:
+    """Decode raw BITPIX=-32 FITS physical pixel values without re-normalizing."""
+    from localsr.core.fits_io import read_fits_header
+
+    raw_bytes = path.read_bytes()
+    header = read_fits_header(raw_bytes, name=path.name)
+    assert header.bitpix == -32
+    payload = np.frombuffer(
+        raw_bytes[header.data_offset : header.data_offset + header.data_bytes], dtype=">f4"
+    )
+    if header.mono:
+        arr = payload.reshape((header.height, header.width))
+    else:
+        arr = payload.reshape((3, header.height, header.width)).transpose(1, 2, 0)
+    if header.row_order == "BOTTOM-UP":
+        arr = arr[::-1]
+    return np.ascontiguousarray(arr, dtype=np.float32)
+
+
+def test_overlapped_fits_save_matches_synchronous_numerical_values_and_metadata(tmp_path):
+    """Overlapped batch FITS saves preserve physical float values, mono flag, and header cards."""
+    from localsr.core.fits_io import read_fits_header, write_fits
+    from localsr.core.inference import InferenceEngine
+    from localsr.protocol.messages import JobCompleted
+    from localsr.worker.image_job import ImageJobRunner, SavePipeline
+    from localsr.worker.request_validation import validate_image_job
+
+    class _IdentityModel(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x
+
+    def _card(keyword: str, value: object) -> bytes:
+        key = keyword.ljust(8)[:8]
+        if isinstance(value, str):
+            quoted = f"'{value:<8s}'" if len(value) < 8 else f"'{value}'"
+            body = f"{key}= {quoted:<20s}"
+        else:
+            body = f"{key}= {value:>20.10G}"
+        return body.encode("ascii").ljust(80, b" ")[:80]
+
+    source_pixels = np.tile(np.array([0.0, 1000.0, 65535.0], dtype=np.float32), (8, 4)).astype(
+        np.float32
+    )
+    src = tmp_path / "float_adu.fits"
+    write_fits(
+        src,
+        source_pixels,
+        header_cards=[_card("OBJECT", "M42 Orion"), _card("EXPTIME", 180.0)],
+        mono=True,
+        row_order="BOTTOM-UP",
+    )
+
+    info = NormalizedModelInfo("Identity", 1, 3, 3, True, False, 1, 1, "identity.pth", [])
+    adapter = SimpleNamespace(
+        inspect=lambda _path: info,
+        load=lambda _path, _dev, _prec: (_IdentityModel().eval(), info),
+        release=lambda: None,
+        status_callback=None,
+        cancel_event=None,
+        allow_unverified_checkpoints=True,
+        approved_checkpoint=None,
+    )
+    engine = InferenceEngine(adapter)
+
+    def _run(name: str, *, overlap: bool) -> tuple[list[object], object, list[dict]]:
+        out = tmp_path / f"{name}.fits"
+        scratch = tmp_path / f"scratch-{name}"
+        scratch.mkdir(exist_ok=True)
+        emitted: list[object] = []
+        captured_images: list[dict] = []
+        pipeline = SavePipeline() if overlap else None
+        if pipeline is not None:
+            orig_submit = pipeline.submit
+
+            def _record_submit(task):
+                captured_images.append(dict(task.image))
+                orig_submit(task)
+
+            pipeline.submit = _record_submit  # type: ignore[method-assign]
+
+        runner = ImageJobRunner(
+            engine=engine,
+            model_adapter=adapter,
+            cancel_event=threading.Event(),
+            emit=emitted.append,
+            emit_preview=lambda _pkt: None,
+            preview_factory=lambda *a, **k: SimpleNamespace(
+                close=lambda: None, submit=lambda **_: False
+            ),
+            save_pipeline=pipeline,
+            overlap_save=overlap,
+        )
+        data = {
+            "job_id": f"job-{name}",
+            "image_path": str(src),
+            "model_path": "identity.pth",
+            "output_path": str(out),
+            "scratch_directory": str(scratch),
+            "output_temporary_directory": str(scratch),
+            "output_format": "fits",
+            "device": "cpu",
+            "tile_size": 64,
+            "halo": 4,
+            "precision": "fp32",
+            "jpeg_quality": 98,
+            "preserve_metadata": True,
+            "safe_memory": False,
+            "preview_enabled": False,
+            "output_scale": 1,
+        }
+        validate_image_job(data)
+        try:
+            runner.run(str(data["job_id"]), data)
+        finally:
+            if pipeline is not None:
+                pipeline.close()
+        return emitted, out, captured_images
+
+    sync_events, sync_out, _ = _run("sync", overlap=False)
+    ovl_events, ovl_out, captured = _run("overlap", overlap=True)
+
+    assert any(isinstance(m, JobCompleted) for m in sync_events), sync_events
+    assert any(isinstance(m, JobCompleted) for m in ovl_events), ovl_events
+
+    sync_raw = _read_raw_fits_f32(sync_out)
+    ovl_raw = _read_raw_fits_f32(ovl_out)
+    assert np.allclose(sync_raw, source_pixels, atol=1e-2)
+    assert np.allclose(ovl_raw, source_pixels, atol=1e-2)
+    assert np.allclose(ovl_raw, sync_raw, atol=1e-5)
+
+    assert len(captured) == 1
+    assert "fits_header" in captured[0]
+    assert captured[0].get("fits_mono") is True
+    assert captured[0].get("fits_value_range") == (0.0, 65535.0)
+    assert "tensor" not in captured[0] and "pixels" not in captured[0]
+
+    sync_hdr = read_fits_header(sync_out)
+    ovl_hdr = read_fits_header(ovl_out)
+    assert ovl_hdr.mono is True and sync_hdr.mono is True
+    assert ovl_hdr.row_order == sync_hdr.row_order == "BOTTOM-UP"
+    ovl_text = b"".join(ovl_hdr.cards).decode("ascii")
+    assert "M42 Orion" in ovl_text and "EXPTIME" in ovl_text
