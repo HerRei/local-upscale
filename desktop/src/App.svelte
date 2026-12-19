@@ -44,9 +44,13 @@
     effectiveSettings,
     enhancePart,
     hasEnhanceKeys,
+    incompatibleOwnSettingsError,
+    incompatibleOwnSettingsReason,
     isMixedMedia,
+    scopeLabel,
     sharedAgainStatus,
     splitEnhancePatch,
+    type OwnSettingsIncompatibleReason,
   } from './lib/ownSettings';
   import {
     createHistory,
@@ -5422,10 +5426,10 @@
       preserveSize?: boolean;
       recordHistory?: boolean;
     } = {},
-  ): void {
+  ): boolean {
     const current = { ...currentEffectiveSettings(), ...patch };
     const task = current.task;
-    if (!task || task === 'edit') return;
+    if (!task || task === 'edit') return false;
     const quality = qualitySlot(current.quality);
     // The saved pins with this job's picks over the pressed quality's slots.
     const pins = pinsFor(current, sessionPicks);
@@ -5545,8 +5549,9 @@
         patchSettings.safe_memory = quality === 'best' ? current.safe_memory : false;
       }
     }
-    applyEnhance(patchSettings, { recordHistory: options.recordHistory });
+    if (!applyEnhance(patchSettings, { recordHistory: options.recordHistory })) return false;
     termsAccepted = {};
+    return true;
   }
 
   let manualContentByMediaId = loadManualContent();
@@ -5558,6 +5563,7 @@
     if (manualContentByMediaId.has(mediaId)) return;
     if (selectedMedia?.id !== mediaId) return;
     if (workLocked || !settings.task || settings.task === 'edit') return;
+    if (guessed === 'astro' && settings.task === 'upscale' && selectedMedia.own_settings) return;
     const nextMap = new Map(contentAutoByMediaId);
     nextMap.set(mediaId, { content: guessed, reason });
     contentAutoByMediaId = nextMap;
@@ -5684,6 +5690,15 @@
   }
 
   function setContent(content: UiSettings['content'], preserveSize = false): void {
+    if (
+      settings.content !== content &&
+      content === 'astro' &&
+      !preserveSize &&
+      settings.task === 'upscale' &&
+      rejectIncompatibleOwnSettings({ content, task: 'denoise' })
+    ) {
+      return;
+    }
     if (selectedMedia) {
       const nextManual = new Map(manualContentByMediaId);
       nextManual.set(selectedMedia.id, content);
@@ -6217,14 +6232,41 @@
     }
   }
 
+  function currentOpenMedia(): MediaItem | undefined {
+    return snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
+  }
+
+  function reportIncompatibleOwnSettings(
+    reason: OwnSettingsIncompatibleReason,
+    media: MediaItem,
+  ): void {
+    const labels = scopeLabel(media.kind, isMixedMedia(snapshot.media), $t);
+    const { title, message } = incompatibleOwnSettingsError(reason, labels, $t);
+    reportError(title, '', { message });
+  }
+
+  function rejectIncompatibleOwnSettings(
+    patch: Partial<UiSettings>,
+    media = currentOpenMedia(),
+  ): boolean {
+    if (settingsLocked) return false;
+    const reason = incompatibleOwnSettingsReason(snapshot.settings, media, patch);
+    if (!reason || !media) return false;
+    reportIncompatibleOwnSettings(reason, media);
+    return true;
+  }
+
   /**
    * Routes any Enhance panel change to the open item's own settings when it has them
    * (`set_media_settings`), or to the shared settings (`updateSettings`) otherwise (W-24).
+   * Rejects item-scoped patches that require changing shared checkpoint paths, tasks,
+   * video tasks, or target-resolution modes before any partial update happens.
    */
-  function applyEnhance(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): void {
-    if (settingsLocked) return;
+  function applyEnhance(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): boolean {
+    if (settingsLocked) return false;
+    const open = currentOpenMedia();
+    if (rejectIncompatibleOwnSettings(patch, open)) return false;
     if (!booting) dismissQueueEndSummary();
-    const open = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
     if (
       open?.own_settings &&
       snapshot.settings.task !== 'edit' &&
@@ -6241,15 +6283,17 @@
         });
       }
       persistMediaSettings(open.id, nextOwn);
-      return;
+      return true;
     }
     updateSettings(patch, options);
+    return true;
   }
 
   /** Switches the open item between shared Enhance settings (`all`) and its own copy (`one`) (W-24). */
   function setMediaScope(scope: 'all' | 'one'): void {
     if (settingsLocked || !selectedMedia || !settings.task || settings.task === 'edit') return;
     dismissQueueEndSummary();
+    clearActionError();
     if (scope === 'one') {
       if (selectedMedia.own_settings) return;
       persistMediaSettings(selectedMedia.id, enhancePart(snapshot.settings));
@@ -6497,6 +6541,11 @@
       return;
     }
     if (restoring) {
+      const open = currentOpenMedia();
+      if (open?.own_settings) {
+        reportIncompatibleOwnSettings(settings.task === 'video' ? 'video_task' : 'task', open);
+        return;
+      }
       if (settings.target_size) applyEnhance({ target_size: null });
       setTask(settings.task === 'video' ? 'video' : 'upscale', 'upscale', {
         scale,
@@ -7196,17 +7245,21 @@
     if (!models.some((model) => model.path === path)) {
       models.push({ path, name: defaultCustomModelName(path) });
     }
-    applyEnhance({
-      selected_model_id: '__custom__',
-      ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
-        ? { selected_video_model_id: 'frame_by_frame' }
-        : {}),
-      custom_model_path: path,
-      custom_models: models,
-      allow_unsafe_pickle_model: false,
-      quality: 'custom',
-      ...(restoring ? { fix_stages: [], fixes: [] } : {}),
-    });
+    if (
+      !applyEnhance({
+        selected_model_id: '__custom__',
+        ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
+          ? { selected_video_model_id: 'frame_by_frame' }
+          : {}),
+        custom_model_path: path,
+        custom_models: models,
+        allow_unsafe_pickle_model: false,
+        quality: 'custom',
+        ...(restoring ? { fix_stages: [], fixes: [] } : {}),
+      })
+    ) {
+      return;
+    }
     if (consentPath === path) void refreshCheckpointConsent(path);
     libraryOpen = false;
     termsAccepted = {};
@@ -7262,14 +7315,18 @@
         ? settings.output_scale
         : scales[0]
       : Math.min(4, Math.max(2, settings.output_scale));
-    applyEnhance({
-      selected_video_model_id: model.model_id,
-      quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
-      output_scale: nextScale,
-      ...(keepsSteps(model) && settings.video_target_resolution
-        ? { video_target_resolution: 0 }
-        : {}),
-    });
+    if (
+      !applyEnhance({
+        selected_video_model_id: model.model_id,
+        quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
+        output_scale: nextScale,
+        ...(keepsSteps(model) && settings.video_target_resolution
+          ? { video_target_resolution: 0 }
+          : {}),
+      })
+    ) {
+      return;
+    }
     termsAccepted = {};
     libraryOpen = false;
   }
@@ -7284,13 +7341,17 @@
       presetDevice,
       snapshot.capabilities.system_ram_total,
     );
-    applyEnhance({
-      selected_model_id: model.model_id,
-      task: 'upscale',
-      quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
-      allow_unsafe_pickle_model: false,
-      output_scale: restoring ? 1 : Math.min(4, Math.max(1, settings.output_scale)),
-    });
+    if (
+      !applyEnhance({
+        selected_model_id: model.model_id,
+        task: 'upscale',
+        quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
+        allow_unsafe_pickle_model: false,
+        output_scale: restoring ? 1 : Math.min(4, Math.max(1, settings.output_scale)),
+      })
+    ) {
+      return;
+    }
     upscalerBeforeSameSize = '';
     termsAccepted = {};
     libraryOpen = false;
@@ -7309,12 +7370,16 @@
           snapshot.capabilities.system_ram_total,
         );
         if (!bundle) return;
-        applyEnhance({
-          video_task: 'upscale',
-          selected_video_model_id: bundle.model_id,
-          quality: targetQuality,
-          output_scale: Math.min(4, Math.max(2, settings.output_scale)),
-        });
+        if (
+          !applyEnhance({
+            video_task: 'upscale',
+            selected_video_model_id: bundle.model_id,
+            quality: targetQuality,
+            output_scale: Math.min(4, Math.max(2, settings.output_scale)),
+          })
+        ) {
+          return;
+        }
         termsAccepted = {};
         return;
       }
@@ -7325,19 +7390,28 @@
         snapshot.capabilities.system_ram_total,
       );
       if (!bundle) return;
-      applyEnhance({
-        selected_model_id: bundle.model_id,
-        task: 'upscale',
-        quality: targetQuality,
-        allow_unsafe_pickle_model: false,
-        output_scale: restoring ? 1 : Math.min(4, Math.max(1, settings.output_scale)),
-      });
+      if (
+        !applyEnhance({
+          selected_model_id: bundle.model_id,
+          task: 'upscale',
+          quality: targetQuality,
+          allow_unsafe_pickle_model: false,
+          output_scale: restoring ? 1 : Math.min(4, Math.max(1, settings.output_scale)),
+        })
+      ) {
+        return;
+      }
       upscalerBeforeSameSize = '';
       termsAccepted = {};
       return;
     }
     // Switching back to Faithful (photo) or Per frame (video): restore the active Preset's classical model.
     if (chosenPhotoModel && settings.output_scale === 1) {
+      const open = currentOpenMedia();
+      if (open?.own_settings) {
+        reportIncompatibleOwnSettings('task', open);
+        return;
+      }
       setTask('denoise');
     }
     sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
@@ -7351,37 +7425,45 @@
         (entry): entry is Exclude<FixKind, 'faces'> => entry !== 'faces',
       );
       if (fix) {
-        applyEnhance({
-          selected_model_id: modelId,
-          ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
-            ? { selected_video_model_id: 'frame_by_frame' }
-            : {}),
-          fix_stages: [{ fix, model_id: modelId }],
-          fixes: [fix],
-          halo: model.recommended_halo,
-          output_scale: 1,
-          allow_unsafe_pickle_model: false,
-          quality: 'custom',
-        });
+        if (
+          !applyEnhance({
+            selected_model_id: modelId,
+            ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
+              ? { selected_video_model_id: 'frame_by_frame' }
+              : {}),
+            fix_stages: [{ fix, model_id: modelId }],
+            fixes: [fix],
+            halo: model.recommended_halo,
+            output_scale: 1,
+            allow_unsafe_pickle_model: false,
+            quality: 'custom',
+          })
+        ) {
+          return;
+        }
         termsAccepted = {};
         return;
       }
     }
-    applyEnhance({
-      selected_model_id: modelId,
-      ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
-        ? { selected_video_model_id: 'frame_by_frame' }
-        : {}),
-      output_scale: restoring
-        ? 1
-        : model
-          ? Math.min(model.native_scale, Math.max(2, settings.output_scale))
-          : settings.output_scale,
-      // As the presets do: some models need a wider overlap between tiles.
-      halo: model ? model.recommended_halo : settings.halo,
-      allow_unsafe_pickle_model: false,
-      quality: 'custom',
-    });
+    if (
+      !applyEnhance({
+        selected_model_id: modelId,
+        ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
+          ? { selected_video_model_id: 'frame_by_frame' }
+          : {}),
+        output_scale: restoring
+          ? 1
+          : model
+            ? Math.min(model.native_scale, Math.max(2, settings.output_scale))
+            : settings.output_scale,
+        // As the presets do: some models need a wider overlap between tiles.
+        halo: model ? model.recommended_halo : settings.halo,
+        allow_unsafe_pickle_model: false,
+        quality: 'custom',
+      })
+    ) {
+      return;
+    }
     termsAccepted = {};
   }
 
@@ -9300,8 +9382,8 @@
       .map((recipe) => recipe.id),
   );
 
-  function applyRecipe(recipe: Recipe): void {
-    if (refusedWhileLocked()) return;
+  function applyRecipe(recipe: Recipe): boolean {
+    if (refusedWhileLocked()) return false;
     if (selectedMedia && (recipe.task === 'video') !== (selectedMedia.kind === 'video')) {
       reportError($t('app.error.recipeMismatchTitle'), '', {
         message: $t(
@@ -9311,22 +9393,22 @@
           { name: recipe.name },
         ),
       });
-      return;
+      return false;
     }
+    const patch = recipeSettingsPatch(recipe, snapshot, settings);
+    const fullPatch: Partial<UiSettings> = {
+      ...patch,
+      recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
+    };
+    if (rejectIncompatibleOwnSettings(fullPatch)) return false;
     upscalerBeforeSameSize = '';
     lastAppliedRecipeId = recipe.id;
-    const patch = recipeSettingsPatch(recipe, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
     sessionPicks = picksOfRecipe({ applied: { ...settings, ...patch }, snapshot, presetDevice });
-    applyEnhance(
-      {
-        ...patch,
-        recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
-      },
-      { label: $t('recipes.defaultBaseName') },
-    );
+    if (!applyEnhance(fullPatch, { label: $t('recipes.defaultBaseName') })) return false;
     termsAccepted = {};
     if (recipe.task === 'edit' && !settingsLocked) setEditPrompt(recipe.edit_prompt ?? '');
+    return true;
   }
 
   /**
@@ -9347,8 +9429,8 @@
     editPrompt = field.value;
   }
 
-  function applyWorkflow(workflow: Workflow): void {
-    if (refusedWhileLocked()) return;
+  function applyWorkflow(workflow: Workflow): boolean {
+    if (refusedWhileLocked()) return false;
     if (selectedMedia && (workflow.media === 'video') !== (selectedMedia.kind === 'video')) {
       reportError($t('app.error.workflowMismatchTitle'), '', {
         message: $t(
@@ -9358,22 +9440,22 @@
           { name: workflow.name },
         ),
       });
-      return;
+      return false;
     }
+    const patch = workflowSettings(workflow, snapshot, settings);
+    const fullPatch: Partial<UiSettings> = {
+      ...patch,
+      recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
+    };
+    if (rejectIncompatibleOwnSettings(fullPatch)) return false;
     upscalerBeforeSameSize = '';
     // A workflow is not a stored recipe, so Update has nothing to save it back to.
     lastAppliedRecipeId = '';
-    const patch = workflowSettings(workflow, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
     sessionPicks = NO_PICKS;
-    applyEnhance(
-      {
-        ...patch,
-        recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
-      },
-      { label: $t('recipes.defaultBaseName') },
-    );
+    if (!applyEnhance(fullPatch, { label: $t('recipes.defaultBaseName') })) return false;
     termsAccepted = {};
+    return true;
   }
 
   async function duplicateWorkflow(workflow: Workflow): Promise<string | undefined> {

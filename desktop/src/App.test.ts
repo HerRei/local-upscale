@@ -27547,6 +27547,346 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
     expect(api.useSuggestion).not.toHaveBeenCalled();
     expect(api.saveSettings).not.toHaveBeenCalled();
   });
+
+  it('rejects choosing a different custom checkpoint in This photo and cannot start A under B', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.settings.custom_model_path = '/models/a.safetensors';
+    snapshot.settings.custom_models = [
+      { path: '/models/a.safetensors', name: 'Model A' },
+      { path: '/models/b.safetensors', name: 'Model B' },
+    ];
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const library = await openGreen2UpscalerLibrary(user);
+    await user.click(within(library).getByRole('button', { name: /Your own file/ }));
+    await user.click(within(library).getByRole('button', { name: 'Use Model B' }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+    expect(within(library).getByText(/Requires All photos/)).toBeTruthy();
+
+    // Choosing checkpoint B via the file dialog is also rejected before any settings write.
+    api.chooseCustomModel.mockResolvedValueOnce('/models/b.safetensors' as never);
+    await user.click(within(library).getByRole('button', { name: 'Choose checkpoint…' }));
+    await waitFor(() => expect(api.chooseCustomModel).toHaveBeenCalledTimes(1));
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+
+    // Closing the library and starting cannot silently run checkpoint A under B's selection.
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
+    await user.click(screen.getByRole('button', { name: 'Upscale this one' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_id: 'localsr_quick_x4_v1',
+      }),
+    );
+  });
+
+  it('allows selecting the same shared custom checkpoint in This photo and preserves pickle consent', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.settings.custom_model_path = '/models/a.pth';
+    snapshot.settings.custom_models = [{ path: '/models/a.pth', name: 'Model A' }];
+    snapshot.settings.allow_unsafe_pickle_model = false;
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    api.checkpointConsent.mockResolvedValue(false);
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    await waitFor(() => expect(api.checkpointConsent).toHaveBeenCalledWith('/models/a.pth'));
+    api.checkpointConsent.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const library = await openGreen2UpscalerLibrary(user);
+    await user.click(within(library).getByRole('button', { name: /Your own file/ }));
+    await user.click(within(library).getByRole('button', { name: 'Use Model A' }));
+
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalledTimes(1));
+    expect(api.setMediaSettings).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ selected_model_id: '__custom__', quality: 'custom' }),
+    );
+    await waitFor(() => expect(api.checkpointConsent).toHaveBeenCalledWith('/models/a.pth'));
+    expect(
+      (screen.getByRole('checkbox', { name: /Allow this pickle-based/ }) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+  });
+
+  it('rejects Restore to Redraw when This photo has its own settings', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'denoise';
+    snapshot.settings.output_scale = 1;
+    snapshot.settings.fixes = [];
+    snapshot.settings.fix_stages = [];
+    snapshot.settings.selected_model_id = '__custom__';
+    snapshot.settings.custom_model_path = '/models/a.safetensors';
+    snapshot.settings.custom_models = [{ path: '/models/a.safetensors', name: 'Model A' }];
+    snapshot.settings.quality = 'custom';
+    snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
+    snapshot.engine!.features.push('image_kandinsky_sr');
+    for (const model of snapshot.catalog.photo_models ?? []) {
+      model.installed = true;
+    }
+    p1.own_settings = {
+      quality: 'custom',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: '__custom__',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 1,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const library = await openGreen2UpscalerLibrary(user);
+    await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+    expect(within(library).getByText(/Requires All photos/)).toBeTruthy();
+  });
+
+  it('rejects switching to Astro from Upscale when This photo has its own settings', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.catalog.models.push({
+      ...snapshot.catalog.models[0],
+      model_id: 'localsr_astro_denoise_x1',
+      name: 'Astro Denoise',
+      native_scale: 1,
+      purposes: ['denoise'],
+      fixes: ['noise'],
+      content: ['astro'],
+      availability: 'available',
+      installed: true,
+    });
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    await user.click(screen.getByRole('button', { name: /Content, Photo/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: /Astro/ }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByText(/Requires All photos/)).toBeTruthy();
+  });
+
+  it('rejects an incompatible workflow in This photo while keeping compatible recipes item-scoped', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.custom_model_path = '/models/a.safetensors';
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    snapshot.recipes = [
+      {
+        id: 'rec-upscale-ok',
+        name: 'Clean 4x',
+        task: 'upscale',
+        model_id: 'localsr_quick_x4_v1',
+        tile_size: 256,
+        halo: 32,
+        precision: 'fp32',
+        safe_memory: false,
+        quality: 'quick',
+        content: 'photo',
+        fixes: ['noise'],
+        stages: [
+          { kind: 'restore', fix: 'noise', model_id: 'denoise_realplksr_1x' },
+          { kind: 'upscale', model_id: 'localsr_quick_x4_v1' },
+        ],
+        output_scale: 4,
+        output_format: 'png',
+      },
+    ];
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    // Open Browse recipes and try the 1x Restore workflow (Low-light phone photo) while in Upscale.
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
+    await user.click(within(dialog).getByRole('button', { name: /Recommended/ }));
+    await user.click(within(dialog).getByRole('button', { name: /Low-light phone photo/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Use workflow' }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Recipes' })).toBeTruthy();
+    expect(within(dialog).getByText(/Requires All photos/)).toBeTruthy();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Recipes' })).toBeNull());
+
+    // A compatible Upscale recipe still applies only to this photo.
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: /Clean 4x/ }));
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalledTimes(1));
+    expect(api.setMediaSettings).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({ output_scale: 4, fixes: ['noise'] }),
+    );
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('rejects changing video scale when a shared target resolution is active in This video', async () => {
+    const v1 = video('v1', true);
+    const v2 = video('v2', false);
+    const snapshot = readySnapshot([v1, v2]);
+    snapshot.settings.task = 'video';
+    snapshot.settings.video_task = 'upscale';
+    snapshot.settings.selected_video_model_id = 'seedvr2_7b_fp8';
+    snapshot.settings.video_target_resolution = 1080;
+    snapshot.settings.output_scale = 2;
+    v1.own_settings = {
+      quality: 'custom',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'seedvr2_7b_fp8',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const size = await screen.findByRole('radiogroup', { name: 'Size' });
+    await user.click(within(size).getByRole('radio', { name: '3×' }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByText(/Requires All videos/)).toBeTruthy();
+  });
+
+  it('rejects leaving Restore via Size in This photo and allows it after switching to All photos', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'denoise';
+    snapshot.settings.output_scale = 1;
+    snapshot.settings.fixes = ['noise'];
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
+    snapshot.settings.selected_model_id = 'denoise_realplksr_1x';
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: ['noise'],
+      preset_pins: {},
+      selected_model_id: 'denoise_realplksr_1x',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      step_stages: [],
+      output_scale: 1,
+      target_size: null,
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    const size = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(size).getByRole('radio', { name: /2×/ }));
+
+    expect(api.setMediaSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByText(/Requires All photos/)).toBeTruthy();
+
+    // Switching back to All photos clears the warning and allows changing to 2x Upscale.
+    const scopeGroup = screen.getByRole('radiogroup', { name: 'Applies to' });
+    await user.click(within(scopeGroup).getByRole('radio', { name: 'All photos' }));
+    await waitFor(() => expect(screen.queryByText(/Requires All photos/)).toBeNull());
+    await user.click(within(size).getByRole('radio', { name: /2×/ }));
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalled());
+    expect(api.saveSettings.mock.calls.at(-1)![0]).toMatchObject({
+      task: 'upscale',
+      output_scale: 2,
+    });
+  });
 });
 
 describe('W-26 queue end summary, skipped photo and disabled Start reason', () => {
