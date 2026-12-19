@@ -586,3 +586,99 @@ def test_c16_sequence_proxy_service_emits_progress_ready_and_handles_short_seque
     worker._answer_sequence_proxy({"request_id": 33, "media_path": "", "output_path": ""})
     assert json.loads(sent[0].to_json())["type"] == "sequence_proxy_failed"
     assert json.loads(sent[0].to_json())["data"]["request_id"] == 33
+
+
+@pytest.mark.parametrize("bits", [8, 16])
+@pytest.mark.parametrize("orientation", [3, 6, 8])
+def test_c16_tiff_sequence_and_proxy_apply_orientation_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bits: int,
+    orientation: int,
+) -> None:
+    import tifffile
+
+    from localsr.core import image_sequence, sequence_proxy
+    from localsr.core.image_io_16bit import apply_exif_orientation
+
+    # Asymmetric 32x16 stored TIFF with unique coordinates and distinct coloured quadrants.
+    stored_h, stored_w = 16, 32
+    stored8 = np.zeros((stored_h, stored_w, 3), dtype=np.uint8)
+    for r in range(stored_h):
+        for c in range(stored_w):
+            if r < stored_h // 2 and c < stored_w // 2:
+                stored8[r, c] = (220 + r, c, 10)  # top-left: red
+            elif r < stored_h // 2:
+                stored8[r, c] = (r, 220 + (c - stored_w // 2), 10)  # top-right: green
+            elif c < stored_w // 2:
+                stored8[r, c] = (r, c, 220 + (r - stored_h // 2))  # bottom-left: blue
+            else:
+                stored8[r, c] = (
+                    220 + (r - stored_h // 2),
+                    220 + (c - stored_w // 2),
+                    10,
+                )  # bottom-right: yellow
+
+    if bits == 16:
+        stored = stored8.astype(np.uint16) * 257 + np.uint16(3)
+        stored = np.clip(stored, 0, 65535).astype(np.uint16)
+    else:
+        stored = stored8
+
+    expected = apply_exif_orientation(stored, orientation)
+    expected_h, expected_w = expected.shape[:2]
+    expected8 = image_sequence.rgb8(expected)
+
+    seq_dir = tmp_path / f"tiff_{bits}_ori_{orientation}"
+    seq_dir.mkdir(parents=True, exist_ok=True)
+    for idx in (1, 2):
+        tifffile.imwrite(
+            seq_dir / f"frame_{idx:04d}.tif",
+            stored,
+            photometric="rgb",
+            extratags=[(274, "H", 1, orientation, False)],
+        )
+    first = seq_dir / "frame_0001.tif"
+
+    # Sequence frame decoder must apply EXIF orientation exactly once at 8 and 16 bits.
+    decoded_frame = image_sequence.read_frame(first)
+    assert decoded_frame.dtype == stored.dtype
+    assert np.array_equal(decoded_frame, expected)
+
+    # Proxy target dimensions must match the oriented frame without double-swapping.
+    assert sequence_proxy._target_dimensions(first, 960) == (expected_w, expected_h)
+
+    # Verify both the default proxy encoder (FFmpeg if present) and the PyAV fallback.
+    proxy_default = tmp_path / f"proxy_default_{bits}_{orientation}.mp4"
+    result_default = sequence_proxy.make_sequence_proxy(
+        first, proxy_default, fps=12.0, max_dimension=960
+    )
+    assert (result_default.width, result_default.height) == (expected_w, expected_h)
+    with av.open(str(proxy_default)) as container:
+        frame0 = next(container.decode(video=0)).to_ndarray(format="rgb24")
+        assert frame0.shape == (expected_h, expected_w, 3)
+        # Check each quadrant's mean RGB against the oriented reference.
+        mid_y, mid_x = expected_h // 2, expected_w // 2
+        for ys in (slice(0, mid_y), slice(mid_y, expected_h)):
+            for xs in (slice(0, mid_x), slice(mid_x, expected_w)):
+                diff = np.abs(
+                    frame0[ys, xs].astype(np.float32).mean(axis=(0, 1))
+                    - expected8[ys, xs].astype(np.float32).mean(axis=(0, 1))
+                )
+                assert float(diff.max()) < 30.0
+
+    monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: None)
+    proxy_pyav = tmp_path / f"proxy_pyav_{bits}_{orientation}.mp4"
+    result_pyav = sequence_proxy.make_sequence_proxy(first, proxy_pyav, fps=12.0, max_dimension=960)
+    assert (result_pyav.width, result_pyav.height) == (expected_w, expected_h)
+    with av.open(str(proxy_pyav)) as container:
+        frame0 = next(container.decode(video=0)).to_ndarray(format="rgb24")
+        assert frame0.shape == (expected_h, expected_w, 3)
+        mid_y, mid_x = expected_h // 2, expected_w // 2
+        for ys in (slice(0, mid_y), slice(mid_y, expected_h)):
+            for xs in (slice(0, mid_x), slice(mid_x, expected_w)):
+                diff = np.abs(
+                    frame0[ys, xs].astype(np.float32).mean(axis=(0, 1))
+                    - expected8[ys, xs].astype(np.float32).mean(axis=(0, 1))
+                )
+                assert float(diff.max()) < 30.0

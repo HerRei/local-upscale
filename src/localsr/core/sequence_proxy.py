@@ -28,6 +28,7 @@ from .external_ffmpeg import (
     discover_candidates,
     load_external_ffmpeg,
 )
+from .image_formats import oriented_pillow_size
 from .image_sequence import ImageSequence, _frame_key, open_sequence, read_frame, rgb8
 from .pixel_budget import require_pixel_budget
 
@@ -58,15 +59,19 @@ def _creation_flags() -> int:
 
 def _target_dimensions(first_frame: Path, max_dimension: int) -> tuple[int, int]:
     with Image.open(first_frame) as image:
-        width, height = image.size
-        require_pixel_budget(width, height)
+        require_pixel_budget(*image.size)
         orientation = int(image.getexif().get(274, 1) or 1)
-    if orientation in (5, 6, 7, 8):
-        width, height = height, width
+        width, height = oriented_pillow_size(image, orientation)
     scale = min(1.0, float(max_dimension) / float(max(width, height)))
     target_w = max(2, int(width * scale) // 2 * 2)
     target_h = max(2, int(height * scale) // 2 * 2)
     return target_w, target_h
+
+
+def _has_non_default_orientation(first_frame: Path) -> bool:
+    with Image.open(first_frame) as image:
+        orientation = int(image.getexif().get(274, 1) or 1)
+    return orientation in range(2, 9)
 
 
 def _resolve_h264_ffmpeg(external_ffmpeg: str | None) -> tuple[ExternalFFmpeg, str] | None:
@@ -232,6 +237,7 @@ def _encode_via_pyav(
     cancel_event: threading.Event | None,
 ) -> None:
     import av
+    import numpy as np
 
     total = len(sequence.files)
     codec_name = next(
@@ -253,8 +259,9 @@ def _encode_via_pyav(
             _check_cancelled(cancel_event)
             pixels = rgb8(read_frame(frame_path))
             if (pixels.shape[1], pixels.shape[0]) != (width, height):
-                pixels = rgb8(
-                    Image.fromarray(pixels).resize((width, height), Image.Resampling.LANCZOS)
+                pixels = np.asarray(
+                    Image.fromarray(pixels).resize((width, height), Image.Resampling.LANCZOS),
+                    dtype=np.uint8,
                 )
             video_frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
             for packet in stream.encode(video_frame):
@@ -296,7 +303,14 @@ def make_sequence_proxy(
         f".{destination.name}.{os.getpid()}.{threading.get_ident()}.tmp.mp4"
     )
     try:
-        resolved_ffmpeg = _resolve_h264_ffmpeg(external_ffmpeg)
+        # External FFmpeg's image2 demuxer ignores EXIF orientation on older versions (e.g.
+        # FFmpeg 6 on TIFFs, and PNG eXIf generally). Decode oriented sequences through
+        # read_frame() via PyAV so proxy pixels always match the actual decoded frame.
+        resolved_ffmpeg = (
+            None
+            if _has_non_default_orientation(sequence.files[0])
+            else _resolve_h264_ffmpeg(external_ffmpeg)
+        )
         if resolved_ffmpeg is not None:
             ffmpeg, encoder = resolved_ffmpeg
             _encode_via_ffmpeg_image2(
