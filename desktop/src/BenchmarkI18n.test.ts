@@ -139,6 +139,47 @@ function makeSnapshot(withBenchmark = true): AppSnapshot {
   return snap;
 }
 
+/** The same Mac's result as benchmark v4 reports it (the version the leaderboard takes). */
+function makeV4Snapshot(): AppSnapshot {
+  const snap = makeSnapshot(true);
+  const result = snap.latest_benchmark!;
+  const part = (preset: string, device: string, deviceType: string, seconds: number) => ({
+    ...result.device_results![1],
+    device,
+    device_type: deviceType,
+    device_slot: 0,
+    preset,
+    model_id: preset === 'best' ? 'bench_v4_realplksr_64x28' : 'bench_v4_cleanup',
+    seconds_per_input_mp: seconds,
+    psnr_db: deviceType === 'cpu' ? null : 99.1,
+    recommended: false,
+  });
+  snap.latest_benchmark = {
+    ...result,
+    workload_version: 'localsr-benchmark-v4',
+    workload_check: 'ok',
+    spec_digest: '2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13',
+    device_results: [
+      ...result.device_results!.map((row) => ({
+        ...row,
+        device_slot: 0,
+        model_id: 'bench_v4_pulse_64x8',
+      })),
+      part('best', 'cpu', 'cpu', 15.41),
+      part('best', 'mps', 'mps', 7.063),
+      part('cleanup', 'cpu', 'cpu', 0.04376),
+    ],
+  } as unknown as BenchmarkResult;
+  return snap;
+}
+
+/** The server's rows as a v4 board lists them. */
+const v4Entries = () =>
+  serverAnswer.board.entries.map((entry) => ({
+    ...entry,
+    benchmark_version: 'localsr-benchmark-v4',
+  }));
+
 function enablePseudo(): void {
   localStorage.setItem('localsr.i18n.pseudo', '1');
   setLocalePreference('pseudo');
@@ -164,10 +205,10 @@ describe('Lane B benchmark & performance i18n extraction', () => {
     expect(benchmarkSceneLabel('s2-gallery')).toMatch(/^\[.+\]$/);
     expect(benchmarkSceneLabel('s3-gallery-encode')).toMatch(/^\[.+\]$/);
 
-    const snap = makeSnapshot(true);
+    const snap = makeV4Snapshot();
     const summary = summarizeBenchmark(snap.latest_benchmark, snap.capabilities)!;
     expect(summary.tasks[0].label).toMatch(/^\[.+\]$/);
-    const entries = parseCommunityEntries(serverAnswer.board.entries);
+    const entries = parseCommunityEntries(v4Entries());
     const hw = formatEntryHardware({ ...entries[0], runs: 3 });
     expect(hw.details).toContain('[');
     const place = computePlacement(summary, 'overall', { communityEntries: entries });
@@ -197,10 +238,10 @@ describe('Lane B benchmark & performance i18n extraction', () => {
 
   it('pseudo-localizes BenchmarkPanel.svelte summary, leaderboard, and share dialog', async () => {
     enablePseudo();
-    const snap = makeSnapshot(true);
+    const snap = makeV4Snapshot();
     const view = render(BenchmarkPanel, {
       snapshot: snap,
-      initialCommunityEntries: serverAnswer.board.entries,
+      initialCommunityEntries: v4Entries(),
       onShareSpeeds: async () => [],
     });
     const text = view.container.textContent ?? '';

@@ -2092,11 +2092,17 @@
   $: trackBenchmarkRun(benchmarkRunning, snapshot.latest_benchmark?.completed_at_unix ?? 0);
   $: benchmarkQuickModel = choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {});
   $: benchmarkBestModel = choosePresetModel(snapshot, 'upscale', 'best', 'photo', {});
+  // Benchmark v4 scores on generated weights: nothing is downloaded for a run.
+  $: benchmarkV4 = snapshot.engine?.features.includes('benchmark_v4') === true;
   $: benchmarkPresetModels = [
-    benchmarkQuickModel
-      ? { preset: 'quick', label: $t('benchmark.role.quick'), model: benchmarkQuickModel }
-      : null,
-    benchmarkBestModel && benchmarkBestModel.model_id !== benchmarkQuickModel?.model_id
+    benchmarkV4
+      ? null
+      : benchmarkQuickModel
+        ? { preset: 'quick', label: $t('benchmark.role.quick'), model: benchmarkQuickModel }
+        : null,
+    !benchmarkV4 &&
+    benchmarkBestModel &&
+    benchmarkBestModel.model_id !== benchmarkQuickModel?.model_id
       ? {
           preset: 'best',
           label: $t('app.benchmark.presetBestQuality'),
@@ -2126,7 +2132,7 @@
           ? $t('app.benchmark.blockWork')
           : activeDownload
             ? $t('app.benchmark.blockDownload')
-            : !benchmarkPresetModels.length
+            : !benchmarkV4 && !benchmarkPresetModels.length
               ? $t('app.benchmark.blockModelsUnavailable')
               : '';
   $: benchmarkAddedModels = benchmarkAddedIds.flatMap((id) => {
@@ -8523,14 +8529,30 @@
     if (launchIds.length) input.launch_ids = launchIds;
     if (chosenFolder) input.ask_output_directory = chosenFolder;
     modelDownloads.clearRememberedFailures();
-    // Start runs the whole video: the section preview ends.
-    sectionOn = false;
     // The host takes no paint once a job waits: what was painted is sent first.
-    await savePaints();
-    if (optimisticCancelled) {
+    const saved = await savePaints(ids);
+    if (!saved.ok || optimisticCancelled) {
       releaseOptimistic();
+      if (!saved.ok) {
+        if (adding) {
+          noteAdd(
+            saved.error ? plainError(saved.error).message : $t('paint.session.saveMarksFailed'),
+          );
+        } else {
+          if (saved.held && !saved.error) {
+            reportError($t('paint.session.saveMarksFailed'), '');
+          }
+          await tick();
+          const startButton = settings.batch_mode
+            ? '.button.start:not(.scope-one)'
+            : '.button.start';
+          document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
+        }
+      }
       return false;
     }
+    // Start runs the whole video: the section preview ends.
+    sectionOn = false;
     startingJob = true;
     const key = currentKey;
     try {
@@ -8638,11 +8660,23 @@
     modelDownloads.clearRememberedFailures();
     resumedQueueNote = '';
     clearSavedCopyNote();
+    const saved = await savePaints(ids);
+    if (!saved.ok || optimisticCancelled) {
+      if (!saved.ok) {
+        if (adding) {
+          noteAdd(
+            saved.error ? plainError(saved.error).message : $t('paint.session.saveMarksFailed'),
+          );
+        } else if (saved.held && !saved.error) {
+          reportError($t('paint.session.saveMarksFailed'), '');
+        }
+      }
+      return false;
+    }
     startingJob = true;
     const key = currentKey;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
-      await savePaints();
       measurementAnnouncement.set('');
       settingsHistory = createHistory();
       await settleSettingsForDestination();

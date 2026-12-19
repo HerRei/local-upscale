@@ -332,3 +332,11 @@ recommended_best_id
 
 # Post-download / prepare-on-select progress field serialized via asdict (protocol/messages.py).
 install_prepare
+
+# Benchmark v4: fields serialized via asdict (the device row's slot, the run request's sweep
+# switch); the precision-state helper the v4 tests use to prove the score restores it; the
+# spec digest tests/test_benchmark_v4_frozen.py pins.
+device_slot
+estimate_all
+pinned_precision_state
+spec_digest
