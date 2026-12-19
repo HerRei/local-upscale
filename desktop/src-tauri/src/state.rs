@@ -47,6 +47,10 @@ pub struct WorkerControl {
     /// engine works, so its stopping later is not a failing start.
     pub finished_job: AtomicBool,
     pub shutting_down: AtomicBool,
+    /// True when application exit or an app update (not an engine switch) initiated shutdown.
+    pub(crate) app_shutting_down: AtomicBool,
+    /// True while an engine switch owns `shutting_down`.
+    pub(crate) switch_shutdown: AtomicBool,
     pub save_failures: AtomicU64,
     /// The engine run (its `generation`) LocalSR asked to exit: to quit, to switch
     /// engines, for a new model folder. 0 for none.
@@ -91,6 +95,8 @@ impl Default for WorkerControl {
             restart_count: AtomicU32::new(0),
             finished_job: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            app_shutting_down: AtomicBool::new(false),
+            switch_shutdown: AtomicBool::new(false),
             save_failures: AtomicU64::new(0),
             exit_requested: AtomicU64::new(0),
             crashed_engine: AtomicU32::new(0),
