@@ -1,4 +1,9 @@
 {
+  "app.clearList.body": "Dadurch werden die Listen „Eingaben“ und „Ausgaben“ und die aktuelle Vorschau geleert. Dateien auf der Festplatte, einschließlich gespeicherter Ausgaben, werden nicht gelöscht.",
+  "app.clearList.title_one": "Dieses Element aus der Liste entfernen?",
+  "app.clearList.title_other": "Alle {{count}} Elemente aus der Liste entfernen?",
+  "app.clearOutputs.title_one": "Diese Ausgabe aus der Liste entfernen?",
+  "app.clearOutputs.title_other": "Alle {{count}} Ausgaben aus der Liste entfernen?",
   "benchmark.speeds.colMeasured": "Quelle",
   "enhance.panel.content.triggerAria": "Inhalt, {{value}}",
   "enhance.panel.edit.size": "Größe",

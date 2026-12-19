@@ -9192,6 +9192,15 @@ describe('Comparing saved results', () => {
       await screen.findByText('Results appear here as they finish.');
     });
 
+    it('one output asks about this output, not all 1 (GUI round 2, #28)', async () => {
+      const user = await open([row('new')]);
+      await user.click(screen.getByRole('button', { name: 'More output actions' }));
+      await user.click(screen.getByRole('menuitem', { name: 'Clear list' }));
+      const dialog = screen.getByRole('dialog');
+      expect(dialog.textContent).toContain('Clear this output from the list?');
+      expect(dialog.textContent).not.toContain('all 1');
+    });
+
     it('Unpick all drops the picks only, and clearing the list drops them too', async () => {
       const user = await open([row('new'), row('old')]);
       await user.click(screen.getByRole('checkbox', { name: 'Original, photo.png' }));
@@ -9705,6 +9714,18 @@ function dropFiles(paths: string[]): void {
 }
 
 describe('Dialogs and refused host calls', () => {
+  it('clearing one file asks about this item and says what is emptied (GUI round 2, #28)', async () => {
+    const user = await mountWith(readySnapshot([image('only', true)]));
+    await user.click(screen.getByRole('button', { name: 'More media actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Clear' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Clear this item from the list?');
+    expect(dialog.textContent).not.toContain('all 1');
+    expect(dialog.textContent).toContain(
+      'This empties the Inputs and Outputs lists and clears the current preview. The files on disk, including saved outputs, are not deleted.',
+    );
+  });
+
   it('a failed drop while the Clear question is open reports inline and never clears media', async () => {
     const user = await mountWith(readySnapshot([image('first', true), image('second')]));
     await user.click(screen.getByRole('button', { name: 'More media actions' }));
