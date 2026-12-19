@@ -602,6 +602,18 @@ describe('benchmark model timing controls', () => {
 });
 
 describe('BenchmarkPanel', () => {
+  it('the task table tells the CPU row from the GPU row', () => {
+    render(BenchmarkPanel, { snapshot: makeSnapshot(true), running: false });
+    const table = screen.getByRole('region', { name: 'Task breakdown' });
+    const cells = within(table)
+      .getAllByRole('cell')
+      .map((cell) => cell.textContent?.replace(/\s+/g, ' ').trim());
+    expect(cells).toContain('Apple M1 Pro · CPU');
+    expect(cells).toContain('Apple M1 Pro · Metal');
+    expect(cells).toContain('Apple Neural Engine · Core ML');
+    expect(cells).not.toContain('Apple M1 Pro');
+  });
+
   it('shows the hardware, Run benchmark and an empty board that has asked for nothing', () => {
     const onFetchLeaderboard = vi.fn(async () => board());
     render(BenchmarkPanel, { snapshot: makeSnapshot(false), onFetchLeaderboard });

@@ -19,6 +19,7 @@
   import { readBenchmarkRunPrefs, writeBenchmarkRunPrefs } from './lib/benchmarkPrefs';
   import Dialog from './Dialog.svelte';
   import {
+    backendDisplay,
     boardVersionFor,
     buildLeaderboardSubmission,
     comparableBoardEntries,
@@ -194,6 +195,12 @@
       return fix ? labels[fix] : '';
     }
     return '';
+  }
+  /** The backend after a device name ("Apple M3 Pro · Metal"), so the CPU row and the GPU row
+   * of one chip read differently; empty when the name already says it. */
+  function deviceBackendSuffix(name: string, deviceType: string): string {
+    const backend = backendDisplay(deviceType);
+    return name.toLowerCase().includes(backend.toLowerCase()) ? '' : backend;
   }
   function rowKey(row: BenchmarkSpeedRow): string {
     return `${row.model_id}/${row.device_id}`;
@@ -1374,7 +1381,13 @@
             {#each summary.tasks as task (task.id)}
               <tr class:unverified={!task.verified}>
                 <td>{task.label}</td>
-                <td>{task.deviceName}</td>
+                <td>
+                  {task.deviceName}{#if deviceBackendSuffix(task.deviceName, task.deviceType)}<span
+                      class="device-backend"
+                    >
+                      {` · ${deviceBackendSuffix(task.deviceName, task.deviceType)}`}
+                    </span>{/if}
+                </td>
                 <td class="num">
                   {task.secondsPerInputMp
                     ? $t('benchmark.share.durationSeconds', {
@@ -1811,6 +1824,9 @@
   }
   .benchmark-live-card {
     container-type: inline-size;
+  }
+  .device-backend {
+    color: var(--secondary);
   }
   .speed-not-downloaded {
     display: block;
