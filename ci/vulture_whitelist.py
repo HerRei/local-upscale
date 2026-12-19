@@ -117,6 +117,7 @@ exc_type  # __exit__ protocol
 exc_val  # __exit__ protocol
 exc_tb  # __exit__ protocol
 _.bit_rate  # PyAV stream
+_.max_b_frames  # PyAV codec context
 _.thread_type  # PyAV codec context
 _.execution_mode  # onnxruntime.SessionOptions
 _.enable_mem_pattern  # onnxruntime.SessionOptions
