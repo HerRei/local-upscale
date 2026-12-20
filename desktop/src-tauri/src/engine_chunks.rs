@@ -2099,7 +2099,7 @@ impl VerifiedReadDir {
     /// stays inside `self` and traverses no symlinked parent directories (matching PyInstaller's
     /// `_internal/libfoo.so` links on Linux).
     fn open_engine_entry(&self, rel_path: &str) -> AppResult<(File, fs::Metadata)> {
-        let mut parts = split_relative_entry_parts(rel_path)?;
+        let parts = split_relative_entry_parts(rel_path)?;
         let not_plain = || {
             invalid(format!(
                 "Engine entry is not a plain regular file: {rel_path}"
@@ -2111,6 +2111,8 @@ impl VerifiedReadDir {
             use std::ffi::CString;
             use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+            // Only this branch follows intra-engine symlinks by replacing the parts.
+            let mut parts = parts;
             const MAX_SYMLINK_HOPS: usize = 8;
             for _ in 0..=MAX_SYMLINK_HOPS {
                 let mut owned_dir: Option<OwnedFd> = None;

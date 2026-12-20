@@ -600,8 +600,8 @@ def test_kvsr_mlx_encode_default_off_on_torch215(monkeypatch):
 
 
 @_MLX_GPU
-def test_rife_synthesizer_mlx_mps_parity_reuse_and_fallback(tmp_path, monkeypatch):
-    """RifeSynthesizer on MPS uses MLX by default, reuses cross-pair features, and supports opt-out."""
+def test_rife_synthesizer_mlx_mps_parity_and_reuse(tmp_path, monkeypatch):
+    """RifeSynthesizer on MPS uses MLX by default and reuses cross-pair features."""
     from localsr.video_models.rife.engine import RifeSynthesizer
     from localsr.video_models.rife.ifnet import IFNet
 
@@ -639,7 +639,20 @@ def test_rife_synthesizer_mlx_mps_parity_reuse_and_fallback(tmp_path, monkeypatc
     assert int(np.abs(out1_mx[0].astype(int) - out1_cpu[0].astype(int)).max()) <= 1
     assert int(np.abs(out2_mx[0].astype(int) - out2_cpu[0].astype(int)).max()) <= 1
 
-    # Opt-out must bypass MLX cleanly
+
+# The opt-out runs RIFE in PyTorch on the Apple GPU. A macOS VM can offer MLX a Metal device
+# that PyTorch refuses ("Apple Paravirtual device that does not support Metal 2.0").
+@_MLX_GPU
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+def test_rife_synthesizer_mlx_opt_out_on_mps(tmp_path, monkeypatch):
+    """LOCALSR_RIFE_MLX=0 bypasses MLX cleanly on MPS."""
+    from localsr.video_models.rife.engine import RifeSynthesizer
+    from localsr.video_models.rife.ifnet import IFNet
+
+    torch.manual_seed(18)
+    ckpt = tmp_path / "flownet.pkl"
+    torch.save({f"module.{k}": v for k, v in IFNet().state_dict().items()}, ckpt)
+
     monkeypatch.setenv("LOCALSR_RIFE_MLX", "0")
     synth_pt = RifeSynthesizer(ckpt, "mps")
     assert synth_pt._mlx_model is None

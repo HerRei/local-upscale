@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -462,10 +463,15 @@ def test_vosr_configure_device_routes_sm75_and_gfx906_to_fp16(monkeypatch):
             1: SimpleNamespace(major=9, minor=0, gcnArchName="gfx906"),
         },
     )
+    # gfx906 turns TorchDynamo off for the process; record the unset value so the switch
+    # does not stay on for the rest of the suite.
+    monkeypatch.setenv("TORCHDYNAMO_DISABLE", "0")
+    monkeypatch.delenv("TORCHDYNAMO_DISABLE")
     dtype_1200, _ = vosr_sr.configure_device(torch.device("cuda:0"))
     dtype_906, math_906 = vosr_sr.configure_device(torch.device("cuda:1"))
     assert dtype_1200 == torch.bfloat16
     assert dtype_906 == torch.float16 and math_906 is True
+    assert os.environ["TORCHDYNAMO_DISABLE"] == "1"
 
 
 def test_flashvsr_dtype_matrix_routes_sm75_and_gfx906_to_fp16(monkeypatch):
