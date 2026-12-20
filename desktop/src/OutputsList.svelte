@@ -806,7 +806,8 @@
     cursor: default;
   }
   /* Keep Compare in column 1 when offered and the More icon button flush right in column 2,
-     matching MediaQueue's foot. The count line spans both columns. */
+     matching MediaQueue's foot. The count line spans both columns under Compare, and shares
+     row 1 beside More when Compare is absent. */
   .compare-bar {
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -821,7 +822,19 @@
   }
   .compare-bar span {
     grid-column: 1 / -1;
+    min-width: 0;
     color: var(--secondary);
     font-size: var(--text-md);
+  }
+  .compare-bar:not(.comparing) {
+    align-items: center;
+  }
+  .compare-bar:not(.comparing) :global(.more-menu) {
+    grid-row: 1;
+  }
+  .compare-bar:not(.comparing) span {
+    grid-column: 1;
+    grid-row: 1;
+    overflow-wrap: anywhere;
   }
 </style>
