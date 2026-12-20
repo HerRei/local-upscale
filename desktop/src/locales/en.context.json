@@ -2973,6 +2973,7 @@
   "settings.general.integrations.manage": "Button label opening the File manager actions dialog.",
   "settings.general.language.desc": "Description under the Language dropdown in Settings > General.",
   "settings.general.language.label": "Dropdown label in Settings > General for choosing the UI language.",
+  "settings.general.language.machineNote": "Second description line under the Language dropdown in Settings > General, shown only while the active UI language is machine translated (German, Simplified Chinese).",
   "settings.general.language.system": "Dropdown option in Language meaning follow the operating system language.",
   "settings.general.linuxMenu.add": "Button label on Linux to add a desktop applications menu entry.",
   "settings.general.linuxMenu.desc": "Description under Applications menu in Settings > General on Linux.",

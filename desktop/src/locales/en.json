@@ -2973,6 +2973,7 @@
   "settings.general.integrations.manage": "Manage…",
   "settings.general.language.desc": "System default follows your computer's language.",
   "settings.general.language.label": "Language",
+  "settings.general.language.machineNote": "Machine translated. Some wording may be off.",
   "settings.general.language.system": "System default",
   "settings.general.linuxMenu.add": "Add",
   "settings.general.linuxMenu.desc": "Lists LocalSR in your desktop's applications menu.",

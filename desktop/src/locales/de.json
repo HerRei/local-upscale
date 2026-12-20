@@ -2973,6 +2973,7 @@
   "settings.general.integrations.manage": "Verwalten…",
   "settings.general.language.desc": "„Systemstandard“ übernimmt die Sprache des Computers.",
   "settings.general.language.label": "Sprache",
+  "settings.general.language.machineNote": "Maschinell übersetzt. Manche Formulierungen können ungenau sein.",
   "settings.general.language.system": "Systemstandard",
   "settings.general.linuxMenu.add": "Hinzufügen",
   "settings.general.linuxMenu.desc": "Trägt LocalSR im Anwendungsmenü des Desktops ein.",

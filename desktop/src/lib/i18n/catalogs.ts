@@ -12,13 +12,34 @@ export interface LocaleOption {
   /** Native language name shown in Settings regardless of the active UI language. */
   nativeName: string;
   dir: TextDirection;
+  /** True while the shipped catalog is machine translated. */
+  machineTranslated?: boolean;
 }
 
 export const SHIPPED_LOCALES: readonly LocaleOption[] = [
   { id: 'en', nativeName: 'English', dir: 'ltr' },
-  { id: 'zh-CN', nativeName: '简体中文', dir: 'ltr' },
-  { id: 'de', nativeName: 'Deutsch', dir: 'ltr' },
+  { id: 'zh-CN', nativeName: '简体中文', dir: 'ltr', machineTranslated: true },
+  { id: 'de', nativeName: 'Deutsch', dir: 'ltr', machineTranslated: true },
 ] as const;
+
+const MACHINE_TRANSLATED_OPTION_LABELS: Partial<Record<ShippedLocale, string>> = {
+  'zh-CN': '简体中文（机器翻译）',
+  de: 'Deutsch (maschinell übersetzt)',
+};
+
+/** Option label shown in Settings > General > Language regardless of the active UI language. */
+export function localeOptionLabel(option: LocaleOption): string {
+  if (option.machineTranslated) {
+    return MACHINE_TRANSLATED_OPTION_LABELS[option.id] ?? option.nativeName;
+  }
+  return option.nativeName;
+}
+
+/** True when the resolved active UI language uses a machine-translated catalog. */
+export function isMachineTranslatedLocale(locale: ActiveLocale): boolean {
+  if (locale === 'pseudo') return false;
+  return Boolean(SHIPPED_LOCALES.find((entry) => entry.id === locale)?.machineTranslated);
+}
 
 export type Catalog = Record<string, string>;
 export type EnKey = keyof typeof en;
