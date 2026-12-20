@@ -455,6 +455,17 @@ export interface Scenario {
     fail?: string;
     hold?: boolean;
   };
+  /** Make `start_jobs` reject with this message (for testing app-level error banners). */
+  failStart?: string;
+  /** Mark the configured model folder as missing (`snapshot.model_directory_missing`). */
+  modelDirectoryMissing?: boolean;
+  /** Pre-seed a user-supplied custom Edit model (`snapshot.edit.custom_model`). */
+  customEditModel?: {
+    family?: string;
+    name?: string;
+    installed?: boolean;
+    total_size_bytes?: number;
+  };
   /** Pre-seeded failed jobs for testing G-2 row badges, R2-7 row retry, and G-8 fix buttons. */
   failedJobs?: {
     media: number;
@@ -1560,6 +1571,34 @@ function hostScript(scenario: Scenario): void {
         if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
         model.relative_time = weight;
       }
+    }
+    if (scenario.modelDirectoryMissing) {
+      s.model_directory_missing = true;
+    }
+    if (scenario.customEditModel) {
+      const custom = scenario.customEditModel;
+      s.edit.custom_model = {
+        model_id: '__custom__',
+        family: custom.family ?? 'qwen-image-edit-2511',
+        name: custom.name ?? 'Custom edit checkpoint',
+        variant_name: 'Custom',
+        quantization: 'Q4_K_M',
+        installed: custom.installed ?? true,
+        total_size_bytes: custom.total_size_bytes ?? 4_200_000_000,
+        min_vram_gb: 8,
+        min_unified_memory_gb: 16,
+        default_steps: 20,
+        license_name: 'Custom',
+        source_url: '',
+        files: [
+          {
+            role: 'diffusion',
+            filename: 'custom-edit-q4.gguf',
+            size_bytes: 4_200_000_000,
+            sha256: '',
+          },
+        ],
+      };
     }
     s.media = Array.from({ length: scenario.photos ?? 0 }, (_, i) => photo(i + 1));
     if (scenario.running && scenario.selected)
@@ -3686,6 +3725,9 @@ function hostScript(scenario: Scenario): void {
         return null;
       }
       case 'start_jobs': {
+        if (scenario.failStart) {
+          throw new Error(scenario.failStart);
+        }
         const askFolder = (args.input as Json | undefined)?.ask_output_directory;
         if (askFolder) {
           snapshot.settings.output_directory = askFolder;
