@@ -185,13 +185,12 @@ describe('setting hints', () => {
     const hintA = screen.getByText('First tip.');
     const hintB = screen.getByText('Second tip.');
 
-    // Open A via hover (250 ms), then leave and let 100 ms grace close it.
+    // Open A via hover (250 ms), then leave: it closes at once.
     await fireEvent.mouseEnter(triggerA);
     await vi.advanceTimersByTimeAsync(250);
     expect(hintA.hidden).toBe(false);
 
     await fireEvent.mouseLeave(triggerA);
-    await vi.advanceTimersByTimeAsync(100);
     expect(hintA.hidden).toBe(true);
 
     // 350 ms later (< 400 ms): hovering B opens B with no delay.
@@ -201,7 +200,6 @@ describe('setting hints', () => {
 
     // Close B and wait 400 ms: hovering A now waits the full 250 ms again.
     await fireEvent.mouseLeave(triggerB);
-    await vi.advanceTimersByTimeAsync(100);
     expect(hintB.hidden).toBe(true);
 
     await vi.advanceTimersByTimeAsync(400);
@@ -211,7 +209,7 @@ describe('setting hints', () => {
     expect(hintA.hidden).toBe(false);
   });
 
-  it('keeps a hover tip open for 100 ms grace, stays open while on the tip, and switches immediately on another ?', async () => {
+  it('closes a hover tip the moment the pointer leaves its ?, lets the pointer through, and switches on another ?', async () => {
     vi.useFakeTimers();
     render(HelpTip, { label: 'Alpha', text: 'Alpha tip.' });
     render(HelpTip, { label: 'Beta', text: 'Beta tip.' });
@@ -220,31 +218,14 @@ describe('setting hints', () => {
     const hintA = screen.getByText('Alpha tip.');
     const hintB = screen.getByText('Beta tip.');
 
-    // Open A via hover.
+    // Open A via hover: the tip does not take the pointer (it would cover the controls below).
     await fireEvent.mouseEnter(triggerA);
     await vi.advanceTimersByTimeAsync(250);
     expect(hintA.hidden).toBe(false);
+    expect(hintA.classList.contains('hover-only')).toBe(true);
 
-    // Leave A: stays open for 99 ms, closes at 100 ms.
+    // Leaving A closes it at once, with no grace period.
     await fireEvent.mouseLeave(triggerA);
-    await vi.advanceTimersByTimeAsync(99);
-    expect(hintA.hidden).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(hintA.hidden).toBe(true);
-
-    // Re-open A, leave A, enter tip within 100 ms grace: stays open while on tip, closes on leaving tip.
-    await vi.advanceTimersByTimeAsync(500);
-    await fireEvent.mouseEnter(triggerA);
-    await vi.advanceTimersByTimeAsync(250);
-    expect(hintA.hidden).toBe(false);
-
-    await fireEvent.mouseLeave(triggerA);
-    await vi.advanceTimersByTimeAsync(50);
-    await fireEvent.mouseEnter(hintA);
-    await vi.advanceTimersByTimeAsync(500);
-    expect(hintA.hidden).toBe(false);
-
-    await fireEvent.mouseLeave(hintA);
     expect(hintA.hidden).toBe(true);
 
     // Open A again, then enter B directly: switches immediately.
@@ -252,11 +233,19 @@ describe('setting hints', () => {
     await fireEvent.mouseEnter(triggerA);
     await vi.advanceTimersByTimeAsync(250);
     expect(hintA.hidden).toBe(false);
-
     await fireEvent.mouseLeave(triggerA);
     await fireEvent.mouseEnter(triggerB);
     expect(hintA.hidden).toBe(true);
     expect(hintB.hidden).toBe(false);
+
+    // A clicked (pinned) tip takes the pointer and stays after leaving.
+    await fireEvent.mouseLeave(triggerB);
+    await fireEvent.click(triggerA);
+    expect(hintA.hidden).toBe(false);
+    expect(hintA.classList.contains('hover-only')).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    await fireEvent.mouseLeave(triggerA);
+    expect(hintA.hidden).toBe(false);
   });
 
   it('pins on click or keyboard, toggles on second click, ignores mouseleave, and blocks hover from stealing a pin', async () => {
