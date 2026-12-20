@@ -1159,6 +1159,69 @@ it('keeps phase preparing on download-progress and preserves named cold stages',
   }
 });
 
+it('removes stale install-prepare rows on worker restart while keeping real downloads', () => {
+  let snapshot = demoSnapshot();
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'download-started',
+    data: { model_id: 'other_dl', total_bytes: 2000 },
+  });
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'model_prepare_progress',
+    data: {
+      model_id: 'hat_s_x4',
+      install_prepare: true,
+      phase: 'preparing',
+      progress: 55,
+      message: 'Preparing for this Mac (once)',
+    },
+  });
+  expect(snapshot.runtime.downloads?.map((d) => [d.model_id, d.phase])).toEqual([
+    ['other_dl', undefined],
+    ['hat_s_x4', 'preparing'],
+  ]);
+
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'engine_info',
+    data: {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.8.0',
+      features: [],
+      model_formats: [],
+      video_engines: [],
+    },
+  });
+  expect(snapshot.runtime.downloads?.map((d) => d.model_id)).toEqual(['other_dl']);
+
+  // When only a preparing row exists, engine_info leaves downloads and primary id empty.
+  let onlyPrepare = demoSnapshot();
+  onlyPrepare = applyWorkerEnvelope(onlyPrepare, {
+    type: 'model_prepare_progress',
+    data: {
+      model_id: 'hat_s_x4',
+      install_prepare: true,
+      phase: 'preparing',
+      progress: 60,
+    },
+  });
+  onlyPrepare = applyWorkerEnvelope(onlyPrepare, {
+    type: 'engine_info',
+    data: {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.8.0',
+      features: [],
+      model_formats: [],
+      video_engines: [],
+    },
+  });
+  expect(onlyPrepare.runtime.downloads).toEqual([]);
+  expect(onlyPrepare.runtime.download_model_id).toBe('');
+  expect(onlyPrepare.runtime.download_progress).toBe(0);
+});
+
 it('tracks the audio cleanup phase title, chunk progress and ETA', () => {
   let snapshot = demoSnapshot();
   snapshot.runtime.active_job_id = 'vid-audio';

@@ -6,6 +6,7 @@ export interface DownloadLine {
   title: string;
   percent: number;
   resuming?: boolean;
+  preparingOnly?: boolean;
   detail: string;
   names: string;
   count: number;
@@ -40,6 +41,7 @@ function formatSpeed(bytesPerSecond: number): string {
 
 function itemDoneBytes(status: DownloadStatusInput, total: number): number {
   if (status.status === 'queued') return 0;
+  if (status.phase === 'preparing') return Math.min(total, (total * status.progress) / 100);
   return Math.min(total, status.downloaded_bytes ?? (total * status.progress) / 100);
 }
 
@@ -103,7 +105,7 @@ export class DownloadRun {
       const done = itemDoneBytes(item, entry.totalBytes);
       const hasKept = Boolean(keptBytes && (keptBytes[item.model_id] ?? 0) > 0);
       const received =
-        item.status === 'queued'
+        item.status === 'queued' || item.phase === 'preparing'
           ? 0
           : (item.received_bytes ?? (hasKept && done === 0 ? 0 : (item.downloaded_bytes ?? done)));
       entry.receivedBytes = received;
@@ -188,22 +190,28 @@ export class DownloadRun {
     const runEntries = [...this.entries.values()].filter(
       (entry) => entry.present || entry.completed,
     );
-    if (!runEntries.length || !runEntries.some((entry) => entry.present && !entry.completed)) {
+    const activeEntries = runEntries.filter((entry) => entry.present && !entry.completed);
+    if (!runEntries.length || !activeEntries.length) {
       return null;
     }
+
+    const preparingOnly = activeEntries.every((entry) => entry.status.phase === 'preparing');
+    const displayedEntries = preparingOnly ? activeEntries : runEntries;
 
     let done = 0;
     let total = 0;
     let unknownSize = false;
     let percentSum = 0;
 
-    for (const entry of runEntries) {
+    for (const entry of displayedEntries) {
       const itemSize = entry.status.total_bytes || size(entry.modelId) || 0;
       if (itemSize > 0) {
         this.knownSizes.set(entry.modelId, itemSize);
         entry.totalBytes = itemSize;
       }
-      if (entry.completed) {
+      if (preparingOnly) {
+        percentSum += entry.status.progress;
+      } else if (entry.completed) {
         if (!itemSize) unknownSize = true;
         else {
           total += itemSize;
@@ -227,27 +235,34 @@ export class DownloadRun {
       }
     }
 
-    this.runDetail.setRange(unknownSize ? 0 : done, unknownSize ? 0 : total);
-    const percent = unknownSize
-      ? percentSum / runEntries.length
-      : total > 0
-        ? (done / total) * 100
-        : 0;
+    this.runDetail.setRange(
+      preparingOnly || unknownSize ? 0 : done,
+      preparingOnly || unknownSize ? 0 : total,
+    );
+    const percent =
+      preparingOnly || unknownSize
+        ? percentSum / displayedEntries.length
+        : total > 0
+          ? (done / total) * 100
+          : 0;
     const clampedPercent = Math.max(0, Math.min(100, percent));
 
-    const count = runEntries.length;
-    const singleName = count === 1 ? name(runEntries[0].modelId) : undefined;
-    const title =
-      count === 1
+    const count = displayedEntries.length;
+    const singleName = count === 1 ? name(displayedEntries[0].modelId) : undefined;
+    const title = preparingOnly
+      ? count === 1
+        ? tr('download.summary.preparingOne', { model: singleName! })
+        : tr('download.summary.preparingMany', { count })
+      : count === 1
         ? tr('download.summary.downloadingOne', { model: singleName! })
         : tr('download.summary.downloadingMany', { count });
     const detail = this.runDetail.text(now, tr);
-    const currentSpeed = this.runDetail.speed(now);
+    const currentSpeed = preparingOnly ? null : this.runDetail.speed(now);
     const speedLine = currentSpeed !== null && currentSpeed > 0 ? formatSpeed(currentSpeed) : '';
 
     let names = speedLine;
     if (count > 1) {
-      const modelLines = runEntries.map((entry) => {
+      const modelLines = displayedEntries.map((entry) => {
         const label = name(entry.modelId);
         if (entry.completed) return `${label} · 100%`;
         if (entry.status.status === 'queued') return `${label} · ${tr('benchmark.speeds.waiting')}`;
@@ -270,11 +285,12 @@ export class DownloadRun {
       names = [...modelLines, ...(speedLine ? [speedLine] : [])].join('\n');
     }
 
-    const resuming = this.runDetail.isResuming();
+    const resuming = !preparingOnly && this.runDetail.isResuming();
     return {
       title,
       percent: clampedPercent,
       ...(resuming ? { resuming: true } : {}),
+      ...(preparingOnly ? { preparingOnly: true } : {}),
       detail,
       names,
       count,

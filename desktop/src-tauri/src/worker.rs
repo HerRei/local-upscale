@@ -982,7 +982,11 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         // order could deadlock.
         let mut to_settle = None;
         let mut stale_steps = Vec::new();
+        if let Ok(mut preparing) = state.worker.preparing_models.lock() {
+            preparing.clear();
+        }
         if let Ok(mut runtime) = state.runtime.lock() {
+            clear_preparing_downloads(&mut runtime);
             // The killed or crashed engine's job ends here, its route note with it.
             let active = runtime.take_active_job();
             stale_steps = runtime.take_job_steps();
@@ -3238,6 +3242,7 @@ pub(crate) fn apply_job_envelope(
             *lock(&state.engine)? = Some(info);
             {
                 let mut runtime = lock(&state.runtime)?;
+                clear_preparing_downloads(&mut runtime);
                 runtime.worker = "ready".into();
                 runtime.status_title = "Ready".into();
                 runtime.status_detail = "The isolated inference engine is ready.".into();
@@ -3649,12 +3654,14 @@ pub(crate) fn apply_job_envelope(
                             received_bytes: 0,
                         });
                     }
+                    sync_primary_download_fields(&mut runtime);
                 } else {
                     lock(&state.worker.preparing_models)?.remove(&model_id);
                     let mut runtime = lock(&state.runtime)?;
                     runtime
                         .downloads
                         .retain(|item| !(item.model_id == model_id && item.phase == "preparing"));
+                    sync_primary_download_fields(&mut runtime);
                 }
             }
         }
@@ -6023,3 +6030,23 @@ fn first_run_device(devices: &[DeviceInfo]) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+fn sync_primary_download_fields(runtime: &mut crate::types::RuntimeStatus) {
+    let primary = runtime
+        .downloads
+        .iter()
+        .find(|item| item.status == "downloading")
+        .or_else(|| runtime.downloads.first());
+    runtime.download_model_id = primary
+        .map(|item| item.model_id.clone())
+        .unwrap_or_default();
+    runtime.download_progress = primary.map(|item| item.progress).unwrap_or(0.0);
+}
+
+fn clear_preparing_downloads(runtime: &mut crate::types::RuntimeStatus) {
+    let before = runtime.downloads.len();
+    runtime.downloads.retain(|item| item.phase != "preparing");
+    if runtime.downloads.len() != before {
+        sync_primary_download_fields(runtime);
+    }
+}

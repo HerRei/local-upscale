@@ -9814,3 +9814,81 @@ fn engine_switch_stop_preserves_real_application_shutdown() {
     assert_eq!(runtime.worker, "ready");
     assert!(!runtime.engine_retry);
 }
+
+#[test]
+fn engine_info_clears_stale_install_prepare_rows_from_runtime_downloads() {
+    let state = Arc::new(idle_state());
+    // Seed one real active download alongside an install-prepare row.
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.downloads.push(crate::types::ModelDownloadStatus {
+            model_id: "other_dl".into(),
+            status: "downloading".into(),
+            progress: 25.0,
+            downloaded_bytes: 500,
+            total_bytes: 2000,
+            phase: "downloading".into(),
+            received_bytes: 500,
+        });
+    }
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "model_prepare_progress",
+            json!({
+                "model_id": "hat_s_x4",
+                "install_prepare": true,
+                "phase": "preparing",
+                "progress": 60.0,
+                "message": "Preparing for this Mac (once)",
+            }),
+        ),
+    )
+    .unwrap();
+    assert!(lock(&state.worker.preparing_models)
+        .unwrap()
+        .contains_key("hat_s_x4"));
+    assert_eq!(lock(&state.runtime).unwrap().downloads.len(), 2);
+
+    // Worker restarts and sends engine_info: preparing_models AND preparing rows are cleared,
+    // while the real download stays.
+    let info = EngineInfo {
+        protocol_version: PROTOCOL_VERSION,
+        minimum_protocol_version: PROTOCOL_VERSION,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: Vec::new(),
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    };
+    let _ = apply_worker_envelope(&state, &envelope("engine_info", json!(info)));
+    assert!(lock(&state.worker.preparing_models).unwrap().is_empty());
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.downloads.len(), 1);
+        assert_eq!(runtime.downloads[0].model_id, "other_dl");
+        assert_eq!(runtime.download_model_id, "other_dl");
+    }
+
+    // When only a preparing row exists, engine_info clears downloads and primary download fields.
+    let only_prepare = Arc::new(idle_state());
+    apply_worker_envelope(
+        &only_prepare,
+        &envelope(
+            "model_prepare_progress",
+            json!({
+                "model_id": "hat_s_x4",
+                "install_prepare": true,
+                "phase": "preparing",
+                "progress": 60.0,
+                "message": "Preparing for this Mac (once)",
+            }),
+        ),
+    )
+    .unwrap();
+    let _ = apply_worker_envelope(&only_prepare, &envelope("engine_info", json!(info)));
+    let runtime = lock(&only_prepare.runtime).unwrap();
+    assert!(runtime.downloads.is_empty());
+    assert!(runtime.download_model_id.is_empty());
+    assert_eq!(runtime.download_progress, 0.0);
+}

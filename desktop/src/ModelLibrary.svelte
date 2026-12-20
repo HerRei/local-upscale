@@ -541,8 +541,11 @@
   $: failedEntries = Object.entries(downloadErrors).filter(
     ([id, message]) => Boolean(message) && !downloadMap.has(id),
   );
-  $: runningDownloadCount = downloads.filter((item) => item.status === 'downloading').length;
+  $: runningDownloadCount = downloads.filter(
+    (item) => item.status === 'downloading' && item.phase !== 'preparing',
+  ).length;
   $: queuedDownloadCount = downloads.filter((item) => item.status === 'queued').length;
+  $: preparingDownloadCount = downloads.filter((item) => item.phase === 'preparing').length;
   $: editGpu = editDevice(snapshot.capabilities, settings);
   $: reflectionDevice = dereflectDevice(snapshot.capabilities, settings.device_id);
   $: editExpertFor = (model: EditModel) =>
@@ -1979,13 +1982,15 @@
     <section class="library-downloads" aria-label={$t('modelLibrary.downloads.aria')}>
       <div class="library-downloads-head">
         <span class="library-downloads-title">
-          {#if downloads.length > 0}
+          {#if runningDownloadCount > 0 || queuedDownloadCount > 0}
             {queuedDownloadCount > 0
               ? $t('modelLibrary.downloads.activeAndWaiting', {
                   active: fmtInt(runningDownloadCount),
                   waiting: fmtInt(queuedDownloadCount),
                 })
               : $t('modelLibrary.downloads.active', { active: fmtInt(runningDownloadCount) })}
+          {:else if preparingDownloadCount > 0}
+            {$t('modelLibrary.downloads.preparing', { count: preparingDownloadCount })}
           {:else}
             {$t('modelLibrary.downloads.heading')}
           {/if}
@@ -2010,19 +2015,23 @@
                         size: fmtBytes(item.total_bytes),
                       })
                     : $t('modelLibrary.download.waiting')}
+                {:else if item.phase === 'preparing'}
+                  {downloadRowStatus(item)}
                 {:else}
                   {downloadDetails[item.model_id] ||
                     progressBytes(item.downloaded_bytes ?? 0, item.total_bytes ?? 0)}
                 {/if}
               </span>
-              <button
-                class="link-button"
-                type="button"
-                aria-label={$t('modelLibrary.downloads.cancelAria', { name })}
-                on:click={() => void cancelDownload(item.model_id)}
-              >
-                {$t('statusBar.action.cancel')}
-              </button>
+              {#if item.phase !== 'preparing'}
+                <button
+                  class="link-button"
+                  type="button"
+                  aria-label={$t('modelLibrary.downloads.cancelAria', { name })}
+                  on:click={() => void cancelDownload(item.model_id)}
+                >
+                  {$t('statusBar.action.cancel')}
+                </button>
+              {/if}
             </div>
             {#if item.status === 'downloading'}
               <Progress
@@ -4020,19 +4029,23 @@
                   </button>
                 {:else if addonDl}
                   <span class="downloading">
-                    {addonDl.status === 'queued'
-                      ? $t('modelLibrary.download.waitingEllipsis')
-                      : $t('modelLibrary.download.downloadingPercent', {
-                          percent: fmtInt(Math.round(addonDl.progress)),
-                        })}
+                    {addonDl.phase === 'preparing'
+                      ? downloadRowStatus(addonDl)
+                      : addonDl.status === 'queued'
+                        ? $t('modelLibrary.download.waitingEllipsis')
+                        : $t('modelLibrary.download.downloadingPercent', {
+                            percent: fmtInt(Math.round(addonDl.progress)),
+                          })}
                   </span>
-                  <button
-                    type="button"
-                    class="link-button"
-                    on:click={() => void cancelDownload(familyAddon.model_id)}
-                  >
-                    {$t('statusBar.action.cancel')}
-                  </button>
+                  {#if addonDl.phase !== 'preparing'}
+                    <button
+                      type="button"
+                      class="link-button"
+                      on:click={() => void cancelDownload(familyAddon.model_id)}
+                    >
+                      {$t('statusBar.action.cancel')}
+                    </button>
+                  {/if}
                 {:else}
                   <span class="addon-toggle-note">{$t('modelLibrary.edit.addonToggleNote')}</span>
                   <button

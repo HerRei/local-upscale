@@ -266,6 +266,56 @@ describe('DownloadRun', () => {
     expect(run.detail('noise', 2)).toContain('Preparing for this Mac, once');
   });
 
+  it('uses prepare progress and a Preparing title when host sends 0 bytes for install prepare', () => {
+    const run = new DownloadRun();
+    run.observe(
+      [
+        {
+          model_id: 'noise',
+          status: 'downloading',
+          phase: 'preparing',
+          progress: 60,
+          downloaded_bytes: 0,
+          total_bytes: 0,
+          received_bytes: 0,
+        },
+      ],
+      3,
+    );
+    const line = run.line(3, name, size)!;
+    expect(line.title).toBe('Preparing RealPLKSR Denoise for this Mac');
+    expect(line.percent).toBe(60);
+    expect(line.preparingOnly).toBe(true);
+    expect(line.detail).toContain('Preparing for this Mac, once');
+    expect(line.names).toBe('');
+
+    run.observe(
+      [
+        {
+          model_id: 'noise',
+          status: 'downloading',
+          phase: 'preparing',
+          progress: 60,
+          downloaded_bytes: 0,
+          total_bytes: 0,
+        },
+        {
+          model_id: 'hat',
+          status: 'downloading',
+          phase: 'preparing',
+          progress: 20,
+          downloaded_bytes: 0,
+          total_bytes: 0,
+        },
+      ],
+      4,
+    );
+    const two = run.line(4, name, size)!;
+    expect(two.title).toBe('Preparing 2 models for this Mac');
+    expect(two.percent).toBe(40);
+    expect(two.preparingOnly).toBe(true);
+  });
+
   it('shows connection retries for a stalled model while other models can keep downloading', () => {
     const run = new DownloadRun();
     const retrying = {

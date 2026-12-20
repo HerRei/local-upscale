@@ -555,10 +555,22 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
   switch (envelope.type) {
     case 'worker_ready':
       next.runtime.worker = 'negotiating';
+      if (next.runtime.downloads?.some((item) => item.phase === 'preparing')) {
+        syncPrimaryDownload(
+          next.runtime,
+          next.runtime.downloads.filter((item) => item.phase !== 'preparing'),
+        );
+      }
       break;
     case 'engine_info':
       next.engine = data as unknown as AppSnapshot['engine'];
       next.runtime.worker = 'ready';
+      if (next.runtime.downloads?.some((item) => item.phase === 'preparing')) {
+        syncPrimaryDownload(
+          next.runtime,
+          next.runtime.downloads.filter((item) => item.phase !== 'preparing'),
+        );
+      }
       break;
     case 'job_started':
       if (next.runtime.active_job_id !== String(data.job_id ?? '')) {

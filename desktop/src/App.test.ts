@@ -653,12 +653,17 @@ async function mountWith(snapshot: AppSnapshot): Promise<ReturnType<typeof userE
   api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
   render(App);
   // While idle the status bar shows what Start will produce, or the running downloads.
+  const onlyPreparing =
+    Boolean(snapshot.runtime.downloads?.length) &&
+    snapshot.runtime.downloads!.every((item) => item.phase === 'preparing');
   await waitFor(() =>
     expect(document.querySelector('.status-copy strong')?.textContent ?? '').toMatch(
       snapshot.runtime.active_job_id ||
         !(snapshot.runtime.downloads?.length || snapshot.runtime.download_model_id)
         ? /^Ready/
-        : /^Downloading /,
+        : onlyPreparing
+          ? /^Preparing /
+          : /^Downloading /,
     ),
   );
   return userEvent.setup();
@@ -11892,6 +11897,81 @@ describe('Model folder and Windows CPU GPU download notice', () => {
         '/Users/demo/Library/Application Support/LocalSR/models',
       ),
     ).toBeTruthy();
+  });
+
+  it('does not treat a preparing-for-Mac row as a running download for status Cancel, Start of another model, or Choose folder', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.default_model_directory = '/Users/demo/Library/Application Support/LocalSR/models';
+    // Selected plan needs localsr_quick_x4_v1 (missing), while hat_s_x4 is already installed and preparing.
+    snapshot.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = false;
+    snapshot.catalog.models.find((m) => m.model_id === 'hat_s_x4')!.installed = true;
+    snapshot.runtime.downloads = [
+      {
+        model_id: 'hat_s_x4',
+        status: 'downloading',
+        progress: 60,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        phase: 'preparing',
+        received_bytes: 0,
+      },
+    ];
+    snapshot.runtime.download_model_id = 'hat_s_x4';
+    snapshot.runtime.download_progress = 60;
+
+    const user = await mountWith(snapshot);
+
+    // Status bar shows Preparing for this Mac with 60%, and offers no Cancel download button.
+    const statusLine = document.querySelector('.status-copy strong')?.textContent ?? '';
+    expect(statusLine).toContain('Preparing HAT-S ×4 for this Mac');
+    expect(statusLine).toContain('60%');
+    expect(screen.queryByRole('button', { name: /Cancel download/i })).toBeNull();
+
+    // Start for a plan needing a DIFFERENT model (localsr_quick_x4_v1) is enabled, not blocked.
+    const startBtn = screen.getByRole('button', {
+      name: /^Download .*then upscale$/,
+    }) as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(false);
+
+    // Choose model folder still works while a model is preparing.
+    api.chooseModelDirectory.mockResolvedValueOnce('/Volumes/SSD/models');
+    api.refreshSnapshot.mockResolvedValueOnce(snapshot);
+    await chooseMenuItem('app.settings');
+    const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.click(within(settingsDialog).getByRole('tab', { name: 'Storage' }));
+    await user.click(within(settingsDialog).getByRole('button', { name: /^Model folder / }));
+    await waitFor(() => expect(api.chooseModelDirectory).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.setModelDirectory).toHaveBeenCalledWith('/Volumes/SSD/models'));
+
+    // Close settings and verify a plan needing THAT preparing model alongside another download IS blocked.
+    cleanup();
+    const samePlan = readySnapshot([image('photo', true)]);
+    samePlan.settings.task = 'upscale';
+    samePlan.settings.selected_model_id = 'hat_s_x4';
+    samePlan.settings.fix_stages = [{ fix: 'blur', model_id: 'nafnet_gopro_deblur' }];
+    samePlan.catalog.models.find((m) => m.model_id === 'hat_s_x4')!.installed = true;
+    samePlan.catalog.models.find((m) => m.model_id === 'nafnet_gopro_deblur')!.installed = false;
+    samePlan.runtime.downloads = [
+      {
+        model_id: 'hat_s_x4',
+        status: 'downloading',
+        progress: 60,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        phase: 'preparing',
+        received_bytes: 0,
+      },
+    ];
+    samePlan.runtime.download_model_id = 'hat_s_x4';
+    samePlan.runtime.download_progress = 60;
+    await mountWith(samePlan);
+    const blockedBtn = document.getElementById('action-start') as HTMLButtonElement;
+    expect(blockedBtn).toBeTruthy();
+    await waitFor(() => expect(blockedBtn.title).toContain('Wait for the download to finish'));
+    expect(blockedBtn.disabled).toBe(true);
   });
 
   it('shows the missing-folder message once with two buttons and recovery actions in Model library', async () => {

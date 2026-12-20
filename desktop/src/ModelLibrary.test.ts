@@ -3093,4 +3093,67 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
       'Too heavy for this computer. You can still download it, for example to move it to another one.',
     );
   });
+
+  it('shows preparing rows as Preparing for this Mac with no Cancel button', async () => {
+    const user = userEvent.setup();
+    const cancelDownload = vi.fn(async () => {});
+    const { snapshot } = renderLibrary(
+      undefined,
+      {},
+      {
+        downloads: [
+          {
+            model_id: 'hat_s_x4',
+            status: 'downloading',
+            progress: 40,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            phase: 'preparing',
+            received_bytes: 0,
+          },
+        ],
+        cancelDownload,
+      },
+    );
+    const list = screen.getByRole('region', { name: 'Model downloads' });
+    expect(list.textContent).toContain('Preparing for this Mac');
+    expect(list.textContent).not.toContain('Downloads · 1 active');
+    expect(list.textContent).toContain('40%');
+    expect(within(list).queryByRole('button', { name: /cancel/i })).toBeNull();
+
+    // Mixed: a real download still offers Cancel, while the preparing row does not.
+    cleanup();
+    const other = snapshot.catalog.models.find((m) => m.model_id !== 'hat_s_x4')!;
+    renderLibrary(
+      undefined,
+      {},
+      {
+        downloads: [
+          {
+            model_id: 'hat_s_x4',
+            status: 'downloading',
+            progress: 40,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            phase: 'preparing',
+            received_bytes: 0,
+          },
+          {
+            model_id: other.model_id,
+            status: 'downloading',
+            progress: 25,
+            downloaded_bytes: 5_000_000,
+            total_bytes: 20_000_000,
+          },
+        ],
+        cancelDownload,
+      },
+    );
+    const mixed = screen.getByRole('region', { name: 'Model downloads' });
+    expect(mixed.textContent).toContain('Downloads · 1 active');
+    const cancelButtons = within(mixed).getAllByRole('button', { name: /cancel/i });
+    expect(cancelButtons).toHaveLength(1);
+    await user.click(cancelButtons[0]);
+    expect(cancelDownload).toHaveBeenCalledWith(other.model_id);
+  });
 });

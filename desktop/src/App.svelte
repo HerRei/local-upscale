@@ -483,9 +483,9 @@
     getSnapshot: () => snapshot,
     getSelectedMediaId: () => selectedMedia?.id ?? '',
     getNeededModelIds: () => neededDownloadModelIds,
-    getDownloadMap: () => downloadMap,
-    getActiveDownloads: () => activeDownloads,
-    getActiveDownload: () => activeDownload,
+    getDownloadMap: () => runningDownloadMap,
+    getActiveDownloads: () => runningDownloads,
+    getActiveDownload: () => runningDownload,
     hasAcceptedTerms: (modelId) => Boolean(termsAccepted[modelId]),
     getPreparation: () => ({ preparing, preparingCancelled, preparingPendingIds }),
     setPreparation: (next) => {
@@ -2103,13 +2103,22 @@
   $: downloadMap = new Map<string, ModelDownloadStatus>(
     activeDownloads.map((item) => [item.model_id, item]),
   );
+  // Real transfers/queued downloads (excluding one-time post-download Mac preparation).
+  $: runningDownloads = activeDownloads.filter((item) => item.phase !== 'preparing');
+  $: runningDownloadMap = new Map<string, ModelDownloadStatus>(
+    runningDownloads.map((item) => [item.model_id, item]),
+  );
+  $: runningDownload = runningDownloads[0]?.model_id ?? '';
+  $: preparingModelIds = new Set(
+    activeDownloads.filter((item) => item.phase === 'preparing').map((item) => item.model_id),
+  );
   $: for (const id of downloadWaiters.keys()) {
-    if (!downloadMap.has(id)) settleDownloadWaiters(id);
+    if (!runningDownloadMap.has(id)) settleDownloadWaiters(id);
   }
   const downloadClock = (_downloads: ModelDownloadStatus[], _second: number) =>
     performance.now() / 1000;
   $: activeDownload = activeDownloads[0]?.model_id ?? '';
-  $: if (activeDownloads.length === 0) $cancellingDownloads = false;
+  $: if (runningDownloads.length === 0) $cancellingDownloads = false;
   $: downloadNow = downloadClock(activeDownloads, etaSecond);
   $: downloadRun.observe(activeDownloads, downloadNow, $keptDownloadBytes);
   // Downloads own the status line while no job runs; when a job runs, an extra line names them.
@@ -2187,7 +2196,7 @@
             movingModels ||
             preparing
           ? $t('app.benchmark.blockWork')
-          : activeDownload
+          : runningDownload
             ? $t('app.benchmark.blockDownload')
             : !benchmarkV4 && !benchmarkPresetModels.length
               ? $t('app.benchmark.blockModelsUnavailable')
@@ -2211,7 +2220,7 @@
     removalBusy:
       benchmarkSetup !== 'idle' ||
       Boolean(snapshot.runtime.active_job_id) ||
-      Boolean(activeDownload) ||
+      Boolean(runningDownload) ||
       startingJob ||
       movingModels ||
       preparing,
@@ -3842,8 +3851,14 @@
         termsAccepted[target.model_id],
     ),
   );
+  $: allPlanUsesPreparing =
+    preparingModelIds.size > 0 &&
+    allQueuePlanInfo.stages.some((stage) =>
+      stageTargets(stage).some((target) => preparingModelIds.has(target.model_id)),
+    );
   $: allOwnStartReady =
-    !activeDownload &&
+    !runningDownload &&
+    !allPlanUsesPreparing &&
     !preparing &&
     !startingJob &&
     !movingModels &&
@@ -3858,7 +3873,8 @@
     snapshot.runtime.status_title !== $t('native.tray.action.cancelling');
   $: allOwnPrepareReady =
     !snapshot.runtime.active_job_id &&
-    !activeDownload &&
+    !runningDownload &&
+    !allPlanUsesPreparing &&
     !preparing &&
     !startingJob &&
     !movingModels &&
@@ -4008,14 +4024,20 @@
     [...plan, ...(startRepairDownload ? [startRepairDownload] : []), ...chainedUpscaleStages],
     $keptDownloadBytes,
   );
-  $: anyDownloadBlockingStart = Boolean(activeDownload) && downloads.stages.length > 0;
+  $: planUsesPreparing =
+    preparingModelIds.size > 0 &&
+    [...plan, ...(startRepairDownload ? [startRepairDownload] : []), ...chainedUpscaleStages].some(
+      (stage) => stageTargets(stage).some((target) => preparingModelIds.has(target.model_id)),
+    );
+  $: anyDownloadBlockingStart =
+    Boolean(runningDownload || planUsesPreparing) && downloads.stages.length > 0;
   // Every model the plan still needs is already downloading (started from the library, say):
   // Start can wait for it instead of refusing.
   $: planNeeds = downloads.stages
     .flatMap((stage) => stageTargets(stage))
     .filter((t) => !t.installed);
   $: planTargetsDownloading =
-    planNeeds.length > 0 && planNeeds.every((target) => downloadMap.has(target.model_id));
+    planNeeds.length > 0 && planNeeds.every((target) => runningDownloadMap.has(target.model_id));
   // `Edit when downloaded`: the start the click asked for, as `startIntent()`, and the models
   // it waits for. It runs once they are installed, only for the same task, scope and pictures.
   let startAfterDownload = '';
@@ -4131,7 +4153,8 @@
   $: planMissing = [...plan, ...chainedUpscaleStages].some((stage) => stage.missing);
   $: prepareReady =
     !snapshot.runtime.active_job_id &&
-    !activeDownload &&
+    !runningDownload &&
+    !planUsesPreparing &&
     !preparing &&
     !startingJob &&
     !movingModels &&
@@ -7236,7 +7259,7 @@
   }
 
   async function chooseModelFolder(): Promise<void> {
-    if (movingModels || workLocked || Boolean(activeDownload)) return;
+    if (movingModels || workLocked || Boolean(runningDownload)) return;
     clearActionError();
     try {
       const path = await api.chooseModelDirectory(settings.model_directory ?? '');
@@ -7255,7 +7278,7 @@
   }
 
   async function resetModelFolder(): Promise<void> {
-    if (movingModels || workLocked || Boolean(activeDownload)) return;
+    if (movingModels || workLocked || Boolean(runningDownload)) return;
     clearActionError();
     try {
       movingModels = true;
@@ -9915,7 +9938,7 @@
         // Never join, cancel, or claim a download started elsewhere.
         if (
           snapshot.runtime.active_job_id ||
-          activeDownload ||
+          runningDownload ||
           modelDownloads.hasInflightDownload(model.model_id)
         )
           return;
@@ -9985,7 +10008,7 @@
     if (
       benchmarkSetup !== 'idle' ||
       snapshot.runtime.active_job_id ||
-      activeDownload ||
+      runningDownload ||
       startingJob ||
       movingModels ||
       preparing
@@ -10002,7 +10025,7 @@
         if (!model) continue;
         if (
           snapshot.runtime.active_job_id ||
-          activeDownload ||
+          runningDownload ||
           startingJob ||
           movingModels ||
           preparing
@@ -11211,7 +11234,7 @@
   <TopNotices
     {snapshot}
     {settings}
-    busy={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+    busy={workLocked || inflightMediaIds.size > 0 || Boolean(runningDownload)}
     bind:updateNoticeVisible
     {engineOffer}
     engineError={$engineError.message}
@@ -11821,7 +11844,7 @@
 {#if $engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
   <EngineManagerDialog
     engines={snapshot.engines}
-    processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+    processing={workLocked || inflightMediaIds.size > 0 || Boolean(runningDownload)}
     actionBusy={$engineActionBusy}
     refreshingCatalog={$engineRefreshingCatalog}
     errorMessage={$engineError.message}
