@@ -181,7 +181,13 @@ const api = vi.hoisted(() => ({
   clearMedia: vi.fn(async () => undefined),
   clearResults: vi.fn(async () => undefined),
   hideResult: vi.fn(async (_jobId: string) => undefined),
-  trashResult: vi.fn(async (_jobId: string) => ({ code: 'moved' as const })),
+  trashResult: vi.fn(
+    async (
+      _jobId: string,
+    ): Promise<{ code: 'moved' | 'missing' | 'no_trash' | 'in_use' | 'blocked' }> => ({
+      code: 'moved',
+    }),
+  ),
   trashAllResults: vi.fn(async (_jobIds: string[]) => ({ moved: 0, stayed: 0 })),
   saveSettings: vi.fn(
     async (_settings: UiSettings, _onlyIfQueueIdle?: boolean): Promise<void> => undefined,
@@ -12577,6 +12583,8 @@ describe('Engine manager UI and recommendation card', () => {
       ).toBe(false),
     );
     await user.click(within(directmlRow).getByRole('button', { name: 'Remove' }));
+    expect(within(directmlRow).getByText('Remove DirectML?')).toBeTruthy();
+    await user.click(within(directmlRow).getByRole('button', { name: 'Remove' }));
     await waitFor(() =>
       expect(api.removeEngine).toHaveBeenCalledWith('windows-x86_64-directml-demo'),
     );
@@ -12621,6 +12629,8 @@ describe('Engine manager UI and recommendation card', () => {
           .disabled,
       ).toBe(false),
     );
+    await user.click(within(updatedDirectmlRow).getByRole('button', { name: 'Remove' }));
+    expect(within(updatedDirectmlRow).getByText('Remove DirectML?')).toBeTruthy();
     await user.click(within(updatedDirectmlRow).getByRole('button', { name: 'Remove' }));
     const removeAlert = await within(updatedDirectmlRow).findByRole('alert');
     expect(removeAlert.classList.contains('download-error')).toBe(true);
@@ -27762,7 +27772,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     };
   }
 
-  it('moves one output without a dialog, drops its Compare pick, returns viewer to Original, and shows a 6 s status line', async () => {
+  it('moves one output after confirming, drops its Compare pick, returns viewer to Original, and shows a 6 s status line', async () => {
     setPlatform('MacIntel');
     const snapshot = pairHost(readySnapshot([image('photo', true)]));
     snapshot.jobs = [completedJob('new'), completedJob('old')];
@@ -27783,9 +27793,10 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await user.click(screen.getByRole('checkbox', { name: 'new, photo.png' }));
     expect(screen.getByText(/^2 of 4 chosen/)).toBeTruthy();
 
-    // Move `new` to Trash from its row button: NO dialog opens.
+    // Move `new` to Trash from its row button: confirmation dialog opens, confirm moves it.
     await user.click(screen.getByRole('button', { name: 'Move new.png to the Trash' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
     await waitFor(() => expect(api.trashResult).toHaveBeenCalledWith('new'));
 
     // Row left the list, Compare pick was dropped (down to 1), viewer shows Original, status line says Moved.
@@ -28005,6 +28016,187 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
 
     await waitFor(() => expect(api.trashAllResults).toHaveBeenCalledWith(['normal-out']));
+  });
+
+  it('asks before moving one output to Trash, does not move until confirmed, and Cancel leaves the file untouched without saving Don’t ask again', async () => {
+    setPlatform('MacIntel');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new'), completedJob('old')];
+    let rows = [row('new'), row('old')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashResult.mockImplementation(async (jobId: string) => {
+      rows = rows.filter((entry) => entry.job_id !== jobId);
+      return { code: 'moved' };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'new, photo.png' });
+
+    const trashBtn = screen.getByRole('button', { name: 'Move new.png to the Trash' });
+    await user.click(trashBtn);
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Move new.png to the Trash?');
+    expect(dialog.textContent).toContain(
+      'The files leave their folders. You can put them back from the Trash. Originals are not touched.',
+    );
+    expect(dialog.textContent).toContain('You can turn this back on in Settings > General.');
+    const dontAsk = within(dialog).getByRole('checkbox', {
+      name: "Don't ask again",
+    }) as HTMLInputElement;
+    expect(dontAsk.checked).toBe(false);
+    const buttons = within(dialog).getAllByRole('button');
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Cancel', 'Move to Trash']);
+    expect(document.activeElement).toBe(buttons[1]);
+    expect(api.trashResult).not.toHaveBeenCalled();
+
+    // Ticking Don't ask again and cancelling must not move the file or persist the preference.
+    await user.click(dontAsk);
+    expect(dontAsk.checked).toBe(true);
+    await user.click(buttons[0]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.trashResult).not.toHaveBeenCalled();
+    expect(api.setPreference).not.toHaveBeenCalled();
+    expect(screen.getByRole('checkbox', { name: 'new, photo.png' })).toBeTruthy();
+
+    // Reopening starts unchecked again, and confirming moves the file.
+    await user.click(trashBtn);
+    const dialog2 = screen.getByRole('dialog');
+    expect(
+      (within(dialog2).getByRole('checkbox', { name: "Don't ask again" }) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+    await user.click(within(dialog2).getByRole('button', { name: 'Move to Trash' }));
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledWith('new'));
+    expect(api.setPreference).not.toHaveBeenCalled();
+  });
+
+  it('Enter confirms the single-output Trash dialog', async () => {
+    setPlatform('MacIntel');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new'), completedJob('old')];
+    let rows = [row('new'), row('old')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashResult.mockImplementation(async (jobId: string) => {
+      rows = rows.filter((entry) => entry.job_id !== jobId);
+      return { code: 'moved' };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'new, photo.png' });
+
+    await user.click(screen.getByRole('button', { name: 'Move new.png to the Trash' }));
+    const dialog = screen.getByRole('dialog');
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole('button', { name: 'Move to Trash' }),
+    );
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledWith('new'));
+  });
+
+  it('Don’t ask again + confirm saves confirm_trash_output=false and the next click moves at once', async () => {
+    setPlatform('MacIntel');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new'), completedJob('old')];
+    let rows = [row('new'), row('old')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.setPreference.mockImplementation(async (name, value) => {
+      (snapshot.settings as unknown as Record<string, unknown>)[name] = value;
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    });
+    api.trashResult.mockImplementation(async (jobId: string) => {
+      rows = rows.filter((entry) => entry.job_id !== jobId);
+      return { code: 'moved' };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'new, photo.png' });
+
+    await user.click(screen.getByRole('button', { name: 'Move new.png to the Trash' }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('checkbox', { name: "Don't ask again" }));
+    await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('confirm_trash_output', false),
+    );
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledWith('new'));
+
+    // Next click moves immediately without opening a dialog.
+    await user.click(screen.getByRole('button', { name: 'Move old.png to the Trash' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledWith('old'));
+  });
+
+  it('confirm_trash_output=false skips the single-output dialog while Move all still asks', async () => {
+    setPlatform('MacIntel');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.settings.confirm_trash_output = false;
+    snapshot.jobs = [completedJob('new'), completedJob('old'), completedJob('third')];
+    let rows = [row('new'), row('old'), row('third')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashResult.mockImplementation(async (jobId: string) => {
+      rows = rows.filter((entry) => entry.job_id !== jobId);
+      return { code: 'moved' };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'new, photo.png' });
+
+    await user.click(screen.getByRole('button', { name: 'Move new.png to the Trash' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledWith('new'));
+
+    // Move all still opens its confirmation dialog with Cancel focused and no Don't ask again.
+    await user.click(screen.getByRole('button', { name: 'More output actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Move all 2 outputs to the Trash?');
+    expect(within(dialog).queryByRole('checkbox', { name: "Don't ask again" })).toBeNull();
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
+  });
+
+  it('StatusBar Move to Trash asks before moving, while in_use Try again retries directly', async () => {
+    setPlatform('MacIntel');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new')];
+    let rows = [row('new')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashResult
+      .mockResolvedValueOnce({ code: 'in_use' })
+      .mockImplementationOnce(async (jobId: string) => {
+        rows = rows.filter((entry) => entry.job_id !== jobId);
+        return { code: 'moved' };
+      });
+
+    const user = await mountWith(snapshot);
+    const bar = document.querySelector<HTMLElement>('.status-bar')!;
+    await user.click(await within(bar).findByRole('button', { name: 'More actions' }));
+    const menu = within(bar).getByRole('menu', { name: 'More actions' });
+    await user.click(within(menu).getByRole('menuitem', { name: 'Move to Trash' }));
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Move new.png to the Trash?');
+    expect(api.trashResult).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledTimes(1));
+
+    // in_use error exposes Try again, which retries directly without opening another dialog.
+    const retryBtn = await within(bar).findByRole('button', { name: 'Try again' });
+    await user.click(retryBtn);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledTimes(2));
   });
 });
 

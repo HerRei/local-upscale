@@ -342,6 +342,7 @@ export type PreferenceName =
   | 'auto_cache_cleanup'
   | 'keep_awake'
   | 'stopped_job_result'
+  | 'confirm_trash_output'
   | 'appearance'
   | 'interface_font'
   | 'folder_frames'

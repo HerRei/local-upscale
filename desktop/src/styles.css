@@ -4920,6 +4920,12 @@ select {
   font-size: var(--text-md);
   cursor: pointer;
 }
+.modal-dont-ask-hint {
+  margin: var(--space-2) 0 0;
+  color: var(--secondary);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
 .folder-question-range {
   display: flex;
   align-items: baseline;
@@ -7576,16 +7582,22 @@ select {
 .engine-item.active {
   border-color: var(--accent);
 }
-.engine-item.unreachable {
+.engine-item.unreachable,
+.engine-item.confirming-remove {
   flex-wrap: wrap;
   align-items: flex-start;
 }
-.engine-item.unreachable .engine-item-main {
+.engine-item.unreachable .engine-item-main,
+.engine-item.confirming-remove .engine-item-main {
   flex: 1 1 100%;
 }
-.engine-item.unreachable .engine-item-actions {
+.engine-item.unreachable .engine-item-actions,
+.engine-item.confirming-remove .engine-item-actions {
   width: 100%;
   flex-wrap: wrap;
+}
+.engine-remove-question {
+  margin-top: var(--space-3);
 }
 .engine-unreachable-block {
   display: grid;

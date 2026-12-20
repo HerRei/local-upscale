@@ -47,6 +47,8 @@
   export let openResult: ((path: string) => Promise<void>) | undefined = undefined;
   export let trashResult:
     ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined = undefined;
+  export let retryTrashResult:
+    ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined = undefined;
   export let hideResult:
     ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined = undefined;
   export let trashAllOutputs: (() => void) | undefined = undefined;
@@ -260,7 +262,11 @@
     },
   ])();
 
-  async function triggerRowTrash(mediaId: string, result: ResultSummary): Promise<void> {
+  async function triggerRowTrash(
+    mediaId: string,
+    result: ResultSummary,
+    retry = false,
+  ): Promise<void> {
     const isMissing = result.available === false;
     if (!isMissing && (trashBlockReason?.(result) ?? '')) return;
     if (trashingJobIds.has(result.job_id)) return;
@@ -280,6 +286,8 @@
     const beforeIndex = focusedSelect ? beforeSelects.indexOf(focusedSelect) : -1;
     if (isMissing) {
       await hideResult?.(mediaId, result);
+    } else if (retry && retryTrashResult) {
+      await retryTrashResult(mediaId, result);
     } else {
       await trashResult?.(mediaId, result);
     }
@@ -618,7 +626,7 @@
                       void runRowOpener(entry.result.job_id, entry.result.output_path, revealTarget)
                   : undefined}
                 onTryAgain={trashError.kind === 'in_use'
-                  ? () => void triggerRowTrash(group.media.id, entry.result)
+                  ? () => void triggerRowTrash(group.media.id, entry.result, true)
                   : undefined}
                 onDetails={trashError.kind === 'error'
                   ? () => {

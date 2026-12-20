@@ -312,6 +312,8 @@ it('offers Remove for a waiting engine the host was not told to use', async () =
   });
   const row = screen.getByText('DirectML').closest('li')!;
   await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  expect(within(row).getByText('Remove DirectML?')).toBeTruthy();
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
   expect(onRemove).toHaveBeenCalledWith('windows-x86_64-directml-064');
 });
 
@@ -368,4 +370,52 @@ it('an unreachable download offers Try again and Portable download', async () =>
 
   await userEvent.click(within(row).getByRole('button', { name: 'Not now' }));
   expect(within(row).queryByText('Could not reach localsr.com or github.com.')).toBeNull();
+});
+
+it('asks for inline confirmation before removing an engine, Cancel/Escape abort, and Remove confirms', async () => {
+  const engines = demoSnapshot().engines!;
+  engines.installed.push({
+    id: 'windows-x86_64-directml-ok',
+    backend: 'directml',
+    bundled: false,
+    active: false,
+    path: '',
+  });
+  const onRemove = vi.fn();
+  const onClose = vi.fn();
+  render(EngineManagerDialog, {
+    engines,
+    onRemove,
+    onClose,
+    onRefreshCatalog: vi.fn(),
+    onDownload: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onUse: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('DirectML').closest('li')!;
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+
+  // Inline confirmation appears, Cancel is focused, and onRemove has not been called yet.
+  expect(onRemove).not.toHaveBeenCalled();
+  expect(within(row).getByText('Remove DirectML?')).toBeTruthy();
+  const cancelBtn = within(row).getByRole('button', { name: 'Cancel' });
+  expect(document.activeElement).toBe(cancelBtn);
+
+  // Escape cancels only the inline confirmation, not the dialog.
+  await userEvent.keyboard('{Escape}');
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onRemove).not.toHaveBeenCalled();
+  expect(within(row).queryByText('Remove DirectML?')).toBeNull();
+
+  // Opening again and clicking Cancel also aborts.
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  await userEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
+  expect(onRemove).not.toHaveBeenCalled();
+  expect(within(row).queryByText('Remove DirectML?')).toBeNull();
+
+  // Opening again and confirming calls onRemove with the engine id.
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  expect(onRemove).toHaveBeenCalledWith('windows-x86_64-directml-ok');
 });

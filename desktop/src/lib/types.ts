@@ -880,6 +880,7 @@ export interface UiSettings {
   auto_cache_cleanup?: boolean;
   keep_awake?: boolean;
   stopped_job_result?: 'ask' | 'keep' | 'discard';
+  confirm_trash_output?: boolean;
 }
 
 export interface ModelMoveProgress {
