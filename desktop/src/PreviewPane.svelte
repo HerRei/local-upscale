@@ -40,6 +40,7 @@
   } from './lib/previewPatch';
   import {
     areaTip,
+    editMaskTip,
     brushLimits,
     brushModes,
     commit,
@@ -3162,16 +3163,11 @@
             tip={paintTarget.kind === 'repair'
               ? repairTip(repairModel, repairModelMissing, $t)
               : paintTarget.kind === 'remove'
-                ? removeTip(
-                    removeModelMissing,
-                    Boolean(onRemovePreview),
-                    selectedMedia?.remove_generative?.limit,
-                    $t,
-                  )
+                ? removeTip(removeModelMissing, selectedMedia?.remove_generative?.limit, $t)
                 : paintTarget.kind === 'text'
                   ? textTip(mac, true, $t)
                   : paintTarget.step === EDIT_MASK_STEP
-                    ? $t('paint.tip.editMask')
+                    ? editMaskTip($t)
                     : areaTip(paintTarget.label, $t)}
           >
             {#if paintTarget.kind === 'text'}

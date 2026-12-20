@@ -154,10 +154,10 @@ describe('FindMarks', () => {
     render(FindMarks, props());
     await open(user);
     expect(document.getElementById('help-find-marks')?.textContent).toMatch(
-      /^Nothing is filled until you start\. Careful marks clear dust specks and short hairs/,
+      /^Nothing is filled until you start\. Thorough catches fainter marks than Careful/,
     );
     expect(document.getElementById('help-find-marks')?.textContent).toContain(
-      'Long scratches and large stains are not found: paint over them.',
+      'Long scratches are not found: paint them.',
     );
   });
 

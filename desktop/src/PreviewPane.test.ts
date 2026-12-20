@@ -4305,7 +4305,7 @@ describe('painting the area of a step', () => {
     expect(screen.getByRole('toolbar', { name: 'Noise: area' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Invert' })).toBeTruthy();
     expect(document.getElementById('help-noise-area')?.textContent).toMatch(
-      /^Paint where Noise applies, with a soft edge and the rest of the photo left untouched/,
+      /^Paint where Noise applies; the rest of the photo stays untouched\./,
     );
   });
 
@@ -4748,7 +4748,7 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
     expect(tipButton).toBeTruthy();
     await fireEvent.mouseEnter(tipButton!);
     expect(view.getByRole('tooltip').textContent).toContain(
-      'Paint where the edit applies, with a soft edge. Everything left unpainted stays exactly as it is.',
+      'Paint where the edit applies; everything else stays exactly as it is.',
     );
     expect(view.getByRole('button', { name: 'Invert' })).toBeTruthy();
   });
