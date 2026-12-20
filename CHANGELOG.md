@@ -150,8 +150,9 @@
   tensors and adapts PyTorch CPU threads to other running work.
 - **Automatic hardware selection.** Hardware now defaults to **Automatic** on supported systems,
   including upgrades whose saved choice matches the engine's default. Windows DirectML and other
-  supported ONNX routes use the CPU if the accelerator is measured slower than the CPU or fails
-  the initial accuracy check, and show the device actually used.
+  supported ONNX routes use the CPU if the accelerator is measured slower than the CPU, fails
+  the initial accuracy check, or crashed or stopped responding in an earlier test run, and show
+  the device actually used.
 - **Faster FlashVSR on NVIDIA without Triton.** Packaged NVIDIA engines use a faster
   compilation-free FlashVSR attention path and skip model compilation when Triton is unavailable.
 - **Less free disk space needed on Windows.** Small photo jobs can run with less free system disk
