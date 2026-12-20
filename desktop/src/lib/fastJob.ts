@@ -1,3 +1,5 @@
+import type { CapabilityInfo } from './types';
+
 /** Delay before showing any progress bar / working dot for a freshly started job (FINAL U1). */
 export const PROGRESS_INDICATOR_DELAY_MS = 500;
 
@@ -7,9 +9,21 @@ export const PROGRESS_NUMBERS_DELAY_MS = 1000;
 /** Delay after the engine's save-start status before showing `Saving…` and disabling Cancel (FINAL U3). */
 export const SAVING_TITLE_DELAY_MS = 300;
 
-/** Worker states where the engine is starting silently in the background (FINAL U2). */
-export function isEngineBootingWorker(worker: string | undefined): boolean {
-  return worker === 'starting' || worker === 'negotiating' || worker === 'restarting';
+/** The engine is still starting for job admission until it reports its hardware. */
+export function isEngineBootingWorker(
+  worker: string | undefined,
+  capabilities?: CapabilityInfo,
+): boolean {
+  return (
+    worker === 'starting' ||
+    worker === 'negotiating' ||
+    worker === 'restarting' ||
+    // engine_info can arrive before capabilities_info. Match CapabilityInfo::detecting.
+    (worker === 'ready' &&
+      capabilities?.system_ram_total === 0 &&
+      capabilities.devices.length === 1 &&
+      capabilities.devices[0].name === 'CPU · detecting hardware')
+  );
 }
 
 /**

@@ -171,7 +171,8 @@ export function captureStartIntent(args: CaptureStartIntentArgs): CapturedStartI
     fits_stretch: base.fits_stretch ?? 'auto',
     preserve_metadata: base.preserve_metadata,
     jpeg_quality: base.jpeg_quality,
-    device_id: base.device_id,
+    // The engine may resolve Automatic to a different device during startup.
+    device_id: base.automatic_device ? 'auto' : base.device_id,
     tile_size: base.tile_size,
     halo: base.halo,
     precision: base.precision,

@@ -1,5 +1,6 @@
 import { tick as svelteTick } from 'svelte';
 import * as defaultApi from './api';
+import { isEngineBootingWorker } from './fastJob';
 import { translate, type Translator } from './i18n';
 import { toLowerCaseLocale } from './i18n/format';
 import type { AppSnapshot, LaunchIntent, MediaItem, Recipe, UiSettings } from './types';
@@ -86,6 +87,7 @@ export function autoStartVerdict(
   const ready =
     media.every((item) => item.probe_status === 'ready') &&
     snapshot.runtime.worker === 'ready' &&
+    !isEngineBootingWorker(snapshot.runtime.worker, snapshot.capabilities) &&
     !snapshot.runtime.active_job_id &&
     Boolean(task) &&
     modelReady &&

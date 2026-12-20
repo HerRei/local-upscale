@@ -2948,10 +2948,8 @@
     // Derive from `snapshot` directly so a synchronous `flushTargetSizeDraft()` or selection
     // update before `tick()` is already reflected in the captured identity.
     const currentSelected = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
-    const currentShared = withListedDevice(
-      { ...snapshot.settings, ...sessionChoice },
-      snapshot.capabilities,
-    );
+    // Capture the hardware preference before applying the current device list's fallback.
+    const currentShared = { ...snapshot.settings, ...sessionChoice };
     const currentSettings = effectiveSettings(currentShared, currentSelected);
     const editIdentity =
       currentShared.task === 'edit'
@@ -3112,12 +3110,12 @@
     syncSavingTimers(snapshot.runtime.saving);
   }
 
-  $: engineBooting = isEngineBootingWorker(snapshot.runtime.worker);
+  $: engineBooting = isEngineBootingWorker(snapshot.runtime.worker, snapshot.capabilities);
   $: startingEngine = engineBooting && (Boolean(pendingEngineStart) || engineRestartRequested);
   $: if (snapshot.runtime.worker === 'ready' && engineRestartRequested) {
     engineRestartRequested = false;
   }
-  $: if (pendingEngineStart && snapshot.runtime.worker === 'ready') {
+  $: if (pendingEngineStart && snapshot.runtime.worker === 'ready' && !engineBooting) {
     const pending = pendingEngineStart;
     pendingEngineStart = null;
     if (pending.attempt.cancelled) {
@@ -6139,7 +6137,7 @@
     const chainMultiplier = settings.task === 'edit' && settings.then_upscale ? 2 : 1;
     const targetIds = targetIdsForScope(batch);
     const intent = resumed?.intent ?? captureCurrentStartIntent(batch, targetIds);
-    if (isEngineBootingWorker(snapshot.runtime.worker)) {
+    if (isEngineBootingWorker(snapshot.runtime.worker, snapshot.capabilities)) {
       if (!intent.targetIds.length) {
         finishStartAttempt(resumed?.attempt ?? null);
         return;
@@ -8827,7 +8825,11 @@
             editPromptOverride,
           ))
         : null;
-    if (!mediaIds && !adding && isEngineBootingWorker(snapshot.runtime.worker)) {
+    if (
+      !mediaIds &&
+      !adding &&
+      isEngineBootingWorker(snapshot.runtime.worker, snapshot.capabilities)
+    ) {
       if (!intent?.targetIds.length) {
         finishStartAttempt(resumed?.attempt ?? null);
         return false;
