@@ -13489,6 +13489,45 @@ fn retry_scaled_output_path_handles_targets_models_patterns_and_long_names() {
 }
 
 #[test]
+fn chained_upscale_disk_check_uses_the_edit_output_dimensions() {
+    use edit_batches::{edit_input, edit_state, set_chained_upscale_model};
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = edit_state(directory.path());
+    set_chained_upscale_model(&state);
+    for id in ["a", "b"] {
+        let db = lock(&state.database).unwrap();
+        let path = db.get_media(id).unwrap().unwrap().path;
+        db.update_media_probe(
+            &path, "image", 6000, 4000, 1, 0.0, 0.0, "", "", "", false, "",
+        )
+        .unwrap();
+    }
+    let probe = crate::disk_room::Volume {
+        free: 0,
+        total: 500_000_000_000,
+        system: true,
+    };
+    let reserve = crate::disk_room::reserve(&probe);
+    // 500 MB free above reserve: far more than a 512x320 edit + 2x upscale (~12 MB),
+    // far less than a 6000x4000 4x-model memmap (~1.4 GB).
+    crate::disk_room::set_test_volume(Some(crate::disk_room::Volume {
+        free: reserve + 500_000_000,
+        ..probe
+    }));
+    let mut input = edit_input(&["a"]);
+    input.max_dimension = 512;
+    input.then_upscale = true;
+    input.then_scale = Some(2);
+    let chained = start_edit_checked(&state, input);
+    crate::disk_room::set_test_volume(None);
+    assert!(
+        chained.is_ok(),
+        "unmasked edit + 2x upscale should fit using edit output dimensions: {chained:?}"
+    );
+}
+
+#[test]
 fn c27_a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
     let (directory, state) = estimate_state();
     let photo = directory

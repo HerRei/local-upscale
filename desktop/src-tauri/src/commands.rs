@@ -504,6 +504,10 @@ pub(crate) fn start_edit_checked(
                     let child_id = Uuid::new_v4().to_string();
                     let mut edited = media.clone();
                     edited.path = output.to_string_lossy().into_owned();
+                    let (edit_width, edit_height) =
+                        crate::disk_room::edit_request_output_dimensions(&request, media);
+                    edited.width = edit_width;
+                    edited.height = edit_height;
                     let child_output = section_output_path_with_pattern(
                         &destination.path,
                         &edited.path,

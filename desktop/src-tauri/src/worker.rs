@@ -1850,11 +1850,21 @@ fn short_of_disk(state: &AppState, job: &crate::database::PendingJob) -> AppResu
         .unwrap_or_default();
     let media = {
         let db = lock(&state.database)?;
-        if job.chained_from.is_some() {
-            db.job_media_id(&job.id)?
+        if let Some(parent_id) = job.chained_from.as_deref() {
+            let mut item = db
+                .job_media_id(&job.id)?
                 .map(|id| db.get_media(&id))
                 .transpose()?
-                .flatten()
+                .flatten();
+            if let Some(item) = item.as_mut() {
+                if let Some(edit_request) = db.job_request(parent_id)? {
+                    let (width, height) =
+                        crate::disk_room::edit_request_output_dimensions(&edit_request, item);
+                    item.width = width;
+                    item.height = height;
+                }
+            }
+            item
         } else {
             db.get_media_by_path(source)?
         }

@@ -401,6 +401,34 @@ pub fn check(folder: &Path, need: u64) -> Option<String> {
     refusal(folder, need, &volume_of(folder).ok()?)
 }
 
+/// Output dimensions of an edit (`edit_dimensions` in `core/image_edit.py`):
+/// a masked edit composites onto the original photo's full size, while an unmasked edit
+/// scales the longer side down to `max_dimension` and rounds each side down to a multiple of 32.
+pub fn edit_output_dimensions(
+    width: u32,
+    height: u32,
+    max_dimension: u32,
+    masked: bool,
+) -> (u32, u32) {
+    if masked || width == 0 || height == 0 || max_dimension == 0 {
+        return (width, height);
+    }
+    let ratio = (f64::from(max_dimension) / f64::from(width.max(height))).min(1.0);
+    let round32 = |side: u32| -> u32 {
+        let pixels = (f64::from(side) * ratio / 32.0).floor() as u32 * 32;
+        pixels.max(32)
+    };
+    (round32(width), round32(height))
+}
+
+/// Output dimensions of an `edit_job_request` for `media`.
+pub fn edit_request_output_dimensions(edit_request: &Value, media: &MediaItem) -> (u32, u32) {
+    let data = &edit_request["data"];
+    let masked = data["mask_path"].is_string();
+    let max_dimension = u32::try_from(data["max_dimension"].as_u64().unwrap_or(0)).unwrap_or(0);
+    edit_output_dimensions(media.width, media.height, max_dimension, masked)
+}
+
 /// The folder a stored request writes into and the bytes it needs there at its peak, from
 /// what the host knows: the source's size in `media` and the model's native scale. None
 /// for a request that writes no large file or whose size cannot be known here.
@@ -764,5 +792,18 @@ mod tests {
         let video = video_bytes(3840, 2160, 7200, false);
         assert!(video < volume.free);
         assert!(refusal(folder, video, &volume).is_some());
+    }
+
+    #[test]
+    fn edit_output_dimensions_match_the_engines_max_dimension_rule() {
+        assert_eq!(edit_output_dimensions(6000, 4000, 512, false), (512, 320));
+        assert_eq!(edit_output_dimensions(6000, 4000, 1024, false), (1024, 672));
+        assert_eq!(edit_output_dimensions(400, 300, 512, false), (384, 288));
+        assert_eq!(edit_output_dimensions(6000, 100, 512, false), (512, 32));
+        // Masked edits composite back onto the original photo's pixels.
+        assert_eq!(edit_output_dimensions(6000, 4000, 512, true), (6000, 4000));
+        // Missing dimensions stay unchanged.
+        assert_eq!(edit_output_dimensions(0, 0, 512, false), (0, 0));
+        assert_eq!(edit_output_dimensions(6000, 4000, 0, false), (6000, 4000));
     }
 }
