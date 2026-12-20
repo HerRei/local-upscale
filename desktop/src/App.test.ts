@@ -27804,6 +27804,114 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
 });
 
 describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
+  describe('switching from a video to a photo', () => {
+    const quickModel = 'localsr_quick_x4_v1';
+    const ownModel = 'hat_l_x4_imagenet';
+
+    async function openPhoto(model: string | null) {
+      const p1 = image('p1');
+      const p2 = image('p2', true);
+      const snapshot = readySnapshot([video('v1'), p1, p2]);
+      snapshot.settings.task = 'upscale';
+      snapshot.settings.quality = 'quick';
+      snapshot.settings.selected_model_id = quickModel;
+      snapshot.settings.output_scale = 4;
+      if (model) {
+        p1.own_settings = {
+          quality: model === quickModel ? 'quick' : 'custom',
+          content: 'photo',
+          fixes: [],
+          preset_pins: {},
+          selected_model_id: model,
+          selected_video_model_id: 'frame_by_frame',
+          fix_stages: [],
+          step_stages: [],
+          output_scale: 2,
+          target_size: null,
+        };
+      }
+      const live = structuredClone(snapshot);
+      api.selectMedia.mockImplementation(async (id) => {
+        live.media.forEach((item) => (item.selected = item.id === id));
+      });
+      api.saveSettings.mockImplementation(async (saved) => {
+        live.settings = structuredClone(saved);
+      });
+      api.setMediaSettings.mockImplementation(async (id, own) => {
+        const item = live.media.find((entry) => entry.id === id);
+        if (item) item.own_settings = own ? structuredClone(own) : null;
+      });
+      const user = await mountWith(snapshot);
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(live));
+      const select = async (id: string) => {
+        await user.click(
+          document.querySelector<HTMLButtonElement>(`[data-media-id="${id}"] .media-select`)!,
+        );
+      };
+      await select('v1');
+      await waitFor(() =>
+        expect(live.settings).toMatchObject({
+          task: 'video',
+          selected_model_id: quickModel,
+          output_scale: 4,
+        }),
+      );
+      await select('p1');
+      await waitFor(() => expect(live.settings.task).toBe('upscale'));
+      await screen.findByRole('button', { name: 'Upscale all 2' });
+      return { user, select, live };
+    }
+
+    it.each([null, quickModel, ownModel])(
+      'preserves the shared and own plans (%s)',
+      async (model) => {
+        const { select, live } = await openPhoto(model);
+        expect({
+          shared: {
+            quality: live.settings.quality,
+            selected_model_id: live.settings.selected_model_id,
+            output_scale: live.settings.output_scale,
+          },
+          own: live.media.find((item) => item.id === 'p1')?.own_settings,
+        }).toMatchObject({
+          shared: { quality: 'quick', selected_model_id: quickModel, output_scale: 4 },
+          own: model ? { selected_model_id: model, output_scale: 2 } : undefined,
+        });
+        const size = screen.getByRole('radiogroup', { name: 'Size' });
+        expect(
+          within(size)
+            .getByRole('radio', { name: model ? '2×' : '4×' })
+            .getAttribute('aria-checked'),
+        ).toBe('true');
+        await select('p2');
+        await waitFor(() =>
+          expect(screen.getByRole('radio', { name: '4×' }).getAttribute('aria-checked')).toBe(
+            'true',
+          ),
+        );
+      },
+    );
+
+    it('uses the shared plan for Upscale all while the photo with its own model is open', async () => {
+      const { user, live } = await openPhoto(ownModel);
+      await user.click(screen.getByRole('button', { name: 'Upscale all 2' }));
+      await waitFor(() =>
+        expect(api.startJobs).toHaveBeenCalledWith(
+          expect.objectContaining({
+            media_ids: ['p1', 'p2'],
+            model_id: quickModel,
+            output_scale: 4,
+          }),
+        ),
+      );
+      expect(live.media.find((item) => item.id === 'p1')?.own_settings).toMatchObject({
+        selected_model_id: ownModel,
+        output_scale: 2,
+      });
+      expect(live.media.find((item) => item.id === 'p2')?.own_settings).toBeUndefined();
+    });
+  });
+
   it('Upscale all says how many have their own settings', async () => {
     const p1 = image('p1', true);
     const p2 = image('p2', false);
