@@ -5449,9 +5449,10 @@
     }
     if (!task || snapshot.settings.selected_model_id) return;
     if (isRestoreTask(snapshot.settings)) return;
+    const shared = Boolean(currentOpenMedia()?.own_settings);
     resolveRecipe(
       { quality: snapshot.settings.quality || 'quick' },
-      { keepVideoEngine: true, recordHistory: false },
+      { keepVideoEngine: true, keepScale: shared, shared, recordHistory: false },
     );
   }
 
@@ -5476,14 +5477,18 @@
       preserveSize?: boolean;
       recordHistory?: boolean;
       coalesceHistory?: boolean;
+      shared?: boolean;
     } = {},
   ): boolean {
-    const current = { ...currentEffectiveSettings(), ...patch };
+    const current = {
+      ...(options.shared ? { ...snapshot.settings, ...sessionChoice } : currentEffectiveSettings()),
+      ...patch,
+    };
     const task = current.task;
     if (!task || task === 'edit') return false;
     const quality = qualitySlot(current.quality);
     // The saved pins with this job's picks over the pressed quality's slots.
-    const pins = pinsFor(current, sessionPicks);
+    const pins = pinsFor(current, options.shared ? NO_PICKS : sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
       available(snapshot.catalog.models).find((model) => model.model_id === id);
     const keepPrimary = current.quality === 'custom';
@@ -5600,13 +5605,14 @@
         patchSettings.safe_memory = quality === 'best' ? current.safe_memory : false;
       }
     }
-    if (
-      !applyEnhance(patchSettings, {
-        recordHistory: options.recordHistory,
-        coalesceHistory: options.coalesceHistory,
-      })
-    )
-      return false;
+    const updateOptions = {
+      recordHistory: options.recordHistory,
+      coalesceHistory: options.coalesceHistory,
+    };
+    if (options.shared) {
+      if (settingsLocked) return false;
+      updateSettings(patchSettings, updateOptions);
+    } else if (!applyEnhance(patchSettings, updateOptions)) return false;
     termsAccepted = {};
     return true;
   }
@@ -6674,19 +6680,27 @@
       return;
     }
     const wasRestoring = restoring;
-    const prevQuality = activeQuality;
+    // The task is shared. An automatic switch to an item with its own plan must
+    // resolve the shared plan independently of that item's Enhance settings.
+    const shared = Boolean(selectedMedia?.own_settings);
+    const taskSettings = sharedSettings;
+    const prevQuality = shared
+      ? taskSettings.quality || (taskSettings.selected_model_id ? 'custom' : 'quick')
+      : activeQuality;
     const targetVideoTask = task === 'video' ? (nextVideoTask ?? videoTask) : undefined;
     const targetRestoring =
       task === 'denoise' || (task === 'video' && targetVideoTask === 'denoise');
     // Colour picked for photos is not carried to a video: on a colour video it would
     // replace the real colours, so a video gets Colour only when it is chosen there.
-    const enteringVideo = task === 'video' && settings.task !== 'video';
+    const enteringVideo = task === 'video' && taskSettings.task !== 'video';
     const videoFixes = enteringVideo
-      ? settings.fix_stages.filter((selection) => selection.fix !== 'colour')
-      : settings.fix_stages;
+      ? taskSettings.fix_stages.filter((selection) => selection.fix !== 'colour')
+      : taskSettings.fix_stages;
     const models = modelsForTask(snapshot, task, targetVideoTask);
     const enlargeCustom =
-      !targetRestoring && enlarge?.modelId === '__custom__' && Boolean(settings.custom_model_path);
+      !targetRestoring &&
+      enlarge?.modelId === '__custom__' &&
+      Boolean(taskSettings.custom_model_path);
     const enlargeCatalog =
       !targetRestoring && enlarge?.modelId && !enlargeCustom
         ? models.find((model) => model.model_id === enlarge.modelId)
@@ -6698,25 +6712,25 @@
       : enlargeCatalog
         ? enlargeCatalog
         : prevQuality === 'custom'
-          ? models.find((model) => model.model_id === settings.selected_model_id)
+          ? models.find((model) => model.model_id === taskSettings.selected_model_id)
           : undefined;
     // A photo bundle chosen by hand (Kandinsky ImageSR) comes back with Upscale: its size is kept.
     const keptBundle =
       task === 'upscale' && !enlarge && prevQuality === 'custom'
-        ? photoModel(snapshot, settings.selected_model_id)
+        ? photoModel(snapshot, taskSettings.selected_model_id)
         : undefined;
     const keptId = enlargeCustom ? '__custom__' : (kept?.model_id ?? keptBundle?.model_id ?? '');
     const targetScale = enlarge
       ? enlarge.scale
-      : settings.output_scale >= 2
-        ? settings.output_scale
+      : taskSettings.output_scale >= 2
+        ? taskSettings.output_scale
         : 4;
     const prevTop = settingsHistory.past.at(-1);
     updateSettings(
       {
         task,
         ...(task === 'video' ? { video_task: targetVideoTask } : {}),
-        ...(videoFixes !== settings.fix_stages
+        ...(videoFixes !== taskSettings.fix_stages
           ? { fix_stages: videoFixes, fixes: videoFixes.map((selection) => selection.fix) }
           : {}),
         ...(targetRestoring ? { selected_video_model_id: 'frame_by_frame' } : {}),
@@ -6726,7 +6740,7 @@
         output_scale: targetRestoring
           ? 1
           : keptBundle
-            ? Math.min(4, Math.max(1, settings.output_scale))
+            ? Math.min(4, Math.max(1, taskSettings.output_scale))
             : Math.min(kept?.native_scale ?? 4, Math.max(2, targetScale)),
       },
       { recordHistory: options.recordHistory, coalesceHistory: options.coalesceHistory },
@@ -6753,6 +6767,7 @@
           keepScale: true,
           recordHistory: options.recordHistory,
           coalesceHistory: recordedTaskTransition,
+          shared,
         },
       );
     }
