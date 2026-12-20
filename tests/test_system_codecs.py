@@ -2102,3 +2102,232 @@ def test_system_route_keeps_multiple_audio_tracks(tmp_path, bridge, runtime):
                 peaks.append(float(freqs[int(np.argmax(np.abs(np.fft.rfft(signal))))]))
         assert peaks[0] == pytest.approx(800.0, abs=25.0)
         assert peaks[1] == pytest.approx(300.0, abs=25.0)
+
+
+def _ffprobe_json(path: Path) -> dict:
+    import json
+
+    binary = shutil.which("ffprobe")
+    if binary is None:
+        pytest.skip("needs ffprobe to inspect exported stream metadata")
+    raw = subprocess.check_output(
+        [
+            binary,
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+            str(path),
+        ],
+        text=True,
+    )
+    return json.loads(raw)
+
+
+def _ffprobe_stream(path: Path, codec_type: str) -> dict:
+    info = _ffprobe_json(path)
+    for stream in info["streams"]:
+        if stream.get("codec_type") == codec_type:
+            return stream
+    raise AssertionError(f"Missing {codec_type} stream in {path}: {info}")
+
+
+def test_system_hevc_preserves_sd_bt601_and_hd_bt709_colour_tags(tmp_path, bridge):
+    """NTSC-tagged, PAL-tagged, and untagged SD sources exported through macOS system
+    HEVC keep BT.601 matrix and SMPTE-C/EBU primaries with a valid transfer tag, while
+    HD/BT.709 sources keep BT.709 tags. A partial-unknown transfer (gamma28) still keeps
+    the primaries and matrix tags that AVFoundation knows instead of dropping all three."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    sources: list[tuple[str, list[str], set[str], set[str], set[str] | None]] = [
+        (
+            "ntsc",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "smpte170m",
+                "-color_trc",
+                "smpte170m",
+                "-colorspace",
+                "smpte170m",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"smpte170m"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "pal_bt601",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt470bg",
+                "-color_trc",
+                "smpte170m",
+                "-colorspace",
+                "bt470bg",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"bt470bg"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "pal_gamma28",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt470bg",
+                "-color_trc",
+                "gamma28",
+                "-colorspace",
+                "bt470bg",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"bt470bg"},
+            None,
+        ),
+        (
+            "sd_untagged",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"smpte170m", "bt470bg"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "hd_bt709",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=1280x720:rate=24:duration=0.25",
+                "-vf",
+                "scale=out_color_matrix=bt709:out_range=tv",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "bt709",
+                "-color_range",
+                "tv",
+            ],
+            {"bt709"},
+            {"bt709"},
+            {"bt709"},
+        ),
+    ]
+
+    for label, ff_args, expected_matrix, expected_primaries, expected_transfer in sources:
+        src = tmp_path / f"{label}.mkv"
+        ffmpeg(*ff_args, src)
+        dst = tmp_path / f"{label}_hevc.mp4"
+        run_video_job(
+            VideoJobConfig(
+                str(src),
+                "test",
+                str(dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                512,
+                0,
+                False,
+                container="mp4",
+                video_codec="hevc",
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        video = _ffprobe_stream(dst, "video")
+        assert video.get("color_space") in expected_matrix, f"{label}: {video}"
+        assert video.get("color_primaries") in expected_primaries, f"{label}: {video}"
+        if expected_transfer is not None:
+            assert video.get("color_transfer") in expected_transfer, f"{label}: {video}"
+            assert video.get("color_transfer") not in (None, "", "unknown"), f"{label}: {video}"
+        assert video.get("color_range") == "tv", f"{label}: {video}"
+
+    # Also check 8-bit H.264 (streamed), 8-bit HEVC section (FFV1 master -> transcode_output),
+    # and ProRes 422 MOV on NTSC SD.
+    ntsc_src = tmp_path / "ntsc.mkv"
+    extra_routes: list[tuple[str, str, str, dict]] = [
+        ("ntsc_h264", "h264", "mp4", {}),
+        ("ntsc_hevc_section", "hevc", "mp4", {"start_frame": 0, "end_frame": 4}),
+    ]
+    if bridge.system.can_encode("prores", 320, 240, fps=24.0):
+        extra_routes.append(("ntsc_prores", "prores", "mov", {}))
+    for label, codec, container, extra in extra_routes:
+        dst = tmp_path / f"{label}.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(ntsc_src),
+                "test",
+                str(dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                512,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+                **extra,
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        video = _ffprobe_stream(dst, "video")
+        assert video.get("color_space") in {"smpte170m", "bt470bg"}, f"{label}: {video}"
+        assert video.get("color_primaries") == "smpte170m", f"{label}: {video}"
+        assert video.get("color_transfer") in {"smpte170m", "bt709"}, f"{label}: {video}"
+        if codec != "prores":
+            assert video.get("color_range") == "tv", f"{label}: {video}"

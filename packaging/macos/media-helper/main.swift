@@ -206,9 +206,38 @@ func lookup(_ table: [String: String], codes: [Int: String], _ value: CFProperty
     return ""
 }
 
-func reverse(_ table: [String: String], _ name: String) -> String? {
-    table.first { $0.value == name }?.key
-}
+/// FFmpeg colour tag names to AVFoundation / CoreMedia constants for encoding.
+/// AVFoundation uses AVVideoTransferFunction_ITU_R_709_2 for BT.601 / SMPTE 170M
+/// (same curve; see AVVideoSettings.h SD colorimetry) and AVVideoYCbCrMatrix_ITU_R_601_4
+/// for both smpte170m and bt470bg (identical BT.601 Y'CbCr coefficients).
+let encodePrimaries: [String: String] = [
+    "bt709": AVVideoColorPrimaries_ITU_R_709_2,
+    "bt2020": AVVideoColorPrimaries_ITU_R_2020,
+    "bt470bg": AVVideoColorPrimaries_EBU_3213,
+    "smpte170m": AVVideoColorPrimaries_SMPTE_C,
+    "smpte432": AVVideoColorPrimaries_P3_D65,
+    "smpte431": kCMFormatDescriptionColorPrimaries_DCI_P3 as String,
+]
+let encodeTransfers: [String: String] = [
+    "bt709": AVVideoTransferFunction_ITU_R_709_2,
+    "smpte170m": AVVideoTransferFunction_ITU_R_709_2,
+    "bt2020-10": kCMFormatDescriptionTransferFunction_ITU_R_2020 as String,
+    "bt2020-12": kCMFormatDescriptionTransferFunction_ITU_R_2020 as String,
+    "arib-std-b67": AVVideoTransferFunction_ITU_R_2100_HLG,
+    "smpte2084": AVVideoTransferFunction_SMPTE_ST_2084_PQ,
+    "smpte240m": AVVideoTransferFunction_SMPTE_240M_1995,
+    "iec61966-2-1": kCMFormatDescriptionTransferFunction_sRGB as String,
+    "linear": AVVideoTransferFunction_Linear,
+    "smpte428": kCMFormatDescriptionTransferFunction_SMPTE_ST_428_1 as String,
+]
+let encodeMatrices: [String: String] = [
+    "bt709": AVVideoYCbCrMatrix_ITU_R_709_2,
+    "bt2020nc": AVVideoYCbCrMatrix_ITU_R_2020,
+    "smpte170m": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "bt470bg": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "bt601": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "smpte240m": AVVideoYCbCrMatrix_SMPTE_240M_1995,
+]
 
 struct ColorTags {
     var primaries = ""
@@ -754,17 +783,30 @@ func colorProperties(_ tags: ColorTags, hdr: String) -> [String: Any]? {
             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
         ]
     }
-    guard let primaries = reverse(primariesNames, tags.primaries), let transfer = reverse(transferNames, tags.transfer),
-        let matrix = reverse(matrixNames, tags.matrix)
-    else { return nil }
-    return [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix]
+    var properties: [String: Any] = [:]
+    if let primaries = encodePrimaries[tags.primaries] {
+        properties[AVVideoColorPrimariesKey] = primaries
+    }
+    if let transfer = encodeTransfers[tags.transfer] {
+        properties[AVVideoTransferFunctionKey] = transfer
+    }
+    if let matrix = encodeMatrices[tags.matrix] {
+        properties[AVVideoYCbCrMatrixKey] = matrix
+    }
+    return properties.isEmpty ? nil : properties
 }
 
 func attachColor(_ buffer: CVPixelBuffer, _ properties: [String: Any]?) {
     guard let properties else { return }
-    CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, properties[AVVideoColorPrimariesKey] as CFTypeRef, .shouldPropagate)
-    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, properties[AVVideoTransferFunctionKey] as CFTypeRef, .shouldPropagate)
-    CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, properties[AVVideoYCbCrMatrixKey] as CFTypeRef, .shouldPropagate)
+    if let primaries = properties[AVVideoColorPrimariesKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, primaries as CFTypeRef, .shouldPropagate)
+    }
+    if let transfer = properties[AVVideoTransferFunctionKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, transfer as CFTypeRef, .shouldPropagate)
+    }
+    if let matrix = properties[AVVideoYCbCrMatrixKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, matrix as CFTypeRef, .shouldPropagate)
+    }
 }
 
 /// Frames from stdin into the video input; runs inside the writer's ready callback.
@@ -990,7 +1032,9 @@ func videoOutputSettings(
         AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
         AVVideoCompressionPropertiesKey: compression,
     ]
-    if let colors { settings[AVVideoColorPropertiesKey] = colors }
+    // AVVideoColorPropertiesKey requires all three keys (primaries, transfer, matrix);
+    // when only a subset is known, attachColor still propagates those on each pixel buffer.
+    if let colors, colors.count == 3 { settings[AVVideoColorPropertiesKey] = colors }
     if !sar.isSquare {
         settings[AVVideoPixelAspectRatioKey] = [
             AVVideoPixelAspectRatioHorizontalSpacingKey: sar.horizontal,
