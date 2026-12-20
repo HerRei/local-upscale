@@ -3104,3 +3104,143 @@ def test_windows_installers_workflow_smokes_074_update_and_keeps_regression_chai
     )
     assert '--update-from $installers["v0.7.1-beta"]' in workflow
     assert '--update-from $installers["v0.7.4-beta"]' in workflow
+
+
+def test_upgrade_check_cuda_targets_skip_pre_070_withdrawn_releases() -> None:
+    assert upgrade_check.CUDA_MIN_RELEASE == "v0.7.0-beta"
+    pre_07 = tuple(
+        tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.7.0-beta")
+    )
+    from_07 = tuple(
+        tag for tag in upgrade_check.OLDER_RELEASES if not upgrade_check._older(tag, "v0.7.0-beta")
+    )
+    assert pre_07, "expected pre-0.7 releases in OLDER_RELEASES"
+    assert "v0.6.4-beta" in pre_07
+    assert "v0.7.0-beta" in from_07
+    assert "v0.7.4-beta" in from_07
+
+    for entry in release_targets.targets():
+        target_id = entry["id"]
+        selected = upgrade_check.older_releases_for(target_id)
+        if entry["update"]["backend"] == "cuda":
+            assert selected == from_07, target_id
+            assert all(tag not in selected for tag in pre_07), target_id
+        else:
+            assert selected == upgrade_check.OLDER_RELEASES, target_id
+
+
+def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    pre_07 = [
+        tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.7.0-beta")
+    ]
+    from_07 = [
+        tag for tag in upgrade_check.OLDER_RELEASES if not upgrade_check._older(tag, "v0.7.0-beta")
+    ]
+
+    def run_main_for(
+        target_id: str,
+        host_os_arch: tuple[str, str],
+        worker_name: str,
+        extra_args: list[str] | None = None,
+    ) -> tuple[int, str, list[str], list[str]]:
+        checked: list[str] = []
+        fetched: list[str] = []
+        engine = fake_engine(tmp_path / f"engine-{target_id}-{len(extra_args or [])}", worker_name)
+        payload_dir = tmp_path / f"payload-{target_id}-{len(extra_args or [])}"
+        payload_dir.mkdir()
+        payload = engine_payload.prepare_for_target(
+            target_id,
+            payload_dir,
+            engine=engine,
+            release_version="0.8.0-beta",
+            commit=COMMIT,
+        )
+        work = tmp_path / f"work-{target_id}-{len(extra_args or [])}"
+        monkeypatch.setattr(upgrade_check, "_current_host_os_arch", lambda: host_os_arch)
+        monkeypatch.setattr(
+            upgrade_check,
+            "check_from",
+            lambda tag, *_a, **_kw: checked.append(tag) or [],
+        )
+        monkeypatch.setattr(
+            upgrade_check,
+            "fetch_release_seed",
+            lambda tag, *_a, **_kw: (fetched.append(tag) or engine, None, None),
+        )
+        monkeypatch.setattr(
+            upgrade_check,
+            "check_delta_from",
+            lambda *_a, **_kw: ([], None),
+        )
+        argv = [
+            "upgrade_check.py",
+            "--target",
+            target_id,
+            "--payload",
+            str(payload),
+            "--version",
+            "0.8.0-beta",
+            "--work",
+            str(work),
+            "--fetch-delta-seed",
+            *(extra_args or []),
+        ]
+        monkeypatch.setattr(sys, "argv", argv)
+        code = upgrade_check.main()
+        return code, capsys.readouterr().out, checked, fetched
+
+    # Windows CUDA skips pre-0.7 tags with an explicit line and tests v0.7.x tags.
+    code, out, checked, fetched = run_main_for(
+        "windows-x86_64-cuda", ("windows", "x86_64"), "localsr-worker.exe"
+    )
+    assert code == 0
+    assert checked == from_07
+    assert fetched == from_07
+    for tag in pre_07:
+        assert any(
+            tag in line and "skipped: CUDA assets withdrawn" in line for line in out.splitlines()
+        ), f"missing withdrawn skip line for {tag}:\n{out}"
+
+    # Explicit --from on Linux CUDA also skips withdrawn pre-0.7 tags cleanly.
+    code, out, checked, fetched = run_main_for(
+        "linux-x86_64-cuda",
+        ("linux", "x86_64"),
+        "localsr-worker",
+        extra_args=["--from", "v0.6.4-beta"],
+    )
+    assert code == 0
+    assert checked == []
+    assert fetched == []
+    assert "v0.6.4-beta" in out and "skipped: CUDA assets withdrawn" in out
+
+    # Non-CUDA target (Linux CPU) still checks every older release in OLDER_RELEASES.
+    code, out, checked, fetched = run_main_for(
+        "linux-x86_64-cpu", ("linux", "x86_64"), "localsr-worker"
+    )
+    assert code == 0
+    assert checked == list(upgrade_check.OLDER_RELEASES)
+    assert fetched == from_07
+    assert "skipped: CUDA assets withdrawn" not in out
+
+
+def test_upgrade_check_fetch_release_seed_refuses_withdrawn_cuda_releases(
+    tmp_path: Path, monkeypatch
+) -> None:
+    def fail_fetch(url: str, dest: Path) -> Path:
+        raise AssertionError(f"unexpected network fetch: {url}")
+
+    monkeypatch.setattr(upgrade_check, "_fetch_file", fail_fetch)
+    for target_id in ("windows-x86_64-cuda", "linux-x86_64-cuda"):
+        with pytest.raises(ValueError, match="CUDA assets withdrawn"):
+            upgrade_check.fetch_release_seed("v0.6.4-beta", target_id, tmp_path / target_id)
+
+
+def test_workflow_upgrade_probe_cache_keys_use_target_older_releases() -> None:
+    for rel in (
+        ".github/workflows/windows-installers.yml",
+        ".github/workflows/linux-appimages.yml",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "upgrade_check.older_releases_for" in text, rel
