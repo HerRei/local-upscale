@@ -320,7 +320,11 @@ def test_chunked_attention_keeps_all_keys_and_query_rows():
     with sdpa_kernel(SDPBackend.MATH):
         expected = scaled_dot_product_attention(q, k, v)
         chunked = query_chunked_attention(q, k, v, rows=4)
-    torch.testing.assert_close(chunked, expected, rtol=0, atol=0)
+        one_key_short = query_chunked_attention(q, k[..., :-1, :], v[..., :-1, :], rows=4)
+    # A 4-row product may round differently from the 16-row one (Accelerate on macOS, 1.8e-7
+    # here); the Linux CPU build matches bit for bit. One missing key moves the result far more.
+    torch.testing.assert_close(chunked, expected, rtol=0, atol=1e-6)
+    assert (one_key_short - expected).abs().max() > 1e-2
 
 
 def test_cancel_during_dit(photo):
