@@ -3944,6 +3944,8 @@
   "worker.detail.automaticCpuNpuCompilerMissing": "{{model}} läuft auf der CPU, weil der Compiler für {{device}} nicht installiert ist.",
   "worker.detail.automaticCpuParity": "{{model}} läuft auf der CPU, weil {{device}} andere Ergebnisse liefert.",
   "worker.detail.automaticCpuPreflight": "{{model}} läuft auf der CPU, weil ein Testlauf auf {{device}} abgestürzt ist.",
+  "worker.detail.automaticCpuPrepareBusy": "{{model}} läuft auf der CPU, weil {{device}} noch ein früheres Modell vorbereitet.",
+  "worker.detail.automaticCpuPrepareTimeout": "{{model}} läuft auf der CPU, weil {{device}} es nicht innerhalb von fünf Minuten vorbereiten konnte.",
   "worker.detail.automaticCpuSlower": "{{model}} läuft auf der CPU, weil {{device}} langsamer war ({{gpu}} ms gegenüber {{cpu}} ms pro Kachel).",
   "worker.detail.automaticCpuTileTimeout": "{{model}} läuft auf der CPU, weil {{device}} zuvor bei der Berechnung nicht mehr reagiert hat.",
   "worker.detail.automaticCpuTimeout": "{{model}} läuft auf der CPU, weil {{device}} einen Testlauf nicht innerhalb von fünf Minuten abgeschlossen hat.",

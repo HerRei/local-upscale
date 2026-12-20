@@ -541,6 +541,38 @@ describe('desktop state', () => {
     }
   });
 
+  it.each([
+    ['is still preparing an earlier model', 'noch ein früheres Modell vorbereitet'],
+    [
+      'did not finish preparing it within five minutes',
+      'es nicht innerhalb von fünf Minuten vorbereiten konnte',
+    ],
+  ])(
+    'localizes and recognises automatic CPU fallback when the device %s',
+    (reason, germanReason) => {
+      const device = 'AMD Radeon RX 7900 XT (DirectML)';
+      let snapshot = demoSnapshot();
+      snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+      snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+      const message = `PULSE runs on the CPU because ${device} ${reason}.`;
+      snapshot = applyWorkerEnvelope(snapshot, {
+        type: 'engine_status',
+        data: { job_id: 'job-1', message },
+      });
+      const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+        translate(key, params, 'de');
+      const german = formatEngineStatus(message, snapshot, de);
+      expect
+        .soft(snapshot.runtime.hardware_note)
+        .toBe(`LocalSR Photo M runs on the CPU because ${device} ${reason}.`);
+      expect.soft(automaticCpuFallbackShown(snapshot.runtime.hardware_note, de)).toBe(true);
+      expect
+        .soft(german)
+        .toBe(`LocalSR Photo M läuft auf der CPU, weil ${device} ${germanReason}.`);
+      expect(automaticCpuFallbackShown(german!, de)).toBe(true);
+    },
+  );
+
   it('shows Preparing {model} for the NPU… without ETA for NPU preparation events', () => {
     let snapshot = demoSnapshot();
     snapshot.settings.selected_model_id = 'localsr_best_x4_v1';

@@ -3944,6 +3944,8 @@
   "worker.detail.automaticCpuNpuCompilerMissing": "[{{model}} ŕüñš öñ ţĥë ÇÞÜ ƀëçåüšë ţĥë çöɱþïĺëŕ ƒöŕ {{device}} ïš ñöţ ïñšţåĺĺëð. ~åëïöü~åëïöü~åëïöü~å]",
   "worker.detail.automaticCpuParity": "[{{model}} ŕüñš öñ ţĥë ÇÞÜ ƀëçåüšë {{device}} ĝïṽëš ðïƒƒëŕëñţ ŕëšüĺţš. ~åëïöü~åëïöü~åëïö]",
   "worker.detail.automaticCpuPreflight": "[{{model}} ŕüñš öñ ţĥë ÇÞÜ ƀëçåüšë å ţëšţ ŕüñ öñ {{device}} çŕåšĥëð. ~åëïöü~åëïöü~åëï]",
+  "worker.detail.automaticCpuPrepareBusy": "[{{model}} ŕüñš öñ ţĥë ÇÞÜ ƀëçåüšë {{device}} ïš šţïĺĺ þŕëþåŕïñĝ åñ ëåŕĺïëŕ ɱöðëĺ. ~åëïöü~åëïöü~åëïöü~åë]",
+  "worker.detail.automaticCpuPrepareTimeout": "[{{model}} ŕüñš öñ ţĥë ÇÞÜ ƀëçåüšë {{device}} ðïð ñöţ ƒïñïšĥ þŕëþåŕïñĝ ïţ ŵïţĥïñ ƒïṽë ɱïñüţëš. ~åëïöü~åëïöü~åëïöü~åëïöü~]",
   "worker.detail.automaticCpuSlower": "[{{model}} ŕüñš öñ ţĥë ÇÞÜ ƀëçåüšë {{device}} ŵåš šĺöŵëŕ ({{gpu}} ɱš åĝåïñšţ {{cpu}} ɱš þëŕ ţïĺë). ~åëïöü~åëïöü~åëïöü~åë]",
   "worker.detail.automaticCpuTileTimeout": "[{{model}} ŕüñš öñ ţĥë ÇÞÜ ƀëçåüšë {{device}} šţöþþëð ŕëšþöñðïñĝ ðüŕïñĝ ïñƒëŕëñçë ëåŕĺïëŕ. ~åëïöü~åëïöü~åëïöü~åëïöü]",
   "worker.detail.automaticCpuTimeout": "[{{model}} ŕüñš öñ ţĥë ÇÞÜ ƀëçåüšë {{device}} ðïð ñöţ ƒïñïšĥ å ţëšţ ŕüñ ŵïţĥïñ ƒïṽë ɱïñüţëš. ~åëïöü~åëïöü~åëïöü~åëïöü]",
