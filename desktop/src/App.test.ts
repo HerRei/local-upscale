@@ -65,6 +65,8 @@ import type {
   ResultSummary,
   StartBatchInput,
   StartEditInput,
+  TrashAllResult,
+  TrashResult,
   TrialEstimate,
   UiSettings,
   WorkerEnvelope,
@@ -181,8 +183,11 @@ const api = vi.hoisted(() => ({
   clearMedia: vi.fn(async () => undefined),
   clearResults: vi.fn(async () => undefined),
   hideResult: vi.fn(async (_jobId: string) => undefined),
-  trashResult: vi.fn(async (_jobId: string) => ({ code: 'moved' as const })),
-  trashAllResults: vi.fn(async (_jobIds: string[]) => ({ moved: 0, stayed: 0 })),
+  trashResult: vi.fn(async (_jobId: string): Promise<TrashResult> => ({ code: 'moved' })),
+  trashAllResults: vi.fn(async (_jobIds: string[]): Promise<TrashAllResult> => ({
+    moved: 0,
+    stayed: 0,
+  })),
   saveSettings: vi.fn(
     async (_settings: UiSettings, _onlyIfQueueIdle?: boolean): Promise<void> => undefined,
   ),
@@ -28005,6 +28010,60 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
 
     await waitFor(() => expect(api.trashAllResults).toHaveBeenCalledWith(['normal-out']));
+  });
+
+  it('reports permanent deletion (not moved to Recycle Bin) when a single output is deleted for good', async () => {
+    setPlatform('Win32');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new')];
+    let rows = [row('new')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashResult.mockImplementation(async (jobId: string) => {
+      rows = rows.filter((entry) => entry.job_id !== jobId);
+      return { code: 'deleted' };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'new, photo.png' });
+
+    await user.click(screen.getByRole('button', { name: 'Move new.png to the Recycle Bin' }));
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledWith('new'));
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: 'new, photo.png' })).toBeNull(),
+    );
+    const status = within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('status');
+    expect(status.textContent).toContain('Deleted new.png permanently.');
+    expect(status.textContent).not.toContain('Recycle Bin');
+  });
+
+  it('reports permanent deletion and mixed moved/deleted counts after Move all', async () => {
+    setPlatform('Win32');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new'), completedJob('old')];
+    let rows = [row('new'), row('old')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashAllResults.mockImplementation(async () => {
+      rows = [];
+      return { moved: 0, deleted: 2, stayed: 0 };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'new, photo.png' });
+
+    await user.click(screen.getByRole('button', { name: 'More output actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Recycle Bin…' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Move to Recycle Bin' }),
+    );
+    await waitFor(() =>
+      expect(
+        within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('status').textContent,
+      ).toContain('Deleted 2 outputs permanently.'),
+    );
   });
 });
 

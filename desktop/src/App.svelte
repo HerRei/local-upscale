@@ -436,6 +436,7 @@
     trashErrorMessage,
     trashMoveAllDialogBody,
     trashMoveAllDialogTitle,
+    trashDeleteOneStatus,
     trashMoveAllStatus,
     trashMoveOneStatus,
     type TrashErrorState,
@@ -10517,9 +10518,13 @@
     if (trashError?.jobId === result.job_id) trashError = null;
     try {
       const answer = await api.trashResult(result.job_id);
-      if (answer.code === 'moved') {
+      if (answer.code === 'moved' || answer.code === 'deleted') {
         removeResultLocally(mediaId, result.job_id);
-        showTrashNote(trashMoveOneStatus(name, trashWord));
+        showTrashNote(
+          answer.code === 'deleted'
+            ? trashDeleteOneStatus(name)
+            : trashMoveOneStatus(name, trashWord),
+        );
         await refresh();
         await reloadHistoriesAfterTrash([mediaId]);
       } else if (answer.code === 'missing') {
@@ -10602,7 +10607,13 @@
             };
             mainTab = 'preview';
           }
-          const line = trashMoveAllStatus(summary.moved, summary.stayed, trashWord);
+          const line = trashMoveAllStatus(
+            summary.moved,
+            summary.stayed,
+            trashWord,
+            undefined,
+            summary.deleted ?? 0,
+          );
           if (line) showTrashNote(line);
         } catch (error) {
           trashError = {

@@ -1222,7 +1222,7 @@ export interface FeedUnreachableError {
   portable_url: string;
 }
 
-export type TrashCode = 'moved' | 'missing' | 'no_trash' | 'in_use' | 'blocked';
+export type TrashCode = 'moved' | 'deleted' | 'missing' | 'no_trash' | 'in_use' | 'blocked';
 
 /** Outcome of moving one recorded output to the OS Trash (`trash_result`, C26). */
 export interface TrashResult {
@@ -1232,6 +1232,7 @@ export interface TrashResult {
 /** Outcome of moving all eligible recorded outputs to the OS Trash (`trash_all_results`, C26). */
 export interface TrashAllResult {
   moved: number;
+  deleted?: number;
   stayed: number;
 }
 

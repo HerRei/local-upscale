@@ -2369,7 +2369,10 @@ pub async fn trash_result(
     })
     .await
     .map_err(|error| AppError::Config(format!("trash task failed: {error}")))??;
-    if result.code == crate::types::TrashCode::Moved {
+    if matches!(
+        result.code,
+        crate::types::TrashCode::Moved | crate::types::TrashCode::Deleted
+    ) {
         emit_state_changed(&app);
     }
     Ok(result)
@@ -2399,13 +2402,16 @@ pub(crate) fn trash_result_with(
         });
     }
     match move_fn(&canonical) {
-        crate::trash::TrashOutcome::Moved => {
+        outcome @ (crate::trash::TrashOutcome::Moved | crate::trash::TrashOutcome::Deleted) => {
             let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
             let database = lock(&state.database)?;
             let _ = database.hide_result(job_id, &engine_jobs)?;
             cleanup_runtime_after_hide_result(state, &database, job_id, &recorded)?;
             Ok(crate::types::TrashResult {
-                code: crate::types::TrashCode::Moved,
+                code: match outcome {
+                    crate::trash::TrashOutcome::Deleted => crate::types::TrashCode::Deleted,
+                    _ => crate::types::TrashCode::Moved,
+                },
             })
         }
         crate::trash::TrashOutcome::NoTrash => Ok(crate::types::TrashResult {
@@ -2435,7 +2441,7 @@ pub async fn trash_all_results(
     })
     .await
     .map_err(|error| AppError::Config(format!("trash-all task failed: {error}")))??;
-    if summary.moved > 0 {
+    if summary.moved > 0 || summary.deleted > 0 {
         emit_state_changed(&app);
     }
     Ok(summary)
@@ -2477,6 +2483,7 @@ pub(crate) fn trash_all_results_with_batch(
         }
     };
     let mut moved = 0u64;
+    let mut deleted = 0u64;
     let mut stayed = 0u64;
     let mut eligible: Vec<(String, String, PathBuf)> = Vec::new();
     for (job_id, recorded) in outputs {
@@ -2515,6 +2522,13 @@ pub(crate) fn trash_all_results_with_batch(
                     cleanup_runtime_after_hide_result(state, &database, &job_id, &recorded)?;
                     moved += 1;
                 }
+                crate::trash::TrashOutcome::Deleted => {
+                    let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
+                    let database = lock(&state.database)?;
+                    let _ = database.hide_result(&job_id, &engine_jobs)?;
+                    cleanup_runtime_after_hide_result(state, &database, &job_id, &recorded)?;
+                    deleted += 1;
+                }
                 crate::trash::TrashOutcome::NoTrash
                 | crate::trash::TrashOutcome::InUse
                 | crate::trash::TrashOutcome::Failed(_) => {
@@ -2523,7 +2537,11 @@ pub(crate) fn trash_all_results_with_batch(
             }
         }
     }
-    Ok(crate::types::TrashAllResult { moved, stayed })
+    Ok(crate::types::TrashAllResult {
+        moved,
+        deleted,
+        stayed,
+    })
 }
 
 #[tauri::command]

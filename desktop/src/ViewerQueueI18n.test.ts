@@ -51,6 +51,7 @@ import {
   trashErrorMessage,
   trashMoveAllDialogBody,
   trashMoveAllDialogTitle,
+  trashDeleteOneStatus,
   trashMoveAllStatus,
   trashMoveOneStatus,
 } from './lib/trashOutputs';
@@ -257,7 +258,11 @@ describe('Lane D i18n extraction (Viewer, Compare, Painting, Find, and Media Que
     expect(resultActionLabels('/out/a.png', 'Finder').reveal).toMatch(PSEUDO_RE);
     expect(trashErrorMessage({ name: 'a.png', kind: 'in_use' }, 'Trash')).toMatch(PSEUDO_RE);
     expect(trashMoveOneStatus('a.png', 'Trash')).toMatch(PSEUDO_RE);
+    expect(trashDeleteOneStatus('a.png')).toMatch(PSEUDO_RE);
     expect(trashMoveAllStatus(2, 0, 'Trash')).toMatch(PSEUDO_RE);
+    expect(trashMoveAllStatus(0, 0, 'Recycle Bin', undefined, 2)).toMatch(PSEUDO_RE);
+    expect(trashMoveAllStatus(1, 0, 'Recycle Bin', undefined, 1)).toMatch(PSEUDO_RE);
+    expect(trashMoveAllStatus(1, 1, 'Recycle Bin', undefined, 1)).toMatch(PSEUDO_RE);
     expect(trashMoveAllDialogTitle(2, 'Trash')).toMatch(PSEUDO_RE);
     expect(trashMoveAllDialogBody('Trash')).toMatch(PSEUDO_RE);
   });
