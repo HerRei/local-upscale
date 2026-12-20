@@ -1,3 +1,4 @@
+import { backendDetail, editProgressDetail } from './backendText';
 import { formatDuration } from './format';
 import {
   benchmarkNumber,
@@ -134,9 +135,9 @@ export function formatEngineStatus(
       ? modelDisplayName(snapshot, match.model_id, false, tr)
       : tr('worker.detail.thisModel');
   });
-  return replaced.replace(
-    / runs on the GPU \(PyTorch\)\.$/,
-    tr('worker.detail.runsOnGpuNotNeural'),
+  return backendDetail(
+    replaced.replace(/ runs on the GPU \(PyTorch\)\.$/, tr('worker.detail.runsOnGpuNotNeural')),
+    tr,
   );
 }
 /** The settings step names read: Kandinsky ImageSR at the same size is `Enhance`. */
@@ -383,7 +384,7 @@ function workerEventError(data: Record<string, unknown>, fallbackKey: MessageKey
       translate(fallbackKey),
     ).message;
   }
-  return String(data.error_message ?? translate(fallbackKey));
+  return backendDetail(String(data.error_message ?? translate(fallbackKey)));
 }
 
 function deflickeringTitle(): string {
@@ -683,8 +684,9 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       // Editing names its phase; most of an edit happens outside the steps. A named phase (such
       // as writing the result) keeps its countdown too.
       {
-        const detail = data.detail ? String(data.detail) : '';
-        const isSavingDetail = /^saving the result\b/i.test(detail);
+        const rawDetail = data.detail ? String(data.detail) : '';
+        const isSavingDetail = /^saving the result\b/i.test(rawDetail);
+        const detail = editProgressDetail(data);
         const remaining = isSavingDetail ? 0 : Number(data.estimated_remaining_seconds ?? 0);
         const eta = remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : '';
         next.runtime.status_detail = isSavingDetail
@@ -783,6 +785,9 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         decoding: 'workerStage.decoding',
         finishing: 'workerStage.finishing',
         saving: 'workerStage.saving',
+        colour_preparing: 'backend.stage.colourPreparing',
+        partial_finalizing: 'backend.stage.partialFinalizing',
+        loading_interpolation: 'backend.stage.loadingInterpolation',
       };
       const stageKey = labelKeys[String(data.stage)];
       next.runtime.status_title = stageKey
@@ -1075,7 +1080,9 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       } else {
         next.runtime.status_title = translate('statusBar.status.complete');
       }
-      next.runtime.status_detail = String(data.notes || translate('statusBar.status.saved'));
+      next.runtime.status_detail = backendDetail(
+        String(data.notes || translate('statusBar.status.saved')),
+      );
       next.runtime.last_output_path = String(data.output_path ?? '');
       next.runtime.elapsed_seconds = Math.max(
         Number(data.inference_seconds ?? 0),
@@ -1155,15 +1162,15 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
     }
     case 'warning':
       next.runtime.status_title = translate('statusBar.status.warning');
-      next.runtime.status_detail = String(
-        data.message ?? translate('worker.detail.warningFallback'),
+      next.runtime.status_detail = backendDetail(
+        String(data.message ?? translate('worker.detail.warningFallback')),
       );
       break;
     case 'protocol_error':
       next.runtime.worker = 'failed';
       next.runtime.status_title = translate('statusBar.status.engineIncompatible');
-      next.runtime.status_detail = String(
-        data.message ?? translate('worker.detail.protocolMismatch'),
+      next.runtime.status_detail = backendDetail(
+        String(data.message ?? translate('worker.detail.protocolMismatch')),
       );
       break;
     case 'download-queued': {

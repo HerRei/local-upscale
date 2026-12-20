@@ -1,3 +1,4 @@
+import { backendDetail, backendTitle } from './backendText';
 import { paintedSteps } from './fixRows';
 import { formatNumber, translate, type Translator } from './i18n';
 import { effectiveSettings } from './ownSettings';
@@ -170,10 +171,10 @@ export function formatTook(seconds: number | undefined, tr: Translator = transla
 }
 
 /** Extract the short "Stopped, kept …" summary stored on a kept-partial job, or empty. */
-export function keptPartialLabel(error: string | undefined): string {
+export function keptPartialLabel(error: string | undefined, tr: Translator = translate): string {
   if (!error || !error.startsWith('Stopped, kept ')) return '';
   const dot = error.indexOf('. ');
-  return dot >= 0 ? error.slice(0, dot) : error;
+  return backendTitle(dot >= 0 ? error.slice(0, dot) : error, tr);
 }
 
 export interface ActiveJobLive {
@@ -397,7 +398,7 @@ function rowRunFor(
   const batchActive = hasRecentWork(latest.created_at);
   if (!batchActive) return idle;
   const took = formatTook(latest.elapsed_seconds, tr);
-  const kept = keptPartialLabel(latest.error);
+  const kept = keptPartialLabel(latest.error, tr);
   if (kept) {
     return {
       kind: 'done',

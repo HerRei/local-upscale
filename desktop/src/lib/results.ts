@@ -1,3 +1,4 @@
+import { backendDetail, backendStageName } from './backendText';
 /**
  * Saved results of one image and the pair the preview compares.
  *
@@ -251,8 +252,8 @@ export function skippedFixLines(
   return skipped
     .filter((entry) => entry.step.trim().length > 0)
     .map((entry) => {
-      const step = entry.step.trim();
-      const reason = entry.reason.trim();
+      const step = backendStageName(entry.step.trim(), tr);
+      const reason = backendDetail(entry.reason.trim(), tr);
       return reason
         ? tr('viewer.results.skippedFixWithReason', { step, reason })
         : tr('viewer.results.skippedFix', { step });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   /*
    * The bar of the section preview of a video, docked at the top of the viewer like the bar of the
    * preview on a photo. It holds no state of its own: the range, the state of the run and the view
@@ -64,7 +65,7 @@
     <span class="section-range">{sectionLabel(range, $t)}</span>
     <span class="patch-bar-state" role="status">
       {#if effectivePhase.kind === 'empty'}
-        {effectivePhase.reason}
+        {backendDetail(effectivePhase.reason, $t)}
       {:else if effectivePhase.kind === 'running'}
         {@const runningEta = effectivePhase.seconds ? formatEta(effectivePhase.seconds) : null}
         <span class="patch-bar-running">
@@ -81,8 +82,12 @@
         </span>
         <button type="button" class="patch-action" on:click={onStop}>{$t('common.stop')}</button>
       {:else if effectivePhase.kind === 'failed'}
-        <span title={effectivePhase.error || undefined}>{$t('viewer.section.failed')}</span>
-        {#if effectivePhase.error}<span class="section-failure">{effectivePhase.error}</span>{/if}
+        <span title={backendDetail(effectivePhase.error || '', $t) || undefined}>
+          {$t('viewer.section.failed')}
+        </span>
+        {#if effectivePhase.error}<span class="section-failure">
+            {backendDetail(effectivePhase.error, $t)}
+          </span>{/if}
         <button type="button" class="patch-link" on:click={onRun}>{$t('common.tryAgain')}</button>
       {:else if effectivePhase.kind === 'done'}
         <StepChips

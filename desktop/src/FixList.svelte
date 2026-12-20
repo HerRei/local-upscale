@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   import { onDestroy, tick } from 'svelte';
   import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
@@ -687,7 +688,8 @@
 
   function inlineRowTip(row: FixRow, tr: Translator): string {
     const base = row.tip || row.title;
-    if (row.id === AUDIO_STEP && audioWarning) return `${audioWarning}\n\n${base}`;
+    if (row.id === AUDIO_STEP && audioWarning)
+      return `${backendDetail(audioWarning, tr)}\n\n${base}`;
     if (row.id === LOWLIGHT_STEP && !lowFits) {
       return `${base} ${tr('enhance.fix.notAvailableBecauseNeeds', { where: lowNeed.where, need: lowNeed.need })}`;
     }

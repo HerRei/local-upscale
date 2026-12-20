@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   import Progress from './Progress.svelte';
   import { onMount, tick } from 'svelte';
   import { available, comingSoon, comingSoonTip, isComingSoon } from './lib/comingSoon';
@@ -3907,7 +3908,7 @@
                 : (snapshot.capabilities.devices.find((device) => device.id === memory.device)
                     ?.name ?? editRuntimeLabel(editGpu, selectedEdit, $t))}
             {:else}
-              {memory?.message || $t('modelLibrary.edit.cantCheckMemory')}
+              {backendDetail(memory?.message ?? '', $t) || $t('modelLibrary.edit.cantCheckMemory')}
             {/if}
           </div>
         {:else if fit !== 'unknown' && !isAddon}

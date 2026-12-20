@@ -5,6 +5,7 @@
   import * as api from './lib/api';
   import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
+  import { backendDetail } from './lib/backendText';
   import { engineErrorActions } from './lib/engines';
   import { formatNumber, t } from './lib/i18n';
   import Dialog from './Dialog.svelte';
@@ -37,7 +38,9 @@
     : '';
   $: showUnreachable = Boolean(unreachable && unreachableKey !== dismissedUnreachableKey);
   $: statusMessage =
-    status.stage === 'error' && engineErrorActions(status.message, $t) ? '' : status.message;
+    status.stage === 'error' && engineErrorActions(status.message, $t)
+      ? ''
+      : backendDetail(status.message, $t);
   $: inProgress = working || ['checking', 'downloading', 'installing'].includes(status.stage);
   $: recoveryPending =
     Boolean(status.recovery_restart_required) ||
@@ -114,7 +117,7 @@
 
   function cancelDownload(): void {
     invalidateUpdateAttempt();
-    void api.cancelUpdate().catch((e) => updateError.set(String(e)));
+    void api.cancelUpdate().catch((e) => updateError.set(normalizeUpdateError(e)));
   }
 
   function retryUnreachable(): void {

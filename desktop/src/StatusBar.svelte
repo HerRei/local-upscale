@@ -4,6 +4,7 @@
   import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
   import { formatActionErrorLine, type ActionError } from './lib/actionError';
+  import { outputFallbackText } from './lib/backendText';
   import { formatBytes } from './lib/format';
   import { formatNumber, t } from './lib/i18n';
   import { resultActionLabels, trashName } from './lib/outputFormats';
@@ -342,7 +343,8 @@
       return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
     if (view.folderScanNote)
       return { text: view.folderScanNote, title: view.folderScanNote, role: 'status' };
-    const fallbackNote = view.runtime.output_fallbacks?.[0]?.message ?? '';
+    const fallback = view.runtime.output_fallbacks?.[0];
+    const fallbackNote = fallback ? outputFallbackText(fallback, $t) : '';
     if (fallbackNote) return { text: fallbackNote, title: fallbackNote, role: 'status' };
     if (showingQueueSummary) return { text: '' };
     if (view.downloadedNote)

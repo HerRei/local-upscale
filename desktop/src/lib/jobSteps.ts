@@ -1,3 +1,4 @@
+import { backendDetail, backendStageName } from './backendText';
 import { formatNumber, translate, type Translator } from './i18n';
 import { stepLabel as catalogStepLabel } from './modelCopy';
 import { INTERPOLATION_BY_TARGET, slowMotionName } from './planLine';
@@ -48,7 +49,7 @@ export function stepName(
     if (step.fix === 'blur') return tr('benchmark.role.blur');
     if (step.fix === 'noise') return tr('benchmark.role.noise');
     if (step.fix === 'colour') return tr('benchmark.role.colour');
-    return step.label ?? step.fix;
+    return step.label ? backendStageName(step.label, tr) : tr('statusBar.processing');
   }
   if (step.kind === 'deblock') return isVideo ? tr('modelCatalog.step.compression') : 'JPEG';
   if (step.kind === 'upscale' || step.kind === 'video') {
@@ -56,7 +57,8 @@ export function stepName(
       return tr('recipes.plan.upscaleToPx', { px: fmtInt(settings.video_target_resolution) });
     }
     // A photo's target size names itself (the label the plan row got).
-    if (settings.task === 'upscale' && settings.target_size && step.label) return step.label;
+    if (settings.task === 'upscale' && settings.target_size && step.label)
+      return backendStageName(step.label, tr);
     if (settings.enhance && settings.output_scale === 1) return tr('shell.enhance.heading');
     return settings.output_scale > 0
       ? tr('recipes.plan.upscaleScale', { scale: fmtInt(settings.output_scale) })
@@ -84,11 +86,10 @@ export function stepName(
   if (step.kind === 'dereflect') return tr('modelCatalog.step.dereflect');
   if (step.kind === 'lowlight') return tr('modelCatalog.step.lowlight');
   return (
-    step.label ??
-    (catalogStepLabel(step.kind, tr) ||
-      STEPS.find((entry) => entry.id === step.kind)?.label ||
-      step.kind ||
-      tr('statusBar.processing'))
+    (step.label ? backendStageName(step.label, tr) : '') ||
+    catalogStepLabel(step.kind, tr) ||
+    backendStageName(STEPS.find((entry) => entry.id === step.kind)?.label ?? '', tr) ||
+    tr('statusBar.processing')
   );
 }
 
@@ -212,7 +213,7 @@ export function resultStepChips(
         : name;
     const skipped = step.state === 'skipped';
     const disabled = skipped || (!isLast && !step.kept);
-    let title: string | undefined = step.note;
+    let title: string | undefined = step.note ? backendDetail(step.note, tr) : undefined;
     if (!skipped) {
       if (enhanced && isLast) title = tr('enhance.jobSteps.chipTitleEnhance');
       else if (isLast) title = tr('enhance.jobSteps.chipTitleFinished');

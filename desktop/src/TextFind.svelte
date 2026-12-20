@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   /*
    * Text detection status and sensitivity stops in the paint bar of Text.
    */
@@ -113,9 +114,9 @@
   </Popover>
 {:else if status === 'failed'}
   {#if refused}
-    <span class="text-find-status" role="status">{message}</span>
+    <span class="text-find-status" role="status">{backendDetail(message, $t)}</span>
   {:else}
-    <span class="text-find-status" role="status" title={message}>
+    <span class="text-find-status" role="status" title={backendDetail(message, $t)}>
       {$t('paint.textFind.failed')}
       <button type="button" class="link-button" on:click={retry}>{$t('common.tryAgain')}</button>
     </span>

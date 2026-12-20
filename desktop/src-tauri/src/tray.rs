@@ -72,6 +72,71 @@ pub fn derive_action_label(status_title: &str, request_json: Option<&str>) -> St
     derive_action_label_with(status_title, request_json, &NativeStrings::default())
 }
 
+/// Translate the host's finite job-phase vocabulary for native chrome.
+pub(crate) fn localized_action_label<'a>(raw: &'a str, strings: &'a NativeStrings) -> &'a str {
+    let key = match raw {
+        "Noise" => "benchmark.role.noise",
+        "Blur" => "benchmark.role.blur",
+        "Colour" => "benchmark.role.colour",
+        "Compression" => "modelCatalog.step.compression",
+        "Reflections" => "modelCatalog.step.dereflect",
+        "Dust & scratches" => "modelCatalog.step.repair",
+        "Background" => "modelCatalog.step.background",
+        "Low light" => "modelCatalog.step.lowlight",
+        "Film grain" => "modelCatalog.step.grain",
+        "Text" => "modelCatalog.step.text",
+        "Audio noise" => "modelCatalog.step.audioNoise",
+        "De-flicker" => "modelCatalog.step.deflicker",
+        "Editing" => "native.tray.action.editing",
+        "Checking model files" => "workerStage.verifyingModel",
+        "Converting the source with your FFmpeg" => "workerStage.externalDecode",
+        "Encoding with your FFmpeg" => "workerStage.externalEncode",
+        "Loading audio model" => "workerStage.loadingAudioDenoise",
+        "Audio cleanup" => "workerStage.audioDenoise",
+        "Loading video model" => "workerStage.loadingModel",
+        "De-flickering" => "workerStage.deflickering",
+        "Reading video frames" => "workerStage.readingFrames",
+        "Preparing clip" => "workerStage.preparingClip",
+        "Encoding clip" => "workerStage.encoding",
+        "Enhancing clip" => "workerStage.enhancing",
+        "Decoding enhanced clip" => "workerStage.decoding",
+        "Finishing clip" => "workerStage.finishing",
+        "Saving video" => "workerStage.saving",
+        "Processing video" => "workerStage.processingVideo",
+        "Adding colour" => "backend.stage.colourPreparing",
+        "Saving the finished part" => "backend.stage.partialFinalizing",
+        "Loading frame interpolation" => "backend.stage.loadingInterpolation",
+        "Removing JPEG artifacts" => "backend.stage.deblock",
+        "Restoring" => "backend.stage.restore",
+        "Upscaling" => "backend.stage.upscale",
+        "Preparing edit" => "backend.stage.edit",
+        "Restoring faces" => "backend.stage.face",
+        "Deinterlacing" => "backend.stage.deinterlace",
+        "Stabilising" => "backend.stage.stabilise",
+        "Cleaning RAW noise" => "backend.stage.rawDenoise",
+        "Removing objects" => "backend.stage.remove",
+        "Repairing marks" => "backend.stage.repair",
+        "Removing reflections" => "backend.stage.dereflect",
+        "Brightening" => "backend.stage.lowlight",
+        "Removing background" => "backend.stage.background",
+        "Removing halos" => "backend.stage.dehalo",
+        "Sharpening" => "backend.stage.sharpen",
+        "Denoising over time" => "backend.stage.temporalDenoise",
+        "Restoring text" => "backend.stage.text",
+        "Adding grain" => "backend.stage.grain",
+        "Converting to HDR" => "backend.stage.hdr",
+        "Filling large marks" => "backend.stage.fill",
+        "Faces" => "backend.stage.faces",
+        "Enhancing video" => "statusBar.status.enhancingVideo",
+        "Benchmark running" => "statusBar.status.benchmarkRunning",
+        "Benchmark preparing" => "benchmark.running.preparing",
+        "Fix" => "recipes.plan.fix",
+        "Edit" => "statusBar.action.edit",
+        _ => return raw,
+    };
+    strings.get(key, raw)
+}
+
 pub fn derive_action_label_with(
     status_title: &str,
     request_json: Option<&str>,
@@ -85,7 +150,21 @@ pub fn derive_action_label_with(
     }
     if let Some((prefix, rest)) = trimmed.split_once(" · ") {
         if rest.starts_with("stage ") && !prefix.is_empty() {
-            return prefix.to_owned();
+            return localized_action_label(prefix, strings).to_owned();
+        }
+        if let Some((step, total)) = prefix
+            .strip_prefix("Step ")
+            .and_then(|text| text.split_once(" of "))
+        {
+            return strings.format(
+                "worker.detail.stepTitle",
+                "Step {{step}} of {{total}} · {{name}}",
+                &[
+                    ("step", step),
+                    ("total", total),
+                    ("name", localized_action_label(rest, strings)),
+                ],
+            );
         }
     }
     if matches!(
@@ -150,7 +229,7 @@ pub fn derive_action_label_with(
                 .to_owned()
         };
     }
-    trimmed.to_owned()
+    localized_action_label(trimmed, strings).to_owned()
 }
 
 #[cfg(test)]
@@ -831,6 +910,27 @@ mod tests {
             ),
             "Vergrößern"
         );
+    }
+
+    #[test]
+    fn tray_translates_job_phases_from_host_status() {
+        let strings = NativeStrings::from_pairs(&[
+            ("native.tray.action.editing", "Bearbeiten"),
+            ("workerStage.saving", "Video wird gespeichert"),
+            ("workerStage.loadingModel", "Videomodell wird geladen"),
+            ("backend.stage.deblock", "JPEG-Artefakte werden entfernt"),
+        ]);
+        for (raw, localized) in [
+            ("Editing", "Bearbeiten"),
+            ("Saving video", "Video wird gespeichert"),
+            ("Loading video model", "Videomodell wird geladen"),
+            (
+                "Removing JPEG artifacts · stage 1/2",
+                "JPEG-Artefakte werden entfernt",
+            ),
+        ] {
+            assert_eq!(derive_action_label_with(raw, None, &strings), localized);
+        }
     }
 
     #[test]

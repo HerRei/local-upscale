@@ -10,6 +10,7 @@
   import { onDestroy } from 'svelte';
   import { errorContext, errorContextLines } from './lib/errorContext';
   import { t } from './lib/i18n';
+  import { backendDetail } from './lib/backendText';
   import { plainError } from './lib/plainError';
 
   let extraClass = '';
@@ -48,8 +49,8 @@
   let copied = false;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
-  $: parsed = plainError(raw);
-  $: text = message.trim() || parsed.message;
+  $: parsed = plainError(raw, undefined, $t);
+  $: text = backendDetail(message.trim(), $t) || parsed.message;
   $: payload = [...($errorContext && errorContextLines()), context.trim(), parsed.details]
     .filter(Boolean)
     .join('\n');
@@ -86,7 +87,7 @@
   class:overlay
   role={tone === 'error' ? 'alert' : 'status'}
   aria-label={ariaLabel || undefined}
-  title={title || undefined}
+  title={backendDetail(title, $t) || undefined}
   on:pointerdown={(event) => {
     if (overlay) event.stopPropagation();
   }}

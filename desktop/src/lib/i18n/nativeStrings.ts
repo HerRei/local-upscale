@@ -1,3 +1,4 @@
+import { backendTitleKeys } from '../backendText';
 import { translate, translateTemplate, type ActiveLocale, type MessageKey } from './index';
 
 const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
@@ -6,6 +7,14 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   'about.title',
   'settings.privacy.softwareUpdate.checkButton',
   'statusBar.action.cancel',
+  'statusBar.action.edit',
+  'statusBar.action.restore',
+  'statusBar.status.enhancingVideo',
+  'statusBar.status.benchmarkRunning',
+  'benchmark.running.preparing',
+  'backend.detail.noFaces',
+  'backend.detail.noMarks',
+  'backend.detail.couldNotRun',
   // Native About panel portable note.
   'native.about.portableLine',
   // Native menu bar submenus and items.
@@ -47,6 +56,10 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   'native.menu.userGuide',
   'native.menu.view',
   'native.menu.window',
+  'native.menu.services',
+  'native.menu.hide',
+  'native.menu.hideOthers',
+  'native.menu.showAll',
   // System tray / menu bar status and items.
   'native.tray.action.cancelling',
   'native.tray.action.editing',
@@ -107,6 +120,7 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
 ];
 
 const TEMPLATE_NATIVE_KEYS: readonly MessageKey[] = [
+  'worker.detail.stepTitle',
   'native.notification.doneSkippedMany',
   'native.notification.doneSkippedOne',
   'native.notification.fileReady',
@@ -116,7 +130,7 @@ const TEMPLATE_NATIVE_KEYS: readonly MessageKey[] = [
 /** Build the localized native-chrome string table sent to the Rust host via `set_native_strings`. */
 export function buildNativeStrings(locale?: ActiveLocale): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const key of PLAIN_NATIVE_KEYS) {
+  for (const key of [...PLAIN_NATIVE_KEYS, ...Object.values(backendTitleKeys)]) {
     out[key] = translate(key, undefined, locale);
   }
   for (const key of TEMPLATE_NATIVE_KEYS) {

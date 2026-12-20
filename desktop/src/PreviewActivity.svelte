@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   import { onMount } from 'svelte';
   import MediaIllustration from './MediaIllustration.svelte';
   import { formatNumber, t, type MessageKey } from './lib/i18n';
@@ -52,7 +53,9 @@
       </button>
     {:else}
       <span
-        title={sequenceProxy.state === 'failed' ? sequenceProxy.message || undefined : undefined}
+        title={sequenceProxy.state === 'failed'
+          ? backendDetail(sequenceProxy.message || '', $t) || undefined
+          : undefined}
       >
         {$t('viewer.activity.shownFirstFrame')}
       </span>

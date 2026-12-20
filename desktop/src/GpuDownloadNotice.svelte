@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   import { t } from './lib/i18n';
 
   export let message: string;
@@ -14,7 +15,7 @@
     </svg>
   </div>
   <div class="text">
-    <span>{message}</span>
+    <span>{backendDetail(message, $t)}</span>
   </div>
   <div class="buttons">
     <button class="button primary compact" type="button" on:click={onOpenDownloadPage}>

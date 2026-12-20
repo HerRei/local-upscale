@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
   import HelpTip from './HelpTip.svelte';
@@ -182,7 +183,7 @@
   <h2 id="engine-dialog-title">{$t('settings.performance.engine.label')}</h2>
   <p class="engine-intro">
     {#if engines.recommendation.cuda_unavailable_reason}
-      {engines.recommendation.cuda_unavailable_reason}
+      {backendDetail(engines.recommendation.cuda_unavailable_reason, $t)}
     {:else if engines.recommendation.adapter_name && isGpuBackend(engines.recommendation.backend)}
       {$t('engine.dialog.detectedGpu', { name: engines.recommendation.adapter_name })}
     {:else}

@@ -25882,6 +25882,102 @@ describe('Save to Ask', () => {
     },
   );
 
+  it.each([
+    [
+      'photo',
+      1,
+      "1 photo can't be saved next to its original, so it goes to /stored.",
+      '1 Foto kann nicht neben seinem Original gespeichert werden und wird deshalb in /stored gespeichert.',
+    ],
+    [
+      'video',
+      1200,
+      "1200 videos can't be saved next to their originals, so they go to /stored.",
+      '1.200 Videos können nicht neben ihren Originalen gespeichert werden und werden deshalb in /stored gespeichert.',
+    ],
+  ] as const)(
+    'localizes the output fallback for %s in German',
+    async (kind, count, message, expected) => {
+      const snapshot = readySnapshot([image('photo', true)]);
+      snapshot.settings.language = 'de';
+      snapshot.runtime.output_fallbacks = [{ kind, count, folder: '/stored', message }];
+      api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+      render(App);
+      await screen.findByText(expected);
+    },
+  );
+
+  it.each([
+    [
+      'Editing',
+      'Preparing the selected model.',
+      'Bearbeiten',
+      'Ausgewähltes Modell wird vorbereitet.',
+    ],
+    ['Enhancing', '1200 of 2400 tiles', 'Verbessern', '1.200 von 2.400 Kacheln'],
+    [
+      'Loading video model',
+      'Frame 1 of 24 · ETA: measuring first tile…',
+      'Videomodell wird geladen',
+      'Frame 1 von 24 · Restzeit: erste Kachel wird gemessen …',
+    ],
+    [
+      'Processing',
+      'Cleaning RAW noise: 2 of 12',
+      'Wird verarbeitet',
+      'RAW-Rauschen wird entfernt: 2 von 12',
+    ],
+    ['Enhancing', 'No faces were found.', 'Verbessern', 'Es wurden keine Gesichter gefunden.'],
+  ] as const)(
+    'localizes host processing status %s / %s in German',
+    async (title, detail, expectedTitle, expectedDetail) => {
+      const snapshot = readySnapshot();
+      snapshot.settings.language = 'de';
+      Object.assign(snapshot.runtime, {
+        active_job_id: 'job-run',
+        status_title: title,
+        status_detail: detail,
+      });
+      api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+      render(App);
+      await waitFor(() => {
+        const status = document.querySelector('.status-copy')!;
+        expect(status.querySelector('strong')?.textContent).toContain(expectedTitle);
+        expect(status.querySelector('.status-detail')?.textContent?.trim()).toBe(expectedDetail);
+      });
+    },
+  );
+
+  it('localizes the structured edit phase even when the worker detail is an internal identifier', async () => {
+    const snapshot = readySnapshot();
+    snapshot.settings.language = 'de';
+    Object.assign(snapshot.runtime, { active_job_id: 'edit-1', status_title: 'Editing' });
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    await waitFor(() => expect(api.listenForWorker).toHaveBeenCalled());
+    const worker = api.listenForWorker.mock.calls[0][0];
+    worker({
+      type: 'progress',
+      data: {
+        job_id: 'edit-1',
+        unit: 'steps',
+        percentage: 47,
+        detail: 'finishing_image',
+        detail_phase: 'finishing_image',
+        detail_completed: 2,
+        detail_total: 6,
+      },
+    });
+    await waitFor(() => {
+      const detail = document.querySelector('.status-detail')?.textContent?.trim();
+      expect(detail).toBe('Bild wird fertiggestellt · Teil 2 von 6');
+      expect(detail).not.toContain('finishing_image');
+    });
+  });
+
   it('shows the host fallback sentence without inventing a destination', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.runtime.output_fallbacks = [

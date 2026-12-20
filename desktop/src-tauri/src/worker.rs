@@ -5717,8 +5717,25 @@ pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> 
                 "{{subject}}: done. {{step}} was skipped: {{reason}}",
                 &[
                     ("subject", subject),
-                    ("step", skipped[0].step.as_str()),
-                    ("reason", skipped[0].reason.as_str()),
+                    (
+                        "step",
+                        crate::tray::localized_action_label(&skipped[0].step, &strings),
+                    ),
+                    (
+                        "reason",
+                        match skipped[0].reason.as_str() {
+                            "No faces were found." => {
+                                strings.get("backend.detail.noFaces", &skipped[0].reason)
+                            }
+                            "No marks painted on this photo." => {
+                                strings.get("backend.detail.noMarks", &skipped[0].reason)
+                            }
+                            "could not run" => {
+                                strings.get("backend.detail.couldNotRun", &skipped[0].reason)
+                            }
+                            _ => skipped[0].reason.as_str(),
+                        },
+                    ),
                 ],
             )
         } else {

@@ -449,9 +449,17 @@ class ProgressUpdate:
     unit: str = "tiles"
     # A short phase label for jobs whose units say little on their own (editing).
     detail: str = ""
+    # Stable edit phase and its own counter, independent of the job's sampling steps.
+    detail_phase: str = ""
+    detail_completed: int = 0
+    detail_total: int = 0
 
     def to_json(self) -> str:
-        return json.dumps({"type": "progress", "data": asdict(self)})
+        data = asdict(self)
+        if not self.detail_phase:
+            for key in ("detail_phase", "detail_completed", "detail_total"):
+                del data[key]
+        return json.dumps({"type": "progress", "data": data})
 
 
 @dataclass

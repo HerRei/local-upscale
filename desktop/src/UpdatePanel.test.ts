@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/svelt
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import UpdatePanel from './UpdatePanel.svelte';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import { updateDialogOpen, updateError, updateState } from './lib/updates';
 const api = vi.hoisted(() => ({
   updateStatus: vi.fn(),
@@ -327,4 +328,62 @@ it('the same for an update', async () => {
   expect(screen.getByRole('button', { name: 'Not now' })).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   await waitFor(() => expect(api.checkUpdate).toHaveBeenCalledTimes(2));
+});
+
+it.each([
+  [
+    'available',
+    'A compatible signed update is available.',
+    'Ein kompatibles signiertes Update ist verfügbar.',
+  ],
+  [
+    'current',
+    'No newer compatible release is available in this channel.',
+    'In diesem Kanal ist keine neuere kompatible Version verfügbar.',
+  ],
+  [
+    'downloaded',
+    'Signature verified. Install when your queue has finished.',
+    'Signatur geprüft. Installiere das Update, sobald deine Warteschlange fertig ist.',
+  ],
+  [
+    'installing',
+    'Backing up data and preparing the verified update…',
+    'Daten werden gesichert und das geprüfte Update wird vorbereitet …',
+  ],
+])('localizes the host update status %s in German', async (stage, message, expected) => {
+  setLocalePreference('de');
+  onTestFinished(resetLocaleForTests);
+  api.updateStatus.mockResolvedValue({
+    configured: true,
+    channel: 'beta',
+    stage,
+    version: '0.8.1',
+    message,
+    settings_recovery: false,
+  });
+  render(UpdatePanel);
+  await screen.findByText(expected);
+});
+
+it('keeps a coded host refusal localizable in the German update panel', async () => {
+  setLocalePreference('de');
+  onTestFinished(resetLocaleForTests);
+  api.cancelUpdate.mockRejectedValue({
+    code: 'errors.host.updateInstalling',
+    detail: 'An update is being installed',
+  });
+  api.updateStatus.mockResolvedValue({
+    configured: true,
+    channel: 'beta',
+    stage: 'downloading',
+    version: '0.8.1',
+    message: '',
+    settings_recovery: false,
+  });
+  const user = userEvent.setup();
+  render(UpdatePanel);
+  await user.click(await screen.findByRole('button', { name: /Download abbrechen/ }));
+  await screen.findByText('Ein Update wird gerade installiert.');
+  expect(screen.queryByText('[object Object]')).toBeNull();
 });

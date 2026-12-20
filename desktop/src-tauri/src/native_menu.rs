@@ -649,17 +649,27 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                     builder.item(&built)
                 }
                 LayoutEntry::Separator => builder.separator(),
-                LayoutEntry::About => builder.about(Some(tauri::menu::AboutMetadata {
-                    credits: Some(about_credits_with(
-                        crate::portable_copy::current().is_some(),
-                        strings,
-                    )),
-                    ..Default::default()
-                })),
-                LayoutEntry::Services => builder.services(),
-                LayoutEntry::Hide => builder.hide(),
-                LayoutEntry::HideOthers => builder.hide_others(),
-                LayoutEntry::ShowAll => builder.show_all(),
+                LayoutEntry::About => builder.about_with_text(
+                    strings.get("about.title", "About LocalSR"),
+                    Some(tauri::menu::AboutMetadata {
+                        credits: Some(about_credits_with(
+                            crate::portable_copy::current().is_some(),
+                            strings,
+                        )),
+                        ..Default::default()
+                    }),
+                ),
+                LayoutEntry::Services => {
+                    builder.services_with_text(strings.get("native.menu.services", "Services"))
+                }
+                LayoutEntry::Hide => {
+                    builder.hide_with_text(strings.get("native.menu.hide", "Hide LocalSR"))
+                }
+                LayoutEntry::HideOthers => builder
+                    .hide_others_with_text(strings.get("native.menu.hideOthers", "Hide Others")),
+                LayoutEntry::ShowAll => {
+                    builder.show_all_with_text(strings.get("native.menu.showAll", "Show All"))
+                }
                 LayoutEntry::Quit => {
                     let quit = MenuItemBuilder::with_id(
                         "app.quit",
@@ -669,9 +679,14 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                     .build(manager)?;
                     builder.item(&quit)
                 }
-                LayoutEntry::Minimize => builder.minimize(),
-                LayoutEntry::Maximize => builder.maximize(),
-                LayoutEntry::CloseWindow => builder.close_window(),
+                LayoutEntry::Minimize => {
+                    builder.minimize_with_text(strings.get("native.menu.minimize", "Minimize"))
+                }
+                LayoutEntry::Maximize => {
+                    builder.maximize_with_text(strings.get("native.menu.maximize", "Maximize"))
+                }
+                LayoutEntry::CloseWindow => builder
+                    .close_window_with_text(strings.get("native.menu.closeWindow", "Close Window")),
             };
         }
         let built = builder.build()?;
