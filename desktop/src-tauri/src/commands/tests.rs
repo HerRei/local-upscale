@@ -19554,7 +19554,7 @@ fn bench_v4_start_request_and_no_installed_model_required() {
     assert!(sent["data"].get("include_kandinsky").is_none());
     assert!(sent["data"].get("skip_model_speeds").is_none());
 
-    // Finish active job and test estimate_all: false.
+    // An old caller can still send model_speeds: false; v4 must time model types anyway.
     lock(&state.runtime).unwrap().take_active_job();
     lock(&state.worker.cancellation).unwrap().finish().unwrap();
     start_benchmark_checked(
@@ -19569,7 +19569,7 @@ fn bench_v4_start_request_and_no_installed_model_required() {
     let raw = pipe.try_recv().unwrap();
     let sent: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(sent["data"]["workload"], "v4");
-    assert_eq!(sent["data"]["estimate_all"], false);
+    assert_eq!(sent["data"]["estimate_all"], true);
     assert!(sent["data"].get("include_kandinsky").is_none());
 
     // An engine with only benchmark_v1 keeps v3 and requires an installed preset model.

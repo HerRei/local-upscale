@@ -75,16 +75,16 @@ point (an M1 Pro's GPU and Neural Engine), not a target.
 
 ### Estimates for every model (unscored)
 
-With **Estimate speeds for all models** ticked, the run then times a stand-in of each kind of
-model LocalSR ships (one profile per distinct set of layer shapes, generated like the score's
-workloads) on the device and route an Auto job would use, plus the Neural Engine where Core ML
-takes that kind of model. Each model in the library then gets a time from this computer,
-downloaded or not; the table marks such times **Estimate**, and a model's own measured times
-replace them. The phase stays within min(240 s, 600 s − time already used). It first releases
-the score's models. Each profile carries its memory peak, measured on 256 px and 128 px tiles;
-it is timed on the larger tile whose peak plus a quarter stays within a quarter of the
-computer's memory and leaves 1.5 GB free, or not at all (the model keeps a rough estimate). It
-runs after the score and gets copies of its rows, so it cannot change a score.
+Every run then times a stand-in of each kind of model LocalSR ships (one profile per distinct
+set of layer shapes, generated like the score's workloads) on the device and route an Auto job
+would use, plus the Neural Engine where Core ML takes that kind of model. Each model in the
+library then gets a time from this computer, downloaded or not; the table marks such times
+**Estimate**, and a model's own measured times replace them. The phase stays within min(240 s,
+600 s − time already used). It first releases the score's models. Each profile carries its
+memory peak, measured on 256 px and 128 px tiles; it is timed on the larger tile whose peak plus
+a quarter stays within a quarter of the computer's memory and leaves 1.5 GB free, or not at all
+(the model keeps a rough estimate). It runs after the score and gets copies of its rows, so it
+cannot change a score.
 
 ### Upload (schema 3)
 

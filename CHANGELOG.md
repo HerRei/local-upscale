@@ -12,9 +12,9 @@
 - **Benchmark v4, frozen, with a live public leaderboard.** Benchmark v4 downloads no models: it
   times generated stand-ins with the exact layer shapes of LocalSR Quick x4 (PULSE 64x8) and
   RealPLKSR NomosWebPhoto x4, plus a frozen clean-up step, across CPU, GPU and Neural Engine. The
-  score rules are fixed from this version on (`docs/benchmark.md`), **Estimate speeds for all
-  models** times each image model type on your computer without downloading it, and the new
-  public leaderboard accepts v4 submissions that pass its consistency checks.
+  score rules are fixed from this version on (`docs/benchmark.md`), every run then times each
+  image model type on your computer without downloading it, and the new public leaderboard
+  accepts v4 submissions that pass its consistency checks.
 - **New Labs models for RAW noise, photo upscaling, video upscaling and prompt editing.** Adds
   TreeNet RAW denoise (RawForge, MIT; trained on RawNIND, CC BY-SA 4.0), VOSR 2.0 for photos,
   Kandinsky VSR 2.0 for video, and Kandinsky 5.0 I2I Lite (INT8) for prompt-based editing, all
@@ -72,11 +72,10 @@
 - **Move to Trash for outputs.** Move a single result or all listed outputs to the system Trash
   from the Outputs list and finished status bar. On Windows, LocalSR asks before deleting a file
   that cannot be moved to the Recycle Bin.
-- **Benchmark v4 and Estimate speeds for all models.** Benchmark v4 times deterministic generated
+- **Benchmark v4 and model-type speeds.** Benchmark v4 times deterministic generated
   stand-ins of LocalSR Quick x4 (PULSE 64x8), RealPLKSR NomosWebPhoto x4, and the clean-up step
-  with fixed score rules (`docs/benchmark.md`). With **Estimate speeds for all models** on by
-  default, the run also times each image model type that fits in memory so every catalog model
-  gets a local time estimate without downloading it.
+  with fixed score rules (`docs/benchmark.md`). Every run then times each image model type that
+  fits in memory so every catalog model gets a local time estimate without downloading it.
 - **Public Benchmark leaderboard and transparent sharing.** Choose to submit Benchmark v4 runs to
   the new public leaderboard server. The share dialog lists every field that will be sent, asks
   once per run, and the board ranks submitted results by server-recomputed scores with ties.
