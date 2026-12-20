@@ -45,10 +45,11 @@ HERE = Path(__file__).resolve().parent
 POLICY_PATH = HERE / "codec-policy.json"
 SOURCES_PATH = HERE / "sources.json"
 MACOS_DEPLOYMENT_TARGET = "12.0"
-PYAV_VERSION = "18.1.0"
+PYAV_VERSION = "18.1.1"
 
 # Pinned Python build requirements for the private build virtual environment.
-# Cython 3.2.9 is the last release that predates PyAV 18.1.0 (PyAV requires >=3.1,<4).
+# Cython 3.2.9 is the last release that predates PyAV 18.1.0; 18.1.1 keeps the same
+# requirement (cython>=3.1.0,<4).
 BUILD_REQUIREMENTS = ["pip==26.2.1", "setuptools==80.9.0", "wheel==0.46.2", "cython==3.2.9"]
 MACOS_REPAIR_REQUIREMENTS = ["delocate==0.13.0"]
 LINUX_REPAIR_REQUIREMENTS = ["auditwheel==6.8.2", "patchelf==0.19.1.0"]
