@@ -901,14 +901,21 @@ def board_payload(groups: list[dict], now: float) -> dict:
 
 def placement(groups: list[dict], group_id: str) -> dict:
     candidate = next((g for g in groups if g["id"] == group_id), None)
-    version = candidate["sub"].get("benchmark_version", BENCHMARK_VERSION) if candidate else None
-    ranked = rank_groups(
-        [g for g in groups if g["sub"].get("benchmark_version", BENCHMARK_VERSION) == version],
-        "overall",
-    )
-    mine = next((g for g in ranked if g["id"] == group_id), None)
-    total = len(ranked)
-    rank = mine["rank"] if mine else None
+    if candidate is None:
+        return {"rank": None, "percentile": None, "total_entries": 0}
+    version = candidate["sub"].get("benchmark_version", BENCHMARK_VERSION)
+    score = candidate["overall"]
+    total = 0
+    better = 0
+    for g in groups:
+        if (
+            g["sub"].get("benchmark_version", BENCHMARK_VERSION) == version
+            and g["overall"] is not None
+        ):
+            total += 1
+            if score is not None and g["overall"] > score:
+                better += 1
+    rank = better + 1 if score is not None else None
     pct = None
     if rank is not None and total > 1:
         pct = max(1, min(99, round((total - rank) / (total - 1) * 100)))
@@ -1134,10 +1141,10 @@ class App:
         # (built at, version, groups, data version, rendered). `version` counts accepted inserts;
         # a cache built at version v holds every run accepted up to v. The data version is SQLite's
         # counter of commits by other connections: a hide or delete from the CLI moves it.
-        # `rendered` caches (body, etag) per (endpoint, allowlisted os) for that snapshot.
-        self.cache: (
-            tuple[float, int, list, int, dict[tuple[str, str], tuple[bytes, str]]] | None
-        ) = None
+        # `rendered` caches encoded responses per (endpoint, allowlisted os) for that snapshot:
+        # ("/", os) -> (body, etag), and ("/v1/leaderboard", "all") -> (body, etag, entries_view)
+        # where `entries_view` slices the cached `entries` array inside `body` for POST reuse.
+        self.cache: tuple[float, int, list, int, dict[tuple[str, str], tuple]] | None = None
         self.version = 0
         self.version_lock = threading.Lock()
         self.rebuild_lock = threading.Lock()
@@ -1177,8 +1184,49 @@ class App:
         """The cached groups, rebuilt by one thread at a time when stale or older than `need`."""
         return self._snapshot(need)[2]
 
+    def _ensure_leaderboard(self, c) -> tuple[bytes, str, memoryview]:
+        key = ("/v1/leaderboard", "all")
+        rendered = c[4]
+        hit = rendered.get(key)
+        if hit is not None:
+            return hit
+        with self.rebuild_lock:
+            hit = rendered.get(key)
+            if hit is None:
+                payload = board_payload(c[2], c[0])
+                entries_bytes = json.dumps(payload["entries"], separators=(",", ":")).encode()
+                prefix = (
+                    '{"message":'
+                    + json.dumps(payload["message"], separators=(",", ":"))
+                    + ',"entries":'
+                ).encode()
+                suffix = (
+                    ","
+                    + json.dumps(
+                        {k: v for k, v in payload.items() if k not in ("message", "entries")},
+                        separators=(",", ":"),
+                    )[1:]
+                ).encode()
+                body = prefix + entries_bytes + suffix
+                etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+                start = len(prefix)
+                entries_view = memoryview(body)[start : start + len(entries_bytes)]
+                hit = rendered[key] = (body, etag, entries_view)
+        return hit
+
+    def cached_entries(self, need: int = 0) -> tuple[list[dict], memoryview]:
+        """The cached groups and encoded `entries` slice from the active snapshot."""
+        c = self._snapshot(need)
+        _, _, entries_view = self._ensure_leaderboard(c)
+        return c[2], entries_view
+
     def cached_response(self, endpoint: str, os_name: str = "all") -> tuple[bytes, str]:
         """The cached (encoded bytes, ETag) for a GET endpoint and allowlisted OS filter."""
+        if endpoint == "/v1/leaderboard":
+            body, etag, _ = self._ensure_leaderboard(self._snapshot())
+            return body, etag
+        if endpoint != "/":
+            raise ValueError(f"unknown cached endpoint {endpoint!r}")
         key = (endpoint, os_name)
         c = self._snapshot()
         rendered = c[4]
@@ -1188,12 +1236,7 @@ class App:
         with self.rebuild_lock:
             hit = rendered.get(key)
             if hit is None:
-                if endpoint == "/v1/leaderboard":
-                    body = json.dumps(board_payload(c[2], c[0]), separators=(",", ":")).encode()
-                elif endpoint == "/":
-                    body = render_page(c[2], os_name, now=c[0]).encode()
-                else:
-                    raise ValueError(f"unknown cached endpoint {endpoint!r}")
+                body = render_page(c[2], os_name, now=c[0]).encode()
                 etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
                 hit = rendered[key] = (body, etag)
         return hit
@@ -1335,10 +1378,10 @@ def make_handler(app: App):
                     return fwd.split(",")[-1].strip()[:64]
             return peer
 
-        def send(self, status, body: bytes, ctype: str, extra=None):
+        def send_parts(self, status, parts, ctype: str, extra=None):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(sum(len(p) for p in parts)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header(
@@ -1349,7 +1392,11 @@ def make_handler(app: App):
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
-                self.wfile.write(body)
+                for part in parts:
+                    self.wfile.write(part)
+
+        def send(self, status, body: bytes, ctype: str, extra=None):
+            self.send_parts(status, (body,), ctype, extra)
 
         def json(self, status, obj, extra=None):
             self.send(
@@ -1473,18 +1520,23 @@ def make_handler(app: App):
                     {"Retry-After": "3600", "Cache-Control": "no-store"},
                 )
             # A new run needs a cache that includes it; a repeated run reuses the cache.
-            groups = app.groups(app.inserted() if status == "added" else 0)
+            groups, entries_view = app.cached_entries(app.inserted() if status == "added" else 0)
             place = placement(
                 groups, "comm-" + hashlib.sha1(group_key(sub).encode()).hexdigest()[:12]
             )
-            body = {
+            head = {
                 # The same words for a new and a repeated run, so nobody can probe what is stored.
                 "message": "Thanks. Your result is on the leaderboard.",
                 **place,
                 "leaderboard_url": PUBLIC_URL,
-                "entries": board_payload(groups, now)["entries"],
             }
-            self.json(200, body)
+            prefix = json.dumps(head, separators=(",", ":")).encode()[:-1] + b',"entries":'
+            self.send_parts(
+                200,
+                (prefix, entries_view, b"}"),
+                "application/json",
+                {"Cache-Control": "no-store"},
+            )
 
         do_PUT = do_DELETE = do_PATCH = lambda self: self.json(
             405, {"message": "method not allowed"}, {"Allow": "GET, HEAD, POST"}

@@ -1925,10 +1925,9 @@ def test_get_responses_are_cached_per_endpoint_and_os_and_invalidated_on_submit(
     monkeypatch.setattr(lb, "render_page", counted_page)
 
     assert post(base, sample, headers={"X-Forwarded-For": "198.51.100.1"})[0] == 200
-    board_calls.clear()
     page_calls.clear()
 
-    # /v1/leaderboard builds once and reuses encoded bytes + ETag across repeated GETs and queries.
+    # /v1/leaderboard builds once (populated by POST) and reuses encoded bytes + ETag across GETs.
     s1, b1, h1 = call(base + "/v1/leaderboard")
     s2, b2, h2 = call(base + "/v1/leaderboard")
     s3, b3, h3 = call(base + "/v1/leaderboard?os=macOS&noise=1")
@@ -1959,21 +1958,21 @@ def test_get_responses_are_cached_per_endpoint_and_os_and_invalidated_on_submit(
     assert call(base + "/?os=macOS", headers={"If-None-Match": ph1["ETag"]})[0] == 200
     assert page_calls == ["all", "macOS"]
 
-    # A duplicate submission leaves cached GET responses intact.
-    assert post(base, sample, headers={"X-Forwarded-For": "198.51.100.2"})[0] == 200
+    # A duplicate submission leaves cached POST/GET responses intact without rebuilding.
     board_calls.clear()
+    assert post(base, sample, headers={"X-Forwarded-For": "198.51.100.2"})[0] == 200
     assert call(base + "/v1/leaderboard")[0] == 200 and board_calls == []
     assert call(base + "/")[0] == 200 and page_calls == ["all", "macOS"]
 
     # A new accepted submission invalidates both JSON and HTML caches.
+    board_calls.clear()
+    page_calls.clear()
     assert (
         post(base, make("Cache Invalidate CPU", 1.2), headers={"X-Forwarded-For": "198.51.100.3"})[
             0
         ]
         == 200
     )
-    board_calls.clear()
-    page_calls.clear()
 
     s4, b4, h4 = call(base + "/v1/leaderboard", headers={"If-None-Match": h1["ETag"]})
     assert s4 == 200 and b"Cache Invalidate CPU" in b4 and h4["ETag"] != h1["ETag"]
@@ -2091,3 +2090,43 @@ def test_ordinary_emails_in_hardware_names_are_refused(name):
     with pytest.raises(lb.Invalid):
         lb.validate(mutate(["hardware", "gpu", "name"], name))
     assert lb.URLISH.search("Intel(R) Core(TM) i7-1165G7 @ 2.80GHz") is None
+
+
+# ------------------------------------------------------------ carbon review fixes
+
+
+def test_duplicate_posts_reuse_cached_board_entries_without_rebuilding(served, sample, monkeypatch):
+    _, base = served
+    board_calls, entry_calls = [], []
+    real_board, real_entry = lb.board_payload, lb.entry_json
+
+    def counted_board(*args, **kwargs):
+        board_calls.append(1)
+        return real_board(*args, **kwargs)
+
+    def counted_entry(*args, **kwargs):
+        entry_calls.append(1)
+        return real_entry(*args, **kwargs)
+
+    monkeypatch.setattr(lb, "board_payload", counted_board)
+    monkeypatch.setattr(lb, "entry_json", counted_entry)
+
+    s0, b0, _ = post(base, sample, headers={"X-Forwarded-For": "198.51.100.10"})
+    assert s0 == 200
+    first = json.loads(b0)
+    assert len(board_calls) == 1
+    assert len(entry_calls) == 1
+
+    for i in range(10):
+        status, body, _ = post(base, sample, headers={"X-Forwarded-For": f"198.51.100.{20 + i}"})
+        assert status == 200
+        assert json.loads(body) == first
+
+    assert len(board_calls) == 1
+    assert len(entry_calls) == 1
+
+    gs, gb, _ = call(base + "/v1/leaderboard")
+    assert gs == 200
+    assert json.loads(gb)["entries"] == first["entries"]
+    assert len(board_calls) == 1
+    assert len(entry_calls) == 1
