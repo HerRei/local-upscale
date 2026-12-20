@@ -779,3 +779,41 @@ def test_the_engine_advertises_benchmark_v4():
     from localsr.worker import server as module
 
     assert "benchmark_v4" in module._engine_features([])
+
+
+def test_worker_benchmark_v4_passes_app_work_directory_to_sweep(monkeypatch, tmp_path):
+    from localsr.core import benchmark_sweep, hardware
+    from localsr.worker import server as module
+
+    app_work = tmp_path / "app" / "work"
+    monkeypatch.setenv("LOCALSR_WORK_DIR", str(app_work))
+    monkeypatch.setattr(module, "send_message", lambda _event: None)
+    monkeypatch.setattr(
+        hardware,
+        "get_capability_report",
+        lambda: {"devices": [{"id": "cpu", "type": "cpu", "name": "CPU"}]},
+    )
+    captured = {}
+
+    def fake_after_score(devices, *, model_speed_callback=None, work_directory=None):
+        captured["work_directory"] = work_directory
+        return (lambda ctx, rows: {"model_speeds": [], "sweep_revision": 1}), 1
+
+    monkeypatch.setattr(benchmark_sweep, "after_score", fake_after_score)
+    monkeypatch.setattr(
+        benchmark_v4,
+        "run_benchmark_v4",
+        lambda **kwargs: {
+            "workload_version": spec.VERSION,
+            "device_results": [],
+            "workload_check": "ok",
+        },
+    )
+    worker = SimpleNamespace(
+        cancel_event=threading.Event(),
+        engine=SimpleNamespace(neural_engine_enabled=False),
+        model_adapter=SimpleNamespace(),
+        model_store=SimpleNamespace(),
+    )
+    module.WorkerServer._run_benchmark(worker, "bench-v4", {"workload": "v4", "estimate_all": True})
+    assert captured["work_directory"] == app_work

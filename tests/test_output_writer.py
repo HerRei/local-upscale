@@ -102,6 +102,21 @@ def test_stale_cleanup_never_follows_a_linked_reflections_folder(tmp_path):
     assert (elsewhere / "keep.png").exists()
 
 
+def test_stale_cleanup_sweeps_killed_benchmark_sweep_folders(tmp_path):
+    work = tmp_path / "LocalSR" / "work"
+    expired = work / "localsr-sweep-old123"
+    fresh = work / "localsr-sweep-new456"
+    for folder in (expired, fresh):
+        folder.mkdir(parents=True)
+        (folder / "model.safetensors").write_bytes(b"weights")
+    old = time.time() - 72 * 3600
+    os.utime(expired, (old, old))
+
+    assert cleanup_stale_work_files(work, max_age_hours=48) == 1
+    assert not expired.exists()
+    assert fresh.exists()
+
+
 def test_a_drive_root_is_unsafe_but_the_hosts_scratch_folder_in_it_is_not():
     """An output folder at E:\\ makes the host's scratch E:\\.localsr-job-<id>, two path parts:
     every photo job there failed with "refusing to clean an unsafe LocalSR work directory"."""

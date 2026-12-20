@@ -18,6 +18,7 @@ digest, which the catalog carries as ``bench_profile_digest``.
 from __future__ import annotations
 
 import dataclasses
+import gc
 import gzip
 import json
 import shutil
@@ -32,11 +33,13 @@ import torch
 
 from . import speed_probe
 from .inference import _clear_device_cache
+from .output_writer import default_work_directory, is_unsafe_work_directory
 from .synthetic_weights import build_state, write_safetensors
 
 SWEEP_REVISION = 1
 PROFILES_FILE = Path(__file__).with_name("benchmark_profiles.json.gz")
 ID_PREFIX = "arch-"
+SWEEP_DIR_PREFIX = "localsr-sweep-"
 # The whole benchmark should stay within about ten minutes: the sweep gets what the score
 # left of TOTAL_SECONDS, at most BUDGET_SECONDS.
 BUDGET_SECONDS = 240.0
@@ -174,6 +177,46 @@ def after_score(
     return sweep, count
 
 
+def _cleanup_stale_sweep_dirs(work_directory: Path) -> int:
+    """Remove leftover ``localsr-sweep-*`` folders older than this process inside ``work_directory``."""
+    try:
+        resolved = work_directory.resolve(strict=True)
+    except OSError:
+        return 0
+    if is_unsafe_work_directory(resolved):
+        return 0
+    cutoff = psutil.Process().create_time()
+    removed = 0
+    for candidate in resolved.glob(f"{SWEEP_DIR_PREFIX}*"):
+        try:
+            if (
+                candidate.is_symlink()
+                or not candidate.is_dir()
+                or candidate.lstat().st_mtime >= cutoff
+            ):
+                continue
+            shutil.rmtree(candidate)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _unlink_tolerantly(path: Path) -> None:
+    """Remove a temporary weights file; on Windows a mapped file can reject unlink briefly."""
+    for attempt in range(3):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt == 2:
+                return
+            gc.collect()
+            time.sleep(0.05)
+        except OSError:
+            return
+
+
 def run_sweep(
     ctx,
     rows: list[dict],
@@ -188,7 +231,10 @@ def run_sweep(
     by_id = profiles()["profiles"]
     sent: list[dict] = []
     base_index = ctx.stage_index
-    folder = Path(tempfile.mkdtemp(prefix="localsr-sweep-", dir=work_directory))
+    root = Path(work_directory) if work_directory is not None else default_work_directory()
+    root.mkdir(parents=True, exist_ok=True)
+    _cleanup_stale_sweep_dirs(root)
+    folder = Path(tempfile.mkdtemp(prefix=SWEEP_DIR_PREFIX, dir=root))
     previous_neural_engine = getattr(ctx.engine, "neural_engine_enabled", True)
     items = plan(rows, devices)
     # The score's models and caches go first: the memory check below reads what is free.
@@ -251,7 +297,7 @@ def run_sweep(
             if following != item.model_id:
                 ctx.engine.release_model(str(path))
                 _empty_cache(item.device)
-                path.unlink(missing_ok=True)
+                _unlink_tolerantly(path)
     finally:
         ctx.engine.neural_engine_enabled = previous_neural_engine
         shutil.rmtree(folder, ignore_errors=True)

@@ -42,8 +42,9 @@ def is_unsafe_work_directory(resolved: PurePath) -> bool:
 def cleanup_stale_work_files(
     directory: str | os.PathLike | None = None, max_age_hours: int = 48
 ) -> int:
-    """Remove only expired LocalSR-owned memmaps, and the Reflections tile folders
-    (dereflect.run_tiles) a crashed engine left, from the exact work directory."""
+    """Remove only expired LocalSR-owned memmaps, Reflections tile folders
+    (dereflect.run_tiles), and benchmark sweep folders a crashed engine left,
+    from the exact work directory."""
     root = Path(directory) if directory is not None else default_work_directory()
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -61,19 +62,20 @@ def cleanup_stale_work_files(
                 removed += 1
         except OSError:
             continue
-    for candidate in resolved.glob("localsr-dereflect-*"):
-        try:
-            # A link is never followed: only a real folder LocalSR made is removed.
-            if (
-                candidate.is_symlink()
-                or not candidate.is_dir()
-                or candidate.lstat().st_mtime >= cutoff
-            ):
+    for pattern in ("localsr-dereflect-*", "localsr-sweep-*"):
+        for candidate in resolved.glob(pattern):
+            try:
+                # A link is never followed: only a real folder LocalSR made is removed.
+                if (
+                    candidate.is_symlink()
+                    or not candidate.is_dir()
+                    or candidate.lstat().st_mtime >= cutoff
+                ):
+                    continue
+                shutil.rmtree(candidate)
+                removed += 1
+            except OSError:
                 continue
-            shutil.rmtree(candidate)
-            removed += 1
-        except OSError:
-            continue
     return removed
 
 
