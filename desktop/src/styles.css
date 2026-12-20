@@ -1789,7 +1789,7 @@ select:focus-visible {
   white-space: nowrap;
   color: var(--secondary);
   font-size: var(--text-sm);
-  line-height: 1;
+  line-height: var(--leading-ui);
 }
 .media-copy .queue-state.failed,
 .media-copy span.probe-error.row-badge {

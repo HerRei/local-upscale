@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp } from './app';
 import { emit, hostCalls, refuse } from './fake-host';
-import { ready, video } from './fixtures';
+import { editBatch, ready, video } from './fixtures';
 
 // A running picture is marked in the Inputs list: a progress line inside its row (the row keeps
 // its height), the text "Running · 38%", and a lighter background.
@@ -48,8 +48,41 @@ test('a running row keeps its height and carries a line as wide as the row, fill
   await look(page, 'selected-running-first-other');
 });
 
-for (const scale of [100, 125] as const) {
-  test(`the running row progress line sits below the status text at ${scale}% scale`, async ({
+async function expectQueueStatesUnclippedAndClear(
+  row: ReturnType<Page['locator']>,
+  bar: ReturnType<Page['locator']>,
+) {
+  const states = row.locator('.queue-state');
+  const count = await states.count();
+  expect(count).toBeGreaterThan(0);
+  for (let i = 0; i < count; i += 1) {
+    const metrics = await states.nth(i).evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const textRect = range.getBoundingClientRect();
+      const boxRect = el.getBoundingClientRect();
+      return {
+        text: el.textContent?.trim(),
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        textTop: textRect.top,
+        boxTop: boxRect.top,
+        textBottom: textRect.bottom,
+        boxBottom: boxRect.bottom,
+      };
+    });
+    expect(metrics.scrollHeight, JSON.stringify(metrics)).toBeLessThanOrEqual(metrics.clientHeight);
+    expect(metrics.textBottom, JSON.stringify(metrics)).toBeLessThanOrEqual(
+      metrics.boxBottom + 0.5,
+    );
+  }
+  const lastStateBox = (await states.last().boundingBox())!;
+  const barBox = (await bar.boundingBox())!;
+  expect(lastStateBox.y + lastStateBox.height).toBeLessThanOrEqual(barBox.y - 2);
+}
+
+for (const scale of [100, 125, 150] as const) {
+  test(`the running row progress line sits below the status text and does not clip descenders at ${scale}% scale`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1380, height: 860 });
@@ -61,9 +94,56 @@ for (const scale of [100, 125] as const) {
     const state = running.locator('.queue-state');
     const bar = running.getByRole('progressbar', { name: 'Progress of Alpine lake 2.jpg' });
     await expect(state).toHaveText('Running · 38%');
-    const stateBox = (await state.boundingBox())!;
-    const barBox = (await bar.boundingBox())!;
-    expect(stateBox.y + stateBox.height).toBeLessThanOrEqual(barBox.y - 2);
+    await expectQueueStatesUnclippedAndClear(running, bar);
+  });
+}
+
+for (const scale of [100, 150] as const) {
+  test(`running HDR video and multi-job rows keep status descenders unclipped and clear of the progress line at ${scale}% scale`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await openApp(page, {
+      ...video,
+      videoHdrFormat: 'HLG',
+      runningVideo: true,
+      settings: {
+        ...video.settings,
+        interface_scale: scale,
+        ...(scale === 150 ? { interface_font: 'legible' as const } : {}),
+      },
+    });
+    const videoRow = rows(page).first();
+    await expect(videoRow.locator('.queue-state')).toHaveText(['HLG HDR', 'Running']);
+    const videoBar = videoRow.getByRole('progressbar', { name: 'Progress of Alpine lake.mp4' });
+    await expectQueueStatesUnclippedAndClear(videoRow, videoBar);
+
+    // Multi-job (.several) running row keeps every status line unclipped and clear of the bar.
+    await openApp(page, {
+      ...editBatch,
+      running: true,
+      jobPhotos: 1,
+      rows: { 1: { status: 'running', progress: 40 } },
+      jobKind: 'upscale',
+      jobModelName: 'RealPLKSR Photo',
+      settings: {
+        ...editBatch.settings,
+        interface_scale: scale,
+        ...(scale === 150 ? { interface_font: 'legible' as const } : {}),
+      },
+    });
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+    await page.getByLabel('What to change', { exact: true }).fill('Make the sky warmer');
+    await page.locator('.status-bar').getByRole('button', { name: 'Add this one' }).click();
+    const photoRow = rows(page).first();
+    await expect(photoRow).toHaveClass(/several/);
+    await expect(photoRow.locator('.queue-state')).toHaveText([
+      'Running · 40%',
+      'Waiting · 1 of 1 · Edit "Make the sky warmer"',
+    ]);
+    const photoBar = photoRow.getByRole('progressbar', { name: 'Progress of Alpine lake 1.jpg' });
+    await expectQueueStatesUnclippedAndClear(photoRow, photoBar);
   });
 }
 
