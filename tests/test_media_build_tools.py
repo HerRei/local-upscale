@@ -260,3 +260,30 @@ def test_find_msys2_winpthreads_copying_checks_both_package_paths(tmp_path: Path
     primary.parent.mkdir(parents=True)
     primary.write_text("primary")
     assert media.find_msys2_winpthreads_copying(tmp_path, "ucrt64") == primary
+
+
+def test_clean_pyav_build_matches_the_locked_pyav_version():
+    """The LGPL media runtime replaces the PyPI wheel in every package, so its PyAV pin
+    must follow the lock files: PyAV 18.1.0 was yanked (double free when decoding audio
+    with custom channel layouts) but kept shipping through this build after the locks
+    moved to 18.1.1."""
+    import json
+    import re
+    import tomllib
+
+    uv_lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = {pkg["version"] for pkg in uv_lock["package"] if pkg["name"] == "av"}
+    for lock_path in sorted((ROOT / "requirements" / "locks").glob("*.txt")):
+        match = re.search(r"^av==([^\s\\]+)", lock_path.read_text(encoding="utf-8"), re.MULTILINE)
+        assert match is not None, f"av pin missing from {lock_path.name}"
+        locked.add(match.group(1))
+    assert len(locked) == 1, f"lock files disagree on av: {sorted(locked)}"
+    version = locked.pop()
+
+    assert media.PYAV_VERSION == version
+    sources = json.loads((ROOT / "packaging/ffmpeg/sources.json").read_text(encoding="utf-8"))
+    pyav = [entry for entry in sources["sources"] if entry["name"] == "pyav"]
+    assert len(pyav) == 1
+    assert pyav[0]["version"] == version
+    assert pyav[0]["filename"] == f"av-{version}.tar.gz"
+    assert pyav[0]["url"].rsplit("/", 1)[-1] == f"av-{version}.tar.gz"
