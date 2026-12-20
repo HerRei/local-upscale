@@ -3040,7 +3040,7 @@
   "settings.performance.videoWebgl.label": "GPU-beschleunigte geteilte Videoansicht",
   "settings.privacy.anonymousCount.full": "Sendet bei einer Update-Prüfung höchstens einmal am Tag App-Version, Plattform und Release-Kanal. Keine Kennung, Cookies, Dateien oder Einstellungen; deine IP-Adresse wird nicht gespeichert.",
   "settings.privacy.anonymousCount.label": "Anonyme Zählung bei jeder Update-Prüfung senden",
-  "settings.privacy.checkUpdates.full": "Liest beim Start einmalig den Update-Feed von LocalSR. Der Server sieht nur deine IP-Adresse, nichts über dich oder deine Dateien. „Nach Updates suchen…“ im Menü „{{menu}}“ funktioniert immer.",
+  "settings.privacy.checkUpdates.full": "Liest beim Start einmalig den Update-Feed von LocalSR. Der Server sieht nur deine IP-Adresse, nichts über dich oder deine Dateien. „Nach Updates suchen…“ im Menü „{{menu}}“ funktioniert auch, wenn das hier aus ist.",
   "settings.privacy.checkUpdates.label": "Beim Start von LocalSR nach Updates suchen",
   "settings.privacy.crashReports.full": "Nach einem Absturz fragt LocalSR beim nächsten Start, ob du ihn melden möchtest. Berichte bleiben ohne Dateinamen und Pfade auf diesem Computer, bis du ein GitHub-Issue öffnest.",
   "settings.privacy.crashReports.label": "Melden von Abstürzen anbieten",

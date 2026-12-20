@@ -2972,7 +2972,7 @@
   "settings.performance.videoWebgl.label": "GPU 加速视频分屏对比",
   "settings.privacy.anonymousCount.full": "每次检查更新时发送应用版本、平台和发布渠道，每天最多一次。不包含任何 ID、Cookie、文件或设置，也不会存储你的 IP 地址。",
   "settings.privacy.anonymousCount.label": "检查更新时发送匿名计数",
-  "settings.privacy.checkUpdates.full": "启动时读取一次 LocalSR 的更新源。服务器仅能看到你的 IP 地址，看不到你的个人信息或文件。“{{menu}}”菜单中的“检查更新…”始终可用。",
+  "settings.privacy.checkUpdates.full": "启动时读取一次 LocalSR 的更新源。服务器仅能看到你的 IP 地址，看不到你的个人信息或文件。“{{menu}}”菜单中的“检查更新…”在关闭此项后仍可使用。",
   "settings.privacy.checkUpdates.label": "LocalSR 启动时检查更新",
   "settings.privacy.crashReports.full": "发生崩溃后，LocalSR 会在下次启动时询问是否要报告。在你打开 GitHub Issue 之前，报告仅留在这台电脑上，且不包含文件名或路径。",
   "settings.privacy.crashReports.label": "崩溃后提示报告问题",
