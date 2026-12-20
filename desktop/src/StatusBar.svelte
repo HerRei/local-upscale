@@ -229,7 +229,10 @@
       if (view.resumedQueueNote) {
         return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
       }
-      const dlParts = $t('download.summary.downloadingOne', { model: '\u0000' }).split('\u0000');
+      const dlTemplateKey = view.downloadStatus?.preparingOnly
+        ? 'download.summary.preparingOne'
+        : 'download.summary.downloadingOne';
+      const dlParts = $t(dlTemplateKey, { model: '\u0000' }).split('\u0000');
       const dlPrefix = dlParts[0] ?? '';
       const dlSuffix = dlParts[1] ?? '';
       const dlModelName = (title: string): string => {
@@ -240,11 +243,17 @@
       };
       const alsoDl = view.downloadStatus
         ? `${
-            view.downloadStatus.count === 1
-              ? $t('download.summary.alsoDownloadingModel', {
-                  model: dlModelName(view.downloadStatus.title),
-                })
-              : $t('download.summary.alsoDownloadingMany', { count: view.downloadStatus.count })
+            view.downloadStatus.preparingOnly
+              ? view.downloadStatus.count === 1
+                ? $t('download.summary.alsoPreparingModel', {
+                    model: dlModelName(view.downloadStatus.title),
+                  })
+                : $t('download.summary.alsoPreparingMany', { count: view.downloadStatus.count })
+              : view.downloadStatus.count === 1
+                ? $t('download.summary.alsoDownloadingModel', {
+                    model: dlModelName(view.downloadStatus.title),
+                  })
+                : $t('download.summary.alsoDownloadingMany', { count: view.downloadStatus.count })
           } · ${view.downloadStatus.resuming ? $t('common.resumingEllipsis') : `${Math.round(view.downloadStatus.percent)}%`}`
         : '';
       const base =
@@ -430,9 +439,17 @@
   $: showEngineRetryDirect = Boolean(view.runtime.engine_retry && nonPrimaryBeforeResult < 3);
   $: usedAfterRetry = nonPrimaryBeforeResult + (showEngineRetryDirect ? 1 : 0);
 
-  $: showDownloadCancelDirect = Boolean(
-    !isRunning && !view.preparing && view.downloadStatus && usedAfterRetry < 3,
-  );
+  $: cancellableDownloadCount = view.activeDownloads.filter(
+    (item) => item.phase !== 'preparing',
+  ).length;
+  $: canCancelDownloads =
+    !isRunning &&
+    !view.preparing &&
+    Boolean(view.downloadStatus) &&
+    !view.downloadStatus?.preparingOnly &&
+    cancellableDownloadCount > 0;
+
+  $: showDownloadCancelDirect = Boolean(canCancelDownloads && usedAfterRetry < 3);
   $: usedAfterDl = usedAfterRetry + (showDownloadCancelDirect ? 1 : 0);
 
   $: showRevealDirect = Boolean(view.resultActionsVisible && usedAfterDl < 3);
@@ -514,12 +531,12 @@
         }
       }
     }
-    if (!isRunning && !view.preparing && view.downloadStatus && !showDownloadCancelDirect) {
+    if (canCancelDownloads && !showDownloadCancelDirect) {
       items.push({
         id: 'cancel-download',
         label: view.cancellingDownloads
           ? $t('statusBar.action.cancelling')
-          : $t('statusBar.action.cancelDownload', { count: view.activeDownloads.length }),
+          : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount }),
         title: $t('statusBar.action.cancelDownloadTitle'),
         onSelect: () => void actions.cancelAllDownloads(),
       });
@@ -715,7 +732,7 @@
         >
           {view.cancellingDownloads
             ? $t('statusBar.action.cancelling')
-            : $t('statusBar.action.cancelDownload', { count: view.activeDownloads.length })}
+            : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount })}
         </button>{/if}
       {#if hasPreview && !view.resultActionsVisible}
         <span class="pop-anchor" bind:this={anchor}>

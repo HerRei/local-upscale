@@ -79,6 +79,7 @@ const FAILURE_REASONS = new Set<DownloadFailure['reason']>([
 ]);
 
 function parseFailureReason(raw: unknown): DownloadFailure['reason'] {
+  if (raw === 'connection') return 'offline';
   return typeof raw === 'string' && FAILURE_REASONS.has(raw as DownloadFailure['reason'])
     ? (raw as DownloadFailure['reason'])
     : 'other';
