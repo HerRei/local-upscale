@@ -206,7 +206,7 @@ test.describe('preview patch', () => {
     expect(await requests(page)).toHaveLength(before);
   });
 
-  test('Space shows the original and the result, once per press, with its key cap on wide windows', async ({
+  test('Space shows the original and the result, once per press, without a permanent keycap on the switch', async ({
     page,
   }) => {
     await openApp(page, patchScenario);
@@ -215,10 +215,8 @@ test.describe('preview patch', () => {
     await expect(toggle).toBeEnabled({ timeout: 10_000 });
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
     await expect(toggle).toHaveAttribute('aria-keyshortcuts', 'Space');
-    await expect(toggle).toHaveAttribute('title', 'Show the original (Space) · hold M to peek');
-    const cap = toggle.locator('kbd.patch-key');
-    if ((page.viewportSize()?.width ?? 0) >= 1100) await expect(cap).toHaveText('Space');
-    else await expect(cap).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('title', 'Show the original · Space, or hold M to peek');
+    await expect(toggle.locator('kbd.patch-key')).toHaveCount(0);
     const label = toggle.locator('.patch-switch-label');
     const before = (await requests(page)).length;
 
@@ -245,7 +243,7 @@ test.describe('preview patch', () => {
     await toggle.focus();
     await page.keyboard.press('Space');
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
-    await expect(toggle).toHaveAttribute('title', 'Show the original (Space) · hold M to peek');
+    await expect(toggle).toHaveAttribute('title', 'Show the original · Space, or hold M to peek');
 
     // Flipping shows what is there; it asks for nothing.
     expect(await requests(page)).toHaveLength(before);

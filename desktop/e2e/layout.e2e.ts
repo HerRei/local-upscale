@@ -1030,7 +1030,7 @@ test.describe('hold M and hint (spec A)', () => {
     const pill = page.locator('.patch-hold-m-hint');
     await expect(pill).toHaveCount(0);
     await page.locator('.preview-pane .canvas-well').hover();
-    await expect(pill).toHaveText('Hold M for the original');
+    await expect(pill).toHaveText('Space shows the original · hold M to peek');
 
     // Clicking the square does not flip it; Space does, and Space again flips it back.
     const fBox = await box(frame);

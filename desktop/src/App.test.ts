@@ -26382,8 +26382,9 @@ describe('Save to Ask', () => {
 describe('DOM fingerprint', () => {
   beforeEach(async () => {
     window.localStorage?.clear();
-    const { resetHoldMHint } = await import('./lib/holdMHint');
+    const { resetHoldMHint, resetPatchKeysHint } = await import('./lib/holdMHint');
     resetHoldMHint();
+    resetPatchKeysHint();
     api.getStepStrokes.mockReset().mockResolvedValue([]);
     api.setStepStrokes.mockReset().mockResolvedValue(undefined);
   });
