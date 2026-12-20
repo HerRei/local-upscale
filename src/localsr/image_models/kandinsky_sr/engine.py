@@ -27,6 +27,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from localsr.core.triton_runtime import log_cuda_path
+
 from .tiling import edge_window, pad_to_min_tile, tile_positions
 from .transformer import (
     KandinskyImageSRBakedTransformer,
@@ -848,6 +850,13 @@ class KandinskyImageSR(nn.Module):
             self.low_memory is None or not self.low_memory.stream_blocks
         ):
             maybe_compile_kandinsky_imagesr(self, tile_count=plan.count)
+        elif self.device.type == "cuda" and not torch.version.hip:
+            log_cuda_path(
+                logger,
+                "Kandinsky ImageSR CUDA compile: %s (%s)",
+                self._compiled_mode or "eager",
+                "already compiled" if self._compiled_mode else "streamed transformer blocks",
+            )
         padded, _, _ = pad_to_min_tile(picture.unsqueeze(0), plan.lq_tile)
         tile = self.tile_size
         blend = _RowBlend(plan.padded_width * factor, tile)
@@ -1024,11 +1033,19 @@ def maybe_compile_kandinsky_imagesr(
     ``safe_compile_module`` with Inductor caches inside LocalSR's app cache directory.
     """
     target_env = os.environ if env is None else env
+
+    def log_path(mode: str | None, reason: str) -> None:
+        if tile_count is not None and pipeline.device.type == "cuda" and not torch.version.hip:
+            log_cuda_path(
+                logger, "Kandinsky ImageSR CUDA compile: %s (%s)", mode or "eager", reason
+            )
+
     # Validate env value eagerly even on CPU so misconfiguration surfaces immediately.
-    pre_mode, _pre_reason = should_compile_kandinsky_imagesr(
+    pre_mode, pre_reason = should_compile_kandinsky_imagesr(
         tile_count, cache_warm=True, env=target_env, default_enabled=default_enabled
     )
     if pre_mode is None:
+        log_path(None, pre_reason)
         return None
     if getattr(pipeline, "_compiled_mode", None) is not None:
         return None
@@ -1041,13 +1058,14 @@ def maybe_compile_kandinsky_imagesr(
         torch_compile_supported_for_device,
     )
 
-    supported, _reason, cap = torch_compile_supported_for_device(
+    supported, reason, cap = torch_compile_supported_for_device(
         pipeline.device,
         env=target_env,
         torch_module=torch,
         require_nvidia_cuda=True,
     )
     if not supported:
+        log_path(None, reason)
         return None
     device_key = f"cuda-{cap.arch or 'unknown'}"
     cache_warm = inductor_cache_is_warm(
@@ -1060,13 +1078,14 @@ def maybe_compile_kandinsky_imagesr(
         triton_version=cap.triton_version,
         env=target_env,
     )
-    mode, _decision = should_compile_kandinsky_imagesr(
+    mode, decision = should_compile_kandinsky_imagesr(
         tile_count,
         cache_warm=cache_warm,
         env=target_env,
         default_enabled=default_enabled,
     )
     if mode is None:
+        log_path(None, decision)
         return None
     blocks = (
         getattr(pipeline.transformer, "visual_transformer_blocks", None)
@@ -1101,6 +1120,7 @@ def maybe_compile_kandinsky_imagesr(
         if blocks is None:
             pipeline.transformer = outcome.module
         pipeline._compiled_mode = mode
+    log_path(mode if outcome.compiled else None, decision if outcome.compiled else outcome.reason)
     return outcome
 
 

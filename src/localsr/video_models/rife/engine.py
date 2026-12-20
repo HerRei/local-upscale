@@ -28,6 +28,7 @@ import torch.nn.functional as F
 
 from localsr.core.memory_errors import is_device_out_of_memory
 from localsr.core.rocm_env import configure_rocm_env_for_device
+from localsr.core.triton_runtime import log_cuda_path
 
 from .ifnet import (
     RIFE_VECTORIZED_CUDA_DEFAULT,
@@ -372,13 +373,19 @@ class RifeSynthesizer:
         if self._compile_disabled or self._compile_attempted or self._compiled_model is not None:
             return None
         self._compile_attempted = True
-        pre_mode, _ = should_compile_rife(
+
+        def log_path(mode: str | None, reason: str) -> None:
+            if self.device.type == "cuda" and not torch.version.hip:
+                log_cuda_path(logger, "RIFE CUDA compile: %s (%s)", mode or "eager", reason)
+
+        pre_mode, pre_reason = should_compile_rife(
             self._expected_frames,
             cache_warm=True,
             env=self._compile_env,
             default_enabled=default_enabled,
         )
         if pre_mode is None:
+            log_path(None, pre_reason)
             return None
 
         from localsr.core.triton_runtime import (
@@ -387,13 +394,14 @@ class RifeSynthesizer:
             torch_compile_supported_for_device,
         )
 
-        supported, _reason, cap = torch_compile_supported_for_device(
+        supported, reason, cap = torch_compile_supported_for_device(
             self.device,
             env=self._compile_env,
             torch_module=torch,
             require_nvidia_cuda=True,
         )
         if not supported:
+            log_path(None, reason)
             return None
         device_key = f"cuda-{cap.arch or 'unknown'}"
         model_key = f"rife_ifnet_{padded[0]}x{padded[1]}_{'reuse' if reuse_features else 'single'}"
@@ -407,13 +415,14 @@ class RifeSynthesizer:
             triton_version=cap.triton_version,
             env=self._compile_env,
         )
-        mode, _decision = should_compile_rife(
+        mode, decision = should_compile_rife(
             self._expected_frames,
             cache_warm=cache_warm,
             env=self._compile_env,
             default_enabled=default_enabled,
         )
         if mode is None:
+            log_path(None, decision)
             return None
 
         dtype = torch.float16 if self.half else torch.float32
@@ -446,6 +455,9 @@ class RifeSynthesizer:
             self._compiled_signature = (padded[0], padded[1], reuse_features, scale)
         else:
             self._compile_disabled = True
+        log_path(
+            mode if outcome.compiled else None, decision if outcome.compiled else outcome.reason
+        )
         return outcome
 
     def _move_to_cpu(self, height: int, width: int) -> None:

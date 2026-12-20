@@ -16,6 +16,8 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+from localsr.core.triton_runtime import log_cuda_path
+
 from . import triton_attention
 
 logger = logging.getLogger(__name__)
@@ -464,8 +466,8 @@ def resolve_flashvsr_attention_backend(
        trial compile of ``flex_attention`` through ``safe_compile_module`` (persisting the
        verdict on disk). Use ``"flex"`` on success and fall back cleanly to ``"gather"`` on
        any compile/runtime failure.
-    4. All other backends (Turing/Pascal CUDA, ROCm, CPU, Windows without Triton) default
-       to ``"gather"``.
+    4. NVIDIA CUDA with an unavailable Triton runtime uses ``"gather_bucket"``.
+       Other ineligible devices and compile-trial failures still use ``"gather"``.
     """
     from localsr.core.triton_runtime import (
         default_verdict_cache_root,
@@ -493,6 +495,8 @@ def resolve_flashvsr_attention_backend(
     )
     if not cap.usable or cap.backend != "cuda":
         reason = cap.reason if not cap.usable else f"non_cuda_backend:{cap.backend}"
+        if cap.backend == "cuda" and reason in _UNAVAILABLE_TRITON_REASONS:
+            return "gather_bucket", reason
         return "gather", reason
 
     eff_device = torch.device(device) if not isinstance(device, torch.device) else device
@@ -565,7 +569,13 @@ def _flex_sparse_attention(
 
 _FAILED_DEFAULT_FLEX: set[tuple[str, torch.dtype]] = set()
 _AUTO_BACKEND_CACHE: dict[tuple[str, str, str], str] = {}
-_CUDA_BACKEND_CACHE: dict[tuple[str, torch.dtype, tuple[str, ...]], str] = {}
+_CUDA_BACKEND_CACHE: dict[tuple[str, torch.dtype, tuple[str, ...]], tuple[str, str]] = {}
+_UNAVAILABLE_TRITON_REASONS = {
+    "triton_not_installed",
+    "triton_gpu_backend_unavailable",
+    "no_c_compiler",
+    "no_compiler_or_cache",
+}
 
 
 def reset_auto_backend_cache() -> None:
@@ -607,6 +617,11 @@ def _auto_candidates_for_device(device: torch.device, dtype: torch.dtype) -> lis
     else:
         # NVIDIA CUDA: direct Triton block-sparse works on sm_75+ (Turing T4 & Ada/Ampere+);
         # FlexAttention requires sm_80+ (fails Dynamo trace on Turing sm_75).
+        from localsr.core.triton_runtime import probe_triton_for_device
+
+        cap = probe_triton_for_device(device, allow_cuda_turing=True)
+        if not cap.usable:
+            return []
         if (major, minor) >= (7, 5) and triton_attention.triton_available():
             candidates.append("triton")
         if (major, minor) >= (8, 0):
@@ -675,7 +690,7 @@ _VALID_ATTENTION_BACKENDS = (
 
 
 def active_flashvsr_attention_backend(
-    device: torch.device, dtype: torch.dtype = torch.bfloat16
+    device: torch.device, dtype: torch.dtype = torch.bfloat16, *, log_selection: bool = False
 ) -> tuple[str, bool]:
     """Return the active backend and whether it was chosen automatically."""
     explicit = os.environ.get("FLASHVSR_ATTENTION", "").strip()
@@ -683,23 +698,36 @@ def active_flashvsr_attention_backend(
         raise ValueError(
             "FLASHVSR_ATTENTION must be one of " + ", ".join(_VALID_ATTENTION_BACKENDS)
         )
-    if explicit and explicit != "auto":
+    is_nvidia = device.type == "cuda" and not getattr(torch.version, "hip", None)
+    forced = bool(explicit and explicit != "auto")
+    if forced and (not is_nvidia or explicit not in {"triton", "flex", "flex_dynamic"}):
+        if log_selection and is_nvidia:
+            log_cuda_path(logger, "FlashVSR CUDA sparse attention: %s (env override)", explicit)
         return explicit, False
 
     precision = os.environ.get("FLASHVSR_ROCM_PRECISION", "native")
-    if precision == "fp32":
+    if precision == "fp32" and not forced:
+        if log_selection and is_nvidia:
+            log_cuda_path(logger, "FlashVSR CUDA sparse attention: gather_bucket (FP32 precision)")
         return "gather_bucket", True
-    if explicit == "auto" or getattr(torch.version, "hip", None):
+    if getattr(torch.version, "hip", None) or (explicit == "auto" and not is_nvidia):
         return resolve_auto_attention_backend(device, dtype), True
 
-    from localsr.core.cuda_tuning import select_cuda_flashvsr_sparse_attention
+    from localsr.core.cuda_tuning import (
+        DISABLE_CUDA_TUNING_ENV,
+        FLASHVSR_FLEX_SWITCH,
+        cuda_tuning_disabled,
+        select_cuda_flashvsr_sparse_attention,
+    )
 
     default_backend = select_cuda_flashvsr_sparse_attention(device)
-    if default_backend != "flex":
-        return ("gather" if device.type == "cuda" else "gather_bucket"), True
+    if default_backend != "flex" and not is_nvidia:
+        return "gather_bucket", True
 
     device_key = _device_arch_key(device)[0]
-    if (device_key, dtype) in _FAILED_DEFAULT_FLEX:
+    if not explicit and (device_key, dtype) in _FAILED_DEFAULT_FLEX:
+        if log_selection and is_nvidia:
+            log_cuda_path(logger, "FlashVSR CUDA sparse attention: gather (previous flex failure)")
         return "gather", True
 
     from localsr.core.triton_runtime import (
@@ -707,6 +735,7 @@ def active_flashvsr_attention_backend(
         DISABLE_TRITON_ENV,
         ENABLE_COMPILE_ENV,
         PREPOPULATED_CACHE_ENV,
+        probe_triton_for_device,
     )
 
     switches = tuple(
@@ -716,14 +745,43 @@ def active_flashvsr_attention_backend(
             DISABLE_TRITON_ENV,
             ENABLE_COMPILE_ENV,
             PREPOPULATED_CACHE_ENV,
+            DISABLE_CUDA_TUNING_ENV,
+            FLASHVSR_FLEX_SWITCH,
         )
     )
-    key = (device_key, dtype, switches)
+    key = (device_key, dtype, (*switches, explicit, default_backend))
     if key not in _CUDA_BACKEND_CACHE:
-        backend, reason = resolve_flashvsr_attention_backend(device, dtype=dtype)
-        logger.info("FlashVSR CUDA sparse attention: %s (%s)", backend, reason)
-        _CUDA_BACKEND_CACHE[key] = backend
-    return _CUDA_BACKEND_CACHE[key], True
+        if not explicit and default_backend == "flex":
+            backend, reason = resolve_flashvsr_attention_backend(device, dtype=dtype)
+        elif not explicit and (
+            cuda_tuning_disabled()
+            or os.environ.get(FLASHVSR_FLEX_SWITCH, "1").strip().lower()
+            in {"0", "false", "no", "off"}
+        ):
+            backend, reason = "gather", "disabled_by_switch"
+        else:
+            cap = probe_triton_for_device(
+                device, allow_cuda_turing=explicit in {"", "auto", "triton"}
+            )
+            if explicit == "auto":
+                if cap.usable:
+                    backend, reason = resolve_auto_attention_backend(device, dtype), "auto probe"
+                else:
+                    backend, reason = "gather_bucket", cap.reason
+            elif forced:
+                if cap.usable:
+                    backend, reason = explicit, "env override"
+                else:
+                    backend, reason = "gather_bucket", cap.reason
+            elif cap.reason in _UNAVAILABLE_TRITON_REASONS:
+                backend, reason = "gather_bucket", cap.reason
+            else:
+                backend, reason = "gather", "CUDA tuning policy"
+        _CUDA_BACKEND_CACHE[key] = backend, reason
+    backend, reason = _CUDA_BACKEND_CACHE[key]
+    if log_selection:
+        log_cuda_path(logger, "FlashVSR CUDA sparse attention: %s (%s)", backend, reason)
+    return backend, not forced
 
 
 def sparse_attention(q, k, v, mask):

@@ -305,8 +305,17 @@ def test_span_onnx_cuda_ep_rule_excludes_pulse_and_respects_availability(monkeyp
 
 
 def test_fixed_tile_compile_default_off_and_guarded_opt_in(monkeypatch):
+    from localsr.core import triton_runtime
+
     l4 = _gpu((8, 9), free_gib=20.0)
     t4 = _gpu((7, 5), free_gib=14.0)
+    # The policy test simulates a usable CUDA compile runtime as well as device info.
+    _mock_nvidia_cuda(monkeypatch, (8, 9))
+    monkeypatch.setattr(triton_runtime, "installed_triton_version", lambda: "3.7.1")
+    monkeypatch.setattr(triton_runtime, "find_c_compiler", lambda **_kw: "/usr/bin/cc")
+    from torch.utils import _triton
+
+    monkeypatch.setattr(_triton, "has_triton", lambda: True)
 
     # PyTorch 2.15: eager beats compile on Real-ESRGAN -> default OFF.
     assert select_cuda_compile_mode("ESRGAN", info=l4, fixed_shape=True, expected_calls=32) is None
@@ -323,7 +332,7 @@ def test_fixed_tile_compile_default_off_and_guarded_opt_in(monkeypatch):
 
     # Clean fallback when torch.compile raises.
     module = torch.nn.Conv2d(3, 3, 3, padding=1)
-    with patch.object(torch, "compile", side_effect=RuntimeError("triton missing")):
+    with patch.object(torch, "compile", side_effect=RuntimeError("triton missing")) as compiler:
         compiled, used = safe_compile_fixed_tile(
             module,
             info=l4,
@@ -333,6 +342,7 @@ def test_fixed_tile_compile_default_off_and_guarded_opt_in(monkeypatch):
         )
     assert compiled is module
     assert used is False
+    compiler.assert_called_once()
 
 
 def test_master_switch_disables_all_cuda_tuning(monkeypatch):
