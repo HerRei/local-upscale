@@ -807,6 +807,8 @@ export interface UiSettings {
   jpeg_quality: number;
   device_id: string;
   automatic_device?: boolean;
+  /** Host-owned marker for the saved hardware default migration. */
+  automatic_device_migrated?: boolean;
   tile_size: number;
   halo: number;
   precision: string;

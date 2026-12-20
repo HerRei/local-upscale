@@ -101,22 +101,165 @@ fn a_new_installation_starts_on_the_gpu_and_ranks_directml_adapters() {
 }
 
 #[test]
+fn automatic_hardware_starts_as_the_default_and_survives_an_early_settings_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let first = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    assert!(lock(&first.settings).unwrap().automatic_device);
+    // Setup or another settings write may run before the first hardware report.
+    first.persist_settings().unwrap();
+    let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let mut early_settings = lock(&restarted.settings).unwrap().clone();
+    report_automatic_hardware(&restarted, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+
+    // A save from a window that still has the pre-detection settings preserves the migration.
+    early_settings.jpeg_quality = 92;
+    crate::commands::save_settings_checked(&restarted, early_settings).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+    assert_eq!(saved.jpeg_quality, 92);
+}
+
+fn report_automatic_hardware(state: &Arc<AppState>, choice: &str, supported: bool) {
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: PROTOCOL_VERSION,
+        minimum_protocol_version: PROTOCOL_VERSION,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: if supported {
+            vec!["automatic_device".into()]
+        } else {
+            vec![]
+        },
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    let capabilities = CapabilityInfo {
+        devices: ["cpu", "directml:0", "directml:1"]
+            .into_iter()
+            .map(|id| DeviceInfo {
+                id: id.into(),
+                ..DeviceInfo::default()
+            })
+            .collect(),
+        device_choice: Some(crate::types::DeviceChoice {
+            device_id: choice.into(),
+            code: if choice == "cpu" {
+                "cpu_faster"
+            } else {
+                "picked"
+            }
+            .into(),
+            slower_name: None,
+        }),
+        ..CapabilityInfo::default()
+    };
+    apply_worker_envelope(state, &envelope("capabilities_info", json!(capabilities))).unwrap();
+}
+
+#[test]
+fn automatic_hardware_migrates_only_the_saved_default_once() {
+    for (choice, saved_device) in [
+        ("directml:0", "directml:0"),
+        ("directml:0", "cpu"),
+        ("directml:0", "directml:1"),
+        ("cpu", "cpu"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(directory.path());
+        let initial = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        {
+            let mut settings = lock(&initial.settings).unwrap();
+            settings.device_id = saved_device.into();
+            settings.automatic_device = false;
+        }
+        initial.persist_settings().unwrap();
+        // Settings from the previous release contain neither automatic field.
+        let mut legacy: Value =
+            serde_json::from_slice(&std::fs::read(&paths.settings).unwrap()).unwrap();
+        legacy["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("automatic_device_migrated");
+        std::fs::write(&paths.settings, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        report_automatic_hardware(&state, choice, false);
+        assert!(!lock(&state.settings).unwrap().automatic_device);
+        assert!(!lock(&state.settings).unwrap().automatic_device_migrated);
+        report_automatic_hardware(&state, choice, true);
+        let saved = crate::settings::load(&paths).0;
+        assert_eq!(saved.device_id, saved_device);
+        assert_eq!(saved.automatic_device, saved_device == choice);
+        assert!(saved.automatic_device_migrated);
+
+        // Choosing even the GPU that Automatic picked must stay explicit. For the
+        // other-device cases the marker must also survive the first normal save.
+        let mut explicit = lock(&state.settings).unwrap().clone();
+        explicit.device_id = "directml:0".into();
+        explicit.automatic_device = false;
+        crate::commands::save_settings_checked(&state, explicit).unwrap();
+        let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        report_automatic_hardware(&restarted, "directml:0", true);
+        assert_eq!(lock(&restarted.settings).unwrap().device_id, "directml:0");
+        assert!(!lock(&restarted.settings).unwrap().automatic_device);
+        assert!(!crate::settings::load(&paths).0.automatic_device);
+        assert!(crate::settings::load(&paths).0.automatic_device_migrated);
+    }
+}
+
+#[test]
+fn automatic_hardware_returns_when_settings_are_reset() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "directml:1".into();
+        settings.automatic_device = false;
+    }
+    state.persist_settings().unwrap();
+    // Reset the persisted settings to their factory defaults.
+    crate::settings::save(&paths, &crate::types::UiSettings::default(), &[]).unwrap();
+    let reset = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&reset, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert!(saved.automatic_device);
+    assert_eq!(saved.device_id, "directml:0");
+
+    // The application's Recover settings action also resets to factory defaults, with
+    // capabilities already available. Its newly written settings must resolve immediately.
+    std::fs::write(&paths.settings, b"{broken settings").unwrap();
+    crate::updates::recover_update_settings_checked(&reset).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+    assert_eq!(saved.device_id, "directml:0");
+}
+
+#[test]
+fn automatic_hardware_requires_engine_support_on_first_installation() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", false);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(!saved.automatic_device);
+}
+
+#[test]
 fn directml_is_selected_only_on_the_first_installation() {
     let directory = tempfile::tempdir().unwrap();
     let paths = crate::paths::AppPaths::under(directory.path());
     let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
-    let capabilities = CapabilityInfo {
-        devices: vec![DeviceInfo {
-            id: "directml:1".into(),
-            ..DeviceInfo::default()
-        }],
-        ..CapabilityInfo::default()
-    };
-    let report = envelope(
-        "capabilities_info",
-        serde_json::to_value(capabilities).unwrap(),
-    );
-    apply_worker_envelope(&state, &report).unwrap();
+    report_automatic_hardware(&state, "directml:1", true);
     assert_eq!(lock(&state.settings).unwrap().device_id, "directml:1");
     assert_eq!(crate::settings::load(&paths).0.device_id, "directml:1");
     assert!(crate::settings::load(&paths).0.automatic_device);
@@ -128,7 +271,7 @@ fn directml_is_selected_only_on_the_first_installation() {
     }
     state.persist_settings().unwrap();
     let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
-    apply_worker_envelope(&restarted, &report).unwrap();
+    report_automatic_hardware(&restarted, "directml:1", true);
     assert_eq!(lock(&restarted.settings).unwrap().device_id, "cpu");
     assert!(!lock(&restarted.settings).unwrap().automatic_device);
 
@@ -139,7 +282,7 @@ fn directml_is_selected_only_on_the_first_installation() {
     )
     .unwrap();
     let recovered = Arc::new(AppState::from_paths(paths).unwrap());
-    apply_worker_envelope(&recovered, &report).unwrap();
+    report_automatic_hardware(&recovered, "directml:1", true);
     assert_eq!(lock(&recovered.settings).unwrap().device_id, "cpu");
 }
 
@@ -151,7 +294,11 @@ fn an_engine_start_without_the_saved_gpu_keeps_it_saved() {
     let paths = crate::paths::AppPaths::under(directory.path());
     let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
     state.choose_device.store(false, Ordering::SeqCst);
-    lock(&state.settings).unwrap().device_id = "mps".into();
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "mps".into();
+        settings.automatic_device = false;
+    }
     state.persist_settings().unwrap();
     let report = |ids: &[&str]| {
         envelope(

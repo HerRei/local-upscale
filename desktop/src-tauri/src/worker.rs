@@ -3292,33 +3292,8 @@ pub(crate) fn apply_job_envelope(
         }
         "capabilities_info" => {
             let capabilities = serde_json::from_value::<CapabilityInfo>(data.clone())?;
-            // Only a first installation picks the device. A saved device the engine does not
-            // report this time stays saved: an engine start can miss the GPU for a moment (a
-            // full disk, a driver reset), and saving the CPU then kept every later run on
-            // the CPU after the GPU was back. Until it is back, `resolve_device` runs each
-            // job on the CPU and the interface shows the CPU.
-            if state.choose_device.swap(false, Ordering::SeqCst) {
-                let mut settings = lock(&state.settings)?;
-                if settings.device_id == "cpu" {
-                    let automatic = capabilities.devices.iter().any(|device| {
-                        matches!(
-                            device.id.split(':').next(),
-                            Some("directml" | "openvino" | "qnn" | "cuda")
-                        )
-                    });
-                    let replacement = first_run_device_for(&capabilities);
-                    if automatic || replacement.is_some() {
-                        settings.automatic_device = automatic;
-                        if let Some(replacement) = replacement {
-                            settings.device_id = replacement;
-                        }
-                        drop(settings);
-                        if let Err(error) = state.persist_settings() {
-                            eprintln!("Could not save the selected device: {error}");
-                        }
-                    }
-                }
-            }
+            let _io = lock(&state.settings_io)?;
+            adopt_automatic_hardware(state, &capabilities)?;
             state.programs.grant_reported(&capabilities.media);
             *lock(&state.capabilities)? = capabilities;
         }
@@ -5925,6 +5900,65 @@ fn looks_like_video_container(path: &Path) -> bool {
         return true;
     }
     false
+}
+
+/// Resolve fresh defaults and adopt a pre-Automatic saved default once. A missing saved
+/// GPU stays saved, so a temporary driver failure cannot change the user's choice.
+/// The caller holds settings_io through publishing the capability report.
+fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> AppResult<()> {
+    let supported = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == "automatic_device"));
+    let choose_device = state.choose_device.swap(false, Ordering::SeqCst);
+    let mut settings = lock(&state.settings)?;
+    let previous = (
+        settings.device_id.clone(),
+        settings.automatic_device,
+        settings.automatic_device_migrated,
+    );
+    resolve_automatic_hardware(&mut settings, capabilities, supported, choose_device);
+    let changed = previous.0 != settings.device_id
+        || previous.1 != settings.automatic_device
+        || previous.2 != settings.automatic_device_migrated;
+    drop(settings);
+    if changed {
+        if let Err(error) = state.write_settings() {
+            let mut settings = lock(&state.settings)?;
+            (
+                settings.device_id,
+                settings.automatic_device,
+                settings.automatic_device_migrated,
+            ) = previous;
+            eprintln!("Could not save the selected device: {error}");
+        }
+    }
+    Ok(())
+}
+
+/// Also used when a settings recovery restores factory defaults with known hardware.
+pub(crate) fn resolve_automatic_hardware(
+    settings: &mut crate::types::UiSettings,
+    capabilities: &CapabilityInfo,
+    supported: bool,
+    choose_device: bool,
+) {
+    let default_device = first_run_device_for(capabilities).unwrap_or_else(|| "cpu".into());
+    // CPU is the placeholder in fresh factory defaults, including defaults saved before
+    // hardware detection. The legacy engine-install flow also selected an available GPU.
+    let pending_default = settings.automatic_device && !settings.automatic_device_migrated;
+    let engine_switch = choose_device
+        && (settings.automatic_device || !supported && !settings.automatic_device_migrated);
+    if settings.device_id == "cpu" && (pending_default || engine_switch) {
+        settings.device_id.clone_from(&default_device);
+    }
+    if !settings.automatic_device_migrated {
+        if supported {
+            settings.automatic_device |= settings.device_id == default_device;
+            settings.automatic_device_migrated = true;
+        } else {
+            settings.automatic_device = false;
+        }
+    }
 }
 
 /// Choose the first-run device, honouring C24 `device_choice` when the engine reports it.
