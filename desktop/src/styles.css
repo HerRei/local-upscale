@@ -4701,10 +4701,15 @@ select {
   text-underline-offset: 2px;
 }
 .sheet-action-error {
-  padding: var(--space-3) var(--space-6) 0;
+  flex: none;
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--divider);
+  background: var(--recess);
 }
 .settings-panel .sheet-action-error {
   padding: 0 0 var(--space-4);
+  border-bottom: 0;
+  background: transparent;
 }
 .status-actions {
   display: flex;
@@ -6445,19 +6450,18 @@ select {
 }
 .sheet {
   width: min(1080px, calc(100vw - 40px));
+  max-width: calc(100vw - 40px);
   height: min(700px, calc(100vh - 48px));
-  display: grid;
-  grid-template-rows: 56px minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--surface-border);
   border-radius: var(--radius-surface);
   background: var(--dialog-bg);
   box-shadow: 0 24px 80px var(--shadow-modal);
 }
-.sheet:has(> .library-downloads) {
-  grid-template-rows: 56px auto minmax(0, 1fr);
-}
 .library-downloads {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -6561,6 +6565,9 @@ select {
   background: var(--danger-pill-bg);
 }
 .sheet-head {
+  flex: none;
+  min-height: 56px;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-5);
@@ -6595,8 +6602,10 @@ select {
   color: var(--text);
 }
 .sheet-body {
+  flex: 1 1 0;
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr) 344px;
+  grid-template-columns: clamp(184px, 19%, 216px) minmax(0, 1fr) clamp(316px, 32%, 344px);
+  min-width: 0;
   min-height: 0;
 }
 .rail {
@@ -6954,6 +6963,20 @@ select {
   color: var(--secondary);
   font-size: var(--text-md);
   line-height: 1.5;
+}
+.own-file + .own-file {
+  border-top: 1px solid var(--row-divider);
+}
+.own-file .name {
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: 500;
+}
+.own-file .role {
+  margin: var(--space-1) 0 var(--space-4);
+  color: var(--secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 .own-file p {
   margin: 0 0 var(--space-5);
@@ -7956,6 +7979,7 @@ label.setting-label {
   z-index: 90;
 }
 .settings-sheet {
+  display: grid;
   width: min(calc(720px * var(--ui-scale)), calc(100vw - 48px));
   max-width: min(calc(720px * var(--ui-scale)), calc(100vw - 48px));
   height: min(calc(560px * var(--ui-scale)), calc(100vh - 48px));

@@ -2529,6 +2529,7 @@
                 <span class="pill">{model.license_name}</span>
               </div>
             </div>
+            <span aria-hidden="true"></span>
             <div class="right">
               <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
                   class:downloading={dl.status === 'downloading'}
@@ -2658,6 +2659,7 @@
                 </div>
               {/if}
             </div>
+            <span aria-hidden="true"></span>
             <div class="right">
               <b>{fmtBytes(customEdit.total_size_bytes)}</b>
               <span class:ok={customEdit.installed} class:error={!customEdit.installed}>
