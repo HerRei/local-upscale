@@ -9993,7 +9993,9 @@
       benchmarkSetup = 'starting';
       const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
       await api.startBenchmark(undefined, {
-        model_speeds: modelSpeeds,
+        // v4 always times the model types after the score; a tick cleared under 0.8.0's
+        // earlier checkbox applies to older engines only.
+        model_speeds: benchmarkV4 || modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
       });
       await refresh();

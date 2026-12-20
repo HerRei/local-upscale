@@ -2677,6 +2677,22 @@ describe('LocalSR desktop interface', () => {
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
 
+  it('starts every v4 run with the model types, also after the old tick was cleared', async () => {
+    localStorage.setItem('localsr.benchmark.model-speeds', 'false');
+    const snapshot = readySnapshot();
+    snapshot.engine!.features.push('benchmark_v4');
+    const user = await mountWith(snapshot);
+    await chooseMenuItem('view.performance');
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Run Benchmark' }),
+    );
+    await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
+    expect(api.startBenchmark).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ model_speeds: true }),
+    );
+  });
+
   it('offers a download and an installed-only benchmark when one preset is missing', async () => {
     const snapshot = readySnapshot();
     snapshot.catalog.models.find(
