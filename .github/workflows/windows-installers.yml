@@ -67,6 +67,12 @@ jobs:
       LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
       LSR: C:\lsr
     steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
       - name: Enable Win32 long paths
         run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
 
@@ -484,6 +490,12 @@ jobs:
       TARGET_SUFFIX: Windows-QNN-arm64.exe
       TARGET_SOURCE: Windows-QNN-arm64-source-and-notices.tar.gz
     steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
       - name: Enable Win32 long paths
         run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
 

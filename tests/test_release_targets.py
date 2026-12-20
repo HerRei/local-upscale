@@ -699,3 +699,35 @@ def test_release_builds_take_the_leaderboard_address_from_a_repository_variable(
         assert job.get("env", {}).get("LOCALSR_LEADERBOARD_URL") == (
             "${{ vars.LOCALSR_LEADERBOARD_URL }}"
         ), job_id
+
+
+@pytest.mark.parametrize("name", ["linux-appimages.yml", "windows-installers.yml"])
+def test_attached_release_builds_require_leaderboard_address_before_building(name: str) -> None:
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    for job_id, job in workflow["jobs"].items():
+        if not any("build_tauri_preview.py" in str(step.get("run", "")) for step in job["steps"]):
+            continue
+        # The guard must precede checkout, dependencies and build steps, and
+        # must be skipped for artifact-only runs or when the address is set.
+        guard = job["steps"][0]
+        assert guard.get("if") == (
+            "${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}"
+        ), job_id
+        assert "LOCALSR_LEADERBOARD_URL" in guard["run"]
+        assert guard["run"].splitlines()[-1] == "exit 1"
+
+
+@pytest.mark.parametrize(
+    "step_name",
+    ["Build, verify and smoke-test the AppImage", "Build, verify and smoke-test the CPU .deb"],
+)
+def test_linux_nvidia_redistribution_checks_fail_the_step(step_name: str) -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/linux-appimages.yml").read_text(encoding="utf-8")
+    )
+    step = next(
+        step for step in workflow["jobs"]["appimage"]["steps"] if step.get("name") == step_name
+    )
+    code = step["run"]
+    check = code.index("python scripts/verify_nvidia_redistributables.py")
+    assert "set -o pipefail" in code[:check].splitlines() or step.get("shell") == "bash"
