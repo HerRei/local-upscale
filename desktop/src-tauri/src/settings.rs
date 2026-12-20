@@ -386,6 +386,7 @@ const VIDEO_CONTAINER_070: &str = "video_container_070";
 const VIDEO_CODEC_070: &str = "video_codec_070";
 const CUSTOM_EDIT_FAMILY_070: &str = "family_070";
 const INTERFACE_SCALE_080: &str = "interface_scale_080";
+const EDIT_MAX_DIMENSION_080: &str = "edit_max_dimension_080";
 
 fn v064_accepts_video_pair(container: &str, codec: &str) -> bool {
     let mac = cfg!(target_os = "macos");
@@ -435,6 +436,10 @@ fn write_v070_format_and_edit_shims(value: &mut Value) {
         if ui.get("interface_scale").and_then(Value::as_u64) == Some(150) {
             ui.insert(INTERFACE_SCALE_080.into(), 150u64.into());
             ui.insert("interface_scale".into(), 125u64.into());
+        }
+        if ui.get("edit_max_dimension").and_then(Value::as_u64) == Some(0) {
+            ui.insert(EDIT_MAX_DIMENSION_080.into(), 0u64.into());
+            ui.insert("edit_max_dimension".into(), 512u64.into());
         }
     }
     if let Some(custom) = value
@@ -497,6 +502,9 @@ fn read_v070_format_and_edit_shims(value: &mut Value) {
     if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
         if ui.remove(INTERFACE_SCALE_080).and_then(|v| v.as_u64()) == Some(150) {
             ui.insert("interface_scale".into(), 150u64.into());
+        }
+        if ui.remove(EDIT_MAX_DIMENSION_080).and_then(|v| v.as_u64()) == Some(0) {
+            ui.insert("edit_max_dimension".into(), 0u64.into());
         }
     }
     if let Some(custom) = value
@@ -1791,7 +1799,7 @@ mod precision_tests {
             "video_task",
         );
         check(
-            number("edit_max_dimension").is_none_or(|v| [0, 512, 768, 1024].contains(&v))
+            number("edit_max_dimension").is_none_or(|v| [512, 768, 1024].contains(&v))
                 && within("edit_steps", 0..=60)
                 && within("edit_seed", 0..=i32::MAX as u64)
                 && text("edit_model_id").is_none_or(|v| v.len() <= 64),
@@ -2009,6 +2017,51 @@ mod precision_tests {
         assert_eq!(reloaded.output_format, "webp");
         assert_eq!(reloaded.video_container, "mp4");
         assert_eq!(reloaded.video_codec, "auto");
+    }
+
+    #[test]
+    fn automatic_edit_size_passes_older_settings_rules_on_disk_and_round_trips() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, _) = load(&paths);
+        assert_eq!(settings.edit_max_dimension, 0);
+        save(&paths, &settings, &[]).unwrap();
+
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(refused_by_v064(&written["ui"]), Vec::<String>::new());
+        assert_eq!(written["ui"]["edit_max_dimension"], 512);
+        assert_eq!(written["ui"][EDIT_MAX_DIMENSION_080], 0);
+
+        // Round trip in 0.8.0 keeps Automatic (0).
+        let (loaded, _) = load(&paths);
+        assert_eq!(loaded.edit_max_dimension, 0);
+
+        // If 0.7.4 / 0.6.x re-saves without the unknown 080 key, 0.8.0 keeps what it saved.
+        let mut resaved = written;
+        resaved["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove(EDIT_MAX_DIMENSION_080);
+        resaved["ui"]["edit_max_dimension"] = 512.into();
+        fs::write(&paths.settings, resaved.to_string()).unwrap();
+        assert_eq!(load(&paths).0.edit_max_dimension, 512);
+
+        // An explicit 768 stays 768 on disk, writes no 080 key, and round-trips as 768.
+        let explicit = UiSettings {
+            edit_max_dimension: 768,
+            ..UiSettings::default()
+        };
+        save(&paths, &explicit, &[]).unwrap();
+        let written_explicit: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(
+            refused_by_v064(&written_explicit["ui"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(written_explicit["ui"]["edit_max_dimension"], 768);
+        assert!(written_explicit["ui"].get(EDIT_MAX_DIMENSION_080).is_none());
+        assert_eq!(load(&paths).0.edit_max_dimension, 768);
     }
 }
 
