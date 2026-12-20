@@ -2726,7 +2726,8 @@
       >
         {#each comparisonViews as option (option.id)}
           {@const optionDisabled =
-            Boolean(viewSwitchDisabledReason) || (slowResult && !sectionHasClip && option.id !== 'enhanced')}
+            Boolean(viewSwitchDisabledReason) ||
+            (slowResult && !sectionHasClip && option.id !== 'enhanced')}
           <button
             type="button"
             role="radio"
@@ -3407,11 +3408,7 @@
         {@render patchView()}
       {/if}
       {#if sectionPressed && sectionRange}
-        <SectionBar
-          range={sectionRange}
-          phase={sectionState}
-          onClose={closeSectionByUser}
-        />
+        <SectionBar range={sectionRange} phase={sectionState} onClose={closeSectionByUser} />
       {/if}
       {@render viewSwitch()}
       {#each marks as { side, mark } (side)}

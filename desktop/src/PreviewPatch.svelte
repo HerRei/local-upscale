@@ -875,11 +875,7 @@
           </span>
         </button>
         <span class="patch-handle-sep" aria-hidden="true"></span>
-        <div
-          class="patch-view-switch"
-          role="radiogroup"
-          aria-label={$t('viewer.patch.toggleAria')}
-        >
+        <div class="patch-view-switch" role="radiogroup" aria-label={$t('viewer.patch.toggleAria')}>
           <button
             type="button"
             role="radio"

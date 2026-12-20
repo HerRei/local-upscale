@@ -819,10 +819,8 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     resetPatchKeysHint();
   });
   afterEach(() => wide(1024));
-  const originalRadio = () =>
-    screen.getByRole('radio', { name: 'Original' }) as HTMLButtonElement;
-  const resultRadio = () =>
-    screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement;
+  const originalRadio = () => screen.getByRole('radio', { name: 'Original' }) as HTMLButtonElement;
+  const resultRadio = () => screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement;
   const label = () =>
     resultRadio().getAttribute('aria-checked') === 'true' ? 'Result' : 'Original';
 
@@ -853,7 +851,9 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
   it('under 1100 px no key cap is shown and Space still toggles', async () => {
     wide(1024);
     renderPatch();
-    expect(screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' }).querySelector('kbd')).toBeNull();
+    expect(
+      screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' }).querySelector('kbd'),
+    ).toBeNull();
     await fireEvent.keyDown(window, { key: ' ' });
     expect(label()).toBe('Original');
   });

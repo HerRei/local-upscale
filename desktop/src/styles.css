@@ -8486,11 +8486,12 @@ label.setting-label {
   gap: 1px;
 }
 .patch-view-btn {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   min-height: 22px;
-  padding: 0 7px;
-  border: 0;
+  padding: 0 6px;
+  border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
   color: var(--secondary);
@@ -8509,8 +8510,8 @@ label.setting-label {
 }
 .patch-view-btn[aria-checked='true'] {
   background: var(--recess);
+  border-color: var(--accent-line);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 .patch-side-group {
   display: inline-flex;
