@@ -262,12 +262,15 @@ def release_package_violations(name: str, workflow: str, gates: dict[str, str]) 
     if attach_job is not None:
         attach_if = re.search(r"(?m)^    if:\s*(.+)$", attach_job.group(1))
         if attach_if is not None:
-            condition = attach_if.group(1)
-            has_positive_success = bool(re.search(r"(?<![!\w])success\(\s*\)", condition))
-            has_bypass = bool(
-                re.search(r"(?i)(?:!\s*success|cancelled|always|failure)\s*\(", condition)
+            condition = attach_if.group(1).strip().removeprefix("${{").removesuffix("}}").strip()
+            # Require success() itself as a conjunct in a simple attach condition.
+            has_required_success = bool(
+                re.search(r"^success\(\s*\)\s*(?:&&|$)|&&\s*success\(\s*\)$", condition)
             )
-            if not has_positive_success or has_bypass:
+            has_bypass = bool(
+                re.search(r"(?i)\|\||(?:!\s*success|cancelled|always|failure)\s*\(", condition)
+            )
+            if not has_required_success or has_bypass:
                 violations.append(
                     f"{name} attach job must require success() rather than bypassing prerequisites"
                 )

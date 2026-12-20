@@ -126,9 +126,12 @@ def test_golden_cpu_output_of_the_heavy_workload(tmp_path):
 
 
 def test_golden_output_of_the_cleanup_step():
-    output = benchmark_v4.cleanup_pass(spec.scene_tensor(spec.CLEANUP_SCENE))
+    scene = spec.CLEANUP_SCENE
+    output = benchmark_v4.cleanup_pass(spec.scene_tensor(scene))
     pixels = np.clip(np.rint(output.numpy() * 255.0), 0, 255).astype(np.uint8)
-    delta = benchmark_v4.golden_delta(pixels, spec.workloads()["cleanup"]["golden"])
+    delta = benchmark_v4.golden_delta(
+        pixels, spec.workloads()["cleanup"]["golden"], (3, scene.height, scene.width)
+    )
     assert delta <= spec.GOLDEN_TOLERANCE
 
 
@@ -179,7 +182,7 @@ output = engine.process_frame(
 )
 engine.release_model(str(path))
 golden = spec.workloads()["workloads"][spec.WORKLOAD_IDS[part]]["golden_s2"]
-print(benchmark_v4.golden_delta(output, golden))
+print(benchmark_v4.golden_delta(output, golden, (3, scene.height * 4, scene.width * 4)))
 """
 
 

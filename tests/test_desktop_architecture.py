@@ -371,3 +371,21 @@ def test_rejects_attach_without_success_or_upload_before_upgrade_verification() 
     )
     violations = architecture.release_package_violations("w.yml", upload_before_upgrade, gates)
     assert any("uploads artifacts before" in violation for violation in violations)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "success() || inputs.release_tag != ''",
+        "inputs.release_tag != '' || success()",
+        "success() && inputs.release_tag != '' || true",
+        "success() == false",
+        "!(success() && inputs.release_tag != '')",
+    ],
+)
+def test_rejects_optional_release_attach_success(condition: str) -> None:
+    workflow = RELEASE_WORKFLOW.replace(
+        "  attach:\n", f"  attach:\n    needs: build\n    if: ${{{{ {condition} }}}}\n"
+    )
+    violations = architecture.release_package_violations("w.yml", workflow, {})
+    assert any("success()" in violation for violation in violations)
