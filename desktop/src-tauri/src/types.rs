@@ -2493,11 +2493,11 @@ fn windows_arm64_emulated() -> bool {
     }
 
     let native_machine = unsafe {
-        let kernel32 = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+        let kernel32 = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
         if kernel32.is_null() {
             None
         } else {
-            let proc = GetProcAddress(kernel32, b"IsWow64Process2\0".as_ptr());
+            let proc = GetProcAddress(kernel32, c"IsWow64Process2".as_ptr().cast());
             if proc.is_null() {
                 None
             } else {
