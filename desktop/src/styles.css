@@ -6587,7 +6587,7 @@ select {
 .sheet-body {
   flex: 1 1 0;
   display: grid;
-  grid-template-columns: clamp(184px, 19%, 216px) minmax(0, 1fr) clamp(316px, 32%, 344px);
+  grid-template-columns: clamp(180px, 18.5%, 216px) minmax(0, 1fr) clamp(328px, 33%, 344px);
   min-width: 0;
   min-height: 0;
 }
@@ -7116,6 +7116,12 @@ select {
 .kv dd.source-value .link-button {
   display: inline;
   text-align: right;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.kv dd.source-value .source-link {
+  display: inline-block;
+  white-space: nowrap;
 }
 .fit {
   display: flex;
@@ -8979,9 +8985,10 @@ label.setting-label {
 }
 .size-box-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: 2px var(--space-3);
   min-width: 0;
 }
 .size-box-title {
@@ -9023,9 +9030,10 @@ label.setting-label {
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
-  max-width: 55%;
+  max-width: 100%;
+  margin-left: auto;
   text-align: right;
 }
 .size-inline-meta {

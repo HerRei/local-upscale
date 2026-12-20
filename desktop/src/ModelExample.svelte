@@ -259,6 +259,7 @@
           aria-checked={shown === segment.id}
           class:active={shown === segment.id}
           tabindex={shown === segment.id ? 0 : -1}
+          title={segment.label}
           on:keydown={(event) =>
             arrows(
               event,
