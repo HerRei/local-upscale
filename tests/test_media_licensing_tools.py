@@ -925,3 +925,72 @@ def test_l1_intel_notices_and_xpu_withholding_wording():
     xpu_plat = platforms_doc.split("**Intel XPU on Linux**", 1)[1].split("- **Windows ARM64", 1)[0]
     assert "indemnify Intel" not in xpu_plat
     assert "oneAPI" in xpu_plat
+
+
+def test_l2_worker_spec_keeps_torch_third_party_licences_and_source_bundle_collects_them(
+    tmp_path: Path,
+):
+    import importlib.metadata  # noqa: PLC0415
+
+    import dist_info_licenses  # noqa: PLC0415
+
+    spec_text = (ROOT / "packaging/tauri_worker.spec").read_text(encoding="utf-8")
+    assert 'if "/licenses/third_party" in normalized_dst' not in spec_text
+    assert 'if "/licenses/third_party" in dest_name' not in spec_text
+    assert "dist_info_licenses.flatten_dist_info_license_entries" in spec_text
+
+    # Test against both the real installed torch wheel's license files (if present) and
+    # synthetic deeply nested torch 2.15 third-party license paths.
+    torch_dist = importlib.metadata.distribution("torch")
+    torch_root = Path(torch_dist._path)
+    real_entries = [
+        (
+            f"{torch_root.name}/{path.relative_to(torch_root).as_posix()}",
+            str(path),
+            "DATA",
+        )
+        for path in sorted(torch_root.rglob("*"))
+        if path.is_file() and "licenses" in path.relative_to(torch_root).parts
+    ]
+    assert len(real_entries) >= 50, f"expected ~60 torch license files, got {len(real_entries)}"
+
+    synthetic_deep = [
+        (
+            "torch-2.15.0.dist-info/licenses/third_party/kineto/libkineto/third_party/"
+            "dynolog/third_party/civetweb/LICENSE.md",
+            "/src/civetweb",
+            "DATA",
+        ),
+        (
+            "torch-2.15.0.dist-info/licenses/third_party/cudnn_frontend/python/cudnn/"
+            "moe_ep/_megamoe_backend/cutedsl_src/LICENSE.Apache-2.0",
+            "/src/cutedsl",
+            "DATA",
+        ),
+    ]
+    all_entries = real_entries + synthetic_deep
+    remapped = dist_info_licenses.flatten_dist_info_license_entries(all_entries)
+    assert len(remapped) == len(all_entries)
+    dests = [dest for dest, _src, _kind in remapped]
+    assert len({d.lower() for d in dests}) == len(all_entries), (
+        "flattened license paths must be case-insensitively unique"
+    )
+    for dest in dests:
+        assert len(dest) <= 105, f"path too long for Win32 MAX_PATH safety: {dest!r}"
+        assert dest.startswith(f"{torch_root.name}/licenses/") or dest.startswith(
+            "torch-2.15.0.dist-info/licenses/"
+        )
+
+    # Materialize into a synthetic frozen worker tree and confirm build_source_bundle collects all.
+    inventory = tmp_path / "engine"
+    for dest, src, _kind in remapped:
+        _touch(inventory / "_internal" / dest, f"license text for {src}")
+    output = tmp_path / "bundle"
+    report = build_source_bundle.build(_bundle_arguments(inventory, output))
+    assert report["components"]["python-distribution-licenses"] == len(all_entries)
+    collected = sorted(
+        p.relative_to(output / "licenses").as_posix()
+        for p in (output / "licenses").rglob("*")
+        if p.is_file()
+    )
+    assert len(collected) == len(all_entries)

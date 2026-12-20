@@ -184,7 +184,10 @@ def collect_licenses(tree: Path, destination: Path) -> list[str]:
         if not dist_info.is_dir():
             continue
         for candidate in sorted(dist_info.rglob("*")):
-            if candidate.is_file() and LICENSE_NAMES.match(candidate.name):
+            if not candidate.is_file():
+                continue
+            rel_parts = candidate.relative_to(dist_info).parts
+            if LICENSE_NAMES.match(candidate.name) or "licenses" in rel_parts:
                 target = destination / dist_info.name / candidate.relative_to(dist_info)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(candidate, target)
