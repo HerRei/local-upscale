@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 import sys
 import tarfile
 import zipfile
@@ -15,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import backend_wheelhouse
 from prepare_engine_payload import prepare
 from release_targets import ROOT, targets, validate_manifest
+
+from localsr.core import video_engines
 
 
 def test_engine_payload_streams_bounded_parts_with_exact_contents(tmp_path: Path):
@@ -100,6 +103,23 @@ def test_installed_cpu_probe_rejects_gpu_runtime_identity(flavor: str, monkeypat
     monkeypatch.setattr(torch.version, "hip", "7.2" if flavor == "rocm7.2" else None)
     with pytest.raises(RuntimeError, match="CPU artifact contains a GPU"):
         probe("CPU")
+
+
+@pytest.mark.parametrize(
+    "lock_path", sorted((ROOT / "requirements/locks").glob("*.txt")), ids=lambda path: path.stem
+)
+def test_backend_locks_satisfy_kandinsky_vsr_runtime(lock_path, monkeypatch):
+    # Exercise the actual runtime version gate against each lock's metadata.
+    # CUDA/ROCm can run KVSR; the other locks share the Diffusers runtime.
+    versions = dict(re.findall(r"^(torch|diffusers|gguf)==([^\s;]+)", lock_path.read_text(), re.M))
+
+    def locked_version(package):
+        if package not in versions:
+            raise video_engines.PackageNotFoundError(package)
+        return versions[package]
+
+    monkeypatch.setattr(video_engines, "version", locked_version)
+    assert video_engines.kandinsky_vsr_runtime_issue() is None, versions
 
 
 def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
