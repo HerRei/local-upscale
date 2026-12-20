@@ -2686,11 +2686,7 @@ class ImageManager:
                 fplane = _resize_float32_plane(fplane, (target_w, target_h))
             rgb[:, :, ch] = fplane
 
-        if (
-            fits_value_range is not None
-            and fits_header is not None
-            and fits_header.bitpix in (-32, -64)
-        ):
+        if fits_value_range is not None:
             offset, span = fits_value_range
             if offset != 0.0 or span != 1.0:
                 rgb = rgb * np.float32(span) + np.float32(offset)
