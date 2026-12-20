@@ -957,7 +957,12 @@ export function pendingDownloads(
       const id = primary.model_id;
       if (!(id in left)) {
         const primaryBytes = Math.max(0, stage.sizeBytes - detectorBytes);
-        left[id] = Math.max(0, primaryBytes - Math.max(0, kept[id] ?? 0));
+        // Host kept bytes count complete bundle files plus the partial; stage.sizeBytes
+        // uses missing_size_bytes which already excludes complete files.
+        const alreadyInstalled =
+          'total_size_bytes' in primary ? Math.max(0, primary.total_size_bytes - primaryBytes) : 0;
+        const partialKept = Math.max(0, Math.max(0, kept[id] ?? 0) - alreadyInstalled);
+        left[id] = Math.max(0, primaryBytes - partialKept);
         added = true;
       }
     }
