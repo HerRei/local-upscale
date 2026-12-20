@@ -7,7 +7,7 @@ import {
   rankFixesForHardware,
   rankUpscalersForHardware,
 } from './hardwarePreset';
-import { formatList, formatNumber, translate, type Translator } from './i18n';
+import { formatNumber, translate, type Translator } from './i18n';
 import { modelVariantLabel } from './modelCopy';
 import { displayName, type Fit } from './plan';
 import type {
@@ -50,8 +50,6 @@ export interface SizeLine {
   /** Which kind of model, so the caller can look up its time. */
   kind: 'image' | 'video' | 'edit' | 'reflection' | 'photo_bundle';
 }
-
-const GIB = 1024 ** 3;
 
 /** Count unique destination files once, excluding files already verified on disk (SPEC §5/§12). */
 export function computeMissingBundleBytes(
@@ -153,61 +151,19 @@ export function formatFactMemory(
   return parts.join(' · ');
 }
 
-function hardwareFitsPhrase(
-  line: Pick<SizeLine, 'min_vram_gb' | 'min_unified_memory_gb'>,
-  tr: Translator,
-): string {
-  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
-  const parts: string[] = [];
-  if (line.min_vram_gb > 0) {
-    parts.push(tr('modelSizes.hardwareFits.gpu', { gb: fmtInt(line.min_vram_gb) }));
-  }
-  if (line.min_unified_memory_gb > 0) {
-    parts.push(tr('modelSizes.hardwareFits.mac', { gb: fmtInt(line.min_unified_memory_gb) }));
-  }
-  return formatList(parts);
-}
-
-function streamingClause(
-  line: Pick<SizeLine, 'min_vram_gb' | 'peak_vram_bytes'>,
-  tr: Translator,
-): string {
-  if (!line.min_vram_gb || !line.peak_vram_bytes) return '';
-  const residentGb = Math.round(line.peak_vram_bytes / GIB);
-  return residentGb > line.min_vram_gb
-    ? tr('modelSizes.streamingClause', { gb: formatNumber(residentGb, { useGrouping: false }) })
-    : '';
-}
-
-/** Short quality and hardware summary shown under the active quantisation box. */
+/** Short plain-word summary shown under the active quantisation box (without repeating memory numbers). */
 export function quantBlurb(
-  line: Pick<
-    SizeLine,
-    | 'kind'
-    | 'tag'
-    | 'variant'
-    | 'rawVariant'
-    | 'min_vram_gb'
-    | 'min_unified_memory_gb'
-    | 'peak_vram_bytes'
-  >,
+  line: Pick<SizeLine, 'kind' | 'tag' | 'variant' | 'rawVariant'>,
   tr: Translator = translate,
 ): string {
   const rawTag = line.tag.toLowerCase();
   const combined = `${rawTag} ${line.rawVariant ?? line.variant}`.toLowerCase();
-  const hardware = hardwareFitsPhrase(line, tr);
-  const streaming = streamingClause(line, tr);
   if (line.kind === 'photo_bundle') {
     if (/\bq8\b|q8_/.test(rawTag)) {
-      return hardware
-        ? tr('modelSizes.blurb.photoQ8Hardware', { hardware, streaming })
-        : tr('modelSizes.blurb.photoQ8');
+      return tr('modelSizes.blurb.photoQ8');
     }
     if (/bf16|fp16/.test(rawTag)) {
-      const precision = /fp16/.test(rawTag) ? 'FP16' : 'BF16';
-      return hardware
-        ? tr('modelSizes.blurb.photo16Hardware', { precision, hardware, streaming })
-        : tr('modelSizes.blurb.photo16', { precision });
+      return tr('modelSizes.blurb.photo16');
     }
   }
   if (line.kind === 'edit' || line.kind === 'reflection') {
@@ -215,9 +171,7 @@ export function quantBlurb(
       return tr('modelSizes.blurb.editQ2Mix');
     }
     if (/\bq2\b|q2_/.test(rawTag)) {
-      return hardware
-        ? tr('modelSizes.blurb.editQ2Hardware', { hardware })
-        : tr('modelSizes.blurb.editQ2');
+      return tr('modelSizes.blurb.editQ2');
     }
     if (/\bq3\b|q3_/.test(rawTag)) {
       return tr('modelSizes.blurb.editQ3');

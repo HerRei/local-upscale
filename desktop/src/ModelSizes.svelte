@@ -39,6 +39,15 @@
   const isBlocked = (line: SizeLine): boolean =>
     line.fit === 'too_heavy' || line.fit === 'unavailable';
 
+  /** True when a blocked tag repeats a GB minimum already stated in `line.need` (and isn't about free memory). */
+  function repeatsNeedMemory(need: string, reason: string): boolean {
+    if (!need || !reason) return false;
+    if (/\b(?:free|frei|available|verfügbar)\b/i.test(reason)) return false;
+    const needNums = new Set([...need.matchAll(/(\d+)\s*GB/gi)].map((m) => m[1]));
+    if (needNums.size === 0) return false;
+    return [...reason.matchAll(/(\d+)\s*GB/gi)].some((m) => needNums.has(m[1]));
+  }
+
   $: allBlocked = lines.length > 0 && lines.every(isBlocked);
   $: validRecommendedId =
     recommendedId && lines.some((line) => line.model_id === recommendedId && !isBlocked(line))
@@ -63,16 +72,26 @@
     return fmtBytes(line.download);
   };
 
-  // The right end of a box is the blocked/fit reason when not `runs`, else the time. Computed here,
-  // not in the template, so a time that arrives later redraws the box.
+  // When a size cannot run on this computer and is not installed, show the status on the top right
+  // instead of the download size (avoiding duplicate memory numbers when `line.need` states the same).
+  // Otherwise, the right end of the meta row holds the fit note or the time estimate.
   $: items = lines.map((line) => {
     const blocked = isBlocked(line);
-    const fit = blocked ? line.blockedReason || fitText[line.fit] : fitText[line.fit];
-    const end = fit ? { text: fit, spoken: fit.toLowerCase() } : timeOf(line);
+    const rawFit = blocked ? line.blockedReason || fitText[line.fit] : fitText[line.fit];
+    const fit =
+      blocked && rawFit && repeatsNeedMemory(line.need, rawFit)
+        ? $t('modelSizes.fit.notEnoughMemory')
+        : rawFit;
+    const statusOnRight = Boolean(blocked && !line.installed && fit);
+    const transfer = statusOnRight ? fit! : transferText(line);
+    const end = statusOnRight
+      ? undefined
+      : fit
+        ? { text: fit, spoken: fit.toLowerCase() }
+        : timeOf(line);
     const blurb = quantBlurb(line, $t);
     const recommended = Boolean(validRecommendedId && line.model_id === validRecommendedId);
     const userChoice = Boolean(showingUserChoice && line.model_id === current);
-    const transfer = transferText(line);
     const name = [
       line.variant,
       line.tag,
@@ -92,6 +111,7 @@
       line,
       end,
       note: Boolean(fit),
+      statusOnRight,
       blocked,
       recommended,
       userChoice,
@@ -141,7 +161,7 @@
     </span>
   </div>
   <ul bind:this={listEl} class="size-boxes" role="list" aria-labelledby="sizes-heading">
-    {#each items as { line, end, note, blocked, recommended, userChoice, transfer, blurb, name } (line.model_id)}
+    {#each items as { line, end, note, statusOnRight, blocked, recommended, userChoice, transfer, blurb, name } (line.model_id)}
       {@const active = line.model_id === current}
       <li>
         <button
@@ -157,10 +177,15 @@
             <span class="size-box-title">
               <i aria-hidden="true" class:on={active}></i>
               <span class="size-variant">{line.variant}</span>
-              <span class="size-tag">{line.tag}</span>
+              <span class="size-tag" title={line.tag}>{line.tag}</span>
             </span>
             <span class="size-box-right">
-              <span class="size-download">{transfer}</span>
+              <span
+                class={statusOnRight ? 'size-status note' : 'size-download'}
+                title={statusOnRight ? transfer : undefined}
+              >
+                {transfer}
+              </span>
             </span>
           </span>
           {#if recommended}
