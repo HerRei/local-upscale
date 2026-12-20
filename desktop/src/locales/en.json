@@ -3944,6 +3944,8 @@
   "worker.detail.automaticCpuNpuCompilerMissing": "{{model}} runs on the CPU because the compiler for {{device}} is not installed.",
   "worker.detail.automaticCpuParity": "{{model}} runs on the CPU because {{device}} gives different results.",
   "worker.detail.automaticCpuPreflight": "{{model}} runs on the CPU because a test run on {{device}} crashed.",
+  "worker.detail.automaticCpuPrepareBusy": "{{model}} runs on the CPU because {{device}} is still preparing an earlier model.",
+  "worker.detail.automaticCpuPrepareTimeout": "{{model}} runs on the CPU because {{device}} did not finish preparing it within five minutes.",
   "worker.detail.automaticCpuSlower": "{{model}} runs on the CPU because {{device}} was slower ({{gpu}} ms against {{cpu}} ms per tile).",
   "worker.detail.automaticCpuTileTimeout": "{{model}} runs on the CPU because {{device}} stopped responding during inference earlier.",
   "worker.detail.automaticCpuTimeout": "{{model}} runs on the CPU because {{device}} did not finish a test run within five minutes.",

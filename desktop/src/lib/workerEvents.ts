@@ -79,6 +79,17 @@ const AUTOMATIC_CPU_FALLBACKS: readonly AutomaticCpuFallbackPattern[] = [
     params: (m, model) => ({ model, device: m[2] }),
   },
   {
+    pattern: /^(.+?) runs on the CPU because (.+) is still preparing an earlier model\.$/,
+    key: 'worker.detail.automaticCpuPrepareBusy',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+  {
+    pattern:
+      /^(.+?) runs on the CPU because (.+) did not finish preparing it within five minutes\.$/,
+    key: 'worker.detail.automaticCpuPrepareTimeout',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+  {
     pattern: /^(.+?) runs on the CPU because the compiler for (.+) is not installed\.$/,
     key: 'worker.detail.automaticCpuNpuCompilerMissing',
     params: (m, model) => ({ model, device: m[2] }),

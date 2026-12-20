@@ -3944,6 +3944,8 @@
   "worker.detail.automaticCpuNpuCompilerMissing": "Running job status when the automatically selected NPU device lacks its compiler and fell back to the CPU.",
   "worker.detail.automaticCpuParity": "Running job status when the automatically selected device did not pass the model output comparison with the CPU.",
   "worker.detail.automaticCpuPreflight": "Running job status when the automatically selected device crashed during a preflight test run and fell back to the CPU.",
+  "worker.detail.automaticCpuPrepareBusy": "Running job status when the automatically selected device is still preparing an earlier model and the current job falls back to the CPU.",
+  "worker.detail.automaticCpuPrepareTimeout": "Running job status when the automatically selected device did not finish preparing the model within five minutes and fell back to the CPU.",
   "worker.detail.automaticCpuSlower": "Running job status when the automatically selected device measured slower than the CPU on one tile; gpu and cpu are milliseconds.",
   "worker.detail.automaticCpuTileTimeout": "Running job status when the automatically selected device previously stopped responding during inference and fell back to the CPU.",
   "worker.detail.automaticCpuTimeout": "Running job status when the automatically selected device did not finish a preflight test run within five minutes and fell back to the CPU.",
