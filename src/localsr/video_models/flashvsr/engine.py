@@ -1036,7 +1036,9 @@ class FlashVSREngine:
             if self._backend == "cuda":
                 from .torch_flashvsr.rocm_attention import active_flashvsr_attention_backend
 
-                active_flashvsr_attention_backend(torch.device(self.device), self.dtype)
+                active_flashvsr_attention_backend(
+                    torch.device(self.device), self.dtype, log_selection=True
+                )
 
     def release(self) -> None:
         """Free loaded model weights and clear the GPU allocator cache."""

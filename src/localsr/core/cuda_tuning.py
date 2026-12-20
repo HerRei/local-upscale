@@ -17,6 +17,8 @@ from typing import Any
 
 import torch
 
+from .triton_runtime import log_cuda_path
+
 logger = logging.getLogger(__name__)
 
 MIB = 1024**2
@@ -421,7 +423,7 @@ def select_cuda_flashvsr_sparse_attention(
     *,
     info: CudaDeviceInfo | None = None,
 ) -> str:
-    """Select FlashVSR sparse attention backend on CUDA: ``flex`` on sm_80+, ``gather`` else."""
+    """Select the measured CUDA attention policy before FlashVSR checks runtime eligibility."""
     explicit = os.environ.get("FLASHVSR_ATTENTION", "").strip()
     if explicit:
         return explicit
@@ -625,20 +627,30 @@ def select_cuda_compile_mode(
     ``LOCALSR_CUDA_FIXED_TILE_COMPILE=reduce-overhead`` (or ``default``) when inputs have
     a fixed shape and enough calls to amortise warm-up on ``sm_80+``.
     """
-    del architecture
     if cuda_tuning_disabled() or _env_flag("LOCALSR_DISABLE_COMPILE") is True:
         return None
     requested = os.environ.get(FIXED_TILE_COMPILE_SWITCH, "").strip().lower()
     if requested not in {"reduce-overhead", "default"}:
+        if device is not None and not getattr(torch.version, "hip", None):
+            log_cuda_path(
+                logger, "CUDA %s fixed-tile compile: eager (default policy)", architecture
+            )
         return None
     if not fixed_shape or expected_calls < min_amortize_calls:
         return None
-    from .triton_runtime import gfx906_blocks_torch_compile
+    from .triton_runtime import gfx906_blocks_torch_compile, torch_compile_supported_for_device
 
     if device is not None and gfx906_blocks_torch_compile(device, torch_module=torch):
         return None
     resolved = _resolve_info(device, info)
     if resolved is None or resolved.arch_class not in _SM80_PLUS:
+        return None
+    supported, reason, _ = torch_compile_supported_for_device(
+        device if device is not None else f"cuda:{resolved.device_index}",
+        require_nvidia_cuda=True,
+    )
+    if not supported:
+        log_cuda_path(logger, "CUDA %s fixed-tile compile: eager (%s)", architecture, reason)
         return None
     return requested
 
@@ -669,12 +681,19 @@ def safe_compile_fixed_tile(
         or mode not in {"reduce-overhead", "default"}
     ):
         return module, False
-    from .triton_runtime import gfx906_blocks_torch_compile
+    from .triton_runtime import gfx906_blocks_torch_compile, torch_compile_supported_for_device
 
     if device is not None and gfx906_blocks_torch_compile(device, torch_module=torch):
         return module, False
     resolved = _resolve_info(device, info)
     if resolved is None or resolved.arch_class not in _SM80_PLUS:
+        return module, False
+    supported, reason, _ = torch_compile_supported_for_device(
+        device if device is not None else f"cuda:{resolved.device_index}",
+        require_nvidia_cuda=True,
+    )
+    if not supported:
+        log_cuda_path(logger, "CUDA fixed-tile compile: eager (%s)", reason)
         return module, False
 
     try:
@@ -704,6 +723,7 @@ def safe_compile_fixed_tile(
         if sample_input is not None:
             with torch.inference_mode():
                 compiled(sample_input)
+        log_cuda_path(logger, "CUDA fixed-tile compile: %s (explicit opt-in)", mode)
         return compiled, True
     except Exception as error:  # noqa: BLE001
         logger.warning("CUDA fixed-tile compile (%s) failed; using eager: %s", mode, error)

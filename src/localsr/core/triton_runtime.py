@@ -36,7 +36,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
@@ -108,6 +108,14 @@ class CompileOutcome:
     reason: str
     cached: bool
     compile_seconds: float
+
+
+def log_cuda_path(model_logger: logging.Logger, message: str, *args: str) -> None:
+    """Emit a support diagnostic even in the frozen worker without INFO logging configured."""
+    if model_logger.isEnabledFor(logging.INFO) and model_logger.hasHandlers():
+        model_logger.info(message, *args)
+    else:
+        print(message % args, file=sys.stderr, flush=True)
 
 
 def is_triton_disabled(env: Mapping[str, str] | None = None) -> bool:
@@ -254,8 +262,13 @@ def probe_triton_capability(
     precompiled_cache: str | None = None,
     env: Mapping[str, str] | None = None,
     platform: str | None = None,
+    allow_cuda_turing: bool = False,
 ) -> TritonCapability:
-    """Pure capability probe deciding whether Triton can run on the target device."""
+    """Pure capability probe deciding whether Triton can run on the target device.
+
+    FlashVSR's direct sparse kernel is the only caller allowed to opt into sm_75;
+    the general Inductor compile policy keeps its sm_80 floor.
+    """
     target_env = os.environ if env is None else env
     eff_platform = platform or sys.platform
     eff_backend = (backend or device_type).strip().lower()
@@ -285,7 +298,9 @@ def probe_triton_capability(
         arch_label = (
             f"sm_{cuda_capability[0]}{cuda_capability[1]}" if cuda_capability is not None else None
         )
-        if not cuda_capability_supports_triton(cuda_capability):
+        if not cuda_capability_supports_triton(cuda_capability) and not (
+            allow_cuda_turing and cuda_capability == (7, 5)
+        ):
             return TritonCapability(
                 False,
                 "unsupported_cuda_arch",
@@ -328,6 +343,7 @@ def probe_triton_for_device(
     triton_version: str | None = ...,  # type: ignore[assignment]
     compiler: str | None = ...,  # type: ignore[assignment]
     platform: str | None = None,
+    allow_cuda_turing: bool = False,
 ) -> TritonCapability:
     """Inspect a live ``torch.device`` (or device string) and runtime env for Triton usability."""
     target_env = os.environ if env is None else env
@@ -361,7 +377,7 @@ def probe_triton_for_device(
 
     t_ver = installed_triton_version() if triton_version is ... else triton_version
     cc_path = find_c_compiler(env=target_env, which=which) if compiler is ... else compiler
-    return probe_triton_capability(
+    cap = probe_triton_capability(
         device_type="cuda",
         backend=backend,
         rocm_arch=rocm_arch,
@@ -371,7 +387,20 @@ def probe_triton_for_device(
         precompiled_cache=_prepopulated_cache_dir(target_env),
         env=target_env,
         platform=platform,
+        allow_cuda_turing=allow_cuda_turing,
     )
+    # A discoverable package alone does not guarantee a working Inductor GPU backend.
+    # Keep the ROCm probe and explicitly supplied capability inputs as before.
+    if cap.usable and backend == "cuda" and triton_version is ...:
+        try:
+            from torch.utils._triton import has_triton
+
+            available = has_triton()
+        except (ImportError, OSError, RuntimeError, AttributeError, AssertionError):
+            available = False
+        if not available:
+            return replace(cap, usable=False, reason="triton_gpu_backend_unavailable")
+    return cap
 
 
 def torch_compile_supported_for_device(

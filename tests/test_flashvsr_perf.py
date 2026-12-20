@@ -661,6 +661,7 @@ def test_tcdecoder_serial_channels_last_matches_nchw_and_handles_compiled_memblo
 def test_triton_block_mask_to_packed_and_auto_attention_probe_fallback(monkeypatch):
     from types import SimpleNamespace
 
+    from localsr.core import triton_runtime
     from localsr.video_models.flashvsr.torch_flashvsr import triton_attention
 
     # 1. Packed index helper matches mask exactly, including empty rows.
@@ -692,6 +693,13 @@ def test_triton_block_mask_to_packed_and_auto_attention_probe_fallback(monkeypat
 
         monkeypatch.setattr(rocm_attention, "_probe_attention_backend", failing_probe)
         monkeypatch.setattr(triton_attention, "triton_available", lambda: True)
+        monkeypatch.setattr(
+            triton_runtime,
+            "probe_triton_for_device",
+            lambda *_args, **_kw: triton_runtime.TritonCapability(
+                True, "ok", "cuda", "sm_89", "3.7.1", "/usr/bin/cc"
+            ),
+        )
         monkeypatch.setattr(torch.version, "hip", None)
         monkeypatch.setattr(torch.version, "cuda", "13.0")
         monkeypatch.setattr(
