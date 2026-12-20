@@ -33,12 +33,12 @@ test.describe('standalone LocalSR translation page (file://)', () => {
     await expect(languageSelect).toHaveValue('zh-CN');
     await expect(page.getByRole('heading', { level: 2, name: 'Start here' })).toBeVisible();
 
-    // Translate a Start here key (settings.title).
+    // Bundled zh-CN starts pre-filled; editing a key keeps it valid.
     const settingsField = page.locator('textarea[data-key="settings.title"]');
-    await settingsField.fill('设置');
-    await expect(page.locator('#total-progress-text')).toContainText('1 / ');
+    await expect(settingsField).toHaveValue('设置');
+    await expect(page.locator('#total-progress-text')).toContainText('(100%)');
 
-    // Translate a plural key in Start here (app.clearList.title_other for zh-CN).
+    // Plural key in Start here (app.clearList.title_other only for zh-CN).
     const pluralField = page.locator('textarea[data-key="app.clearList.title_other"]');
     await expect(page.locator('textarea[data-key="app.clearList.title_one"]')).toHaveCount(0);
 
@@ -53,7 +53,29 @@ test.describe('standalone LocalSR translation page (file://)', () => {
     await expect(pluralField).not.toHaveAttribute('aria-invalid', 'true');
     await expect(page.locator('#error-jump-btn')).toBeHidden();
 
-    // Ctrl+Enter jumps to the next untranslated field.
+    // Download zh-CN.json and verify format, edited entry, and absence of _one keys.
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Download zh-CN.json' }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('zh-CN.json');
+    const downloadedPath = await download.path();
+    expect(downloadedPath).not.toBeNull();
+    const zhExport = JSON.parse(readFileSync(downloadedPath!, 'utf8')) as Record<string, string>;
+    expect(zhExport['settings.title']).toBe('设置');
+    expect(zhExport['app.clearList.title_other']).toBe('从列表中清除全部 {{count}} 项？');
+    expect(Object.keys(zhExport).some((k) => k.endsWith('_one'))).toBe(false);
+    expect(Object.keys(zhExport).length).toBeGreaterThan(3800);
+
+    // Switching to an unbundled language starts empty, tracks progress, jumps with Ctrl+Enter, and exports only translated keys.
+    await languageSelect.selectOption('__other__');
+    await page.getByLabel('BCP 47 tag', { exact: true }).fill('ja');
+    await page.getByLabel('BCP 47 tag', { exact: true }).press('Enter');
+    await expect(page.locator('textarea[data-key="app.clearList.title_one"]')).toHaveCount(0);
+    await expect(page.locator('textarea[data-key="app.clearList.title_other"]')).toBeVisible();
+    await settingsField.fill('設定');
+    await expect(page.locator('#total-progress-text')).toContainText('1 / ');
+    await pluralField.fill('リストから {{count}} 件をすべて消去しますか？');
     await pluralField.focus();
     await page.keyboard.press('Control+Enter');
     const focusedKey = await page.evaluate(() => {
@@ -64,20 +86,18 @@ test.describe('standalone LocalSR translation page (file://)', () => {
     expect(focusedKey).not.toBe('app.clearList.title_other');
     expect(focusedKey).not.toBe('settings.title');
 
-    // Download zh-CN.json and verify format and contents.
-    const [download] = await Promise.all([
+    const [jaDownload] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: 'Download zh-CN.json' }).click(),
+      page.getByRole('button', { name: 'Download ja.json' }).click(),
     ]);
-    expect(download.suggestedFilename()).toBe('zh-CN.json');
-    const downloadedPath = await download.path();
-    expect(downloadedPath).not.toBeNull();
-    const rawJson = readFileSync(downloadedPath!, 'utf8');
-    expect(rawJson).toBe(
+    expect(jaDownload.suggestedFilename()).toBe('ja.json');
+    const jaPath = await jaDownload.path();
+    expect(jaPath).not.toBeNull();
+    expect(readFileSync(jaPath!, 'utf8')).toBe(
       `${JSON.stringify(
         {
-          'app.clearList.title_other': '从列表中清除全部 {{count}} 项？',
-          'settings.title': '设置',
+          'app.clearList.title_other': 'リストから {{count}} 件をすべて消去しますか？',
+          'settings.title': '設定',
         },
         null,
         2,

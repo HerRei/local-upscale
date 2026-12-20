@@ -7,6 +7,7 @@ import { get } from 'svelte/store';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   MIN_LOCALE_COVERAGE,
+  SHIPPED_LOCALES,
   activeLocale,
   catalogCoverage,
   detectSystemLocale,
@@ -20,7 +21,9 @@ import {
   formatRelativeTime,
   formatTime,
   isLocaleComplete,
+  isMachineTranslatedLocale,
   isPseudoLocaleEnabled,
+  localeOptionLabel,
   localePreference,
   pseudoLocalize,
   resetLocaleForTests,
@@ -56,9 +59,10 @@ describe('first-launch system language detection', () => {
     expect(detectSystemLocale([], allShipped)).toBe('en');
   });
 
-  it('matches complete catalogs for System default and falls back to English for catalogs below 80% coverage', () => {
+  it('matches complete catalogs for System default and falls back to English when a catalog is unavailable', () => {
     expect(detectSystemLocale(['de-DE'])).toBe('de');
-    expect(detectSystemLocale(['zh-CN'])).toBe('en');
+    expect(detectSystemLocale(['zh-CN'])).toBe('zh-CN');
+    expect(detectSystemLocale(['zh-CN'], new Set(['en', 'de']))).toBe('en');
     const originalLanguages = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
     Object.defineProperty(navigator, 'languages', {
       configurable: true,
@@ -66,8 +70,8 @@ describe('first-launch system language detection', () => {
     });
     try {
       setLocalePreference('system');
-      expect(get(activeLocale)).toBe('en');
-      expect(document.documentElement.lang).toBe('en');
+      expect(get(activeLocale)).toBe('zh-CN');
+      expect(document.documentElement.lang).toBe('zh-CN');
     } finally {
       if (originalLanguages) {
         Object.defineProperty(Navigator.prototype, 'languages', originalLanguages);
@@ -124,16 +128,35 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(visible.map((o) => o.id)).toEqual(['en', 'de']);
   });
 
-  it('lists complete bundled catalogs (en, de) while zh-CN is empty, and lists all when includeIncomplete is set', () => {
+  it('lists all complete bundled catalogs (en, zh-CN, de) and lists all when includeIncomplete is set', () => {
     expect(catalogCoverage('en')).toBe(1);
     expect(catalogCoverage('de')).toBe(1);
-    expect(catalogCoverage('zh-CN')).toBe(0);
-    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'de']);
+    expect(catalogCoverage('zh-CN')).toBe(1);
+    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'zh-CN', 'de']);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
       'en',
       'zh-CN',
       'de',
     ]);
+  });
+
+  it('marks de and zh-CN as machineTranslated while keeping nativeName clean and formatting option labels', () => {
+    const byId = Object.fromEntries(SHIPPED_LOCALES.map((entry) => [entry.id, entry]));
+    expect(byId.en.nativeName).toBe('English');
+    expect(byId.en.machineTranslated).toBeFalsy();
+    expect(byId['zh-CN'].nativeName).toBe('简体中文');
+    expect(byId['zh-CN'].machineTranslated).toBe(true);
+    expect(byId.de.nativeName).toBe('Deutsch');
+    expect(byId.de.machineTranslated).toBe(true);
+
+    expect(localeOptionLabel(byId.en)).toBe('English');
+    expect(localeOptionLabel(byId['zh-CN'])).toBe('简体中文（机器翻译）');
+    expect(localeOptionLabel(byId.de)).toBe('Deutsch (maschinell übersetzt)');
+
+    expect(isMachineTranslatedLocale('en')).toBe(false);
+    expect(isMachineTranslatedLocale('de')).toBe(true);
+    expect(isMachineTranslatedLocale('zh-CN')).toBe(true);
+    expect(isMachineTranslatedLocale('pseudo')).toBe(false);
   });
 });
 
@@ -155,7 +178,7 @@ describe('reactive locale store and per-key English fallback', () => {
     setLocalePreference('zh-CN');
     expect(get(activeLocale)).toBe('zh-CN');
     expect(document.documentElement.lang).toBe('zh-CN');
-    expect(get(t)('settings.title')).toBe('Settings');
+    expect(get(t)('settings.title')).toBe('设置');
   });
 
   it('falls back per key when a catalog has missing or empty entries and interpolates safely', () => {
