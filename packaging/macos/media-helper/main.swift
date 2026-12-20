@@ -206,9 +206,38 @@ func lookup(_ table: [String: String], codes: [Int: String], _ value: CFProperty
     return ""
 }
 
-func reverse(_ table: [String: String], _ name: String) -> String? {
-    table.first { $0.value == name }?.key
-}
+/// FFmpeg colour tag names to AVFoundation / CoreMedia constants for encoding.
+/// AVFoundation uses AVVideoTransferFunction_ITU_R_709_2 for BT.601 / SMPTE 170M
+/// (same curve; see AVVideoSettings.h SD colorimetry) and AVVideoYCbCrMatrix_ITU_R_601_4
+/// for both smpte170m and bt470bg (identical BT.601 Y'CbCr coefficients).
+let encodePrimaries: [String: String] = [
+    "bt709": AVVideoColorPrimaries_ITU_R_709_2,
+    "bt2020": AVVideoColorPrimaries_ITU_R_2020,
+    "bt470bg": AVVideoColorPrimaries_EBU_3213,
+    "smpte170m": AVVideoColorPrimaries_SMPTE_C,
+    "smpte432": AVVideoColorPrimaries_P3_D65,
+    "smpte431": kCMFormatDescriptionColorPrimaries_DCI_P3 as String,
+]
+let encodeTransfers: [String: String] = [
+    "bt709": AVVideoTransferFunction_ITU_R_709_2,
+    "smpte170m": AVVideoTransferFunction_ITU_R_709_2,
+    "bt2020-10": kCMFormatDescriptionTransferFunction_ITU_R_2020 as String,
+    "bt2020-12": kCMFormatDescriptionTransferFunction_ITU_R_2020 as String,
+    "arib-std-b67": AVVideoTransferFunction_ITU_R_2100_HLG,
+    "smpte2084": AVVideoTransferFunction_SMPTE_ST_2084_PQ,
+    "smpte240m": AVVideoTransferFunction_SMPTE_240M_1995,
+    "iec61966-2-1": kCMFormatDescriptionTransferFunction_sRGB as String,
+    "linear": AVVideoTransferFunction_Linear,
+    "smpte428": kCMFormatDescriptionTransferFunction_SMPTE_ST_428_1 as String,
+]
+let encodeMatrices: [String: String] = [
+    "bt709": AVVideoYCbCrMatrix_ITU_R_709_2,
+    "bt2020nc": AVVideoYCbCrMatrix_ITU_R_2020,
+    "smpte170m": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "bt470bg": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "bt601": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "smpte240m": AVVideoYCbCrMatrix_SMPTE_240M_1995,
+]
 
 struct ColorTags {
     var primaries = ""
@@ -754,17 +783,30 @@ func colorProperties(_ tags: ColorTags, hdr: String) -> [String: Any]? {
             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
         ]
     }
-    guard let primaries = reverse(primariesNames, tags.primaries), let transfer = reverse(transferNames, tags.transfer),
-        let matrix = reverse(matrixNames, tags.matrix)
-    else { return nil }
-    return [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix]
+    var properties: [String: Any] = [:]
+    if let primaries = encodePrimaries[tags.primaries] {
+        properties[AVVideoColorPrimariesKey] = primaries
+    }
+    if let transfer = encodeTransfers[tags.transfer] {
+        properties[AVVideoTransferFunctionKey] = transfer
+    }
+    if let matrix = encodeMatrices[tags.matrix] {
+        properties[AVVideoYCbCrMatrixKey] = matrix
+    }
+    return properties.isEmpty ? nil : properties
 }
 
 func attachColor(_ buffer: CVPixelBuffer, _ properties: [String: Any]?) {
     guard let properties else { return }
-    CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, properties[AVVideoColorPrimariesKey] as CFTypeRef, .shouldPropagate)
-    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, properties[AVVideoTransferFunctionKey] as CFTypeRef, .shouldPropagate)
-    CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, properties[AVVideoYCbCrMatrixKey] as CFTypeRef, .shouldPropagate)
+    if let primaries = properties[AVVideoColorPrimariesKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, primaries as CFTypeRef, .shouldPropagate)
+    }
+    if let transfer = properties[AVVideoTransferFunctionKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, transfer as CFTypeRef, .shouldPropagate)
+    }
+    if let matrix = properties[AVVideoYCbCrMatrixKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, matrix as CFTypeRef, .shouldPropagate)
+    }
 }
 
 /// Frames from stdin into the video input; runs inside the writer's ready callback.
@@ -903,6 +945,38 @@ func supportedAACBitRate(_ wanted: Int, sampleRate: Double, channels: Int) -> In
     return ranges.map { Int($0.mMinimum) }.filter { $0 > 0 }.min() ?? wanted
 }
 
+/// Apple's hardware/CoreAudio AAC encoder accepts sample rates up to 48 kHz; higher
+/// rates (such as 88.2 or 96 kHz PCM from recorders) are resampled to 48 kHz.
+let maxAACSampleRate = 48_000.0
+
+/// Build AAC output settings for `sampleRate` and `channels` using an encoder-accepted bit rate.
+func aacOutputSettings(sampleRate: Double, channels: Int, aacBitRate: Int) -> [String: Any] {
+    var layout = AudioChannelLayout()
+    layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+    let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    let bitRate = supportedAACBitRate(aacBitRate, sampleRate: sampleRate, channels: channels)
+    return [
+        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate,
+        AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: bitRate, AVChannelLayoutKey: layoutData,
+    ]
+}
+
+/// Resolve an AAC sample rate and output settings that `writer` accepts, clamping rates
+/// above 48 kHz (and any other rate the encoder rejects) to 48 kHz while keeping accepted
+/// rates <= 48 kHz unchanged.
+func resolvedAACSettings(
+    for writer: AVAssetWriter, sourceRate: Double, channels: Int, aacBitRate: Int
+) -> (sampleRate: Double, settings: [String: Any])? {
+    var sampleRate = sourceRate > maxAACSampleRate || sourceRate <= 0 ? maxAACSampleRate : sourceRate
+    var aac = aacOutputSettings(sampleRate: sampleRate, channels: channels, aacBitRate: aacBitRate)
+    if !writer.canApply(outputSettings: aac, forMediaType: .audio) && sampleRate != maxAACSampleRate {
+        sampleRate = maxAACSampleRate
+        aac = aacOutputSettings(sampleRate: sampleRate, channels: channels, aacBitRate: aacBitRate)
+    }
+    guard writer.canApply(outputSettings: aac, forMediaType: .audio) else { return nil }
+    return (sampleRate, aac)
+}
+
 /// PCM from a WAV file into the AAC input; runs inside the writer's ready callback.
 final class AudioFeeder {
     let reader: AVAssetReader
@@ -921,21 +995,18 @@ final class AudioFeeder {
             let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
         else { throw HelperError("cannot read the audio format of \(wav)") }
         let channels = min(2, Int(basic.mChannelsPerFrame))
+        guard let resolved = resolvedAACSettings(
+            for: writer, sourceRate: basic.mSampleRate, channels: channels, aacBitRate: aacBitRate)
+        else { throw HelperError("AAC settings rejected") }
         reader = try AVAssetReader(asset: asset)
         var settings = pcmOutputSettings
         settings[AVNumberOfChannelsKey] = channels
+        if resolved.sampleRate != basic.mSampleRate {
+            settings[AVSampleRateKey] = resolved.sampleRate
+        }
         output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         reader.add(output)
-        var layout = AudioChannelLayout()
-        layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
-        let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
-        let bitRate = supportedAACBitRate(aacBitRate, sampleRate: basic.mSampleRate, channels: channels)
-        let aac: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: basic.mSampleRate,
-            AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: bitRate, AVChannelLayoutKey: layoutData,
-        ]
-        guard writer.canApply(outputSettings: aac, forMediaType: .audio) else { throw HelperError("AAC settings rejected") }
-        input = AVAssetWriterInput(mediaType: .audio, outputSettings: aac)
+        input = AVAssetWriterInput(mediaType: .audio, outputSettings: resolved.settings)
         input.expectsMediaDataInRealTime = false
         guard writer.canAdd(input) else { throw HelperError("cannot add the audio track") }
         writer.add(input)
@@ -990,7 +1061,9 @@ func videoOutputSettings(
         AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
         AVVideoCompressionPropertiesKey: compression,
     ]
-    if let colors { settings[AVVideoColorPropertiesKey] = colors }
+    // AVVideoColorPropertiesKey requires all three keys (primaries, transfer, matrix);
+    // when only a subset is known, attachColor still propagates those on each pixel buffer.
+    if let colors, colors.count == 3 { settings[AVVideoColorPropertiesKey] = colors }
     if !sar.isSquare {
         settings[AVVideoPixelAspectRatioKey] = [
             AVVideoPixelAspectRatioHorizontalSpacingKey: sar.horizontal,
@@ -1151,7 +1224,14 @@ func canEncode(_ arguments: Arguments) throws {
     let settings = videoOutputSettings(
         codecName: codecName, width: width, height: height, fps: fps,
         colors: colorProperties(tags, hdr: ""), quality: 0.7, bitrate: 0)
-    try printJSON(["prores": writer.canApply(outputSettings: settings, forMediaType: .video)])
+    var result: [String: Any] = ["prores": writer.canApply(outputSettings: settings, forMediaType: .video)]
+    if let audioRate = arguments.options["audio-rate"].flatMap(Double.init), audioRate > 0 {
+        let audioChannels = max(1, min(2, try arguments.int("audio-channels", default: 2)))
+        let aacBitRate = try arguments.int("aac-bitrate", default: 192_000)
+        result["aac"] = resolvedAACSettings(
+            for: writer, sourceRate: audioRate, channels: audioChannels, aacBitRate: aacBitRate) != nil
+    }
+    try printJSON(result)
 }
 
 // MARK: - main

@@ -234,6 +234,32 @@ def system_codecs_available() -> bool:
     return detect_system_codecs() is not None
 
 
+def _validate_system_audio(provider: SystemCodecs, audio_source: str | Path) -> None:
+    """Verify before inference that the system AAC encoder accepts every decodable track."""
+    path = Path(audio_source)
+    if not path.is_file():
+        return
+    import av
+
+    from .media_codecs import stream_decodable
+
+    try:
+        with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
+            tracks = [
+                (int(stream.rate or 48000), int(stream.codec_context.layout.nb_channels or 2))
+                for stream in container.streams
+                if stream.type == "audio" and stream_decodable(stream)
+            ]
+    except (av.AVError, OSError):
+        return
+    for rate, channels in tracks:
+        if not provider.can_encode_audio(rate, channels):
+            raise ValueError(
+                f"This Mac cannot encode the video's {rate} Hz audio as AAC. "
+                "Choose AV1 under Advanced > Video format."
+            )
+
+
 def validate_export(
     ffmpeg: MediaBridge | Provider | None,
     video_codec: str,
@@ -244,6 +270,7 @@ def validate_export(
     fps: float = 0.0,
     color: str = "",
     video_bit_depth: int = 8,
+    audio_source: str | Path | None = None,
 ) -> None:
     """Fail before inference when nothing can write an H.264/HEVC, MOV or ProRes export."""
     container = normalize_container(container)
@@ -267,7 +294,7 @@ def validate_export(
             "which is not selected. " + EXTERNAL_FFMPEG_HINT
         )
     try:
-        bridge.export_provider(
+        provider = bridge.export_provider(
             video_codec,
             hdr=hdr,
             container=container,
@@ -278,6 +305,8 @@ def validate_export(
         )
     except ExternalFFmpegError as error:
         raise ValueError(str(error)) from error
+    if isinstance(provider, SystemCodecs) and audio_source is not None:
+        _validate_system_audio(provider, audio_source)
 
 
 def platform_label() -> str:

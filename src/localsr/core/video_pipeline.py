@@ -573,6 +573,12 @@ def _run_video_job(
         if interpolation is not None and not before_upscale
         else total_frames
     )
+    rate_unchanged = config.fps_override is None
+    raw_audio_source = (
+        config.audio_path
+        if isinstance(config.video_path, ImageSequence)
+        else (config.audio_path or config.video_path)
+    )
     validate_export(
         config.external_ffmpeg,
         config.video_codec,
@@ -581,6 +587,13 @@ def _run_video_job(
         size=(output_width, output_height),
         fps=float(export_fps),
         video_bit_depth=config.video_bit_depth,
+        audio_source=(
+            raw_audio_source
+            if rate_unchanged
+            and not config.slow_motion
+            and isinstance(raw_audio_source, (str, Path))
+            else None
+        ),
     )
     export_hdr_format = (
         sdr_to_hdr.hdr_format
@@ -589,7 +602,6 @@ def _run_video_job(
         if preserve_hdr
         else ""
     )
-    rate_unchanged = config.fps_override is None
     whole_clip = config.start_frame is None and config.end_frame is None and rate_unchanged
     needs_master = config.video_codec in (
         EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS
@@ -615,11 +627,6 @@ def _run_video_job(
         master=needs_master,
     )
 
-    raw_audio_source = (
-        config.audio_path
-        if isinstance(config.video_path, ImageSequence)
-        else (config.audio_path or config.video_path)
-    )
     with cleaned_audio_source(
         raw_audio_source,
         enabled=bool(config.audio_denoise and rate_unchanged and probe.has_audio),
