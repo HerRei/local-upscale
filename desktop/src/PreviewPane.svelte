@@ -326,8 +326,6 @@
   export let sectionState: SectionPhase = { kind: 'ready', seconds: null };
   /** The clip of the last section run of a video, and where in the video it starts (seconds). */
   export let sectionClip: { mediaId: string; jobId: string; offset: number } | null = null;
-  export let onSectionRun: () => void = () => {};
-  export let onSectionStop: () => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
   export let addFolder: (() => void) | undefined = undefined;
@@ -3378,8 +3376,6 @@
           phase={sectionState}
           view={sectionView}
           onView={(view) => (sectionView = view)}
-          onRun={onSectionRun}
-          onStop={onSectionStop}
           onClose={closeSectionByUser}
         />
       {/if}

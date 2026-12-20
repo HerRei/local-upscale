@@ -22690,14 +22690,18 @@ describe('The section preview of a video', () => {
     api.estimateStart.mockResolvedValue(60);
     await opened();
     expect(screen.getByText('Section 0:00.0 – 0:05.0 · 5.0 s')).toBeTruthy();
-    await waitFor(() =>
-      expect(within(bar()!).getByRole('button', { name: /^Preview · about / })).toBeTruthy(),
-    );
+    await waitFor(() => expect(head().textContent).toMatch(/Preview · about /));
+    expect(head().classList.contains('active')).toBe(true);
+    expect(head().hasAttribute('aria-pressed')).toBe(false);
   });
 
   it('Preview sends the frame range of the bar for this video, and Start sends none', async () => {
     const { user } = await opened();
-    await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+    await user.click(
+      within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('button', {
+        name: /^Preview( ·|$)/,
+      }),
+    );
     await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
     const section = api.startJobs.mock.calls[0][0];
     // Five seconds at 24 fps, the end after the last frame.
@@ -22705,6 +22709,39 @@ describe('The section preview of a video', () => {
     expect(section.media_ids).toEqual(['clip']);
     expect(section.batch_mode).toBe(false);
     expect(section.task).toBe('video');
+  });
+
+  it('disables the footer Preview with the reason when there is nothing to run', async () => {
+    const { user } = await opened();
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    await user.click(screen.getByRole('checkbox', { name: 'De-flicker' }));
+    await waitFor(() => expect(head().disabled).toBe(true));
+    expect(head().textContent?.trim()).toBe('Preview');
+    expect(head().title).toBe(
+      'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.',
+    );
+    expect(head().classList.contains('active')).toBe(false);
+    expect(head().hasAttribute('aria-pressed')).toBe(false);
+    expect(bar()).not.toBeNull();
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
+
+  it('keeps the section action in the footer when the result actions move Preview into More', async () => {
+    const snapshot = clipSnapshot();
+    api.listAllMediaResults.mockResolvedValue([
+      historyOf('clip', [row('old', { kind: 'video', output_path: '/out/old.mp4' })]),
+    ]);
+    const user = await mountWith(snapshot);
+    await screen.findByRole('button', { name: 'Open' });
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    const menu = screen.getByRole('menu', { name: 'More actions' });
+    await user.click(within(menu).getByRole('menuitem', { name: /^Preview/ }));
+    await waitFor(() => expect(bar()).not.toBeNull());
+    expect(head().textContent?.trim()).toMatch(/^Preview( ·|$)/);
+    expect(head().hasAttribute('aria-pressed')).toBe(false);
+    expect(head().classList.contains('active')).toBe(true);
+    await user.click(head());
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
   });
 
   it('Start closes the preview and sends no range', async () => {
@@ -22724,16 +22761,22 @@ describe('The section preview of a video', () => {
         estimated_remaining_seconds: 20,
       });
     });
-    await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+    await user.click(
+      within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('button', {
+        name: /^Preview( ·|$)/,
+      }),
+    );
     await waitFor(() =>
       expect(within(bar()!).getByText('Frame 34 of 125 · 20 s left')).toBeTruthy(),
     );
     // Another job does not end it: this one is the preview's own.
     expect(bar()).not.toBeNull();
-    await user.click(within(bar()!).getByRole('button', { name: 'Stop' }));
+    expect(head().textContent?.trim()).toBe('Stop');
+    expect(head().classList.contains('active')).toBe(true);
+    await user.click(head());
     expect(api.cancelJobsForMedia).toHaveBeenCalledWith('clip');
     hostSays(snapshot, { ...sectionJob('running'), status: 'running' }, {});
-    await waitFor(() => expect(within(bar()!).queryByRole('button', { name: 'Stop' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull());
     expect(within(bar()!).queryByText('Preview failed.')).toBeNull();
   });
 
@@ -22743,7 +22786,11 @@ describe('The section preview of a video', () => {
     api.startJobs.mockImplementationOnce(async () => {
       hostSays(snapshot, sectionJob('completed'));
     });
-    await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+    await user.click(
+      within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('button', {
+        name: /^Preview( ·|$)/,
+      }),
+    );
     stateChanged();
     const showing = await within(bar()!).findByRole('group', { name: 'Showing' });
     expect(
@@ -22759,12 +22806,30 @@ describe('The section preview of a video', () => {
       ),
     );
     expect(within(bar()!).queryByText('Out of date')).toBeNull();
+    expect(head().textContent?.trim()).toBe('Close preview');
+    expect(head().classList.contains('active')).toBe(false);
     await user.click(screen.getByRole('checkbox', { name: 'De-flicker' }));
     await waitFor(() => expect(within(bar()!).getByText('Out of date')).toBeTruthy(), {
       timeout: 4000,
     });
-    expect(within(bar()!).getByRole('button', { name: /^Preview again/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Preview again/ })).toBeTruthy();
     expect(within(bar()!).getByRole('group', { name: 'Showing' })).toBeTruthy();
+  });
+
+  it('closes the up-to-date section from the footer without another run', async () => {
+    const { snapshot, user } = await opened();
+    api.listAllMediaResults.mockResolvedValue([historyOf('clip', [clipRow()])]);
+    api.startJobs.mockImplementationOnce(async () => {
+      hostSays(snapshot, sectionJob('completed'));
+    });
+    await user.click(head());
+    stateChanged();
+    await waitFor(() => expect(head().textContent?.trim()).toBe('Close preview'));
+    expect(head().classList.contains('active')).toBe(false);
+    expect(head().hasAttribute('aria-pressed')).toBe(false);
+    await user.click(head());
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(api.startJobs).toHaveBeenCalledTimes(1);
   });
 
   it('the clip is in no list of the video’s results', async () => {
@@ -22781,13 +22846,17 @@ describe('The section preview of a video', () => {
     api.startJobs.mockRejectedValueOnce(
       new Error('The section ends after the last frame of clip.mp4.'),
     );
-    await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+    await user.click(
+      within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('button', {
+        name: /^Preview( ·|$)/,
+      }),
+    );
     const failed = await within(bar()!).findByText('Preview failed.');
     expect(failed.getAttribute('title')).toBe('The section ends after the last frame of clip.mp4.');
     api.startJobs.mockImplementationOnce(async () => {
       hostSays(snapshot, sectionJob('running'), { frames_processed: 1, total_frames: 120 });
     });
-    await user.click(within(bar()!).getByRole('button', { name: 'Try again' }));
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(within(bar()!).getByText(/^Frame 1 of 120/)).toBeTruthy());
   });
@@ -22859,8 +22928,8 @@ describe('The section preview of a video', () => {
     ]);
     await user.click(items[1]);
     await waitFor(() => expect(bar()).not.toBeNull());
-    expect(head().textContent?.trim()).toBe('Preview on');
-    await user.click(head());
+    expect(head().textContent?.trim()).toMatch(/^Preview( ·|$)/);
+    await user.click(within(bar()!).getByRole('button', { name: 'Close preview' }));
     await waitFor(() => expect(bar()).toBeNull());
     await fireEvent.keyDown(window, { key: 'P', shiftKey: true });
     await waitFor(() => expect(bar()).not.toBeNull());
@@ -23910,11 +23979,7 @@ describe('Square request answers', () => {
     });
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
     await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
-    await user.click(
-      within(screen.getByRole('group', { name: 'Preview section' })).getByRole('button', {
-        name: 'Preview',
-      }),
-    );
+    await user.click(screen.getByRole('button', { name: 'Preview' }));
     await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
     await pause(700);
     expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
@@ -23957,8 +24022,7 @@ describe('Square request answers', () => {
     const user = await mountWith(snapshot);
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
     await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
-    const bar = screen.getByRole('group', { name: 'Preview section' });
-    await user.click(within(bar).getByRole('button', { name: 'Download 25 MB, then preview' }));
+    await user.click(screen.getByRole('button', { name: 'Download 25 MB, then preview' }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('rife_4_26', false));
     await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
   });
@@ -23972,7 +24036,7 @@ describe('Square request answers', () => {
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
     await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     const bar = screen.getByRole('group', { name: 'Preview section' });
-    await user.click(within(bar).getByRole('button', { name: 'Preview' }));
+    await user.click(screen.getByRole('button', { name: 'Preview' }));
     await within(bar).findByText('download and verify the selected model first');
   });
   it('the preview of a few seconds keeps its job when the row only reaches the list after the start answered', async () => {
@@ -24001,7 +24065,7 @@ describe('Square request answers', () => {
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
     await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     const bar = () => screen.getByRole('group', { name: 'Preview section' });
-    await user.click(within(bar()).getByRole('button', { name: 'Preview' }));
+    await user.click(screen.getByRole('button', { name: 'Preview' }));
     await pause(400);
     expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
     // The row arrives, and later the job fails: the bar, still there, says so.
