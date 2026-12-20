@@ -1220,4 +1220,47 @@ describe('SettingsSheet', () => {
     await user.selectOptions(scale, '150');
     expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 150);
   });
+
+  it('Accent colour row offers System, LocalSR blue, Custom with swatches and live colour input', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    const { props, unmount } = renderSheet({
+      section: 'appearance',
+      settings: { ...snapshot.settings, accent: 'system' },
+    });
+
+    const select = screen.getByLabelText('Accent colour') as HTMLSelectElement;
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['system', 'System'],
+      ['localsr', 'LocalSR blue'],
+      ['custom', 'Custom'],
+    ]);
+    expect(select.value).toBe('system');
+    expect(screen.queryByLabelText('Pick a custom accent colour')).toBeNull();
+
+    await user.selectOptions(select, 'custom');
+    expect(props.setPreference).toHaveBeenCalledWith('accent', 'custom');
+    unmount();
+
+    const customView = renderSheet({
+      section: 'appearance',
+      settings: {
+        ...snapshot.settings,
+        accent: 'custom' as UiSettings['accent'],
+        accent_custom: '#2968de',
+      } as UiSettings,
+    });
+    const swatchesGroup = screen.getByRole('group', { name: 'Custom accent colours' });
+    const swatches = within(swatchesGroup).getAllByRole('button');
+    expect(swatches.length).toBeGreaterThanOrEqual(6);
+    expect(swatches.length).toBeLessThanOrEqual(8);
+
+    await user.click(within(swatchesGroup).getByRole('button', { name: 'Orange' }));
+    expect(customView.props.setPreference).toHaveBeenCalledWith('accent_custom', '#f37513');
+
+    const picker = screen.getByLabelText('Pick a custom accent colour') as HTMLInputElement;
+    expect(picker.type).toBe('color');
+    await fireEvent.input(picker, { target: { value: '#c026d3' } });
+    expect(customView.props.setPreference).toHaveBeenCalledWith('accent_custom', '#c026d3');
+  });
 });

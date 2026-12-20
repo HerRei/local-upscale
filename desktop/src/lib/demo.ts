@@ -217,6 +217,7 @@ export function demoSnapshot(scenario?: DemoScenario): AppSnapshot {
       contrast: 'system',
       viewer_background: 'checker',
       accent: 'localsr',
+      accent_custom: '#2968de',
       anonymous_update_count: false,
       completion_sound: false,
       check_updates_at_launch: true,

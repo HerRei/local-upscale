@@ -361,6 +361,7 @@
 /* Pitch-black brightness level (H-5 / U31): inherits dark polarity overlays and text tokens. */
 [data-theme='black'] {
   color-scheme: dark;
+  --accent: #2968de;
   --stage: #000000;
   --recess: #050505;
   --base: #070707;
@@ -7899,6 +7900,96 @@ label.setting-label {
   height: 6px;
   border-radius: 1px;
   background: var(--accent);
+}
+.setup-mock[data-theme='dark'][data-palette='default'] .setup-mock-cta,
+.setup-mock[data-theme='black'][data-palette='default'] .setup-mock-cta {
+  background: var(--accent-preview-dark, var(--accent));
+}
+.setup-mock[data-theme='light'][data-palette='default'] .setup-mock-cta,
+.setup-mock-half[data-theme='light'][data-palette='default'] .setup-mock-cta {
+  background: var(--accent-preview-light, var(--accent));
+}
+.accent-custom-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--space-3) * var(--ui-scale));
+  margin-top: calc(var(--space-4) * var(--ui-scale));
+}
+.accent-swatch {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-h-compact);
+  height: var(--control-h-compact);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--swatch-color);
+  cursor: pointer;
+  forced-color-adjust: none;
+}
+.accent-swatch:hover {
+  border-color: var(--text);
+}
+.accent-swatch.active {
+  border-color: var(--text);
+  outline: 1px solid var(--text);
+  outline-offset: 1px;
+}
+.accent-swatch:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.accent-swatch-check {
+  width: calc(var(--space-3) * var(--ui-scale));
+  height: calc(var(--space-3) * var(--ui-scale));
+  border-radius: 50%;
+  background: var(--swatch-check);
+}
+.accent-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--space-3) * var(--ui-scale));
+  margin-left: calc(var(--space-2) * var(--ui-scale));
+  padding: 0 calc(var(--space-3) * var(--ui-scale)) 0 var(--space-1);
+  height: var(--control-h-compact);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--recess);
+  cursor: pointer;
+}
+.accent-picker-wrap:hover {
+  border-color: var(--accent-line);
+}
+.accent-picker-wrap:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.accent-color-input {
+  width: calc(var(--control-h-compact) - var(--space-2));
+  height: calc(var(--control-h-compact) - var(--space-2));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  forced-color-adjust: none;
+}
+.accent-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.accent-color-input::-webkit-color-swatch {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.accent-color-input::-moz-color-swatch {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.accent-hex {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--secondary);
 }
 .setup-mock-system {
   display: grid;

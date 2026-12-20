@@ -774,7 +774,8 @@ export interface UiSettings {
   auto_recipe_on_open?: boolean;
   /** Show subtle falling snow while the Christmas theme is active. */
   festive_snow?: boolean;
-  accent?: 'system' | 'localsr';
+  accent?: 'system' | 'localsr' | 'custom';
+  accent_custom?: string;
   interface_scale: 100 | 110 | 125 | 150;
   output_name_pattern?: string;
   batch_mode: boolean;

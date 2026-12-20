@@ -371,6 +371,8 @@ export interface Scenario {
   sectionRun?: { fail?: string; hold?: boolean };
   /** Override system_accent response on macOS. */
   systemAccent?: { light: string; dark: string };
+  /** Internal per-installFakeHost id so set_preference survives page.reload without leaking across openApp calls. */
+  hostSessionId?: string;
   /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
   editRuntime?: string;
   /** Reference images and dialog pick list for Edit references. */
@@ -1700,6 +1702,13 @@ function hostScript(scenario: Scenario): void {
     try {
       const savedSetup = sessionStorage.getItem('localsr.fakeHost.setupSettings');
       if (savedSetup) Object.assign(s.settings, JSON.parse(savedSetup));
+      const savedPrefs = sessionStorage.getItem('localsr.fakeHost.preferences');
+      if (savedPrefs) {
+        const parsed = JSON.parse(savedPrefs) as { id?: string; values?: Record<string, unknown> };
+        if (parsed.id && parsed.id === scenario.hostSessionId && parsed.values) {
+          Object.assign(s.settings, parsed.values);
+        }
+      }
     } catch {
       /* sessionStorage unavailable */
     }
@@ -2942,6 +2951,21 @@ function hostScript(scenario: Scenario): void {
         return null;
       case 'set_preference':
         snapshot.settings[args.name] = args.value;
+        try {
+          const raw = sessionStorage.getItem('localsr.fakeHost.preferences');
+          const parsed = raw
+            ? (JSON.parse(raw) as { id?: string; values?: Record<string, unknown> })
+            : {};
+          const values =
+            parsed.id === scenario.hostSessionId && parsed.values ? { ...parsed.values } : {};
+          values[String(args.name)] = args.value;
+          sessionStorage.setItem(
+            'localsr.fakeHost.preferences',
+            JSON.stringify({ id: scenario.hostSessionId, values }),
+          );
+        } catch {
+          /* sessionStorage unavailable */
+        }
         emit('state-changed', null);
         return null;
       case 'set_privacy_choice': {
@@ -5015,6 +5039,7 @@ export async function installFakeHost(page: Page, scenario: Scenario): Promise<v
   }
   const enriched: Scenario = {
     ...scenario,
+    hostSessionId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     ...(scenario.videoCompare || scenario.videoSource ? { playbackFixtures: videoFixtures } : {}),
     ...(scenario.videoSyncCompare ? { playbackFixtureMap: loadSyncFixtures() } : {}),
     ...(compare || scenario.compareFixtures
