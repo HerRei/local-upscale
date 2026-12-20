@@ -87,4 +87,11 @@ describe('backend text in German', () => {
       ).detail,
     ).toBe('Nicht genug Speicherplatz, um den Download abzuschließen.');
   });
+
+  it('returns an empty string when backend text is absent', () => {
+    expect(backendDetail(undefined)).toBe('');
+    expect(backendDetail(null)).toBe('');
+    expect(backendTitle(undefined)).toBe('');
+    expect(backendTitle(null)).toBe('');
+  });
 });

@@ -40,11 +40,11 @@
   $: statusMessage =
     status.stage === 'error' && engineErrorActions(status.message, $t)
       ? ''
-      : backendDetail(status.message, $t);
+      : backendDetail(status.message ?? '', $t);
   $: inProgress = working || ['checking', 'downloading', 'installing'].includes(status.stage);
   $: recoveryPending =
     Boolean(status.recovery_restart_required) ||
-    (status.stage === 'error' && status.message.includes('restart LocalSR'));
+    (status.stage === 'error' && (status.message ?? '').includes('restart LocalSR'));
   $: sizeText = status.size
     ? `${formatNumber(Number((status.size / 1024 ** 2).toFixed(1)), {
         minimumFractionDigits: 1,

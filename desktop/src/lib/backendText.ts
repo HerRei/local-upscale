@@ -265,7 +265,8 @@ export function stoppedKeptText(part: string, tr: Translator = translate): strin
   return tr('statusBar.status.stoppedKept', { part: kept });
 }
 
-export function backendTitle(title: string, tr: Translator = translate): string {
+export function backendTitle(title: string | null | undefined, tr: Translator = translate): string {
+  if (!title) return '';
   const stopped = /^Stopped, kept (.+)$/.exec(title);
   if (stopped) return stoppedKeptText(stopped[1], tr);
   const direct = lookup(backendTitleKeys, title, tr);
@@ -658,7 +659,8 @@ function backendDetailPart(raw: string, tr: Translator): string | undefined {
   return undefined;
 }
 
-export function backendDetail(raw: string, tr: Translator = translate): string {
+export function backendDetail(raw: string | null | undefined, tr: Translator = translate): string {
+  if (!raw) return '';
   const direct = backendDetailPart(raw, tr);
   if (direct !== undefined) return direct;
   // Progress lines compose independent details. Completed jobs may contain several
