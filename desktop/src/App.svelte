@@ -6487,7 +6487,12 @@
     for (const key of sessionKeys) {
       if (!(key in patch)) continue;
       delete rest[key];
-      if (patch[key] === snapshot.settings[key]) {
+      // A concrete session choice must stay pinned while the Automatic default can change.
+      const explicitDevice =
+        key === 'device_id' &&
+        snapshot.settings.automatic_device &&
+        (patch.automatic_device ?? next.automatic_device) === false;
+      if (patch[key] === snapshot.settings[key] && !explicitDevice) {
         const { [key]: _dropped, ...kept } = next;
         next = kept;
       } else {

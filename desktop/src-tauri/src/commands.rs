@@ -2989,6 +2989,13 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     if current.automatic_device_migrated && !incoming.automatic_device_migrated {
         incoming.device_id.clone_from(&current.device_id);
         incoming.automatic_device = current.automatic_device;
+    } else if current.automatic_device_migrated
+        && current.automatic_device
+        && incoming.automatic_device
+    {
+        // The engine owns the resolved Automatic device. A full save from an older
+        // window snapshot must keep the choice from the latest capabilities report.
+        incoming.device_id.clone_from(&current.device_id);
     }
     incoming.automatic_device_migrated = current.automatic_device_migrated;
     incoming.trusted_checkpoint_sha256 = current.trusted_checkpoint_sha256.clone();

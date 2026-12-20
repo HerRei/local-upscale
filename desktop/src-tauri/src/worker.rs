@@ -5919,8 +5919,8 @@ fn looks_like_video_container(path: &Path) -> bool {
     false
 }
 
-/// Resolve fresh defaults and adopt a pre-Automatic saved default once. A missing saved
-/// GPU stays saved, so a temporary driver failure cannot change the user's choice.
+/// Follow the engine's device choice in Automatic and adopt a pre-Automatic saved default
+/// once. An explicitly selected GPU stays saved if it is temporarily missing.
 /// The caller holds settings_io through publishing the capability report.
 fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> AppResult<()> {
     let supported = lock(&state.engine)?
@@ -5962,10 +5962,8 @@ pub(crate) fn resolve_automatic_hardware(
     let default_device = first_run_device_for(capabilities).unwrap_or_else(|| "cpu".into());
     // CPU is the placeholder in fresh factory defaults, including defaults saved before
     // hardware detection. The legacy engine-install flow also selected an available GPU.
-    let pending_default = settings.automatic_device && !settings.automatic_device_migrated;
-    let engine_switch = choose_device
-        && (settings.automatic_device || !supported && !settings.automatic_device_migrated);
-    if settings.device_id == "cpu" && (pending_default || engine_switch) {
+    let legacy_engine_switch = choose_device && !supported && !settings.automatic_device_migrated;
+    if settings.automatic_device || settings.device_id == "cpu" && legacy_engine_switch {
         settings.device_id.clone_from(&default_device);
     }
     if !settings.automatic_device_migrated {

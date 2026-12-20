@@ -76,15 +76,19 @@ export function hardwareChoices(capabilities: CapabilityInfo, architecture?: str
 }
 
 /**
- * The settings the window shows and sends. A saved device the engine does not list (an
- * unplugged GPU) reads as the CPU, which the host also starts with; the saved value stays
- * in the snapshot, so the choice returns with the device.
+ * The settings the window shows and sends. Automatic follows the latest engine choice.
+ * An explicitly saved device the engine does not list (an unplugged GPU) reads as the CPU,
+ * which the host also starts with; the saved value stays in the snapshot.
  */
-export function withListedDevice<T extends Pick<UiSettings, 'device_id'>>(
+export function withListedDevice<T extends Pick<UiSettings, 'device_id' | 'automatic_device'>>(
   settings: T,
   capabilities: CapabilityInfo,
 ): T {
   const { devices } = capabilities;
+  // The capability event can reach the window before the saved settings refresh.
+  const choice = capabilities.device_choice?.device_id;
+  if (settings.automatic_device && choice && devices.some((device) => device.id === choice))
+    return choice === settings.device_id ? settings : { ...settings, device_id: choice };
   if (!devices.length || devices.some((device) => device.id === settings.device_id))
     return settings;
   return {

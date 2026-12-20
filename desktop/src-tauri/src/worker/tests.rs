@@ -127,6 +127,15 @@ fn automatic_hardware_starts_as_the_default_and_survives_an_early_settings_save(
 }
 
 fn report_automatic_hardware(state: &Arc<AppState>, choice: &str, supported: bool) {
+    report_hardware(
+        state,
+        &["cpu", "directml:0", "directml:1"],
+        choice,
+        supported,
+    );
+}
+
+fn report_hardware(state: &Arc<AppState>, ids: &[&str], choice: &str, supported: bool) {
     *lock(&state.engine).unwrap() = Some(EngineInfo {
         protocol_version: PROTOCOL_VERSION,
         minimum_protocol_version: PROTOCOL_VERSION,
@@ -141,16 +150,19 @@ fn report_automatic_hardware(state: &Arc<AppState>, choice: &str, supported: boo
         video_engines: vec![],
     });
     let capabilities = CapabilityInfo {
-        devices: ["cpu", "directml:0", "directml:1"]
-            .into_iter()
+        system_ram_total: 16 * 1024 * 1024 * 1024,
+        devices: ids
+            .iter()
             .map(|id| DeviceInfo {
-                id: id.into(),
+                id: (*id).into(),
                 ..DeviceInfo::default()
             })
             .collect(),
         device_choice: Some(crate::types::DeviceChoice {
             device_id: choice.into(),
-            code: if choice == "cpu" {
+            code: if choice == "cpu" && ids.len() == 1 {
+                "only_device"
+            } else if choice == "cpu" {
                 "cpu_faster"
             } else {
                 "picked"
@@ -161,6 +173,118 @@ fn report_automatic_hardware(state: &Arc<AppState>, choice: &str, supported: boo
         ..CapabilityInfo::default()
     };
     apply_worker_envelope(state, &envelope("capabilities_info", json!(capabilities))).unwrap();
+}
+
+#[test]
+fn automatic_hardware_follows_engine_switch() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:0");
+
+    state.choose_device.store(true, Ordering::SeqCst);
+    report_hardware(&state, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    let job_device = crate::commands::resolve_device(&state, &saved.device_id).unwrap();
+    assert_eq!(
+        (saved.device_id.as_str(), job_device.as_str()),
+        ("cuda:0", "cuda:0")
+    );
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+}
+
+#[test]
+fn automatic_hardware_follows_adapter_reorder() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:1", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:1");
+
+    report_automatic_hardware(&state, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_survives_a_stale_settings_save_after_reorder() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:1", true);
+    let mut stale = lock(&state.settings).unwrap().clone();
+    report_automatic_hardware(&state, "directml:0", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:0");
+
+    // A full settings save (e.g. choosing the Start scope) can have been captured
+    // before the window received the capability event and refreshed the settings.
+    stale.jpeg_quality = 92;
+    crate::commands::save_settings_checked(&state, stale).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert_eq!(saved.jpeg_quality, 92);
+
+    let mut explicit = saved;
+    explicit.device_id = "directml:1".into();
+    explicit.automatic_device = false;
+    crate::commands::save_settings_checked(&state, explicit).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:1");
+    assert!(!saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_follows_gpu_after_gpu_less_first_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_hardware(&state, &["cpu"], "cpu", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cpu");
+    assert!(saved.automatic_device && saved.automatic_device_migrated);
+
+    let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_hardware(&restarted, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cuda:0");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_follows_cpu_choice() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    report_automatic_hardware(&state, "cpu", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cpu");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_keeps_explicit_device_on_engine_switch() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    let mut explicit = lock(&state.settings).unwrap().clone();
+    explicit.automatic_device = false;
+    crate::commands::save_settings_checked(&state, explicit).unwrap();
+
+    state.choose_device.store(true, Ordering::SeqCst);
+    report_hardware(&state, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(!saved.automatic_device);
+    assert_eq!(
+        crate::commands::resolve_device(&state, &saved.device_id).unwrap(),
+        "cpu"
+    );
 }
 
 #[test]
