@@ -2337,6 +2337,21 @@ pub(crate) fn hide_result_checked(state: &AppState, job_id: &str) -> AppResult<(
     )
 }
 
+fn main_window_hwnd(app: &AppHandle) -> usize {
+    #[cfg(target_os = "windows")]
+    {
+        app.get_webview_window("main")
+            .and_then(|window| window.hwnd().ok())
+            .map(|hwnd| hwnd.0 as usize)
+            .unwrap_or(0)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        0
+    }
+}
+
 /// Move a single recorded output to the OS Trash, looked up strictly by `job_id` (C26).
 #[tauri::command]
 pub async fn trash_result(
@@ -2345,9 +2360,12 @@ pub async fn trash_result(
     job_id: String,
 ) -> AppResult<crate::types::TrashResult> {
     let state = Arc::clone(&state);
+    let owner_hwnd = main_window_hwnd(&app);
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _scheduler = lock(&state.scheduler)?;
-        trash_result_with(&state, &job_id, crate::trash::move_to_trash)
+        trash_result_with(&state, &job_id, |path| {
+            crate::trash::move_to_trash(path, owner_hwnd)
+        })
     })
     .await
     .map_err(|error| AppError::Config(format!("trash task failed: {error}")))??;
@@ -2408,9 +2426,12 @@ pub async fn trash_all_results(
     job_ids: Vec<String>,
 ) -> AppResult<crate::types::TrashAllResult> {
     let state = Arc::clone(&state);
+    let owner_hwnd = main_window_hwnd(&app);
     let summary = tauri::async_runtime::spawn_blocking(move || {
         let _scheduler = lock(&state.scheduler)?;
-        trash_all_results_with(&state, &job_ids, crate::trash::move_to_trash)
+        trash_all_results_with_batch(&state, &job_ids, |paths| {
+            crate::trash::move_batch_to_trash(paths, owner_hwnd)
+        })
     })
     .await
     .map_err(|error| AppError::Config(format!("trash-all task failed: {error}")))??;
@@ -2420,10 +2441,21 @@ pub async fn trash_all_results(
     Ok(summary)
 }
 
+#[cfg(test)]
 pub(crate) fn trash_all_results_with(
     state: &AppState,
     job_ids: &[String],
     mut move_fn: impl FnMut(&Path) -> crate::trash::TrashOutcome,
+) -> AppResult<crate::types::TrashAllResult> {
+    trash_all_results_with_batch(state, job_ids, |paths| {
+        paths.iter().map(|path| move_fn(path)).collect()
+    })
+}
+
+pub(crate) fn trash_all_results_with_batch(
+    state: &AppState,
+    job_ids: &[String],
+    move_batch_fn: impl FnOnce(&[&Path]) -> Vec<crate::trash::TrashOutcome>,
 ) -> AppResult<crate::types::TrashAllResult> {
     let requested: HashSet<&str> = job_ids.iter().map(String::as_str).collect();
     let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
@@ -2446,6 +2478,7 @@ pub(crate) fn trash_all_results_with(
     };
     let mut moved = 0u64;
     let mut stayed = 0u64;
+    let mut eligible: Vec<(String, String, PathBuf)> = Vec::new();
     for (job_id, recorded) in outputs {
         match fs::symlink_metadata(&recorded) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -2462,18 +2495,31 @@ pub(crate) fn trash_all_results_with(
         if is_result_in_use(state, &job_id, &recorded, &canonical)? {
             continue;
         }
-        match move_fn(&canonical) {
-            crate::trash::TrashOutcome::Moved => {
-                let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
-                let database = lock(&state.database)?;
-                let _ = database.hide_result(&job_id, &engine_jobs)?;
-                cleanup_runtime_after_hide_result(state, &database, &job_id, &recorded)?;
-                moved += 1;
-            }
-            crate::trash::TrashOutcome::NoTrash
-            | crate::trash::TrashOutcome::InUse
-            | crate::trash::TrashOutcome::Failed(_) => {
-                stayed += 1;
+        eligible.push((job_id, recorded, canonical));
+    }
+    if !eligible.is_empty() {
+        let path_refs: Vec<&Path> = eligible.iter().map(|(_, _, p)| p.as_path()).collect();
+        let outcomes = move_batch_fn(&path_refs);
+        for ((job_id, recorded, _), outcome) in
+            eligible
+                .into_iter()
+                .zip(outcomes.into_iter().chain(std::iter::repeat(
+                    crate::trash::TrashOutcome::Failed("missing batch trash outcome".into()),
+                )))
+        {
+            match outcome {
+                crate::trash::TrashOutcome::Moved => {
+                    let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
+                    let database = lock(&state.database)?;
+                    let _ = database.hide_result(&job_id, &engine_jobs)?;
+                    cleanup_runtime_after_hide_result(state, &database, &job_id, &recorded)?;
+                    moved += 1;
+                }
+                crate::trash::TrashOutcome::NoTrash
+                | crate::trash::TrashOutcome::InUse
+                | crate::trash::TrashOutcome::Failed(_) => {
+                    stayed += 1;
+                }
             }
         }
     }

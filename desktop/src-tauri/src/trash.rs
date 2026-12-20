@@ -14,24 +14,60 @@ pub(crate) enum TrashOutcome {
 }
 
 /// Move a regular file or image-sequence folder to the operating system's Trash / Recycle Bin.
-/// Never falls back to permanent deletion.
-pub(crate) fn move_to_trash(path: &Path) -> TrashOutcome {
+/// On Windows, `owner_hwnd` (the main window's HWND) owns any Recycle Bin permanent-delete prompt.
+pub(crate) fn move_to_trash(path: &Path, owner_hwnd: usize) -> TrashOutcome {
     #[cfg(target_os = "macos")]
     {
+        let _ = owner_hwnd;
         macos::move_to_trash(path)
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = owner_hwnd;
         linux::move_to_trash(path)
     }
     #[cfg(target_os = "windows")]
     {
-        windows::move_to_trash(path)
+        windows::move_batch_to_trash(&[path], owner_hwnd)
+            .into_iter()
+            .next()
+            .unwrap_or(TrashOutcome::NoTrash)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = path;
+        let _ = (path, owner_hwnd);
         TrashOutcome::NoTrash
+    }
+}
+
+/// Move a batch of regular files or image-sequence folders to the operating system's Trash /
+/// Recycle Bin. On Windows this runs a single `SHFileOperationW` call owned by `owner_hwnd` so
+/// any "permanently delete?" prompt is shown at most once for the whole batch.
+pub(crate) fn move_batch_to_trash(paths: &[&Path], owner_hwnd: usize) -> Vec<TrashOutcome> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = owner_hwnd;
+        paths
+            .iter()
+            .map(|path| macos::move_to_trash(path))
+            .collect()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner_hwnd;
+        paths
+            .iter()
+            .map(|path| linux::move_to_trash(path))
+            .collect()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::move_batch_to_trash(paths, owner_hwnd)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = owner_hwnd;
+        vec![TrashOutcome::NoTrash; paths.len()]
     }
 }
 
@@ -378,11 +414,101 @@ fn classify_windows_error(code: i32, aborted: bool) -> TrashOutcome {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowsShellOpResult {
+    code: i32,
+    aborted: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_drive_path(raw: &str) -> Option<(u8, String)> {
+    // UNC shares have no Recycle Bin; refuse before calling SHFileOperationW so it can
+    // never fall back to permanent deletion.
+    if raw.starts_with(r"\\?\UNC\") || (raw.starts_with(r"\\") && !raw.starts_with(r"\\?\")) {
+        return None;
+    }
+    let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let drive_letter = cleaned.as_bytes().first().copied()?;
+    if !drive_letter.is_ascii_alphabetic() || cleaned.as_bytes().get(1) != Some(&b':') {
+        return None;
+    }
+    Some((drive_letter.to_ascii_uppercase(), cleaned.to_owned()))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn encode_windows_from_list(paths: &[String]) -> Vec<u16> {
+    let mut wide = Vec::new();
+    for path in paths {
+        wide.extend(path.encode_utf16());
+        wide.push(0);
+    }
+    wide.push(0);
+    wide
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn run_windows_batch<FCheck, FOp, FGone>(
+    paths: &[&Path],
+    owner_hwnd: usize,
+    mut has_recycle_bin: FCheck,
+    mut shell_delete: FOp,
+    mut is_gone: FGone,
+) -> Vec<TrashOutcome>
+where
+    FCheck: FnMut(u8) -> bool,
+    FOp: FnMut(usize, &[String], &[u16]) -> WindowsShellOpResult,
+    FGone: FnMut(&Path) -> bool,
+{
+    let mut outcomes: Vec<Option<TrashOutcome>> = vec![None; paths.len()];
+    let mut drive_ok = std::collections::HashMap::<u8, bool>::new();
+    let mut valid_indices = Vec::new();
+    let mut valid_cleaned = Vec::new();
+
+    for (idx, path) in paths.iter().enumerate() {
+        let raw = path.to_string_lossy();
+        let Some((drive, cleaned)) = parse_windows_drive_path(&raw) else {
+            outcomes[idx] = Some(TrashOutcome::NoTrash);
+            continue;
+        };
+        let ok = *drive_ok
+            .entry(drive)
+            .or_insert_with(|| has_recycle_bin(drive));
+        if !ok {
+            outcomes[idx] = Some(TrashOutcome::NoTrash);
+            continue;
+        }
+        valid_indices.push(idx);
+        valid_cleaned.push(cleaned);
+    }
+
+    if !valid_indices.is_empty() {
+        let from_wide = encode_windows_from_list(&valid_cleaned);
+        let op_res = shell_delete(owner_hwnd, &valid_cleaned, &from_wide);
+        for &idx in &valid_indices {
+            if is_gone(paths[idx]) {
+                outcomes[idx] = Some(TrashOutcome::Moved);
+            } else if op_res.code == 0 && !op_res.aborted {
+                outcomes[idx] = Some(TrashOutcome::Failed(
+                    "Windows Recycle Bin left the file in place".into(),
+                ));
+            } else {
+                outcomes[idx] = Some(classify_windows_error(op_res.code, op_res.aborted));
+            }
+        }
+    }
+
+    outcomes
+        .into_iter()
+        .map(|o| o.unwrap_or(TrashOutcome::NoTrash))
+        .collect()
+}
+
 #[cfg(target_os = "windows")]
 mod windows {
-    use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::Path};
+    use std::{ffi::c_void, path::Path};
 
-    use super::{classify_windows_error, TrashOutcome, WIN_TRASH_FLAGS};
+    use super::{run_windows_batch, TrashOutcome, WindowsShellOpResult, WIN_TRASH_FLAGS};
 
     const FO_DELETE: u32 = 0x0003;
     const DRIVE_FIXED: u32 = 3;
@@ -421,54 +547,53 @@ mod windows {
         fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
     }
 
-    pub(super) fn move_to_trash(path: &Path) -> TrashOutcome {
-        let raw = path.to_string_lossy();
-        // UNC shares have no Recycle Bin; refuse before calling SHFileOperationW so it can
-        // never fall back to permanent deletion.
-        if raw.starts_with(r"\\?\UNC\") || (raw.starts_with(r"\\") && !raw.starts_with(r"\\?\")) {
-            return TrashOutcome::NoTrash;
-        }
-        let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-        let Some(drive_letter) = cleaned.as_bytes().first().copied() else {
-            return TrashOutcome::NoTrash;
-        };
-        if !drive_letter.is_ascii_alphabetic() || cleaned.as_bytes().get(1) != Some(&b':') {
-            return TrashOutcome::NoTrash;
-        }
-        let root_str = format!("{}:\\", drive_letter as char);
+    fn drive_has_recycle_bin(drive: u8) -> bool {
+        let root_str = format!("{}:\\", drive as char);
         let root_wide: Vec<u16> = root_str.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: `root_wide` is NUL-terminated UTF-16; `rb_info` is initialized with its size.
         unsafe {
             if GetDriveTypeW(root_wide.as_ptr()) != DRIVE_FIXED {
-                return TrashOutcome::NoTrash;
+                return false;
             }
             let mut rb_info = ShQueryRbInfo {
                 cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
                 i64_size: 0,
                 i64_num_items: 0,
             };
-            if SHQueryRecycleBinW(root_wide.as_ptr(), &mut rb_info) != 0 {
-                return TrashOutcome::NoTrash;
-            }
+            SHQueryRecycleBinW(root_wide.as_ptr(), &mut rb_info) == 0
         }
+    }
 
-        let mut from_wide: Vec<u16> = Path::new(cleaned).as_os_str().encode_wide().collect();
-        from_wide.push(0);
-        from_wide.push(0);
-
-        let mut op = ShFileOpStructW {
-            hwnd: std::ptr::null_mut(),
-            w_func: FO_DELETE,
-            p_from: from_wide.as_ptr(),
-            p_to: std::ptr::null(),
-            f_flags: WIN_TRASH_FLAGS,
-            f_any_operations_aborted: 0,
-            h_name_mappings: std::ptr::null_mut(),
-            lpsz_progress_title: std::ptr::null(),
-        };
-        // SAFETY: `from_wide` is double-NUL terminated UTF-16 and outlives `SHFileOperationW`.
-        let rc = unsafe { SHFileOperationW(&mut op) };
-        classify_windows_error(rc, op.f_any_operations_aborted != 0)
+    pub(super) fn move_batch_to_trash(paths: &[&Path], owner_hwnd: usize) -> Vec<TrashOutcome> {
+        run_windows_batch(
+            paths,
+            owner_hwnd,
+            drive_has_recycle_bin,
+            |hwnd, _cleaned, from_wide| {
+                let mut op = ShFileOpStructW {
+                    hwnd: hwnd as *mut c_void,
+                    w_func: FO_DELETE,
+                    p_from: from_wide.as_ptr(),
+                    p_to: std::ptr::null(),
+                    f_flags: WIN_TRASH_FLAGS,
+                    f_any_operations_aborted: 0,
+                    h_name_mappings: std::ptr::null_mut(),
+                    lpsz_progress_title: std::ptr::null(),
+                };
+                // SAFETY: `from_wide` is double-NUL terminated UTF-16 and outlives `SHFileOperationW`.
+                let code = unsafe { SHFileOperationW(&mut op) };
+                WindowsShellOpResult {
+                    code,
+                    aborted: op.f_any_operations_aborted != 0,
+                }
+            },
+            |path| {
+                matches!(
+                    std::fs::symlink_metadata(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                )
+            },
+        )
     }
 }
 
@@ -591,5 +716,81 @@ mod tests {
             TrashOutcome::NoTrash
         );
         assert_eq!(std::fs::read(&src).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn windows_batch_passes_owner_hwnd_and_calls_shell_once_for_all_valid_paths() {
+        let p1 = Path::new(r"\\?\C:\out\one.png");
+        let p2 = Path::new(r"\\server\share\unc.png");
+        let p3 = Path::new(r"C:\out\two.png");
+        let expected_hwnd: usize = 0x1234_5678;
+
+        let mut shell_calls = 0usize;
+        let mut seen_hwnd = 0usize;
+        let mut seen_paths: Vec<String> = Vec::new();
+        let mut seen_from_wide: Vec<u16> = Vec::new();
+
+        let outcomes = run_windows_batch(
+            &[p1, p2, p3],
+            expected_hwnd,
+            |drive| drive == b'C',
+            |hwnd, cleaned, from_wide| {
+                shell_calls += 1;
+                seen_hwnd = hwnd;
+                seen_paths = cleaned.to_vec();
+                seen_from_wide = from_wide.to_vec();
+                WindowsShellOpResult {
+                    code: 0,
+                    aborted: false,
+                }
+            },
+            |path| path == p1 || path == p3,
+        );
+
+        assert_eq!(
+            shell_calls, 1,
+            "Move all must prompt at most once per batch"
+        );
+        assert_eq!(seen_hwnd, expected_hwnd, "owner HWND must be forwarded");
+        assert_eq!(
+            seen_paths,
+            vec![r"C:\out\one.png".to_owned(), r"C:\out\two.png".to_owned()]
+        );
+        // Double-NUL terminated UTF-16 pFrom list.
+        assert!(seen_from_wide.ends_with(&[0, 0]));
+        assert_eq!(
+            outcomes,
+            vec![
+                TrashOutcome::Moved,
+                TrashOutcome::NoTrash,
+                TrashOutcome::Moved,
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_batch_single_abort_leaves_batch_failed_without_second_prompt() {
+        let p1 = Path::new(r"D:\out\one.png");
+        let p2 = Path::new(r"D:\out\two.png");
+        let mut shell_calls = 0usize;
+
+        let outcomes = run_windows_batch(
+            &[p1, p2],
+            0xABCD,
+            |_| true,
+            |_hwnd, _cleaned, _from_wide| {
+                shell_calls += 1;
+                WindowsShellOpResult {
+                    code: 0,
+                    aborted: true,
+                }
+            },
+            |_path| false,
+        );
+
+        assert_eq!(shell_calls, 1);
+        assert!(outcomes
+            .iter()
+            .all(|o| matches!(o, TrashOutcome::Failed(msg) if msg.contains("aborted"))));
     }
 }
