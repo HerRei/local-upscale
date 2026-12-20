@@ -364,6 +364,7 @@
   // The board is on screen once one load of this session has answered.
   let boardLoaded = initialCommunityEntries !== undefined;
   let loadingBoard = false;
+  let leaderboardConfigured: boolean | null = null;
   let boardFailure: LeaderboardFailure | null = null;
   let boardLoadedAt: Date | null = initialCommunityEntries !== undefined ? new Date() : null;
   let boardUpdatedAt: Date | null = null;
@@ -455,9 +456,13 @@
     // A build without an address has no board and no share button; asking sends nothing.
     void onCheckConfigured().then(
       (configured) => {
+        if (disposed) return;
+        leaderboardConfigured = configured;
         if (!configured) boardFailure = { code: 'not_configured' };
       },
-      () => {},
+      () => {
+        if (!disposed) leaderboardConfigured = true;
+      },
     );
     // Only a board that was asked for once before loads by itself; nothing else is fetched.
     try {
@@ -478,7 +483,13 @@
     boardLoaded = true;
   }
 
+  let lastCompletedAt = 0;
   $: currentCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+  $: if (currentCompletedAt !== lastCompletedAt) {
+    lastCompletedAt = currentCompletedAt;
+    submitResult = null;
+    submitFailure = null;
+  }
   $: isCurrentRunShared = Boolean(
     submitResult?.status === 'uploaded' ||
     (persistedUpload &&
@@ -577,12 +588,14 @@
   $: trackBenchmarkRun(running, currentCompletedAt);
   $: if (
     !running &&
+    leaderboardConfigured !== null &&
     $finishedBenchmarkRun !== null &&
     $finishedBenchmarkRun === currentCompletedAt &&
     !wasBenchmarkAsked(currentCompletedAt)
   ) {
     markBenchmarkAsked(currentCompletedAt);
-    if (summary?.overallScore && summary.uploadEligible && !isCurrentRunShared) openShareDialog();
+    if (leaderboardConfigured && canShare && summary?.uploadEligible && !isCurrentRunShared)
+      openShareDialog();
   }
 
   function flashCopied(kind: 'summary' | 'copied' | 'failed'): void {

@@ -929,6 +929,36 @@ describe('sharing a result', () => {
     ).toBeTruthy();
   });
 
+  it('a build without a leaderboard address does not ask when a run finishes', async () => {
+    const onSubmitLeaderboard = vi.fn(async () => {
+      throw { code: 'not_configured' };
+    });
+    const view = render(BenchmarkPanel, {
+      snapshot: makeSnapshot(false),
+      running: true,
+      onCheckConfigured: async () => false,
+      onSubmitLeaderboard,
+    });
+    expect(await screen.findByText('This build has no leaderboard.')).toBeTruthy();
+    await view.rerender({ snapshot: makeSnapshot(true), running: false });
+    expect(screen.queryByRole('button', { name: /Share this result/ })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onSubmitLeaderboard).not.toHaveBeenCalled();
+  });
+
+  it('a build without a leaderboard address does not ask when the panel opens after a run', async () => {
+    const { trackBenchmarkRun } = await import('./lib/leaderboardShare');
+    trackBenchmarkRun(false, 0);
+    trackBenchmarkRun(true, 0);
+    trackBenchmarkRun(false, makeSnapshot(true).latest_benchmark?.completed_at_unix ?? 0);
+    render(BenchmarkPanel, {
+      snapshot: makeSnapshot(true),
+      onCheckConfigured: async () => false,
+    });
+    expect(await screen.findByText('This build has no leaderboard.')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('does not share if the result changes while model speeds are loading', async () => {
     let resolveRows!: (value: []) => void;
     const onShareSpeeds = () =>
@@ -1000,6 +1030,34 @@ describe('sharing a result', () => {
     expect(container.querySelector('.benchmark-board-row.current')).toBeTruthy();
     // the record stays for the next start
     expect(JSON.parse(localStorage.getItem('localsr.benchmark.uploaded.v1')!).rank).toBe(9);
+  });
+
+  it('after sharing run A, a new run B in the same panel is not shown as shared and has no rank from A', async () => {
+    const onSubmitLeaderboard = vi.fn(async (_body: string) =>
+      uploaded({ entries: [...v4(serverAnswer.post.entries), ownEntry()] }),
+    );
+    const view = await finishedRun({ onSubmitLeaderboard });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Share' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    await waitFor(() => expect(onSubmitLeaderboard).toHaveBeenCalledTimes(1));
+    await screen.findByRole('button', { name: 'Shared' });
+
+    await view.rerender({ snapshot: makeSnapshot(true), running: true, onSubmitLeaderboard });
+    const runB = makeSnapshot(true);
+    runB.latest_benchmark!.completed_at_unix = 1796440000;
+    await view.rerender({ snapshot: runB, running: false, onSubmitLeaderboard });
+
+    expect(screen.queryByRole('button', { name: 'Shared' })).toBeNull();
+    expect(
+      screen.getByRole('dialog', { name: 'Share this result on the public leaderboard?' }),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: "Don't share" }));
+    expect(screen.getByRole('button', { name: 'Share this result…' })).toBeTruthy();
+    expect(view.container.querySelector('.benchmark-rank-box')?.textContent).toMatch(/would be/);
   });
 
   it('a failed send stays in the dialog with the spec sentences', async () => {

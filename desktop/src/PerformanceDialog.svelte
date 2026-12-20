@@ -8,15 +8,17 @@
     benchmarkSceneLabel,
     benchmarkSpeedBarWidth,
   } from './lib/benchmark';
+  import { summarizeBenchmark } from './lib/benchmarkScore';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
   import { translateRuntimeTitle } from './lib/statusText';
   import { automaticCpuFallbackShown } from './lib/workerEvents';
   import { formatBytes, formatDuration } from './lib/format';
-  import { activeLocale, formatDateTime, formatNumber, t } from './lib/i18n';
+  import { activeLocale, formatDateTime, formatNumber, t, type Translator } from './lib/i18n';
   import type {
     AppSnapshot,
     BenchmarkDeviceResult,
+    BenchmarkedModelSummary,
     CatalogModel,
     DeviceInfo,
     ModelDownloadStatus,
@@ -57,6 +59,10 @@
     void $activeLocale;
     return formatDuration(seconds);
   };
+  $: fmtNumber = (value: number) => {
+    void $activeLocale;
+    return formatNumber(value);
+  };
   $: fmtInt = (value: number) => {
     void $activeLocale;
     return formatNumber(value, { useGrouping: false });
@@ -69,8 +75,104 @@
       useGrouping: false,
     });
   };
-  $: introParts = $t('performance.benchmark.intro', { link: '\0' }).split('\0');
+  $: v4Engine = snapshot.engine?.features.includes('benchmark_v4') === true;
+  $: latestVersion = snapshot.latest_benchmark?.workload_version ?? '';
+  $: isV4Result = latestVersion.startsWith('localsr-benchmark-v4');
+  $: isV3Result = latestVersion.startsWith('localsr-benchmark-v3');
+  $: isV4 = v4Engine || isV4Result;
+  $: introParts = $t(isV4 ? 'performance.benchmark.introV4' : 'performance.benchmark.intro', {
+    link: '\0',
+  }).split('\0');
   $: liveTilesParts = $t('performance.benchmark.liveTilesNote', { link: '\0' }).split('\0');
+  $: v4Summary = isV4Result
+    ? summarizeBenchmark(snapshot.latest_benchmark, snapshot.capabilities, $t)
+    : null;
+  $: v4OverallScore = isV4Result
+    ? (snapshot.latest_benchmark?.scores?.overall ?? v4Summary?.overallScore ?? null)
+    : null;
+  $: v4RecommendedRows = isV4Result
+    ? benchmarkScores.filter(
+        (row) =>
+          row.recommended &&
+          row.preset !== 'cleanup' &&
+          row.status !== 'mismatch' &&
+          row.matched_cpu !== false &&
+          row.seconds_per_input_mp != null &&
+          row.seconds_per_input_mp > 0,
+      )
+    : [];
+  $: recommendedDeviceName =
+    snapshot.latest_benchmark?.recommended_device_name ?? v4RecommendedRows[0]?.device_name ?? null;
+  $: recommendedDeviceSeconds =
+    snapshot.latest_benchmark?.recommended_device_seconds_per_input_mp ??
+    (v4RecommendedRows.length
+      ? Math.pow(
+          v4RecommendedRows.reduce((prod, row) => prod * (row.seconds_per_input_mp ?? 1), 1),
+          1 / v4RecommendedRows.length,
+        )
+      : null);
+  $: recommendedCpuThreads =
+    snapshot.latest_benchmark?.recommended_cpu_threads ??
+    snapshot.latest_benchmark?.cpu_threads?.recommended_threads ??
+    null;
+  function presetLabel(preset: string, tr: Translator): string {
+    if (preset === 'quick') return tr('benchmark.role.quick');
+    if (preset === 'best') return tr('benchmark.role.best');
+    if (preset === 'cleanup') return tr('benchmark.phase.cleanup');
+    return tr('performance.v3.defaultPresetLabel');
+  }
+  $: displayedModels = ((): BenchmarkedModelSummary[] => {
+    const latest = snapshot.latest_benchmark;
+    if (!latest) return [];
+    if (latest.benchmarked_models?.length) return latest.benchmarked_models;
+    if (isV4Result && benchmarkScores.length) {
+      const groups = new Map<string, BenchmarkDeviceResult[]>();
+      for (const row of benchmarkScores) {
+        const key = row.model_id || row.preset || 'quick';
+        const list = groups.get(key);
+        if (list) list.push(row);
+        else groups.set(key, [row]);
+      }
+      return [...groups.entries()].map(([modelId, rows]) => {
+        const first = rows[0];
+        const preset = first.preset || 'quick';
+        const verified = rows.filter(
+          (row) =>
+            (row.status === undefined || row.status === 'ok') &&
+            (row.device_type === 'cpu' || row.matched_cpu === true) &&
+            row.seconds_per_input_mp != null &&
+            row.seconds_per_input_mp > 0,
+        );
+        const fastest = verified.reduce<BenchmarkDeviceResult | null>(
+          (best, row) =>
+            !best ||
+            (row.seconds_per_input_mp ?? Infinity) < (best.seconds_per_input_mp ?? Infinity)
+              ? row
+              : best,
+          null,
+        );
+        return {
+          preset,
+          preset_label: presetLabel(preset, $t),
+          model_id: modelId,
+          model_name: first.model_name || latest.model_name || modelId,
+          scale: preset === 'cleanup' ? 1 : latest.scale || 4,
+          recommended_device: fastest?.device ?? null,
+          recommended_device_name: fastest?.device_name ?? null,
+          recommended_seconds_per_input_mp: fastest?.seconds_per_input_mp ?? null,
+        };
+      });
+    }
+    return [
+      {
+        preset: 'quick',
+        preset_label: $t('performance.v3.defaultPresetLabel'),
+        model_id: latest.model_id,
+        model_name: latest.model_name,
+        scale: latest.scale || 4,
+      },
+    ];
+  })();
   export let benchmarkScores: BenchmarkDeviceResult[];
   export let benchmarkSetup: 'idle' | 'downloading' | 'starting' | 'removing';
   export let benchmarkDownloadId: string;
@@ -132,7 +234,7 @@
 <section class="benchmark-panel" aria-labelledby="benchmark-title">
   <div class="benchmark-heading">
     <div>
-      <span class="eyebrow">{$t('benchmark.versionLabel', { version: 'v3' })}</span>
+      <span class="eyebrow">{$t('benchmark.versionLabel', { version: isV4 ? 'v4' : 'v3' })}</span>
       <h3 id="benchmark-title">{$t('performance.benchmark.title')}</h3>
     </div>
     <span class="benchmark-private">{$t('performance.benchmark.privateBadge')}</span>
@@ -273,7 +375,7 @@
   </p>
 
   {#if snapshot.latest_benchmark && !benchmarkRunning}
-    {#if snapshot.latest_benchmark.workload_version.startsWith('localsr-benchmark-v3')}
+    {#if isV4Result || isV3Result}
       <div class:unstable={!snapshot.latest_benchmark.stable} class="benchmark-hero">
         <div class="benchmark-score-block">
           <div class="benchmark-score-label">
@@ -286,16 +388,16 @@
                   : $t('performance.status.unstableResult')}
             </span>
           </div>
-          {#if snapshot.latest_benchmark.recommended_device_name && snapshot.latest_benchmark.recommended_device_seconds_per_input_mp != null}
+          {#if recommendedDeviceName && recommendedDeviceSeconds != null}
             <div class="benchmark-score-value">
               <strong>
-                {fmtFixed(snapshot.latest_benchmark.recommended_device_seconds_per_input_mp, 1)}
+                {fmtFixed(recommendedDeviceSeconds, 1)}
               </strong>
               <span>{$t('performance.v3.secondsPerInputMp')}</span>
             </div>
             <p>
-              {snapshot.latest_benchmark.recommended_device_name} · {benchmarkOneMpExample(
-                snapshot.latest_benchmark.recommended_device_seconds_per_input_mp,
+              {recommendedDeviceName} · {benchmarkOneMpExample(
+                recommendedDeviceSeconds,
                 snapshot.latest_benchmark.scale || 4,
                 $t,
               )}
@@ -311,9 +413,7 @@
         <div class="benchmark-comparison">
           <span>{$t('performance.v3.recommendedCpuThreads')}</span>
           <strong>
-            {snapshot.latest_benchmark.recommended_cpu_threads != null
-              ? fmtInt(snapshot.latest_benchmark.recommended_cpu_threads)
-              : '—'}
+            {recommendedCpuThreads != null ? fmtInt(recommendedCpuThreads) : '—'}
           </strong>
           {#if snapshot.latest_benchmark.cpu_threads?.tested}
             <b>
@@ -369,14 +469,29 @@
             )}
           </dd>
         </div>
-        <div>
-          <dt>{$t('performance.facts.cpuTensorLayout')}</dt>
-          <dd>
-            {snapshot.latest_benchmark.cpu_avx2 === false
-              ? $t('performance.v3.nchwPreAvx2')
-              : (snapshot.latest_benchmark.cpu_memory_format ?? 'nchw').toUpperCase()}
-          </dd>
-        </div>
+        {#if isV4Result && v4OverallScore != null}
+          <div>
+            <dt>{$t('performance.facts.cpuTensorLayout')}</dt>
+            <dd>
+              {snapshot.latest_benchmark.cpu_avx2 === false
+                ? $t('performance.v3.nchwPreAvx2')
+                : (snapshot.latest_benchmark.cpu_memory_format ?? 'nchw').toUpperCase()}
+            </dd>
+          </div>
+          <div>
+            <dt>{$t('benchmark.hero.overallScore')}</dt>
+            <dd>{fmtNumber(v4OverallScore)}</dd>
+          </div>
+        {:else}
+          <div>
+            <dt>{$t('performance.facts.cpuTensorLayout')}</dt>
+            <dd>
+              {snapshot.latest_benchmark.cpu_avx2 === false
+                ? $t('performance.v3.nchwPreAvx2')
+                : (snapshot.latest_benchmark.cpu_memory_format ?? 'nchw').toUpperCase()}
+            </dd>
+          </div>
+        {/if}
       </dl>
 
       {#if snapshot.latest_benchmark.missing_presets?.length}
@@ -389,7 +504,7 @@
         </p>
       {/if}
 
-      {#each snapshot.latest_benchmark.benchmarked_models?.length ? snapshot.latest_benchmark.benchmarked_models : [{ preset: 'quick', preset_label: $t('performance.v3.defaultPresetLabel'), model_id: snapshot.latest_benchmark.model_id, model_name: snapshot.latest_benchmark.model_name, scale: snapshot.latest_benchmark.scale || 4 }] as modelSummary (modelSummary.model_id)}
+      {#each displayedModels as modelSummary (modelSummary.model_id)}
         {@const modelDevices = benchmarkScores.filter(
           (entry) => !entry.model_id || entry.model_id === modelSummary.model_id,
         )}
@@ -397,7 +512,8 @@
           <div class="benchmark-section-title">
             <strong>{modelSummary.preset_label} · {modelSummary.model_name}</strong>
             <span>
-              {modelSummary.recommended_device_name &&
+              {modelSummary.preset !== 'cleanup' &&
+              modelSummary.recommended_device_name &&
               modelSummary.recommended_seconds_per_input_mp != null
                 ? $t('performance.v3.fastestDevice', {
                     device: modelSummary.recommended_device_name,
@@ -455,7 +571,7 @@
                     style={`width:${validSpeed ? benchmarkSpeedBarWidth(device.seconds_per_input_mp, modelDevices) : 0}%`}
                   ></i>
                 </div>
-                {#if validSpeed && device.seconds_per_input_mp != null}
+                {#if validSpeed && device.seconds_per_input_mp != null && modelSummary.preset !== 'cleanup'}
                   <div class="benchmark-device-example">
                     {benchmarkOneMpExample(
                       device.seconds_per_input_mp,
@@ -805,7 +921,9 @@
     <div class="benchmark-empty">
       <div class="benchmark-empty-gauge" aria-hidden="true"><i></i></div>
       <div>
-        <strong>{$t('performance.empty.title')}</strong><span>{$t('performance.empty.desc')}</span>
+        <strong>{$t('performance.empty.title')}</strong><span>
+          {$t(isV4 ? 'performance.empty.descV4' : 'performance.empty.desc')}
+        </span>
       </div>
     </div>
   {/if}
@@ -823,8 +941,13 @@
       <dd>{snapshot.capabilities.devices.map((device) => device.name).join(', ')}</dd>
     </div>
     <div>
-      <dt>{$t('performance.scope.presetModels')}</dt>
-      <dd>{benchmarkInstalledPresets.map((entry) => entry.model.name).join(', ')}</dd>
+      {#if isV4}
+        <dt>{$t('performance.scope.workloads')}</dt>
+        <dd>{$t('performance.scope.builtInWorkloads')}</dd>
+      {:else}
+        <dt>{$t('performance.scope.presetModels')}</dt>
+        <dd>{benchmarkInstalledPresets.map((entry) => entry.model.name).join(', ')}</dd>
+      {/if}
     </div>
     <div>
       <dt>{$t('performance.scope.timingAndMemory')}</dt>
