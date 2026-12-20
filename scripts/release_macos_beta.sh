@@ -125,7 +125,8 @@ python scripts/build_tauri_preview.py --skip-checks --bundles app > "$OUT/build.
 APP="$OUT/$APP_NAME"
 rm -rf "$APP" && ditto "desktop/src-tauri/target/release/bundle/macos/$APP_NAME" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" "$APP/Contents/Info.plist"
-python scripts/verify_codec_allowlist.py --tree "$APP" > "$OUT/app-policy.json"
+python scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
+python scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --output "$OUT/shipped-binaries.json"
 python scripts/verify_macos_deployment.py --tree "$APP" > "$OUT/app-deployment.json"
 
 step "Developer ID signing"

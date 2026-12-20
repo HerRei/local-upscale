@@ -1822,6 +1822,21 @@ def main() -> int:
     run([*scanner, "window", str(DESKTOP / "dist")])
     run([*scanner, "engine", str(ENGINE_DIR)])
     run([*scanner, "host", str(cargo_target / ("debug" if args.debug else "release") / host_name)])
+    if sys.platform == "darwin" and not args.private_preview_media:
+        mac_app = bundles / "macos" / "LocalSR.app"
+        if mac_app.is_dir():
+            run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "verify_shipped_binaries.py"),
+                    str(mac_app),
+                    "--platform",
+                    "macos",
+                    "--check-notices",
+                    "--output",
+                    str(BUILD_ROOT / "shipped-binaries.json"),
+                ]
+            )
     print(
         f"LocalSR built for {platform.system()} {platform.machine()}. "
         "This build uses the Tauri desktop and the separate Python inference worker.",

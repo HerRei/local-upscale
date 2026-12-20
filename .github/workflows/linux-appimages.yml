@@ -249,8 +249,12 @@ jobs:
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
           sudo apt-get update
-          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root \
-            | tee "/mnt/lsr/out/$NAME.nvidia.json"
+          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
+          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            SHIPPED_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform linux-x86_64 \
             --destination /mnt/lsr/extra-sources)
           SOURCE_NAME="LocalSR-v${VERSION}-${{ matrix.source }}"
@@ -335,7 +339,12 @@ jobs:
           dpkg-deb -x "$ARTIFACT" "$EXTRACT"
           # The AppImage's checks, on what the .deb installs.
           python scripts/verify_codec_allowlist.py --tree "$EXTRACT" --output "/mnt/lsr/out/$NAME.codec-policy.json"
-          python scripts/verify_nvidia_redistributables.py "$EXTRACT" | tee "/mnt/lsr/out/$NAME.nvidia.json"
+          python scripts/verify_nvidia_redistributables.py "$EXTRACT" --output "/mnt/lsr/out/$NAME.nvidia.json"
+          DEB_BINARIES_ARGS=("$EXTRACT" --platform linux --verify-dpkg --check-notices)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            DEB_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${DEB_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           python scripts/verify_appimage_libc.py "$EXTRACT" --report "/mnt/lsr/out/$NAME.libc.json"
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture x86_64 --deb-tree "$EXTRACT" \
