@@ -310,30 +310,34 @@ pub fn engine_shortfall(features: &[String]) -> Option<&'static str> {
     )
 }
 
-/// Preview requests for Compare slots still waiting in `Loading`, used to re-ask a restarted engine.
-pub fn pending_preview_requests(compare: &CompareState) -> Vec<Value> {
+/// Preview requests for Compare slots still waiting in `Loading` or stuck in `Error` after a
+/// crash/restart, used to re-ask a ready engine. Error slots with a known path reset to `Loading`.
+pub fn pending_preview_requests(compare: &mut CompareState) -> Vec<Value> {
     if compare.generation == 0 {
         return Vec::new();
     }
-    compare
-        .slots
-        .iter()
-        .enumerate()
-        .filter(|(_, slot)| slot.status == CompareStatus::Loading && !slot.path.is_empty())
-        .map(|(index, slot)| {
-            json!({
+    let generation = compare.generation;
+    let mut requests = Vec::new();
+    for (index, slot) in compare.slots.iter_mut().enumerate() {
+        if (slot.status == CompareStatus::Loading || slot.status == CompareStatus::Error)
+            && !slot.path.is_empty()
+        {
+            slot.status = CompareStatus::Loading;
+            slot.error.clear();
+            requests.push(json!({
                 "type": "preview_request",
                 "data": {
                     "image_path": slot.path,
                     "max_dimension": RESULT_PREVIEW_MAX_DIMENSION,
                     "comparison": true,
                     "slot": format!("slot{}", index + 1),
-                    "generation": compare.generation,
+                    "generation": generation,
                     "target_id": slot.pick.target_id(),
                 }
-            })
-        })
-        .collect()
+            }));
+        }
+    }
+    requests
 }
 
 /// Marks every Compare slot still waiting in `Loading` as errored when the engine gives up.

@@ -3269,7 +3269,7 @@ pub(crate) fn apply_job_envelope(
                         crate::compare::fail_loading(&mut runtime.compare, reason);
                         Vec::new()
                     }
-                    None => crate::compare::pending_preview_requests(&runtime.compare),
+                    None => crate::compare::pending_preview_requests(&mut runtime.compare),
                 };
                 (pair, compare_requests)
             };
