@@ -484,6 +484,63 @@ describe('desktop state', () => {
     expect(automaticCpuFallbackShown(translated!, de)).toBe(true);
   });
 
+  it('recognises and localizes the crash, timeout, and compiler-missing automatic CPU fallbacks', () => {
+    const label = 'AMD Radeon RX 7900 XT (DirectML)';
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      [
+        'preflight',
+        `a test run on ${label} crashed`,
+        `LocalSR Photo M läuft auf der CPU, weil ein Testlauf auf ${label} abgestürzt ist.`,
+      ],
+      [
+        'timeout',
+        `${label} did not finish a test run within five minutes`,
+        `LocalSR Photo M läuft auf der CPU, weil ${label} einen Testlauf nicht innerhalb von fünf Minuten abgeschlossen hat.`,
+      ],
+      [
+        'tile-timeout',
+        `${label} stopped responding during inference earlier`,
+        `LocalSR Photo M läuft auf der CPU, weil ${label} zuvor bei der Berechnung nicht mehr reagiert hat.`,
+      ],
+      [
+        'compile-timeout',
+        `${label} did not finish preparing it earlier`,
+        `LocalSR Photo M läuft auf der CPU, weil ${label} die Vorbereitung zuvor nicht abgeschlossen hat.`,
+      ],
+      [
+        'npu-compiler-missing',
+        `the compiler for ${label} is not installed`,
+        `LocalSR Photo M läuft auf der CPU, weil der Compiler für ${label} nicht installiert ist.`,
+      ],
+      [
+        'engine',
+        `the engine crashed on ${label} earlier`,
+        `LocalSR Photo M läuft auf der CPU, weil die Engine zuvor auf ${label} abgestürzt ist.`,
+      ],
+    ];
+    const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+      translate(key, params, 'de');
+
+    for (const [cause, reason, expectedDe] of cases) {
+      let snapshot = demoSnapshot();
+      snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+      snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+      const message = `PULSE runs on the CPU because ${reason}.`;
+      snapshot = applyWorkerEnvelope(snapshot, {
+        type: 'engine_status',
+        data: { job_id: 'job-1', message },
+      });
+      expect(snapshot.runtime.hardware_note, cause).toBe(
+        `LocalSR Photo M runs on the CPU because ${reason}.`,
+      );
+      expect(automaticCpuFallbackShown(snapshot.runtime.hardware_note), cause).toBe(true);
+      expect(automaticCpuFallbackShown(snapshot.runtime.hardware_note, de), cause).toBe(true);
+      const german = formatEngineStatus(message, snapshot, de);
+      expect(german, cause).toBe(expectedDe);
+      expect(automaticCpuFallbackShown(german!, de), cause).toBe(true);
+    }
+  });
+
   it('shows Preparing {model} for the NPU… without ETA for NPU preparation events', () => {
     let snapshot = demoSnapshot();
     snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
