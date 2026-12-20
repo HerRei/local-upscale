@@ -251,6 +251,43 @@ def test_a_bit_identical_accelerator_output_reports_200_db(fast, with_devices):
     assert row["psnr_db"] == benchmark_v4.PSNR_IDENTICAL_DB == 200.0
 
 
+@pytest.mark.parametrize("scene", spec.SCENES, ids=lambda scene: scene.scene_id)
+def test_wrong_size_cpu_reference_fails_accuracy(fast, with_devices, monkeypatch, scene):
+    original = FakeEngine.process_frame
+
+    def frame(self, **kwargs):
+        output = original(self, **kwargs)
+        if tuple(kwargs["img_tensor"].shape[1:]) == (scene.height, scene.width):
+            # Decimate the 4x repeated pixels to 2x on every route, preserving block means.
+            return output[:, ::2, ::2]
+        return output
+
+    monkeypatch.setattr(FakeEngine, "process_frame", frame)
+    with_devices(CPU, MPS)
+    clock = FakeClock()
+    result = run([CPU, MPS], FakeEngine(clock), clock, fast)
+    rows = rows_by(result)
+    assert result["workload_check"] == "failed"
+    for part in ("quick", "best"):
+        assert rows[(part, "cpu")]["status"] == "mismatch"
+        assert rows[(part, "cpu")]["matched_cpu"] is False
+        assert rows[(part, "cpu")]["part_score"] is None
+        assert rows[(part, "mps")]["status"] == "unavailable"
+        assert rows[(part, "mps")]["part_score"] is None
+
+
+def test_wrong_size_cleanup_fails_accuracy(fast, with_devices, monkeypatch):
+    monkeypatch.setattr(benchmark_v4, "cleanup_pass", lambda tensor: tensor[:, ::2, ::2])
+    with_devices(CPU)
+    clock = FakeClock()
+    result = run([CPU], FakeEngine(clock), clock, fast)
+    assert result["workload_check"] == "failed"
+    row = rows_by(result)[("cleanup", "cpu")]
+    assert row["status"] == "mismatch"
+    assert row["matched_cpu"] is False
+    assert row["part_score"] is None
+
+
 def test_the_pin_sets_cudnn_conv_and_cuda_matmul_to_ieee():
     # No GPU needed: the switches live on torch.backends. TF32 or reduced-precision matmul on
     # CUDA (PSNR about 66 dB) would pass the 50 dB floor; only this pin keeps CUDA at FP32.
@@ -279,11 +316,15 @@ def test_the_pin_sets_cudnn_conv_and_cuda_matmul_to_ieee():
 def test_golden_delta_is_infinite_for_a_wrong_or_broken_output():
     golden = [100.0] * (3 * spec.GOLDEN_GRID * spec.GOLDEN_GRID)
     ok = np.full((3, 64, 64), 100, dtype=np.uint8)
-    assert benchmark_v4.golden_delta(ok, golden) == 0.0
-    assert benchmark_v4.golden_delta(ok[:1], golden) == float("inf")
+    expected_shape = (3, 64, 64)
+    assert benchmark_v4.golden_delta(ok, golden, expected_shape) == 0.0
+    assert benchmark_v4.golden_delta(ok[:1], golden, expected_shape) == float("inf")
+    assert benchmark_v4.golden_delta(ok[:, ::2, ::2], golden, expected_shape) == float("inf")
+    assert benchmark_v4.golden_delta(ok[:, :, ::2], golden, expected_shape) == float("inf")
+    assert benchmark_v4.golden_delta(ok[:, ::2, :], golden, expected_shape) == float("inf")
     broken = ok.astype(np.float64)
     broken[0, 0, 0] = np.nan
-    assert benchmark_v4.golden_delta(broken, golden) == float("inf")
+    assert benchmark_v4.golden_delta(broken, golden, expected_shape) == float("inf")
 
 
 def test_the_result_never_carries_infinity(fast, with_devices, monkeypatch):

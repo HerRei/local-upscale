@@ -61,7 +61,23 @@ def upload_assets(
         seen_names.add(path.name)
         wanted[path] = sha256_digest(path)
 
-    missing = missing_assets(repo, tag, wanted)
+    def check_missing() -> list[Path]:
+        # Retry reads independently of uploads so a failed verification cannot cause a re-upload.
+        for attempt in range(1, max_attempts):
+            try:
+                return missing_assets(repo, tag, wanted)
+            except subprocess.CalledProcessError as error:
+                print(
+                    f"Release asset listing failed (exit {error.returncode}), "
+                    f"retrying after attempt {attempt}/{max_attempts}.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if retry_delay > 0:
+                    time.sleep(retry_delay)
+        return missing_assets(repo, tag, wanted)
+
+    missing = check_missing()
     if not missing:
         print("The release carries every file with its built SHA-256.", flush=True)
         return []
@@ -86,14 +102,14 @@ def upload_assets(
         )
         if result.returncode != 0 and retry_delay > 0:
             time.sleep(retry_delay)
-        missing = missing_assets(repo, tag, wanted)
+        missing = check_missing()
         if not missing:
             print("The release carries every file with its built SHA-256.", flush=True)
             return []
         if result.returncode == 0 and retry_delay > 0:
             time.sleep(retry_delay)
             if attempt == max_attempts:
-                missing = missing_assets(repo, tag, wanted)
+                missing = check_missing()
                 if not missing:
                     print("The release carries every file with its built SHA-256.", flush=True)
                     return []

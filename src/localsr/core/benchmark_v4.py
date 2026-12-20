@@ -292,9 +292,13 @@ def compute_psnr(first: np.ndarray, second: np.ndarray) -> float:
     return math.inf if error == 0 else 10.0 * math.log10(1.0 / error)
 
 
-def golden_delta(output: np.ndarray, golden: list[float]) -> float:
+def golden_delta(
+    output: np.ndarray, golden: list[float], expected_shape: tuple[int, int, int]
+) -> float:
     """Largest difference of the 8 x 8 block means per channel from the frozen ones; infinite
     for an output of another shape or with a value that is not a number."""
+    if output.shape != expected_shape:
+        return math.inf
     means = spec.block_means(output)
     if len(means) != len(golden):
         return math.inf
@@ -647,6 +651,19 @@ def run_part_on_device(
         if problem is not None:
             return row.failed("unavailable", problem, thermal_state=thermal_before), None
         if device_type == "cpu":
+            # A reference must have the frozen workload's geometry on both scenes.
+            expected_scale = spec.workloads()["workloads"][row.model_id]["scale"]
+            for scene in spec.SCENES:
+                expected_shape = (3, scene.height * expected_scale, scene.width * expected_scale)
+                if outputs[scene.scene_id].shape != expected_shape:
+                    logger.warning(
+                        "Benchmark: %s %s CPU output shape %s, expected %s",
+                        part,
+                        scene.scene_id,
+                        outputs[scene.scene_id].shape,
+                        expected_shape,
+                    )
+                    return row.failed("mismatch", "", matched_cpu=False), None
             references = outputs
             row.matched_cpu = True
         else:
@@ -781,9 +798,16 @@ def run_cleanup(ctx: RunContext, device_entry: dict | None) -> tuple[PartRow, fl
     thermal_before = _thermal_state("cpu")
     ctx.emit("started", "cleanup:cpu:s3")
     output = cleanup_pass(tensor)
+    expected_shape = (3, scene.height, scene.width)
+    if output.shape != expected_shape:
+        logger.warning(
+            "Benchmark: cleanup output shape %s, expected %s", output.shape, expected_shape
+        )
+        return row.failed("mismatch", "", matched_cpu=False), math.inf
     delta = golden_delta(
         np.clip(np.rint(output.numpy() * 255.0), 0, 255).astype(np.uint8),
         spec.workloads()["cleanup"]["golden"],
+        expected_shape,
     )
     for _ in range(spec.CLEANUP_WARMUP_PASSES):
         _check(ctx.cancel_event)
@@ -968,9 +992,13 @@ def run_benchmark_v4(
                     if device_entry["type"] == "cpu":
                         references = cpu_outputs
                         if cpu_outputs is not None:
+                            scene = spec.SCENES[1]
+                            workload = spec.workloads()["workloads"][spec.WORKLOAD_IDS[part]]
+                            expected_scale = workload["scale"]
                             golden[part] = golden_delta(
                                 cpu_outputs["s2"],
-                                spec.workloads()["workloads"][spec.WORKLOAD_IDS[part]]["golden_s2"],
+                                workload["golden_s2"],
+                                (3, scene.height * expected_scale, scene.width * expected_scale),
                             )
                     rows.append(row)
                     engine.release_model(str(paths[part]))

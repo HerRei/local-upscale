@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -574,6 +575,67 @@ def test_upload_release_assets_fails_when_digest_missing_after_last_attempt(
     assert len(upload_calls) == 3
     # Initial check + one digest verification after each of the 3 attempts.
     assert lookup_count == 4
+
+
+@pytest.mark.parametrize("failed_lookup", ["initial", "verification"])
+def test_upload_release_assets_retries_transient_listing_failure(
+    tmp_path: Path, monkeypatch, failed_lookup: str
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    asset = tmp_path / "pkg.bin"
+    asset.write_bytes(b"expected-bytes")
+    published = [{"name": asset.name, "digest": uploader.sha256_digest(asset), "state": "uploaded"}]
+    lookup_error = subprocess.CalledProcessError(1, ["gh", "api"])
+    listings = iter(
+        [lookup_error, [], published]
+        if failed_lookup == "initial"
+        else [[], lookup_error, published]
+    )
+    upload_calls: list[list[str]] = []
+
+    def fake_release_assets(_repo: str, _tag: str) -> list[dict[str, str]]:
+        listing = next(listings)
+        if isinstance(listing, subprocess.CalledProcessError):
+            raise listing
+        return listing
+
+    def fake_run(command: list[str], *, check: bool = False):
+        upload_calls.append(list(command))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(uploader.release_asset_lookup, "release_assets", fake_release_assets)
+    monkeypatch.setattr(uploader.subprocess, "run", fake_run)
+    assert uploader.upload_assets("owner/repo", "v1", [asset], retry_delay=0) == []
+    assert len(upload_calls) == 1
+
+
+@pytest.mark.parametrize("failed_lookup", ["initial", "verification"])
+def test_upload_release_assets_bounds_listing_retries(
+    tmp_path: Path, monkeypatch, failed_lookup: str
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    asset = tmp_path / "pkg.bin"
+    asset.write_bytes(b"expected-bytes")
+    lookup_count = 0
+    upload_calls: list[list[str]] = []
+
+    def fake_release_assets(_repo: str, _tag: str) -> list[dict[str, str]]:
+        nonlocal lookup_count
+        lookup_count += 1
+        if failed_lookup == "verification" and lookup_count == 1:
+            return []
+        raise subprocess.CalledProcessError(1, ["gh", "api"])
+
+    def fake_run(command: list[str], *, check: bool = False):
+        upload_calls.append(list(command))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(uploader.release_asset_lookup, "release_assets", fake_release_assets)
+    monkeypatch.setattr(uploader.subprocess, "run", fake_run)
+    with pytest.raises(subprocess.CalledProcessError):
+        uploader.upload_assets("owner/repo", "v1", [asset], max_attempts=3, retry_delay=0)
+    assert lookup_count == (3 if failed_lookup == "initial" else 4)
+    assert len(upload_calls) == (0 if failed_lookup == "initial" else 1)
 
 
 def test_upload_release_assets_skips_already_uploaded_and_rejects_duplicate_names(
