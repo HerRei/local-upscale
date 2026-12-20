@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import struct
+import warnings
 import zlib
 from collections import deque
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from typing import Any, BinaryIO
 import cv2
 import numpy as np
 import tifffile
+from PIL import Image, ImageOps, TiffImagePlugin
 
 from localsr.core import png_writer
 
@@ -246,7 +248,76 @@ def write_png_16(
         _emit(file)
 
 
-def read_tiff_16(source: str | Path | bytes, sample_bits: int | None = None) -> np.ndarray:
+def _decode_lzw_strip(data: bytes, *, out: int) -> bytes:
+    """Use Pillow's bundled libtiff to decode a TIFF LZW segment as raw bytes.
+
+    The synthetic one-strip TIFF has no predictor, orientation, or colour conversion.
+    LZW compresses bytes, so this preserves even 16-bit samples from colour and
+    planar images. tifffile handles the original TIFF's sample layout and predictor.
+    """
+    tags = TiffImagePlugin.ImageFileDirectory_v2()
+    tags[TiffImagePlugin.IMAGEWIDTH] = out
+    tags[TiffImagePlugin.IMAGELENGTH] = 1
+    tags[TiffImagePlugin.BITSPERSAMPLE] = (8,)
+    tags[TiffImagePlugin.COMPRESSION] = 5  # LZW
+    tags[TiffImagePlugin.PHOTOMETRIC_INTERPRETATION] = 1  # minisblack
+    tags[TiffImagePlugin.STRIPOFFSETS] = (0,)  # relative to end of directory
+    tags[TiffImagePlugin.SAMPLESPERPIXEL] = 1
+    tags[TiffImagePlugin.ROWSPERSTRIP] = 1
+    tags[TiffImagePlugin.STRIPBYTECOUNTS] = (len(data),)
+    with io.BytesIO() as stream:
+        tags.save(stream)
+        stream.write(data)
+        stream.seek(0)
+        # The segment size comes from tifffile's expected decoded byte count.
+        # Open the synthetic TIFF directly, so Pillow's input-image pixel limit
+        # is not applied to the byte count of an already-validated image.
+        with TiffImagePlugin.TiffImageFile(stream) as strip:
+            return strip.tobytes()
+
+
+def _read_lzw_with_pillow(
+    source: str | Path | bytes,
+    photometric: int,
+    extrasamples: tuple[int, ...],
+    note: Callable[[str], None] | None,
+) -> np.ndarray:
+    """Last resort for a readable LZW TIFF whose full-width decode failed."""
+    with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as opened:
+        orientation = int(opened.getexif().get(274, 1) or 1)
+        image = ImageOps.exif_transpose(opened)
+        if image.mode.startswith("I;16"):
+            pixels = np.asarray(image, dtype=np.uint16)
+            if photometric == 0:
+                pixels = np.uint16(65535) - pixels
+        else:
+            # Pillow has already interpreted the photometric and associated alpha
+            # tags. Preserve only the first ExtraSample if it is actual alpha.
+            has_alpha = extrasamples[:1] in ((1,), (2,)) and bool(
+                {"A", "a"}.intersection(image.getbands())
+            )
+            mode = (
+                ("LA" if has_alpha else "L")
+                if photometric in (0, 1)
+                else ("RGBA" if has_alpha else "RGB")
+            )
+            pixels = np.asarray(image.convert(mode), dtype=np.uint16) * 257
+            message = "The LZW TIFF was read at 8 bits."
+            if note is not None:
+                note(message)
+            else:
+                warnings.warn(message, RuntimeWarning, stacklevel=2)
+    # The normal reader returns pixels in stored orientation. Pillow already
+    # oriented them, so undo that here for the caller to apply orientation once.
+    return apply_exif_orientation(pixels, {6: 8, 8: 6}.get(orientation, orientation))
+
+
+def read_tiff_16(
+    source: str | Path | bytes,
+    sample_bits: int | None = None,
+    *,
+    note: Callable[[str], None] | None = None,
+) -> np.ndarray:
     """Read the first page of a high-bit-depth unsigned integer TIFF via tifffile as uint16."""
     tiff_input = io.BytesIO(source) if isinstance(source, bytes) else source
     with tifffile.TiffFile(tiff_input) as tf:
@@ -262,7 +333,21 @@ def read_tiff_16(source: str | Path | bytes, sample_bits: int | None = None) -> 
             raise OSError("Signed integer TIFF is not supported.")
         if sampleformat != 1:
             raise OSError(f"Unsupported TIFF sample format: {sampleformat}.")
-        arr = page.asarray()
+        if page.compression == tifffile.COMPRESSION.LZW:
+            codecs = tifffile.TIFF.DECOMPRESSORS
+            try:
+                codecs[5]
+            except KeyError:
+                # The pinned tifffile has no LZW decoder without imagecodecs.
+                # Register once in its codec cache, before this page's decoder
+                # is constructed. setdefault also permits concurrent readers.
+                codecs._codecs.setdefault(5, _decode_lzw_strip)
+        try:
+            arr = page.asarray()
+        except (OSError, ValueError, NotImplementedError, SyntaxError, OverflowError):
+            if page.compression != tifffile.COMPRESSION.LZW or page_bits != 16:
+                raise
+            return _read_lzw_with_pillow(source, photometric, extrasamples, note)
     if arr.ndim == 3 and planarconfig == 2:
         arr = np.ascontiguousarray(np.moveaxis(arr, 0, -1))
     if arr.ndim not in (2, 3):

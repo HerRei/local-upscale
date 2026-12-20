@@ -163,3 +163,11 @@ def oriented_pillow_size(image: Any, orientation: int) -> tuple[int, int]:
         if not already_swapped:
             width, height = height, width
     return width, height
+
+
+def needs_raw_grey_tiff_decode(image: Any, orientation: int) -> bool:
+    """Pillow's raw TIFF decoder scrambles 8-bit grey strips when axes are swapped."""
+    if image.format != "TIFF" or image.mode != "L" or orientation not in (5, 6, 7, 8):
+        return False
+    tags = image.tag_v2
+    return tags.get(259, 1) == 1 and tags.get(262) in (0, 1) and tags.get(258, (8,)) in (8, (8,))

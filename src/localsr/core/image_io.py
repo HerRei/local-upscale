@@ -38,6 +38,7 @@ from localsr.core.image_formats import (
     is_fits_input,
     is_raw_input,
     is_system_decoded,
+    needs_raw_grey_tiff_decode,
     require_dng_source,
     require_ordinary_source,
 )
@@ -323,6 +324,8 @@ def _needs_tifffile_8bit_decode(
     photometric = tags.get(262)
     if metadata_img.mode == "CMYK" or photometric not in (None, 0, 1, 2):
         return False
+    if needs_raw_grey_tiff_decode(metadata_img, orientation):
+        return True
     has_wide_samples = (isinstance(raw_bits, int) and raw_bits > 8) or (
         isinstance(raw_bits, tuple) and any(b > 8 for b in raw_bits)
     )
@@ -1599,12 +1602,14 @@ class ImageManager:
                 raw_bits=raw_bits,
                 sample_bits=sample_bits,
             ):
-                # Bypass Pillow for rotated 16-bit TIFFs, wide planar-separate TIFFs,
+                # Bypass Pillow for rotated grey TIFFs, wide planar-separate TIFFs,
                 # and unsigned >16-bit TIFFs (which Pillow misinterprets as signed int32).
-                wide = read_tiff_16(
-                    verified_bytes if verified_bytes is not None else path, sample_bits=sample_bits
-                )
-                img = _uint16_array_to_pillow(apply_exif_orientation(wide, orientation))
+                wide = read_tiff_16(verified_bytes if verified_bytes is not None else path)
+                oriented = apply_exif_orientation(wide, orientation)
+                if needs_raw_grey_tiff_decode(metadata_img, orientation):
+                    img = Image.fromarray((oriented >> 8).astype(np.uint8))
+                else:
+                    img = _uint16_array_to_pillow(oriented)
                 img.info.update(metadata_img.info)
                 sample_bits = 16
                 is_miniswhite_tiff = False  # read_tiff_16 has already inverted it
@@ -1895,6 +1900,7 @@ class ImageManager:
                     read_tiff_16(
                         verified_bytes if verified_bytes is not None else path,
                         sample_bits=sample_bits,
+                        note=self.notes.append,
                     ),
                     orientation,
                 )
