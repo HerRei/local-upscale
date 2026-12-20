@@ -2,6 +2,9 @@
 
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { expect, it, vi } from 'vitest';
+import { translate } from './i18n';
+import { sectionActionFor } from './statusBar';
+import type { SectionPhase } from './videoSection';
 import App from '../App.svelte';
 import appSource from '../App.svelte?raw';
 import * as api from './api';
@@ -75,4 +78,38 @@ it('consumes Escape while the preview menu is open and returns focus to its butt
   expect(escape.defaultPrevented).toBe(true);
   expect(screen.queryByRole('menu', { name: 'Preview options' })).toBeNull();
   expect(document.activeElement).toBe(trigger);
+});
+
+it.each<{ phase: SectionPhase; label: string; action: 'start' | 'stop' | 'close' | null }>([
+  { phase: { kind: 'ready', seconds: 110 }, label: 'Preview · about 1:50', action: 'start' },
+  { phase: { kind: 'ready', seconds: null }, label: 'Preview', action: 'start' },
+  {
+    phase: { kind: 'ready', seconds: 110, download: '1.3 GB' },
+    label: 'Download 1.3 GB, then preview',
+    action: 'start',
+  },
+  {
+    phase: { kind: 'running', frame: 10, frames: 120, seconds: 10 },
+    label: 'Stop',
+    action: 'stop',
+  },
+  {
+    phase: { kind: 'done', stale: true, seconds: 110 },
+    label: 'Preview again · about 1:50',
+    action: 'start',
+  },
+  {
+    phase: { kind: 'done', stale: true, seconds: null },
+    label: 'Preview again',
+    action: 'start',
+  },
+  {
+    phase: { kind: 'done', stale: false, seconds: 110 },
+    label: 'Close preview',
+    action: 'close',
+  },
+  { phase: { kind: 'failed', error: 'Out of memory' }, label: 'Try again', action: 'start' },
+  { phase: { kind: 'empty', reason: 'Nothing to run' }, label: 'Preview', action: null },
+])('offers $label for a section in phase $phase.kind', ({ phase, label, action }) => {
+  expect(sectionActionFor(phase, translate)).toEqual({ label, action });
 });

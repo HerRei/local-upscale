@@ -4626,6 +4626,10 @@ select {
   border-top: 1px solid var(--divider);
   background: var(--chrome);
 }
+/* Let the status copy shrink for the longer section command at the minimum window width. */
+.status-bar[data-section-open] {
+  min-width: 0;
+}
 .status-copy {
   min-width: 0;
   flex: 1;
@@ -5621,28 +5625,54 @@ select {
 /* The section of the preview on the timeline: the marked part in the accent, a handle at each end. */
 .section-band {
   position: absolute;
-  top: 12px;
-  height: 4px;
+  top: 2px;
+  height: 3px;
   border-radius: var(--radius);
   background: var(--accent);
   pointer-events: none;
 }
 .section-handle {
   position: absolute;
-  top: 5px;
-  width: 8px;
-  height: 18px;
-  margin-left: -4px;
+  top: -2px;
+  width: 12px;
+  height: 11px;
+  margin-left: -10px;
   box-sizing: border-box;
-  border: 2px solid var(--accent);
+  border: 0;
   border-radius: var(--radius);
-  background: var(--hud-bg);
+  background: transparent;
   cursor: ew-resize;
   touch-action: none;
 }
-.section-handle:hover,
+.section-handle.end {
+  margin-left: -2px;
+}
+.section-handle::before {
+  content: '';
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 6px;
+  height: 9px;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-right: 0;
+  pointer-events: none;
+}
+.section-handle.end::before {
+  right: auto;
+  left: 1px;
+  border-right: 2px solid var(--accent);
+  border-left: 0;
+}
+.section-handle:hover {
+  background: var(--control-active);
+}
 .section-handle.dragging {
   background: var(--accent);
+}
+.section-handle.dragging::before {
+  border-color: var(--hud-bg);
 }
 .section-handle:focus-visible {
   outline: 2px solid var(--focus);

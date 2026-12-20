@@ -406,11 +406,11 @@ test.describe('screens @visual', () => {
     await page.getByRole('slider', { name: 'Section end' }).focus();
     await page.keyboard.press('Shift+ArrowLeft');
     const bar = page.getByRole('group', { name: 'Preview section' });
-    await expect(bar.getByRole('button', { name: /^Preview · about \d+ s$/ })).toBeVisible();
+    await expect(previewButton).toHaveAccessibleName(/^Preview · about \d+ s$/);
     await previewButton.focus();
     await page.mouse.move(0, 0);
     await shootStill(page, 'section-ready');
-    await bar.getByRole('button', { name: /^Preview · about/ }).click();
+    await previewButton.click();
     await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
     await expect(page.locator('.video-loading')).toHaveCount(0);
     // A still frame: pause the loop and look at the same moment of both videos.

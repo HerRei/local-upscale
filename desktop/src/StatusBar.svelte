@@ -10,7 +10,7 @@
   import { resultActionLabels, trashName } from './lib/outputFormats';
   import { plainError } from './lib/plainError';
   import { fileManagerName, systemPlatform } from './lib/platform';
-  import type { StatusBarActions, StatusBarView } from './lib/statusBar';
+  import { sectionActionFor, type StatusBarActions, type StatusBarView } from './lib/statusBar';
   import { isCouldNotFinishTitle, isReadyTitle, translateRuntimeTitle } from './lib/statusText';
   import { timeText } from './lib/timeText';
   import { trashErrorMessage, type TrashErrorState } from './lib/trashOutputs';
@@ -57,6 +57,8 @@
     view.optimisticRun ? view.optimisticRunCount : 0,
   );
   $: hasPreview = Boolean(view.squareOffered || view.sectionOffer || view.anyPreviewOn);
+  $: sectionAction = sectionActionFor(view.sectionState, $t);
+  $: sectionRunning = view.sectionOn && view.sectionState.kind === 'running';
 
   let pressedButton: string | null = null;
   function pressStart(id: string): void {
@@ -426,15 +428,17 @@
   })();
 
   // Bar action budget (B-6 / D71 / FINAL U25): at most 1 primary + 3 labelled default/danger + 1 More.
-  // While a result is shown, Save as…, Use as input, and Preview move into More.
+  // While a result is shown, Save as…, Use as input, and the preview toggle move into More.
   // If extra controls (running, Edit rest, download cancel, engine retry) would push non-primary
   // buttons over 3, secondary items overflow cleanly into More.
-  $: nonPrimaryBeforeResult = isRunning
-    ? (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
-    : view.preparing
-      ? 1
-      : (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
-        (hasPreview && !view.resultActionsVisible ? 1 : 0);
+  $: nonPrimaryBeforeResult = sectionRunning
+    ? 1
+    : isRunning && !view.sectionOn
+      ? (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
+      : view.preparing
+        ? 1 + (view.sectionOn ? 1 : 0)
+        : (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
+          (view.sectionOn || (hasPreview && !view.resultActionsVisible) ? 1 : 0);
 
   $: showEngineRetryDirect = Boolean(view.runtime.engine_retry && nonPrimaryBeforeResult < 3);
   $: usedAfterRetry = nonPrimaryBeforeResult + (showEngineRetryDirect ? 1 : 0);
@@ -501,7 +505,7 @@
         title: $t('statusBar.useAsInputTitle'),
         onSelect: () => void actions.useResultAsInput(),
       });
-      if (!isRunning && !view.preparing && hasPreview) {
+      if (!view.sectionOn && !isRunning && !view.preparing && hasPreview) {
         if (view.bothPreviewsOffered && !view.anyPreviewOn) {
           items.push({
             id: 'preview-square',
@@ -559,7 +563,12 @@
   })();
 </script>
 
-<div class="status-bar" role="region" aria-label={$t('shell.actions.paneAria')}>
+<div
+  class="status-bar"
+  data-section-open={view.sectionOn ? 'true' : undefined}
+  role="region"
+  aria-label={$t('shell.actions.paneAria')}
+>
   <div class="status-copy">
     {#if showingQueueSummary}
       <b class="status-check" aria-hidden="true"><Icon name="check" size={12} /></b>
@@ -649,7 +658,91 @@
         triggerClass={view.resultActionsVisible ? 'result-last' : ''}
       />
     {/if}
-    {#if isRunning}
+    {#if showDownloadCancelDirect}<button
+        type="button"
+        class="button"
+        title={$t('statusBar.action.cancelDownloadTitle')}
+        on:click={() => void actions.cancelAllDownloads()}
+      >
+        {view.cancellingDownloads
+          ? $t('statusBar.action.cancelling')
+          : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount })}
+      </button>{/if}
+    {#if view.sectionOn || (!isRunning && !view.preparing && hasPreview && !view.resultActionsVisible)}
+      <span class="pop-anchor" bind:this={anchor}>
+        <button
+          bind:this={button}
+          type="button"
+          class="button foot-preview-btn"
+          class:active={view.sectionOn
+            ? sectionAction.action === 'start' || sectionAction.action === 'stop'
+            : view.anyPreviewOn}
+          aria-pressed={view.sectionOn || (view.bothPreviewsOffered && !view.anyPreviewOn)
+            ? undefined
+            : view.anyPreviewOn}
+          aria-haspopup={view.bothPreviewsOffered && !view.anyPreviewOn ? 'menu' : undefined}
+          aria-expanded={view.bothPreviewsOffered && !view.anyPreviewOn
+            ? previewMenuOpen
+            : undefined}
+          disabled={view.sectionOn
+            ? sectionAction.action === null || (sectionAction.action === 'start' && view.preparing)
+            : view.footPreviewDisabled}
+          title={view.footPreviewTitle}
+          on:click={() => {
+            if (!view.sectionOn || sectionAction.action === 'close')
+              void actions.clickFootPreview();
+            else if (sectionAction.action === 'start') void actions.startSection();
+            else if (sectionAction.action === 'stop') void actions.stopSection();
+          }}
+        >
+          <span
+            >{view.sectionOn
+              ? sectionAction.label
+              : view.anyPreviewOn
+                ? $t('statusBar.previewOn')
+                : $t('statusBar.preview')}</span
+          >
+          {#if view.bothPreviewsOffered && !view.anyPreviewOn}
+            <Icon name="chevron-up" size={12} class="pop-chevron" />
+          {/if}
+        </button>
+        {#if previewMenuOpen && view.bothPreviewsOffered && !view.anyPreviewOn}
+          <div
+            class="pop above preview-menu"
+            role="menu"
+            aria-label={$t('statusBar.previewOptionsAria')}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={view.squareDisabled}
+              title={view.squareDisabledReason || undefined}
+              on:click={() => {
+                previewMenuOpen = false;
+                void actions.openSquarePreview();
+              }}
+            >
+              <span>{$t('statusBar.previewSquare')}</span>
+              <kbd>P</kbd>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={view.sectionDisabled}
+              title={view.sectionDisabledReason || undefined}
+              on:click={() => {
+                previewMenuOpen = false;
+                void actions.openSectionPreview();
+              }}
+            >
+              <span>{$t('statusBar.previewSection')}</span>
+              <kbd>⇧P</kbd>
+            </button>
+          </div>
+        {/if}
+      </span>
+    {/if}
+    {#if isRunning && !view.sectionOn}
       <!-- The button stays for the whole run, so the bar keeps its width (EQ-2). -->
       {#if view.addLabel.pair}<button
           type="button"
@@ -723,76 +816,7 @@
               count: Math.max(view.activeDownloads.length, view.preparingPendingIds.length),
             })}
       </button>
-    {:else}
-      {#if showDownloadCancelDirect}<button
-          type="button"
-          class="button"
-          title={$t('statusBar.action.cancelDownloadTitle')}
-          on:click={() => void actions.cancelAllDownloads()}
-        >
-          {view.cancellingDownloads
-            ? $t('statusBar.action.cancelling')
-            : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount })}
-        </button>{/if}
-      {#if hasPreview && !view.resultActionsVisible}
-        <span class="pop-anchor" bind:this={anchor}>
-          <button
-            bind:this={button}
-            type="button"
-            class="button foot-preview-btn"
-            class:active={view.anyPreviewOn}
-            aria-pressed={view.bothPreviewsOffered && !view.anyPreviewOn
-              ? undefined
-              : view.anyPreviewOn}
-            aria-haspopup={view.bothPreviewsOffered && !view.anyPreviewOn ? 'menu' : undefined}
-            aria-expanded={view.bothPreviewsOffered && !view.anyPreviewOn
-              ? previewMenuOpen
-              : undefined}
-            disabled={view.footPreviewDisabled}
-            title={view.footPreviewTitle}
-            on:click={() => void actions.clickFootPreview()}
-          >
-            <span>{view.anyPreviewOn ? $t('statusBar.previewOn') : $t('statusBar.preview')}</span>
-            {#if view.bothPreviewsOffered && !view.anyPreviewOn}
-              <Icon name="chevron-up" size={12} class="pop-chevron" />
-            {/if}
-          </button>
-          {#if previewMenuOpen && view.bothPreviewsOffered && !view.anyPreviewOn}
-            <div
-              class="pop above preview-menu"
-              role="menu"
-              aria-label={$t('statusBar.previewOptionsAria')}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                disabled={view.squareDisabled}
-                title={view.squareDisabledReason || undefined}
-                on:click={() => {
-                  previewMenuOpen = false;
-                  void actions.openSquarePreview();
-                }}
-              >
-                <span>{$t('statusBar.previewSquare')}</span>
-                <kbd>P</kbd>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={view.sectionDisabled}
-                title={view.sectionDisabledReason || undefined}
-                on:click={() => {
-                  previewMenuOpen = false;
-                  void actions.openSectionPreview();
-                }}
-              >
-                <span>{$t('statusBar.previewSection')}</span>
-                <kbd>⇧P</kbd>
-              </button>
-            </div>
-          {/if}
-        </span>
-      {/if}
+    {:else if !sectionRunning}
       {#if view.scopeChoice}
         <button
           type="button"
