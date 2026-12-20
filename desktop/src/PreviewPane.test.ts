@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { resetHoldMHint, resetPatchKeysHint } from './lib/holdMHint';
+import { resetHoldMHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
 import { pickPatchRegion } from './lib/previewPatch';
 import { COMPARE_PATCH, dragMoveHandle, moveHandle, patchControls } from './testing/green3';
@@ -12,7 +12,6 @@ import type { MediaItem, WorkerEnvelope } from './lib/types';
 
 beforeEach(() => {
   resetHoldMHint();
-  resetPatchKeysHint();
 });
 
 afterEach(() => {
@@ -717,7 +716,7 @@ describe('image comparison', () => {
     expect(headerTips).toHaveLength(1);
     expect(headerTips[0].getAttribute('aria-label')).toBe('About Preview');
     expect(container.querySelector('.preview-header .help-tip-text')?.textContent?.trim()).toBe(
-      'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture. In the preview square, Space switches between result and original.',
+      'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.',
     );
 
     // M-hint shows on pointer-over, not permanently; pressing the picture dismisses it.
@@ -777,7 +776,7 @@ describe('image comparison', () => {
     expect(clip()).toBe(50);
   });
 
-  it('gives the preview square and main preview separate once-per-session hint claims', async () => {
+  it('shows the hold-M pill only in the first surface within a session (square, then main preview)', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 800,
       height: 600,
@@ -825,15 +824,13 @@ describe('image comparison', () => {
           .querySelector('.patch-hold-m-hint')
           ?.textContent?.replace(/\s+/g, ' ')
           .trim(),
-      ).toBe('Space shows the original · hold M to peek'),
+      ).toBe('Hold M for the original'),
     );
     first.unmount();
 
     const second = await renderComparison();
     await fireEvent.pointerEnter(second.container.querySelector('.canvas-well') as HTMLElement);
-    expect(
-      second.container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim(),
-    ).toBe('Hold M for the original');
+    expect(second.container.querySelector('.hold-m-hint')).toBeNull();
   });
 
   it('keeps reference view titles equal to the Spec A table', async () => {
@@ -4308,7 +4305,7 @@ describe('painting the area of a step', () => {
     expect(screen.getByRole('toolbar', { name: 'Noise: area' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Invert' })).toBeTruthy();
     expect(document.getElementById('help-noise-area')?.textContent).toMatch(
-      /^Paint where Noise applies, with a soft edge and the rest of the photo left untouched/,
+      /^Paint where Noise applies; the rest of the photo stays untouched\./,
     );
   });
 
@@ -4750,8 +4747,8 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
     const tipButton = view.container.querySelector('.paint-bar .help-tip') as HTMLElement | null;
     expect(tipButton).toBeTruthy();
     await fireEvent.mouseEnter(tipButton!);
-    expect((await view.findByRole('tooltip')).textContent).toContain(
-      'Paint where the edit applies, with a soft edge. Everything left unpainted stays exactly as it is.',
+    expect(view.getByRole('tooltip').textContent).toContain(
+      'Paint where the edit applies; everything else stays exactly as it is.',
     );
     expect(view.getByRole('button', { name: 'Invert' })).toBeTruthy();
   });

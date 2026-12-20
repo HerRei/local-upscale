@@ -113,43 +113,53 @@ export function paintKey(target: PaintTarget, mediaId: string): string {
   return `${targetStep(target)}|${mediaId}`;
 }
 
+/** Ends a paint bar `?` with the shortcut legend as its own line. */
+function withShortcuts(sentences: readonly string[], tr: Translator): string {
+  return `${sentences.filter(Boolean).join(' ')}\n\n${tr('paint.tip.shortcuts')}`;
+}
+
 /** The Dust & scratches `?` of the bar; with the fill model it names MI-GAN and its download. */
 export function repairTip(model: boolean, missingSize: string, tr: Translator = translate): string {
-  if (!model) return tr('paint.tip.repairNoModel');
-  const base = tr('paint.tip.repairWithModel', { model: 'MI-GAN' });
-  return missingSize ? `${base} ${tr('paint.tip.downloadSentence', { size: missingSize })}` : base;
+  if (!model) return withShortcuts([tr('paint.tip.repairNoModel')], tr);
+  return withShortcuts(
+    [
+      tr('paint.tip.repairWithModel', { model: 'MI-GAN' }),
+      missingSize ? tr('paint.tip.downloadSentence', { size: missingSize }) : '',
+    ],
+    tr,
+  );
 }
 
 /** The Remove objects `?` of the bar; while MI-GAN is not downloaded the first start fetches it. */
 export function removeTip(
   missingSize: string,
-  preview = false,
   generativeLimit = REMOVE_GENERATIVE_LIMIT,
   tr: Translator = translate,
 ): string {
-  return [
-    tr('paint.tip.removeBase', { model: 'MI-GAN' }),
-    preview ? tr('paint.tip.removePreviewSentence') : '',
-    tr('paint.tip.repairTail'),
-    generativeLimit > 0
-      ? tr('paint.tip.removeGenerativeSentence', {
-          percent: formatNumber(generativeLimitPercent(generativeLimit), { useGrouping: false }),
-        })
-      : '',
-    missingSize ? tr('paint.tip.downloadSentence', { size: missingSize }) : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  return withShortcuts(
+    [
+      tr('paint.tip.removeBase', { model: 'MI-GAN' }),
+      generativeLimit > 0
+        ? tr('paint.tip.removeGenerativeSentence', {
+            percent: formatNumber(generativeLimitPercent(generativeLimit), { useGrouping: false }),
+          })
+        : '',
+      missingSize ? tr('paint.tip.downloadSentence', { size: missingSize }) : '',
+    ],
+    tr,
+  );
 }
 
 /** The `?` of the bar while the area of a step is painted. */
 export function areaTip(label: string, tr: Translator = translate): string {
-  return tr('paint.tip.area', { label });
+  return withShortcuts([tr('paint.tip.area', { label })], tr);
 }
 
 /** The `?` of the bar while an Edit mask is painted. */
-export const EDIT_MASK_TIP =
-  'Paint where the edit applies, with a soft edge. Everything left unpainted stays exactly as it is. With no paint the edit covers the whole photo. B paints, E erases, [ and ] resize the brush, and holding M hides paint.';
+export function editMaskTip(tr: Translator = translate): string {
+  return withShortcuts([tr('paint.tip.editMask')], tr);
+}
+
 export function textTip(mac: boolean, stops = false, tr: Translator = translate): string {
   const alt = mac ? 'Option' : 'Alt';
   const base = tr('paint.tip.text', { alt });

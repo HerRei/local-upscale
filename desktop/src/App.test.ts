@@ -1768,11 +1768,9 @@ describe('Edit Lightning toggle', () => {
     expect(sw.checked).toBe(true);
     await user.click(screen.getByRole('button', { name: 'About Lightning' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
-    expect(tip).toContain('Lightning runs the edit in 4 steps with a small add-on');
-    expect(tip).toContain(
-      'On a 16 GB M1 Pro Mac at 512 px, an edit takes about 2.3 minutes with Lightning and 20.6 without it.',
-    );
-    expect(tip).toContain('removing an object or replacing a background follows');
+    expect(tip).toContain('Lightning runs the edit in 4 steps instead of');
+    expect(tip).toContain('Turn it off to remove objects or replace a background.');
+    expect(tip).not.toContain('M1 Pro');
     expect(tip.endsWith(' The first Lightning edit downloads 850 MB.')).toBe(true);
   });
 
@@ -11754,7 +11752,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     expect(sameSizeFixes).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Clean up' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Tick what is wrong with the photo so each fix runs at the original size before enlarging. Click a ticked row to change its model, strength, or painted area, and reorder fixes under Advanced settings.',
+      'Tick what is wrong with the photo. Each fix runs at the original size, before enlarging; click a ticked row to adjust it.',
     );
 
     // Enlarging uses the same Clean up rows.
@@ -11765,7 +11763,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     expect(upscaleFixes).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Size' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Same keeps the pixel size and runs only your ticked tools. 2× to 4× enlarges after clean-up, where the model runs at its native 4× scale and resizes smaller choices down. Custom sets an exact pixel edge or a print sheet size with PPI, fitting the photo without cropping.',
+      'Same keeps the pixel size and runs only your ticked tools. 2× to 4× enlarge after clean-up. Custom sets an exact pixel edge or a print size with PPI.',
     );
     cleanup();
 
@@ -15351,8 +15349,8 @@ describe('Result', () => {
     );
     await user.click(screen.getByRole('button', { name: 'About Preset' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
-    expect(tip).toContain('Quick picks faster models and Best picks slower models');
-    expect(tip).toContain('you can change any model in its row.');
+    expect(tip).toContain('Quick picks faster models, Best slower ones with finer detail');
+    expect(tip).toContain('You can change any model in its row.');
   });
 
   it('the Upscaler row names the model and opens the library', async () => {
@@ -18951,7 +18949,7 @@ describe('Scan', () => {
     const user = await mountWith(ntscSnapshot());
     await user.click(screen.getByRole('button', { name: 'About Scan' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
-    expect(tip).toContain('Film restores 23.976 fps cinema frames.');
+    expect(tip).toContain('Film restores cinema frames;');
     cleanup();
     await mountWith(tapeSnapshot());
     await user.click(screen.getByRole('button', { name: 'About Scan' }));
@@ -19580,7 +19578,7 @@ describe('Low light', () => {
     expect(rowOf().getAttribute('title')).toBe(TITLE);
     await user.click(screen.getByRole('button', { name: 'About Low light' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Lifts dark shadows before other fixes run. Keep 50% for night scenes, or raise toward 100% for underexposed daylight photos, and follow with Noise if brightening brings out grain.',
+      'Lifts dark shadows before other fixes. Keep 50% for night scenes, raise it for underexposed daylight, and add Noise if grain shows.',
     );
     await user.click(screen.getByRole('button', { name: 'About Dust & scratches' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
@@ -20117,7 +20115,7 @@ describe('Reflections', () => {
     await user.click(screen.getByRole('button', { name: 'About Reflections' }));
     const tip = screen.getByRole('tooltip').textContent!;
     expect(tip).toContain(
-      'Removes window or glass reflections from a photo taken through a pane before other fixes run, which can shift brightness a bit. Mirror reflections stay.',
+      'Removes window or glass reflections from photos taken through a pane. Mirror reflections stay.',
     );
     expect(tip).toContain(' On a 16 GB graphics card, each part takes about 12 seconds.');
     expect(tip).not.toMatch(/2900|softer|12 tiles|16 parts/);
@@ -20211,7 +20209,7 @@ describe('Reflections', () => {
     expect(text).toContain('Labs · 13.5 GB download · needs 16 GB of GPU memory');
     await user.click(within(rowOf()).getByRole('button', { name: 'About Reflections' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Removes window or glass reflections from a photo taken through a pane before other fixes run',
+      'Removes window or glass reflections from photos taken through a pane.',
     );
     expect(text).not.toMatch(/softer/);
   });
@@ -20944,6 +20942,10 @@ describe('Dust & scratches', () => {
     const rowTitle = () => box()!.closest('.fix-row')!.getAttribute('title');
     const startButton = () => screen.queryByRole('button', { name: /^Download [\d.]+ MB, then / });
     const tip = () => toolbar()!.querySelector<HTMLElement>('.help-tip-text')!.textContent ?? '';
+    const tipParagraphs = () =>
+      [...toolbar()!.querySelectorAll<HTMLElement>('.help-tip-para')].map(
+        (para) => para.textContent?.trim() ?? '',
+      );
 
     it('ticked, 3 marks, model missing: the cost line, Start and the row title ask for 28 MB', async () => {
       await mountWith(modelSnapshot([3]));
@@ -21008,32 +21010,34 @@ describe('Dust & scratches', () => {
       const { user: painter } = await painting(modelSnapshot([3], false, false));
       void painter;
       expect(rowTitle()).toBe(OLD_TITLE);
-      expect(tip()).toContain('suits small marks on sky, walls, and skin.');
+      expect(tip()).toContain('it fills from the pixels beside it.');
       expect(tip()).not.toContain('MI-GAN');
       expect(within(foot()).queryByText(/to download/)).toBeNull();
     });
 
     it('paint bar open, model listed: About Dust & scratches holds the new tip', async () => {
       await painting(modelSnapshot([3], true));
-      expect(tip()).toContain('a speck of dust, a scratch, a spot, a stain.');
-      expect(tip()).toContain('wider ones are filled by a small model, MI-GAN');
-      expect(tip()).toContain(
-        'A mark over a face, lettering, or fine detail can still come out wrong.',
-      );
+      expect(tip()).toContain('each speck, scratch, spot or stain.');
+      expect(tip()).toContain('Wide marks are filled by MI-GAN');
+      expect(tip()).toContain('which can go wrong over faces, lettering or fine detail.');
       expect(tip()).not.toContain('smeared');
       expect(tip()).not.toContain('28 MB');
     });
 
     it("paint bar open, model missing: the tip adds the first start's download", async () => {
       await painting(modelSnapshot([3], false));
-      expect(tip().endsWith(' The first start downloads 28 MB.')).toBe(true);
+      const [body, shortcuts] = tipParagraphs();
+      expect(body.endsWith(' The first start downloads 28 MB.')).toBe(true);
+      expect(shortcuts).toBe('B paint · E erase · [ ] brush size · hold M: hide paint');
     });
 
     it("paint bar open, model missing: the tip's size is the catalog's, not a fixed 28 MB", async () => {
       const snapshot = modelSnapshot([3], false);
       snapshot.catalog.models.find((model) => model.model_id === 'migan')!.size_bytes = 41_000_000;
       await painting(snapshot);
-      expect(tip().endsWith(' The first start downloads 41 MB.')).toBe(true);
+      const [body, shortcuts] = tipParagraphs();
+      expect(body.endsWith(' The first start downloads 41 MB.')).toBe(true);
+      expect(shortcuts).toBe('B paint · E erase · [ ] brush size · hold M: hide paint');
     });
   });
 });
@@ -21471,8 +21475,8 @@ describe('Kandinsky ImageSR', () => {
     ]);
     await user.click(screen.getByRole('button', { name: 'About Creativity' }));
     const said = screen.getByRole('tooltip').textContent!.replace(/\s+/g, ' ');
-    expect(said).toContain('faces are redrawn at every level');
-    expect(said).toContain('damaged lettering can change at Creative');
+    expect(said).toContain('faces are redrawn and no longer match real people');
+    expect(said).toContain('Creative invents texture and can change damaged lettering');
   });
 
   it('saves a stop directly and updates the plan line', async () => {
@@ -21800,9 +21804,7 @@ describe('Custom size', () => {
         .getAllByRole('tooltip')
         .map((tip) => tip.textContent)
         .join(' '),
-    ).toContain(
-      'Custom sets an exact pixel edge or a print sheet size with PPI, fitting the photo without cropping.',
-    );
+    ).toContain('Custom sets an exact pixel edge or a print size with PPI.');
     cleanup();
     const videoUser = await mountWith(readySnapshot([video('clip', true)]));
     await videoUser.click(screen.getByRole('button', { name: 'About Size' }));
@@ -22064,7 +22066,7 @@ describe('Image sequence as a video', () => {
     expect(row.closest('section')?.getAttribute('aria-label')).toBe('Upscale');
     expect(row.selectedOptions[0].textContent).toBe('From the sequence · 24 fps');
     expect(document.getElementById('help-source-rate')?.textContent).toBe(
-      'Playback rate of the numbered frames, read from sequence.json or 24 fps without one, where you can pick another rate if you know how the sequence was made.',
+      'Playback rate of the numbered frames, read from sequence.json, or 24 fps without one. Pick another rate if you know it.',
     );
     cleanup();
     await mountWith(readySnapshot([video('clip', true)]));
@@ -22279,7 +22281,7 @@ describe('Remove objects', () => {
       within(toolbar()!).getByRole('combobox', { name: 'How the place is filled' }),
     ).toBeTruthy();
     expect(document.getElementById('help-remove-objects')?.textContent).toContain(
-      'Paint slightly past the edge of what should go',
+      'Paint slightly past what should go',
     );
   });
 
