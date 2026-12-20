@@ -2330,3 +2330,80 @@ def test_default_ipv6_48_budget_stays_well_below_global_hourly_cap():
     assert allowed <= 20
     assert allowed * 3 <= lim.per_hour_global
     assert allowed >= lim.per_client
+
+
+def test_reposting_hidden_run_matches_visible_duplicate_response(served, monkeypatch):
+    app, base = served
+    fast = make("Fast CPU", 2.0)
+    mid = make("Hidden CPU", 1.0)
+    slow = make("Slow CPU", 0.5)
+
+    assert post(base, fast, headers={"X-Forwarded-For": "198.51.100.51"})[0] == 200
+    assert post(base, slow, headers={"X-Forwarded-For": "198.51.100.52"})[0] == 200
+    s_vis, b_vis, _ = post(base, mid, headers={"X-Forwarded-For": "198.51.100.53"})
+    assert s_vis == 200
+    visible_reply = json.loads(b_vis)
+    assert visible_reply["rank"] == 2
+    assert visible_reply["percentile"] == 50
+    assert visible_reply["total_entries"] == 3
+    assert len(visible_reply["entries"]) == 3
+
+    # Hide "Hidden CPU" (row 3) via the owner CLI, then warm the GET cache on the 2 visible runs.
+    assert lb.main(["hide", "--db", app.store.path, "3"]) == 0
+    board_after_hide = json.loads(call(base + "/v1/leaderboard")[1])
+    assert board_after_hide["total_entries"] == 2
+    assert all(e["hardware"]["cpu"]["name"] != "Hidden CPU" for e in board_after_hide["entries"])
+
+    board_calls = []
+    real_board = lb.board_payload
+    monkeypatch.setattr(
+        lb, "board_payload", lambda *a, **kw: (board_calls.append(1), real_board(*a, **kw))[1]
+    )
+
+    # Re-POSTing the hidden run must match the visible response without rebuilding or leaking it.
+    s_dup, b_dup, _ = post(base, mid, headers={"X-Forwarded-For": "198.51.100.54"})
+    assert s_dup == 200
+    assert json.loads(b_dup) == visible_reply
+    assert board_calls == []
+
+    # The public board cache must remain unaffected (still excludes the hidden run).
+    board_still_hidden = json.loads(call(base + "/v1/leaderboard")[1])
+    assert board_still_hidden["total_entries"] == 2
+    assert all(e["hardware"]["cpu"]["name"] != "Hidden CPU" for e in board_still_hidden["entries"])
+
+    # Also check fastest-hidden (index 0), slowest-hidden (end), and sole-entry hidden cases.
+    assert lb.main(["unhide", "--db", app.store.path, "3"]) == 0
+    assert lb.main(["hide", "--db", app.store.path, "1"]) == 0
+    s_fast, b_fast, _ = post(base, fast, headers={"X-Forwarded-For": "198.51.100.55"})
+    assert s_fast == 200
+    fast_reply = json.loads(b_fast)
+    assert fast_reply["rank"] == 1 and fast_reply["total_entries"] == 3
+    assert [e["hardware"]["cpu"]["name"] for e in fast_reply["entries"]] == [
+        "Fast CPU",
+        "Hidden CPU",
+        "Slow CPU",
+    ]
+
+    assert lb.main(["unhide", "--db", app.store.path, "1"]) == 0
+    assert lb.main(["hide", "--db", app.store.path, "2"]) == 0
+    s_slow, b_slow, _ = post(base, slow, headers={"X-Forwarded-For": "198.51.100.56"})
+    assert s_slow == 200
+    slow_reply = json.loads(b_slow)
+    assert slow_reply["rank"] == 3 and slow_reply["total_entries"] == 3
+    assert [e["hardware"]["cpu"]["name"] for e in slow_reply["entries"]] == [
+        "Fast CPU",
+        "Hidden CPU",
+        "Slow CPU",
+    ]
+
+    assert lb.main(["hide", "--db", app.store.path, "1", "2", "3"]) == 0
+    assert json.loads(call(base + "/v1/leaderboard")[1])["entries"] == []
+    s_only, b_only, _ = post(base, mid, headers={"X-Forwarded-For": "198.51.100.57"})
+    assert s_only == 200
+    only_reply = json.loads(b_only)
+    assert only_reply["rank"] == 1
+    assert only_reply["percentile"] is None
+    assert only_reply["total_entries"] == 1
+    assert len(only_reply["entries"]) == 1
+    assert only_reply["entries"][0]["hardware"]["cpu"]["name"] == "Hidden CPU"
+    assert json.loads(call(base + "/v1/leaderboard")[1])["entries"] == []

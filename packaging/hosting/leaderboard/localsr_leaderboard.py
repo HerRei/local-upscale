@@ -31,6 +31,7 @@ import statistics
 import sys
 import threading
 import time
+from array import array
 from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -877,17 +878,53 @@ def entry_json(g: dict) -> dict:
     }
 
 
+def _board_sort_key(g: dict):
+    return (
+        g["sub"].get("benchmark_version", BENCHMARK_VERSION),
+        -g["overall"],
+        combo_of(g["sub"]["hardware"]).lower(),
+        g["id"],
+    )
+
+
+def _synthetic_group(sub: dict, group_id: str) -> dict:
+    sc = sub["scores"]
+    return {
+        "id": group_id,
+        "sub": {
+            "hardware": sub["hardware"],
+            "workloads": sub["workloads"],
+            "suite_tier": sub["suite_tier"],
+            "benchmark_version": sub.get("benchmark_version", BENCHMARK_VERSION),
+        },
+        "app_version": sub["app_version"],
+        "runs": 1,
+        "overall": sc["overall"],
+        "cpu": sc["cpu"],
+        "gpu": sc["gpu"],
+        "npu": sc["npu"],
+        "min": sc["overall"],
+        "max": sc["overall"],
+    }
+
+
+def _splice_entry_parts(
+    entries_view: memoryview, offsets: array, idx: int, extra_blob: bytes
+) -> tuple:
+    n = len(offsets)
+    if n == 0:
+        return (b"[", extra_blob, b"]")
+    if idx <= 0:
+        return (b"[", extra_blob, b",", entries_view[1:])
+    if idx >= n:
+        return (entries_view[:-1], b",", extra_blob, b"]")
+    pos = offsets[idx]
+    return (entries_view[:pos], extra_blob, b",", entries_view[pos:])
+
+
 def board_payload(groups: list[dict], now: float) -> dict:
     """Return all groups so the app can filter and rank the complete board."""
-    ranked = sorted(
-        groups,
-        key=lambda g: (
-            g["sub"].get("benchmark_version", BENCHMARK_VERSION),
-            -g["overall"],
-            combo_of(g["sub"]["hardware"]).lower(),
-            g["id"],
-        ),
-    )
+    ranked = sorted(groups, key=_board_sort_key)
     return {
         "message": ""
         if groups
@@ -900,13 +937,17 @@ def board_payload(groups: list[dict], now: float) -> dict:
     }
 
 
-def placement(groups: list[dict], group_id: str) -> dict:
+def placement(groups: list[dict], group_id: str, fallback: dict | None = None) -> dict:
     candidate = next((g for g in groups if g["id"] == group_id), None)
+    synthetic = False
     if candidate is None:
-        return {"rank": None, "percentile": None, "total_entries": 0}
+        if fallback is None:
+            return {"rank": None, "percentile": None, "total_entries": 0}
+        candidate = fallback
+        synthetic = True
     version = candidate["sub"].get("benchmark_version", BENCHMARK_VERSION)
     score = candidate["overall"]
-    total = 0
+    total = 1 if (synthetic and score is not None) else 0
     better = 0
     for g in groups:
         if (
@@ -1187,7 +1228,7 @@ class App:
         """The cached groups, rebuilt by one thread at a time when stale or older than `need`."""
         return self._snapshot(need)[2]
 
-    def _ensure_leaderboard(self, c) -> tuple[bytes, str, memoryview]:
+    def _ensure_leaderboard(self, c) -> tuple[bytes, str, memoryview, array]:
         key = ("/v1/leaderboard", "all")
         rendered = c[4]
         hit = rendered.get(key)
@@ -1197,7 +1238,15 @@ class App:
             hit = rendered.get(key)
             if hit is None:
                 payload = board_payload(c[2], c[0])
-                entries_bytes = json.dumps(payload["entries"], separators=(",", ":")).encode()
+                entry_blobs = [
+                    json.dumps(e, separators=(",", ":")).encode() for e in payload["entries"]
+                ]
+                offsets = array("I")
+                pos = 1
+                for blob in entry_blobs:
+                    offsets.append(pos)
+                    pos += len(blob) + 1
+                entries_bytes = b"[" + b",".join(entry_blobs) + b"]"
                 prefix = (
                     '{"message":'
                     + json.dumps(payload["message"], separators=(",", ":"))
@@ -1214,19 +1263,19 @@ class App:
                 etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
                 start = len(prefix)
                 entries_view = memoryview(body)[start : start + len(entries_bytes)]
-                hit = rendered[key] = (body, etag, entries_view)
+                hit = rendered[key] = (body, etag, entries_view, offsets)
         return hit
 
-    def cached_entries(self, need: int = 0) -> tuple[list[dict], memoryview]:
-        """The cached groups and encoded `entries` slice from the active snapshot."""
+    def cached_entries(self, need: int = 0) -> tuple[list[dict], memoryview, array]:
+        """The cached groups, encoded `entries` slice, and per-entry byte offsets."""
         c = self._snapshot(need)
-        _, _, entries_view = self._ensure_leaderboard(c)
-        return c[2], entries_view
+        _, _, entries_view, offsets = self._ensure_leaderboard(c)
+        return c[2], entries_view, offsets
 
     def cached_response(self, endpoint: str, os_name: str = "all") -> tuple[bytes, str]:
         """The cached (encoded bytes, ETag) for a GET endpoint and allowlisted OS filter."""
         if endpoint == "/v1/leaderboard":
-            body, etag, _ = self._ensure_leaderboard(self._snapshot())
+            body, etag, _, _ = self._ensure_leaderboard(self._snapshot())
             return body, etag
         if endpoint != "/":
             raise ValueError(f"unknown cached endpoint {endpoint!r}")
@@ -1548,10 +1597,21 @@ def make_handler(app: App):
                     {"Retry-After": "3600", "Cache-Control": "no-store"},
                 )
             # A new run needs a cache that includes it; a repeated run reuses the cache.
-            groups, entries_view = app.cached_entries(app.inserted() if status == "added" else 0)
-            place = placement(
-                groups, "comm-" + hashlib.sha1(group_key(sub).encode()).hexdigest()[:12]
+            groups, entries_view, offsets = app.cached_entries(
+                app.inserted() if status == "added" else 0
             )
+            group_id = "comm-" + hashlib.sha1(group_key(sub).encode()).hexdigest()[:12]
+            if any(g["id"] == group_id for g in groups):
+                place = placement(groups, group_id)
+                entries_parts = (entries_view,)
+            else:
+                # A hidden duplicate must look the same as a visible one without mutating the cache.
+                syn = _synthetic_group(sub, group_id)
+                place = placement(groups, group_id, fallback=syn)
+                syn_key = _board_sort_key(syn)
+                idx = sum(1 for g in groups if _board_sort_key(g) < syn_key)
+                syn_blob = json.dumps(entry_json(syn), separators=(",", ":")).encode()
+                entries_parts = _splice_entry_parts(entries_view, offsets, idx, syn_blob)
             head = {
                 # The same words for a new and a repeated run, so nobody can probe what is stored.
                 "message": "Thanks. Your result is on the leaderboard.",
@@ -1561,7 +1621,7 @@ def make_handler(app: App):
             prefix = json.dumps(head, separators=(",", ":")).encode()[:-1] + b',"entries":'
             self.send_parts(
                 200,
-                (prefix, entries_view, b"}"),
+                (prefix, *entries_parts, b"}"),
                 "application/json",
                 {"Cache-Control": "no-store"},
             )
