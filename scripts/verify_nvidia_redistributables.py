@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a package contains NVIDIA libraries that may not be redistributed.
+"""Fail when a package contains forbidden or unrecognized matched NVIDIA libraries.
 
 The policy is ``packaging/nvidia/redistributables.json``. Every forbidden file,
 every unrecognized native/binary file under ``nvidia/``, every file matching

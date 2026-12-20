@@ -306,12 +306,29 @@ def write_notices(source, destination, revision, backend, patch_digest=None):
         "thirdparty/LICENSE.darts_clone.txt",
     ):
         shutil.copy2(source / relative, destination / relative.replace("/", "-"))
+    optional_notices = (
+        "thirdparty/libwebp/COPYING",
+        "thirdparty/libwebp/PATENTS",
+        "thirdparty/libwebm/LICENSE.TXT",
+        "thirdparty/libwebm/PATENTS.TXT",
+    )
+    copied_optional = []
+    for relative in optional_notices:
+        candidate = source / relative
+        if candidate.is_file():
+            shutil.copy2(candidate, destination / relative.replace("/", "-"))
+            copied_optional.append(relative)
     notice = (
         f"stable-diffusion.cpp {revision}, https://github.com/leejet/stable-diffusion.cpp\n"
         "Includes GGML, Oniguruma, utf8proc, miniz/zip, stb, nlohmann/json and darts-clone.\n"
         "Their retained license notices are in the corresponding source files.\n"
         f"Source and submodule revisions: https://github.com/leejet/stable-diffusion.cpp/tree/{revision}\n"
     )
+    if copied_optional:
+        notice += (
+            "Prebuilt Windows archives also bundle libwebp and libwebm (BSD-3-Clause with WebM\n"
+            "Additional IP Rights Grant); their license and patent notices are copied beside this file.\n"
+        )
     if patch_digest:
         # The MIT license asks for the notice to stay with the software; the change is LocalSR's.
         notice += (
