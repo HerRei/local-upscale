@@ -128,13 +128,7 @@
     type QueueTask,
     type WantedJob,
   } from './lib/queueRun';
-  import {
-    CANNOT_REMOVE,
-    beingWorkedOn,
-    isSaving,
-    mediaRuns,
-    plainFailureReason,
-  } from './lib/rowRun';
+  import { beingWorkedOn, isSaving, mediaRuns, plainFailureReason } from './lib/rowRun';
   import {
     PROGRESS_INDICATOR_DELAY_MS,
     PROGRESS_NUMBERS_DELAY_MS,
@@ -10272,7 +10266,9 @@
       inflightMediaIds.has(id) ||
       beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
     ) {
-      reportError($t('app.error.removeItem'), '', { message: CANNOT_REMOVE });
+      reportError($t('app.error.removeItem'), '', {
+        message: $t('queue.row.cannotRemoveRunning'),
+      });
       return;
     }
     try {

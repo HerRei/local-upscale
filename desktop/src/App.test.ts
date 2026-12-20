@@ -24128,6 +24128,44 @@ describe('ui3 fixes', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.removeMedia).not.toHaveBeenCalled();
   });
+
+  it('localizes the running-row remove refusal in German', async () => {
+    const snapshot = readySnapshot([
+      { ...image('two_faces', true), name: 'two_faces.jpg' },
+      image('other'),
+    ]);
+    snapshot.settings.language = 'de';
+    snapshot.jobs = [
+      {
+        id: 'job-running',
+        media_id: 'two_faces',
+        media_name: 'two_faces.jpg',
+        media_kind: 'image',
+        status: 'running',
+        progress: 42,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    snapshot.runtime.active_job_id = 'job-running';
+    snapshot.runtime.progress = 42;
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    const user = userEvent.setup();
+
+    const removeBtn = await screen.findByRole('button', { name: 'two_faces.jpg entfernen' });
+    expect(removeBtn.getAttribute('aria-disabled')).toBe('true');
+    await user.click(removeBtn);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Element konnte nicht entfernt werden');
+    expect(alert.textContent).toContain(
+      'Kann während der Ausführung nicht entfernt werden. Stattdessen den Durchlauf abbrechen.',
+    );
+    expect(alert.textContent).not.toContain('Cannot remove while it is running');
+    expect(api.removeMedia).not.toHaveBeenCalled();
+  });
 });
 
 describe('video3 regressions', () => {
