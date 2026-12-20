@@ -28095,6 +28095,74 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
     ).toBe('true');
   });
 
+  it('starts the batch when an acknowledged own-settings write comes back in host field order', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const state = readySnapshot([p1, p2]);
+    state.settings.task = 'upscale';
+    state.settings.selected_model_id = 'localsr_quick_x4_v1';
+    state.settings.output_scale = 2;
+    const user = await mountWith(state);
+    await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+    const emitStateChange = api.listenForStateChange.mock.calls.at(-1)![0] as () => void;
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+
+    let acknowledgeOwn!: () => void;
+    api.setMediaSettings.mockImplementationOnce(
+      (_id, own) =>
+        new Promise<void>((resolve) => {
+          acknowledgeOwn = () => {
+            const { output_scale, target_size, primary_params, ...rest } = own!;
+            p1.own_settings = JSON.parse(
+              JSON.stringify({
+                ...rest,
+                primary_params: primary_params ?? null,
+                output_scale,
+                target_size,
+              }),
+            );
+            resolve();
+          };
+        }),
+    );
+    let acknowledgeBatch!: () => void;
+    api.saveSettings.mockImplementationOnce(
+      (next) =>
+        new Promise<void>((resolve) => {
+          state.settings = structuredClone(next);
+          acknowledgeBatch = resolve;
+        }),
+    );
+
+    const scopeGroup = screen.getByRole('radiogroup', { name: 'Applies to' });
+    await user.click(within(scopeGroup).getByRole('radio', { name: 'This photo' }));
+    await waitFor(() => expect(acknowledgeOwn).toBeDefined());
+    await user.click(screen.getByRole('button', { name: 'Upscale all 2' }));
+    await waitFor(() => expect(acknowledgeBatch).toBeDefined());
+    expect(state.settings.batch_mode).toBe(true);
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    // Keep the batch-mode save pending while the acknowledged per-photo settings are refreshed.
+    acknowledgeOwn();
+    await Promise.resolve();
+    const refreshesBefore = api.refreshSnapshot.mock.calls.length;
+    emitStateChange();
+    await waitFor(() =>
+      expect(api.refreshSnapshot.mock.calls.length).toBeGreaterThan(refreshesBefore),
+    );
+    await tick();
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    acknowledgeBatch();
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Start cancelled because the settings changed. Press Start again.'),
+      ).toBeNull();
+      expect(api.startJobs).toHaveBeenCalledTimes(1);
+    });
+    expect(api.startJobs.mock.calls[0][0].media_ids).toEqual(['p1', 'p2']);
+  });
+
   it('aborts Start and reports an error when a per-photo settings write fails instead of using stale host state', async () => {
     const p1 = image('p1', true);
     const p2 = image('p2', false);

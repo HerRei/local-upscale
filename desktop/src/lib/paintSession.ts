@@ -611,6 +611,8 @@ export function createPaintSession({
         if (paintStates.get(key) !== state) return { ok: true, held: false };
         clearTimeout(state.timer);
         state.timer = undefined;
+        // Another flush or background save may have started the next revision while we waited.
+        continue;
       }
       if (!isDirty(state)) return { ok: true, held: false };
       const outcome = await sendCurrentRevision(key, state);

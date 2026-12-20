@@ -44,6 +44,33 @@ export function sameOrderedIds(a: readonly string[], b: readonly string[]): bool
   return true;
 }
 
+/** Match the host's serde defaults for the optional fields of a target size. */
+function targetSizeIdentity(size: UiSettings['target_size']) {
+  return size
+    ? {
+        ...size,
+        pixels: size.pixels ?? 0,
+        width: size.width ?? 0,
+        height: size.height ?? 0,
+        unit: size.unit ?? '',
+        ppi: size.ppi ?? null,
+      }
+    : null;
+}
+
+/** Object property order can change on a host round trip; array order still matters. */
+function stringifySettings(settings: object): string {
+  return JSON.stringify(settings, (_key, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const object = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(object)
+        .sort()
+        .map((key) => [key, object[key]]),
+    );
+  });
+}
+
 /**
  * Capture the requested scope, ordered target IDs, and job-relevant settings/prompt identity
  * at the moment Start is clicked so deferred or asynchronous admission cannot silently run on
@@ -107,10 +134,20 @@ export function captureStartIntent(args: CaptureStartIntentArgs): CapturedStartI
   const mediaById = new Map(media.map((item) => [item.id, item]));
   const perTargetOwnSettings =
     batch || targetIds.length > 1
-      ? targetIds.map((id) => mediaById.get(id)?.own_settings ?? null)
+      ? targetIds.map((id) => {
+          const own = mediaById.get(id)?.own_settings;
+          return own
+            ? {
+                ...own,
+                step_stages: own.step_stages ?? [],
+                primary_params: own.primary_params ?? null,
+                target_size: targetSizeIdentity(own.target_size),
+              }
+            : null;
+        })
       : null;
 
-  const settingsKey = JSON.stringify({
+  const settingsKey = stringifySettings({
     task: base.task,
     video_task: base.video_task ?? 'upscale',
     selected_model_id: base.selected_model_id,
@@ -124,7 +161,7 @@ export function captureStartIntent(args: CaptureStartIntentArgs): CapturedStartI
     step_stages: base.step_stages ?? [],
     primary_params: base.primary_params ?? null,
     output_scale: base.output_scale,
-    target_size: base.target_size ?? null,
+    target_size: targetSizeIdentity(base.target_size),
     outputLocation,
     outputDirectory,
     outputNamePattern,
