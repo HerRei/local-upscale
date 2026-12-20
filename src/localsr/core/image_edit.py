@@ -42,7 +42,11 @@ from localsr.core.edit_memory import (
     with_addon,
 )
 from localsr.core.face_compositing import load_mask
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
+from localsr.core.image_formats import (
+    PILLOW_INPUT_FORMATS,
+    is_system_decoded,
+    needs_raw_grey_tiff_decode,
+)
 from localsr.core.memory_errors import (
     EDIT_OUT_OF_MEMORY_MESSAGE,
     DeviceOutOfMemoryError,
@@ -1216,17 +1220,19 @@ def _open_oriented_srgb(
         bits = bits if isinstance(bits, int) and 8 < bits <= 16 else 16
         orientation = int(source.getexif().get(274, 1) or 1)
         if (
-            source.format == "TIFF"
-            and source.mode.startswith("I;16")
-            and orientation in (5, 6, 7, 8)
-            and not is_system_decoded(path)
-        ):
+            needs_raw_grey_tiff_decode(source, orientation)
+            or (
+                source.format == "TIFF"
+                and source.mode.startswith("I;16")
+                and orientation in (5, 6, 7, 8)
+            )
+        ) and not is_system_decoded(path):
             verified = (
                 open_verified_source_bytes(path, expected_source_file_identity)
                 if expected_source_file_identity is not None
                 else path
             )
-            pixels = apply_exif_orientation(read_tiff_16(verified, sample_bits=bits), orientation)
+            pixels = apply_exif_orientation(read_tiff_16(verified), orientation)
             image = Image.fromarray(pixels)
             image.info.update(source.info)
             bits = 16

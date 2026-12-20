@@ -12,7 +12,12 @@ import warnings
 from collections import OrderedDict
 from dataclasses import replace
 
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_fits_input, is_system_decoded
+from localsr.core.image_formats import (
+    PILLOW_INPUT_FORMATS,
+    is_fits_input,
+    is_system_decoded,
+    needs_raw_grey_tiff_decode,
+)
 from localsr.protocol.messages import PreviewFailed, PreviewReady
 
 
@@ -93,13 +98,15 @@ def _needs_tifffile_display(image):
     photometric = tags.get(262)
     if image.mode == "CMYK" or photometric not in (None, 0, 1, 2):
         return False
+    orientation = int(image.getexif().get(274, 1) or 1)
+    if needs_raw_grey_tiff_decode(image, orientation):
+        return True
     raw_bits = tags.get(258)
     has_wide = (isinstance(raw_bits, int) and raw_bits > 8) or (
         isinstance(raw_bits, tuple) and any(isinstance(b, int) and b > 8 for b in raw_bits)
     )
     if not has_wide:
         return False
-    orientation = int(image.getexif().get(274, 1) or 1)
     if image.mode.startswith("I;16") and orientation in (5, 6, 7, 8):
         return True
     if tags.get(284) == 2:
@@ -118,8 +125,7 @@ def orient_for_display(image, path):
 
         from localsr.core.image_io_16bit import apply_exif_orientation, read_tiff_16
 
-        bits, _ = wide_grey_parameters(image)
-        pixels = apply_exif_orientation(read_tiff_16(path, sample_bits=bits), orientation)
+        pixels = apply_exif_orientation(read_tiff_16(path), orientation)
         narrowed = np.clip(np.rint(pixels.astype(np.float64) * (255.0 / 65535.0)), 0, 255).astype(
             np.uint8
         )
