@@ -94,7 +94,9 @@ ARCH = re.compile(r"[a-z0-9_]{0,12}")
 ARCH_PROFILE_ID = re.compile(r"[a-z0-9_]{1,48}")
 ARCH_PRECISION = re.compile(r"[a-z0-9_]{1,12}")
 ARCH_UNITS = frozenset({"out_mp", "run", "tile1024", "frame"})
-URLISH = re.compile(r"https?:|://|\S+@\S+\.[A-Za-z]{2,}|[A-Za-z]:\\|^/", re.IGNORECASE)
+URLISH = re.compile(
+    r"https?:|://|(?<![^\s@])[^\s@]+@[^\s@]+\.[A-Za-z]{2,}|[A-Za-z]:\\|^/", re.IGNORECASE
+)
 # A bare domain: dot-separated labels ending in a letters-only, TLD-like label ("www.example.com",
 # "evil.io"). "2.80GHz" and "ATI-4.8.101" do not match: their last label is not letters only.
 DOMAINISH = re.compile(

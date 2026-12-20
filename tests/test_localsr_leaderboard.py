@@ -2053,3 +2053,41 @@ def test_readme_elapsed_seconds_cap_matches_code():
     match = re.search(r"`elapsed_seconds` between 10 and (\d+)", readme)
     assert match is not None
     assert int(match.group(1)) == lb.MAX_ELAPSED_SECONDS
+
+
+# ------------------------------------------------------------ security hardening (URLISH)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "a" * 50_000,
+        "a@" * 25_000,
+    ],
+    ids=["50kb-nonspace", "50kb-alternating-at"],
+)
+def test_urlish_regex_stays_linear_on_50kb_adversarial_strings(subject):
+    t0 = time.perf_counter()
+    match = lb.URLISH.search(subject)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert match is None
+    assert elapsed_ms < 50.0, f"URLISH.search took {elapsed_ms:.1f} ms on {len(subject)} bytes"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "alice@example.com",
+        "GPU alice@example.com",
+        "bob.smith+tag@sub.example.co.uk",
+        "Apple M1 (user@host.io)",
+        "contact_me@company.org 4090",
+    ],
+)
+def test_ordinary_emails_in_hardware_names_are_refused(name):
+    assert lb.URLISH.search(name) is not None
+    with pytest.raises(lb.Invalid):
+        lb.validate(cpu_named(name))
+    with pytest.raises(lb.Invalid):
+        lb.validate(mutate(["hardware", "gpu", "name"], name))
+    assert lb.URLISH.search("Intel(R) Core(TM) i7-1165G7 @ 2.80GHz") is None
