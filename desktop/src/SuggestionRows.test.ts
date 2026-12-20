@@ -106,8 +106,11 @@ describe('Suggestions in YOUR PHOTO', () => {
     );
     const toggle = await screen.findByRole('button', { name: /Why this plan/ });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('Why this plan');
+    expect(toggle.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
     await user.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('Why this plan');
     expect(localStorage.getItem('localsr.suggest.why.v1')).toBe('true');
   });
   it('keeps the old card when explanations and alternatives are absent', async () => {

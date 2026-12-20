@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { isCompactLayout, openApp, showPane, openUpscalerLibrary } from './app';
-import { hostCalls, type Scenario } from './fake-host';
+import { answer, hostCalls, type Scenario } from './fake-host';
 import { ready } from './fixtures';
 import type { Estimate } from '../src/lib/types';
 
@@ -70,6 +70,27 @@ async function advance(page: Page) {
     ).__fakeHost.advanceSpeedProbe(),
   );
 }
+
+test('the panel foot keeps its height when a model change adds or removes Improve estimate', async ({
+  page,
+}) => {
+  await open(page, { ...scenario(), installed: [model, 'realplksr_nomoswebphoto_x4'] });
+  const foot = page.locator('.panel-foot');
+  const improve = foot.getByRole('button', { name: 'Improve estimate' });
+  await expect(improve).toBeVisible();
+  const height = (await foot.boundingBox())!.height;
+
+  await answer(page, 'estimate_start', measured);
+  await page.getByRole('radio', { name: 'Best', exact: true }).click();
+  await expect(foot).toContainText('about 4 min · measured');
+  await expect(improve).toHaveCount(0);
+  expect((await foot.boundingBox())!.height).toBe(height);
+
+  await answer(page, 'estimate_start', rough);
+  await page.getByRole('radio', { name: 'Quick', exact: true }).click();
+  await expect(improve).toBeVisible();
+  expect((await foot.boundingBox())!.height).toBe(height);
+});
 
 test('fresh estimate shows its range and measures without downloading', async ({ page }) => {
   await open(page);

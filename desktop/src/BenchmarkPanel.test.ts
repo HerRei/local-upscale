@@ -969,7 +969,11 @@ describe('sharing a result', () => {
     ]) {
       expect(within(dialog).getByText(label)).toBeTruthy();
     }
-    await fireEvent.click(within(dialog).getByRole('button', { name: /Show the exact data/ }));
+    const toggle = within(dialog).getByRole('button', { name: /Show the exact data/ });
+    expect(toggle.textContent?.trim()).toBe('Show the exact data');
+    expect(toggle.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+    await fireEvent.click(toggle);
+    expect(toggle.textContent?.trim()).toBe('Show the exact data');
     const shown = dialog.querySelector('pre')!.textContent!;
     expect(JSON.parse(shown).schema_version).toBe(3);
     expect(JSON.parse(shown).arch_speeds).toEqual([]);

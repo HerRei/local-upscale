@@ -8,6 +8,7 @@
     | 'close'
     | 'chevron-up'
     | 'chevron-down'
+    | 'chevron-right'
     | 'alert'
     | 'grip'
     | 'trash';
@@ -63,6 +64,8 @@
     <path d="m18 15-6-6-6 6" vector-effect="non-scaling-stroke" />
   {:else if name === 'chevron-down'}
     <path d="m6 9 6 6 6-6" vector-effect="non-scaling-stroke" />
+  {:else if name === 'chevron-right'}
+    <path d="m9 6 6 6-6 6" vector-effect="non-scaling-stroke" />
   {:else if name === 'alert'}
     <circle cx="12" cy="12" r="9" vector-effect="non-scaling-stroke" />
     <path d="M12 8v5M12 16h.01" vector-effect="non-scaling-stroke" />

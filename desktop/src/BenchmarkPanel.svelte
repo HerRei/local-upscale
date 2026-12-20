@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import * as api from './lib/api';
@@ -1725,11 +1726,12 @@
         <div class="benchmark-payload-toggle">
           <button
             type="button"
-            class="link-button"
+            class="link-button disclosure-link"
             aria-expanded={inspectPayload}
             on:click={() => (inspectPayload = !inspectPayload)}
           >
-            {`${inspectPayload ? '▾' : '▸'} ${$t('benchmark.share.showExactData')}`}
+            <Icon name={inspectPayload ? 'chevron-down' : 'chevron-right'} size={12} />
+            {$t('benchmark.share.showExactData')}
           </button>
           {#if inspectPayload}
             <button type="button" class="link-button" on:click={() => void copyPayloadJson()}>
