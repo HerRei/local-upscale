@@ -5,6 +5,10 @@
 # The version comes from pyproject.toml; the tree must be committed. LOCALSR_FEED_NOTES
 # sets the text the update dialog shows for this entry.
 set -euo pipefail
+if [[ -z "${LOCALSR_LEADERBOARD_URL:-}" && "${LOCALSR_NO_LEADERBOARD:-}" != "1" ]]; then
+  echo "Set LOCALSR_LEADERBOARD_URL or explicitly opt out with LOCALSR_NO_LEADERBOARD=1." >&2
+  exit 1
+fi
 cd "$(dirname "$0")/.."
 # Keep the compiler, linker and SDK from the same selected toolchain. An older
 # Command Line Tools linker cannot read a newer macOS SDK's library stubs.

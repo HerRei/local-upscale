@@ -2799,6 +2799,51 @@ def test_macos_base_config_sets_minimum_system_version_14() -> None:
     assert config["bundle"]["macOS"]["minimumSystemVersion"] == "14.0"
 
 
+@pytest.mark.parametrize(
+    ("url", "opt_out", "allowed"),
+    [
+        (None, None, False),
+        ("", "0", False),
+        ("", "1", True),
+        ("https://leaderboard.example/v1/leaderboard", None, True),
+    ],
+)
+def test_mac_release_requires_leaderboard_address_or_explicit_opt_out(
+    tmp_path: Path, monkeypatch, url: str | None, opt_out: str | None, allowed: bool
+) -> None:
+    # Run the actual script in an isolated folder, stopping at version lookup
+    # before it creates build outputs or invokes any real release tools.
+    script = tmp_path / "scripts/release_macos_beta.sh"
+    script.parent.mkdir()
+    shutil.copyfile(ROOT / "scripts/release_macos_beta.sh", script)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, content in {
+        "brew": 'echo "$HOME"',
+        "python3": 'echo "version lookup: ${LOCALSR_LEADERBOARD_URL:-}" >&2\nexit 42',
+    }.items():
+        command = bin_dir / name
+        command.write_text(f"#!/bin/bash\n{content}\n")
+        command.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DEVELOPER_DIR", str(tmp_path))
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    for name, value in (("LOCALSR_LEADERBOARD_URL", url), ("LOCALSR_NO_LEADERBOARD", opt_out)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False)
+    if allowed:
+        assert result.returncode == 42, result.stderr
+        assert result.stderr.strip() == f"version lookup: {url or ''}".strip()
+    else:
+        assert result.returncode == 1, result.stderr
+        assert "LOCALSR_LEADERBOARD_URL" in result.stderr
+        assert "LOCALSR_NO_LEADERBOARD=1" in result.stderr
+        assert len(result.stderr.splitlines()) == 1
+
+
 def test_mac_release_script_preflight_snapshot_thinning_and_trap(tmp_path: Path) -> None:
     script_path = ROOT / "scripts/release_macos_beta.sh"
     syntax = subprocess.run(
