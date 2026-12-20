@@ -20,6 +20,7 @@ in the catalog is a device requirement; admission uses measured available bytes.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 logger = logging.getLogger(__name__)
@@ -567,17 +568,21 @@ def choose_plan(
     ladder: tuple[KVSRPlan, ...] | None = None,
     *,
     encode_extra: int = 0,
+    host_extra: Callable[[KVSRPlan], int] | None = None,
     host_free_bytes: int | None = None,
     native_conv3d_decode: bool = False,
     element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
 ) -> tuple[KVSRPlan | None, int]:
-    """The first plan of the ladder that fits ``free_bytes`` (and ``host_free_bytes`` on
-    discrete GPUs) and its graphics-memory need, or ``(None, need of the smallest VRAM plan)``."""
+    """The first plan of the ladder that fits ``free_bytes`` (including extra host buffers
+    on Apple GPUs, and checking ``host_free_bytes`` on discrete GPUs) and its memory need,
+    or ``(None, need of the smallest plan)``."""
     steps = ladder or LADDERS[device_kind]
     if not (native_conv3d_decode and device_kind == "cuda"):
         smallest_need = 0
         for plan in steps:
             need = plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra)
+            if device_kind == "mps" and host_extra is not None:
+                need += host_extra(plan)
             if smallest_need == 0 or need < smallest_need:
                 smallest_need = need
             if free_bytes < need or (device_kind == "mps" and need > MAC_BUDGET_BYTES):
@@ -779,6 +784,13 @@ def refusal(
     )
     requested = plan or smallest
     label = f"the {plan.name} plan" if plan else "its smallest plan"
+    if device_kind == "mps" and need_bytes > MAC_BUDGET_BYTES:
+        return (
+            f"Kandinsky VSR 2.0 needs about {need_bytes / 1e9:.1f} GB of memory for "
+            f"{scale:g}x with {label} (windows of {requested.window} frames), exceeding "
+            f"the fixed {MAC_BUDGET_BYTES / 1e9:g} GB Apple GPU memory budget. "
+            "Choose a smaller output size or another video model."
+        )
     return (
         f"Kandinsky VSR 2.0 needs about {need_bytes / _GIB:.1f} GB of free {memory} for "
         f"{scale:g}x with {label} (windows of {requested.window} "

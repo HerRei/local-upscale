@@ -563,6 +563,93 @@ def test_mac_refuses_native_4x_before_any_stage_reads_weights(monkeypatch):
         engine.process_frames(_frames(5, 64, 48), resolution=192)
 
 
+@pytest.fixture
+def mac_admission_engine(monkeypatch):
+    """Use the worker's staged engine and real admission, without GPU stages or output resizing."""
+    _fake_gpu(monkeypatch, "mps")
+    monkeypatch.setattr(kvsr_engine, "compute_dtype", lambda *_a: torch.bfloat16)
+    measured = {"free": 48 * GIB}
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (measured["free"], "measured"))
+    monkeypatch.setattr(
+        KandinskyVSREngine,
+        "_load",
+        lambda self, plan: SimpleNamespace(
+            device=self.device,
+            dtype=self.dtype,
+            transformer=None,
+            vae=None,
+            upscalers={},
+            tile_sizes=((512, 512), (512, 768), (768, 512)),
+            release=lambda: None,
+        ),
+    )
+    caps = []
+    monkeypatch.setattr(
+        KandinskyVSREngine, "_cap_mps", lambda self, free, extra: caps.append((free, extra))
+    )
+    monkeypatch.setattr(kvsr_engine, "_to_output", lambda frame, _w, _h: frame)
+
+    def run_windows(models, clips, scale, **kwargs):
+        for index, clip in enumerate(clips):
+            kwargs["consume"](index, np.zeros((len(clip), 1, 1, 3), np.uint8))
+
+    monkeypatch.setattr(kvsr_engine, "run_windows", run_windows)
+    engine = KandinskyVSREngine("", "mps", files={role: Path(role) for role in kvsr_engine.ROLES})
+    assert engine.plan is plans.MAC_STAGED
+    return engine, measured, caps
+
+
+@pytest.mark.parametrize("free_gib", [12, 48])
+@pytest.mark.parametrize(
+    ("width", "height", "resolution", "expected"),
+    [
+        (640, 360, 720, plans.MAC_STAGED),
+        (1280, 720, 1440, plans.MAC_SHORT),
+        (1280, 720, 1080, plans.MAC_SHORT),
+        (1024, 576, 1152, plans.MAC_SHORT),
+    ],
+)
+def test_mac_admission_counts_each_plans_own_host_buffers(
+    mac_admission_engine, free_gib, width, height, resolution, expected
+):
+    engine, measured, caps = mac_admission_engine
+    measured["free"] = free_gib * GIB
+    frame = engine.prepare_frame(np.zeros((height, width, 3), np.uint8), resolution)
+    result = engine.process_frames([frame] * 33, resolution=resolution)
+    assert engine.plan is expected
+    assert len(result) == 33
+    [(available, host_extra)] = caps
+    assert available + host_extra == plans.MAC_BUDGET_BYTES
+    assert available >= plans.plan_need_bytes(expected, "mps", 2)
+
+
+@pytest.mark.parametrize("resolution", [1080, 2160])
+def test_mac_admission_reports_the_fixed_budget_for_1080p_sources(
+    mac_admission_engine, monkeypatch, resolution
+):
+    engine, _, caps = mac_admission_engine
+    monkeypatch.setattr(kvsr_engine, "run_windows", lambda *a, **kw: pytest.fail("started stages"))
+    frame = engine.prepare_frame(np.zeros((1080, 1920, 3), np.uint8), resolution)
+    with pytest.raises(TemporalEngineUnavailable, match="fixed 7 GB .*memory budget") as error:
+        engine.process_frames([frame] * 33, resolution=resolution)
+    assert "Choose a smaller output size or another video model" in str(error.value)
+    assert "Close other programs" not in str(error.value)
+    assert caps == []
+
+
+def test_mac_admission_reports_measured_memory_when_the_job_fits_the_fixed_budget(
+    mac_admission_engine, monkeypatch
+):
+    engine, measured, caps = mac_admission_engine
+    measured["free"] = 6_700_000_000
+    monkeypatch.setattr(kvsr_engine, "run_windows", lambda *a, **kw: pytest.fail("started stages"))
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    with pytest.raises(TemporalEngineUnavailable, match=r"is free \(measured\)") as error:
+        engine.process_frames([frame] * 33, resolution=1440)
+    assert "Close other programs" in str(error.value)
+    assert caps == []
+
+
 def test_no_plan_refuses_with_the_need_and_the_free_memory(monkeypatch):
     _fake_gpu(monkeypatch, "cuda")
     with pytest.raises(TemporalEngineUnavailable, match=r"needs about .* GB .* 1\.0 GB is free"):
