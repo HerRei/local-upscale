@@ -483,7 +483,13 @@
     boardLoaded = true;
   }
 
+  let lastCompletedAt = 0;
   $: currentCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+  $: if (currentCompletedAt !== lastCompletedAt) {
+    lastCompletedAt = currentCompletedAt;
+    submitResult = null;
+    submitFailure = null;
+  }
   $: isCurrentRunShared = Boolean(
     submitResult?.status === 'uploaded' ||
     (persistedUpload &&

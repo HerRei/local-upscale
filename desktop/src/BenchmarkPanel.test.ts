@@ -1032,6 +1032,34 @@ describe('sharing a result', () => {
     expect(JSON.parse(localStorage.getItem('localsr.benchmark.uploaded.v1')!).rank).toBe(9);
   });
 
+  it('after sharing run A, a new run B in the same panel is not shown as shared and has no rank from A', async () => {
+    const onSubmitLeaderboard = vi.fn(async (_body: string) =>
+      uploaded({ entries: [...v4(serverAnswer.post.entries), ownEntry()] }),
+    );
+    const view = await finishedRun({ onSubmitLeaderboard });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Share' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    await waitFor(() => expect(onSubmitLeaderboard).toHaveBeenCalledTimes(1));
+    await screen.findByRole('button', { name: 'Shared' });
+
+    await view.rerender({ snapshot: makeSnapshot(true), running: true, onSubmitLeaderboard });
+    const runB = makeSnapshot(true);
+    runB.latest_benchmark!.completed_at_unix = 1796440000;
+    await view.rerender({ snapshot: runB, running: false, onSubmitLeaderboard });
+
+    expect(screen.queryByRole('button', { name: 'Shared' })).toBeNull();
+    expect(
+      screen.getByRole('dialog', { name: 'Share this result on the public leaderboard?' }),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: "Don't share" }));
+    expect(screen.getByRole('button', { name: 'Share this result…' })).toBeTruthy();
+    expect(view.container.querySelector('.benchmark-rank-box')?.textContent).toMatch(/would be/);
+  });
+
   it('a failed send stays in the dialog with the spec sentences', async () => {
     const onSubmitLeaderboard = vi.fn(
       async (_body: string): Promise<ReturnType<typeof uploaded>> => {
