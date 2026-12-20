@@ -115,11 +115,11 @@ sudo rm    /var/lib/localsr-leaderboard/READONLY     # back to normal
 ## Limits
 
 Body at most 16 KiB (JSON only; a schema 3 run with 64 model type rows is at most about 14 KiB),
-5 submissions per client and hour, 300
+5 submissions per client and hour (plus 10× that per IPv6 /48), 60
 accepted submissions per clock hour overall, identical results are stored once for 7 days. Tune
 with `--per-client` and `--per-hour`. A client is an IPv4 address or an IPv6 /64 (one home gets
-a whole /64); the service keeps only that key and the times of its last hits, in memory, for at
-most 20000 clients, lost on restart and never written down.
+a whole /64); the service keeps only those prefix keys and the times of their last hits, in memory,
+for at most 20000 clients, lost on restart and never written down.
 
 At most 32 connections are handled at once (`--max-handlers`); more get a quick 503. A request
 must arrive in full within 15 seconds. Caddy reads the whole body before it passes a request on.

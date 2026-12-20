@@ -1022,55 +1022,93 @@ def render_page(
 # ------------------------------------------------------------------- limits
 
 
-def client_key(address: str) -> str:
-    """What the limiter counts by: an IPv4 address, or the /64 network of an IPv6 address (one
-    home or phone gets a whole /64, so per-address keys would give it endless budgets)."""
+def client_keys(address: str) -> tuple[str, str | None]:
+    """What the limiter counts by: an IPv4 address, or the /64 and /48 networks of an IPv6
+    address (one home or phone gets a /64, and one allocation can hold many /64s under a /48)."""
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
-        return "other"  # never from Caddy; one shared bucket keeps junk from growing the table
+        return (
+            "other",
+            None,
+        )  # never from Caddy; one shared bucket keeps junk from growing the table
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     if ip.version == 4:
-        return str(ip)
-    return str(ipaddress.IPv6Network((ip, 64), strict=False))
+        return str(ip), None
+    return (
+        str(ipaddress.IPv6Network((ip, 64), strict=False)),
+        str(ipaddress.IPv6Network((ip, 48), strict=False)),
+    )
+
+
+def client_key(address: str) -> str:
+    return client_keys(address)[0]
 
 
 class Limits:
     """Per-client sliding windows, in memory only; nothing here is ever written down.
 
-    The table is ordered by last hit, so expired clients are dropped from the front in O(1)
+    The tables are ordered by last hit, so expired clients are dropped from the front in O(1)
     each, and past `max_clients` the least recently seen client is forgotten (it then starts
     with a fresh budget, which only an attacker with that many networks can arrange)."""
 
-    def __init__(self, per_client=5, per_hour_global=300, window=3600.0, max_clients=20_000):
+    def __init__(
+        self,
+        per_client=5,
+        per_hour_global=60,
+        window=3600.0,
+        max_clients=20_000,
+        per_ipv6_48: int | None = None,
+    ):
         self.per_client, self.per_hour_global, self.window = per_client, per_hour_global, window
         self.max_clients = max_clients
+        self.per_ipv6_48 = per_ipv6_48
         self.hits: OrderedDict[str, deque] = OrderedDict()
+        self.hits48: OrderedDict[str, deque] = OrderedDict()
         self.lock = threading.Lock()
 
+    def _evict_expired(self, table: OrderedDict[str, deque], cutoff: float) -> None:
+        while table:
+            oldest = next(iter(table.values()))
+            if oldest and oldest[-1] >= cutoff:
+                break
+            table.popitem(last=False)
+
+    def _bucket_count(self, table: OrderedDict[str, deque], key: str, cutoff: float) -> int:
+        q = table.get(key)
+        if q is None:
+            return 0
+        while q and q[0] < cutoff:
+            q.popleft()
+        if not q:
+            del table[key]
+            return 0
+        return len(q)
+
+    def _record(self, table: OrderedDict[str, deque], key: str, now: float) -> None:
+        q = table.get(key)
+        if q is None:
+            while len(table) >= self.max_clients:
+                table.popitem(last=False)
+            q = table[key] = deque()
+        q.append(now)
+        table.move_to_end(key)  # the order stays by last hit, which the expiry loop relies on
+
     def allow(self, client: str, now: float) -> bool:
-        key = client_key(client)
+        key, key48 = client_keys(client)
+        cutoff = now - self.window
+        cap48 = self.per_client * 10 if self.per_ipv6_48 is None else self.per_ipv6_48
         with self.lock:
-            hits = self.hits
-            while hits:
-                oldest = next(iter(hits.values()))
-                if oldest and oldest[-1] >= now - self.window:
-                    break
-                hits.popitem(last=False)
-            q = hits.get(key)
-            if q is None:
-                while len(hits) >= self.max_clients:
-                    hits.popitem(last=False)
-                q = hits[key] = deque()  # never longer than per_client: refused hits are not kept
-            while q and q[0] < now - self.window:
-                q.popleft()
-            if len(q) >= self.per_client:
-                if not q:
-                    del hits[key]
+            self._evict_expired(self.hits, cutoff)
+            self._evict_expired(self.hits48, cutoff)
+            if self._bucket_count(self.hits, key, cutoff) >= self.per_client:
                 return False
-            q.append(now)
-            hits.move_to_end(key)  # the order stays by last hit, which the expiry loop relies on
+            if key48 is not None and self._bucket_count(self.hits48, key48, cutoff) >= cap48:
+                return False
+            self._record(self.hits, key, now)
+            if key48 is not None:
+                self._record(self.hits48, key48, now)
             return True
 
 
@@ -1083,12 +1121,12 @@ class App:
         store: Store,
         readonly_file: Path | None = None,
         per_client=5,
-        per_hour_global=300,
+        per_hour_global=60,
         clock=time.time,
         max_rows=MAX_ROWS,
     ):
         self.store, self.readonly_file, self.clock = store, readonly_file, clock
-        self.limits = Limits(per_client)
+        self.limits = Limits(per_client, per_hour_global)
         self.global_cap = per_hour_global
         self.max_rows = max_rows
         # (built at, version, groups, data version, rendered). `version` counts accepted inserts;
@@ -1496,7 +1534,7 @@ def main(argv=None) -> int:
     )
     s.add_argument("--per-client", type=int, default=5, help="submissions per client and hour")
     s.add_argument(
-        "--per-hour", type=int, default=300, help="accepted submissions per clock hour, all clients"
+        "--per-hour", type=int, default=60, help="accepted submissions per clock hour, all clients"
     )
     s.add_argument(
         "--max-rows",

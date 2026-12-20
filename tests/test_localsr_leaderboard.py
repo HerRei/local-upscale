@@ -1990,3 +1990,56 @@ def test_proxy_config_enables_zstd_and_gzip_compression():
     text = (LB_DIR / "Caddyfile.leaderboard.snippet").read_text()
     code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
     assert re.search(r"^\s*encode\s+zstd\s+gzip\s*$", code, re.M)
+
+
+# ------------------------------------------------------------ security hardening (L2)
+
+
+def test_default_global_hourly_budget_is_60_and_flag_overrides_it(monkeypatch, tmp_path):
+    assert _cli_serve_args(monkeypatch).per_hour == 60
+    assert _cli_serve_args(monkeypatch, "--per-hour", "120").per_hour == 120
+    assert _cli_serve_args(monkeypatch).per_client == 5
+    assert lb.App(lb.Store(tmp_path / "defaults.sqlite3")).global_cap == 60
+    assert lb.Limits().per_hour_global == 60
+
+
+def test_ipv6_48_prefix_has_its_own_budget_across_64_subnets():
+    # Default /48 budget is 10x the /64 budget.
+    lim = lb.Limits(per_client=2)
+    for subnet in range(10):
+        assert lim.allow(f"2001:db8:aaaa:{subnet:x}::1", float(subnet * 2))
+        assert lim.allow(f"2001:db8:aaaa:{subnet:x}::2", float(subnet * 2 + 1))
+        # A refused /64 hit must not spend the /48 budget.
+        assert not lim.allow(f"2001:db8:aaaa:{subnet:x}::3", float(subnet * 2 + 1))
+    # 11th distinct /64 in the same /48 hits the /48 budget.
+    assert not lim.allow("2001:db8:aaaa:a::1", 30.0)
+    # A different /48 is unaffected.
+    assert lim.allow("2001:db8:aaab:0::1", 31.0)
+    # After the window elapses, the /48 budget resets.
+    assert lim.allow("2001:db8:aaaa:a::1", 3700.0)
+
+
+def test_ipv6_48_table_is_bounded_and_returns_429_over_http(served):
+    lim = lb.Limits(per_client=2, window=100.0, max_clients=20)
+    for i in range(60):
+        lim.allow(f"2001:db8:{i:x}:1::1", float(i) / 10)
+    assert len(lim.hits48) <= 20
+    lim.allow("192.0.2.1", 500.0)
+    assert list(lim.hits48) == []
+
+    app, base = served
+    app.limits = lb.Limits(per_client=1, per_ipv6_48=2)
+    assert (
+        post(base, make("V6 CPU 1", 1.0), headers={"X-Forwarded-For": "2001:db8:cafe:1::1"})[0]
+        == 200
+    )
+    assert (
+        post(base, make("V6 CPU 2", 1.1), headers={"X-Forwarded-For": "2001:db8:cafe:2::1"})[0]
+        == 200
+    )
+    status, _, headers = post(
+        base, make("V6 CPU 3", 1.2), headers={"X-Forwarded-For": "2001:db8:cafe:3::1"}
+    )
+    assert status == 429
+    assert headers["Cache-Control"] == "no-store"
+    assert headers["Retry-After"] == "3600"
