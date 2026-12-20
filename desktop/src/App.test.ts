@@ -12798,6 +12798,45 @@ describe('Settings sheet', () => {
 });
 
 describe('Hardware and low priority in Advanced', () => {
+  it('shows the migrated Automatic default and restores it after an explicit session choice', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.capabilities.devices = [
+      ...snapshot.capabilities.devices.filter((device) => device.id === 'cpu'),
+      {
+        ...snapshot.capabilities.devices[0],
+        id: 'directml:0',
+        type: 'directml',
+        name: 'Intel UHD Graphics 620 (DirectML)',
+      },
+    ];
+    snapshot.capabilities.device_choice = { device_id: 'directml:0', code: 'picked' };
+    snapshot.engine!.features.push('automatic_device');
+    snapshot.settings.device_id = 'directml:0';
+    snapshot.settings.automatic_device = true;
+    snapshot.settings.automatic_device_migrated = true;
+    const user = await mountWith(snapshot);
+
+    await chooseMenuItem('app.settings');
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.click(within(dialog).getByRole('tab', { name: 'Performance' }));
+    expect((within(dialog).getByLabelText('Hardware') as HTMLSelectElement).value).toBe('auto');
+    await user.click(within(dialog).getByRole('button', { name: 'Close settings' }));
+
+    await openAdvancedSettings(user);
+    const hardware = screen.getByLabelText('Hardware') as HTMLSelectElement;
+    expect(hardware.value).toBe('auto');
+    await user.selectOptions(hardware, 'directml:0');
+    expect(hardware.value).toBe('directml:0');
+    await user.click(screen.getByRole('button', { name: 'Use default' }));
+    expect(hardware.value).toBe('auto');
+
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    expect(api.startJobs.mock.calls.at(-1)?.[0]).toEqual(
+      expect.objectContaining({ device: 'directml:0', automatic_device: true }),
+    );
+  });
+
   it('apply to this session and the next start without changing the defaults in Settings', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.device_id = 'mps';

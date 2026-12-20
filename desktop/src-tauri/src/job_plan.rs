@@ -1203,6 +1203,7 @@ pub fn build_start_input(
         preserve_metadata: settings.preserve_metadata,
         jpeg_quality: settings.jpeg_quality,
         device: settings.device_id.clone(),
+        automatic_device: settings.automatic_device,
         tile_size: settings.tile_size,
         halo: settings.halo,
         precision: settings.precision.clone(),

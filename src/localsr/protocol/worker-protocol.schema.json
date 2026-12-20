@@ -624,7 +624,8 @@
         "preview_enabled": { "type": "boolean" },
         "preview_max_fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 5 },
         "preview_max_dimension": { "type": "integer", "minimum": 64, "maximum": 1600 },
-        "neural_engine": { "type": "boolean" }
+        "neural_engine": { "type": "boolean" },
+        "automatic_device": { "type": "boolean", "default": false }
       }
     },
     "pipelineStage": {

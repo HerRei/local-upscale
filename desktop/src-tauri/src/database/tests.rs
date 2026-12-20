@@ -1832,6 +1832,15 @@ fn a_whole_video_with_its_written_length_is_not_reported_as_kept_part() {
 }
 
 #[test]
+fn automatic_cpu_fallback_metadata_does_not_mark_a_whole_result_as_partial() {
+    assert!(!kept_part(r#"{"actual_devices":["cpu"]}"#));
+    assert!(!kept_part(
+        r#"{"output_duration_seconds":6.36,"actual_devices":["cpu"]}"#
+    ));
+    assert!(kept_part(r#"{"kept_frames":60,"actual_devices":["cpu"]}"#));
+}
+
+#[test]
 fn image_sequence_result_does_not_claim_file_is_no_longer_available() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(&directory.path().join("queue.db")).unwrap();

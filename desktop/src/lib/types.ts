@@ -806,6 +806,9 @@ export interface UiSettings {
   preserve_metadata: boolean;
   jpeg_quality: number;
   device_id: string;
+  automatic_device?: boolean;
+  /** Host-owned marker for the saved hardware default migration. */
+  automatic_device_migrated?: boolean;
   tile_size: number;
   halo: number;
   precision: string;
@@ -1714,6 +1717,7 @@ export interface StartBatchInput {
   preserve_metadata: boolean;
   jpeg_quality: number;
   device: string;
+  automatic_device?: boolean;
   tile_size: number;
   halo: number;
   precision: string;
@@ -1821,6 +1825,8 @@ export interface ResultSummary {
   /** Requested device and Neural Engine preference, if recorded. */
   device?: string;
   neural_engine?: boolean;
+  /** Actual tiled devices when an automatic job fell back to the CPU. */
+  actual_devices?: string[];
   ui: ResultUi | null;
 }
 export interface MediaResults {

@@ -6,11 +6,13 @@ import {
   fitLine,
   hardwareChoices,
   hardwarePatch,
+  hardwarePreferencePatch,
   runsOnAccelerator,
   selectedHardware,
   withListedDevice,
 } from './neuralEngine';
 import type { CapabilityInfo, DeviceInfo } from './types';
+import { automaticHardwareDevice, groupedHardware } from './hardwareRoutes';
 
 function device(id: string, extra: Partial<DeviceInfo> = {}): DeviceInfo {
   return {
@@ -82,6 +84,25 @@ describe('Neural Engine hardware entry', () => {
       'Apple GPU (Metal)',
     );
   });
+});
+
+it('distinguishes automatic hardware from explicitly choosing the same accelerator', () => {
+  const machine = {
+    devices: [device('directml:0'), device('cpu')],
+    device_choice: { device_id: 'directml:0', code: 'picked' },
+  } as CapabilityInfo;
+  const automatic = automaticHardwareDevice(machine);
+  expect(automatic).toBe('directml:0');
+  expect(groupedHardware(machine.devices, 'Automatic')[0].options[0].id).toBe('auto');
+  expect(hardwarePreferencePatch('auto', automatic)).toEqual({
+    device_id: 'directml:0',
+    automatic_device: true,
+  });
+  expect(hardwarePreferencePatch('directml:0', automatic)).toEqual({
+    device_id: 'directml:0',
+    automatic_device: false,
+  });
+  expect(automaticHardwareDevice(capabilities(true))).toBeUndefined();
 });
 
 function npuMachine(): CapabilityInfo {

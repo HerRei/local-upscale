@@ -40,6 +40,19 @@ function setJobStatus(
 const PLAIN_ROUTE_CONFIRMATION =
   /^[^\s,]+ runs on (?:the Neural Engine(?: and the GPU \(Core ML\))?|the GPU(?: \(Core ML\))?|(?:[^,;()]|\((?:R|TM|C)\))+(?:\s*\((?:iGPU|dGPU|DirectML|OpenVINO|QNN|NPU|Metal|CUDA|ROCm|XPU)\))*)\.$/;
 
+const AUTOMATIC_CPU_FALLBACK =
+  /^(.+?) runs on the CPU because (.+) (?:was slower \((\d+) ms against (\d+) ms per tile\)|gives different results)\.$/;
+
+/** The hardware note can arrive as an engine sentence or already have been translated. */
+export function automaticCpuFallbackShown(message: string, tr: Translator = translate): boolean {
+  if (AUTOMATIC_CPU_FALLBACK.test(message)) return true;
+  const marker = tr('worker.detail.automaticCpuParity', {
+    model: '\u0000',
+    device: '\u0000',
+  }).split('\u0000')[1];
+  return Boolean(marker && message.includes(marker));
+}
+
 const NPU_PREPARING_MESSAGE =
   /^(?:(?:Preparing|Compiling|Converting) the model for .+?\((?:NPU|QNN)\)|(?:Preparing|Compiling|Converting) (?:the model|[A-Za-z0-9_-]+) for (?:the )?NPU)(?:\.|…|$)/;
 
@@ -107,6 +120,21 @@ export function formatEngineStatus(
 ): string | null {
   const trimmed = message.trim();
   if (!trimmed) return '';
+  const fallback = AUTOMATIC_CPU_FALLBACK.exec(trimmed);
+  if (fallback) {
+    const [, architecture, device, gpu, cpu] = fallback;
+    const match = jobModelsInOrder(snapshot).find(
+      (model) =>
+        canonicalArchitecture(model.architecture) === canonicalArchitecture(architecture) ||
+        modelDisplayName(snapshot, model.model_id, false, tr) === architecture,
+    );
+    const model = match
+      ? modelDisplayName(snapshot, match.model_id, false, tr)
+      : tr('worker.detail.thisModel');
+    return gpu !== undefined
+      ? tr('worker.detail.automaticCpuSlower', { model, device, gpu, cpu })
+      : tr('worker.detail.automaticCpuParity', { model, device });
+  }
   if (PLAIN_ROUTE_CONFIRMATION.test(trimmed)) return null;
   if (NPU_PREPARING_MESSAGE.test(trimmed)) {
     return tr('worker.detail.preparingNpu', { model: activeJobModelName(snapshot, tr) });

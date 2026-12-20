@@ -1,1 +1,5 @@
-{}
+{
+  "settings.performance.hardware.automatic": "自动",
+  "worker.detail.automaticCpuParity": "{{model}} 在 CPU 上运行，因为 {{device}} 的结果与 CPU 不一致。",
+  "worker.detail.automaticCpuSlower": "{{model}} 在 CPU 上运行，因为 {{device}} 较慢（每个图块 {{gpu}} 毫秒，CPU 为 {{cpu}} 毫秒）。"
+}

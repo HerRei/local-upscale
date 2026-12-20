@@ -176,6 +176,9 @@ pub struct ResultSummary {
     /// Device and Neural Engine preference recorded in the request, not the actual route.
     pub device: String,
     pub neural_engine: bool,
+    /// Actual tiled devices reported by a job that used automatic CPU fallback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actual_devices: Vec<String>,
     pub ui: Option<ResultUi>,
     /// The result of a run of a part of a video (`start_jobs` with a `video_range`): a clip in
     /// the cache that previews the settings, not a result of the video itself. It is left out of
@@ -866,6 +869,7 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         elapsed_seconds: row.get(5)?,
         device: data["device"].as_str().unwrap_or_default().to_owned(),
         neural_engine: data["neural_engine"].as_bool().unwrap_or(false),
+        actual_devices: serde_json::from_value(kept["actual_devices"].clone()).unwrap_or_default(),
         ui,
         section: is_section_request(&request),
     })
@@ -1062,6 +1066,23 @@ mod tests {
         );
         assert_eq!(read(r#"{"data":{}}"#).device, "");
         assert!(read(r#"{"data":{"device":"mps","neural_engine":true}}"#).neural_engine);
+    }
+
+    #[test]
+    fn saved_results_expose_the_actual_devices_after_automatic_fallback() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let result = db
+            .query_row(
+                "SELECT 'job', 1, 'completed', '', '', 0.0, ?1, '', NULL, NULL, ?2",
+                [
+                    r#"{"data":{"device":"directml:0","automatic_device":true}}"#,
+                    r#"{"actual_devices":["cpu"]}"#,
+                ],
+                super::summary_from_row,
+            )
+            .unwrap();
+        assert_eq!(result.actual_devices, vec!["cpu"]);
+        assert!(!result.partial);
     }
 
     #[test]

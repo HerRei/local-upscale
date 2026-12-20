@@ -54,7 +54,7 @@ export interface HardwareGroup {
  * are paired only when each route sees exactly one GPU of that name. Otherwise every route of
  * every card is its own entry, named with its route and numbered within it.
  */
-export function groupedHardware(devices: DeviceInfo[]): HardwareGroup[] {
+export function groupedHardware(devices: DeviceInfo[], automaticLabel?: string): HardwareGroup[] {
   const entries = devices.map((device) => ({
     id: device.id,
     route: routeOf(device),
@@ -90,7 +90,17 @@ export function groupedHardware(devices: DeviceInfo[]): HardwareGroup[] {
     }
     groups.push({ name: label, options: [{ id: entry.id, label }] });
   }
-  return groups;
+  return automaticLabel
+    ? [{ name: automaticLabel, options: [{ id: 'auto', label: automaticLabel }] }, ...groups]
+    : groups;
+}
+
+/** The default that can use the per-model ONNX checks when the user leaves hardware automatic. */
+export function automaticHardwareDevice(capabilities: CapabilityInfo): string | undefined {
+  if (!capabilities.devices.some((device) => /^(directml|openvino|qnn|cuda)(:|$)/.test(device.id)))
+    return undefined;
+  const id = capabilities.device_choice?.device_id;
+  return capabilities.devices.some((device) => device.id === id) ? id : undefined;
 }
 
 /** The label of the option with this id, for the closed menu's tooltip. */

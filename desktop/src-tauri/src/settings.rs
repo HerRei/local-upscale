@@ -81,6 +81,7 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
     };
     if paths.legacy_settings.exists() || effective_document_path(paths).is_some() {
         settings.privacy_choice_made = true;
+        settings.automatic_device = false;
     }
     if !is_future_schema(paths) {
         if let Ok(contents) = fs::read_to_string(&paths.legacy_settings) {

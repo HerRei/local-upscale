@@ -2934,6 +2934,7 @@ pub(crate) fn save_settings_checked(state: &AppState, settings: UiSettings) -> A
 /// Make `settings` the current ones and write them. When the write fails the
 /// previous settings stay, so the window never uses what the file does not hold.
 fn replace_settings(state: &AppState, mut settings: UiSettings) -> AppResult<()> {
+    let io = lock(&state.settings_io)?;
     let previous = {
         // Read and replace under one guard, so a switch saved in between is kept.
         let mut current = lock(&state.settings)?;
@@ -2941,9 +2942,11 @@ fn replace_settings(state: &AppState, mut settings: UiSettings) -> AppResult<()>
         state.resolve_portable_output_mode(&current, &mut settings);
         std::mem::replace(&mut *current, settings)
     };
-    persist_or_restore(state, |state| {
-        *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = previous
-    })?;
+    if let Err(error) = state.write_settings() {
+        *lock(&state.settings)? = previous;
+        return Err(error);
+    }
+    drop(io);
     crate::autopilot::settings_saved(state);
     reconcile_persisted_grants(state)
 }
@@ -2982,6 +2985,12 @@ fn persist_or_restore(state: &AppState, restore: impl FnOnce(&AppState)) -> AppR
 /// Preferences changed via set_preference (and host flags) are preserved across a
 /// full settings save, which may carry an older copy from the window.
 fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
+    // A save from before hardware detection must not undo the host's migration.
+    if current.automatic_device_migrated && !incoming.automatic_device_migrated {
+        incoming.device_id.clone_from(&current.device_id);
+        incoming.automatic_device = current.automatic_device;
+    }
+    incoming.automatic_device_migrated = current.automatic_device_migrated;
     incoming.trusted_checkpoint_sha256 = current.trusted_checkpoint_sha256.clone();
     incoming.appearance = current.appearance.clone();
     incoming.colour_blind_palette = current.colour_blind_palette;
@@ -9404,6 +9413,7 @@ pub(crate) fn preview_batch_input(
         preserve_metadata: settings.preserve_metadata,
         jpeg_quality: settings.jpeg_quality,
         device: settings.device_id.clone(),
+        automatic_device: settings.automatic_device,
         tile_size: settings.tile_size,
         halo: settings.halo,
         precision: settings.precision.clone(),
@@ -11552,6 +11562,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         preserve_metadata: input.preserve_metadata,
         jpeg_quality: input.jpeg_quality,
         device_id: input.device.clone(),
+        automatic_device: input.automatic_device,
         tile_size: input.tile_size,
         halo: input.halo,
         precision: input.precision.clone(),
@@ -13159,6 +13170,8 @@ fn build_job_request(
     } else {
         input.precision.parse()?
     };
+    let automatic_device = input.automatic_device
+        && engine.is_some_and(|info| info.features.iter().any(|f| f == "automatic_device"));
     match selection {
         ModelSelection::Image {
             model_id,
@@ -13190,6 +13203,7 @@ fn build_job_request(
                 "auto".into()
             },
             device: input.device.clone(),
+            automatic_device,
             tile_size: input.tile_size,
             halo: input.halo,
             precision,
@@ -13298,6 +13312,7 @@ fn build_job_request(
                 crf: input.video_crf,
                 fps: None,
                 device: input.device.clone(),
+                automatic_device,
                 tile_size: input.tile_size,
                 halo: input.halo,
                 precision,
@@ -13394,6 +13409,7 @@ fn build_job_request(
                 crf: input.video_crf,
                 fps: None,
                 device: input.device.clone(),
+                automatic_device,
                 tile_size: input.tile_size,
                 halo: input.halo,
                 precision,

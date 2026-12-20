@@ -83,12 +83,14 @@ def test_a_batch_photo_leaves_its_speed_to_the_batch(tmp_path):
     assert all("timing" not in item for item in completed(job))
 
 
-def _run(stage, *, loaded_at_start: bool, tile_core=256, halo=16):
+def _run(stage, *, loaded_at_start: bool, tile_core=256, halo=16, fallback_at=None):
     now = [100.0]
     messages: list = []
-    state = {"loaded": loaded_at_start}
+    state = {"loaded": loaded_at_start, "fallback": False}
 
     def backend(_stage):
+        if state["fallback"]:
+            return ("cpu", "fp32")
         return BACKEND if state["loaded"] else None
 
     progress = ImageJobProgress(
@@ -117,6 +119,8 @@ def _run(stage, *, loaded_at_start: bool, tile_core=256, halo=16):
         )
         progress.tile("started", tile, None, number, 2, 512, 256, tile_core)
         now[0] += 1.0
+        if number == fallback_at:
+            state["fallback"] = True
         progress.tile("completed", tile, None, number + 1, 2, 512, 256, tile_core)
     progress.complete(0, stage)
     return [json.loads(m.to_json())["data"] for m in messages if isinstance(m, StageCompleted)]
@@ -131,3 +135,11 @@ def test_timing_names_the_tile_the_halo_and_whether_the_model_was_loaded_for_it(
     assert warm["timing"]["cold"] is False
     # The model's load never counts as the stage's work.
     assert warm["timing"]["seconds"] == pytest.approx(1.0, abs=1.01)
+
+
+def test_automatic_cpu_fallback_corrects_the_first_tile_backend_and_omits_mixed_timings():
+    stage = PipelineStage("upscale", "span_photo_x4", "/m/up.pth", role="primary")
+    (first,) = _run(stage, loaded_at_start=False, fallback_at=0)
+    assert first["timing"]["backend"] == "cpu"
+    (mixed,) = _run(stage, loaded_at_start=False, fallback_at=1)
+    assert "timing" not in mixed

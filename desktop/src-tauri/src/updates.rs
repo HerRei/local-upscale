@@ -2190,6 +2190,13 @@ pub fn discard_update(state: State<'_, Arc<AppState>>) -> AppResult<()> {
 }
 #[tauri::command]
 pub fn recover_update_settings(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
+    recover_update_settings_checked(&state)?;
+    crate::native_menu::reconcile(&app);
+    crate::state::emit_state_changed(&app);
+    Ok(())
+}
+
+pub(crate) fn recover_update_settings_checked(state: &AppState) -> AppResult<()> {
     if !lock(&state.runtime)?.active_job_id.is_empty() {
         return Err(invalid("Finish or cancel processing before recovery"));
     }
@@ -2198,7 +2205,14 @@ pub fn recover_update_settings(state: State<'_, Arc<AppState>>, app: AppHandle) 
         // recovered one: a switch saved meanwhile waits and then applies on top.
         let _io = lock(&state.settings_io)?;
         crate::settings::recover_defaults(&state.paths)?;
-        let (settings, recipes) = crate::settings::load(&state.paths);
+        let (mut settings, recipes) = crate::settings::load(&state.paths);
+        let capabilities = lock(&state.capabilities)?.clone();
+        if capabilities.device_choice.is_some() {
+            let supported = lock(&state.engine)?
+                .as_ref()
+                .is_some_and(|engine| engine.features.iter().any(|f| f == "automatic_device"));
+            worker::resolve_automatic_hardware(&mut settings, &capabilities, supported, false);
+        }
         state.grants.reconcile_outputs(&settings.output_directory);
         state.grants.reconcile_models(
             &settings.custom_model_path,
@@ -2210,8 +2224,6 @@ pub fn recover_update_settings(state: State<'_, Arc<AppState>>, app: AppHandle) 
         *lock(&state.recipes)? = recipes;
         state.write_settings()?;
     }
-    crate::native_menu::reconcile(&app);
-    crate::state::emit_state_changed(&app);
     Ok(())
 }
 

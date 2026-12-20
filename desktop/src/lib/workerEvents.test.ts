@@ -5,10 +5,13 @@ import { demoSnapshot } from './demo';
 import type { AppSnapshot } from './types';
 import {
   applyWorkerEnvelope,
+  automaticCpuFallbackShown,
+  formatEngineStatus,
   resultPreviewForSelectedMedia,
   withFinishedTiles,
   withoutProbeJob,
 } from './workerEvents';
+import { translate } from './i18n';
 import {
   choosePresetModel,
   libraryModelsForTask,
@@ -455,6 +458,30 @@ describe('desktop state', () => {
       data: { job_id: 'stale-job', message: 'Preparing HAT for Core ML.' },
     });
     expect(snapshot.runtime.status_detail).toBe(beforeStale);
+  });
+
+  it('keeps the automatic CPU fallback visible and localizes the reason', () => {
+    let snapshot = demoSnapshot();
+    snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+    snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+    const message =
+      'PULSE runs on the CPU because Intel UHD 620 (DirectML) was slower (10 ms against 1 ms per tile).';
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: { job_id: 'job-1', message },
+    });
+    expect(snapshot.runtime.hardware_note).toBe(
+      'LocalSR Photo M runs on the CPU because Intel UHD 620 (DirectML) was slower (10 ms against 1 ms per tile).',
+    );
+    expect(automaticCpuFallbackShown(snapshot.runtime.hardware_note)).toBe(true);
+    const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+      translate(key, params, 'de');
+    const parity = 'PULSE runs on the CPU because directml:0 gives different results.';
+    const translated = formatEngineStatus(parity, snapshot, de);
+    expect(translated).toBe(
+      'LocalSR Photo M läuft auf der CPU, weil directml:0 andere Ergebnisse liefert.',
+    );
+    expect(automaticCpuFallbackShown(translated!, de)).toBe(true);
   });
 
   it('shows Preparing {model} for the NPU… without ETA for NPU preparation events', () => {

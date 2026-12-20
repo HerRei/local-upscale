@@ -1991,3 +1991,167 @@ def test_cuda_allocation_failure_is_not_persisted_as_rejected_verdict(monkeypatc
     with pytest.raises(RuntimeError, match="Out of memory in the ONNX"):
         converted(torch.rand(1, 3, 8, 8))
     assert not (tmp_path / "verdicts.json").exists()
+
+
+@pytest.mark.parametrize("provider", ["DmlExecutionProvider", "OpenVINOExecutionProvider"])
+@pytest.mark.parametrize("failure", ["slow", "parity", "tile-parity", "fast"])
+@pytest.mark.parametrize("media", ["image", "video"])
+def test_automatic_onnx_device_falls_back_and_explicit_device_keeps_the_gate(
+    monkeypatch, tmp_path, failure, media, provider
+):
+    """Run the real tile loops with a mocked accelerator session and the actual CPU reference."""
+    import threading
+
+    from localsr.core import inference, onnx_runtime
+
+    directml = provider == "DmlExecutionProvider"
+    route = OnnxRoute(
+        provider=provider,
+        ep_device=None if directml else object(),
+        device="directml:0" if directml else "openvino:0",
+        identity="test-driver",
+        label=f"Intel UHD 620 ({'DirectML' if directml else 'OpenVINO'})",
+    )
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path / "gate"))
+    monkeypatch.setattr(
+        inference, "_onnx_route", lambda device: route if device == route.device else None
+    )
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_preflight", lambda self: None)
+    opens = []
+
+    def create(self, *args):
+        opens.append(self.provider)
+        return object(), None
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", create)
+    monkeypatch.setattr(
+        onnx_runtime._OnnxImage, "_close_profile", lambda self, state: {route.provider}
+    )
+    # Each GPU call advances the mock clock by 10 ms. The CPU comparison reports 1 ms.
+    clock = iter(i / 100 for i in range(1000))
+    monkeypatch.setattr(onnx_runtime, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    compare = onnx_runtime._OnnxImage._compare
+    calls = []
+
+    def measured(self, state, sample, candidate):
+        result, reference = compare(self, state, sample, candidate)
+        return (result[0], result[1], 100.0 if failure == "fast" else 1.0), reference
+
+    def gpu_run(self, session, image):
+        calls.append(tuple(image.shape))
+        # Each rejected configuration sees the real tile, then the fixed pattern.
+        differs = failure == "parity" or (failure == "tile-parity" and len(calls) % 2 == 1)
+        return image.numpy() * 2 - 0.5 + (0.25 if differs else 0.0005)
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_compare", measured)
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_run", gpu_run)
+
+    class Adapter:
+        def load(self, path, device, precision, **kwargs):
+            model = descriptor()
+            if kwargs.get("onnx_route"):
+                model = OnnxImageDescriptor(model, route=kwargs["onnx_route"])
+            return model, None
+
+    info = SimpleNamespace(
+        half_supported=False,
+        safe_memory=True,
+        architecture="test",
+        scale=1,
+        out_channels=3,
+        size_requirements_min=8,
+        size_requirements_mult=8,
+    )
+    image = torch.linspace(0, 1, 3 * 16 * 24).reshape(3, 16, 24)
+    statuses = []
+
+    def render(engine, device):
+        if media == "image":
+            writer = engine.process_image(
+                {"tensor": image},
+                info,
+                "model",
+                device,
+                "fp32",
+                8,
+                0,
+                threading.Event(),
+                lambda *args: None,
+                temporary_directory=str(tmp_path),
+            )
+            try:
+                return writer.get_array().copy()
+            finally:
+                writer.close()
+        engine.load_model("model", device, "fp32", info)
+        # A second frame must use the same decision.
+        for _ in range(2):
+            output = engine.process_frame(
+                image,
+                info,
+                8,
+                0,
+                threading.Event(),
+                lambda *args: None,
+            )
+        return output
+
+    expected = render(InferenceEngine(Adapter()), "cpu")
+    engine = InferenceEngine(Adapter())
+    engine.status_callback = statuses.append
+    engine.automatic_device = True
+    if failure == "fast":
+        render(engine, route.device)
+        assert engine.backend_of("model") == (route.device, "float32")
+        assert engine.automatic_actual_devices == []
+        assert engine.active_model.execution_verified
+        assert not any("runs on the CPU because" in s for s in statuses)
+        return
+    np.testing.assert_array_equal(render(engine, route.device), expected)
+    assert engine.backend_of("model") == ("cpu", "float32")
+    assert engine.active_backend_id == "cpu"
+    assert engine.automatic_actual_devices == ["cpu"]
+    assert len([s for s in statuses if "runs on the CPU because" in s]) == 1
+    # The gate already ran these calls: two per rejected config or three for a passing one.
+    assert len(calls) == (
+        2 * len(onnx_runtime.ROUTE_CONFIGS[provider]) if "parity" in failure else 3
+    )
+    assert not engine.active_model.model.sessions
+
+    # With the same stored verdict a new auto job does not open a GPU session or run a tile.
+    calls.clear()
+    opens.clear()
+    # Verdicts written by the previous release contain the times but no explicit speed decision.
+    verdict_path = tmp_path / "gate" / "verdicts.json"
+    verdicts = json.loads(verdict_path.read_text())
+    for verdict in verdicts.values():
+        verdict.pop("slower_than_cpu", None)
+    verdict_path.write_text(json.dumps(verdicts))
+    again = InferenceEngine(Adapter())
+    again.automatic_device = True
+    np.testing.assert_array_equal(render(again, route.device), expected)
+    assert calls == []
+    assert opens == []
+    assert again.backend_of("model") == ("cpu", "float32")
+    assert again.automatic_actual_devices == ["cpu"]
+
+    # A deliberate selection must still use the GPU (or refuse the mismatching route).
+    engine.automatic_device = False
+    statuses.clear()
+    if "parity" in failure:
+        with pytest.raises(onnx_runtime.GpuRouteRejected, match="Select the CPU"):
+            render(engine, route.device)
+    else:
+        render(engine, route.device)
+        assert calls
+        assert engine.backend_of("model") == (route.device, "float32")
+        assert any("slower than on the CPU here" in s for s in statuses)
+        # An accepted session warmed by an explicit choice must also obey a later auto job.
+        warm = InferenceEngine(Adapter())
+        render(warm, route.device)
+        calls.clear()
+        opens.clear()
+        warm.automatic_device = True
+        np.testing.assert_array_equal(render(warm, route.device), expected)
+        assert calls == opens == []
+        assert warm.automatic_actual_devices == ["cpu"]

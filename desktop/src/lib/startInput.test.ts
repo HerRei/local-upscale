@@ -6,6 +6,18 @@ import type { MediaItem, UiSettings } from './types';
 
 const settings = (): UiSettings => ({ ...demoSnapshot().settings, task: 'video' });
 
+it.each(['upscale', 'video'] as const)('carries automatic hardware into a %s job', (task) => {
+  const choice = { ...settings(), task, device_id: 'directml:0', automatic_device: true };
+  const options = { mediaIds: ['source'], task, batchMode: false };
+  expect(buildStartInput(choice, options)).toMatchObject({
+    device: 'directml:0',
+    automatic_device: true,
+  });
+  expect(buildStartInput({ ...choice, automatic_device: false }, options)).not.toHaveProperty(
+    'automatic_device',
+  );
+});
+
 describe('the frame range of a start', () => {
   it('Start sends none', () => {
     const input = buildStartInput(settings(), {

@@ -907,6 +907,13 @@ class ImageJobProgress:
             if self.remaining_time is not None:
                 self.remaining_time.restart(self.clock(), self.stage_pixels_total)
         elif phase == "completed" and tile is not None:
+            # The first real tile can resolve an automatic ONNX job to the CPU.
+            # A later change means this stage's time includes two different backends.
+            resolved = self._resolve_backend()
+            if resolved != self.resolved and resolved[0] == "cpu":
+                if self.done_tiles:
+                    self.measurable = False
+                self.resolved = resolved
             pixels = round(int(tile.out_w) * int(tile.out_h) * self.tile_work_scale)
             self.stage_pixels_done += pixels
             tile_work = int(getattr(tile, "compute_pixels", 0) or 0)

@@ -1061,6 +1061,7 @@ fn input(task: &str) -> StartBatchInput {
         preserve_metadata: true,
         jpeg_quality: 98,
         device: "cpu".into(),
+        automatic_device: false,
         tile_size: 256,
         halo: 32,
         precision: "fp32".into(),
@@ -8356,6 +8357,8 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
 
     let mut auto_input = input("upscale");
     auto_input.precision = "auto".into();
+    auto_input.device = "directml:0".into();
+    auto_input.automatic_device = true;
     let selection = ModelSelection::Image {
         model_id: "span_photo_x4".into(),
         path: "/models/span.pth".into(),
@@ -8419,6 +8422,7 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
     )
     .unwrap();
     assert_eq!(no_engine_msg["data"]["precision"], "fp32");
+    assert!(no_engine_msg["data"].get("automatic_device").is_none());
 
     let mut engine = crate::types::EngineInfo {
         protocol_version: 1,
@@ -8440,9 +8444,11 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
     )
     .unwrap();
     assert_eq!(old_engine_msg["data"]["precision"], "fp32");
+    assert!(old_engine_msg["data"].get("automatic_device").is_none());
 
     // Capable engine receives "auto".
     engine.features.push("precision_auto".into());
+    engine.features.push("automatic_device".into());
     let new_engine_msg = build_job_message_for_engine(
         "j3",
         &media,
@@ -8454,6 +8460,33 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
     )
     .unwrap();
     assert_eq!(new_engine_msg["data"]["precision"], "auto");
+    assert_eq!(new_engine_msg["data"]["automatic_device"], true);
+
+    let mut video_input = auto_input.clone();
+    video_input.task = "video".into();
+    let video_msg = build_job_message_for_engine(
+        "j-video",
+        &media,
+        Path::new("/out/a.mp4"),
+        Path::new("/work"),
+        &video_input,
+        &selection,
+        Some(&engine),
+    )
+    .unwrap();
+    assert_eq!(video_msg["data"]["automatic_device"], true);
+    video_input.automatic_device = false;
+    let explicit = build_job_message_for_engine(
+        "j-explicit",
+        &media,
+        Path::new("/out/a.mp4"),
+        Path::new("/work"),
+        &video_input,
+        &selection,
+        Some(&engine),
+    )
+    .unwrap();
+    assert!(explicit["data"].get("automatic_device").is_none());
 
     // Explicit fp16 is unchanged even for an older engine.
     let mut fp16_input = input("upscale");
