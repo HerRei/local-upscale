@@ -3736,22 +3736,27 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         selected: true,
     };
     let folder = Path::new("/Users/a/Desktop");
+    let (free, reserve) = if cfg!(windows) {
+        (2_700_000_000, 3_000_000_000)
+    } else {
+        (4_700_000_000, 8_000_000_000)
+    };
     crate::disk_room::set_test_volume(Some(crate::disk_room::Volume {
-        free: 4_700_000_000,
+        free,
         total: 500_000_000_000,
         system: true,
     }));
     let refused = refuse_when_disk_is_short(&input("upscale"), &selection, &photo, folder);
-    // 8 GB must stay free on this volume; one photo at 4x needs 1.2 GB more.
+    // The platform's system reserve must stay free; one photo at 4x needs 1.2 GB more.
     match refused {
         Err(AppError::Validation(text)) => assert_eq!(
             text,
-            "Not enough free disk space in \"/Users/a/Desktop\": about 1.2 GB is needed, but only 4.7 GB is free, and 8.0 GB must stay free so the computer keeps working."
+            format!("Not enough free disk space in \"/Users/a/Desktop\": about 1.2 GB is needed, but only {:.1} GB is free, and {:.1} GB must stay free so the computer keeps working.", free as f64 / 1e9, reserve as f64 / 1e9)
         ),
         other => panic!("not refused: {other:?}"),
     }
     crate::disk_room::set_test_volume(Some(crate::disk_room::Volume {
-        free: 1_173_856_576 + 8_000_000_000,
+        free: 1_173_856_576 + reserve,
         total: 500_000_000_000,
         system: true,
     }));

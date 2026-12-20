@@ -3701,9 +3701,13 @@ fn a_retry_is_refused_in_every_other_state_and_changes_nothing() {
 }
 
 fn short_volume() -> crate::disk_room::Volume {
-    // 4.7 GB free on a 500 GB system volume, as on the incident's Mac.
+    // Less free space than the platform's system reserve.
     crate::disk_room::Volume {
-        free: 4_700_000_000,
+        free: if cfg!(windows) {
+            2_700_000_000
+        } else {
+            4_700_000_000
+        },
         total: 500_000_000_000,
         system: true,
     }
