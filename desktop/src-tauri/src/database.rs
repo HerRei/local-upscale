@@ -2532,6 +2532,37 @@ impl Database {
             .optional()?)
     }
 
+    /// Chained children of `parent_id` that failed solely because `parent_id` failed,
+    /// unless a child of `parent_id` is still waiting or running.
+    pub fn failed_chained_children(&self, parent_id: &str) -> AppResult<Vec<RetryJobSource>> {
+        let has_waiting: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE chained_from=?1 AND status IN ('queued','starting','running'))",
+            [parent_id],
+            |row| row.get(0),
+        )?;
+        if has_waiting {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT media_id, status, request_json, COALESCE(ui_json, ''), chained_from
+             FROM jobs
+             WHERE chained_from=?1 AND status='failed' AND error=?2
+             ORDER BY queue_position, rowid",
+        )?;
+        let children = statement
+            .query_map(params![parent_id, EDIT_FAILED], |row| {
+                Ok(RetryJobSource {
+                    chained_from: row.get(4)?,
+                    media_id: row.get(0)?,
+                    status: row.get(1)?,
+                    request_json: row.get(2)?,
+                    ui_json: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(children)
+    }
+
     /// The stored requests of a photo's jobs that still need the files they name: the failed
     /// ones (each can be retried on CPU) and the unfinished ones (queued, starting, running,
     /// cancelling, interrupted).

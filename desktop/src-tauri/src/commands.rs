@@ -504,6 +504,10 @@ pub(crate) fn start_edit_checked(
                     let child_id = Uuid::new_v4().to_string();
                     let mut edited = media.clone();
                     edited.path = output.to_string_lossy().into_owned();
+                    let (edit_width, edit_height) =
+                        crate::disk_room::edit_request_output_dimensions(&request, media);
+                    edited.width = edit_width;
+                    edited.height = edit_height;
                     let child_output = section_output_path_with_pattern(
                         &destination.path,
                         &edited.path,
@@ -5355,14 +5359,21 @@ fn retry_job_checked(
         .is_none()
         .then(|| resolve_device(state, "cpu"))
         .transpose()?;
-    let source = lock(&state.database)?
-        .job_for_cpu_retry(job_id)?
-        .ok_or_else(|| {
+    let (source, failed_children) = {
+        let db = lock(&state.database)?;
+        let source = db.job_for_cpu_retry(job_id)?.ok_or_else(|| {
             AppError::coded(
                 "errors.host.failedJobNotFound",
                 "The failed job could not be found.",
             )
         })?;
+        let children = if source.status == "failed" {
+            db.failed_chained_children(job_id)?
+        } else {
+            Vec::new()
+        };
+        (source, children)
+    };
     if source.status != "failed" {
         return Err(AppError::Validation(
             if cpu_device.is_some() {
@@ -5385,6 +5396,25 @@ fn retry_job_checked(
     // only active model-file or model-directory grants can authorize a new job.
     for path in request_model_paths(&request) {
         state.grants.check_model_path(&path)?;
+    }
+    let mut checked_children = Vec::with_capacity(failed_children.len());
+    for child in failed_children {
+        if child.media_id != source.media_id {
+            return Err(AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()));
+        }
+        let mut child_request: Value = serde_json::from_str(&child.request_json)?;
+        if child_request["type"].as_str() != Some("job_request") {
+            return Err(AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()));
+        }
+        if let Some(reason) = retired_faces_refusal(&child_request) {
+            return Err(AppError::Validation(reason.into()));
+        }
+        relocate_portable_request_paths(state, &mut child_request);
+        check_retry_checkpoint_consent(state, &child_request)?;
+        for path in request_model_paths(&child_request) {
+            state.grants.check_model_path(&path)?;
+        }
+        checked_children.push((child, child_request));
     }
     let database = lock(&state.database)?;
     let request_type = request["type"].as_str().unwrap_or("");
@@ -5434,6 +5464,102 @@ fn retry_job_checked(
         ));
     }
     let output_path = Path::new(&original_output);
+    let dir_identity = verify_retry_output_directory(state, &request, &media, output_path)?;
+    request["data"]["expected_output_dir_identity"] = serde_json::to_value(dir_identity)?;
+    let mut prepared_children = Vec::with_capacity(checked_children.len());
+    for (child, mut child_request) in checked_children {
+        let child_from_launch =
+            serde_json::from_str::<ResultUi>(&child.ui_json).is_ok_and(|ui| ui.launch_folder);
+        if child_from_launch {
+            return Err(AppError::Validation(
+                "This job saved its result in the folder a plugin asked for, which is used only once. Start the photo again, from the plugin or in LocalSR.".into(),
+            ));
+        }
+        let child_original_output = child_request["data"]["output_path"]
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| AppError::Validation("The failed job has no output path.".into()))?
+            .to_owned();
+        let child_output_path = PathBuf::from(&child_original_output);
+        let child_dir_identity =
+            verify_retry_output_directory(state, &child_request, &media, &child_output_path)?;
+        child_request["data"]["expected_output_dir_identity"] =
+            serde_json::to_value(child_dir_identity)?;
+        if let Some(fields) = child_request["data"].as_object_mut() {
+            fields.remove("expected_source_file_identity");
+        }
+        prepared_children.push((child, child_request, child_output_path));
+    }
+    let old_scale = request["data"]["output_scale"].as_u64();
+    let had_target_size = request["data"]
+        .get("target_size")
+        .is_some_and(|value| !value.is_null());
+    let new_scale = options.as_ref().and_then(|opts| opts.scale);
+    if let Some(options) = options {
+        apply_retry_options(
+            &mut request,
+            &media,
+            &options,
+            source.chained_from.is_some(),
+        )?;
+    }
+    let retry_base_output = match new_scale {
+        Some(scale) => {
+            let input_path = request["data"]["image_path"].as_str().unwrap_or_default();
+            retry_scaled_output_path(output_path, input_path, old_scale, had_target_size, scale)
+        }
+        None => output_path.to_path_buf(),
+    };
+
+    let new_job_id = Uuid::new_v4().to_string();
+    let media_id = source.media_id.clone();
+    let ui_json = source.ui_json;
+    let queued = database.admit_jobs(|reserved| {
+        let retry_output = reserve_retry_output(&retry_base_output, reserved);
+        request["data"]["job_id"] = Value::String(new_job_id.clone());
+        if let Some(cpu_device) = cpu_device {
+            request["data"]["device"] = Value::String(cpu_device);
+            request["data"]["neural_engine"] = Value::Bool(false);
+        }
+        request["data"][output_key] = Value::String(retry_output.to_string_lossy().into_owned());
+        let mut jobs = Vec::with_capacity(1 + prepared_children.len());
+        jobs.push(NewJob {
+            id: new_job_id.clone(),
+            media_id: media_id.clone(),
+            request_json: serde_json::to_string(&request)?,
+            ui_json: ui_json.clone(),
+            chained_from: source.chained_from,
+        });
+        for (child, mut child_request, child_output_path) in prepared_children {
+            let new_child_id = Uuid::new_v4().to_string();
+            let child_retry_output = reserve_retry_output(&child_output_path, reserved);
+            child_request["data"]["job_id"] = Value::String(new_child_id.clone());
+            child_request["data"]["image_path"] =
+                Value::String(retry_output.to_string_lossy().into_owned());
+            child_request["data"]["output_path"] =
+                Value::String(child_retry_output.to_string_lossy().into_owned());
+            jobs.push(NewJob {
+                id: new_child_id,
+                media_id: child.media_id,
+                request_json: serde_json::to_string(&child_request)?,
+                ui_json: child.ui_json,
+                chained_from: Some(new_job_id.clone()),
+            });
+        }
+        Ok(jobs)
+    })?;
+    drop(database);
+    hold_queued_models(state, &queued);
+    crate::stay_awake::sync(state);
+    Ok(())
+}
+
+fn verify_retry_output_directory(
+    state: &AppState,
+    request: &Value,
+    media: &crate::types::MediaItem,
+    output_path: &Path,
+) -> AppResult<crate::verified_dir::FileIdentity> {
     let output_parent = output_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -5443,7 +5569,7 @@ fn retry_job_checked(
     }
     let directory = crate::verified_dir::VerifiedDirHandle::open_existing(output_parent)
         .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
-    if !is_section_output(state, &request, directory.identity()) {
+    if !is_section_output(state, request, directory.identity()) {
         if let Err(error) = state.grants.check_output_folder(output_parent) {
             // Retry is a new admission. Beside authorizes only this accepted media's
             // parent and only while Beside is selected.
@@ -5459,39 +5585,7 @@ fn retry_job_checked(
                 .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
         }
     }
-    request["data"]["expected_output_dir_identity"] = serde_json::to_value(directory.identity())?;
-    if let Some(options) = options {
-        apply_retry_options(
-            &mut request,
-            &media,
-            &options,
-            source.chained_from.is_some(),
-        )?;
-    }
-
-    let new_job_id = Uuid::new_v4().to_string();
-    let media_id = source.media_id.clone();
-    let ui_json = source.ui_json;
-    let queued = database.admit_jobs(|reserved| {
-        let retry_output = reserve_retry_output(output_path, reserved);
-        request["data"]["job_id"] = Value::String(new_job_id.clone());
-        if let Some(cpu_device) = cpu_device {
-            request["data"]["device"] = Value::String(cpu_device);
-            request["data"]["neural_engine"] = Value::Bool(false);
-        }
-        request["data"][output_key] = Value::String(retry_output.to_string_lossy().into_owned());
-        Ok(vec![NewJob {
-            id: new_job_id.clone(),
-            media_id: media_id.clone(),
-            request_json: serde_json::to_string(&request)?,
-            ui_json: ui_json.clone(),
-            chained_from: source.chained_from,
-        }])
-    })?;
-    drop(database);
-    hold_queued_models(state, &queued);
-    crate::stay_awake::sync(state);
-    Ok(())
+    Ok(directory.identity())
 }
 
 fn apply_retry_options(
@@ -5548,6 +5642,206 @@ fn apply_retry_options(
         }
     }
     Ok(())
+}
+
+fn retry_scaled_output_path(
+    original: &Path,
+    input_path: &str,
+    old_scale: Option<u64>,
+    had_target_size: bool,
+    new_scale: u32,
+) -> PathBuf {
+    if !had_target_size && old_scale == Some(u64::from(new_scale)) {
+        return original.to_path_buf();
+    }
+    let parent = original.parent().unwrap_or_else(|| Path::new(""));
+    let stem = original
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("output");
+    let ext = original
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let input_stem = Path::new(input_path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if !input_stem.is_empty() && strip_trailing_counter(stem) == input_stem {
+        return original.to_path_buf();
+    }
+    let Some((prefix, replacement, tail)) =
+        rewrite_retry_scale_parts(stem, old_scale, had_target_size, new_scale)
+    else {
+        return original.to_path_buf();
+    };
+    let ending = if ext.is_empty() {
+        format!("{replacement}{tail}")
+    } else {
+        format!("{replacement}{tail}.{ext}")
+    };
+    let room = platform_path_limit().map(|limit| path_room(parent, limit));
+    let fitted = fit_stem(prefix, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+    let fitted = match room {
+        Some(room) => fit_stem_units(fitted, room.saturating_sub(ending.encode_utf16().count())),
+        None => fitted,
+    };
+    parent.join(format!("{fitted}{ending}"))
+}
+
+fn strip_trailing_counter(stem: &str) -> &str {
+    if let Some((head, tail)) = stem.rsplit_once('_') {
+        if !head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return head;
+        }
+    }
+    stem
+}
+
+fn strip_leading_counter(tail: &str) -> &str {
+    if let Some(digits) = tail.strip_prefix('_') {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return "";
+        }
+    }
+    tail
+}
+
+fn is_retry_token_sep(bytes: &[u8], index: usize) -> bool {
+    match bytes[index] {
+        b'_' | b'-' | b' ' => true,
+        b'.' => {
+            let left_digit = index > 0 && bytes[index - 1].is_ascii_digit();
+            let right_digit = index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit();
+            !(left_digit && right_digit)
+        }
+        _ => false,
+    }
+}
+
+fn is_target_number(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    match text.split_once('.') {
+        Some((whole, frac)) => {
+            !whole.is_empty()
+                && !frac.is_empty()
+                && whole.bytes().all(|b| b.is_ascii_digit())
+                && frac.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => text.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+fn is_target_size_token(token: &str) -> bool {
+    if let Some(body) = token.strip_suffix("px") {
+        let digits = body
+            .strip_prefix('w')
+            .or_else(|| body.strip_prefix('h'))
+            .unwrap_or(body);
+        return !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    }
+    if let Some(body) = token
+        .strip_suffix("cm")
+        .or_else(|| token.strip_suffix("in"))
+    {
+        if let Some((w, h)) = body.split_once('x') {
+            return is_target_number(w) && is_target_number(h);
+        }
+    }
+    false
+}
+
+fn find_rightmost_token(stem: &str, predicate: impl Fn(&str) -> bool) -> Option<(usize, usize)> {
+    let bytes = stem.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 {
+        while end > 0 && is_retry_token_sep(bytes, end - 1) {
+            end -= 1;
+        }
+        if end == 0 {
+            break;
+        }
+        let mut start = end;
+        while start > 0 && !is_retry_token_sep(bytes, start - 1) {
+            start -= 1;
+        }
+        if predicate(&stem[start..end]) {
+            return Some((start, end));
+        }
+        end = start;
+    }
+    None
+}
+
+fn find_rightmost_marker(stem: &str, marker: &str) -> Option<(usize, usize)> {
+    let bytes = stem.as_bytes();
+    let mut search_end = stem.len();
+    while let Some(pos) = stem[..search_end].rfind(marker) {
+        let end = pos + marker.len();
+        if end == bytes.len() || is_retry_token_sep(bytes, end) {
+            return Some((pos, end));
+        }
+        search_end = pos;
+    }
+    None
+}
+
+fn rewrite_retry_scale_parts(
+    stem: &str,
+    old_scale: Option<u64>,
+    had_target_size: bool,
+    new_scale: u32,
+) -> Option<(&str, String, &str)> {
+    if had_target_size {
+        let (start, end) = find_rightmost_token(stem, is_target_size_token)?;
+        let prefix = &stem[..start];
+        let tail = strip_leading_counter(&stem[end..]);
+        if let Some(before_sep) = prefix.strip_suffix('_') {
+            let preceded_by_upscaled =
+                before_sep == "upscaled" || before_sep.ends_with("_upscaled");
+            let replacement = if preceded_by_upscaled {
+                format!("_{new_scale}x")
+            } else {
+                format!("_upscaled_{new_scale}x")
+            };
+            return Some((before_sep, replacement, tail));
+        }
+        if start > 0 {
+            let sep_start = start - 1;
+            let sep = &stem[sep_start..start];
+            return Some((&stem[..sep_start], format!("{sep}{new_scale}x"), tail));
+        }
+        return Some((prefix, format!("{new_scale}x"), tail));
+    }
+    let old = old_scale?;
+    let old_marker = format!("_upscaled_{old}x");
+    if let Some((start, end)) = find_rightmost_marker(stem, &old_marker) {
+        return Some((
+            &stem[..start],
+            format!("_upscaled_{new_scale}x"),
+            strip_leading_counter(&stem[end..]),
+        ));
+    }
+    if old == 1 {
+        if let Some((start, end)) = find_rightmost_marker(stem, "_enhanced") {
+            return Some((
+                &stem[..start],
+                format!("_upscaled_{new_scale}x"),
+                strip_leading_counter(&stem[end..]),
+            ));
+        }
+    }
+    let old_token = format!("{old}x");
+    let (start, end) = find_rightmost_token(stem, |token| token == old_token)?;
+    let tail = strip_leading_counter(&stem[end..]);
+    if start > 0 {
+        let sep_start = start - 1;
+        let sep = &stem[sep_start..start];
+        return Some((&stem[..sep_start], format!("{sep}{new_scale}x"), tail));
+    }
+    Some((&stem[..start], format!("{new_scale}x"), tail))
 }
 
 fn reserve_retry_output(original: &Path, reserved: &mut ReservedOutputs) -> PathBuf {

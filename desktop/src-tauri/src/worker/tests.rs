@@ -4053,6 +4053,140 @@ fn space_is_checked_again_before_every_job_of_a_queue() {
 }
 
 #[test]
+fn chained_upscale_dispatch_disk_check_uses_the_edit_output_dimensions() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    let output = directory.path().join("out");
+    std::fs::create_dir_all(&output).unwrap();
+    let source = directory.path().join("a.png");
+    let edit_out = output.join("a_localsr_edit_11111111.png");
+    let edit_out_masked = output.join("a_localsr_edit_22222222.png");
+    let upscale_out = output.join("a_localsr_edit_11111111_upscaled_2x.png");
+    let upscale_out_masked = output.join("a_localsr_edit_22222222_upscaled_2x.png");
+    std::fs::write(&source, b"source").unwrap();
+    std::fs::write(&edit_out, b"edited").unwrap();
+    std::fs::write(&edit_out_masked, b"edited").unwrap();
+
+    let edit_req = json!({
+        "type": "edit_job_request",
+        "data": {
+            "job_id": "edit-1",
+            "image_path": source,
+            "output_path": edit_out,
+            "max_dimension": 512,
+        }
+    });
+    let masked_edit_req = json!({
+        "type": "edit_job_request",
+        "data": {
+            "job_id": "edit-masked",
+            "image_path": source,
+            "output_path": edit_out_masked,
+            "max_dimension": 512,
+            "mask_path": directory.path().join("mask.png"),
+        }
+    });
+    let child_req = |job_id: &str, image_path: &std::path::Path, output_path: &std::path::Path| {
+        json!({
+            "type": "job_request",
+            "data": {
+                "job_id": job_id,
+                "image_path": image_path,
+                "output_path": output_path,
+                "output_format": "png",
+                "output_scale": 2,
+                "stages": [{
+                    "role": "primary",
+                    "kind": "upscale",
+                    "model_id": "hat_s_x4",
+                    "model_path": "/models/hat.pth",
+                }],
+            }
+        })
+    };
+
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("a", source.to_str().unwrap(), "a.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            source.to_str().unwrap(),
+            "image",
+            6000,
+            4000,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+        db.insert_job("edit-1", "a", &edit_req.to_string()).unwrap();
+        db.finish_job("edit-1", "completed", edit_out.to_str().unwrap(), "")
+            .unwrap();
+        db.insert_job("edit-masked", "a", &masked_edit_req.to_string())
+            .unwrap();
+        db.finish_job(
+            "edit-masked",
+            "completed",
+            edit_out_masked.to_str().unwrap(),
+            "",
+        )
+        .unwrap();
+        db.admit_jobs(|_| {
+            Ok(vec![
+                crate::database::NewJob {
+                    id: "up-1".into(),
+                    media_id: "a".into(),
+                    request_json: child_req("up-1", &edit_out, &upscale_out).to_string(),
+                    ui_json: String::new(),
+                    chained_from: Some("edit-1".into()),
+                },
+                crate::database::NewJob {
+                    id: "up-masked".into(),
+                    media_id: "a".into(),
+                    request_json: child_req("up-masked", &edit_out_masked, &upscale_out_masked)
+                        .to_string(),
+                    ui_json: String::new(),
+                    chained_from: Some("edit-masked".into()),
+                },
+            ])
+        })
+        .unwrap();
+    }
+    let waiting = lock(&state.database).unwrap().queued_job_window(4).unwrap();
+    let unmasked_child = waiting.iter().find(|job| job.id == "up-1").unwrap();
+    let masked_child = waiting.iter().find(|job| job.id == "up-masked").unwrap();
+
+    let probe = crate::disk_room::Volume {
+        free: 0,
+        total: 500_000_000_000,
+        system: true,
+    };
+    let reserve = crate::disk_room::reserve(&probe);
+    crate::disk_room::set_test_volume(Some(crate::disk_room::Volume {
+        free: reserve + 500_000_000,
+        ..probe
+    }));
+    let unmasked_refusal = short_of_disk(&state, unmasked_child).unwrap();
+    let masked_refusal = short_of_disk(&state, masked_child).unwrap();
+    crate::disk_room::set_test_volume(None);
+
+    assert!(
+        unmasked_refusal.is_none(),
+        "unmasked chained upscale should fit on 500 MB free above reserve, got: {unmasked_refusal:?}"
+    );
+    assert!(
+        masked_refusal.is_some(),
+        "masked chained upscale keeps original 6000x4000 size and must still be refused"
+    );
+}
+
+#[test]
 fn a_disk_that_fills_during_a_batch_stops_the_queue_once_and_keeps_finished_photos() {
     let directory = tempfile::tempdir().unwrap();
     let state = running_batch(directory.path());

@@ -12999,6 +12999,535 @@ fn queue_contract_retries_a_failed_job_with_local_options_and_current_source() {
 }
 
 #[test]
+fn retrying_a_failed_edit_requeues_its_failed_chained_upscale() {
+    use edit_batches::{edit_input, edit_state, set_chained_upscale_model};
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = edit_state(directory.path());
+    set_chained_upscale_model(&state);
+    let mut input = edit_input(&["a"]);
+    input.then_upscale = true;
+    input.then_scale = Some(2);
+    start_edit_checked(&state, input).unwrap();
+
+    let (edit_id, child_id, orig_child_request) = {
+        let db = lock(&state.database).unwrap();
+        let jobs = db.queued_job_window(4).unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1].chained_from.as_deref(), Some(jobs[0].id.as_str()));
+        let child_req: Value = serde_json::from_str(&jobs[1].request_json).unwrap();
+        (jobs[0].id.clone(), jobs[1].id.clone(), child_req)
+    };
+
+    // Failing the edit fails its waiting chained upscale with EDIT_FAILED.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(
+            &edit_id,
+            "failed",
+            "",
+            "This photo changed after it was queued.",
+        )
+        .unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        let child = db
+            .jobs_by_id(std::slice::from_ref(&child_id))
+            .unwrap()
+            .remove(&child_id)
+            .unwrap();
+        assert_eq!(child.status, "failed");
+        assert_eq!(child.error, crate::database::EDIT_FAILED);
+    }
+
+    // Retry on the edit must re-queue both the edit and its chained upscale.
+    retry_job_checked(&state, &edit_id, Some(RetryJobOptions::default())).unwrap();
+    let waiting = lock(&state.database).unwrap().queued_job_window(8).unwrap();
+    assert_eq!(
+        waiting.len(),
+        2,
+        "expected retried edit plus chained upscale, got: {:?}",
+        waiting
+            .iter()
+            .map(|job| (&job.id, &job.chained_from))
+            .collect::<Vec<_>>()
+    );
+    let retried_edit = &waiting[0];
+    let retried_child = &waiting[1];
+    assert_eq!(retried_edit.chained_from, None);
+    assert_eq!(
+        retried_child.chained_from.as_deref(),
+        Some(retried_edit.id.as_str())
+    );
+    let edit_req: Value = serde_json::from_str(&retried_edit.request_json).unwrap();
+    let child_req: Value = serde_json::from_str(&retried_child.request_json).unwrap();
+    assert_eq!(child_req["data"]["job_id"], retried_child.id);
+    assert_eq!(
+        child_req["data"]["image_path"],
+        edit_req["data"]["output_path"]
+    );
+    assert_eq!(
+        child_req["data"]["output_scale"],
+        orig_child_request["data"]["output_scale"]
+    );
+    assert_eq!(
+        child_req["data"]["model_path"],
+        orig_child_request["data"]["model_path"]
+    );
+    assert_ne!(
+        child_req["data"]["output_path"],
+        edit_req["data"]["output_path"]
+    );
+
+    // Completing the retried edit lets the retried chained upscale pass verification.
+    let edit_output = edit_req["data"]["output_path"].as_str().unwrap();
+    fs::write(edit_output, b"edited png").unwrap();
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&retried_edit.id, "completed", edit_output, "")
+        .unwrap();
+    assert!(check_pending_job(&state, retried_child).is_ok());
+}
+
+#[test]
+fn retrying_a_failed_edit_does_not_duplicate_a_waiting_child_or_revive_a_cancelled_one() {
+    use edit_batches::{edit_input, edit_state, set_chained_upscale_model};
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = edit_state(directory.path());
+    set_chained_upscale_model(&state);
+    let mut input = edit_input(&["a"]);
+    input.then_upscale = true;
+    input.then_scale = Some(2);
+    start_edit_checked(&state, input).unwrap();
+    let (edit_id, child_id) = {
+        let db = lock(&state.database).unwrap();
+        let jobs = db.queued_job_window(4).unwrap();
+        (jobs[0].id.clone(), jobs[1].id.clone())
+    };
+    // User cancels the chained upscale before the edit fails: retrying the edit must not revive it.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&child_id, "cancelled", "", "Stopped before it started.")
+        .unwrap();
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&edit_id, "failed", "", "edit failed")
+        .unwrap();
+    retry_job_checked(&state, &edit_id, Some(RetryJobOptions::default())).unwrap();
+    let waiting = lock(&state.database).unwrap().queued_job_window(8).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].chained_from, None);
+
+    // If a child is still waiting for the parent edit, retrying does not create a duplicate child.
+    let _ = cancel_jobs_checked(&state, false);
+    let mut input_b = edit_input(&["b"]);
+    input_b.then_upscale = true;
+    input_b.then_scale = Some(2);
+    start_edit_checked(&state, input_b).unwrap();
+    let (edit_b, child_b, child_b_req) = {
+        let db = lock(&state.database).unwrap();
+        let jobs = db.queued_job_window(4).unwrap();
+        (
+            jobs[0].id.clone(),
+            jobs[1].id.clone(),
+            jobs[1].request_json.clone(),
+        )
+    };
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&edit_b, "failed", "", "edit failed")
+        .unwrap();
+    // Simulate a child still waiting alongside the failed parent.
+    lock(&state.database)
+        .unwrap()
+        .admit_jobs(|_| {
+            Ok(vec![crate::database::NewJob {
+                id: format!("{child_b}-still-waiting"),
+                media_id: "b".into(),
+                request_json: child_b_req,
+                ui_json: String::new(),
+                chained_from: Some(edit_b.clone()),
+            }])
+        })
+        .unwrap();
+    retry_job_checked(&state, &edit_b, Some(RetryJobOptions::default())).unwrap();
+    let waiting_b: Vec<_> = lock(&state.database)
+        .unwrap()
+        .queued_job_window(8)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.chained_from.is_some())
+        .collect();
+    assert_eq!(
+        waiting_b.len(),
+        1,
+        "a still-waiting child must not be duplicated"
+    );
+}
+
+#[test]
+fn retrying_a_photo_upscale_at_a_new_scale_updates_the_output_name_uniquely() {
+    let (directory, state) = estimate_state();
+    state
+        .grants
+        .grant_model_file(&directory.path().join("model.pth"));
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(crate::target_size::FEATURE.into());
+    fs::create_dir_all(&state.paths.default_output).unwrap();
+
+    // 1. Standard 4x photo upscale retried at 2x gets a 2x name, not _upscaled_4x.
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let job_4x = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let first_req: Value = serde_json::from_str(&job_4x.request_json).unwrap();
+    assert!(first_req["data"]["output_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("a_upscaled_4x.png"));
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job_4x.id, "failed", "", "out of memory")
+        .unwrap();
+    retry_job_checked(
+        &state,
+        &job_4x.id,
+        Some(RetryJobOptions {
+            safe_memory: None,
+            scale: Some(2),
+        }),
+    )
+    .unwrap();
+    let retried_2x = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let sent_2x: Value = serde_json::from_str(&retried_2x.request_json).unwrap();
+    assert_eq!(sent_2x["data"]["output_scale"], 2);
+    let path_2x = PathBuf::from(sent_2x["data"]["output_path"].as_str().unwrap());
+    assert_eq!(
+        path_2x.file_name().unwrap().to_str().unwrap(),
+        "a_upscaled_2x.png",
+        "2x retry must not keep 4x name: {}",
+        path_2x.display()
+    );
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&retried_2x.id, "failed", "", "test ended")
+        .unwrap();
+
+    // 2. Never overwrite an existing 2x file on disk: pick a unique numbered name.
+    fs::write(&path_2x, b"existing 2x result").unwrap();
+    retry_job_checked(
+        &state,
+        &job_4x.id,
+        Some(RetryJobOptions {
+            safe_memory: None,
+            scale: Some(2),
+        }),
+    )
+    .unwrap();
+    let retried_unique = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let sent_unique: Value = serde_json::from_str(&retried_unique.request_json).unwrap();
+    assert_eq!(
+        Path::new(sent_unique["data"]["output_path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "a_upscaled_2x_1.png"
+    );
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&retried_unique.id, "failed", "", "test ended")
+        .unwrap();
+
+    // 3. Target-size job (long_edge 3840px) retried at 2x drops the target name too.
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["b".into()],
+            target_size: Some(long_edge(3840)),
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let job_px = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let req_px: Value = serde_json::from_str(&job_px.request_json).unwrap();
+    assert!(req_px["data"]["output_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("b_3840px.png"));
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job_px.id, "failed", "", "out of memory")
+        .unwrap();
+    retry_job_checked(
+        &state,
+        &job_px.id,
+        Some(RetryJobOptions {
+            safe_memory: None,
+            scale: Some(2),
+        }),
+    )
+    .unwrap();
+    let retried_px = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let sent_px: Value = serde_json::from_str(&retried_px.request_json).unwrap();
+    assert_eq!(sent_px["data"]["output_scale"], 2);
+    assert!(sent_px["data"].get("target_size").is_none());
+    assert_eq!(
+        Path::new(sent_px["data"]["output_path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "b_upscaled_2x.png"
+    );
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&retried_px.id, "failed", "", "test ended")
+        .unwrap();
+
+    // 4. Print target-size job (30x20cm) retried at 2x drops the print size name too.
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["c".into()],
+            target_size: Some(print_size()),
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let job_print = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let req_print: Value = serde_json::from_str(&job_print.request_json).unwrap();
+    assert!(req_print["data"]["output_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("c_30x20cm.png"));
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job_print.id, "failed", "", "out of memory")
+        .unwrap();
+    retry_job_checked(
+        &state,
+        &job_print.id,
+        Some(RetryJobOptions {
+            safe_memory: None,
+            scale: Some(2),
+        }),
+    )
+    .unwrap();
+    let retried_print = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let sent_print: Value = serde_json::from_str(&retried_print.request_json).unwrap();
+    assert_eq!(
+        Path::new(sent_print["data"]["output_path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "c_upscaled_2x.png"
+    );
+}
+
+#[test]
+fn retry_scaled_output_path_handles_targets_models_patterns_and_long_names() {
+    let dir = Path::new("/out");
+    let cases = [
+        (
+            "photo_upscaled_4x.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_upscaled_4x_1.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_upscaled_4x_hat_s_x4.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "photo_upscaled_2x_hat_s_x4.png",
+        ),
+        (
+            "a_localsr_edit_11111111_upscaled_4x.png",
+            "/out/a_localsr_edit_11111111.png",
+            Some(4),
+            false,
+            2,
+            "a_localsr_edit_11111111_upscaled_2x.png",
+        ),
+        (
+            "photo_3840px.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_w3840px_1.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_h2160px.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_8.5x11in_hat_s_x4.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x_hat_s_x4.png",
+        ),
+        (
+            "photo_upscaled_3840px.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_4x.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "photo_2x.png",
+        ),
+        (
+            "4x_photo.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "2x_photo.png",
+        ),
+        (
+            "photo_enhanced.png",
+            "/in/photo.png",
+            Some(1),
+            false,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+    ];
+    for (orig, input_path, old_scale, had_target, new_scale, expected) in cases {
+        let actual = retry_scaled_output_path(
+            &dir.join(orig),
+            input_path,
+            old_scale,
+            had_target,
+            new_scale,
+        );
+        assert_eq!(
+            actual.file_name().unwrap().to_str().unwrap(),
+            expected,
+            "case {orig}"
+        );
+    }
+    // A name already near 255 bytes trims the stem rather than exceeding the limit.
+    let long_stem = "a".repeat(240);
+    let long_orig = dir.join(format!("{long_stem}_3840px.png"));
+    let fitted = retry_scaled_output_path(&long_orig, "/in/long.png", None, true, 2);
+    let fitted_name = fitted.file_name().unwrap().to_str().unwrap();
+    assert!(fitted_name.len() <= MAX_FILE_NAME_BYTES);
+    assert!(fitted_name.ends_with("_upscaled_2x.png"), "{fitted_name}");
+}
+
+#[test]
+fn chained_upscale_disk_check_uses_the_edit_output_dimensions() {
+    use edit_batches::{edit_input, edit_state, set_chained_upscale_model};
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = edit_state(directory.path());
+    set_chained_upscale_model(&state);
+    for id in ["a", "b"] {
+        let db = lock(&state.database).unwrap();
+        let path = db.get_media(id).unwrap().unwrap().path;
+        db.update_media_probe(
+            &path, "image", 6000, 4000, 1, 0.0, 0.0, "", "", "", false, "",
+        )
+        .unwrap();
+    }
+    let probe = crate::disk_room::Volume {
+        free: 0,
+        total: 500_000_000_000,
+        system: true,
+    };
+    let reserve = crate::disk_room::reserve(&probe);
+    // 500 MB free above reserve: far more than a 512x320 edit + 2x upscale (~12 MB),
+    // far less than a 6000x4000 4x-model memmap (~1.4 GB).
+    crate::disk_room::set_test_volume(Some(crate::disk_room::Volume {
+        free: reserve + 500_000_000,
+        ..probe
+    }));
+    let mut input = edit_input(&["a"]);
+    input.max_dimension = 512;
+    input.then_upscale = true;
+    input.then_scale = Some(2);
+    let chained = start_edit_checked(&state, input);
+    crate::disk_room::set_test_volume(None);
+    assert!(
+        chained.is_ok(),
+        "unmasked edit + 2x upscale should fit using edit output dimensions: {chained:?}"
+    );
+}
+
+#[test]
 fn c27_a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
     let (directory, state) = estimate_state();
     let photo = directory
