@@ -5593,8 +5593,9 @@ fn preview_files_are_cleaned_on_remove_clear_results_clear_media_and_startup_swe
     assert!(shared_file.is_file());
 
     // Write an unreferenced orphan file and an old legacy data: URL row, then restart AppState.
-    let orphan = paths.preview_root.join("orphan-preview.jpg");
-    std::fs::write(&orphan, b"orphan").unwrap();
+    let orphan_url = crate::preview_cache::save_jpeg_bytes(&paths.preview_root, b"orphan").unwrap();
+    let orphan =
+        crate::preview_cache::confined_preview_path(&paths.preview_root, &orphan_url).unwrap();
     {
         let db = lock(&state.database).unwrap();
         db.insert_media("m4", "/photos/4.jpg", "4.jpg", "image")

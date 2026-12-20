@@ -767,7 +767,16 @@ pub(crate) fn authorize_asset_caches(
                 "could not authorize the preview cache: {error}"
             ))
         })?;
-    sequence_proxy::authorize_cache_directory(scope, &paths.sequence_proxies_root)
+    // The optional sequence cache may not exist yet, or may be unavailable. Authorize it
+    // when a proxy is requested as well, so neither condition prevents app startup.
+    if paths.sequence_proxies_root.exists() {
+        if let Err(error) =
+            sequence_proxy::authorize_cache_directory(scope, &paths.sequence_proxies_root)
+        {
+            eprintln!("LocalSR could not authorize the sequence proxy cache: {error}");
+        }
+    }
+    Ok(())
 }
 
 fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy) -> ParsedLaunch {

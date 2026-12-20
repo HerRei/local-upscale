@@ -255,11 +255,6 @@ impl AppState {
         // Step pictures belong to the run that made them; a crash may have left some.
         crate::step_results::empty_at_start(&paths.work_root);
         let (mut database, set_aside) = Database::open_or_set_aside(&paths.database)?;
-        if let Err(error) =
-            crate::preview_cache::sweep_unreferenced(&paths.preview_root, &database, None)
-        {
-            eprintln!("LocalSR could not clean unreferenced preview files: {error}");
-        }
         let worker = WorkerControl::default();
         for id in crate::cancellation::sweep_scratch(&database.take_interrupted_scratch(), &worker)
         {
@@ -288,6 +283,13 @@ impl AppState {
             &paths.default_output,
         );
         notices.extend(output_fallback.as_ref().map(|fallback| fallback.notice()));
+        if let Err(error) = crate::preview_cache::sweep_unreferenced_at_start(
+            &paths.preview_root,
+            &database,
+            &settings,
+        ) {
+            eprintln!("LocalSR could not clean unreferenced preview files: {error}");
+        }
         crate::checkpoint_approvals::prepare_at_start(&paths, &settings.trusted_checkpoint_sha256);
         let output_overlaps_managed_models = !settings.output_directory.trim().is_empty()
             && Path::new(&settings.output_directory).starts_with(&paths.model_root);

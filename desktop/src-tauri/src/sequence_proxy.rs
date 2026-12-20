@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     error::{AppError, AppResult},
@@ -396,6 +396,10 @@ pub fn make_sequence_proxy(
     media_id: String,
 ) -> AppResult<SequenceProxyStatus> {
     let _scheduler = lock(&state.scheduler)?;
+    authorize_cache_directory(
+        &app.asset_protocol_scope(),
+        &state.paths.sequence_proxies_root,
+    )?;
     let status = make_sequence_proxy_checked(&state, &media_id)?;
     emit_state_changed(&app);
     Ok(status)

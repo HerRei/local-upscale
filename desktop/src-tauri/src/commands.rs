@@ -8628,7 +8628,7 @@ fn is_already_exists_io(error: &std::io::Error) -> bool {
 }
 
 /// Atomically renames `from` to `to` only if `to` does not already exist.
-fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;

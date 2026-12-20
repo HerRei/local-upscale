@@ -48,18 +48,22 @@ impl AppPaths {
                 "LocalSR cannot write to its portable folder: {reason}"
             )));
         }
-        let paths = Self::laid_out(
+        Self::laid_out(
             copy,
             base.data_local_dir(),
             base.cache_dir(),
             default_output,
-        )?;
-        std::fs::create_dir_all(&paths.next_root)?;
-        std::fs::create_dir_all(&paths.model_root)?;
-        std::fs::create_dir_all(&paths.work_root)?;
-        std::fs::create_dir_all(&paths.preview_root)?;
-        std::fs::create_dir_all(&paths.sequence_proxies_root)?;
-        Ok(paths)
+        )?
+        .create_startup_directories()
+    }
+
+    fn create_startup_directories(self) -> AppResult<Self> {
+        std::fs::create_dir_all(&self.next_root)?;
+        std::fs::create_dir_all(&self.model_root)?;
+        std::fs::create_dir_all(&self.work_root)?;
+        std::fs::create_dir_all(&self.preview_root)?;
+        // Sequence proxies are optional; their cache is created when a proxy is requested.
+        Ok(self)
     }
 
     /// Where every file goes, the one place that decides it. Normally in the account's
@@ -221,13 +225,41 @@ fn path_is_same_or_ancestor(candidate: &Path, target: &Path) -> bool {
 }
 
 #[derive(Default)]
-struct ProtectedSet {
+pub(crate) struct ProtectedSet {
     lexical_paths: Vec<PathBuf>,
     exact_ids: std::collections::HashSet<FileId>,
     ancestor_ids: std::collections::HashSet<FileId>,
 }
 
 impl ProtectedSet {
+    pub(crate) fn configured_directories(settings: &crate::types::UiSettings) -> Self {
+        let mut protected = Self::default();
+        for dir in [&settings.output_directory, &settings.model_directory] {
+            if !dir.trim().is_empty() {
+                protected.insert(PathBuf::from(dir.trim()));
+            }
+        }
+        protected
+    }
+
+    /// Cache entries are removed as a whole, so any overlap with a protected folder
+    /// rules out deletion. Resolve aliases in either direction, as for uninstall.
+    pub(crate) fn overlaps(&self, candidate: &Path) -> bool {
+        if self.lexical_paths.is_empty() {
+            return false;
+        }
+        let id = file_id_follow(candidate);
+        let overlaps = |path: &Path| {
+            self.is_protected_or_inside(path, id) || self.is_ancestor_of_protected(path, id)
+        };
+        overlaps(candidate)
+            || std::fs::canonicalize(candidate).is_ok_and(|path| overlaps(&path))
+            || candidate
+                .ancestors()
+                .skip(1)
+                .any(|parent| file_id_follow(parent).is_some_and(|id| self.exact_ids.contains(&id)))
+    }
+
     fn insert(&mut self, path: PathBuf) {
         let cleaned = lexical_clean(&path);
         if cleaned.as_os_str().is_empty() {
@@ -1543,14 +1575,9 @@ pub(crate) fn run_uninstall_cleanup(
     // Collect configured output and model folders from settings (including any previous save
     // copy and legacy settings) so finished media and custom model folders stay intact even
     // when pointed inside LocalSR's profile tree or reached through an alias.
-    let mut protected = ProtectedSet::default();
-    protected.insert(paths.default_output.clone());
     let loaded = crate::settings::load(paths).0;
-    for dir in [&loaded.output_directory, &loaded.model_directory] {
-        if !dir.trim().is_empty() {
-            protected.insert(PathBuf::from(dir.trim()));
-        }
-    }
+    let mut protected = ProtectedSet::configured_directories(&loaded);
+    protected.insert(paths.default_output.clone());
     let settings_previous = paths.settings.with_extension("json.previous");
     for candidate_file in [&paths.settings, &settings_previous, &paths.legacy_settings] {
         if let Ok(raw) = std::fs::read_to_string(candidate_file) {
@@ -1747,6 +1774,46 @@ impl AppPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_loss_discovery_succeeds_without_a_sequence_proxy_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        let paths = paths.create_startup_directories().unwrap();
+        assert!(!paths.sequence_proxies_root.exists());
+        std::fs::write(&paths.sequence_proxies_root, b"existing file").unwrap();
+        let paths = paths
+            .create_startup_directories()
+            .expect("discovery must work without the optional sequence proxy cache");
+        assert!(paths.preview_root.is_dir());
+        assert!(paths.work_root.is_dir());
+        assert_eq!(
+            std::fs::read(&paths.sequence_proxies_root).unwrap(),
+            b"existing file"
+        );
+    }
+
+    #[test]
+    fn data_loss_startup_asset_scope_survives_unavailable_sequence_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.preview_root).unwrap();
+        let preview = paths.preview_root.join("preview.jpg");
+        std::fs::write(&preview, b"preview").unwrap();
+        let app = tauri::test::mock_app();
+        let scope = tauri::scope::fs::Scope::new(
+            &app,
+            &tauri::utils::config::FsScope::AllowedPaths(Vec::new()),
+        )
+        .unwrap();
+        crate::authorize_asset_caches(&scope, &paths).unwrap();
+        assert!(!paths.sequence_proxies_root.exists());
+        std::fs::write(&paths.sequence_proxies_root, b"existing file").unwrap();
+        crate::authorize_asset_caches(&scope, &paths)
+            .expect("startup asset authorization must tolerate an unavailable sequence cache");
+        assert!(scope.is_allowed(&preview));
+        assert!(!scope.is_allowed(&paths.sequence_proxies_root));
+    }
 
     #[test]
     fn the_account_folders_hold_everything_outside_portable_mode() {
