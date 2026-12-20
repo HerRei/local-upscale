@@ -226,7 +226,7 @@ test('a plan change after the run reads Out of date and keeps the result until P
   await expect(bar.getByText('Out of date', { exact: true })).toHaveCount(0);
   await expect(previewButton(page)).toHaveText('Close preview');
   await showPane(page, 'enhance');
-  await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'De-flicker', exact: true }).check();
   await showPane(page, 'preview');
   await expect(bar.getByText('Out of date', { exact: true })).toBeVisible();
   await expect(previewButton(page)).toHaveText(/^Preview again/);

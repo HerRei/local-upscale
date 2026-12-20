@@ -186,9 +186,13 @@
   export let close: () => void;
   export let useForJob: (model: CatalogModel) => void;
   /** The preview patch's two-model comparison; null hides the button (setting Off, no engine). */
-  export let tryOnPhoto: ((model: { model_id: string }, fix: string) => void) | null = null;
+  export let tryOnPhoto:
+    ((model: CatalogModel | CatalogVideoModel, fix: string, accepted?: boolean) => void) | null =
+    null;
   export let tryOnLabel: string | undefined = undefined;
   export let tryOnPhotoOpen = true;
+  export let keptDownloadBytes: Readonly<Record<string, number>> = {};
+  export let offline = false;
   export let useVideoForJob: (model: CatalogVideoModel) => void = () => {};
   /** Kandinsky ImageSR (a photo bundle) for this job. */
   export let usePhotoForJob: (model: CatalogVideoModel) => void = () => {};
@@ -1563,13 +1567,59 @@
 
   // The slot the library was opened for: a fix's model, or the size step's.
   $: tryOnFix = fixing ?? (context.slot === 'primary' && !restoring ? 'upscale' : '');
-  $: tryOnTitle = !tryOnPhotoOpen
-    ? $t('modelLibrary.tryOn.openPhotoFirst')
-    : selected && fitOf(selected) === 'too_heavy'
-      ? (fitLines.get(selected.model_id)?.text ?? $t('modelLibrary.tooHeavySentence'))
-      : !selected?.installed
-        ? $t('modelLibrary.tryOn.downloadFirst')
-        : undefined;
+
+  function tryOnButtonState(
+    model: CatalogModel | CatalogVideoModel | undefined,
+    incompatibleReason: string | undefined,
+    opts: {
+      missingBytes?: number;
+      termsAccepted: boolean;
+      offline: boolean;
+      kept: Readonly<Record<string, number>>;
+      photoOpen: boolean;
+      busy: boolean;
+      label: string;
+      tr: typeof $t;
+    },
+  ): { label: string; disabled: boolean; title: string | undefined } {
+    if (!model) return { label: opts.label, disabled: true, title: undefined };
+    if (model.installed) {
+      const title = !opts.photoOpen
+        ? opts.tr('modelLibrary.tryOn.openPhotoFirst')
+        : incompatibleReason;
+      return { label: opts.label, disabled: opts.busy || Boolean(title), title };
+    }
+    if (!model.automated_download_allowed) {
+      const title = !opts.photoOpen
+        ? opts.tr('modelLibrary.tryOn.openPhotoFirst')
+        : (incompatibleReason ?? opts.tr('modelLibrary.action.chooseExternalCheckpoint'));
+      return { label: opts.label, disabled: true, title };
+    }
+    const rawTotal = 'total_size_bytes' in model ? model.total_size_bytes : model.size_bytes;
+    const baseMissing =
+      opts.missingBytes !== undefined
+        ? opts.missingBytes
+        : 'total_size_bytes' in model
+          ? (model.missing_size_bytes ?? model.total_size_bytes)
+          : model.size_bytes;
+    const alreadyInstalled = 'total_size_bytes' in model ? Math.max(0, rawTotal - baseMissing) : 0;
+    const partialKept = Math.max(0, Math.max(0, opts.kept[model.model_id] ?? 0) - alreadyInstalled);
+    const remaining = Math.max(0, baseMissing - partialKept);
+    const label =
+      rawTotal > 0 && remaining > 0
+        ? opts.tr('modelLibrary.action.downloadThenTry', { size: fmtBytes(remaining) })
+        : opts.tr('modelLibrary.action.downloadThenTryUnknown');
+    const title = !opts.photoOpen
+      ? opts.tr('modelLibrary.tryOn.openPhotoFirst')
+      : incompatibleReason
+        ? incompatibleReason
+        : model.terms_acceptance_required && !opts.termsAccepted
+          ? opts.tr('download.summary.reviewTermsBody')
+          : opts.offline
+            ? opts.tr('viewer.patch.offline')
+            : undefined;
+    return { label, disabled: opts.busy || Boolean(title), title };
+  }
 
   function selectRow(model: { model_id: string }): void {
     selectedId = model.model_id;
@@ -3608,21 +3658,31 @@
                   {$t('modelLibrary.action.useForJob')}
                 </button>
                 {#if tryOnPhoto && tryOnFix === 'upscale'}
-                  {@const bundleTryTitle = !tryOnPhotoOpen
-                    ? $t('modelLibrary.tryOn.openPhotoFirst')
-                    : !selectedVideo.installed
-                      ? $t('modelLibrary.tryOn.downloadFirst')
-                      : undefined}
+                  {@const bundleTry = tryOnButtonState(
+                    selectedVideo,
+                    photoUnavailable[selectedVideo.model_id]?.reason,
+                    {
+                      missingBytes: selectedSizeMissingBytes(
+                        selectedVideo.model_id,
+                        selectedVideo.total_size_bytes,
+                      ),
+                      termsAccepted,
+                      offline,
+                      kept: keptDownloadBytes,
+                      photoOpen: tryOnPhotoOpen,
+                      busy,
+                      label: resolvedTryOnLabel,
+                      tr: $t,
+                    },
+                  )}
                   <button
                     class="button"
                     type="button"
-                    disabled={busy ||
-                      Boolean(bundleTryTitle) ||
-                      Boolean(photoUnavailable[selectedVideo.model_id])}
-                    title={bundleTryTitle ?? photoUnavailable[selectedVideo.model_id]?.reason}
-                    on:click={() => tryOnPhoto?.(selectedVideo, tryOnFix)}
+                    disabled={bundleTry.disabled}
+                    title={bundleTry.title}
+                    on:click={() => tryOnPhoto?.(selectedVideo, tryOnFix, termsAccepted)}
                   >
-                    {resolvedTryOnLabel}
+                    {bundleTry.label}
                   </button>
                 {/if}
               {/if}
@@ -4443,14 +4503,30 @@
                         })}
                   </button>
                   {#if tryOnPhoto && tryOnFix}
+                    {@const fixTry = tryOnButtonState(
+                      selected,
+                      selectedTooHeavy
+                        ? (fitLines.get(selected.model_id)?.text ??
+                            $t('modelLibrary.tooHeavySentence'))
+                        : undefined,
+                      {
+                        termsAccepted,
+                        offline,
+                        kept: keptDownloadBytes,
+                        photoOpen: tryOnPhotoOpen,
+                        busy,
+                        label: resolvedTryOnLabel,
+                        tr: $t,
+                      },
+                    )}
                     <button
                       class="button"
                       type="button"
-                      disabled={busy || Boolean(tryOnTitle) || selectedTooHeavy}
-                      title={tryOnTitle}
-                      on:click={() => tryOnPhoto?.(selected, tryOnFix)}
+                      disabled={fixTry.disabled}
+                      title={fixTry.title}
+                      on:click={() => tryOnPhoto?.(selected, tryOnFix, termsAccepted)}
                     >
-                      {resolvedTryOnLabel}
+                      {fixTry.label}
                     </button>
                   {/if}
                 {/if}
@@ -4479,14 +4555,30 @@
                   {$t('modelLibrary.action.useForJob')}
                 </button>
                 {#if tryOnPhoto && tryOnFix}
+                  {@const jobTry = tryOnButtonState(
+                    selected,
+                    selectedTooHeavy
+                      ? (fitLines.get(selected.model_id)?.text ??
+                          $t('modelLibrary.tooHeavySentence'))
+                      : undefined,
+                    {
+                      termsAccepted,
+                      offline,
+                      kept: keptDownloadBytes,
+                      photoOpen: tryOnPhotoOpen,
+                      busy,
+                      label: resolvedTryOnLabel,
+                      tr: $t,
+                    },
+                  )}
                   <button
                     class="button"
                     type="button"
-                    disabled={busy || Boolean(tryOnTitle) || selectedTooHeavy}
-                    title={tryOnTitle}
-                    on:click={() => tryOnPhoto?.(selected, tryOnFix)}
+                    disabled={jobTry.disabled}
+                    title={jobTry.title}
+                    on:click={() => tryOnPhoto?.(selected, tryOnFix, termsAccepted)}
                   >
-                    {resolvedTryOnLabel}
+                    {jobTry.label}
                   </button>
                 {/if}
                 {#if canPin(selected)}

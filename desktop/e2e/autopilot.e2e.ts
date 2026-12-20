@@ -591,14 +591,15 @@ test('a suggestion whose model is missing offers download under the square, and 
   await expect(squareControls(page).getByRole('button', { name: 'Use B' })).toHaveCount(0);
   await expect(squareControls(page).getByRole('button', { name: 'Keep A' })).toHaveCount(0);
 
-  const dl = page
-    .getByRole('group', { name: 'Model download' })
-    .getByRole('button', { name: 'Download 464 MB' });
-  await expect(dl).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
+  await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+    'is not downloaded.',
+  );
+  const dl = page.locator('.foot-preview-btn');
+  await expect(dl).toHaveText('Download 464 MB, then preview');
   await dl.click();
   await finishDownload(page, NAFNET);
 
-  await expect(dl).toHaveCount(0);
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
 });
 

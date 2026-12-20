@@ -1326,6 +1326,7 @@ test.describe('screens @visual', () => {
   }) => {
     await openApp(page, {
       ...stepsScenario,
+      installed: ['localsr_quick_x4_v1', 'fbcnn_color', 'ddcolor_modelscope', 'span_photo_x4'],
       features: [...(ready.features ?? []), 'patch_preview'],
       finished: true,
       outputs: { 1: [{ id: 'job-steps', label: 'SPAN ×4', quality: 'Quick', seconds: 40 }] },
@@ -1462,7 +1463,11 @@ test.describe('screens @visual', () => {
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Preview square controls' })).toBeVisible();
     await expect(page.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Download 464 MB' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
+    await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+      'is not downloaded.',
+    );
+    await expect(page.locator('.foot-preview-btn')).toHaveText(/^Download .+, then preview$/);
     await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Use B' })).toHaveCount(0);
     await page.mouse.move(0, 0);

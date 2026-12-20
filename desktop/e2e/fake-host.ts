@@ -3518,6 +3518,10 @@ function hostScript(scenario: Scenario): void {
                 ...step,
                 state:
                   scenario.patch?.missing === index ||
+                  (scenario.concurrentDownloads &&
+                    snapshot.catalog.models.some(
+                      (model: Json) => model.model_id === step.model_id && !model.installed,
+                    )) ||
                   (step.kind === 'remove' &&
                     hasPatchRemove &&
                     step.model_id === 'migan' &&

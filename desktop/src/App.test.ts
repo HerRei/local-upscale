@@ -18149,17 +18149,18 @@ describe('Patch, two models', () => {
     cleanup();
 
     const snapshot = pairSnapshot();
-    snapshot.catalog.models.find((model) => model.model_id === 'hat_s_x4')!.installed = false;
+    const candidate = snapshot.catalog.models.find((model) => model.model_id === 'hat_s_x4')!;
+    candidate.installed = false;
     const user = await mountWith(snapshot);
     await openAdvancedSettings(user);
     await openUpscalerLibrary(user);
     library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     const button = within(library).getByRole('button', {
-      name: 'Try on this photo',
+      name: /^Download .+, then try$/,
     }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(button.title).toBe('Download the model first.');
+    expect(button.disabled).toBe(false);
+    expect(button.title).toBe('');
   });
 
   it('X flips the pressed side, but not while typing in a field', async () => {
@@ -20926,7 +20927,8 @@ describe('Dust & scratches', () => {
       return snapshot;
     }
     const rowTitle = () => box()!.closest('.fix-row')!.getAttribute('title');
-    const startButton = () => screen.queryByRole('button', { name: /^Download [\d.]+ MB, then / });
+    const startButton = () =>
+      screen.queryByRole('button', { name: /^Download [\d.]+ MB, then (?!preview$)/ });
     const tip = () => toolbar()!.querySelector<HTMLElement>('.help-tip-text')!.textContent ?? '';
 
     it('ticked, 3 marks, model missing: the cost line, Start and the row title ask for 28 MB', async () => {

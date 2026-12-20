@@ -86,8 +86,11 @@
       target.closest('.patch-layer, .preview-pane') !== null
     );
   };
-  /** Size shown on the download button, such as `30 MB`; empty when not known. */
-  export let downloadSize = '';
+  /** Aggregate download progress for this square's missing models; null when not downloading. */
+  export let downloadProgress: {
+    phase: 'downloading' | 'verifying' | 'preparing';
+    percent: number;
+  } | null = null;
   /** Expected patch duration in seconds from device speed estimates, for 8s+ ETA display. */
   export let expectedSeconds = 0;
   /** The panel's line for a plan with nothing in it. */
@@ -103,7 +106,6 @@
   export let onMove: (region: PatchRegion) => void = () => {};
   /** `Update preview`: ask again and run even when the host would wait. */
   export let onUpdate: () => void = () => {};
-  export let onDownload: () => void = () => {};
   export let onRetry: () => void = () => {};
   export let onClose: () => void = () => {};
 
@@ -218,6 +220,7 @@
     return -1;
   })();
   $: endResultReady =
+    !downloadProgress &&
     !slotPending &&
     current?.state === 'ready' &&
     pictureHere &&
@@ -250,6 +253,7 @@
   $: peekResultIndex = compare ? shownStep(steps, null) : endResultReady ? finalDoneIndex : -1;
   $: showOriginal =
     moving !== null ||
+    Boolean(downloadProgress) ||
     !pictureHere ||
     (holdingOriginal ? !pickedOriginal || peekResultIndex < 0 : shownIndex < 0);
   $: picture = showOriginal
@@ -390,6 +394,7 @@
   $: completedUnits = Math.min(totalSteps, doneSteps + stepFraction);
   $: patchComputing = Boolean(
     !loadingPhoto &&
+    !downloadProgress &&
     !failed &&
     slotPlan.length > 0 &&
     (missingIndex < 0 || current?.state === 'running') &&
@@ -643,14 +648,22 @@
   /** What the status pill under the square says. */
   type SquareState =
     | { kind: 'idle' }
+    | { kind: 'downloading'; phase: 'downloading' | 'verifying' | 'preparing'; percent: number }
     | { kind: 'running'; text: string }
     | { kind: 'waiting'; seconds: number }
-    | { kind: 'missing'; size: string }
+    | { kind: 'missing'; name: string }
     | { kind: 'needsFile'; name: string; openEnhance: boolean }
     | { kind: 'failed'; error: string }
     | { kind: 'empty'; reason: string };
   $: barState = ((): SquareState => {
     if (loadingPhoto) return { kind: 'idle' };
+    if (downloadProgress) {
+      return {
+        kind: 'downloading',
+        phase: downloadProgress.phase,
+        percent: Math.max(0, Math.min(100, Math.round(downloadProgress.percent))),
+      };
+    }
     if (failed) {
       return {
         kind: 'failed',
@@ -662,7 +675,11 @@
     if (missingIndex >= 0 && current?.state !== 'running') {
       return missingEntry?.needsPanel
         ? { kind: 'needsFile', name: missingEntry.name, openEnhance }
-        : { kind: 'missing', size: downloadSize };
+        : {
+            kind: 'missing',
+            name:
+              missingEntry?.modelName || missingEntry?.name || $t('viewer.patch.sideModelFallback'),
+          };
     }
     if (current?.state === 'stale') return { kind: 'waiting', seconds: staleSeconds };
     if (runningText) return { kind: 'running', text: runningText };
@@ -977,6 +994,26 @@
             </div>
           {/if}
         </div>
+      {:else if barState.kind === 'downloading'}
+        <div
+          class="patch-status-pill"
+          role="status"
+          aria-live="off"
+          style={`left:${statusPos.x}px;top:${statusPos.y}px`}
+          on:pointerdown|stopPropagation
+        >
+          <span class="patch-status-text">
+            {barState.phase === 'verifying'
+              ? $t('download.phase.verifying')
+              : barState.phase === 'preparing'
+                ? $t('modelLibrary.download.preparingMacPercent', {
+                    percent: fmtInt(barState.percent),
+                  })
+                : $t('viewer.patch.downloadingPercent', {
+                    percent: fmtInt(barState.percent),
+                  })}
+          </span>
+        </div>
       {:else if barState.kind === 'waiting'}
         <div
           class="patch-status-pill"
@@ -1001,16 +1038,13 @@
       {:else if barState.kind === 'missing'}
         <div
           class="patch-status-pill"
-          role="group"
-          aria-label={$t('viewer.patch.modelDownloadAria')}
+          role="status"
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          <button type="button" class="patch-status-btn" on:click={onDownload}>
-            {downloadSize
-              ? $t('viewer.patch.downloadSize', { size: downloadSize })
-              : $t('viewer.patch.downloadModel')}
-          </button>
+          <span class="patch-status-text">
+            {$t('viewer.patch.sideNotDownloaded', { name: barState.name })}
+          </span>
         </div>
       {:else if barState.kind === 'needsFile'}
         <div

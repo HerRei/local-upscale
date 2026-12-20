@@ -2458,7 +2458,7 @@ describe('Patch', () => {
     const setPatchShown = vi.fn();
     const patchMoved = vi.fn();
     const updatePatch = vi.fn();
-    const downloadPatchModel = vi.fn();
+    const onPatchDownloadAndPreview = vi.fn();
     const view = render(PreviewPane, {
       selectedMedia: photo,
       resultPreview: '',
@@ -2469,13 +2469,13 @@ describe('Patch', () => {
       setPatchShown,
       patchMoved,
       updatePatch,
-      downloadPatchModel,
+      onPatchDownloadAndPreview,
       ...props,
     });
     await waitFor(() =>
       expect(view.container.querySelector<HTMLElement>('.image-stage')?.style.width).toBe('744px'),
     );
-    return { ...view, setPatchShown, patchMoved, updatePatch, downloadPatchModel };
+    return { ...view, setPatchShown, patchMoved, updatePatch, onPatchDownloadAndPreview };
   }
 
   const frame = (container: HTMLElement) => container.querySelector<HTMLElement>('.patch-frame');
@@ -2715,9 +2715,10 @@ describe('Patch', () => {
     expect(view.updatePatch).toHaveBeenCalledTimes(1);
   });
 
-  it('7. offers the download when a model is missing, and says so when only the panel helps', async () => {
+  it('7. shows status text in the square when a model is missing, offers Download then preview on the button, and keeps needsFile recovery', async () => {
     const view = await open({
       patch: patchState('ready', stepsOf(['done', 'missing', 'waiting'])),
+      patchNeedsDownload: true,
       patchDownloadSize: '30 MB',
     });
     expect(
@@ -2725,9 +2726,12 @@ describe('Patch', () => {
         .disabled,
     ).toBe(true);
     expect(frame(view.container)?.querySelector('img')).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Download 30 MB' }));
-    expect(view.downloadPatchModel).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Download 30 MB' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Download 30 MB, then preview' }));
+    expect(view.onPatchDownloadAndPreview).toHaveBeenCalledTimes(1);
     await view.rerender({
+      patchNeedsDownload: false,
       patchPlan: [plan[0], { ...plan[1], needsPanel: true }, plan[2]],
     });
     expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
@@ -3739,7 +3743,7 @@ describe('Patch', () => {
       );
     });
 
-    it('a suggestion with a missing model shows the download pill, and a plan has no A/B and no Use B', async () => {
+    it('a suggestion with a missing model shows status text without a download pill, and a plan has no A/B and no Use B', async () => {
       const view = await open({
         patchPlan: planA,
         patch: patchState('ready', [stepA]),
@@ -3749,12 +3753,14 @@ describe('Patch', () => {
         ]),
         patchCompare: compare,
         patchSide: 'b',
+        patchNeedsDownload: true,
         patchDownloadSize: '464 MB',
       });
       expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
-      expect(screen.getByRole('button', { name: 'Download 464 MB' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Download 464 MB' })).toBeNull();
+      expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
 
       // A running suggestion shows the progress pill.
       await view.rerender({
