@@ -82,3 +82,175 @@ def test_peak_survives_a_later_lower_allocation():
     monitor.sample()
     assert packets[-1].device_peak_memory == 100
     assert packets[0].device_allocated_memory == 100
+
+
+@pytest.mark.parametrize(
+    "model_kind,expected_name",
+    [
+        ("flashvsr", "FlashVSR"),
+        ("kandinsky_vsr", "Kandinsky VSR 2.0"),
+        ("seedvr2", "SeedVR2"),
+        ("other_vsr", "other_vsr"),
+    ],
+)
+def test_temporal_oom_message_names_the_engine_that_ran(
+    tmp_path, monkeypatch, model_kind, expected_name
+):
+    import threading
+    from types import SimpleNamespace
+
+    import torch
+    from test_video_timing import IdentityEngine, make_vfr
+
+    from localsr.core.disk_space import failure_fields
+    from localsr.worker.server import WorkerServer
+
+    messages = []
+    monkeypatch.setattr("localsr.worker.server.send_message", messages.append)
+
+    class OutOfMemory(IdentityEngine):
+        def process_frames(self, frames, **kwargs):
+            raise torch.OutOfMemoryError(
+                "CUDA out of memory. Tried to allocate 2.00 GiB. GPU 0 has a total capacity "
+                "of 7.79 GiB of which 1.10 GiB is free."
+            )
+
+    source = make_vfr(tmp_path / "input.mp4")
+    output = tmp_path / "output.mp4"
+    worker = SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None)
+    with pytest.raises(RuntimeError) as failure:
+        WorkerServer._run_temporal_video_job(
+            worker,
+            "oom",
+            {
+                "video_path": str(source),
+                "output_video_path": str(output),
+                "preview_enabled": False,
+                "model_kind": model_kind,
+                "device": "cuda:0",
+            },
+            lambda *_a, **_k: OutOfMemory(),
+        )
+    shown = failure_fields(failure.value, str(output), video_request={})["error_message"]
+    assert shown.startswith(f"{expected_name} ran out of memory"), shown
+    if model_kind != "seedvr2":
+        assert "SeedVR2" not in shown, shown
+        assert "Memory saving" not in shown, shown
+        assert "Reduce GPU memory" not in shown, shown
+        assert "Close other programs that use the GPU" in shown, shown
+        assert "smaller Output resolution" in shown, shown
+        assert "another video model" in shown or "tiled HAT-S" in shown, shown
+
+
+def _cuda_24gb_sample(_device):
+    gib = 1024**3
+    return dict(
+        gpu_sample_available=True,
+        device_total_memory=24 * gib,
+        device_free_memory=1 * gib,
+        device_allocated_memory=20 * gib,
+        device_reserved_memory=22 * gib,
+        device_peak_memory=21 * gib,
+    )
+
+
+def test_seedvr2_cuda_oom_describes_actual_resident_plan_and_never_asks_to_enable_checked_box(
+    monkeypatch,
+):
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    monkeypatch.delenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", raising=False)
+    gib = 1024**3
+    q4_bytes = VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"].files[0].size_bytes
+    plan = seed_memory_plan(
+        "cuda:0",
+        True,
+        free_bytes=22 * gib,
+        dit_bytes=q4_bytes,
+        output_size=(1920, 1080),
+        total_frames=300,
+    )
+    assert plan.keep_dit_resident is True
+    assert (plan.clip_frames, plan.vae_tile_size, plan.blocks_to_swap, plan.offload_tensors) == (
+        21,
+        128,
+        0,
+        False,
+    )
+
+    packets = []
+    monitor = VideoMemoryMonitor("job", "cuda:0", True, packets.append, sampler=_cuda_24gb_sample)
+    monitor.configure(1920, 1080, plan.clip_frames)
+    monitor.use_seed_plan(plan)
+    monitor.phase("decoding")
+    message = monitor.oom_message()
+
+    assert "Enable Reduce GPU memory" not in message, message
+    assert "up to 21 frames/clip" in message, message
+    assert "128 px VAE tiles" in message, message
+    assert "CPU block swap and tensor offload off" in message, message
+
+
+def test_seedvr2_cuda_oom_resident_with_box_off_does_not_advise_box(monkeypatch):
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    monkeypatch.delenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", raising=False)
+    gib = 1024**3
+    q4_bytes = VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"].files[0].size_bytes
+    plan = seed_memory_plan(
+        "cuda:0",
+        False,
+        free_bytes=22 * gib,
+        dit_bytes=q4_bytes,
+        output_size=(1920, 1080),
+        total_frames=300,
+    )
+    assert plan.keep_dit_resident is True
+
+    packets = []
+    monitor = VideoMemoryMonitor("job", "cuda:0", False, packets.append, sampler=_cuda_24gb_sample)
+    monitor.configure(1920, 1080, plan.clip_frames)
+    monitor.use_seed_plan(plan)
+    monitor.phase("decoding")
+    message = monitor.oom_message()
+
+    assert "Enable Reduce GPU memory" not in message, message
+    assert "up to 21 frames/clip" in message, message
+    assert "128 px VAE tiles" in message, message
+    assert "CPU block swap and tensor offload off" in message, message
+
+
+def test_seedvr2_cuda_oom_offloaded_plan_describes_block_swap_and_offload_on(monkeypatch):
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    monkeypatch.delenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", raising=False)
+    gib = 1024**3
+    q4_bytes = VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"].files[0].size_bytes
+    plan = seed_memory_plan(
+        "cuda:0",
+        False,
+        free_bytes=7 * gib,
+        dit_bytes=q4_bytes,
+        output_size=(1920, 1080),
+        total_frames=300,
+    )
+    assert plan.keep_dit_resident is False
+    assert (plan.clip_frames, plan.vae_tile_size, plan.blocks_to_swap, plan.offload_tensors) == (
+        5,
+        128,
+        32,
+        True,
+    )
+
+    packets = []
+    monitor = VideoMemoryMonitor("job", "cuda:0", False, packets.append, sampler=_cuda_24gb_sample)
+    monitor.configure(1920, 1080, plan.clip_frames)
+    monitor.use_seed_plan(plan)
+    monitor.phase("decoding")
+    message = monitor.oom_message()
+
+    assert "Enable Reduce GPU memory" not in message, message
+    assert "up to 5 frames/clip" in message, message
+    assert "128 px VAE tiles" in message, message
+    assert "CPU block swap (32 blocks) and tensor offload on" in message, message
+    assert "already active" in message, message

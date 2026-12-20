@@ -3853,16 +3853,14 @@ class WorkerServer:
         )
 
     def _run_temporal_video_job(self, job_id, data, engine_factory):
-        from localsr.core.video_memory import VideoMemoryMonitor
+        from localsr.core.video_memory import VideoMemoryMonitor, temporal_engine_name
 
         with VideoMemoryMonitor(
             job_id,
             str(data.get("device", "cpu")),
             bool(data.get("video_low_memory", True)),
             send_message,
-            engine_name=(
-                "Kandinsky VSR 2.0" if data.get("model_kind") == "kandinsky_vsr" else "SeedVR2"
-            ),
+            engine_name=temporal_engine_name(data.get("model_kind")),
         ) as memory:
             try:
                 from localsr.core.image_sequence import open_sequence

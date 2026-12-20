@@ -24,7 +24,17 @@
   $: kandinsky = engine === 'kandinsky_vsr';
   $: automatic = engine === 'flashvsr' || kandinsky;
   $: readingEngine = memoryEngine || engine;
-  $: automaticReadings = ['flashvsr', 'kandinsky_vsr'].includes(readingEngine);
+  $: automaticReadings = readingEngine !== 'seedvr2';
+  $: seedOffloadActive = Boolean(memory && (memory.blocks_to_swap > 0 || memory.offload_tensors));
+  $: seedOffloadLabel = !memory
+    ? ''
+    : memory.blocks_to_swap > 0 && memory.offload_tensors
+      ? $t('videoMemory.planOffloadBoth', { blocks: memory.blocks_to_swap })
+      : memory.blocks_to_swap > 0
+        ? $t('videoMemory.planOffloadBlocks', { blocks: memory.blocks_to_swap })
+        : memory.offload_tensors
+          ? $t('videoMemory.planOffloadTensors')
+          : $t('videoMemory.planOffloadOff');
   // FlashVSR has no VAE and no clips: it decodes with its own decoder, window by window.
   $: flashLabels = {
     preparing_clip: $t('videoMemory.stage.preparingWindow'),
@@ -85,16 +95,17 @@
         {shared ? $t('videoMemory.appleAuto') : $t('videoMemory.seedvr2Heading')}
       </strong>{/if}
     <p>
-      {(lowMemory && separateGpu) || shared || device?.id === 'cpu'
-        ? $t('videoMemory.seedvr2SmallClips')
-        : $t('videoMemory.seedvr2LargeClips')}
-      {#if lowMemory && separateGpu}
-        {$t('videoMemory.seedvr2LowMem')}{:else if separateGpu}
-        {$t('videoMemory.seedvr2FullGpu')}{:else if shared}
-        {$t(
-          'videoMemory.seedvr2Apple',
-        )}{:else if device?.id.startsWith('xpu') || device?.id.startsWith('directml')}
-        {$t('videoMemory.seedvr2Unsupported')}{/if}
+      {#if separateGpu}
+        {$t('videoMemory.seedvr2CudaPlan')}
+        {lowMemory ? $t('videoMemory.seedvr2LowMem') : $t('videoMemory.seedvr2FullGpu')}
+      {:else}
+        {$t('videoMemory.seedvr2SmallClips')}
+        {#if shared}
+          {$t('videoMemory.seedvr2Apple')}
+        {:else if device?.id.startsWith('xpu') || device?.id.startsWith('directml')}
+          {$t('videoMemory.seedvr2Unsupported')}
+        {/if}
+      {/if}
       {$t('videoMemory.seedvr2SeamsNote')}
     </p>
     <p>
@@ -143,9 +154,11 @@
           frames: memory.clip_frames,
           mode: memory.shared_memory
             ? $t('videoMemory.modeAuto')
-            : memory.low_memory
+            : seedOffloadActive || memory.low_memory
               ? $t('videoMemory.modeSaving')
               : $t('videoMemory.modeStandard'),
+          tile: memory.vae_tile_size,
+          offload: seedOffloadLabel,
         })}
       {/if}
     </p>
@@ -186,13 +199,21 @@
           : $t('videoMemory.explanationLast')}
     </p>
     {#if memory.oom}<p class="recovery">
-        {memory.device.startsWith('mps')
-          ? `${$t('videoMemory.recoveryApple')} `
-          : memory.device.startsWith('cuda')
-            ? memory.low_memory
-              ? `${$t('videoMemory.recoveryCudaActive')} `
-              : `${$t('videoMemory.recoveryCudaEnable')} `
-            : ''}{$t('videoMemory.recoverySuffix')}
+        {#if automaticReadings}{memory.device.startsWith('mps')
+            ? `${$t('videoMemory.recoveryApple')} `
+            : ''}{$t('videoMemory.recoveryCloseGpu')}{' '}{$t(
+            'videoMemory.recoverySuffix',
+          )}{:else}{memory.device.startsWith('mps')
+            ? `${$t('videoMemory.recoveryApple')} `
+            : memory.device.startsWith('cuda')
+              ? seedOffloadActive
+                ? `${$t('videoMemory.recoveryCudaActive')} `
+                : memory.gpu_sample_available
+                  ? `${$t('videoMemory.recoveryCudaAutoPlan')} `
+                  : !memory.low_memory && !lowMemory && separateGpu && !automatic
+                    ? `${$t('videoMemory.recoveryCudaEnable')} `
+                    : ''
+              : ''}{$t('videoMemory.recoveryCloseGpu')}{' '}{$t('videoMemory.recoverySuffix')}{/if}
       </p>{/if}
   {/if}
 </div>
