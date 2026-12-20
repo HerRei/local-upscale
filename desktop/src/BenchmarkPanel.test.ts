@@ -929,6 +929,36 @@ describe('sharing a result', () => {
     ).toBeTruthy();
   });
 
+  it('a build without a leaderboard address does not ask when a run finishes', async () => {
+    const onSubmitLeaderboard = vi.fn(async () => {
+      throw { code: 'not_configured' };
+    });
+    const view = render(BenchmarkPanel, {
+      snapshot: makeSnapshot(false),
+      running: true,
+      onCheckConfigured: async () => false,
+      onSubmitLeaderboard,
+    });
+    expect(await screen.findByText('This build has no leaderboard.')).toBeTruthy();
+    await view.rerender({ snapshot: makeSnapshot(true), running: false });
+    expect(screen.queryByRole('button', { name: /Share this result/ })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onSubmitLeaderboard).not.toHaveBeenCalled();
+  });
+
+  it('a build without a leaderboard address does not ask when the panel opens after a run', async () => {
+    const { trackBenchmarkRun } = await import('./lib/leaderboardShare');
+    trackBenchmarkRun(false, 0);
+    trackBenchmarkRun(true, 0);
+    trackBenchmarkRun(false, makeSnapshot(true).latest_benchmark?.completed_at_unix ?? 0);
+    render(BenchmarkPanel, {
+      snapshot: makeSnapshot(true),
+      onCheckConfigured: async () => false,
+    });
+    expect(await screen.findByText('This build has no leaderboard.')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('does not share if the result changes while model speeds are loading', async () => {
     let resolveRows!: (value: []) => void;
     const onShareSpeeds = () =>
