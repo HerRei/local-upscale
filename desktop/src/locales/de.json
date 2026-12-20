@@ -1969,7 +1969,7 @@
   "modelLibrary.groupsAria": "Modellgruppen",
   "modelLibrary.installedBadge": "✓ Installiert · Integrität vor Verwendung geprüft",
   "modelLibrary.installedBadgeShort": "✓ Installiert",
-  "modelLibrary.installedHead": "INSTALLIERT · {{size}}",
+  "modelLibrary.installedHead": "Installiert · {{size}}",
   "modelLibrary.installedOnComputer": "{{size}} auf diesem Computer",
   "modelLibrary.installedRole.usedByBest": "Verwendet für „Beste“",
   "modelLibrary.installedRole.usedByQuick": "Verwendet für „Schnell“",

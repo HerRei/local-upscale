@@ -1969,7 +1969,7 @@
   "modelLibrary.groupsAria": "[Ɱöðëĺ ĝŕöüþš ~åë]",
   "modelLibrary.installedBadge": "[✓ Ïñšţåĺĺëð · ïñţëĝŕïţÿ çĥëçķëð ƀëƒöŕë üšë ~åëïöü~åëïöü~å]",
   "modelLibrary.installedBadgeShort": "[✓ Ïñšţåĺĺëð ~åë]",
-  "modelLibrary.installedHead": "[ÏÑŠŢÅĹĹËÐ · {{size}} ~åë]",
+  "modelLibrary.installedHead": "[Ïñšţåĺĺëð · {{size}} ~åë]",
   "modelLibrary.installedOnComputer": "[{{size}} öñ ţĥïš çöɱþüţëŕ ~åëïö]",
   "modelLibrary.installedRole.usedByBest": "[Üšëð ƀÿ Ɓëšţ ~åë]",
   "modelLibrary.installedRole.usedByQuick": "[Üšëð ƀÿ Ɋüïçķ ~åëï]",
