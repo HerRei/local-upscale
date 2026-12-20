@@ -48,18 +48,22 @@ impl AppPaths {
                 "LocalSR cannot write to its portable folder: {reason}"
             )));
         }
-        let paths = Self::laid_out(
+        Self::laid_out(
             copy,
             base.data_local_dir(),
             base.cache_dir(),
             default_output,
-        )?;
-        std::fs::create_dir_all(&paths.next_root)?;
-        std::fs::create_dir_all(&paths.model_root)?;
-        std::fs::create_dir_all(&paths.work_root)?;
-        std::fs::create_dir_all(&paths.preview_root)?;
-        std::fs::create_dir_all(&paths.sequence_proxies_root)?;
-        Ok(paths)
+        )?
+        .create_startup_directories()
+    }
+
+    fn create_startup_directories(self) -> AppResult<Self> {
+        std::fs::create_dir_all(&self.next_root)?;
+        std::fs::create_dir_all(&self.model_root)?;
+        std::fs::create_dir_all(&self.work_root)?;
+        std::fs::create_dir_all(&self.preview_root)?;
+        // Sequence proxies are optional; their cache is created when a proxy is requested.
+        Ok(self)
     }
 
     /// Where every file goes, the one place that decides it. Normally in the account's
@@ -1770,6 +1774,46 @@ impl AppPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_loss_discovery_succeeds_without_a_sequence_proxy_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        let paths = paths.create_startup_directories().unwrap();
+        assert!(!paths.sequence_proxies_root.exists());
+        std::fs::write(&paths.sequence_proxies_root, b"existing file").unwrap();
+        let paths = paths
+            .create_startup_directories()
+            .expect("discovery must work without the optional sequence proxy cache");
+        assert!(paths.preview_root.is_dir());
+        assert!(paths.work_root.is_dir());
+        assert_eq!(
+            std::fs::read(&paths.sequence_proxies_root).unwrap(),
+            b"existing file"
+        );
+    }
+
+    #[test]
+    fn data_loss_startup_asset_scope_survives_unavailable_sequence_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.preview_root).unwrap();
+        let preview = paths.preview_root.join("preview.jpg");
+        std::fs::write(&preview, b"preview").unwrap();
+        let app = tauri::test::mock_app();
+        let scope = tauri::scope::fs::Scope::new(
+            &app,
+            &tauri::utils::config::FsScope::AllowedPaths(Vec::new()),
+        )
+        .unwrap();
+        crate::authorize_asset_caches(&scope, &paths).unwrap();
+        assert!(!paths.sequence_proxies_root.exists());
+        std::fs::write(&paths.sequence_proxies_root, b"existing file").unwrap();
+        crate::authorize_asset_caches(&scope, &paths)
+            .expect("startup asset authorization must tolerate an unavailable sequence cache");
+        assert!(scope.is_allowed(&preview));
+        assert!(!scope.is_allowed(&paths.sequence_proxies_root));
+    }
 
     #[test]
     fn the_account_folders_hold_everything_outside_portable_mode() {
