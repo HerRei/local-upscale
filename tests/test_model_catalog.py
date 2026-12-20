@@ -747,6 +747,18 @@ def test_model_download_insufficient_disk_space(tmp_path: Path):
             download_model(model, destination)
 
 
+def test_large_model_download_preserves_its_disk_margin(tmp_path: Path):
+    model = dataclasses.replace(_synthetic_test_model(), size_bytes=7_000_000_000)
+    destination = tmp_path / model.filename
+    with patch.object(
+        shutil,
+        "disk_usage",
+        return_value=shutil._ntuple_diskusage(256_000_000_000, 248_100_000_000, 7_900_000_000),
+    ):
+        with pytest.raises(ModelDownloadError, match="Need about 8050 MB, but only 7900 MB"):
+            download_model(model, destination, opener=lambda *_: pytest.fail("download started"))
+
+
 def test_model_download_resume_needs_room_only_for_what_is_still_missing(tmp_path: Path):
     full_content = b"0123456789ABCDEF" * 1024  # 16 KB
     model = _synthetic_test_model(content=full_content)

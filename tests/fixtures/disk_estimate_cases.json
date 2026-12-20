@@ -96,27 +96,32 @@
     {
       "total": 500000000000,
       "system": true,
-      "reserve": 8000000000
+      "reserve": 8000000000,
+      "windows_reserve": 3000000000
     },
     {
       "total": 60000000000,
       "system": true,
-      "reserve": 8000000000
+      "reserve": 8000000000,
+      "windows_reserve": 3000000000
     },
     {
       "total": 100000000000,
       "system": true,
-      "reserve": 8000000000
+      "reserve": 8000000000,
+      "windows_reserve": 3000000000
     },
     {
       "total": 4000000000000,
       "system": false,
-      "reserve": 1000000000
+      "reserve": 1000000000,
+      "windows_reserve": 1000000000
     },
     {
       "total": 0,
       "system": false,
-      "reserve": 1000000000
+      "reserve": 1000000000,
+      "windows_reserve": 1000000000
     }
   ],
   "videos": [

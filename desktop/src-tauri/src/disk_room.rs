@@ -12,8 +12,10 @@ use serde_json::Value;
 
 use crate::types::MediaItem;
 
-/// The system volume keeps this much free, other volumes less: swap can grow by that much.
+/// The measured swap headroom on non-Windows systems.
 const SYSTEM_RESERVE: u64 = 8_000_000_000;
+/// The Windows floor leaves room for page-file growth and the OS (see disk_space.py).
+const WINDOWS_SYSTEM_RESERVE: u64 = 3_000_000_000;
 const OTHER_RESERVE: u64 = 1_000_000_000;
 /// Headers, an ICC profile and EXIF around the pixels.
 const SLACK: u64 = 1 << 20;
@@ -36,10 +38,11 @@ pub fn reserve(volume: &Volume) -> u64 {
     reserve_with_override(
         volume,
         &std::env::var("LOCALSR_DISK_RESERVE_BYTES").unwrap_or_default(),
+        cfg!(windows),
     )
 }
 
-fn reserve_with_override(volume: &Volume, value: &str) -> u64 {
+fn reserve_with_override(volume: &Volume, value: &str, windows: bool) -> u64 {
     let mut parsed = Some(0_u64);
     let attributes = value.chars().map(decimal_digit).collect::<Option<Vec<_>>>();
     if let Some(digits) = attributes.filter(|digits| !digits.is_empty()) {
@@ -48,10 +51,12 @@ fn reserve_with_override(volume: &Volume, value: &str) -> u64 {
         }
         return parsed.unwrap_or(u64::MAX);
     }
-    if volume.system {
-        SYSTEM_RESERVE
-    } else {
+    if !volume.system {
         OTHER_RESERVE
+    } else if windows {
+        WINDOWS_SYSTEM_RESERVE
+    } else {
+        SYSTEM_RESERVE
     }
 }
 
@@ -513,6 +518,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const SYSTEM_FLOOR: u64 = if cfg!(windows) {
+        3_000_000_000
+    } else {
+        8_000_000_000
+    };
+
     fn cases() -> Value {
         serde_json::from_str(include_str!(
             "../../../tests/fixtures/disk_estimate_cases.json"
@@ -549,7 +560,22 @@ mod tests {
                 total: number(&case["total"]),
                 system: case["system"].as_bool().unwrap(),
             };
-            assert_eq!(reserve(&volume), number(&case["reserve"]), "{case}");
+            assert_eq!(
+                reserve_with_override(&volume, "", false),
+                number(&case["reserve"]),
+                "{case}"
+            );
+            assert_eq!(
+                reserve_with_override(&volume, "", true),
+                number(&case["windows_reserve"]),
+                "{case}"
+            );
+            let expected = if cfg!(windows) {
+                "windows_reserve"
+            } else {
+                "reserve"
+            };
+            assert_eq!(reserve(&volume), number(&case[expected]), "{case}");
         }
         for case in cases["videos"].as_array().unwrap() {
             let bytes = video_bytes(
@@ -618,14 +644,16 @@ mod tests {
             total: 0,
             system: true,
         };
-        assert_eq!(reserve_with_override(&volume, "0"), 0);
-        assert_eq!(reserve_with_override(&volume, "12345"), 12345);
-        assert_eq!(reserve_with_override(&volume, "١٢"), 12);
-        assert_eq!(
-            reserve_with_override(&volume, "18446744073709551616"),
-            u64::MAX
-        );
-        assert_eq!(reserve_with_override(&volume, "garbage"), SYSTEM_RESERVE);
+        for (windows, floor) in [(false, 8_000_000_000), (true, 3_000_000_000)] {
+            assert_eq!(reserve_with_override(&volume, "0", windows), 0);
+            assert_eq!(reserve_with_override(&volume, "12345", windows), 12345);
+            assert_eq!(reserve_with_override(&volume, "١٢", windows), 12);
+            assert_eq!(
+                reserve_with_override(&volume, "18446744073709551616", windows),
+                u64::MAX
+            );
+            assert_eq!(reserve_with_override(&volume, "garbage", windows), floor);
+        }
     }
 
     #[test]
@@ -694,8 +722,8 @@ mod tests {
             total: 500_000_000_000,
             system: true,
         };
-        assert!(refusal(Path::new("/out"), need, &system(need + 8_000_000_000)).is_none());
-        assert!(refusal(Path::new("/out"), need, &system(need + 8_000_000_000 - 1)).is_some());
+        assert!(refusal(Path::new("/out"), need, &system(need + SYSTEM_FLOOR)).is_none());
+        assert!(refusal(Path::new("/out"), need, &system(need + SYSTEM_FLOOR - 1)).is_some());
         let other = Volume {
             free: need + 1_000_000_000,
             total: 4_000_000_000_000,
@@ -707,7 +735,11 @@ mod tests {
     #[test]
     fn the_refusal_is_one_sentence_naming_the_folder_the_need_and_what_is_free() {
         let volume = Volume {
-            free: 4_700_000_000,
+            free: if cfg!(windows) {
+                2_700_000_000
+            } else {
+                4_700_000_000
+            },
             total: 500_000_000_000,
             system: true,
         };
@@ -715,7 +747,22 @@ mod tests {
             Path::new("/Users/a/Pictures/.localsr-job-0b8b2b39-6c1f-4d54-8f0e-5a5f2e2b8c11");
         assert_eq!(
             refusal(folder, 1_173_856_576, &volume).unwrap(),
-            "Not enough free disk space in \"/Users/a/Pictures\": about 1.2 GB is needed, but only 4.7 GB is free, and 8.0 GB must stay free so the computer keeps working."
+            format!("Not enough free disk space in \"/Users/a/Pictures\": about 1.2 GB is needed, but only {:.1} GB is free, and {:.1} GB must stay free so the computer keeps working.", volume.free as f64 / 1e9, SYSTEM_FLOOR as f64 / 1e9)
         );
+    }
+
+    #[test]
+    fn a_laptop_system_volume_fits_a_small_windows_photo_but_not_a_large_video() {
+        let volume = Volume {
+            free: 7_900_000_000,
+            total: 256_000_000_000,
+            system: true,
+        };
+        let folder = Path::new("/out");
+        let photo = image_need(400, 400, 4, 4, "png", false, 8).total();
+        assert_eq!(refusal(folder, photo, &volume).is_none(), cfg!(windows));
+        let video = video_bytes(3840, 2160, 7200, false);
+        assert!(video < volume.free);
+        assert!(refusal(folder, video, &volume).is_some());
     }
 }

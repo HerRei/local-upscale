@@ -25,9 +25,12 @@ from typing import Any
 from localsr.core.batch_scheduler import max_open_photos
 from localsr.core.target_size import require_format_edges
 
-# The system volume keeps this much free, other volumes less. It is what swap can grow by while the engine works: a 12 MP photo at 4x peaks near
+# Keep the measured swap headroom on non-Windows systems: a 12 MP photo at 4x peaks near
 # 5.8 GB of memory, the desktop app about 1 GB more, and macOS pages memory out to this volume.
 SYSTEM_RESERVE = 8_000_000_000
+# On Windows, leave 1 GB for the OS plus 2 GB for page-file growth (RAM / 8 on a 16 GB PC).
+# https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/how-to-determine-the-appropriate-page-file-size-for-64-bit-versions-of-windows#system-managed-page-files
+WINDOWS_SYSTEM_RESERVE = 3_000_000_000
 OTHER_RESERVE = 1_000_000_000
 # Headers, an ICC profile and EXIF around the pixels.
 _SLACK = 1 << 20
@@ -206,7 +209,9 @@ def volume_of(folder: str | os.PathLike) -> Volume:
 
 
 def reserve_for(volume: Volume) -> int:
-    """What must stay free: the system volume keeps 8 GB, any other 1 GB.
+    """What must stay free: the system volume keeps 3 GB on Windows, otherwise 8 GB.
+
+    Any other volume keeps 1 GB.
 
     ``LOCALSR_DISK_RESERVE_BYTES`` replaces the rule; the test suite sets it to 0, so that
     its small jobs do not depend on the free space of the machine that runs them.
@@ -216,6 +221,8 @@ def reserve_for(volume: Volume) -> int:
         return int(override)
     if not volume.system:
         return OTHER_RESERVE
+    if sys.platform == "win32":
+        return WINDOWS_SYSTEM_RESERVE
     return SYSTEM_RESERVE
 
 
