@@ -3034,6 +3034,7 @@
   "statusBar.status.engineIncompatible": "Engine incompatible",
   "statusBar.status.engineReadyDetail": "The isolated inference engine is ready.",
   "statusBar.status.enhancingVideo": "Enhancing video",
+  "statusBar.status.fitsWcsLookupOmitted": "FITS WCS coordinates were omitted because distortion lookup tables cannot be saved.",
   "statusBar.status.interfacePreview": "Interface preview",
   "statusBar.status.invalidSizeDims": "{{width}} × {{height}} → Invalid size · {{problem}}",
   "statusBar.status.invalidSizePlain": "Invalid size · {{problem}}",

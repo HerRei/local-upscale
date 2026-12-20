@@ -170,7 +170,7 @@ _WCS_KEYWORD_RE = re.compile(
     r"|(?:MJDREF|JDREF|RESTFRQ|RESTWAV|SPECSYS|SSYSOBS|VELOSYS|ZSOURCE|VELANGL)[A-Z]?"
     r"|(?:A|B|AP|BP)_(?:ORDER|DMAX|[0-9]+_[0-9]+)"
     r"|(?:CPDIS|CQDIS|CPERR|CQERR|DP|DQ)[1-9][A-Z]?"
-    r"|D2IM(?:DIS[1-9]|ERR[1-9]|EXT|VER)"
+    r"|D2IM(?:DIS[1-9]|ERR[1-9]|[1-9]|EXT|VER)"
     r"|LTV[1-9]"
     r"|LTM[1-9]_[1-9]"
     r"|CNPIX[1-9]"
@@ -178,6 +178,10 @@ _WCS_KEYWORD_RE = re.compile(
     r"|AMD[XY][0-9]{1,2}"
     r"|TR[1-9]_[0-9]{1,2}"
     r")$"
+)
+
+_LOOKUP_DISTORTION_KEYWORD_RE = re.compile(
+    r"^(?:(?:CPDIS|CQDIS)[1-9][A-Z]?|D2IM(?:DIS[1-9]|[1-9]|EXT|VER))$"
 )
 
 _TABLE_XTENSIONS = frozenset({"TABLE", "BINTABLE", "A3DTABLE"})
@@ -752,9 +756,31 @@ def _clean_card(card: bytes) -> bytes:
     return raw
 
 
+def _without_card_comment(card: bytes) -> bytes:
+    """Keep the original value bytes, removing only the unquoted comment delimiter and text."""
+    quoted = False
+    for index, byte in enumerate(card[10:], start=10):
+        if byte == ord("'"):
+            # Doubled quotes inside FITS strings toggle twice, leaving the string open.
+            quoted = not quoted
+        elif byte == ord("/") and not quoted:
+            return card[:index].ljust(FITS_CARD_SIZE, b" ")
+    return card
+
+
 def is_wcs_keyword(keyword: str) -> bool:
     """Whether ``keyword`` belongs to a FITS WCS, distortion, or pixel-scale solution."""
     return keyword in _WCS_EXACT_KEYWORDS or _WCS_KEYWORD_RE.match(keyword) is not None
+
+
+def _references_distortion_table(card: bytes) -> bool:
+    parsed = _parse_card_value(card)
+    if parsed is None:
+        return False
+    key, value = parsed
+    return _LOOKUP_DISTORTION_KEYWORD_RE.fullmatch(key) is not None and (
+        key.startswith("D2IM") or str(value).strip().upper() == "LOOKUP"
+    )
 
 
 def _is_interleaved_ctype1_card(card: bytes) -> bool:
@@ -776,12 +802,15 @@ def filter_fits_header_cards(
 ) -> tuple[list[bytes], bool]:
     """Filter source FITS header cards through the privacy allowlist.
 
-    Returns ``(kept_cards, stripped_wcs)`` where ``stripped_wcs`` is True when at least one
-    WCS or spatial-calibration card was dropped because ``strip_wcs`` was set.
+    Returns ``(kept_cards, stripped_wcs)`` where ``stripped_wcs`` is True when WCS or
+    spatial-calibration cards were dropped due to ``strip_wcs`` or lookup distortions
+    that require additional HDUs. Only the values of retained cards are copied.
     """
     if not preserve_metadata or not header_cards:
         return [], False
 
+    # The writer emits one image HDU. A lookup-backed solution would be incomplete.
+    strip_wcs = strip_wcs or any(_references_distortion_table(card) for card in header_cards)
     skip = _STRUCTURAL_KEYWORDS | _INTERLEAVED_LAYOUT_KEYWORDS | {"ROWORDER"}
     kept: list[bytes] = []
     stripped_wcs = False
@@ -796,10 +825,10 @@ def filter_fits_header_cards(
             if strip_wcs:
                 stripped_wcs = True
                 continue
-            kept.append(card)
+            kept.append(_without_card_comment(card))
             continue
         if key in _SAFE_OBSERVATIONAL_KEYWORDS:
-            kept.append(card)
+            kept.append(_without_card_comment(card))
     return kept, stripped_wcs
 
 
