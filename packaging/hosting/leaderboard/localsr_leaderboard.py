@@ -94,7 +94,9 @@ ARCH = re.compile(r"[a-z0-9_]{0,12}")
 ARCH_PROFILE_ID = re.compile(r"[a-z0-9_]{1,48}")
 ARCH_PRECISION = re.compile(r"[a-z0-9_]{1,12}")
 ARCH_UNITS = frozenset({"out_mp", "run", "tile1024", "frame"})
-URLISH = re.compile(r"https?:|://|\S+@\S+\.[A-Za-z]{2,}|[A-Za-z]:\\|^/", re.IGNORECASE)
+URLISH = re.compile(
+    r"https?:|://|(?<![^\s@])[^\s@]+@[^\s@]+\.[A-Za-z]{2,}|[A-Za-z]:\\|^/", re.IGNORECASE
+)
 # A bare domain: dot-separated labels ending in a letters-only, TLD-like label ("www.example.com",
 # "evil.io"). "2.80GHz" and "ATI-4.8.101" do not match: their last label is not letters only.
 DOMAINISH = re.compile(
@@ -1022,55 +1024,93 @@ def render_page(
 # ------------------------------------------------------------------- limits
 
 
-def client_key(address: str) -> str:
-    """What the limiter counts by: an IPv4 address, or the /64 network of an IPv6 address (one
-    home or phone gets a whole /64, so per-address keys would give it endless budgets)."""
+def client_keys(address: str) -> tuple[str, str | None]:
+    """What the limiter counts by: an IPv4 address, or the /64 and /48 networks of an IPv6
+    address (one home or phone gets a /64, and one allocation can hold many /64s under a /48)."""
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
-        return "other"  # never from Caddy; one shared bucket keeps junk from growing the table
+        return (
+            "other",
+            None,
+        )  # never from Caddy; one shared bucket keeps junk from growing the table
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     if ip.version == 4:
-        return str(ip)
-    return str(ipaddress.IPv6Network((ip, 64), strict=False))
+        return str(ip), None
+    return (
+        str(ipaddress.IPv6Network((ip, 64), strict=False)),
+        str(ipaddress.IPv6Network((ip, 48), strict=False)),
+    )
+
+
+def client_key(address: str) -> str:
+    return client_keys(address)[0]
 
 
 class Limits:
     """Per-client sliding windows, in memory only; nothing here is ever written down.
 
-    The table is ordered by last hit, so expired clients are dropped from the front in O(1)
+    The tables are ordered by last hit, so expired clients are dropped from the front in O(1)
     each, and past `max_clients` the least recently seen client is forgotten (it then starts
     with a fresh budget, which only an attacker with that many networks can arrange)."""
 
-    def __init__(self, per_client=5, per_hour_global=300, window=3600.0, max_clients=20_000):
+    def __init__(
+        self,
+        per_client=5,
+        per_hour_global=60,
+        window=3600.0,
+        max_clients=20_000,
+        per_ipv6_48: int | None = None,
+    ):
         self.per_client, self.per_hour_global, self.window = per_client, per_hour_global, window
         self.max_clients = max_clients
+        self.per_ipv6_48 = per_ipv6_48
         self.hits: OrderedDict[str, deque] = OrderedDict()
+        self.hits48: OrderedDict[str, deque] = OrderedDict()
         self.lock = threading.Lock()
 
+    def _evict_expired(self, table: OrderedDict[str, deque], cutoff: float) -> None:
+        while table:
+            oldest = next(iter(table.values()))
+            if oldest and oldest[-1] >= cutoff:
+                break
+            table.popitem(last=False)
+
+    def _bucket_count(self, table: OrderedDict[str, deque], key: str, cutoff: float) -> int:
+        q = table.get(key)
+        if q is None:
+            return 0
+        while q and q[0] < cutoff:
+            q.popleft()
+        if not q:
+            del table[key]
+            return 0
+        return len(q)
+
+    def _record(self, table: OrderedDict[str, deque], key: str, now: float) -> None:
+        q = table.get(key)
+        if q is None:
+            while len(table) >= self.max_clients:
+                table.popitem(last=False)
+            q = table[key] = deque()
+        q.append(now)
+        table.move_to_end(key)  # the order stays by last hit, which the expiry loop relies on
+
     def allow(self, client: str, now: float) -> bool:
-        key = client_key(client)
+        key, key48 = client_keys(client)
+        cutoff = now - self.window
+        cap48 = self.per_client * 10 if self.per_ipv6_48 is None else self.per_ipv6_48
         with self.lock:
-            hits = self.hits
-            while hits:
-                oldest = next(iter(hits.values()))
-                if oldest and oldest[-1] >= now - self.window:
-                    break
-                hits.popitem(last=False)
-            q = hits.get(key)
-            if q is None:
-                while len(hits) >= self.max_clients:
-                    hits.popitem(last=False)
-                q = hits[key] = deque()  # never longer than per_client: refused hits are not kept
-            while q and q[0] < now - self.window:
-                q.popleft()
-            if len(q) >= self.per_client:
-                if not q:
-                    del hits[key]
+            self._evict_expired(self.hits, cutoff)
+            self._evict_expired(self.hits48, cutoff)
+            if self._bucket_count(self.hits, key, cutoff) >= self.per_client:
                 return False
-            q.append(now)
-            hits.move_to_end(key)  # the order stays by last hit, which the expiry loop relies on
+            if key48 is not None and self._bucket_count(self.hits48, key48, cutoff) >= cap48:
+                return False
+            self._record(self.hits, key, now)
+            if key48 is not None:
+                self._record(self.hits48, key48, now)
             return True
 
 
@@ -1083,18 +1123,21 @@ class App:
         store: Store,
         readonly_file: Path | None = None,
         per_client=5,
-        per_hour_global=300,
+        per_hour_global=60,
         clock=time.time,
         max_rows=MAX_ROWS,
     ):
         self.store, self.readonly_file, self.clock = store, readonly_file, clock
-        self.limits = Limits(per_client)
+        self.limits = Limits(per_client, per_hour_global)
         self.global_cap = per_hour_global
         self.max_rows = max_rows
-        # (built at, version, groups, data version). `version` counts accepted inserts; a cache
-        # built at version v holds every run accepted up to v. The data version is SQLite's
+        # (built at, version, groups, data version, rendered). `version` counts accepted inserts;
+        # a cache built at version v holds every run accepted up to v. The data version is SQLite's
         # counter of commits by other connections: a hide or delete from the CLI moves it.
-        self.cache: tuple[float, int, list, int] | None = None
+        # `rendered` caches (body, etag) per (endpoint, allowlisted os) for that snapshot.
+        self.cache: (
+            tuple[float, int, list, int, dict[tuple[str, str], tuple[bytes, str]]] | None
+        ) = None
         self.version = 0
         self.version_lock = threading.Lock()
         self.rebuild_lock = threading.Lock()
@@ -1110,24 +1153,50 @@ class App:
             self.version += 1
             return self.version
 
-    def _fresh(self, need: int):
-        c = self.cache
+    def _fresh(self, need: int, c):
         return (
             c is not None
-            and c[1] >= need
+            and c[1] >= max(need, self.version)
             and self.clock() - c[0] <= 30
             and c[3] == self.store.data_version()
         )
 
-    def groups(self, need: int = 0) -> list[dict]:
-        """The cached groups, rebuilt by one thread at a time when stale or older than `need`."""
-        if not self._fresh(need):
+    def _snapshot(self, need: int = 0):
+        c = self.cache
+        if not self._fresh(need, c):
             with self.rebuild_lock:
-                if not self._fresh(need):
+                c = self.cache
+                if not self._fresh(need, c):
                     version = self.version  # read first: every run up to it is in the rows
                     data_version = self.store.data_version()
-                    self.cache = (self.clock(), version, self.store.groups(), data_version)
-        return self.cache[2]
+                    c = (self.clock(), version, self.store.groups(), data_version, {})
+                    self.cache = c
+        return c
+
+    def groups(self, need: int = 0) -> list[dict]:
+        """The cached groups, rebuilt by one thread at a time when stale or older than `need`."""
+        return self._snapshot(need)[2]
+
+    def cached_response(self, endpoint: str, os_name: str = "all") -> tuple[bytes, str]:
+        """The cached (encoded bytes, ETag) for a GET endpoint and allowlisted OS filter."""
+        key = (endpoint, os_name)
+        c = self._snapshot()
+        rendered = c[4]
+        hit = rendered.get(key)
+        if hit is not None:
+            return hit
+        with self.rebuild_lock:
+            hit = rendered.get(key)
+            if hit is None:
+                if endpoint == "/v1/leaderboard":
+                    body = json.dumps(board_payload(c[2], c[0]), separators=(",", ":")).encode()
+                elif endpoint == "/":
+                    body = render_page(c[2], os_name, now=c[0]).encode()
+                else:
+                    raise ValueError(f"unknown cached endpoint {endpoint!r}")
+                etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+                hit = rendered[key] = (body, etag)
+        return hit
 
 
 class _DeadlineReader(io.RawIOBase):
@@ -1322,6 +1391,15 @@ def make_handler(app: App):
         def do_POST(self):
             self.guarded(self.post)
 
+        def send_cached(self, body: bytes, etag: str, ctype: str):
+            if self.not_modified(etag):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "public, max-age=60")
+                self.end_headers()
+                return
+            self.send(200, body, ctype, {"ETag": etag, "Cache-Control": "public, max-age=60"})
+
         def get(self):
             url = self.url()
             if url is None:
@@ -1330,30 +1408,14 @@ def make_handler(app: App):
             if url.path == "/healthz":
                 return self.json(200, {"ok": True, "read_only": app.read_only()})
             if url.path == "/v1/leaderboard":
-                body = json.dumps(
-                    board_payload(app.groups(), app.clock()), separators=(",", ":")
-                ).encode()
-                etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
-                if self.not_modified(etag):
-                    self.send_response(304)
-                    self.send_header("ETag", etag)
-                    self.send_header("Cache-Control", "public, max-age=60")
-                    self.end_headers()
-                    return
-                return self.send(
-                    200,
-                    body,
-                    "application/json",
-                    {"ETag": etag, "Cache-Control": "public, max-age=60"},
-                )
+                body, etag = app.cached_response("/v1/leaderboard")
+                return self.send_cached(body, etag, "application/json")
             if url.path == "/":
                 os_name = q.get("os", ["all"])[0]
                 if os_name not in ("all", "macOS", "Windows", "Linux"):
                     os_name = "all"
-                page = render_page(app.groups(), os_name, now=app.clock()).encode()
-                return self.send(
-                    200, page, "text/html; charset=utf-8", {"Cache-Control": "public, max-age=60"}
-                )
+                body, etag = app.cached_response("/", os_name)
+                return self.send_cached(body, etag, "text/html; charset=utf-8")
             self.json(404, {"message": "not found"})
 
         def not_modified(self, etag: str) -> bool:
@@ -1474,7 +1536,7 @@ def main(argv=None) -> int:
     )
     s.add_argument("--per-client", type=int, default=5, help="submissions per client and hour")
     s.add_argument(
-        "--per-hour", type=int, default=300, help="accepted submissions per clock hour, all clients"
+        "--per-hour", type=int, default=60, help="accepted submissions per clock hour, all clients"
     )
     s.add_argument(
         "--max-rows",
