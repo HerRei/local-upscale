@@ -7758,7 +7758,7 @@
   patchPendingStore.subscribe((value) => (patchPending = value));
   patchErrorsStore.subscribe((value) => (patchErrors = value));
   const previewSquare: PreviewSquare = new PreviewSquare({
-    isOpen: () => patchOn,
+    isOpen: () => Boolean(patchOwnerId),
     patchState: (slot) => snapshot.runtime.patches?.[slot],
     setPending: patchPendingStore.set,
     setErrors: patchErrorsStore.set,
@@ -7789,11 +7789,24 @@
   let patchBPick: PatchReplace | null = null;
   let suggestionPick: SuggestionPick | null = null;
   let patchSide: PatchSlot = 'a';
-  const patchSeen = { pick: '', shown: false };
+  const patchSeen = { pick: '' };
   // The preview is a tool that is opened and left: it is window state, never saved. Offered for
   // photos and for frame-by-frame videos (temporal video models use section clip preview instead).
-  let patchOn = false;
+  let patchOwnerId = '';
+  function isPatchOnNow(): boolean {
+    return Boolean(patchOwnerId && patchOwnerId === selectedMedia?.id && mediaMatchesTask);
+  }
+  $: patchOn = Boolean(patchOwnerId && patchOwnerId === selectedMedia?.id && mediaMatchesTask);
   $: patchShown = patchOn;
+  $: patchRunningMediaId =
+    patchOwnerId &&
+    (['a', 'b'] as const).some(
+      (slot) =>
+        snapshot.runtime.patches?.[slot]?.media_id === patchOwnerId &&
+        snapshot.runtime.patches[slot].state === 'running',
+    )
+      ? patchOwnerId
+      : '';
   let patchSettling = false;
   $: patchAvailable =
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
@@ -7824,14 +7837,21 @@
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
   // A job that starts or waits, a task without the preview, painting and the Compare tab end
   // it. It does not come back when the job is done.
-  $: if (patchOn && (patchJobBusy || !patchAvailable || paintingRepair || mainTab === 'compare')) {
+  $: if (
+    patchOwnerId &&
+    (patchJobBusy ||
+      !snapshot.media.some((media) => media.id === patchOwnerId) ||
+      (patchOn && (!patchAvailable || paintingRepair || mainTab === 'compare')))
+  ) {
     closePatch();
   }
   // The section preview of a video: window state like the preview on a photo, never saved. It
   // is offered for a video of a known frame count and rate (the host runs a range of frames), in
-  // Upscale or Restore with a video model; a job that runs or waits, another file, another task
-  // and the Compare tab end it.
-  let sectionOn = false;
+  // Upscale or Restore with a video model. The open range and its job belong to the video
+  // that opened the preview, even when the viewer shows another file.
+  let sectionOwnerId = '';
+  $: sectionOwnerSelected = Boolean(sectionOwnerId && sectionOwnerId === selectedMedia?.id);
+  $: sectionOn = sectionOwnerSelected && sectionOffered && !otherJobBusy && mainTab !== 'compare';
   let sectionRanges: Record<string, SectionRange> = {};
   let sectionRun: SectionRun | null = null;
   /** The clip on show: made by `jobId` from the settings and range of `key`, starting `offset` seconds into the video. */
@@ -7852,7 +7872,8 @@
     getPreparing: () => preparing,
     getCanPrepare: () => canPrepare,
     getDownloads: () => downloads,
-    getShown: () => sectionOn,
+    getShown: () =>
+      Boolean(sectionOwnerId && sectionOwnerId === selectedMedia?.id && sectionOffered),
     getRanges: () => sectionRanges,
     getRun: () => sectionRun,
     setRun: (next) => (sectionRun = next),
@@ -7906,7 +7927,11 @@
     if (next) sectionRun = next;
   }
   $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
-    sectionClip = sectionPreview.clipFromRow(sectionRun, sectionClipRow, selectedMedia);
+    sectionClip = sectionPreview.clipFromRow(
+      sectionRun,
+      sectionClipRow,
+      snapshot.media.find((media) => media.id === sectionRun?.mediaId),
+    );
   }
   $: sectionFailure = sectionPreview.failureFor(sectionRun, sectionJob);
   $: sectionKeyNow = sectionPreview.keyNow(
@@ -7936,7 +7961,10 @@
 
   const startSection = (): Promise<void> => sectionPreview.start();
   const stopSection = (): Promise<void> => sectionPreview.stop();
-  const endSection = (): void => sectionPreview.end();
+  function closeSection(): void {
+    sectionOwnerId = '';
+    sectionPreview.end();
+  }
   let sectionWasOn = false;
   function restoreStatusAfterPreview(): void {
     livePreviewWarning = '';
@@ -7958,8 +7986,7 @@
       };
     }
   }
-  $: if (!sectionOn) {
-    endSection();
+  $: if (!sectionOwnerId) {
     if (sectionWasOn) {
       sectionWasOn = false;
       restoreStatusAfterPreview();
@@ -7967,8 +7994,14 @@
   } else {
     sectionWasOn = true;
   }
-  $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
-    sectionOn = false;
+  $: if (
+    sectionOwnerId &&
+    (!snapshot.media.some((media) => media.id === sectionOwnerId) ||
+      otherJobBusy ||
+      (sectionOwnerSelected && mediaMatchesTask && (!sectionOffered || mainTab === 'compare')) ||
+      (!sectionOwnerSelected && !sectionRun))
+  ) {
+    closeSection();
   }
   $: patchPlan = patchPlanEntries(plan, settings);
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
@@ -8032,7 +8065,13 @@
   });
   // While the plan is worked out again nothing changes: the picture on screen stays and no
   // request goes out for a plan that is about to be replaced.
-  $: if ($planState.status !== 'loading') {
+  // While browsing another file, the owner keeps its requests and the host keeps answering.
+  // On return, wait for its plan instead of dropping the in-flight request for the old plan.
+  let patchSuspended = false;
+  $: if (patchOwnerId && !patchOn) {
+    patchSuspended = true;
+  } else if ($planState.status !== 'loading') {
+    patchSuspended = false;
     const installed = plan.map((stage) => (stage.installed ? '1' : '0')).join('');
     const sync = patchSyncPlanFor({
       installed,
@@ -8051,7 +8090,7 @@
     patchSeen.pick = sync.pickKey;
     syncPatch('a', sync.a.request, sync.a.installed, sync.a.renewed, sync.a.dragReady);
     syncPatch('b', sync.b.request, sync.b.installed, sync.b.renewed, sync.b.dragReady);
-  } else {
+  } else if (!patchSuspended) {
     // The plan of a newer change is being worked out: what waits for its delay, and what was
     // sent before, belongs to the settings that are going away.
     holdPatch('a');
@@ -8072,6 +8111,7 @@
   // The candidate ends with the plan slot it replaces, its download, or the patch being off.
   $: if (
     patchBPick &&
+    (!patchOwnerId || patchOn) &&
     (!patchAvailable ||
       !(
         snapshot.catalog.models.some(
@@ -8092,20 +8132,14 @@
     patchBPick = null;
     if (slotRemoved) patchCompareEnded = $t('app.patch.compareEnded');
   }
-  $: if (patchShown !== patchSeen.shown) {
-    // Turning the patch off ends a comparison; a candidate chosen while it was off waits for it.
-    if (!patchShown && patchSeen.shown) {
-      patchBPick = null;
-      suggestionPick = null;
-      patchCompareEnded = '';
-    }
-    patchSeen.shown = patchShown;
-  }
   $: if (
     suggestionPick &&
+    (!patchOwnerId || patchOn) &&
     (!patchAvailable ||
       patchMedia?.id !== suggestionPick.mediaId ||
-      !carriesOn(suggestionPick, snapshot.runtime.autopilot))
+      ((!snapshot.settings.suggestions ||
+        snapshot.runtime.autopilot?.media_id === suggestionPick.mediaId) &&
+        !carriesOn(suggestionPick, snapshot.runtime.autopilot)))
   ) {
     const settingsChanged =
       patchOn &&
@@ -8116,7 +8150,11 @@
       !carriesOn(suggestionPick, snapshot.runtime.autopilot);
     suggestionPick = null;
     if (settingsChanged) patchCompareEnded = $t('app.patch.compareEnded');
-  } else if (suggestionPick) {
+  } else if (
+    suggestionPick &&
+    (!patchOwnerId || patchOn) &&
+    snapshot.runtime.autopilot?.media_id === suggestionPick.mediaId
+  ) {
     const next = followAutopilotSuggestionPick(suggestionPick, snapshot.runtime.autopilot);
     if (next !== suggestionPick) suggestionPick = next;
   }
@@ -8176,9 +8214,10 @@
         measurementAnnouncement.set($t('estimate.improve.couldNotStop'));
       });
     }
-    if (patchOn) return;
-    if (sectionOn) sectionOn = false;
-    patchOn = true;
+    if (!patchMedia || patchOwnerId === patchMedia.id) return;
+    if (patchOwnerId) closePatch();
+    if (sectionOwnerId) closeSection();
+    patchOwnerId = patchMedia.id;
     void queuePatchShown(true);
   }
 
@@ -8208,14 +8247,14 @@
     previewMediaReason,
     patchSequence,
     patchPlan,
-    suggestionPick,
+    suggestionPick: patchOwnerId && !patchOn ? null : suggestionPick,
   });
   $: squareDisabledReason = squareDisabledReasonFor({
     patchJobBusy,
     previewMediaReason,
     patchSequence,
     patchPlan,
-    suggestionPick,
+    suggestionPick: patchOwnerId && !patchOn ? null : suggestionPick,
   });
   // A section is chosen in the player, and a folder of frames does not play (yet).
   $: sectionSequence = isSectionSequence(selectedMedia);
@@ -8287,7 +8326,10 @@
   async function clickFootPreview(): Promise<void> {
     if (anyPreviewOn) {
       if (patchOn) closePatch();
-      if (sectionOn) previewPane?.toggleSection();
+      if (sectionOn) {
+        if (previewPane) previewPane.toggleSection();
+        else closeSection();
+      }
       previewMenuOpen = false;
       return;
     }
@@ -8320,8 +8362,9 @@
   }
 
   function closePatch(): void {
-    const wasOn = patchOn;
-    patchOn = false;
+    const wasOn = Boolean(patchOwnerId);
+    patchOwnerId = '';
+    patchSuspended = false;
     patchOpener = '';
     patchBPick = null;
     suggestionPick = null;
@@ -8383,6 +8426,7 @@
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
   async function tryOnPhoto(model: { model_id: string }, fix: string): Promise<void> {
     if (!patchMedia || !patchAvailable) return;
+    if (patchOwnerId && patchOwnerId !== patchMedia.id) closePatch();
     patchCompareEnded = '';
     suggestionPick = null;
     patchBPick = { slot: 'b', fix, model_id: model.model_id };
@@ -8391,7 +8435,7 @@
     page = 'preview';
     await tick();
     previewPane?.showPatch();
-    if (patchOn) patchOpener = fix;
+    if (isPatchOnNow()) patchOpener = fix;
   }
 
   /** Suggestions' `Preview`: opens slot b with the suggested plan on the strongest place. */
@@ -8399,6 +8443,7 @@
     if (!patchMedia || !patchAvailable || patchJobBusy) return;
     const chosenOffers = offers?.filter(Boolean) ?? [];
     if ((plan.state !== 'suggest' || !plan.change) && chosenOffers.length === 0) return;
+    if (patchOwnerId && patchOwnerId !== patchMedia.id) closePatch();
     const baseChange: AutopilotChange = plan.change
       ? {
           ...plan.change,
@@ -8485,13 +8530,13 @@
 
   $: patchAnswerA = patchAnswer(
     snapshot.runtime.patches?.a,
-    patchErrors.a,
+    patchOn ? patchErrors.a : '',
     patchMedia?.id,
     patchRegion,
   );
   $: patchAnswerB = patchAnswer(
     snapshot.runtime.patches?.b,
-    patchErrors.b,
+    patchOn ? patchErrors.b : '',
     patchMedia?.id,
     patchRegion,
   );
@@ -8591,7 +8636,7 @@
       textSensitivity,
       mainTab,
       previewPane,
-      patchOn,
+      patchOn: isPatchOnNow(),
     }),
     refresh,
     reportError,
@@ -9022,7 +9067,7 @@
       if (launchIds.length) input.launch_ids = launchIds;
       if (chosenFolder) input.ask_output_directory = chosenFolder;
       // Start runs the whole video: the section preview ends.
-      sectionOn = false;
+      closeSection();
       startingJob = true;
       const key = currentKey;
       try {
@@ -9698,7 +9743,7 @@
       snapshot,
       settings,
       editPrompt,
-      patchOn,
+      patchOn: isPatchOnNow(),
       workLocked,
       runnableMedia,
       selectedMedia,
@@ -11097,7 +11142,7 @@
     ),
     patchShown: patchOn,
     patchBlocked: patchJobBusy,
-    patchEmpty: patchPlan.length === 0 && !suggestionPick,
+    patchEmpty: patchPlan.length === 0 && (!suggestionPick || Boolean(patchOwnerId && !patchOn)),
     contentAuto,
     contentAutoReason,
     compactLayout,
@@ -11325,6 +11370,7 @@
       jobs={snapshot.jobs}
       activeJobId={snapshot.runtime.active_job_id}
       activeProgress={snapshot.runtime.progress}
+      {patchRunningMediaId}
       {activeJobSteps}
       {stepNameSettings}
       {showJobProgress}
@@ -11569,8 +11615,13 @@
           sectionEmpty={hasNothingToRun}
           sectionShown={sectionOn}
           setSectionShown={(shown) => {
-            if (shown && patchOn) closePatch();
-            sectionOn = shown;
+            if (shown && selectedMedia) {
+              if (patchOwnerId) closePatch();
+              if (sectionOwnerId && sectionOwnerId !== selectedMedia.id) closeSection();
+              sectionOwnerId = selectedMedia.id;
+            } else {
+              closeSection();
+            }
           }}
           sectionMoved={(id, range) => (sectionRanges = { ...sectionRanges, [id]: range })}
           patchAvailable={patchAvailable &&
@@ -11582,9 +11633,9 @@
           bind:videoPlayerReady={previewVideoReady}
           bind:videoWaiting={previewVideoWaiting}
           patch={patchAnswerA}
-          patchB={patchCompare ? patchAnswerB : null}
+          patchB={(!patchOwnerId || patchOn) && patchCompare ? patchAnswerB : null}
           {patchPending}
-          {patchCompare}
+          patchCompare={!patchOwnerId || patchOn ? patchCompare : null}
           bind:patchSide
           {useCandidate}
           {patchPlan}

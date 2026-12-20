@@ -849,11 +849,30 @@
     (!canCompare || comparisonView === 'original') &&
     patch?.state !== 'busy',
   );
+  // Each time the preview opens is a session; a callback queued for one does not act on the next.
+  let patchSession = 0;
+  let patchWasShown = false;
+  $: if (patchShown !== patchWasShown) {
+    patchWasShown = patchShown;
+    if (patchShown) {
+      patchSession += 1;
+      if (
+        !slowResult &&
+        canCompare &&
+        comparisonView !== 'original' &&
+        !pairShown &&
+        patchOffered
+      ) {
+        comparisonView = 'original';
+      }
+    }
+  }
   // The preview ends by itself where the photo it is cut from is not what the viewer shows: a
   // result view (Split, Enhanced), two saved results, or a mode that has no preview. It does
   // not come back, and the user's choice is what shows.
   $: if (
     patchShown &&
+    viewedMediaId === selectedMedia?.id &&
     (!patchOffered || (canCompare && comparisonView !== 'original') || pairShown)
   ) {
     setPatchShown(false);
@@ -979,13 +998,6 @@
   } | null = null;
   let paneRoot: HTMLElement | undefined;
   $: if (!patchShown) patchReturn = null;
-  // Each time the preview opens is a session; a callback queued for one does not act on the next.
-  let patchSession = 0;
-  let patchWasShown = false;
-  $: if (patchShown !== patchWasShown) {
-    patchWasShown = patchShown;
-    if (patchShown) patchSession += 1;
-  }
 
   let wasPatchBar = false;
   $: if (patchBar !== wasPatchBar) {
@@ -1364,9 +1376,9 @@
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
-    // Another file ends the preview; opening on a video also keeps the normal video player until Preview is pressed.
-    if ((viewedMediaId !== '' || selectedMedia?.kind === 'video') && patchShown)
-      setPatchShown(false);
+    // The window decides whether a selection owns an open preview. An initially opened video
+    // still starts in the normal player.
+    if (!viewedMediaId && selectedMedia?.kind === 'video' && patchShown) setPatchShown(false);
     viewedMediaId = selectedMedia?.id ?? '';
     patchVideoPlaying = false;
     previewNaturalWidth = Math.max(1, selectedMedia?.width ?? 1);
@@ -1380,6 +1392,7 @@
     clearScheduledRegions(true);
     resetProgressivePreview();
     resetMediaViewport();
+    if (patchShown) comparisonView = 'original';
     scheduleViewportReset();
   }
 
@@ -2432,11 +2445,13 @@
     const wasSection = videoComparisonKey.includes(':section:');
     videoComparisonKey = key;
     if (key && !key.includes(':section:')) {
-      comparisonView = completedVideoOutput
-        ? slowResult || stabilisedVideoResult
-          ? 'enhanced'
-          : 'split'
-        : 'original';
+      comparisonView = patchShown
+        ? 'original'
+        : completedVideoOutput
+          ? slowResult || stabilisedVideoResult
+            ? 'enhanced'
+            : 'split'
+          : 'original';
       if (completedVideoOutput && !wasSection) returnTo = null;
     }
     videoComparison = null;

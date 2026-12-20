@@ -3008,8 +3008,13 @@ describe('Patch', () => {
     const { view, zoomText } = await zoomedInSplit();
     await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
     await view.rerender({ patchShown: true });
-    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
-    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+    await view.rerender({
+      selectedMedia: { ...photo, id: 'second', name: 'second.jpg' },
+      patchShown: false,
+    });
+    expect(view.setPatchShown).not.toHaveBeenCalledWith(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
     await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
     // The new file is at Fit, not at the old file's zoom.
     expect(zoomText()).toBe('100%');
@@ -3431,12 +3436,28 @@ describe('Patch', () => {
     expect(view.setPatchShown).not.toHaveBeenCalled();
   });
 
-  it('another file closes it', async () => {
-    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
-    // The first file shown does not count.
+  it('hides the original file’s preview without closing it and shows it again on return', async () => {
+    const view = await open({
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+      resultPreview: 'data:image/png;base64,result',
+    });
     expect(view.setPatchShown).not.toHaveBeenCalled();
-    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
-    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+    await view.rerender({
+      selectedMedia: { ...photo, id: 'second', name: 'second.jpg' },
+      resultPreview: '',
+      patchShown: false,
+    });
+    expect(patchControls()).toBeNull();
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    // Returning from another media kind may select the photo one tick before its task restores patchShown.
+    await view.rerender({
+      selectedMedia: photo,
+      resultPreview: 'data:image/png;base64,result',
+      patchShown: false,
+    });
+    await view.rerender({ patchShown: true });
+    expect(patchControls()).not.toBeNull();
+    expect(view.setPatchShown).not.toHaveBeenCalled();
   });
 
   it('a saved result pair closes it, and the button is not offered for the pair', async () => {
