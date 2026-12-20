@@ -187,12 +187,11 @@ def _text(value, where: str, maxlen: int, pattern=None, allow_empty=False) -> st
         raise Invalid(f"{where} has a bad length")
     if not value.isprintable() or value != value.strip() or "  " in value:
         raise Invalid(f"{where} has unprintable or untidy characters")
-    if pattern is not None:
-        if not pattern.fullmatch(value):
-            raise Invalid(f"{where} has a bad format")
-    elif any(c in value for c in '<>"\\') or URLISH.search(value) or _addressish(value):
-        # Hardware names never contain these; a URL, e-mail, path or address would be a leak,
-        # and a domain on the public page would be an advert.
+    if pattern is not None and not pattern.fullmatch(value):
+        raise Invalid(f"{where} has a bad format")
+    if any(c in value for c in '<>"\\') or URLISH.search(value) or _addressish(value):
+        # Hardware names and labels never contain these; a URL, e-mail, path or address
+        # would be a leak, and a domain on the public page would be an advert.
         raise Invalid(f"{where} does not look like a hardware name")
     return value
 

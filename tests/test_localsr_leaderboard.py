@@ -2248,3 +2248,41 @@ def test_early_post_refusals_drain_bounded_body_and_close_on_oversize_or_unknown
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.parametrize("bad", ["example.com", "evil.io", "192.168.1.1"])
+def test_backend_fields_reject_domains_and_addresses(served, sample, bad):
+    _, base = served
+    gpu_sub = copy.deepcopy(sample)
+    gpu_sub["hardware"]["gpu"]["backend"] = bad
+    with pytest.raises(lb.Invalid):
+        lb.validate(gpu_sub)
+    assert post(base, gpu_sub, headers={"X-Forwarded-For": "198.51.100.31"})[0] == 422
+
+    npu_sub = windows_pc()
+    npu_sub["hardware"]["npu"] = {"name": "Intel AI Boost", "backend": bad}
+    with pytest.raises(lb.Invalid):
+        lb.validate(npu_sub)
+    assert post(base, npu_sub, headers={"X-Forwarded-For": "198.51.100.32"})[0] == 422
+
+
+def test_real_backend_and_app_version_labels_pass_address_check(sample):
+    for backend in ("Metal", "CUDA", "CUDA 12.4", "OpenVINO 2024.1", "DirectML", "ROCm"):
+        sub = copy.deepcopy(sample)
+        sub["hardware"]["gpu"]["backend"] = backend
+        assert lb.validate(sub)["hardware"]["gpu"]["backend"] == backend
+
+    for npu_backend in ("NPU", "OpenVINO 2024.1", "QNN 2.26"):
+        sub = windows_pc()
+        sub["hardware"]["npu"] = {"name": "Intel AI Boost", "backend": npu_backend}
+        assert lb.validate(sub)["hardware"]["npu"]["backend"] == npu_backend
+
+    for ver in ("0.8.0", "0.8.0-beta.1", "0.8.0-rc.2"):
+        sub = copy.deepcopy(sample)
+        sub["app_version"] = ver
+        assert lb.validate(sub)["app_version"] == ver
+
+    bad_ver = copy.deepcopy(sample)
+    bad_ver["app_version"] = "0.8.0-evil.com"
+    with pytest.raises(lb.Invalid):
+        lb.validate(bad_ver)
