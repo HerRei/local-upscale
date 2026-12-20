@@ -26,8 +26,6 @@ from .child_processes import start as start_child
 from .child_processes import stop as stop_child
 from .external_ffmpeg import (
     ExternalFFmpeg,
-    ExternalFFmpegError,
-    discover_candidates,
     load_external_ffmpeg,
 )
 from .image_formats import oriented_pillow_size
@@ -79,23 +77,13 @@ def _has_non_default_orientation(frame: Path) -> bool:
 
 
 def _resolve_h264_ffmpeg(external_ffmpeg: str | None) -> tuple[ExternalFFmpeg, str] | None:
-    candidates: list[str] = []
-    if external_ffmpeg:
-        candidates.append(external_ffmpeg)
-    else:
-        candidates.extend(discover_candidates())
-    for candidate in candidates:
-        try:
-            loaded = load_external_ffmpeg(candidate)
-            if loaded is None:
-                continue
-            encoder = loaded.encoder_for("h264")
-            return loaded, encoder
-        except ExternalFFmpegError:
-            if external_ffmpeg:
-                raise
-            continue
-    return None
+    if not external_ffmpeg:
+        return None
+    loaded = load_external_ffmpeg(external_ffmpeg)
+    if loaded is None:
+        return None
+    encoder = loaded.encoder_for("h264")
+    return loaded, encoder
 
 
 def _image2_pattern(

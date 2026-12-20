@@ -138,25 +138,10 @@ def as_bridge(value: MediaBridge | Provider | None) -> MediaBridge | None:
     return MediaBridge(user=value)
 
 
-_implicit: dict[str, ExternalFFmpeg | None] = {}
-_implicit_lock = threading.Lock()
-
-
 def implicit_user_ffmpeg(*, refresh: bool = False) -> ExternalFFmpeg | None:
-    """An FFmpeg found on this computer without the user selecting it (cached)."""
-    with _implicit_lock:
-        if not refresh and "ffmpeg" in _implicit:
-            return _implicit["ffmpeg"]
-        found = None
-        for candidate in user_ffmpeg.discover_candidates():
-            try:
-                found = user_ffmpeg.load_external_ffmpeg(candidate)
-            except ExternalFFmpegError:
-                continue
-            if found is not None:
-                break
-        _implicit["ffmpeg"] = found
-        return found
+    """Implicit FFmpeg execution is disabled; candidates are suggested without running them."""
+    _ = refresh
+    return None
 
 
 def automatic_video_codec(
@@ -184,8 +169,8 @@ def automatic_video_codec(
 
 
 def load_media_bridge(user_path: str | None) -> MediaBridge | None:
-    """The available converters: the system codecs, then the user's or a found FFmpeg."""
-    user = user_ffmpeg.load_external_ffmpeg(user_path) or implicit_user_ffmpeg()
+    """The available converters: the system codecs, then the user's selected FFmpeg."""
+    user = user_ffmpeg.load_external_ffmpeg(user_path)
     system = detect_system_codecs()
     if user is None and system is None:
         return None
@@ -195,7 +180,6 @@ def load_media_bridge(user_path: str | None) -> MediaBridge | None:
 def media_capabilities() -> dict:
     """What the desktop app needs to know about the formats LocalSR's runtime omits."""
     system = detect_system_codecs()
-    found = implicit_user_ffmpeg()
     return {
         "system_codecs": (
             {
@@ -214,7 +198,7 @@ def media_capabilities() -> dict:
         # The system encoders' formats (HEIC), then DNG, which LocalSR itself writes for RAW photos.
         "image_output": [*system_image_output_formats(), "dng"],
         "external_ffmpeg": {
-            "detected": [found.path] if found is not None else [],
+            "detected": [],
             "candidates": user_ffmpeg.discover_candidates(),
         },
     }

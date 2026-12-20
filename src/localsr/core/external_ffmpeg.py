@@ -79,7 +79,6 @@ _COMMON_LOCATIONS = (
     "/usr/local/bin/ffmpeg",
     "/usr/bin/ffmpeg",
     "/snap/bin/ffmpeg",
-    r"C:\ffmpeg\bin\ffmpeg.exe",
 )
 
 
@@ -161,7 +160,7 @@ def _windows_path_ffmpeg(path: str, current_directory: str) -> str | None:
         directory = ntpath.realpath(directory)
         if ntpath.normcase(directory) == current:
             continue
-        for suffix in (".exe", ".com", ".bat", ".cmd"):
+        for suffix in (".exe", ".com"):
             candidate = ntpath.realpath(ntpath.join(directory, "ffmpeg" + suffix))
             if ntpath.isfile(candidate):
                 return candidate
@@ -171,12 +170,13 @@ def _windows_path_ffmpeg(path: str, current_directory: str) -> str | None:
 def discover_candidates() -> list[str]:
     """Return plausible installed FFmpeg executables, without running them."""
     found: list[str] = []
-    which = (
-        _windows_path_ffmpeg(os.environ.get("PATH", ""), os.getcwd())
-        if os.name == "nt"
-        else shutil.which("ffmpeg")
-    )
-    for candidate in ([which] if which else []) + list(_COMMON_LOCATIONS):
+    if os.name == "nt":
+        which = _windows_path_ffmpeg(os.environ.get("PATH", ""), os.getcwd())
+        candidates = [which] if which else []
+    else:
+        which = shutil.which("ffmpeg")
+        candidates = ([which] if which else []) + list(_COMMON_LOCATIONS)
+    for candidate in candidates:
         if candidate and Path(candidate).is_file() and candidate not in found:
             found.append(candidate)
     return found
