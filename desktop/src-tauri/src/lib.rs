@@ -384,11 +384,19 @@ fn build_application(
     token_problem: Option<String>,
 ) -> tauri::Result<tauri::App> {
     let context = app_context();
-    let builder = tauri::Builder::default()
-        // This plugin must be registered first. A second file-manager launch
-        // is folded into the existing queue instead of starting a competing
-        // worker and SQLite connection.
-        .plugin(single_instance(&context.config().identifier))
+    let builder = tauri::Builder::default();
+    // This plugin must be registered first. A second file-manager launch
+    // is folded into the existing queue instead of starting a competing
+    // worker and SQLite connection.
+    #[cfg(target_os = "macos")]
+    let builder = if should_register_macos_single_instance(&context.config().identifier) {
+        builder.plugin(single_instance(&context.config().identifier))
+    } else {
+        builder
+    };
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(single_instance(&context.config().identifier));
+    let builder = builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -688,6 +696,65 @@ fn recover_from_failed_hand_off(error: &tauri::Error, restarted: bool) -> ! {
         ),
     }
     std::process::exit(1)
+}
+
+/// Observed `lstat` metadata for the macOS single-instance socket path in `/tmp`.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SingleInstancePathEntry {
+    is_socket: bool,
+    uid: u32,
+}
+
+/// The fixed `/tmp` socket path `tauri-plugin-single-instance` opens on macOS.
+#[cfg(any(target_os = "macos", test))]
+fn macos_single_instance_socket_path(identifier: &str) -> PathBuf {
+    let normalized = identifier.replace(['.', '-'], "_");
+    PathBuf::from(format!("/tmp/{normalized}_si.sock"))
+}
+
+/// Whether the macOS single-instance plugin may safely register against its `/tmp` socket.
+///
+/// Missing path or a Unix domain socket owned by `euid` is safe. Any entry owned by another uid
+/// (or a non-socket / symlink at the path) means another local account may be squatting on the
+/// fixed name, so skip the plugin and start normally rather than connecting and quitting.
+#[cfg(any(target_os = "macos", test))]
+fn allow_macos_single_instance(entry: Option<SingleInstancePathEntry>, euid: u32) -> bool {
+    match entry {
+        None => true,
+        Some(meta) => meta.is_socket && meta.uid == euid,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn should_register_macos_single_instance(identifier: &str) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let path = macos_single_instance_socket_path(identifier);
+    let entry = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => Some(SingleInstancePathEntry {
+            is_socket: meta.file_type().is_socket(),
+            uid: meta.uid(),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            eprintln!(
+                "LocalSR: could not inspect single-instance socket {}: {error}; \
+                 skipping single-instance plugin",
+                path.display()
+            );
+            return false;
+        }
+    };
+    let euid = unsafe { libc::geteuid() };
+    let allowed = allow_macos_single_instance(entry, euid);
+    if !allowed {
+        eprintln!(
+            "LocalSR: skipping single-instance plugin because {} is not a socket owned by uid \
+             {euid}",
+            path.display()
+        );
+    }
+    allowed
 }
 
 /// One running LocalSR at a time. A second start of this copy hands its files to it. A start
@@ -1397,5 +1464,34 @@ mod tests {
         assert_eq!(saving_copy.2, "Weiter speichern");
         assert_eq!(saving_copy.3, "Trotzdem beenden");
         assert_eq!(saving_copy.4, "Abbrechen");
+    }
+
+    #[test]
+    fn macos_single_instance_ownership_check_skips_foreign_or_non_socket_paths() {
+        assert_eq!(
+            macos_single_instance_socket_path("com.localsr.desktop-next"),
+            PathBuf::from("/tmp/com_localsr_desktop_next_si.sock")
+        );
+        let own_socket = SingleInstancePathEntry {
+            is_socket: true,
+            uid: 501,
+        };
+        let foreign_socket = SingleInstancePathEntry {
+            is_socket: true,
+            uid: 502,
+        };
+        let own_file = SingleInstancePathEntry {
+            is_socket: false,
+            uid: 501,
+        };
+        let foreign_file = SingleInstancePathEntry {
+            is_socket: false,
+            uid: 502,
+        };
+        assert!(allow_macos_single_instance(None, 501));
+        assert!(allow_macos_single_instance(Some(own_socket), 501));
+        assert!(!allow_macos_single_instance(Some(foreign_socket), 501));
+        assert!(!allow_macos_single_instance(Some(own_file), 501));
+        assert!(!allow_macos_single_instance(Some(foreign_file), 501));
     }
 }
