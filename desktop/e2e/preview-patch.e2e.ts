@@ -546,25 +546,43 @@ test.describe('preview patch, lifecycle', () => {
       });
   });
 
-  test('a second photo has no square and no request', async ({ page }) => {
-    await openApp(page, { ...patchScenario, photos: 2, patch: { delayMs: 500 } });
+  test('browsing a second photo keeps the first photo’s preview running', async ({ page }) => {
+    await openApp(page, { ...patchScenario, photos: 2, patch: { delayMs: 1500 } });
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     expect((await requests(page))[0].mediaId).toBe('photo-1');
     await showPane(page, 'media');
     await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+    await showPane(page, 'media');
+    const progress = page.getByRole('progressbar', { name: 'Progress of Alpine lake 1.jpg' });
+    await expect(progress).toBeVisible();
+    await expect(
+      page.getByRole('progressbar', { name: 'Progress of Alpine lake 2.jpg' }),
+    ).toHaveCount(0);
     await showPane(page, 'preview');
-    // Another file ends the preview: no controls, no square, not pressed, and nothing is asked for.
+    // The second photo has no controls, square, or request of its own.
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
     await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
-    await page.waitForTimeout(1200);
+    await showPane(page, 'media');
+    await expect(progress).toHaveCount(0);
     expect(await requests(page)).toHaveLength(1);
-    expect(await hostCalls(page, 'cancel_patch_preview')).not.toHaveLength(0);
-    // The button opens it on the second photo, with a square of its own.
+    expect(await hostCalls(page, 'cancel_patch_preview')).toHaveLength(0);
+    await page.getByRole('button', { name: /^Alpine lake 1\.jpg/ }).click();
+    await showPane(page, 'preview');
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
+    expect(await requests(page)).toHaveLength(1);
+    await showPane(page, 'media');
+    await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+    await showPane(page, 'preview');
+    // Explicitly opening a preview on another photo replaces the first one.
     await previewButton(page).click();
     await expect(frame(page)).toBeVisible();
     await expect.poll(async () => (await requests(page)).at(-1)?.mediaId).toBe('photo-2');
+    expect(await hostCalls(page, 'cancel_patch_preview')).toContainEqual(
+      expect.objectContaining({ args: { slot: 'a' } }),
+    );
   });
 
   /** The frame and its handle bar are inside the canvas. */

@@ -39,6 +39,10 @@ test('browse a finished photo while a video continues running', async ({ page })
 /** A clip with Temporal denoise ticked, and the section preview opened on its player. */
 async function openSection(page: Page, scenario: Scenario = noisyClip) {
   await openApp(page, scenario);
+  if (scenario.photos) {
+    await showPane(page, 'media');
+    await page.getByRole('button', { name: /^Alpine lake\.mp4/ }).click();
+  }
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
@@ -172,6 +176,30 @@ test('Stop cancels the job of this video and the bar is ready again', async ({ p
   expect((cancels[0].args as { mediaId: string }).mediaId).toBe('video-1');
   await expect(bar.getByRole('button', { name: /^Preview · about/ })).toBeVisible();
   await expect(bar).not.toContainText('Preview failed.');
+});
+
+test('browsing a photo leaves a section running on its video', async ({ page }) => {
+  const bar = await openSection(page, { ...sectionClip, photos: 1, sectionRun: { hold: true } });
+  await previewButton(page).click();
+  await expect(bar.getByRole('button', { name: 'Stop' })).toBeVisible();
+  await showPane(page, 'media');
+  await page.getByRole('button', { name: /^Alpine lake 1\.jpg/ }).click();
+  await showPane(page, 'preview');
+  await expect(bar).toHaveCount(0);
+  expect(await hostCalls(page, 'cancel_jobs_for_media')).toHaveLength(0);
+  await showPane(page, 'media');
+  await expect(
+    page.getByRole('progressbar', { name: 'Progress of Alpine lake.mp4' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('progressbar', { name: 'Progress of Alpine lake 1.jpg' }),
+  ).toHaveCount(0);
+  await page.getByRole('button', { name: /^Alpine lake\.mp4/ }).click();
+  await showPane(page, 'preview');
+  await expect(bar.getByRole('button', { name: 'Stop' })).toBeVisible();
+  expect(await hostCalls(page, 'start_jobs')).toHaveLength(1);
+  await bar.getByRole('button', { name: 'Stop' }).click();
+  expect(await hostCalls(page, 'cancel_jobs_for_media')).toHaveLength(1);
 });
 
 test('a failed run says so, shows the sentence as its title and Try again runs it once more', async ({

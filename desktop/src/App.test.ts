@@ -60,6 +60,8 @@ import type {
   LaunchIntent,
   MediaItem,
   MediaResults,
+  PatchRegion,
+  PatchState,
   ModelMoveProgress,
   Recipe,
   ResultSummary,
@@ -17721,24 +17723,95 @@ describe('Patch', () => {
     expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 
-  it('14. another file closes it and no request goes out for the next one', async () => {
-    const first = patchSnapshot([image('one', true), image('two')]);
-    const user = await mountWith(first);
+  it.each([image('two'), video('two')])(
+    '14. browsing $kind media keeps the running patch and its result on the original photo',
+    async (other) => {
+      const first = patchSnapshot([image('one', true), other]);
+      const user = await mountWith(first);
+      const host = followingHost(first);
+      await openGreen2PatchPreview(user, () => expect(api.refreshSnapshot).toHaveBeenCalled());
+      await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'one' }));
+      const request = sent()[0];
+      const patch: PatchState = {
+        state: 'running',
+        media_id: 'one',
+        region: request.region as PatchRegion,
+        estimate_seconds: 20,
+        error: '',
+        steps: [
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: (request.input as StartBatchInput).model_id,
+            state: 'running',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+        ],
+      };
+      host.runtime.patches = { a: patch, b: { ...patch, media_id: '', state: 'idle' } };
+      (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+      await waitFor(() =>
+        expect(screen.getByRole('progressbar', { name: 'Progress of one.png' })).toBeTruthy(),
+      );
+      await user.click(screen.getByRole('button', { name: /^two\./ }));
+      await waitFor(() =>
+        expect(document.querySelector('.preview-header')?.textContent).toContain(other.name),
+      );
+      expect(queryGreen2PreviewButton()?.getAttribute('aria-pressed')).not.toBe('true');
+      expect(document.querySelector('.patch-frame')).toBeNull();
+      expect(api.cancelPatchPreview).not.toHaveBeenCalled();
+      expect(screen.getByRole('progressbar', { name: 'Progress of one.png' })).toBeTruthy();
+      expect(screen.queryByRole('progressbar', { name: 'Progress of ' + other.name })).toBeNull();
+      expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch_shown', false);
+      host.runtime.patches.a = {
+        ...patch,
+        state: 'ready',
+        steps: [
+          {
+            ...patch.steps[0],
+            state: 'done',
+            url: 'asset://one-preview.png',
+            width: 768,
+            height: 768,
+          },
+        ],
+      };
+      (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+      await user.click(screen.getByRole('button', { name: /^one.png/ }));
+      await waitFor(() =>
+        expect(document.querySelector('.patch-frame img')?.getAttribute('src')).toBe(
+          'asset://one-preview.png',
+        ),
+      );
+      await pause(700);
+      expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
+      expect(api.cancelPatchPreview).not.toHaveBeenCalled();
+      await user.click(green2PreviewButton());
+      await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    },
+  );
+
+  it('removing the preview owner while another photo is selected cancels its patch', async () => {
+    const snapshot = patchSnapshot([image('one', true), image('two')]);
+    const user = await mountWith(snapshot);
+    const host = followingHost(snapshot);
+    api.removeMedia.mockImplementationOnce(async () => {
+      host.media = host.media.filter((media) => media.id !== 'one');
+      return undefined;
+    });
     await openGreen2PatchPreview(user, () => expect(api.refreshSnapshot).toHaveBeenCalled());
     await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'one' }));
-    api.requestPatchPreview.mockClear();
-    api.setPreference.mockClear();
-    const next = patchSnapshot([image('one'), image('two', true)]);
-    api.refreshSnapshot.mockResolvedValue(structuredClone(next));
-    (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
-    await waitFor(() =>
-      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
-    );
+    await user.click(screen.getByRole('button', { name: /^two.png/ }));
     await waitFor(() => expect(green2PreviewButton().getAttribute('aria-pressed')).toBe('false'));
-    await pause(700);
-    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
-    expect(document.querySelector('.patch-frame')).toBeNull();
-    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(api.cancelPatchPreview).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Remove one.png' }));
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    expect(api.removeMedia).toHaveBeenCalledWith('one');
+    expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
   });
 
   it('16. an empty plan keeps the preview and a dashed square showing the original, says so and cancels the request', async () => {
@@ -18430,7 +18503,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     expect(sent().find((r) => r.slot === 'b')!.region).toEqual(originalRegion);
   });
 
-  it('another photo ends the comparison, and Try on this photo replaces it', async () => {
+  it('browsing another photo retains the suggestion comparison, and Try on this photo replaces it', async () => {
     const snapshot = suggestSnapshot();
     const user = await mountWith(snapshot);
     await user.click(
@@ -18440,14 +18513,35 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     );
     await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
 
-    // Selecting another photo ends the comparison.
+    // Selecting another photo hides the comparison while its original slot continues.
     const nextPhoto = structuredClone(snapshot);
     nextPhoto.media = [image('photo', false), image('other', true)];
     nextPhoto.runtime.autopilot = suggestPlan({ plan_id: 'ap-2', media_id: 'other' });
     api.cancelPatchPreview.mockClear();
     api.refreshSnapshot.mockResolvedValue(nextPhoto);
     stateChanged();
-    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('b'));
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull(),
+    );
+    expect(api.cancelPatchPreview).not.toHaveBeenCalled();
+    const returning = structuredClone(snapshot);
+    // The optimistic selection may briefly precede the selected photo's refreshed suggestion.
+    returning.runtime.autopilot = nextPhoto.runtime.autopilot;
+    api.refreshSnapshot.mockResolvedValue(returning);
+    stateChanged();
+    await waitFor(() =>
+      expect(screen.getByRole('group', { name: 'Preview square controls' })).toBeTruthy(),
+    );
+    api.refreshSnapshot.mockResolvedValue(snapshot);
+    stateChanged();
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('group', { name: 'Custom recipe' }))
+          .getByRole('button', { name: 'Preview' })
+          .getAttribute('aria-pressed'),
+      ).toBe('true'),
+    );
+    expect(api.cancelPatchPreview).not.toHaveBeenCalled();
     cleanup();
 
     // Try on this photo replaces a suggestion comparison.
@@ -22635,8 +22729,9 @@ describe('The section preview of a video', () => {
       output_name: 'clip_section.mp4',
     });
 
-  async function opened() {
+  async function opened(other?: MediaItem) {
     const snapshot = clipSnapshot();
+    if (other) snapshot.media.push(other);
     const user = await mountWith(snapshot);
     await waitFor(() => expect((head() as HTMLButtonElement).disabled).toBe(false));
     await user.click(head());
@@ -22720,6 +22815,66 @@ describe('The section preview of a video', () => {
     await waitFor(() => expect(within(bar()!).queryByRole('button', { name: 'Stop' })).toBeNull());
     expect(within(bar()!).queryByText('Preview failed.')).toBeNull();
   });
+
+  it.each([image('other'), { ...video('other'), fps: 30 }])(
+    'keeps section progress and the clip on its owner while browsing $kind media',
+    async (other) => {
+      const { snapshot, user } = await opened(other);
+      const host = followingHost(snapshot);
+      api.startJobs.mockImplementationOnce(async () => {
+        host.jobs = [sectionJob('running')];
+        Object.assign(host.runtime, {
+          active_job_id: 'section-1',
+          frames_processed: 34,
+          total_frames: 120,
+          estimated_remaining_seconds: 20,
+          progress: 40,
+        });
+      });
+      await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+      await waitFor(() =>
+        expect(within(bar()!).getByText('Frame 34 of 120 · 20 s left')).toBeTruthy(),
+      );
+      await user.click(screen.getByRole('button', { name: /^other\./ }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(screen.getByRole('progressbar', { name: 'Progress of clip.mp4' })).toBeTruthy(),
+      );
+      expect(screen.queryByRole('progressbar', { name: 'Progress of ' + other.name })).toBeNull();
+      await user.click(screen.getByRole('button', { name: /^clip.mp4/ }));
+      await waitFor(() =>
+        expect(within(bar()!).getByText('Frame 34 of 120 · 20 s left')).toBeTruthy(),
+      );
+      await user.click(screen.getByRole('button', { name: /^other\./ }));
+      await waitFor(() => expect(bar()).toBeNull());
+      api.listAllMediaResults.mockResolvedValue([historyOf('clip', [clipRow()])]);
+      host.jobs = [sectionJob('completed')];
+      host.runtime.active_job_id = '';
+      stateChanged();
+      await waitFor(() => expect(api.listAllMediaResults).toHaveBeenCalled());
+      expect(bar()).toBeNull();
+      expect(api.prepareVideoComparison).not.toHaveBeenCalledWith(
+        other.id,
+        expect.any(String),
+        false,
+        'section-1',
+      );
+      await user.click(screen.getByRole('button', { name: /^clip.mp4/ }));
+      await waitFor(() => expect(bar()).not.toBeNull());
+      expect(await within(bar()!).findByRole('group', { name: 'Showing' })).toBeTruthy();
+      await waitFor(() =>
+        expect(api.prepareVideoComparison).toHaveBeenCalledWith(
+          'clip',
+          expect.any(String),
+          false,
+          'section-1',
+        ),
+      );
+      expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+      expect(api.startJobs).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('a clip plays on Split against the original; a plan change reads Out of date and keeps it', async () => {
     const { snapshot, user } = await opened();
