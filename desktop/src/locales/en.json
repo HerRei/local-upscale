@@ -257,6 +257,7 @@
   "backend.detail.loadingEngine": "The inference process is loading.",
   "backend.detail.loadingModel": "Loading model",
   "backend.detail.loadingVosr": "Loading VOSR 2.0",
+  "backend.detail.lzwTiffRead8Bit": "The LZW TIFF was read at 8 bits.",
   "backend.detail.marksBusy": "Marks can be changed when the queue is done.",
   "backend.detail.marksMissing": "The file of found marks cannot be read.",
   "backend.detail.memoryRetry": "ran out of memory, try Safe memory or a smaller tile",

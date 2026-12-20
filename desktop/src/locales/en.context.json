@@ -257,6 +257,7 @@
   "backend.detail.loadingEngine": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.loadingModel": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.loadingVosr": "Host or engine message shown in the desktop interface.",
+  "backend.detail.lzwTiffRead8Bit": "Job note when a wide LZW TIFF could only be decoded at 8-bit precision.",
   "backend.detail.marksBusy": "Host refusal shown while detecting or editing marks.",
   "backend.detail.marksMissing": "Host refusal shown while detecting or editing marks.",
   "backend.detail.memoryRetry": "Host cancellation or failure message.",

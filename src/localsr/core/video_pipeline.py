@@ -1360,6 +1360,7 @@ def _run_video_frames(
                 hdr_mode=config.hdr_mode,
                 deinterlace=deinterlace,
                 high_depth=ctx.high_depth_sdr,
+                note_callback=getattr(engine, "add_note", None),
             ),
             ctx,
             stages=stages,

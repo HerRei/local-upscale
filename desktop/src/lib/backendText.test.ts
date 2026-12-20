@@ -22,6 +22,7 @@ describe('backend text in German', () => {
       'Frame 1 von 24 · Restzeit: erste Kachel wird gemessen …',
     ],
     ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6.400 × 4.800 (31 MP) wird geschrieben.'],
+    ['The LZW TIFF was read at 8 bits.', 'Die LZW-TIFF-Datei wurde mit 8 Bit eingelesen.'],
     [
       'Tile size reduced from 512 to 256 after running out of memory.',
       'Kachelgröße wegen Speichermangels von 512 auf 256 verkleinert.',

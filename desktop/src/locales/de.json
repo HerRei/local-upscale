@@ -257,6 +257,7 @@
   "backend.detail.loadingEngine": "Der Inferenzprozess wird geladen.",
   "backend.detail.loadingModel": "Modell wird geladen",
   "backend.detail.loadingVosr": "VOSR 2.0 wird geladen",
+  "backend.detail.lzwTiffRead8Bit": "Die LZW-TIFF-Datei wurde mit 8 Bit eingelesen.",
   "backend.detail.marksBusy": "Mängel können geändert werden, sobald die Warteschlange fertig ist.",
   "backend.detail.marksMissing": "Die Datei mit den gefundenen Mängeln kann nicht gelesen werden.",
   "backend.detail.memoryRetry": "Speicher erschöpft, versuche Sicheren Speicher oder eine kleinere Kachel",

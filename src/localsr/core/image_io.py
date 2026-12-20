@@ -1895,6 +1895,7 @@ class ImageManager:
                     read_tiff_16(
                         verified_bytes if verified_bytes is not None else path,
                         sample_bits=sample_bits,
+                        note=self.notes.append,
                     ),
                     orientation,
                 )

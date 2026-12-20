@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import wave
+from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import pairwise
@@ -132,7 +133,7 @@ def open_sequence(path: str, sequence_fps: float | None = None) -> ImageSequence
     return ImageSequence(tuple(file for _, _, file in entries), rate, intervals)
 
 
-def read_frame(path: Path) -> np.ndarray:
+def read_frame(path: Path, *, note: Callable[[str], None] | None = None) -> np.ndarray:
     try:
         with Image.open(path) as image:
             require_pixel_budget(*image.size)
@@ -145,7 +146,7 @@ def read_frame(path: Path) -> np.ndarray:
             elif image.format == "TIFF":
                 bits = max(image.tag_v2.get(258, (8,)))
                 if bits == 16:
-                    pixels = read_tiff_16(path)
+                    pixels = read_tiff_16(path, note=note)
                 elif bits != 8:
                     raise ValueError("TIFF frames must use 8- or 16-bit integer samples.")
             else:

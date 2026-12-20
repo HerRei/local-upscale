@@ -155,6 +155,7 @@ def _run_identity_job(
     bit_depth: int,
     *,
     preserve_metadata: bool = True,
+    photo_bit_depth: str | None = None,
 ):
     engine, adapter, _ = _identity_engine_and_adapter()
     scratch = tmp_path / "scratch"
@@ -189,6 +190,8 @@ def _run_identity_job(
         "preview_enabled": False,
         "output_scale": 1,
     }
+    if photo_bit_depth is not None:
+        data["photo_bit_depth"] = photo_bit_depth
     validate_image_job(data)
     runner.run(data["job_id"], data)
     return emitted

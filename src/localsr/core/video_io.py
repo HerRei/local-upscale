@@ -777,16 +777,16 @@ def _sequence_probe(sequence: ImageSequence, rgb: np.ndarray) -> VideoProbe:
     )
 
 
-def _sequence_frames(sequence, start, end, cancel_event, high_depth):
+def _sequence_frames(sequence, start, end, cancel_event, high_depth, note_callback):
     step = 1 / sequence.rate
     timestamp = sum(sequence.intervals[:start], Fraction(0)) if sequence.intervals else start * step
-    first = read_frame(sequence.files[0])
+    first = read_frame(sequence.files[0], note=note_callback)
     stop = len(sequence.files) if end is None else min(end + 1, len(sequence.files))
     for index in range(start, stop):
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("video job cancelled")
         file = sequence.files[index]
-        rgb = read_frame(file) if index else first
+        rgb = read_frame(file, note=note_callback) if index else first
         if rgb.shape != first.shape:
             raise ValueError(
                 f"Sequence frame {file.name} has different dimensions from the first frame."
@@ -903,6 +903,7 @@ def decode_timed_frames(
     high_depth: bool = False,
     image_sequence: bool = False,
     sequence_fps: float | None = None,
+    note_callback: Callable[[str], None] | None = None,
 ):
     """Decode oriented SDR frames with exact source times and one-frame lookahead.
 
@@ -945,7 +946,9 @@ def decode_timed_frames(
         return
     if isinstance(path, ImageSequence) or image_sequence or Path(path).is_dir():
         sequence = path if isinstance(path, ImageSequence) else open_sequence(path, sequence_fps)
-        yield from _sequence_frames(sequence, start, end_frame, cancel_event, high_depth)
+        yield from _sequence_frames(
+            sequence, start, end_frame, cancel_event, high_depth, note_callback
+        )
         return
     with _video_decoder(path, frame_threads=True, thread_count=decoder_threads) as (
         container,

@@ -110,6 +110,7 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   ', and cannot run DirectML (it needs Direct3D 12)': 'backend.detail.gpuOldNoDirectml',
   'Disk full.': 'backend.detail.diskFull',
   'Loading VOSR 2.0': 'backend.detail.loadingVosr',
+  'The LZW TIFF was read at 8 bits.': 'backend.detail.lzwTiffRead8Bit',
   'Not started: the edit failed.': 'backend.detail.jobFailedChain',
   Cancelled: 'backend.detail.cancelledRun',
   'The engine reported a result the app did not ask for.': 'backend.detail.resultNotAsked',
