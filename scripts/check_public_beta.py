@@ -67,9 +67,12 @@ def check(tag: str | None = None, root: Path = ROOT) -> str:
     notes = root / f"docs/releases/v{version}.md"
     if not notes.is_file():
         raise ValueError("Beta release notes are missing")
+    notes_text = notes.read_text(encoding="utf-8")
+    if "Work in progress" in notes_text:
+        raise ValueError("Beta release notes still contain the Work in progress placeholder")
     if (
         any(t.get("package") == "published" for t in actual)
-        and "Release candidate, not published yet" in notes.read_text()
+        and "Release candidate, not published yet" in notes_text
     ):
         raise ValueError("Published release notes still contain the candidate notice")
     for path, token in (
