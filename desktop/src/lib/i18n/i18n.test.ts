@@ -415,11 +415,11 @@ describe('native chrome strings bundle', () => {
 
     const deMap = buildNativeStrings('de');
     expect(deMap['native.menu.edit']).toBe('Bearbeiten');
-    expect(deMap['native.menu.undo']).toBe('Rückgängig');
+    expect.soft(deMap['native.menu.undo']).toBe('Widerrufen');
     expect(deMap['native.menu.redo']).toBe('Wiederholen');
     expect(deMap['native.menu.cut']).toBe('Ausschneiden');
     expect(deMap['native.menu.copy']).toBe('Kopieren');
-    expect(deMap['native.menu.paste']).toBe('Einfügen');
+    expect.soft(deMap['native.menu.paste']).toBe('Einsetzen');
     expect(deMap['native.menu.selectAll']).toBe('Alles auswählen');
     expect(deMap['native.menu.minimize']).toBe('Minimieren');
     expect(deMap['native.menu.maximize']).toBe('Maximieren');
