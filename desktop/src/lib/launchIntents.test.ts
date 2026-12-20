@@ -74,6 +74,23 @@ describe('autoStartVerdict', () => {
     expect(autoStartVerdict(input)).toEqual({ verdict: 'wait' });
   });
 
+  it('waits for hardware detection even when the saved Automatic device is CPU', () => {
+    const input = makeInput();
+    input.snapshot = {
+      ...input.snapshot,
+      capabilities: {
+        ...input.snapshot.capabilities,
+        system_ram_total: 0,
+        devices: [{ ...input.snapshot.capabilities.devices[0], name: 'CPU · detecting hardware' }],
+      },
+      settings: { ...input.snapshot.settings, device_id: 'cpu', automatic_device: true },
+    };
+    expect(autoStartVerdict(input)).toEqual({ verdict: 'wait' });
+    input.snapshot.capabilities.system_ram_total = 16_000_000_000;
+    input.snapshot.capabilities.devices[0].name = 'CPU';
+    expect(autoStartVerdict(input)).toEqual({ verdict: 'ready' });
+  });
+
   it('returns missing when not every requested id is in the media list', () => {
     expect(autoStartVerdict(makeInput({ ids: ['m1', 'm2'] }))).toEqual({ verdict: 'missing' });
   });

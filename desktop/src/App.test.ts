@@ -12837,6 +12837,63 @@ describe('Hardware and low priority in Advanced', () => {
     );
   });
 
+  it('keeps an explicit session device when the Automatic default changes', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    const adapter = {
+      ...snapshot.capabilities.devices[0],
+      id: 'directml:0',
+      type: 'directml',
+      name: 'Intel UHD Graphics 620 (DirectML)',
+    };
+    snapshot.capabilities.devices = [
+      ...snapshot.capabilities.devices.filter((device) => device.id === 'cpu'),
+      adapter,
+    ];
+    snapshot.capabilities.device_choice = { device_id: adapter.id, code: 'picked' };
+    snapshot.engine!.features.push('automatic_device');
+    snapshot.settings.device_id = adapter.id;
+    snapshot.settings.automatic_device = true;
+    snapshot.settings.automatic_device_migrated = true;
+    const user = await mountWith(snapshot);
+    await openAdvancedSettings(user);
+    const hardware = screen.getByLabelText('Hardware') as HTMLSelectElement;
+    await user.selectOptions(hardware, adapter.id);
+    expect(hardware.value).toBe(adapter.id);
+
+    const updated = structuredClone(snapshot);
+    updated.settings = structuredClone(
+      api.saveSettings.mock.calls.at(-1)?.[0] ?? snapshot.settings,
+    );
+    updated.capabilities.devices.push({
+      ...adapter,
+      id: 'directml:1',
+      name: 'NVIDIA GeForce RTX 3060 (DirectML)',
+    });
+    updated.capabilities.device_choice = { device_id: 'directml:1', code: 'picked' };
+    updated.settings.device_id = 'directml:1';
+    api.refreshSnapshot.mockResolvedValue(updated);
+    api.refreshSnapshot.mockClear();
+    api.listenForStateChange.mock.calls[0][0]();
+    await waitFor(() => expect(api.refreshSnapshot).toHaveBeenCalled());
+    await tick();
+    if (!screen.queryByLabelText('Hardware')) await openAdvancedSettings(user);
+    await waitFor(() =>
+      expect(
+        [...(screen.getByLabelText('Hardware') as HTMLSelectElement).options].map(
+          (option) => option.value,
+        ),
+      ).toContain('directml:1'),
+    );
+    expect((screen.getByLabelText('Hardware') as HTMLSelectElement).value).toBe(adapter.id);
+
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    expect(api.startJobs.mock.calls.at(-1)?.[0]).toMatchObject({ device: adapter.id });
+    expect(api.startJobs.mock.calls.at(-1)?.[0]).not.toHaveProperty('automatic_device');
+  });
+
   it('apply to this session and the next start without changing the defaults in Settings', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.device_id = 'mps';

@@ -207,6 +207,28 @@ describe('withListedDevice', () => {
     expect(settings.device_id).toBe('cuda:7');
   });
 
+  it('follows a new engine choice in Automatic during the settings refresh', () => {
+    const settings = { device_id: 'directml:0', automatic_device: true };
+    const cuda: CapabilityInfo = {
+      ...listed('cuda:0', 'cpu'),
+      device_choice: { device_id: 'cuda:0', code: 'picked' },
+    };
+    expect(withListedDevice(settings, cuda).device_id).toBe('cuda:0');
+    const reordered: CapabilityInfo = {
+      ...listed('directml:0', 'directml:1', 'cpu'),
+      device_choice: { device_id: 'directml:1', code: 'picked' },
+    };
+    expect(withListedDevice(settings, reordered).device_id).toBe('directml:1');
+    expect(
+      withListedDevice(settings, {
+        ...reordered,
+        device_choice: { device_id: 'cpu', code: 'cpu_faster' },
+      }).device_id,
+    ).toBe('cpu');
+    expect(withListedDevice({ ...settings, automatic_device: false }, cuda).device_id).toBe('cpu');
+    expect(settings.device_id).toBe('directml:0');
+  });
+
   it('falls back to the first listed device when the CPU is not listed', () => {
     expect(withListedDevice({ device_id: 'cuda:7' }, listed('mps')).device_id).toBe('mps');
   });

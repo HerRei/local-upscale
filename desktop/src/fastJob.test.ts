@@ -522,6 +522,85 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     );
   });
 
+  it.each([
+    { savedDevice: 'mps', chosenDevice: 'mps', automatic: true, delayed: false },
+    { savedDevice: 'mps', chosenDevice: 'mps', automatic: false, delayed: true },
+    { savedDevice: 'cuda:0', chosenDevice: 'cuda:0', automatic: true, delayed: false },
+    { savedDevice: 'cuda:0', chosenDevice: 'cuda:0', automatic: true, delayed: true },
+    { savedDevice: 'directml:0', chosenDevice: 'cuda:0', automatic: true, delayed: true },
+  ])(
+    'resumes Start on $chosenDevice after hardware detection (saved $savedDevice, automatic=$automatic, delayed=$delayed)',
+    async ({ savedDevice, chosenDevice, automatic, delayed }) => {
+      const snap = makeSnapshot({
+        worker: 'starting',
+        status_title: 'Starting engine',
+        status_detail: 'The inference process is loading.',
+      });
+      snap.settings.device_id = savedDevice;
+      snap.settings.automatic_device = automatic;
+      snap.settings.automatic_device_migrated = true;
+      snap.capabilities.devices[0].name = 'CPU · detecting hardware';
+      api.bootstrap.mockResolvedValue(structuredClone(snap));
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+      render(App);
+      await flushMicrotasks();
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Upscale' }));
+      await tick();
+      expect(api.startJobs).not.toHaveBeenCalled();
+
+      const emit = api.getWorkerHandler()!;
+      snap.runtime.worker = 'ready';
+      emit({ type: 'worker_ready', data: {} });
+      emit({ type: 'engine_info', data: snap.engine as unknown as Record<string, unknown> });
+      if (delayed) {
+        await vi.advanceTimersByTimeAsync(50);
+        await flushMicrotasks();
+        expect(api.startJobs).not.toHaveBeenCalled();
+      }
+
+      const cpu = { ...snap.capabilities.devices[0], name: 'CPU', total_memory: 16 * 1024 ** 3 };
+      snap.capabilities = {
+        ...snap.capabilities,
+        system_ram_total: 16 * 1024 ** 3,
+        devices: [
+          cpu,
+          {
+            ...cpu,
+            id: chosenDevice,
+            type: chosenDevice.split(':')[0],
+            name: 'GPU',
+            total_memory: 8 * 1024 ** 3,
+            free_memory: 6 * 1024 ** 3,
+            supports_fp16: true,
+          },
+        ],
+        device_choice: { device_id: chosenDevice, code: 'picked' },
+      };
+      snap.settings.device_id = chosenDevice;
+      emit({
+        type: 'capabilities_info',
+        data: structuredClone(snap.capabilities) as unknown as Record<string, unknown>,
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      await flushMicrotasks();
+
+      const bar = document.querySelector('.status-bar') as HTMLElement;
+      expect(bar.textContent).not.toMatch(/settings changed/i);
+      expect(api.startJobs).toHaveBeenCalledTimes(1);
+      expect(api.startJobs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          device: chosenDevice,
+          ...(automatic ? { automatic_device: true } : {}),
+        }),
+      );
+      if (!automatic)
+        expect(api.startJobs).not.toHaveBeenCalledWith(
+          expect.objectContaining({ automatic_device: true }),
+        );
+    },
+  );
+
   it('F-04: cancels a pending Start when settings change before engine ready', async () => {
     const snap = makeSnapshot({
       worker: 'starting',

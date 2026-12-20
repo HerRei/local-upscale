@@ -129,6 +129,26 @@ describe('startAttempt intent capture and validation', () => {
     ).toBe('settings');
   });
 
+  it('keeps the Automatic preference when its device changes and detects an explicit hardware selection', () => {
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    const a = makeMedia('a', true);
+    const capture = (device_id: string, automatic_device: boolean) =>
+      captureStartIntent({
+        batch: false,
+        targetIds: ['a'],
+        sharedSettings: { ...settings, device_id, automatic_device },
+        selectedMedia: a,
+        media: [a],
+      });
+    const intent = capture('directml:0', true);
+    expect(validateStartIntent(intent, capture('cuda:0', true))).toBeNull();
+    expect(validateStartIntent(intent, capture('directml:0', false))).toBe('settings');
+    expect(validateStartIntent(capture('directml:0', false), capture('cuda:0', false))).toBe(
+      'settings',
+    );
+  });
+
   it.each([undefined, { strength: 0.5, fidelity: 0.8 }])(
     'accepts a host round trip of per-photo settings with primary_params %j',
     (primary_params) => {
