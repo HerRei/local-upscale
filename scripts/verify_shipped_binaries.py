@@ -89,8 +89,8 @@ VENDOR_FILENAME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "Microsoft",
         re.compile(
-            r"^(?:directml|wintrust|api-ms-win-|ucrtbase|vcruntime|msvcp|vcomp|concrt|"
-            r"dbghelp|webview2loader)",
+            r"^(?:directml|wintrust|crypt32|api-ms-win-|ext-ms-win-|ucrtbase|"
+            r"vcruntime|msvcp|vcomp|concrt|dbghelp|webview2loader)",
             re.IGNORECASE,
         ),
     ),
@@ -112,6 +112,95 @@ VENDOR_FILENAME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"^(?:lib)?armpl", re.IGNORECASE),
     ),
 )
+
+# Windows OS system DLLs shipped in System32 on every Windows 10/11 installation
+# (not redistributable; licence review finding L-6 in release-review-1220/opus-L-licences.md).
+# Kept in sync with packaging/tauri_worker.spec. Redistributable VC++ runtime DLLs
+# (vcruntime140*, msvcp140*, vcomp140.dll, concrt140.dll), dbghelp.dll, DirectML.dll,
+# and WebView2Loader.dll are intentionally excluded from this set.
+WINDOWS_SYSTEM_DLL_PREFIXES: tuple[str, ...] = (
+    "api-ms-win-",
+    "ext-ms-win-",
+)
+WINDOWS_SYSTEM_DLLS: frozenset[str] = frozenset(
+    {
+        "ucrtbase.dll",
+        "wintrust.dll",
+        "crypt32.dll",
+        "cryptbase.dll",
+        "cryptsp.dll",
+        "bcrypt.dll",
+        "bcryptprimitives.dll",
+        "ncrypt.dll",
+        "secur32.dll",
+        "sspicli.dll",
+        "advapi32.dll",
+        "cabinet.dll",
+        "cfgmgr32.dll",
+        "combase.dll",
+        "comctl32.dll",
+        "comdlg32.dll",
+        "coredll.dll",
+        "d3d11.dll",
+        "d3d12.dll",
+        "d3d12core.dll",
+        "dnsapi.dll",
+        "dwmapi.dll",
+        "dxgi.dll",
+        "gdi32.dll",
+        "gdi32full.dll",
+        "imagehlp.dll",
+        "imm32.dll",
+        "iphlpapi.dll",
+        "kernel32.dll",
+        "kernelbase.dll",
+        "mf.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
+        "mfuuid.dll",
+        "mpr.dll",
+        "msimg32.dll",
+        "msvcrt.dll",
+        "mswsock.dll",
+        "netapi32.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "oleacc.dll",
+        "oleaut32.dll",
+        "powrprof.dll",
+        "profapi.dll",
+        "propsys.dll",
+        "psapi.dll",
+        "rpcrt4.dll",
+        "sechost.dll",
+        "setupapi.dll",
+        "shcore.dll",
+        "shell32.dll",
+        "shlwapi.dll",
+        "user32.dll",
+        "userenv.dll",
+        "usp10.dll",
+        "uxtheme.dll",
+        "version.dll",
+        "wevtapi.dll",
+        "win32u.dll",
+        "winhttp.dll",
+        "wininet.dll",
+        "winmm.dll",
+        "wldap32.dll",
+        "ws2_32.dll",
+        "wtsapi32.dll",
+    }
+)
+
+
+def is_windows_system_dll(path_or_name: str) -> bool:
+    """Return True if ``path_or_name`` names a Windows OS system DLL shipped in System32."""
+    name = Path(path_or_name.replace("\\", "/")).name.lower()
+    if not name.endswith(".dll"):
+        return False
+    return name.startswith(WINDOWS_SYSTEM_DLL_PREFIXES) or name in WINDOWS_SYSTEM_DLLS
+
 
 # Ubuntu host packages that must never pass under a dpkg-owned host library rule.
 FORBIDDEN_DPKG_PACKAGES = re.compile(
@@ -496,6 +585,8 @@ def detect_tracked_vendor(
         return "NVIDIA", "path under nvidia/"
 
     name = Path(canonical).name
+    if is_windows_system_dll(name):
+        return "Microsoft", f"windows-system-dll={name}"
     for vendor, pattern in VENDOR_FILENAME_RULES:
         if pattern.search(name):
             return vendor, f"filename={name}"
@@ -716,6 +807,7 @@ def verify_trees(
     matched_counts: dict[str, int] = {}
     unmatched: list[str] = []
     ambiguous: list[dict] = []
+    forbidden_system_dlls: list[dict] = []
     vendor_mismatches: list[dict] = []
     unknown_licence: list[dict] = []
     pending_owner: list[dict] = []
@@ -734,6 +826,23 @@ def verify_trees(
         prev_normalized = {p.lower() if case_insensitive else p for p in previous_files}
 
     for _rel, canonical, full_path, fmt in native_files:
+        if platform_name == "windows" and is_windows_system_dll(canonical):
+            detected_vendor, evidence = detect_tracked_vendor(
+                canonical, full_path, fmt, dist_owners.get(canonical)
+            )
+            forbidden_system_dlls.append(
+                {
+                    "file": canonical,
+                    "vendor": detected_vendor or "Microsoft",
+                    "evidence": evidence or f"windows-system-dll={Path(canonical).name}",
+                    "reason": (
+                        "Windows OS system DLL shipped in System32 on Windows 10/11 "
+                        "(not redistributable; licence review L-6)"
+                    ),
+                }
+            )
+            continue
+
         hits: list[dict] = []
         for entry, regex in compiled_entries:
             if not regex.match(canonical):
@@ -824,6 +933,7 @@ def verify_trees(
     passed = not (
         unmatched
         or ambiguous
+        or forbidden_system_dlls
         or vendor_mismatches
         or unknown_licence
         or pending_owner
@@ -839,6 +949,7 @@ def verify_trees(
         "matched_entries": matched_counts,
         "unmatched": unmatched,
         "ambiguous": ambiguous,
+        "forbidden_system_dlls": forbidden_system_dlls,
         "vendor_mismatches": vendor_mismatches,
         "unknown_licence": unknown_licence,
         "pending_owner": pending_owner,
@@ -965,6 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
         for label, key in (
             ("unmatched native files", "unmatched"),
             ("ambiguous multi-entry matches", "ambiguous"),
+            ("forbidden Microsoft Windows system DLLs", "forbidden_system_dlls"),
             ("vendor mismatches", "vendor_mismatches"),
             ("UNKNOWN licence entries", "unknown_licence"),
             ("PENDING-OWNER entries (release mode)", "pending_owner"),

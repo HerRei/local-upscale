@@ -146,9 +146,11 @@ Release builds fail closed when:
    files against the previous release's list (`--previous-files`). On Linux,
    AppImage host libraries under `usr/lib/` only pass when `--verify-dpkg`
    confirms ownership by an allowed Ubuntu package. Entries marked `UNKNOWN`
-   fail in every mode; entries marked `PENDING-OWNER` (open review items such as
-   Intel OpenMP and non-redistributable Windows OS stubs) fail in release builds
-   and warn in `--preview` non-release CI runs. Both gates write their JSON
+   fail in every mode; non-redistributable Windows OS system DLLs (such as
+   `WINTRUST.dll`, `CRYPT32.dll`, `ucrtbase.dll`, `api-ms-win-*`, and
+   `ext-ms-win-*`) are excluded in `packaging/tauri_worker.spec` and fail the
+   gate in every mode; entries marked `PENDING-OWNER` (such as Intel OpenMP)
+   fail in release builds and warn in `--preview` non-release CI runs. Both gates write their JSON
    reports directly via `--output` rather than through shell pipes so a non-zero
    exit status cannot be hidden. This gate checks the shipped file inventory,
    vendor provenance, and declared notice presence; it does not inspect
