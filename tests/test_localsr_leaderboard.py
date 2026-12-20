@@ -1899,3 +1899,94 @@ def test_service_memory_limit_covers_a_full_board_rebuild():
     text = (Path(lb.__file__).parent / "localsr-leaderboard.service").read_text()
     limit = re.search(r"^MemoryMax=(\d+)M$", text, re.M)
     assert limit and int(limit.group(1)) >= 512
+
+
+# ------------------------------------------------------------ security hardening (L1)
+
+
+def test_get_responses_are_cached_per_endpoint_and_os_and_invalidated_on_submit(
+    served, sample, monkeypatch
+):
+    import hashlib
+
+    _, base = served
+    board_calls, page_calls = [], []
+    real_board, real_page = lb.board_payload, lb.render_page
+
+    def counted_board(*args, **kwargs):
+        board_calls.append(1)
+        return real_board(*args, **kwargs)
+
+    def counted_page(*args, **kwargs):
+        page_calls.append(args[1] if len(args) > 1 else kwargs.get("os_name", "all"))
+        return real_page(*args, **kwargs)
+
+    monkeypatch.setattr(lb, "board_payload", counted_board)
+    monkeypatch.setattr(lb, "render_page", counted_page)
+
+    assert post(base, sample, headers={"X-Forwarded-For": "198.51.100.1"})[0] == 200
+    board_calls.clear()
+    page_calls.clear()
+
+    # /v1/leaderboard builds once and reuses encoded bytes + ETag across repeated GETs and queries.
+    s1, b1, h1 = call(base + "/v1/leaderboard")
+    s2, b2, h2 = call(base + "/v1/leaderboard")
+    s3, b3, h3 = call(base + "/v1/leaderboard?os=macOS&noise=1")
+    assert (s1, s2, s3) == (200, 200, 200)
+    assert b1 == b2 == b3
+    assert h1["ETag"] == h2["ETag"] == h3["ETag"]
+    assert len(board_calls) == 1
+    assert call(base + "/v1/leaderboard", headers={"If-None-Match": h1["ETag"]})[0] == 304
+    assert len(board_calls) == 1
+
+    # / caches per allowlisted os query, folds unknown values into "all", and serves ETag + 304.
+    ps1, pb1, ph1 = call(base + "/")
+    ps2, pb2, ph2 = call(base + "/?os=not-a-real-os")
+    assert (ps1, ps2) == (200, 200)
+    assert pb1 == pb2
+    assert ph1.get("ETag") == '"' + hashlib.sha256(pb1).hexdigest()[:16] + '"'
+    assert ph1["ETag"] == ph2.get("ETag")
+    assert page_calls == ["all"]
+    assert call(base + "/", headers={"If-None-Match": ph1["ETag"]})[0] == 304
+    assert page_calls == ["all"]
+
+    ms1, mb1, mh1 = call(base + "/?os=macOS")
+    ms2, mb2, mh2 = call(base + "/?os=macOS")
+    assert (ms1, ms2) == (200, 200) and mb1 == mb2 and mh1["ETag"] == mh2["ETag"]
+    assert mh1["ETag"] != ph1["ETag"]
+    assert page_calls == ["all", "macOS"]
+    assert call(base + "/?os=macOS", headers={"If-None-Match": mh1["ETag"]})[0] == 304
+    assert call(base + "/?os=macOS", headers={"If-None-Match": ph1["ETag"]})[0] == 200
+    assert page_calls == ["all", "macOS"]
+
+    # A duplicate submission leaves cached GET responses intact.
+    assert post(base, sample, headers={"X-Forwarded-For": "198.51.100.2"})[0] == 200
+    board_calls.clear()
+    assert call(base + "/v1/leaderboard")[0] == 200 and board_calls == []
+    assert call(base + "/")[0] == 200 and page_calls == ["all", "macOS"]
+
+    # A new accepted submission invalidates both JSON and HTML caches.
+    assert (
+        post(base, make("Cache Invalidate CPU", 1.2), headers={"X-Forwarded-For": "198.51.100.3"})[
+            0
+        ]
+        == 200
+    )
+    board_calls.clear()
+    page_calls.clear()
+
+    s4, b4, h4 = call(base + "/v1/leaderboard", headers={"If-None-Match": h1["ETag"]})
+    assert s4 == 200 and b"Cache Invalidate CPU" in b4 and h4["ETag"] != h1["ETag"]
+    assert len(board_calls) == 1
+
+    ps4, pb4, ph4 = call(base + "/", headers={"If-None-Match": ph1["ETag"]})
+    assert ps4 == 200 and b"Cache Invalidate CPU" in pb4 and ph4["ETag"] != ph1["ETag"]
+    ms4, mb4, mh4 = call(base + "/?os=macOS", headers={"If-None-Match": mh1["ETag"]})
+    assert ms4 == 200 and b"Cache Invalidate CPU" in mb4 and mh4["ETag"] != mh1["ETag"]
+    assert page_calls == ["all", "macOS"]
+
+
+def test_proxy_config_enables_zstd_and_gzip_compression():
+    text = (LB_DIR / "Caddyfile.leaderboard.snippet").read_text()
+    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    assert re.search(r"^\s*encode\s+zstd\s+gzip\s*$", code, re.M)

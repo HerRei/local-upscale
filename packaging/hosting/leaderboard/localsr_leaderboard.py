@@ -1091,10 +1091,13 @@ class App:
         self.limits = Limits(per_client)
         self.global_cap = per_hour_global
         self.max_rows = max_rows
-        # (built at, version, groups, data version). `version` counts accepted inserts; a cache
-        # built at version v holds every run accepted up to v. The data version is SQLite's
+        # (built at, version, groups, data version, rendered). `version` counts accepted inserts;
+        # a cache built at version v holds every run accepted up to v. The data version is SQLite's
         # counter of commits by other connections: a hide or delete from the CLI moves it.
-        self.cache: tuple[float, int, list, int] | None = None
+        # `rendered` caches (body, etag) per (endpoint, allowlisted os) for that snapshot.
+        self.cache: (
+            tuple[float, int, list, int, dict[tuple[str, str], tuple[bytes, str]]] | None
+        ) = None
         self.version = 0
         self.version_lock = threading.Lock()
         self.rebuild_lock = threading.Lock()
@@ -1110,24 +1113,50 @@ class App:
             self.version += 1
             return self.version
 
-    def _fresh(self, need: int):
-        c = self.cache
+    def _fresh(self, need: int, c):
         return (
             c is not None
-            and c[1] >= need
+            and c[1] >= max(need, self.version)
             and self.clock() - c[0] <= 30
             and c[3] == self.store.data_version()
         )
 
-    def groups(self, need: int = 0) -> list[dict]:
-        """The cached groups, rebuilt by one thread at a time when stale or older than `need`."""
-        if not self._fresh(need):
+    def _snapshot(self, need: int = 0):
+        c = self.cache
+        if not self._fresh(need, c):
             with self.rebuild_lock:
-                if not self._fresh(need):
+                c = self.cache
+                if not self._fresh(need, c):
                     version = self.version  # read first: every run up to it is in the rows
                     data_version = self.store.data_version()
-                    self.cache = (self.clock(), version, self.store.groups(), data_version)
-        return self.cache[2]
+                    c = (self.clock(), version, self.store.groups(), data_version, {})
+                    self.cache = c
+        return c
+
+    def groups(self, need: int = 0) -> list[dict]:
+        """The cached groups, rebuilt by one thread at a time when stale or older than `need`."""
+        return self._snapshot(need)[2]
+
+    def cached_response(self, endpoint: str, os_name: str = "all") -> tuple[bytes, str]:
+        """The cached (encoded bytes, ETag) for a GET endpoint and allowlisted OS filter."""
+        key = (endpoint, os_name)
+        c = self._snapshot()
+        rendered = c[4]
+        hit = rendered.get(key)
+        if hit is not None:
+            return hit
+        with self.rebuild_lock:
+            hit = rendered.get(key)
+            if hit is None:
+                if endpoint == "/v1/leaderboard":
+                    body = json.dumps(board_payload(c[2], c[0]), separators=(",", ":")).encode()
+                elif endpoint == "/":
+                    body = render_page(c[2], os_name, now=c[0]).encode()
+                else:
+                    raise ValueError(f"unknown cached endpoint {endpoint!r}")
+                etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+                hit = rendered[key] = (body, etag)
+        return hit
 
 
 class _DeadlineReader(io.RawIOBase):
@@ -1322,6 +1351,15 @@ def make_handler(app: App):
         def do_POST(self):
             self.guarded(self.post)
 
+        def send_cached(self, body: bytes, etag: str, ctype: str):
+            if self.not_modified(etag):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "public, max-age=60")
+                self.end_headers()
+                return
+            self.send(200, body, ctype, {"ETag": etag, "Cache-Control": "public, max-age=60"})
+
         def get(self):
             url = self.url()
             if url is None:
@@ -1330,30 +1368,14 @@ def make_handler(app: App):
             if url.path == "/healthz":
                 return self.json(200, {"ok": True, "read_only": app.read_only()})
             if url.path == "/v1/leaderboard":
-                body = json.dumps(
-                    board_payload(app.groups(), app.clock()), separators=(",", ":")
-                ).encode()
-                etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
-                if self.not_modified(etag):
-                    self.send_response(304)
-                    self.send_header("ETag", etag)
-                    self.send_header("Cache-Control", "public, max-age=60")
-                    self.end_headers()
-                    return
-                return self.send(
-                    200,
-                    body,
-                    "application/json",
-                    {"ETag": etag, "Cache-Control": "public, max-age=60"},
-                )
+                body, etag = app.cached_response("/v1/leaderboard")
+                return self.send_cached(body, etag, "application/json")
             if url.path == "/":
                 os_name = q.get("os", ["all"])[0]
                 if os_name not in ("all", "macOS", "Windows", "Linux"):
                     os_name = "all"
-                page = render_page(app.groups(), os_name, now=app.clock()).encode()
-                return self.send(
-                    200, page, "text/html; charset=utf-8", {"Cache-Control": "public, max-age=60"}
-                )
+                body, etag = app.cached_response("/", os_name)
+                return self.send_cached(body, etag, "text/html; charset=utf-8")
             self.json(404, {"message": "not found"})
 
         def not_modified(self, etag: str) -> bool:
