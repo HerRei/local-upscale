@@ -928,6 +928,74 @@ describe('Update switches', () => {
 });
 
 describe('Edit task', () => {
+  it('reports when no edit model fits a CPU-only computer and counts edit families', async () => {
+    const snapshot = editSnapshot(8);
+    snapshot.engine!.features.push('edit_memory_preview');
+    snapshot.capabilities.devices = [snapshot.capabilities.devices[1]];
+    snapshot.settings.device_id = 'cpu';
+    snapshot.settings.edit_model_id = '';
+    snapshot.settings.task = 'edit';
+    const cpuRefusal = editMemoryCases.live.find((entry) => entry.name === 'CPU 8')!.results[0];
+    const unsupported = editMemoryCases.live.find((entry) => entry.name === 'CPU Qwen refusal')!
+      .results[0];
+    snapshot.capabilities.system_ram_available = cpuRefusal.available_ram;
+    snapshot.capabilities.devices[0].total_memory = snapshot.capabilities.system_ram_total;
+    snapshot.capabilities.devices[0].free_memory = cpuRefusal.available_ram;
+    let releaseCheck!: () => void;
+    let pending = new Promise<void>((resolve) => (releaseCheck = resolve));
+    api.previewEditMemory.mockImplementation(async (device, candidates) => {
+      await pending;
+      return {
+        device,
+        busy: false,
+        results: candidates.map((candidate) => ({
+          ...(candidate.model_id === cpuRefusal.model_id ? cpuRefusal : unsupported),
+          model_id: candidate.model_id,
+        })) as import('./lib/editing').EditMemoryPreview[],
+      };
+    });
+    // The host emits a state change for the preview reply. A fresh snapshot with the same
+    // edit settings must not keep starting that same check over again.
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await waitFor(() => expect(api.previewEditMemory).toHaveBeenCalled());
+    expect(screen.getByText('Checking memory…')).toBeTruthy();
+    releaseCheck();
+    await waitFor(() => expect(screen.queryByText('Checking memory…')).toBeNull());
+    await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+    const checksBeforeRefresh = api.previewEditMemory.mock.calls.length;
+    // Hold any redundant request so the notice proves whether a check was restarted.
+    pending = new Promise<void>((resolve) => (releaseCheck = resolve));
+    onTestFinished(() => releaseCheck());
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snapshot));
+    api.refreshSnapshot.mockClear();
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() => expect(api.refreshSnapshot).toHaveBeenCalled());
+    await tick();
+
+    await waitFor(() =>
+      expect(document.querySelector('.panel-foot .inline-warning')?.textContent).toContain(
+        'No size fits right now. Use Fix.',
+      ),
+    );
+    expect(screen.queryByText('Checking memory…')).toBeNull();
+    expect(screen.getByRole('button', { name: 'All 5 models…' })).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' }).disabled).toBe(true);
+    expect(api.previewEditMemory).toHaveBeenCalledTimes(checksBeforeRefresh);
+  });
+
+  it('stops checking when the worker returns busy before the first edit memory answer', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.engine!.features.push('edit_memory_preview');
+    snapshot.settings.task = 'edit';
+    api.previewEditMemory.mockResolvedValue({ device: 'mps', busy: true, results: [] });
+    await mountWith(snapshot);
+
+    await waitFor(() => expect(screen.getByText('Can’t check memory. Use Fix.')).toBeTruthy());
+    expect(screen.queryByText('Checking memory…')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy();
+  });
+
   it('keeps the prompt and an explicit size when live memory drops below that size', async () => {
     const snapshot = editSnapshot(36);
     snapshot.settings.edit_model_id = 'qwen_edit_2511_q6_k';

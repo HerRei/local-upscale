@@ -52,6 +52,7 @@
     editStartNote,
     editSystemMemoryState,
     editVariantName,
+    EDIT_FAMILIES,
     FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import {
@@ -1334,7 +1335,9 @@
       : undefined,
     $t,
   );
-  $: editModelCount = available(snapshot.edit.models).length;
+  $: editModelCount = EDIT_FAMILIES.filter((family) =>
+    snapshot.edit.models.some((model) => model.family === family.id && !isComingSoon(model)),
+  ).length;
   $: upscalerTitle = upscalerPick
     ? upscalerPick.preset
       ? $t('enhance.fix.chosenByYouWithPreset', {
