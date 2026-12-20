@@ -945,6 +945,38 @@ func supportedAACBitRate(_ wanted: Int, sampleRate: Double, channels: Int) -> In
     return ranges.map { Int($0.mMinimum) }.filter { $0 > 0 }.min() ?? wanted
 }
 
+/// Apple's hardware/CoreAudio AAC encoder accepts sample rates up to 48 kHz; higher
+/// rates (such as 88.2 or 96 kHz PCM from recorders) are resampled to 48 kHz.
+let maxAACSampleRate = 48_000.0
+
+/// Build AAC output settings for `sampleRate` and `channels` using an encoder-accepted bit rate.
+func aacOutputSettings(sampleRate: Double, channels: Int, aacBitRate: Int) -> [String: Any] {
+    var layout = AudioChannelLayout()
+    layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+    let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    let bitRate = supportedAACBitRate(aacBitRate, sampleRate: sampleRate, channels: channels)
+    return [
+        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate,
+        AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: bitRate, AVChannelLayoutKey: layoutData,
+    ]
+}
+
+/// Resolve an AAC sample rate and output settings that `writer` accepts, clamping rates
+/// above 48 kHz (and any other rate the encoder rejects) to 48 kHz while keeping accepted
+/// rates <= 48 kHz unchanged.
+func resolvedAACSettings(
+    for writer: AVAssetWriter, sourceRate: Double, channels: Int, aacBitRate: Int
+) -> (sampleRate: Double, settings: [String: Any])? {
+    var sampleRate = sourceRate > maxAACSampleRate || sourceRate <= 0 ? maxAACSampleRate : sourceRate
+    var aac = aacOutputSettings(sampleRate: sampleRate, channels: channels, aacBitRate: aacBitRate)
+    if !writer.canApply(outputSettings: aac, forMediaType: .audio) && sampleRate != maxAACSampleRate {
+        sampleRate = maxAACSampleRate
+        aac = aacOutputSettings(sampleRate: sampleRate, channels: channels, aacBitRate: aacBitRate)
+    }
+    guard writer.canApply(outputSettings: aac, forMediaType: .audio) else { return nil }
+    return (sampleRate, aac)
+}
+
 /// PCM from a WAV file into the AAC input; runs inside the writer's ready callback.
 final class AudioFeeder {
     let reader: AVAssetReader
@@ -963,21 +995,18 @@ final class AudioFeeder {
             let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
         else { throw HelperError("cannot read the audio format of \(wav)") }
         let channels = min(2, Int(basic.mChannelsPerFrame))
+        guard let resolved = resolvedAACSettings(
+            for: writer, sourceRate: basic.mSampleRate, channels: channels, aacBitRate: aacBitRate)
+        else { throw HelperError("AAC settings rejected") }
         reader = try AVAssetReader(asset: asset)
         var settings = pcmOutputSettings
         settings[AVNumberOfChannelsKey] = channels
+        if resolved.sampleRate != basic.mSampleRate {
+            settings[AVSampleRateKey] = resolved.sampleRate
+        }
         output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         reader.add(output)
-        var layout = AudioChannelLayout()
-        layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
-        let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
-        let bitRate = supportedAACBitRate(aacBitRate, sampleRate: basic.mSampleRate, channels: channels)
-        let aac: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: basic.mSampleRate,
-            AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: bitRate, AVChannelLayoutKey: layoutData,
-        ]
-        guard writer.canApply(outputSettings: aac, forMediaType: .audio) else { throw HelperError("AAC settings rejected") }
-        input = AVAssetWriterInput(mediaType: .audio, outputSettings: aac)
+        input = AVAssetWriterInput(mediaType: .audio, outputSettings: resolved.settings)
         input.expectsMediaDataInRealTime = false
         guard writer.canAdd(input) else { throw HelperError("cannot add the audio track") }
         writer.add(input)
@@ -1195,7 +1224,14 @@ func canEncode(_ arguments: Arguments) throws {
     let settings = videoOutputSettings(
         codecName: codecName, width: width, height: height, fps: fps,
         colors: colorProperties(tags, hdr: ""), quality: 0.7, bitrate: 0)
-    try printJSON(["prores": writer.canApply(outputSettings: settings, forMediaType: .video)])
+    var result: [String: Any] = ["prores": writer.canApply(outputSettings: settings, forMediaType: .video)]
+    if let audioRate = arguments.options["audio-rate"].flatMap(Double.init), audioRate > 0 {
+        let audioChannels = max(1, min(2, try arguments.int("audio-channels", default: 2)))
+        let aacBitRate = try arguments.int("aac-bitrate", default: 192_000)
+        result["aac"] = resolvedAACSettings(
+            for: writer, sourceRate: audioRate, channels: audioChannels, aacBitRate: aacBitRate) != nil
+    }
+    try printJSON(result)
 }
 
 // MARK: - main

@@ -2331,3 +2331,213 @@ def test_system_hevc_preserves_sd_bt601_and_hd_bt709_colour_tags(tmp_path, bridg
         assert video.get("color_transfer") in {"smpte170m", "bt709"}, f"{label}: {video}"
         if codec != "prores":
             assert video.get("color_range") == "tv", f"{label}: {video}"
+
+
+def test_system_export_handles_hires_88200_and_96000_audio(tmp_path, bridge):
+    """88.2 kHz and 96 kHz sources export through macOS ProRes HQ MOV and 10-bit HEVC
+    as 48 kHz AAC matching the 48 kHz control's duration, while rates <= 48 kHz stay
+    unchanged. The helper itself also resamples a >48 kHz WAV passed directly."""
+    import threading
+    import wave
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    clips: dict[int, Path] = {}
+    for rate in (48000, 88200, 96000, 44100):
+        src = tmp_path / f"pcm_{rate}.mov"
+        ffmpeg(
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=96x64:r=24:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate={rate}:duration=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "pcm_s24le",
+            src,
+        )
+        clips[rate] = src
+
+    routes: list[tuple[str, str, int]] = [("hevc", "mp4", 10)]
+    if bridge.system.can_encode("prores_hq", 96, 64, fps=24.0):
+        routes.append(("prores_hq", "mov", 10))
+
+    for codec, container, bit_depth in routes:
+        control_dst = tmp_path / f"out_{codec}_48000.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(clips[48000]),
+                "test",
+                str(control_dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                video_bit_depth=bit_depth,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        control_audio = _ffprobe_stream(control_dst, "audio")
+        assert control_audio["codec_name"] == "aac"
+        assert int(control_audio["sample_rate"]) == 48000
+        control_duration = float(control_audio["duration"])
+
+        for rate in (88200, 96000):
+            dst = tmp_path / f"out_{codec}_{rate}.{container}"
+            run_video_job(
+                VideoJobConfig(
+                    str(clips[rate]),
+                    "test",
+                    str(dst),
+                    SimpleNamespace(scale=1),
+                    "cpu",
+                    "fp32",
+                    64,
+                    0,
+                    False,
+                    container=container,
+                    video_codec=codec,
+                    video_bit_depth=bit_depth,
+                    external_ffmpeg=bridge,
+                    temporary_directory=str(tmp_path),
+                ),
+                IdentityEngine(),
+                threading.Event(),
+            )
+            audio = _ffprobe_stream(dst, "audio")
+            assert audio["codec_name"] == "aac", f"{codec} {rate}: {audio}"
+            assert int(audio["sample_rate"]) == 48000, f"{codec} {rate}: {audio}"
+            assert float(audio["duration"]) == pytest.approx(control_duration, abs=0.05), (
+                f"{codec} {rate}: got {audio['duration']} vs control {control_duration}"
+            )
+
+        # Confirm <=48 kHz (44.1 kHz) stays unchanged through the same AAC route.
+        dst_441 = tmp_path / f"out_{codec}_44100.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(clips[44100]),
+                "test",
+                str(dst_441),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                video_bit_depth=bit_depth,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        audio_441 = _ffprobe_stream(dst_441, "audio")
+        assert audio_441["codec_name"] == "aac"
+        assert int(audio_441["sample_rate"]) == 44100
+
+    # Direct WAV extraction clamps >48 kHz to 48 kHz and leaves <=48 kHz unchanged.
+    for rate, expected_rate in ((96000, 48000), (88200, 48000), (48000, 48000), (44100, 44100)):
+        wav = SystemCodecs._master_audio(clips[rate], tmp_path / f"wav_{rate}.wav", None)
+        assert wav is not None
+        with wave.open(str(wav), "rb") as reader:
+            assert reader.getframerate() == expected_rate
+
+    # Even if a raw 96 kHz WAV is fed directly to localsr-media encode, AudioFeeder resamples it.
+    raw_96k_wav = tmp_path / "raw_96k.wav"
+    ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=96000:duration=0.5", raw_96k_wav)
+    direct_out = tmp_path / "direct_96k.mp4"
+    frames = list(decode_timed_frames(str(clips[96000])))[:12]
+    bridge.system.encode_frames(
+        iter(frames),
+        direct_out,
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+        fps=24.0,
+        audio=raw_96k_wav,
+    )
+    direct_audio = _ffprobe_stream(direct_out, "audio")
+    assert direct_audio["codec_name"] == "aac"
+    assert int(direct_audio["sample_rate"]) == 48000
+
+
+def test_system_audio_validation_fails_before_inference(tmp_path, bridge, monkeypatch):
+    """If the system AAC encoder rejects the soundtrack, the job fails before inference
+    processes a single frame instead of after all frames are upscaled."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    src = tmp_path / "pcm_96k.mov"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=24:d=0.25",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=96000:duration=0.25",
+        "-c:v",
+        "ffv1",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "pcm_s24le",
+        src,
+    )
+    assert bridge.system.can_encode_audio(96000, 1) is True
+    assert bridge.system.can_encode_audio(88200, 2) is True
+
+    calls = 0
+
+    class CountingEngine(IdentityEngine):
+        def process_frame(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return super().process_frame(*args, **kwargs)
+
+    monkeypatch.setattr(SystemCodecs, "can_encode_audio", lambda self, rate, channels=2: False)
+    with pytest.raises(ValueError, match="cannot encode the video's 96000 Hz audio as AAC"):
+        run_video_job(
+            VideoJobConfig(
+                str(src),
+                "test",
+                str(tmp_path / "should_not_exist.mp4"),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container="mp4",
+                video_codec="hevc",
+                video_bit_depth=10,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            CountingEngine(),
+            threading.Event(),
+        )
+    assert calls == 0
