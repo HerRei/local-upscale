@@ -148,6 +148,14 @@
   Kandinsky ImageSR and I2I plus tuned `gfx906` decode plans. Intel AI Boost NPU runs PULSE-64x8
   and PULSE-96x12 and compiles each model once. Linux keeps engine memory allocated between
   tensors and adapts PyTorch CPU threads to other running work.
+- **Automatic hardware selection.** Hardware now defaults to **Automatic** on supported systems,
+  including upgrades whose saved choice matches the engine's default. Windows DirectML and other
+  supported ONNX routes use the CPU if the accelerator is measured slower than the CPU or fails
+  the initial accuracy check, and show the device actually used.
+- **Faster FlashVSR on NVIDIA without Triton.** Packaged NVIDIA engines use a faster
+  compilation-free FlashVSR attention path and skip model compilation when Triton is unavailable.
+- **Less free disk space needed on Windows.** Small photo jobs can run with less free system disk
+  space because LocalSR now reserves 3 GB plus the estimated job size, down from an 8 GB reserve.
 - **Shared model files downloaded once.** When two model families share a file (such as the
   Qwen-Image VAE, FLUX.2 VAE, Qwen3-VL 4B encoder, or SeedVR2 VAE), LocalSR hard-links the
   existing copy instead of downloading it a second time.
@@ -206,6 +214,14 @@
   remuxing across external and system-stream routes, preserved audio timestamps across gaps and
   overlaps during cleanup, normalized surround layouts and downmixed unsupported ones for Opus,
   and fixed DPDFNet onset warming and video scan detection.
+- **Surround channel order and audio cleanup.** 5.0 and 6.1 surround audio keeps its correct
+  channel order when exported as Opus. Audio cleanup handles changes of sample rate, format or
+  channel layout during decoding.
+- **Image sequence playback copies.** Playback copies can use the bundled VP9 encoder, including
+  sequences with variable frame timing. Changing the frame rate rebuilds the playback copy, and
+  later frames with different orientation metadata are displayed correctly.
+- **Paint saves and Start refusals.** Overlapping paint saves keep the latest strokes. Start no
+  longer refuses a job when its settings are returned in a different but equivalent form.
 - **Video deflicker, HEVC, Faces and temporal window tails.** Fixed deflicker window, flash and
   gain clamping, tiny and 10-bit HEVC fallbacks, independent Faces model loading in the video
   pipeline, clip-wide NAFNet fallback instead of per-frame skipping, backfilling short final
@@ -215,6 +231,9 @@
   `MINISWHITE` and signed sample rejection; stopped double-orienting TIFFs in sequences, proxies
   and diagnosis; selected BigTIFF when compressed TIFF exports approach the classic offset limit;
   and preserved automatic HEIC and JPEG XL bit depth on macOS system TIFF decodes.
+- **FITS metadata privacy and coordinates.** FITS exports remove free-text comments from retained
+  header cards while preserving their values. WCS coordinates that depend on distortion lookup
+  tables are omitted with an explanation.
 - **Model seams, tiling, Core ML and GPU safety.** Aligned edge tiles across image backends;
   fixed SeedVR2 VAE tiling seams and MLX/precision edge cases; fixed Core ML RealESRGAN x2
   fallback under NumPy 2.4 and whole-frame memory recovery; fixed the RealPLKSR x86 oneDNN guard,
@@ -231,6 +250,8 @@
   forced a smaller tile, aligned part-score rounding across app, engine and server, replaced
   non-JSON `Infinity` deltas, reported PSNR on every accelerator row, and counted only eligible
   Neural Engine routes.
+- **Benchmark v4 output size validation.** Results with incorrectly sized reference or clean-up
+  images now fail the accuracy check.
 - **Portable copy caches and Windows temp cleanup.** Kept media probe and Benchmark v4 caches
   inside the portable data folder rather than the account's cache folder, and deleted leftover
   temporary cache files on Windows when a concurrent replace is refused.
@@ -244,6 +265,23 @@
   Kandinsky timings specific to their scale, rejected invalid rates in whole-job estimates,
   subtracted shared stages on cancel, used observed precision for automatic estimates, and fixed
   edit estimate clearing order.
+- **Time estimate wording and Benchmark table.** Rough ranges beginning below one second now
+  read, for example, "up to 3 s". The Benchmark speeds table keeps time ranges on one line and
+  gives the graph labels more room.
+- **German status, progress and error messages.** Hardware hints, Benchmark phases and results,
+  job and download progress, common errors, update notices, tray labels and notifications now
+  use the German translation, including localized numbers where applicable.
+- **Linux Window menu.** Minimize, Maximize and Close Window now work from the Window menu.
+- **Offline model downloads.** "Waiting for the connection…" stays visible between connection
+  retries until data starts arriving or the retry ends.
+- **Edit when no model fits.** Edit stops repeating the memory check and offers Fix when no
+  model size fits the available hardware or memory. The model count matches the
+  number of families in the Model library.
+- **Stop dialog when a job ends.** The stop question closes with a status message if its job
+  ends while the dialog is open, preventing an answer from stopping the next job.
+- **Stable Enhance panel and disclosure icons.** The panel foot keeps its height when
+  **Improve estimate** appears or disappears. Disclosure arrows in **Why this plan** and the
+  Benchmark share dialog now display correctly with the bundled fonts.
 - **Trash scope, settings durability and crash report scope.** Limited **Move all results to
   Trash** to the counted outputs shown in the confirmation prompt, fsynced settings saves, bound
   crash diagnostics to the reviewed crash, and excluded external opener errors from stored crash
@@ -262,6 +300,10 @@
   Linux and guards edit packaging on pre-AVX2 CPUs.
 - **Windows NSIS installer and engine upgrades.** Hardens the Windows NSIS installer, reduces
   CUDA upgrade disk usage, and restores Windows engine history for 0.7.2 to 0.7.4.
+- **Windows uninstall after upgrading.** Uninstalling after an upgrade now removes the obsolete
+  engine-chunks executable left by 0.7.x.
+- **Kandinsky VSR 2.0 on Windows and Linux.** The Windows CUDA and Linux CUDA and ROCm engines
+  now include the Diffusers version required to run Kandinsky VSR 2.0.
 - **Signed macOS update verification and bundle safety.** Verifies signed macOS app update
   identity, preflight checks and DMG architecture; binds deferred updates to the requested Update
   Now attempt; requires complete engine delta stores in strict release verification; and verifies
