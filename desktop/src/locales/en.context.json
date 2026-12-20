@@ -288,6 +288,7 @@
   "backend.detail.stoppingImage": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.textBusy": "Host refusal shown while detecting or editing marks.",
   "backend.detail.undecodableVideo": "Host or engine message shown in the desktop interface.",
+  "backend.detail.updateAdminRequired": "Error shown on macOS when the user cannot write the application folder, so in-app installation is refused instead of prompting for an administrator password.",
   "backend.detail.updateAvailable": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.updateCancelled": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.updateCurrent": "Localized text for a host or engine message displayed in the desktop interface.",

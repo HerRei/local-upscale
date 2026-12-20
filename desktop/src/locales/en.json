@@ -288,6 +288,7 @@
   "backend.detail.stoppingImage": "Stopping this image's run at the next model step. Other images stay queued.",
   "backend.detail.textBusy": "Text can be searched when the queue is done.",
   "backend.detail.undecodableVideo": "This video uses a patent-licensed format (for example H.264, HEVC, WMV or MPEG-4 Part 2) that LocalSR does not include.",
+  "backend.detail.updateAdminRequired": "An administrator must install this update from the download page.",
   "backend.detail.updateAvailable": "A compatible signed update is available.",
   "backend.detail.updateCancelled": "Update download cancelled",
   "backend.detail.updateCurrent": "No newer compatible release is available in this channel.",

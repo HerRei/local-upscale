@@ -288,6 +288,7 @@
   "backend.detail.stoppingImage": "Die Bearbeitung dieses Bilds wird beim nächsten Modellschritt angehalten. Andere Bilder bleiben in der Warteschlange.",
   "backend.detail.textBusy": "Text kann gesucht werden, sobald die Warteschlange fertig ist.",
   "backend.detail.undecodableVideo": "Dieses Video verwendet ein patentlizenziertes Format (z. B. H.264, HEVC, WMV oder MPEG-4 Part 2), das LocalSR nicht enthält.",
+  "backend.detail.updateAdminRequired": "Ein Administrator muss dieses Update über die Download-Seite installieren.",
   "backend.detail.updateAvailable": "Ein kompatibles signiertes Update ist verfügbar.",
   "backend.detail.updateCancelled": "Update-Download abgebrochen",
   "backend.detail.updateCurrent": "In diesem Kanal ist keine neuere kompatible Version verfügbar.",

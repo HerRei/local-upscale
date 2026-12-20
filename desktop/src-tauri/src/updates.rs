@@ -5548,6 +5548,46 @@ fn finish_install(backup: &Path, version: &str, downloads: &Path) -> AppResult<(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const MACOS_ADMIN_UPDATE_REQUIRED_KEY: &str = "backend.detail.updateAdminRequired";
+#[cfg(any(target_os = "macos", test))]
+const MACOS_ADMIN_UPDATE_REQUIRED_DEFAULT: &str =
+    "An administrator must install this update from the download page.";
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MacosFallbackInstallDecision {
+    AllowPluginInstall,
+    RefuseAdminRequired(String),
+}
+
+/// Decide whether macOS may fall back to `tauri-plugin-updater` for a full-archive install.
+/// When the running `.app` sits in a folder this user cannot write (such as `/Applications`
+/// for a standard user), refuse instead of letting the plugin prompt for an admin password
+/// and move a user-owned unpacked bundle into `/Applications`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_fallback_install_decision(
+    eligibility: &crate::macos_bundle_installer::BundleSwapEligibility,
+    strings: &crate::native_strings::NativeStrings,
+) -> MacosFallbackInstallDecision {
+    match eligibility {
+        crate::macos_bundle_installer::BundleSwapEligibility::ParentNotWritable => {
+            MacosFallbackInstallDecision::RefuseAdminRequired(
+                strings
+                    .get(
+                        MACOS_ADMIN_UPDATE_REQUIRED_KEY,
+                        MACOS_ADMIN_UPDATE_REQUIRED_DEFAULT,
+                    )
+                    .to_owned(),
+            )
+        }
+        crate::macos_bundle_installer::BundleSwapEligibility::Eligible(_)
+        | crate::macos_bundle_installer::BundleSwapEligibility::NotReplaceable(_) => {
+            MacosFallbackInstallDecision::AllowPluginInstall
+        }
+    }
+}
+
 /// Hand the verified package to the platform. macOS replaces the app bundle through the
 /// Tauri updater; Windows runs the NSIS installer, which ends this process; LocalSR swaps
 /// an AppImage itself, streaming from disk and checking the new image before it keeps it.
@@ -5636,7 +5676,15 @@ fn install_package(
         }
         #[cfg(not(windows))]
         {
-            let _ = (state, backup, downloads, pending_engine_id);
+            let _ = (backup, downloads, pending_engine_id);
+            let strings = state.native_strings_snapshot();
+            let exe = std::env::current_exe()?;
+            let eligibility = crate::macos_bundle_installer::check_delta_swap_bundle(&exe);
+            if let MacosFallbackInstallDecision::RefuseAdminRequired(message) =
+                macos_fallback_install_decision(&eligibility, &strings)
+            {
+                return Err(invalid(message));
+            }
             checked
                 .update
                 .install(bytes)

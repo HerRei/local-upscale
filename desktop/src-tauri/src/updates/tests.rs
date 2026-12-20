@@ -5455,3 +5455,68 @@ fn update_count_is_sent_once_per_utc_day_and_retried_after_a_failure() {
     assert!(run(next_day, true), "next UTC day: sent again");
     assert_eq!(fs::read_to_string(&file).unwrap(), "2026-12-07");
 }
+
+#[test]
+fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
+    use crate::macos_bundle_installer::{check_delta_swap_bundle, BundleSwapEligibility};
+    use crate::native_strings::NativeStrings;
+
+    let default_strings = NativeStrings::default();
+    assert_eq!(
+        macos_fallback_install_decision(
+            &BundleSwapEligibility::ParentNotWritable,
+            &default_strings,
+        ),
+        MacosFallbackInstallDecision::RefuseAdminRequired(
+            "An administrator must install this update from the download page.".to_owned()
+        )
+    );
+
+    let de_strings = NativeStrings::from_pairs(&[(
+        MACOS_ADMIN_UPDATE_REQUIRED_KEY,
+        "Ein Administrator muss dieses Update über die Download-Seite installieren.",
+    )]);
+    assert_eq!(
+        macos_fallback_install_decision(&BundleSwapEligibility::ParentNotWritable, &de_strings),
+        MacosFallbackInstallDecision::RefuseAdminRequired(
+            "Ein Administrator muss dieses Update über die Download-Seite installieren.".to_owned()
+        )
+    );
+
+    assert_eq!(
+        macos_fallback_install_decision(
+            &BundleSwapEligibility::Eligible(PathBuf::from("/Users/me/Applications/LocalSR.app")),
+            &default_strings,
+        ),
+        MacosFallbackInstallDecision::AllowPluginInstall
+    );
+    assert_eq!(
+        macos_fallback_install_decision(
+            &BundleSwapEligibility::NotReplaceable("not a bundle".to_owned()),
+            &default_strings,
+        ),
+        MacosFallbackInstallDecision::AllowPluginInstall
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ro_parent = dir.path().join("ro-apps");
+        let ro_exe = ro_parent.join("LocalSR.app/Contents/MacOS/localsr-next");
+        fs::create_dir_all(ro_exe.parent().unwrap()).unwrap();
+        fs::write(&ro_exe, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let eligibility = check_delta_swap_bundle(&ro_exe);
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o755)).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(eligibility, BundleSwapEligibility::ParentNotWritable);
+            assert_eq!(
+                macos_fallback_install_decision(&eligibility, &default_strings),
+                MacosFallbackInstallDecision::RefuseAdminRequired(
+                    "An administrator must install this update from the download page.".to_owned()
+                )
+            );
+        }
+    }
+}
