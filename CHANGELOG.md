@@ -14,7 +14,7 @@
   RealPLKSR NomosWebPhoto x4, plus a frozen clean-up step, across CPU, GPU and Neural Engine. The
   score rules are fixed from this version on (`docs/benchmark.md`), **Estimate speeds for all
   models** times each image model type on your computer without downloading it, and the new
-  public leaderboard accepts verified v4 results only.
+  public leaderboard accepts v4 submissions that pass its consistency checks.
 - **New Labs models for RAW noise, photo upscaling, video upscaling and prompt editing.** Adds
   TreeNet RAW denoise (RawForge, MIT; trained on RawNIND, CC BY-SA 4.0), VOSR 2.0 for photos,
   Kandinsky VSR 2.0 for video, and Kandinsky 5.0 I2I Lite (INT8) for prompt-based editing, all
@@ -77,9 +77,9 @@
   with fixed score rules (`docs/benchmark.md`). With **Estimate speeds for all models** on by
   default, the run also times each image model type that fits in memory so every catalog model
   gets a local time estimate without downloading it.
-- **Public Benchmark leaderboard and transparent sharing.** Submit verified Benchmark v4 runs to
+- **Public Benchmark leaderboard and transparent sharing.** Choose to submit Benchmark v4 runs to
   the new public leaderboard server. The share dialog lists every field that will be sent, asks
-  once per run, and displays only real results ranked by server-recomputed scores and ties.
+  once per run, and the board ranks submitted results by server-recomputed scores with ties.
 - **Coming soon stand-ins in the Model library.** Planned models still in training appear under a
   **Coming soon** heading at the end of each group with a Soon pill, licence and expected size,
   and cannot be downloaded or selected for jobs.
@@ -287,11 +287,48 @@
   Trash** to the counted outputs shown in the confirmation prompt, fsynced settings saves, bound
   crash diagnostics to the reviewed crash, and excluded external opener errors from stored crash
   reports.
+- **Automatic hardware and early Start.** Automatic follows engine switches, adapter changes
+  and later hardware detection. Start waits for detected hardware before submitting a job.
+- **Downgrading with Automatic Edit size.** Saving Automatic preserves settings compatibility
+  with 0.7.4 and 0.6.x, so settings can still be changed after a downgrade.
+- **16-bit TIFF extra samples.** Unspecified extra channels no longer become false transparency.
+- **macOS system video exports.** Preserved SD colour tags, resampled high-rate audio to 48 kHz
+  for AAC, and checked AAC settings before processing video frames.
+- **TIFF LZW decoding and grayscale orientation.** Opened 16-bit LZW TIFFs at full precision
+  (including planar and tiled files), reported any required reduced-precision fallback, and
+  fixed rotated and mirrored uncompressed grayscale TIFFs.
+- **Per-file Enhance settings.** Switching from a video to a photo keeps its own Enhance
+  plan separate from shared settings and preserves both when starting a batch.
+- **Benchmark sharing and Performance.** Avoided the share prompt in builds without a board,
+  cleared the previous run's share status and rank when a new run completes, and corrected
+  Benchmark v4 scores, workload groups and copy in View > Performance.
+- **Localized errors and macOS editing shortcuts.** Translated Automatic CPU-fallback reasons
+  and recognized them in Performance, formatted preview and comparison errors, localized the
+  running-job removal refusal, and restored the native Edit menu and standard text shortcuts.
+- **Job retries and chained upscales.** Retrying a failed edit restores its failed chained
+  upscale, reduced-scale retries get matching output filenames, and chained job disk estimates
+  use the edit output dimensions.
+- **Interrupted downloads and model preparation.** Connection failures show interrupted-download
+  details, remaining bundle sizes account for completed and partial files correctly, and
+  background model preparation shows its own progress without blocking unrelated jobs or offering
+  an inapplicable Cancel download action.
+- **Integer FITS output.** Exporting integer FITS sources restores the original physical value
+  range, including BZERO and BSCALE, in the float FITS result.
+- **Kandinsky VSR 2.0 memory plans on Mac.** Step down to a smaller fitting plan and report
+  the fixed Apple GPU memory budget when even the smallest plan will not fit.
+- **Automatic ONNX preparation fallback.** Busy or timed-out DirectML, OpenVINO and NPU model
+  preparation falls back to CPU in Automatic. Later jobs can retry once a busy slot clears.
+- **Video memory errors and readings.** Out-of-memory messages name the video model that ran,
+  and SeedVR2 on CUDA and ROCm reports its actual tile size, clip length and offload state
+  with applicable recovery advice.
+- **Safer CUDA installation, cache cleanup and startup.** Manual CUDA installs keep unrecognised
+  engine folders, cache cleanup protects configured output and model folders and unrelated entries,
+  and LocalSR starts even when the optional sequence proxy cache is unavailable.
 
 ### Platforms and packaging
 
 - **PyTorch 2.15 desktop engines.** Desktop engines move to PyTorch 2.15, using CUDA 13.2 for the
-  NVIDIA edition and retaining ROCm 7.2 for AMD.
+  NVIDIA edition. AMD retains PyTorch 2.13 with ROCm 7.2.
 - **On-demand macOS MLX runtime component.** Packages the macOS MLX runtime as an on-demand
   component with graceful fallback to MPS when not installed.
 - **Linux AppImage metadata and zsync delta updates (#223).** Adds AppImage desktop metadata,
