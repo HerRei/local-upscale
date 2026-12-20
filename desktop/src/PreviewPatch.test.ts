@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetHoldMHint } from './lib/holdMHint';
+import { claimHoldMHint, resetHoldMHint, resetPatchKeysHint } from './lib/holdMHint';
 import { setLocalePreference, translate } from './lib/i18n';
 import PreviewPatch from './PreviewPatch.svelte';
 import type { PatchState } from './lib/types';
@@ -84,6 +84,7 @@ function renderPatch(overrides: Record<string, unknown> = {}) {
 describe('PreviewPatch', () => {
   beforeEach(() => {
     resetHoldMHint();
+    resetPatchKeysHint();
   });
 
   it('hides the top PatchBar in normal preview and renders the compact Move handle instead', () => {
@@ -103,7 +104,7 @@ describe('PreviewPatch', () => {
     expect(frame.querySelector('img')).toBeTruthy();
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(toggle.textContent?.trim()).toBe('On');
-    expect(toggle.getAttribute('title')).toBe('Show the original (Space) · hold M to peek');
+    expect(toggle.getAttribute('title')).toBe('Show the original · Space, or hold M to peek');
 
     await fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
     await fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 301, clientY: 300 });
@@ -117,7 +118,7 @@ describe('PreviewPatch', () => {
     await fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     expect(toggle.textContent?.trim()).toBe('Off');
-    expect(toggle.getAttribute('title')).toBe('Show the result (Space) · hold M to peek');
+    expect(toggle.getAttribute('title')).toBe('Show the result · Space, or hold M to peek');
     expect(frame.querySelector('img')).toBeNull();
   });
 
@@ -385,8 +386,13 @@ describe('PreviewPatch', () => {
       expect(container.querySelector('.hold-m-hint')).toBeNull();
       await fireEvent.pointerEnter(frame);
       const hint = container.querySelector('.hold-m-hint');
-      expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hold M for the original');
-      expect(hint?.querySelector('kbd')?.textContent).toBe('M');
+      expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'Space shows the original · hold M to peek',
+      );
+      expect(Array.from(hint?.querySelectorAll('kbd') ?? []).map((el) => el.textContent)).toEqual([
+        'Space',
+        'M',
+      ]);
       expect(toggle.getAttribute('aria-checked')).toBe('true');
       expect(toggle.textContent?.trim()).toBe('On');
 
@@ -804,17 +810,20 @@ describe('PreviewPatch', () => {
 describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => {
   const wide = (width: number) =>
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  beforeEach(() => {
+    resetHoldMHint();
+    resetPatchKeysHint();
+  });
   afterEach(() => wide(1024));
   const toggle = () =>
     screen.getByRole('switch', { name: 'Toggle enhanced preview' }) as HTMLButtonElement;
   const label = () => toggle().querySelector('.patch-switch-label')?.textContent?.trim();
 
-  it('the switch carries a Space key cap and Space toggles the square once per press', async () => {
+  it('the switch omits the permanent Space keycap and Space toggles the square once per press', async () => {
     wide(1440);
     renderPatch();
-    const cap = toggle().querySelector('kbd.patch-key');
-    expect(cap?.textContent?.trim()).toBe('Space');
-    expect(cap?.getAttribute('aria-hidden')).toBe('true');
+    expect(toggle().querySelector('kbd.patch-key')).toBeNull();
+    expect(toggle().querySelector('kbd')).toBeNull();
     expect(toggle().getAttribute('aria-keyshortcuts')).toBe('Space');
     expect(label()).toBe('On');
     await fireEvent.keyDown(window, { key: ' ' });
@@ -921,6 +930,59 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     const group = screen.getByRole('group', { name: 'Compare models' });
     expect(group.querySelectorAll('button')).toHaveLength(2);
     expect(screen.getByRole('button', { name: 'Use B' })).toBeTruthy();
+  });
+
+  it('shows the two-key Space and M hint when ready, uses M-only while painting, and switches wording for original', async () => {
+    const { container, rerender } = renderPatch();
+    const frame = screen.getByTestId('patch-frame');
+    await fireEvent.pointerEnter(frame);
+    const hint = container.querySelector('.hold-m-hint');
+    expect(hint?.getAttribute('aria-hidden')).toBe('true');
+    expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Space shows the original · hold M to peek',
+    );
+    expect(Array.from(hint?.querySelectorAll('kbd') ?? []).map((el) => el.textContent)).toEqual([
+      'Space',
+      'M',
+    ]);
+
+    await rerender({ picked: 'original' });
+    expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Space shows the result · hold M to peek',
+    );
+
+    // While painting, Space pans: fall back to the M-only hint text.
+    await rerender({ picked: null, painting: true });
+    expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hold M for the original');
+    expect(Array.from(hint?.querySelectorAll('kbd') ?? []).map((el) => el.textContent)).toEqual([
+      'M',
+    ]);
+  });
+
+  it('gives the square hint its own session claim even after the main viewer M hint was shown', async () => {
+    expect(claimHoldMHint()).toBe(true);
+    const first = renderPatch();
+    await fireEvent.pointerEnter(screen.getByTestId('patch-frame'));
+    const hint = first.container.querySelector('.hold-m-hint');
+    expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Space shows the original · hold M to peek',
+    );
+    first.unmount();
+
+    // Once shown on the square, it does not reappear in the same session.
+    const second = renderPatch();
+    await fireEvent.pointerEnter(screen.getByTestId('patch-frame'));
+    expect(second.container.querySelector('.hold-m-hint')).toBeNull();
+  });
+
+  it('dismisses the two-key hint when Space toggles the square', async () => {
+    wide(1440);
+    const { container } = renderPatch();
+    await fireEvent.pointerEnter(screen.getByTestId('patch-frame'));
+    expect(container.querySelector('.hold-m-hint')).toBeTruthy();
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(container.querySelector('.hold-m-hint')).toBeNull();
+    expect(label()).toBe('Off');
   });
 
   it('formats and localizes host and worker patch failure messages through plainError', () => {

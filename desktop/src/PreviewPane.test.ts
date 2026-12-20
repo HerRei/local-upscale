@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { resetHoldMHint } from './lib/holdMHint';
+import { resetHoldMHint, resetPatchKeysHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
 import { pickPatchRegion } from './lib/previewPatch';
 import { COMPARE_PATCH, dragMoveHandle, moveHandle, patchControls } from './testing/green3';
@@ -12,6 +12,7 @@ import type { MediaItem, WorkerEnvelope } from './lib/types';
 
 beforeEach(() => {
   resetHoldMHint();
+  resetPatchKeysHint();
 });
 
 afterEach(() => {
@@ -716,7 +717,7 @@ describe('image comparison', () => {
     expect(headerTips).toHaveLength(1);
     expect(headerTips[0].getAttribute('aria-label')).toBe('About Preview');
     expect(container.querySelector('.preview-header .help-tip-text')?.textContent?.trim()).toBe(
-      'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.',
+      'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture. In the preview square, Space switches between result and original.',
     );
 
     // M-hint shows on pointer-over, not permanently; pressing the picture dismisses it.
@@ -776,7 +777,7 @@ describe('image comparison', () => {
     expect(clip()).toBe(50);
   });
 
-  it('shows the hold-M pill only in the first surface within a session (square, then main preview)', async () => {
+  it('gives the preview square and main preview separate once-per-session hint claims', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 800,
       height: 600,
@@ -824,13 +825,15 @@ describe('image comparison', () => {
           .querySelector('.patch-hold-m-hint')
           ?.textContent?.replace(/\s+/g, ' ')
           .trim(),
-      ).toBe('Hold M for the original'),
+      ).toBe('Space shows the original · hold M to peek'),
     );
     first.unmount();
 
     const second = await renderComparison();
     await fireEvent.pointerEnter(second.container.querySelector('.canvas-well') as HTMLElement);
-    expect(second.container.querySelector('.hold-m-hint')).toBeNull();
+    expect(
+      second.container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim(),
+    ).toBe('Hold M for the original');
   });
 
   it('keeps reference view titles equal to the Spec A table', async () => {

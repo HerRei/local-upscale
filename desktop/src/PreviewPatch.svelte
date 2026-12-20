@@ -7,7 +7,7 @@
    * pill as the single square (the owner's pick 2026-12-07: one look for every preview).
    */
   import { afterUpdate, onDestroy } from 'svelte';
-  import { claimHoldMHint } from './lib/holdMHint';
+  import { claimPatchKeysHint } from './lib/holdMHint';
   import { cropStyle } from './lib/compareRegions';
   import { activeLocale, formatNumber, t, translateTemplate } from './lib/i18n';
   import { plainError } from './lib/plainError';
@@ -225,7 +225,7 @@
     finalDoneIndex >= 0;
   $: patchPointerOver = pointerOver || localPointerOver;
   $: if (endResultReady && patchPointerOver && !holdingOriginal) {
-    if (!holdMHintClaimedHere && claimHoldMHint()) {
+    if (!holdMHintClaimedHere && claimPatchKeysHint()) {
       holdMHintClaimedHere = true;
       holdMHintVisible = true;
       clearTimeout(holdMHintTimer);
@@ -279,8 +279,6 @@
     }
   }
   $: compactBack = windowWidth > 0 && windowWidth < 1100;
-  // The muted Space key cap after On/Off; the pill's compact rule (under 1100 px) drops it.
-  $: spaceCapShown = !compactBack && !painting;
 
   $: handlePos = (() => {
     if (!screenRect || canvas.width <= 0 || canvas.height <= 0) return null;
@@ -550,14 +548,27 @@
           ? $t('viewer.patch.finishing')
           : $t('viewer.patch.stillWorking')
         : '';
-  $: holdMParts = (() => {
+  type HintSegment = { kind: 'text'; text: string } | { kind: 'kbd'; text: string };
+  $: holdMHintSegments = ((): HintSegment[] => {
     const template = translateTemplate(
-      pickedOriginal ? 'viewer.holdM.forResult' : 'viewer.holdM.forOriginal',
+      painting
+        ? pickedOriginal
+          ? 'viewer.holdM.forResult'
+          : 'viewer.holdM.forOriginal'
+        : pickedOriginal
+          ? 'viewer.patch.keysHint.forResult'
+          : 'viewer.patch.keysHint.forOriginal',
       undefined,
       $activeLocale,
     );
-    const parts = template.split('{{key}}');
-    return { before: parts[0] ?? '', after: parts[1] ?? '' };
+    const spaceLabel = $t('viewer.patch.spaceKey');
+    const segments: HintSegment[] = [];
+    for (const part of template.split(/(\{\{space\}\}|\{\{key\}\})/)) {
+      if (part === '{{space}}') segments.push({ kind: 'kbd', text: spaceLabel });
+      else if (part === '{{key}}') segments.push({ kind: 'kbd', text: 'M' });
+      else if (part) segments.push({ kind: 'text', text: part });
+    }
+    return segments;
   })();
   $: barDeterminate = progressDeterminate;
   $: barMax = progressMax;
@@ -704,6 +715,7 @@
       return;
     event.preventDefault();
     if (event.repeat) return;
+    dismissHint();
     togglePreviewResult();
   }
 
@@ -862,9 +874,7 @@
           </span>
           <span class="patch-switch-label">
             {switchOn ? $t('common.on') : $t('common.off')}
-          </span>{#if spaceCapShown}<kbd class="patch-key" aria-hidden="true">
-              {$t('viewer.patch.spaceKey')}
-            </kbd>{/if}
+          </span>
         </button>
         {#if compare && compare.kind !== 'plan'}
           <!-- A suggestion's Preview shows the suggestion; On/Off compares it with the original.
@@ -1071,7 +1081,8 @@
           aria-hidden="true"
           style={`left:${statusPos.x}px;top:${statusPos.y}px;bottom:auto`}
         >
-          {holdMParts.before}<kbd>M</kbd>{holdMParts.after}
+          {#each holdMHintSegments as seg}{#if seg.kind === 'kbd'}<kbd>{seg.text}</kbd
+              >{:else}{seg.text}{/if}{/each}
         </div>
       {/if}
     {/if}
