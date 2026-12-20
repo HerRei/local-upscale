@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import CornerLabels from './CornerLabels.svelte';
   import SplitHandle from './SplitHandle.svelte';
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
@@ -39,6 +40,19 @@
   let measuredWidth = 0;
   let measuredHeight = 0;
   let aboutOpen = false;
+
+  onMount(() => {
+    if (!frameEl || typeof ResizeObserver === 'undefined') return;
+    const sync = () => {
+      if (!frameEl) return;
+      measuredWidth = frameEl.clientWidth;
+      measuredHeight = frameEl.clientHeight;
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(frameEl);
+    return () => observer.disconnect();
+  });
   let sourceError = '';
   let lastExampleId = '';
 
@@ -183,8 +197,6 @@
   <!-- svelte-ignore a11y-no-static-element-interactions -->
   <div
     bind:this={frameEl}
-    bind:clientWidth={measuredWidth}
-    bind:clientHeight={measuredHeight}
     class="example-frame"
     class:checker={transparent}
     on:pointerdown={framePointerDown}

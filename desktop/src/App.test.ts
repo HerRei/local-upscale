@@ -4088,7 +4088,7 @@ describe('LocalSR desktop interface', () => {
     );
     expect(screen.getByText(/Smaller output needs less time and memory/)).toBeTruthy();
 
-    await pickUpscaler(user, /^FlashVSR v1\.1 — Labs/);
+    await pickUpscaler(user, /^FlashVSR v1\.1\b/);
     await user.click(screen.getByRole('button', { name: 'Upscale' }));
     await waitFor(() =>
       expect(api.startJobs).toHaveBeenCalledWith(
@@ -21299,7 +21299,7 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
     const bf16Btn = within(quants).getByRole('button', {
-      name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 24 gb memory/i,
+      name: /^Full detail, BF16, Installed, graphics card 16 GB\+ · Mac 24 GB\+, not enough memory here/i,
     });
     expect(bf16Btn).toBeTruthy();
     expect(
@@ -21340,7 +21340,7 @@ describe('Kandinsky ImageSR', () => {
     expect(q8Btn.getAttribute('aria-label')).not.toContain('too heavy');
     expect(
       within(quants).getByRole('button', {
-        name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 16 gb gpu/i,
+        name: /^Full detail, BF16, Not enough memory here, graphics card 16 GB\+ · Mac 24 GB\+/i,
       }),
     ).toBeTruthy();
   });

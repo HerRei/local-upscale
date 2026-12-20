@@ -153,7 +153,8 @@ export function formatFactMemory(
 
 /** Short plain-word summary shown under the active quantisation box (without repeating memory numbers). */
 export function quantBlurb(
-  line: Pick<SizeLine, 'kind' | 'tag' | 'variant' | 'rawVariant'>,
+  line: Pick<SizeLine, 'kind' | 'tag' | 'variant' | 'rawVariant'> &
+    Partial<Pick<SizeLine, 'min_vram_gb' | 'min_unified_memory_gb' | 'peak_vram_bytes'>>,
   tr: Translator = translate,
 ): string {
   const rawTag = line.tag.toLowerCase();
