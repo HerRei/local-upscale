@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import { translate } from './i18n';
 import * as status from './statusText';
 import type { JobRecord, RuntimeStatus } from './types';
 
@@ -557,6 +558,36 @@ const detailDefaults = {
 };
 const readyDetail = 'The isolated inference engine is ready.';
 const outputWritten = 'Saved.';
+
+it.each([
+  {
+    runningStatusDetail:
+      'FITS WCS coordinates were omitted because distortion lookup tables cannot be saved.',
+  },
+  {
+    statusOutcomeElsewhere: true,
+    selectedOutputPath: '/selected',
+    showingRow: {
+      notes: 'FITS WCS coordinates were omitted because distortion lookup tables cannot be saved.',
+    },
+  },
+  {
+    selectedOutputPath: '/selected',
+    snapshot: otherOutput,
+    effectiveStatusTitle: 'Complete',
+    showingRow: {
+      notes: 'FITS WCS coordinates were omitted because distortion lookup tables cannot be saved.',
+    },
+  },
+])('translates the FITS lookup WCS omission note for the selected result', (input) => {
+  expect(
+    status.effectiveStatusDetail({ ...detailDefaults, ...input }, (key, params) =>
+      translate(key, params, 'de'),
+    ),
+  ).toBe(
+    'Die FITS-WCS-Koordinaten wurden weggelassen, weil die Verzerrungstabellen nicht gespeichert werden können.',
+  );
+});
 
 cases('effective status detail', status.effectiveStatusDetail, detailDefaults, [
   ['uses the running detail by default', {}, 'Working.'],

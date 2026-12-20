@@ -3020,6 +3020,7 @@
   "statusBar.status.engineIncompatible": "Engine inkompatibel",
   "statusBar.status.engineReadyDetail": "Die isolierte Inferenz-Engine ist bereit.",
   "statusBar.status.enhancingVideo": "Video wird verbessert",
+  "statusBar.status.fitsWcsLookupOmitted": "Die FITS-WCS-Koordinaten wurden weggelassen, weil die Verzerrungstabellen nicht gespeichert werden können.",
   "statusBar.status.interfacePreview": "Oberflächen-Vorschau",
   "statusBar.status.invalidSizeDims": "{{width}} × {{height}} → Ungültige Größe · {{problem}}",
   "statusBar.status.invalidSizePlain": "Ungültige Größe · {{problem}}",

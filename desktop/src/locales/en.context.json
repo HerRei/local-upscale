@@ -3020,6 +3020,7 @@
   "statusBar.status.engineIncompatible": "Status title when the inference worker reports a protocol mismatch.",
   "statusBar.status.engineReadyDetail": "Default idle status detail when the inference worker is ready.",
   "statusBar.status.enhancingVideo": "Status title while processing video frames.",
+  "statusBar.status.fitsWcsLookupOmitted": "Result status detail when FITS astrometric coordinates depend on distortion lookup tables that cannot be written to the output file.",
   "statusBar.status.interfacePreview": "Status title in browser demo mode outside Tauri.",
   "statusBar.status.invalidSizeDims": "Idle status bar summary when a photo with known dimensions has an invalid target size.",
   "statusBar.status.invalidSizePlain": "Idle status bar summary when target size is invalid without source dimensions.",

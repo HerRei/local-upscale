@@ -725,10 +725,10 @@ def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
         b"        Uncontrolled blank commentary card".ljust(80, b" "),
     ]
     safe_obs_cards = [
-        _card("OBJECT", "M42 Orion"),
+        _card("OBJECT", "M42 / Orion's nebula", "Synthetic Observer"),
         _card("TELESCOP", "Askar 103APO"),
         _card("INSTRUME", "ASI2600MM"),
-        _card("EXPTIME", 180.0),
+        _card("EXPTIME", 180.0, "Synthetic Observer"),
         _card("FILTER", "Ha"),
         _card("GAIN", 100),
         _card("DATE-OBS", "2026-12-19T01:23:45"),
@@ -741,7 +741,7 @@ def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
         _card("CTYPE2", "DEC--TAN-SIP"),
         _card("CRPIX1", 8.0),
         _card("CRPIX2", 6.0),
-        _card("CRVAL1", 83.822),
+        _card("CRVAL1", 83.822, "Synthetic Observer"),
         _card("CRVAL2", -5.391),
         _card("CDELT1", -0.0005),
         _card("CDELT2", 0.0005),
@@ -764,7 +764,7 @@ def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
         _card("PV1_1A", 1.0),
         _card("EQUINOXA", 2000.0),
         _card("RADESYSA", "ICRS"),
-        # SIP & TPV & Paper IV distortion
+        # SIP & TPV distortion (self-contained in the header)
         _card("A_ORDER", 2),
         _card("A_0_2", 1.0e-6),
         _card("B_ORDER", 2),
@@ -776,9 +776,6 @@ def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
         _card("PV1_1", 1.0),
         _card("PV2_1", 1.0),
         _card("PV1_4", 1.0e-5),
-        _card("CPDIS1", "Lookup"),
-        _card("DP1", "NAXES: 2"),
-        _card("D2IMDIS1", "Lookup"),
         # Pixel scale / plate solve
         _card("PIXSCALE", 1.8),
         _card("PLTSOLVD", True),
@@ -818,6 +815,7 @@ def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
         "Private free-text",
         "Private backyard",
         "Uncontrolled blank",
+        "Synthetic Observer",
     )
 
     # 1. preserve_metadata=False, unchanged geometry (1x)
@@ -850,6 +848,9 @@ def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
         assert token not in text_keep
     assert safe_obs_keys.issubset(keys_keep)
     assert wcs_keys.issubset(keys_keep)
+    assert _card("EXPTIME", 180.0) in res_keep.header.cards
+    assert _card("OBJECT", "M42 / Orion's nebula") in res_keep.header.cards
+    assert _card("CRVAL1", 83.822) in res_keep.header.cards
     assert "WCS" not in (done_keep.notes or "")
 
     # 3. preserve_metadata=True, resized geometry (2x upscale)
@@ -901,6 +902,112 @@ def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
     assert res_recon.header.row_order == "BOTTOM-UP"
     assert np.allclose(res_recon.data, src_loaded.data, atol=1e-5)
     assert keys_recon.isdisjoint(private_keys | safe_obs_keys | wcs_keys)
+
+
+@pytest.mark.parametrize(
+    ("scale", "preserve_metadata"), [(1, True), (1, False), (2, True), (2, False)]
+)
+def test_fits_lookup_wcs_is_omitted(tmp_path, scale, preserve_metadata):
+    from localsr.core.fits_io import read_fits
+
+    arr = _linear_starfield(16, 20)
+    wcs_cards = [
+        _card("CTYPE1", "RA---TAN"),
+        _card("CTYPE2", "DEC--TAN"),
+        _card("CRPIX1", 10.0),
+        _card("CRPIX2", 8.0),
+        _card("CRVAL1", 83.822),
+        _card("CRVAL2", -5.391),
+        _card("CDELT1", -0.001),
+        _card("CDELT2", 0.001),
+    ]
+    for axis in (1, 2):
+        wcs_cards.extend(
+            [
+                _card(f"CPDIS{axis}", "LOOKUP"),
+                _card(f"DP{axis}", f"EXTVER: {axis}"),
+                _card(f"DP{axis}", "NAXES: 2"),
+                _card(f"DP{axis}", "AXIS.1: 1"),
+                _card(f"DP{axis}", "AXIS.2: 2"),
+            ]
+        )
+    src = _make_raw_fits(
+        tmp_path / "lookup.fits",
+        arr,
+        bitpix=-32,
+        extra_cards=[_card("EXTEND", True), _card("EXPTIME", 120)] + wcs_cards,
+    )
+    # Paper IV distortion arrays referenced by CPDIS1 and CPDIS2.
+    with src.open("ab") as handle:
+        for axis in (1, 2):
+            handle.write(
+                _pad_header(
+                    [
+                        _card("XTENSION", "IMAGE"),
+                        _card("BITPIX", -32),
+                        _card("NAXIS", 2),
+                        _card("NAXIS1", 2),
+                        _card("NAXIS2", 2),
+                        _card("PCOUNT", 0),
+                        _card("GCOUNT", 1),
+                        _card("EXTNAME", "WCSDVARR"),
+                        _card("EXTVER", axis),
+                        _card("CRPIX1", 1.0),
+                        _card("CRPIX2", 1.0),
+                        _card("CRVAL1", 1.0),
+                        _card("CRVAL2", 1.0),
+                        _card("CDELT1", 19.0),
+                        _card("CDELT2", 15.0),
+                    ]
+                )
+            )
+            handle.write(_pad_data(np.full((2, 2), 0.1 * axis, dtype=">f4").tobytes()))
+
+    out = tmp_path / "lookup_out.fits"
+    emitted = _run_job(tmp_path, src, out, "fits", scale=scale, preserve_metadata=preserve_metadata)
+    done = next(m for m in emitted if isinstance(m, JobCompleted))
+    result = read_fits(out)
+    assert np.allclose(result.data, arr.repeat(scale, axis=0).repeat(scale, axis=1), atol=1e-5)
+    assert (_card("EXPTIME", 120) in result.header.cards) == preserve_metadata
+    assert _card_keywords(result.header.cards).isdisjoint(_card_keywords(tuple(wcs_cards)))
+    if not preserve_metadata:
+        assert "WCS" not in (done.notes or "")
+    elif scale == 1:
+        assert (
+            "FITS WCS coordinates were omitted because distortion lookup tables cannot be saved."
+            in (done.notes or "")
+        )
+    else:
+        assert "FITS WCS coordinates were omitted because the image size changed." in (
+            done.notes or ""
+        )
+
+
+@pytest.mark.parametrize(
+    ("pointer", "value"),
+    [
+        ("CPDIS1", "LOOKUP"),
+        ("CPDIS1A", "Lookup"),
+        ("CQDIS2", "LOOKUP"),
+        ("D2IMDIS1", "LOOKUP"),
+        ("D2IM1", "EXTVER: 1"),
+        ("D2IMEXT", "D2IMARR"),
+        ("D2IMVER", 1),
+    ],
+)
+def test_write_fits_drops_lookup_wcs(tmp_path, pointer, value):
+    from localsr.core.fits_io import read_fits, write_fits
+
+    arr = _linear_starfield(16, 20)
+    out = tmp_path / "direct.fits"
+    write_fits(
+        out,
+        arr,
+        header_cards=[_card(pointer, value), _card("CRPIX1", 10), _card("EXPTIME", 120)],
+    )
+    result = read_fits(out)
+    assert _card_keywords(result.header.cards).isdisjoint({pointer, "CRPIX1"})
+    assert _card("EXPTIME", 120) in result.header.cards
 
 
 def test_fits_target_size_resize_strips_wcs_and_omits_note_without_wcs(tmp_path):

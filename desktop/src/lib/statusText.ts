@@ -561,7 +561,7 @@ export function effectiveStatusDetail(
   },
   tr: Translator = translate,
 ) {
-  return selectedCancelled
+  const detail = selectedCancelled
     ? selectedLatestJob?.error || tr('statusBar.status.cancelledDetail')
     : selectedInterrupted
       ? interruptedReason(selectedLatestJob?.error)
@@ -596,6 +596,10 @@ export function effectiveStatusDetail(
                 : isCouldNotFinishTitle(effectiveStatusTitle, tr)
                   ? plainFailureReason(runningStatusDetail)
                   : translateRuntimeDetail(runningStatusDetail, tr);
+  return detail.replace(
+    'FITS WCS coordinates were omitted because distortion lookup tables cannot be saved.',
+    tr('statusBar.status.fitsWcsLookupOmitted'),
+  );
 }
 
 export function idleSummary(

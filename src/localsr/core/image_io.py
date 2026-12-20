@@ -2774,9 +2774,13 @@ class ImageManager:
                     self.notes.append(
                         "FITS WCS coordinates were omitted because the image size changed."
                     )
-                else:
+                elif layout_changed:
                     self.notes.append(
                         "FITS WCS coordinates were omitted because the image axis layout changed."
+                    )
+                else:
+                    self.notes.append(
+                        "FITS WCS coordinates were omitted because distortion lookup tables cannot be saved."
                     )
         except Exception:
             unlink_verified_child(

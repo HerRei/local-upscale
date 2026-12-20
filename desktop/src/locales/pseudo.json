@@ -3020,6 +3020,7 @@
   "statusBar.status.engineIncompatible": "[Ëñĝïñë ïñçöɱþåţïƀĺë ~åëïöü]",
   "statusBar.status.engineReadyDetail": "[Ţĥë ïšöĺåţëð ïñƒëŕëñçë ëñĝïñë ïš ŕëåðÿ. ~åëïöü~åëïöü~]",
   "statusBar.status.enhancingVideo": "[Ëñĥåñçïñĝ ṽïðëö ~åëï]",
+  "statusBar.status.fitsWcsLookupOmitted": "[ƑÏŢŠ ŴÇŠ çööŕðïñåţëš ŵëŕë öɱïţţëð ƀëçåüšë ðïšţöŕţïöñ ĺööķüþ ţåƀĺëš çåññöţ ƀë šåṽëð. ~åëïöü~åëïöü~åëïöü~åëïöü~åëï]",
   "statusBar.status.interfacePreview": "[Ïñţëŕƒåçë þŕëṽïëŵ ~åëïö]",
   "statusBar.status.invalidSizeDims": "[{{width}} × {{height}} → Ïñṽåĺïð šïžë · {{problem}} ~åëïöü]",
   "statusBar.status.invalidSizePlain": "[Ïñṽåĺïð šïžë · {{problem}} ~åëï]",
