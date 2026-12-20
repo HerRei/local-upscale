@@ -127,3 +127,47 @@ it('keeps the SeedVR2 panel as it was', () => {
   expect(text).toMatch(/Requested output: 720 × 1280\. Memory saving keeps\s+this size\./);
   expect(text).toMatch(/10\.00 GiB\s+shared memory\./);
 });
+
+it.each(['flashvsr', 'kandinsky_vsr', 'other_vsr'])(
+  'never advises Reduce GPU memory on %s OOM where that setting is not shown',
+  (engineKind) => {
+    render(VideoMemory, {
+      model: { engine_kind: engineKind, temporal_window: 37, temporal_overlap: 8 },
+      device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+      lowMemory: false,
+      memory: reading({
+        device: 'cuda:0',
+        shared_memory: false,
+        low_memory: false,
+        blocks_to_swap: 0,
+        offload_tensors: false,
+        oom: true,
+      }),
+    });
+    const recovery = document.querySelector('.recovery')?.textContent ?? '';
+    expect(recovery).not.toMatch(/Reduce GPU memory|Memory saving/i);
+    expect(recovery).toMatch(/Close other programs that use the GPU/i);
+    expect(recovery).toMatch(/smaller Output resolution/i);
+    expect(recovery).toMatch(/another video model|tiled HAT-S/i);
+  },
+);
+
+it('never advises Reduce GPU memory for a FlashVSR OOM reading even when SeedVR2 is selected', () => {
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    memoryEngine: 'flashvsr',
+    device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+    lowMemory: false,
+    memory: reading({
+      device: 'cuda:0',
+      shared_memory: false,
+      low_memory: false,
+      blocks_to_swap: 0,
+      offload_tensors: false,
+      oom: true,
+    }),
+  });
+  const recovery = document.querySelector('.recovery')?.textContent ?? '';
+  expect(recovery).not.toMatch(/Reduce GPU memory|Memory saving/i);
+  expect(recovery).toMatch(/Close other programs that use the GPU/i);
+});

@@ -24,7 +24,7 @@
   $: kandinsky = engine === 'kandinsky_vsr';
   $: automatic = engine === 'flashvsr' || kandinsky;
   $: readingEngine = memoryEngine || engine;
-  $: automaticReadings = ['flashvsr', 'kandinsky_vsr'].includes(readingEngine);
+  $: automaticReadings = readingEngine !== 'seedvr2';
   // FlashVSR has no VAE and no clips: it decodes with its own decoder, window by window.
   $: flashLabels = {
     preparing_clip: $t('videoMemory.stage.preparingWindow'),
@@ -186,13 +186,17 @@
           : $t('videoMemory.explanationLast')}
     </p>
     {#if memory.oom}<p class="recovery">
-        {memory.device.startsWith('mps')
-          ? `${$t('videoMemory.recoveryApple')} `
-          : memory.device.startsWith('cuda')
-            ? memory.low_memory
-              ? `${$t('videoMemory.recoveryCudaActive')} `
-              : `${$t('videoMemory.recoveryCudaEnable')} `
-            : ''}{$t('videoMemory.recoverySuffix')}
+        {#if automaticReadings}{memory.device.startsWith('mps')
+            ? `${$t('videoMemory.recoveryApple')} `
+            : ''}{$t('videoMemory.recoveryCloseGpu')}{' '}{$t(
+            'videoMemory.recoverySuffix',
+          )}{:else}{memory.device.startsWith('mps')
+            ? `${$t('videoMemory.recoveryApple')} `
+            : memory.device.startsWith('cuda')
+              ? memory.low_memory
+                ? `${$t('videoMemory.recoveryCudaActive')} `
+                : `${$t('videoMemory.recoveryCudaEnable')} `
+              : ''}{$t('videoMemory.recoverySuffix')}{/if}
       </p>{/if}
   {/if}
 </div>

@@ -18,6 +18,19 @@ GIB = 1024**3
 # Measured 1080p host-RAM footprints from model_catalog.py (SPEC §1).
 _SEEDVR2_3B_Q4_HOST_1080P_BYTES = int(7.1 * GIB)
 _SEEDVR2_7B_HOST_1080P_BYTES = int(11.3 * GIB)
+_TEMPORAL_ENGINE_NAMES = {
+    "seedvr2": "SeedVR2",
+    "flashvsr": "FlashVSR",
+    "kandinsky_vsr": "Kandinsky VSR 2.0",
+}
+
+
+def temporal_engine_name(model_kind: str | None) -> str:
+    """Display name for a temporal video engine's status and OOM messages."""
+    key = str(model_kind or "").strip()
+    if not key:
+        return "The video model"
+    return _TEMPORAL_ENGINE_NAMES.get(key, key)
 
 
 @dataclass(frozen=True)
@@ -464,7 +477,18 @@ class VideoMemoryMonitor:
             )
             if self.engine_name != "SeedVR2":
                 # Its memory plan was chosen from the free memory when it loaded.
-                recovery = "Close other programs that use the GPU. "
+                size_detail = (
+                    f"{info.output_width} × {info.output_height}, "
+                    f"windows of {info.clip_frames} frames"
+                    if info.clip_frames
+                    else f"{info.output_width} × {info.output_height}"
+                )
+                return (
+                    f"{self.engine_name} ran out of memory during {stage}: {size_detail}. "
+                    f"{memory}Close other programs that use the GPU. "
+                    "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
+                    "GPU capacity alone does not guarantee that this output fits."
+                )
             return (
                 f"{self.engine_name} ran out of memory during {stage}: "
                 f"{info.output_width} × {info.output_height}, up to {info.clip_frames} frames/clip. "

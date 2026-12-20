@@ -82,3 +82,61 @@ def test_peak_survives_a_later_lower_allocation():
     monitor.sample()
     assert packets[-1].device_peak_memory == 100
     assert packets[0].device_allocated_memory == 100
+
+
+@pytest.mark.parametrize(
+    "model_kind,expected_name",
+    [
+        ("flashvsr", "FlashVSR"),
+        ("kandinsky_vsr", "Kandinsky VSR 2.0"),
+        ("seedvr2", "SeedVR2"),
+        ("other_vsr", "other_vsr"),
+    ],
+)
+def test_temporal_oom_message_names_the_engine_that_ran(
+    tmp_path, monkeypatch, model_kind, expected_name
+):
+    import threading
+    from types import SimpleNamespace
+
+    import torch
+    from test_video_timing import IdentityEngine, make_vfr
+
+    from localsr.core.disk_space import failure_fields
+    from localsr.worker.server import WorkerServer
+
+    messages = []
+    monkeypatch.setattr("localsr.worker.server.send_message", messages.append)
+
+    class OutOfMemory(IdentityEngine):
+        def process_frames(self, frames, **kwargs):
+            raise torch.OutOfMemoryError(
+                "CUDA out of memory. Tried to allocate 2.00 GiB. GPU 0 has a total capacity "
+                "of 7.79 GiB of which 1.10 GiB is free."
+            )
+
+    source = make_vfr(tmp_path / "input.mp4")
+    output = tmp_path / "output.mp4"
+    worker = SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None)
+    with pytest.raises(RuntimeError) as failure:
+        WorkerServer._run_temporal_video_job(
+            worker,
+            "oom",
+            {
+                "video_path": str(source),
+                "output_video_path": str(output),
+                "preview_enabled": False,
+                "model_kind": model_kind,
+                "device": "cuda:0",
+            },
+            lambda *_a, **_k: OutOfMemory(),
+        )
+    shown = failure_fields(failure.value, str(output), video_request={})["error_message"]
+    assert shown.startswith(f"{expected_name} ran out of memory"), shown
+    if model_kind != "seedvr2":
+        assert "SeedVR2" not in shown, shown
+        assert "Memory saving" not in shown, shown
+        assert "Reduce GPU memory" not in shown, shown
+        assert "Close other programs that use the GPU" in shown, shown
+        assert "smaller Output resolution" in shown, shown
+        assert "another video model" in shown or "tiled HAT-S" in shown, shown

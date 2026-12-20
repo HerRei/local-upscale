@@ -3658,6 +3658,7 @@
   "videoMemory.readingAutoWindows": "Summary line of automatic video memory readings with a window frame count.",
   "videoMemory.readingClips": "Summary line of SeedVR2 video memory readings.",
   "videoMemory.recoveryApple": "OOM recovery lead sentence on Apple Silicon.",
+  "videoMemory.recoveryCloseGpu": "OOM recovery sentence advising to free GPU memory by closing other apps.",
   "videoMemory.recoveryCudaActive": "OOM recovery lead sentence on CUDA when Reduce GPU memory was already on.",
   "videoMemory.recoveryCudaEnable": "OOM recovery lead sentence on CUDA when Reduce GPU memory was off.",
   "videoMemory.recoverySuffix": "OOM recovery advice sentence in the video memory card.",
