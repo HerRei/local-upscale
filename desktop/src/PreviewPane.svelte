@@ -117,7 +117,7 @@
   export let selectedMedia: MediaItem | undefined;
   /** The Showing side: a saved result's preview, '' while there is none to compare. */
   export let resultPreview: string;
-  export let comparisonError = '';
+  export let comparisonError: unknown = '';
   // A saved result as the reference (against). The Original then stays under it
   // and only holding M shows it.
   export let referenceIsResult = false;
@@ -2953,7 +2953,7 @@
           overlay
           raw={comparisonError}
           message={$t('viewer.comparison.unavailable', {
-            message: plainError(comparisonError).message,
+            message: plainError(comparisonError, undefined, $t).message,
           })}
         />{:else if comparisonNote}<p class="viewer-note comparison-note" role="status">
           {comparisonNote}

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { demoSnapshot } from './demo';
+import { setLocalePreference, translate } from './i18n';
+import { plainError } from './plainError';
+import { patchAnswer } from './previewPatch';
 import {
   PreviewSquare,
   draftSettingsFor,
@@ -104,6 +107,45 @@ describe('PreviewSquare requests', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    setLocalePreference('en');
+  });
+
+  it('formats coded host errors and localizes host validation errors on preview patch requests', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { square, setErrors } = setup();
+    requestPatchPreview.mockRejectedValueOnce({
+      code: 'errors.host.engineNotReady',
+      detail: 'the inference engine is not ready',
+    });
+    square.syncPatch('a', request('a', 'first'), '');
+    await vi.advanceTimersByTimeAsync(0);
+    const codedError = setErrors.mock.calls.at(-1)?.[0].a ?? '';
+    expect(patchAnswer(undefined, codedError, 'photo', region)?.error).toBe(
+      plainError({ code: 'errors.host.engineNotReady' }).message,
+    );
+
+    setLocalePreference('de');
+    requestPatchPreview.mockRejectedValueOnce({
+      code: 'errors.host.engineNotReady',
+      detail: 'the inference engine is not ready',
+    });
+    square.syncPatch('a', { ...request('a', 'second'), region: { ...region, x: 16 } }, '');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setErrors.mock.calls.at(-1)?.[0].a).toBe(translate('errors.host.engineNotReady'));
+
+    requestPatchPreview.mockRejectedValueOnce('photo.jpg is no longer available');
+    square.syncPatch('a', { ...request('a', 'third'), region: { ...region, x: 32 } }, '');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setErrors.mock.calls.at(-1)?.[0].a).toBe(
+      translate('errors.host.mediaNotAvailable', { name: 'photo.jpg' }),
+    );
+
+    requestPatchPreview.mockRejectedValueOnce('The preview patch is turned off in Settings.');
+    square.syncPatch('a', { ...request('a', 'fourth'), region: { ...region, x: 48 } }, '');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setErrors.mock.calls.at(-1)?.[0].a).toBe(
+      'Das Vorschaufeld ist in den Einstellungen ausgeschaltet.',
+    );
   });
 
   it('drops superseded answers and keeps each slot pending independently', async () => {

@@ -8848,6 +8848,36 @@ describe('Comparing saved results', () => {
     expect(document.querySelector('.divider-labels')?.textContent).toContain('saved');
   });
 
+  it('renders coded host errors for image comparison pair and Compare tab requests without [object Object]', async () => {
+    const codedError = {
+      code: 'errors.host.engineNotReady',
+      detail: 'the inference engine is not ready',
+    };
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('first'), completedJob('older')];
+    api.listMediaResults.mockResolvedValue(historyOf('photo', [row('first'), row('older')]));
+    api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('first'), row('older')])]);
+    api.requestImageComparison.mockRejectedValue(codedError);
+    api.requestCompare.mockRejectedValue(codedError);
+
+    const user = await mountWith(snapshot);
+    await waitFor(() => {
+      const alert = document.querySelector('.comparison-error');
+      expect(alert?.textContent).toContain('the inference engine is not ready');
+      expect(alert?.textContent).not.toContain('[object Object]');
+    });
+
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'first, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'older, photo.png' }));
+    await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
+    await waitFor(() => {
+      const alert = document.querySelector('.compare-request-error');
+      expect(alert?.textContent).toContain('the inference engine is not ready');
+      expect(alert?.textContent).not.toContain('[object Object]');
+    });
+  });
+
   describe('an Edit result of a 4896 × 3264 photo', () => {
     const camera = { ...image('photo', true), width: 4896, height: 3264 };
     const open = async (size: { width: number; height: number }) => {
