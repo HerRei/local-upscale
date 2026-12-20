@@ -385,7 +385,12 @@ class KandinskyVSREngine:
             min(2.0, limit / int(torch.mps.recommended_max_memory()))
         )
 
-    def _admit(self, scale: float, host_extra: int = 0, encode_extra: int = 0) -> None:
+    def _admit(
+        self,
+        scale: float,
+        host_extra: int | Callable[[KVSRPlan], int] = 0,
+        encode_extra: int = 0,
+    ) -> None:
         """Before each call: measure the free memory again and keep the plan only if its
         need for ``scale`` fits; otherwise step down the ladder (reloading the bundle when
         where the weights wait changes), or refuse. No plan runs above what is free. Models
@@ -400,8 +405,11 @@ class KandinskyVSREngine:
         host_free = self._host_free()
         # The bundle's own tensors on the device are what the plan decides about.
         available = free if self._free_bytes is not None else free + device_bytes(self.models)
+        host_extra_for_plan = host_extra if callable(host_extra) else lambda _plan: host_extra
+        current_extra = 0
         if self.kind == "mps":
-            available = max(0, min(available, MAC_BUDGET_BYTES) - host_extra)
+            available = min(available, MAC_BUDGET_BYTES)
+            current_extra = host_extra_for_plan(self.plan)
         plan_opts = {
             "native_conv3d_decode": self._native_conv3d_decode,
             "element_bytes": self._element_bytes,
@@ -410,10 +418,10 @@ class KandinskyVSREngine:
             self.plan, self.kind, scale, encode_extra=encode_extra, **plan_opts
         )
         current_host_need = plan_host_need_bytes(self.plan, self.kind, scale)
-        if current_need <= available and (
+        if current_need + current_extra <= available and (
             host_free is None or self.kind == "mps" or current_host_need <= host_free
         ):
-            self._cap_mps(available, host_extra)
+            self._cap_mps(available - current_extra, current_extra)
             return
         ladder = LADDERS[self.kind]
         names = [step.name for step in ladder]
@@ -426,6 +434,7 @@ class KandinskyVSREngine:
             scale,
             below,
             encode_extra=encode_extra,
+            host_extra=host_extra_for_plan,
             host_free_bytes=host_free,
             **plan_opts,
         )
@@ -450,7 +459,8 @@ class KandinskyVSREngine:
             models.release()
             models = self._load(plan)
         self._attach(models, plan)
-        self._cap_mps(available, host_extra)
+        selected_extra = host_extra_for_plan(plan) if self.kind == "mps" else 0
+        self._cap_mps(available - selected_extra, selected_extra)
 
     @staticmethod
     def prepare_frame(frame: np.ndarray, resolution: int) -> np.ndarray:
@@ -590,18 +600,22 @@ class KandinskyVSREngine:
         # The caller retains RGB outputs. The largest transient host buffers are the
         # prepared float32 clips, the decoder row band and its blend workspace.
         count = len(frames)
-        prepared_pixels = min(
-            count + self.plan.overlap * self.plan.chunk_windows,
-            self.plan.window * self.plan.chunk_windows,
-        )
-        host_bytes = (
-            12 * prepared_pixels * grid.padded_height * grid.padded_width
-            + 36 * min(count, self.plan.window) * grid.base_height * grid.padded_width * grid.scale
-            + 3 * count * (final_width * final_height + in_width * in_height)
-        )
+
+        def host_extra(plan: KVSRPlan) -> int:
+            prepared_pixels = min(
+                count + plan.overlap * plan.chunk_windows,
+                plan.window * plan.chunk_windows,
+            )
+            host_bytes = (
+                12 * prepared_pixels * grid.padded_height * grid.padded_width
+                + 36 * min(count, plan.window) * grid.base_height * grid.padded_width * grid.scale
+                + 3 * count * (final_width * final_height + in_width * in_height)
+            )
+            return max(0, host_bytes - MAC_HOST_BYTES)
+
         extra_pixels = grid.padded_height * grid.padded_width - grid.tile_height * grid.tile_width
         encode_extra = max(0, extra_pixels) * min(self.plan.vae_segment + 1, count) * 768
-        self._admit(scale, max(0, host_bytes - MAC_HOST_BYTES), encode_extra)
+        self._admit(scale, host_extra, encode_extra)
         ratio_x, ratio_y = final_width / model_width, final_height / model_height
 
         def report(stage: str, done: int, total: int) -> None:
