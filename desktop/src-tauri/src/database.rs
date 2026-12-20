@@ -135,16 +135,16 @@ const ENDED_STATES: [&str; 4] = ["completed", "failed", "cancelled", "interrupte
 /// How many set-aside copies of damaged queue files are kept; older ones are removed.
 const KEPT_DAMAGED_FILES: usize = 3;
 
-/// Whether a job's `partial_json` records a kept part. A whole video stores only its
-/// written length there (`output_duration_seconds`), which is not a kept part.
+/// Whether a job's `partial_json` records a kept part. Whole results can also store the
+/// video's written length and the actual hardware used after automatic fallback.
 fn kept_part(raw: &str) -> bool {
     if raw.is_empty() {
         return false;
     }
     match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(serde_json::Value::Object(fields)) => {
-            fields.keys().any(|key| key != "output_duration_seconds")
-        }
+        Ok(serde_json::Value::Object(fields)) => fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "output_duration_seconds" | "actual_devices")),
         _ => true,
     }
 }

@@ -785,6 +785,9 @@ pub struct UiSettings {
     pub preserve_metadata: bool,
     pub jpeg_quality: u32,
     pub device_id: String,
+    /// True when the hardware selection is still automatic. Older saved choices are explicit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_device: bool,
     pub tile_size: u32,
     pub halo: u32,
     pub precision: String,
@@ -1201,6 +1204,7 @@ impl Default for UiSettings {
             preserve_metadata: true,
             jpeg_quality: 98,
             device_id: "cpu".into(),
+            automatic_device: false,
             tile_size: 256,
             halo: 32,
             precision: "auto".into(),
@@ -2659,6 +2663,8 @@ pub struct StartBatchInput {
     pub preserve_metadata: bool,
     pub jpeg_quality: u32,
     pub device: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_device: bool,
     pub tile_size: u32,
     pub halo: u32,
     pub precision: String,

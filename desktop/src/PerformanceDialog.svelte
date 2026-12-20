@@ -11,6 +11,7 @@
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
   import { translateRuntimeTitle } from './lib/statusText';
+  import { automaticCpuFallbackShown } from './lib/workerEvents';
   import { formatBytes, formatDuration } from './lib/format';
   import { activeLocale, formatDateTime, formatNumber, t } from './lib/i18n';
   import type {
@@ -36,6 +37,13 @@
   export let activeDevice: DeviceInfo | undefined;
   export let shownEta: { job: string | null };
   export let crashReports: StoredCrashReport[];
+
+  $: cpuFallback = Boolean(
+    snapshot.runtime.active_job_id && automaticCpuFallbackShown(snapshot.runtime.hardware_note, $t),
+  );
+  $: liveDevice = cpuFallback
+    ? snapshot.capabilities.devices.find((device) => device.id === 'cpu')
+    : activeDevice;
 
   $: fmtDateTime = (ms: number) => {
     void $activeLocale;
@@ -830,11 +838,11 @@
   <dl class="performance-grid">
     <div>
       <dt>{$t('performance.live.backend')}</dt>
-      <dd>{activeDevice?.type?.toUpperCase() ?? $t('performance.live.detecting')}</dd>
+      <dd>{liveDevice?.type?.toUpperCase() ?? $t('performance.live.detecting')}</dd>
     </div>
     <div>
       <dt>{$t('benchmark.col.device')}</dt>
-      <dd>{activeDevice?.name ?? $t('performance.live.detecting')}</dd>
+      <dd>{liveDevice?.name ?? $t('performance.live.detecting')}</dd>
     </div>
     <div>
       <dt>{$t('performance.live.worker')}</dt>
@@ -843,14 +851,14 @@
     <div>
       <dt>{$t('performance.live.deviceMemory')}</dt>
       <dd>
-        {snapshot.runtime.device_free_memory
+        {!cpuFallback && snapshot.runtime.device_free_memory
           ? $t('performance.live.deviceMemoryFreeUsed', {
               free: fmtBytes(snapshot.runtime.device_free_memory),
               used: fmtBytes(snapshot.runtime.device_allocated_memory),
             })
-          : activeDevice?.free_memory
+          : liveDevice?.free_memory
             ? $t('performance.live.deviceMemoryFree', {
-                free: fmtBytes(activeDevice.free_memory),
+                free: fmtBytes(liveDevice.free_memory),
               })
             : $t('performance.live.notReported')}
       </dd>

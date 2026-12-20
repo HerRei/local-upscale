@@ -119,12 +119,18 @@ fn directml_is_selected_only_on_the_first_installation() {
     apply_worker_envelope(&state, &report).unwrap();
     assert_eq!(lock(&state.settings).unwrap().device_id, "directml:1");
     assert_eq!(crate::settings::load(&paths).0.device_id, "directml:1");
+    assert!(crate::settings::load(&paths).0.automatic_device);
 
-    lock(&state.settings).unwrap().device_id = "cpu".into();
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "cpu".into();
+        settings.automatic_device = false;
+    }
     state.persist_settings().unwrap();
     let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
     apply_worker_envelope(&restarted, &report).unwrap();
     assert_eq!(lock(&restarted.settings).unwrap().device_id, "cpu");
+    assert!(!lock(&restarted.settings).unwrap().automatic_device);
 
     // A Windows save interrupted between renames leaves the previous copy only.
     std::fs::rename(

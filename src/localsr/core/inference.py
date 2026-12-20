@@ -1501,6 +1501,10 @@ class InferenceEngine:
         # Neural Engine. Jobs set this from the user's setting; benchmarks
         # measure PyTorch and turn it off.
         self.neural_engine_enabled = True
+        # Jobs whose hardware was picked automatically may follow an ONNX gate's CPU verdict.
+        self._automatic_device = False
+        self._automatic_cpu_fallback = False
+        self._automatic_devices: set[str] = set()
         # Whether the model the last load_model call set up runs as a PyTorch model.
         self._torch_route = True
         self.status_callback: Callable[[str], None] | None = None
@@ -1563,6 +1567,21 @@ class InferenceEngine:
     def take_notes(self) -> list[str]:
         notes, self.notes = self.notes, []
         return notes
+
+    @property
+    def automatic_device(self) -> bool:
+        return self._automatic_device
+
+    @automatic_device.setter
+    def automatic_device(self, enabled: bool) -> None:
+        self._automatic_device = enabled
+        self._automatic_cpu_fallback = False
+        self._automatic_devices.clear()
+
+    @property
+    def automatic_actual_devices(self) -> list[str]:
+        """Actual tiled execution devices, when a job used the automatic CPU fallback."""
+        return sorted(self._automatic_devices) if self._automatic_cpu_fallback else []
 
     @property
     def active_model(self):
@@ -1815,6 +1834,9 @@ class InferenceEngine:
             guard.cleared()
 
     def _attach_status(self, model) -> None:
+        automatic = getattr(model, "set_automatic_device", None)
+        if callable(automatic):
+            automatic(self.automatic_device)
         setter = getattr(model, "set_status_callback", None)
         if callable(setter):
             setter(self.status_callback)
@@ -1841,10 +1863,14 @@ class InferenceEngine:
         backend = self._loaded_backend_ids.get(path)
         if entry is None or backend is None:
             return None
+        if getattr(entry[0], "using_cpu_fallback", False) is True:
+            backend = "cpu"
         return backend, str(entry[2]).removeprefix("torch.")
 
     @property
     def active_backend_id(self):
+        if getattr(self.active_model, "using_cpu_fallback", False) is True:
+            return "cpu"
         return self._loaded_backend_ids.get(self._active_path)
 
     def _sync_legacy_fields(self) -> None:
@@ -2532,6 +2558,16 @@ class InferenceEngine:
         finally:
             if hook is not None:
                 hook.remove()
+
+        if self.automatic_device:
+            if getattr(model, "using_cpu_fallback", False) is True:
+                self._automatic_cpu_fallback = True
+            backend = (
+                (self._loaded_backend_ids.get(self._active_path) or str(device)).split("+", 1)[0]
+                if getattr(model, "last_tile_used_gpu", False) is True
+                else str(device)
+            )
+            self._automatic_devices.add(backend)
 
         scale = model_info.scale
         output = out_device.squeeze(0)

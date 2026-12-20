@@ -9399,6 +9399,7 @@ pub(crate) fn preview_batch_input(
         preserve_metadata: settings.preserve_metadata,
         jpeg_quality: settings.jpeg_quality,
         device: settings.device_id.clone(),
+        automatic_device: settings.automatic_device,
         tile_size: settings.tile_size,
         halo: settings.halo,
         precision: settings.precision.clone(),
@@ -11547,6 +11548,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         preserve_metadata: input.preserve_metadata,
         jpeg_quality: input.jpeg_quality,
         device_id: input.device.clone(),
+        automatic_device: input.automatic_device,
         tile_size: input.tile_size,
         halo: input.halo,
         precision: input.precision.clone(),
@@ -13154,6 +13156,8 @@ fn build_job_request(
     } else {
         input.precision.parse()?
     };
+    let automatic_device = input.automatic_device
+        && engine.is_some_and(|info| info.features.iter().any(|f| f == "automatic_device"));
     match selection {
         ModelSelection::Image {
             model_id,
@@ -13185,6 +13189,7 @@ fn build_job_request(
                 "auto".into()
             },
             device: input.device.clone(),
+            automatic_device,
             tile_size: input.tile_size,
             halo: input.halo,
             precision,
@@ -13293,6 +13298,7 @@ fn build_job_request(
                 crf: input.video_crf,
                 fps: None,
                 device: input.device.clone(),
+                automatic_device,
                 tile_size: input.tile_size,
                 halo: input.halo,
                 precision,
@@ -13389,6 +13395,7 @@ fn build_job_request(
                 crf: input.video_crf,
                 fps: None,
                 device: input.device.clone(),
+                automatic_device,
                 tile_size: input.tile_size,
                 halo: input.halo,
                 precision,

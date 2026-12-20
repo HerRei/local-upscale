@@ -118,6 +118,14 @@ it('formats recorded details in order and leaves absent older fields out', () =>
   ]);
 });
 
+it('shows the actual CPU device of an automatic fallback in the saved result', () => {
+  const saved = { device: 'directml:0', actual_devices: ['cpu'] } as ResultSummary;
+  expect(resultDetails(saved)).toContain('Device: CPU');
+  expect(resultDetails({ ...saved, actual_devices: ['cpu', 'directml:0'] })).toContain(
+    'Device: CPU + directml:0',
+  );
+});
+
 describe('the lines of the details strip', () => {
   const facts = [
     'Models: NAFNet GoPro Deblur → SPAN ×4 NomosUni',

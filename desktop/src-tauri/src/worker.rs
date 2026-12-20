@@ -1501,7 +1501,15 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let Some((ids, mut message)) = dispatch else {
         return Ok(Dispatch::Idle);
     };
+    let automatic_device_supported = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == "automatic_device"));
     let pin_paths = |data: &mut Value, (output, source)| -> AppResult<()> {
+        if !automatic_device_supported {
+            if let Some(data) = data.as_object_mut() {
+                data.remove("automatic_device");
+            }
+        }
         data["expected_output_dir_identity"] = serde_json::to_value(output)?;
         if let Some(source) = source {
             data["expected_source_file_identity"] = serde_json::to_value(source)?;
@@ -3290,10 +3298,20 @@ pub(crate) fn apply_job_envelope(
             // the CPU after the GPU was back. Until it is back, `resolve_device` runs each
             // job on the CPU and the interface shows the CPU.
             if state.choose_device.swap(false, Ordering::SeqCst) {
-                if let Some(replacement) = first_run_device_for(&capabilities) {
-                    let mut settings = lock(&state.settings)?;
-                    if settings.device_id == "cpu" {
-                        settings.device_id = replacement;
+                let mut settings = lock(&state.settings)?;
+                if settings.device_id == "cpu" {
+                    let automatic = capabilities.devices.iter().any(|device| {
+                        matches!(
+                            device.id.split(':').next(),
+                            Some("directml" | "openvino" | "qnn" | "cuda")
+                        )
+                    });
+                    let replacement = first_run_device_for(&capabilities);
+                    if automatic || replacement.is_some() {
+                        settings.automatic_device = automatic;
+                        if let Some(replacement) = replacement {
+                            settings.device_id = replacement;
+                        }
                         drop(settings);
                         if let Err(error) = state.persist_settings() {
                             eprintln!("Could not save the selected device: {error}");
@@ -4311,14 +4329,27 @@ pub(crate) fn apply_job_envelope(
                     database.record_job_skipped(&id, &skipped_steps)?;
                 }
                 database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
-                if partial {
-                    database.record_partial(&id, &partial_record(data))?;
+                let mut completion = if partial {
+                    partial_record(data)
                 } else if let Some(duration) = data["output_duration_seconds"]
                     .as_f64()
                     .filter(|s| s.is_finite() && *s > 0.0)
                 {
-                    database
-                        .record_partial(&id, &json!({ "output_duration_seconds": duration }))?;
+                    json!({ "output_duration_seconds": duration })
+                } else {
+                    json!({})
+                };
+                if data["actual_devices"]
+                    .as_array()
+                    .is_some_and(|devices| !devices.is_empty())
+                {
+                    completion["actual_devices"] = data["actual_devices"].clone();
+                }
+                if completion
+                    .as_object()
+                    .is_some_and(|fields| !fields.is_empty())
+                {
+                    database.record_partial(&id, &completion)?;
                 }
             }
             let (stale, unkept) = {

@@ -155,6 +155,7 @@ export function buildStartInput(
     preserve_metadata: settings.preserve_metadata,
     jpeg_quality: settings.jpeg_quality,
     device: settings.device_id,
+    ...(settings.automatic_device ? { automatic_device: true } : {}),
     tile_size: settings.tile_size,
     halo: settings.halo,
     precision: settings.precision,

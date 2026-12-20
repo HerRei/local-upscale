@@ -119,6 +119,20 @@ export function hardwarePatch(value: string, architecture?: string): Partial<UiS
   return { device_id: value };
 }
 
+/** Keep the resolved device for planning, with the automatic choice saved separately. */
+export function hardwarePreferencePatch(
+  value: string,
+  automaticDevice: string | undefined,
+  architecture?: string,
+): Partial<UiSettings> {
+  if (value === 'auto' && automaticDevice)
+    return { device_id: automaticDevice, automatic_device: true };
+  return {
+    ...hardwarePatch(value, architecture),
+    ...(automaticDevice ? { automatic_device: false } : {}),
+  };
+}
+
 /** What the status bar names before a job: the unit the selected model will use. */
 export function engineLabel(
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,

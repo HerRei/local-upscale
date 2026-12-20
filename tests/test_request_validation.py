@@ -96,6 +96,17 @@ def test_the_requests_the_host_sends_are_accepted():
 
 
 @pytest.mark.parametrize(
+    "make_request,validate",
+    [(image_request, validate_image_job), (video_request, validate_video_job)],
+)
+def test_automatic_device_is_an_optional_boolean(make_request, validate):
+    validate(make_request(automatic_device=True))
+    validate(make_request(automatic_device=False))
+    with pytest.raises(InvalidRequest, match="automatic_device"):
+        validate(make_request(automatic_device="true"))
+
+
+@pytest.mark.parametrize(
     ("field", "bad"),
     [
         ("tile_size", -5),

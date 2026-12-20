@@ -12,7 +12,7 @@ import traceback
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -272,6 +272,7 @@ class _SaveTask:
     progress: ImageJobProgress | None = None
     preview: ResultPicturePreview | None = None
     save_bytes: int = 0
+    actual_devices: list[str] = field(default_factory=list)
 
 
 def _alpha_plane_8bit(alpha: Any) -> Image.Image:
@@ -591,6 +592,7 @@ class SavePipeline:
                     notes=" ".join(notes),
                     output_sha256=getattr(task.manager, "last_published_sha256", None) or "",
                     timing_ns=getattr(task.manager, "last_published_ns", None),
+                    actual_devices=task.actual_devices,
                 )
             )
         finally:
@@ -1936,6 +1938,7 @@ class ImageJobRunner:
             cleanup_stale_work_files(scratch)
 
         step_files: StepFiles | None = None
+        self.engine.automatic_device = bool(data.get("automatic_device", False))
         try:
             # Ownership begins before image decoding: corrupt media must also
             # release an encoder, and failed writes must release every memmap.
@@ -2177,6 +2180,7 @@ class ImageJobRunner:
                                 progress=progress,
                                 preview=self._result_preview(job_id, data),
                                 save_bytes=task_save_bytes,
+                                actual_devices=self._automatic_actual_devices(data),
                             )
                         )
                     except BaseException:
@@ -2213,11 +2217,13 @@ class ImageJobRunner:
                     notes=" ".join(notes),
                     output_sha256=getattr(manager, "last_published_sha256", None) or "",
                     timing_ns=getattr(manager, "last_published_ns", None),
+                    actual_devices=self._automatic_actual_devices(data),
                 )
             )
         except InterruptedError:
             self.emit(JobCancelled(job_id=job_id))
         finally:
+            self.engine.automatic_device = False
             if step_files is not None and not step_files.finished:
                 step_files.discard()
             self._free_after_steps()
@@ -2293,6 +2299,9 @@ class ImageJobRunner:
             progress=report,
             should_stop=self.cancel_event.is_set,
         )
+
+    def _automatic_actual_devices(self, data: Mapping[str, Any]) -> list[str]:
+        return self.engine.automatic_actual_devices if data.get("automatic_device") else []
 
     def _take_engine_notes(self) -> list[str]:
         """What the engine's backends said about the route they took, once per job."""
@@ -3145,6 +3154,7 @@ class ImageJobRunner:
                 finished_tiles=saved_tiles(stopped.finished, info.scale, output_scale),
                 total_tiles=stopped.total,
                 output_sha256=getattr(manager, "last_published_sha256", None) or "",
+                actual_devices=self._automatic_actual_devices(data),
             )
         )
 
@@ -3178,6 +3188,7 @@ class ImageJobRunner:
                 ),
                 partial=True,
                 output_sha256=getattr(manager, "last_published_sha256", None) or "",
+                actual_devices=self._automatic_actual_devices(data),
             )
         )
 

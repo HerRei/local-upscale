@@ -99,6 +99,7 @@ class JobRequest:
     stages: list[dict[str, object]] | None = None
     # Apple silicon: run supported models through Core ML on the Neural Engine.
     neural_engine: bool = True
+    automatic_device: bool = False
     output_bit_depth: int = 8
     # Each step before the main model sends its picture at this size (stage_results).
     stage_picture_max_dimension: int | None = None
@@ -112,6 +113,8 @@ class JobRequest:
         data = asdict(self)
         if data["photo_bit_depth"] is None:
             del data["photo_bit_depth"]
+        if not data["automatic_device"]:
+            del data["automatic_device"]
         return json.dumps({"type": "job_request", "data": data})
 
 
@@ -242,6 +245,7 @@ class VideoJobRequest:
 
     hdr_mode: str = "reject"
     neural_engine: bool = True
+    automatic_device: bool = False
     stages: list[dict[str, object]] | None = None
     video_bit_depth: int = 8
     av1_film_grain: bool = False
@@ -249,7 +253,10 @@ class VideoJobRequest:
     sequence_fps: float | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "video_job_request", "data": asdict(self)})
+        data = asdict(self)
+        if not data["automatic_device"]:
+            del data["automatic_device"]
+        return json.dumps({"type": "video_job_request", "data": data})
 
 
 @dataclass
@@ -710,6 +717,7 @@ class JobCompleted:
     total_tiles: int = 0
     output_sha256: str = ""
     timing_ns: int | None = None
+    actual_devices: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
         data = asdict(self)
@@ -717,6 +725,8 @@ class JobCompleted:
             del data["output_sha256"]
         if self.timing_ns is None:
             del data["timing_ns"]
+        if not self.actual_devices:
+            del data["actual_devices"]
         return json.dumps({"type": "job_completed", "data": data})
 
 
@@ -970,9 +980,13 @@ class VideoJobCompleted:
     kept_seconds: float = 0.0
     kept_frames: int = 0
     output_duration_seconds: float = 0.0
+    actual_devices: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "video_job_completed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.actual_devices:
+            del data["actual_devices"]
+        return json.dumps({"type": "video_job_completed", "data": data})
 
 
 @dataclass

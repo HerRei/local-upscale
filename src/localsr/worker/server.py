@@ -388,6 +388,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         # `reference_paths` on an edit_job_request: extra reference images passed as -r after the photo.
         "edit_references",
         "precision_auto",
+        "automatic_device",
         # stage_picture_max_dimension on a photo job and the stage_result message.
         "stage_results",
         # `strength` on the blur, JPEG and noise fixes: a mix of the fix with its input.
@@ -5354,6 +5355,7 @@ class WorkerServer:
             )
 
         send_message(LogMessage(level="info", message="Starting video inference..."))
+        self.engine.automatic_device = bool(data.get("automatic_device", False))
         try:
             result = _run_video_job_fn()(
                 config=config,
@@ -5387,12 +5389,16 @@ class WorkerServer:
                 synthesizer=synthesizer,
                 keep_partial=lambda: self._keep_partial_for_job(job_id),
             )
+            actual_devices = (
+                self.engine.automatic_actual_devices if data.get("automatic_device") else []
+            )
         except InterruptedError:
             preview_encoder.close()
             source_encoder.close()
             send_message(JobCancelled(job_id=job_id))
             return
         finally:
+            self.engine.automatic_device = False
             preview_encoder.close()
             source_encoder.close()
 
@@ -5410,6 +5416,7 @@ class WorkerServer:
                 elapsed_seconds=result.elapsed_seconds,
                 inference_seconds=result.inference_seconds,
                 notes=" ".join(self.engine.take_notes()),
+                actual_devices=actual_devices,
             )
         )
 

@@ -24,6 +24,7 @@
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { formatBytes } from './lib/format';
   import {
+    automaticHardwareDevice,
     cpuFasterNote,
     groupedHardware,
     hardwareHelpText,
@@ -35,7 +36,7 @@
   import InlineMessage from './InlineMessage.svelte';
   import { formatActionErrorLine, type ActionError } from './lib/actionError';
   import { plainError } from './lib/plainError';
-  import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
+  import { hardwareChoices, hardwarePreferencePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { privacyCopy } from './lib/privacyCopy';
   import type {
@@ -181,8 +182,15 @@
     ...(labsShown ? [{ id: 'labs' as const, label: $t('settings.section.labs') }] : []),
   ];
 
-  $: hardwareGroups = groupedHardware(hardwareChoices(capabilities));
-  $: hardwareValue = selectedHardware(settings, capabilities);
+  $: automaticDevice = automaticHardwareDevice(capabilities);
+  $: hardwareGroups = groupedHardware(
+    hardwareChoices(capabilities),
+    automaticDevice ? $t('settings.performance.hardware.automatic') : undefined,
+  );
+  $: hardwareValue =
+    automaticDevice && settings.automatic_device
+      ? 'auto'
+      : selectedHardware(settings, capabilities);
   $: onnxGpu =
     settings.device_id.startsWith('directml:') || settings.device_id.startsWith('openvino:');
   $: npuSelected = capabilities.devices.some(
@@ -190,7 +198,13 @@
   );
   $: hardwareHelpTip = hardwareHelpText(capabilities, platform, snapshot?.build, $t);
   $: npuNoteText = npuNote(capabilities, $t);
-  $: cpuFaster = devicePickedManually ? '' : cpuFasterNote(capabilities, hardwareValue, $t);
+  $: cpuFaster = devicePickedManually
+    ? ''
+    : cpuFasterNote(
+        capabilities,
+        hardwareValue === 'auto' ? settings.device_id : hardwareValue,
+        $t,
+      );
   $: system = systemCodecs(capabilities);
   $: foundFfmpeg = detectedFfmpeg(capabilities);
   $: notifyOn = settings.notify_on_finish ?? true;
@@ -886,8 +900,13 @@
                 data-autofocus={focusTarget === 'hardware' ? '' : undefined}
                 value={hardwareValue}
                 on:change={(event) => {
-                  devicePickedManually = true;
-                  updateSettings(hardwarePatch(event.currentTarget.value));
+                  devicePickedManually = event.currentTarget.value !== 'auto';
+                  updateSettings({
+                    ...hardwarePreferencePatch(event.currentTarget.value, automaticDevice),
+                    ...(settings.automatic_device && event.currentTarget.value !== 'auto'
+                      ? { automatic_device: false }
+                      : {}),
+                  });
                 }}
               >
                 {#each hardwareGroups as group}

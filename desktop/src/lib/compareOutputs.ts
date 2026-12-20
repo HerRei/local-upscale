@@ -55,8 +55,13 @@ export function resultDetails(
   const deviceId =
     result.device === 'mps' && result.neural_engine ? NEURAL_ENGINE_ID : (result.device ?? '');
   // The name the Hardware setting shows; an id the engine no longer lists stays as recorded.
-  const device =
-    optionLabel(hardware, deviceId) || optionLabel(hardware, result.device ?? '') || result.device;
+  const device = result.actual_devices?.length
+    ? result.actual_devices
+        .map((id) => optionLabel(hardware, id) || (id === 'cpu' ? 'CPU' : id))
+        .join(' + ')
+    : optionLabel(hardware, deviceId) ||
+      optionLabel(hardware, result.device ?? '') ||
+      result.device;
   const date = result.completed_at > 0 ? new Date(result.completed_at) : null;
   return [
     labels.length

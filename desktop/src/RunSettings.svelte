@@ -2,13 +2,14 @@
   import { onDestroy } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import {
+    automaticHardwareDevice,
     cpuFasterNote,
     groupedHardware,
     hardwareHelpText,
     optionLabel,
   } from './lib/hardwareRoutes';
   import { t } from './lib/i18n';
-  import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
+  import { hardwareChoices, hardwarePreferencePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform } from './lib/platform';
   import { editingDevices, editDevice, editRunsOnCpu } from './lib/editing';
   import type {
@@ -52,17 +53,29 @@
     npuSelected &&
     selectedHardware(settings, capabilities, selectedModel?.architecture) === settings.device_id;
 
-  function hardwareGroupsFor(choice: UiSettings, model?: EditModel) {
+  $: automaticDevice =
+    settings.task === 'edit' || ownEngine ? undefined : automaticHardwareDevice(capabilities);
+
+  function hardwareGroupsFor(
+    choice: UiSettings,
+    model: EditModel | undefined,
+    automaticLabel?: string,
+  ) {
     return groupedHardware(
       choice.task === 'edit'
         ? editingDevices(capabilities, model)
         : ownEngine
           ? capabilities.devices
           : hardwareChoices(capabilities, selectedModel?.architecture),
+      automaticLabel,
     );
   }
 
-  function hardwareValueFor(choice: UiSettings, model?: EditModel): string {
+  function hardwareValueFor(
+    choice: UiSettings,
+    model: EditModel | undefined,
+    automatic?: string,
+  ): string {
     return choice.task === 'edit'
       ? ((editRunsOnCpu(model)
           ? editingDevices(capabilities, model)[0]
@@ -70,27 +83,40 @@
         )?.id ?? '')
       : ownEngine
         ? choice.device_id
-        : selectedHardware(choice, capabilities, selectedModel?.architecture);
+        : automatic && choice.automatic_device
+          ? 'auto'
+          : selectedHardware(choice, capabilities, selectedModel?.architecture);
   }
 
-  $: hardwareGroups = hardwareGroupsFor(settings, cpuEditModel);
-  $: hardwareValue = hardwareValueFor(settings, cpuEditModel);
+  $: hardwareGroups = hardwareGroupsFor(
+    settings,
+    cpuEditModel,
+    automaticDevice ? $t('settings.performance.hardware.automatic') : undefined,
+  );
+  $: hardwareValue = hardwareValueFor(settings, cpuEditModel, automaticDevice);
   // A long entry (a GPU with its route) takes the row's full width, so the closed menu shows
   // the whole name and route instead of cutting them.
   $: hardwareStacked = hardwareGroups.some((group) =>
     group.options.some((option) => option.label.length > 22),
   );
   $: defaultHardware = defaults
-    ? optionLabel(hardwareGroups, hardwareValueFor(defaults, cpuEditModel)) ||
-      hardwareValueFor(defaults, cpuEditModel)
+    ? optionLabel(hardwareGroups, hardwareValueFor(defaults, cpuEditModel, automaticDevice)) ||
+      hardwareValueFor(defaults, cpuEditModel, automaticDevice)
     : '';
   $: hardwareDiffers =
-    Boolean(defaults) && hardwareValueFor(defaults!, cpuEditModel) !== hardwareValue;
+    Boolean(defaults) &&
+    hardwareValueFor(defaults!, cpuEditModel, automaticDevice) !== hardwareValue;
   $: priorityDiffers =
     Boolean(defaults) && Boolean(defaults!.low_priority) !== Boolean(settings.low_priority);
   $: hardwareHelpTip = hardwareHelpText(capabilities, platform, build, $t);
   $: cpuFaster =
-    devicePickedManually || hardwareDiffers ? '' : cpuFasterNote(capabilities, hardwareValue, $t);
+    devicePickedManually || hardwareDiffers
+      ? ''
+      : cpuFasterNote(
+          capabilities,
+          hardwareValue === 'auto' ? settings.device_id : hardwareValue,
+          $t,
+        );
   $: pressureLabel = (() => {
     const level = capabilities.system_memory_pressure_level;
     if (level === 'unknown') return $t('runSettings.memory.hardwareReady');
@@ -140,11 +166,23 @@
       title={cpuFaster || optionLabel(hardwareGroups, hardwareValue) || undefined}
       value={hardwareValue}
       on:change={(event) => {
-        devicePickedManually = true;
+        devicePickedManually = event.currentTarget.value !== 'auto';
         updateSettings(
           settings.task === 'edit' || ownEngine
-            ? { device_id: event.currentTarget.value }
-            : hardwarePatch(event.currentTarget.value, selectedModel?.architecture),
+            ? {
+                device_id: event.currentTarget.value,
+                ...(settings.automatic_device ? { automatic_device: false } : {}),
+              }
+            : {
+                ...hardwarePreferencePatch(
+                  event.currentTarget.value,
+                  automaticDevice,
+                  selectedModel?.architecture,
+                ),
+                ...(settings.automatic_device && event.currentTarget.value !== 'auto'
+                  ? { automatic_device: false }
+                  : {}),
+              },
         );
       }}
     >

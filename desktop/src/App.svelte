@@ -1465,8 +1465,10 @@
 
   /** Hardware and low priority chosen in Advanced for this session; Settings saves the
    * defaults. A new default in Settings ends the session choice for that setting. */
-  let sessionChoice: Partial<Pick<UiSettings, 'device_id' | 'neural_engine' | 'low_priority'>> = {};
-  const sessionKeys = ['device_id', 'neural_engine', 'low_priority'] as const;
+  let sessionChoice: Partial<
+    Pick<UiSettings, 'device_id' | 'automatic_device' | 'neural_engine' | 'low_priority'>
+  > = {};
+  const sessionKeys = ['device_id', 'automatic_device', 'neural_engine', 'low_priority'] as const;
   $: selectedMedia = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   $: defaultSettings = withListedDevice(snapshot.settings, snapshot.capabilities);
   $: sharedSettings = withListedDevice(
