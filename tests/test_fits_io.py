@@ -1185,3 +1185,120 @@ def test_fits_float_normalization_and_restoration_preserves_near_unit_and_consta
     emitted_adu = _run_job(tmp_path, src_adu, out_adu, "fits", scale=1)
     assert any(isinstance(m, JobCompleted) for m in emitted_adu), emitted_adu
     assert np.allclose(_read_raw_fits_f32(out_adu), adu_arr, atol=1e-2)
+
+
+def _read_fits_physical(path: Path) -> np.ndarray:
+    """Decode physical pixel values through the project's FITS reader."""
+    from localsr.core.fits_io import read_fits
+
+    img = read_fits(path)
+    return (img.data.astype(np.float64) * img.value_scale + img.value_offset).astype(np.float32)
+
+
+def test_fits_integer_sources_preserve_physical_values(tmp_path):
+    from localsr.core.fits_io import read_fits
+
+    cards = [
+        _card("OBJECT", "M31"),
+        _card("TELESCOP", "Askar 103APO"),
+        _card("BUNIT", "ADU"),
+    ]
+
+    # 1. BITPIX 16 with BZERO 32768 (unsigned 16-bit camera ADU values 1000 and 60000)
+    adu_mono = np.full((16, 20), 1000, dtype=np.uint16)
+    adu_mono[5, 5] = 60000
+    raw_i16 = (adu_mono.astype(np.int32) - 32768).astype(np.int16)
+    src_u16 = _make_raw_fits(
+        tmp_path / "adu16.fits", raw_i16, bitpix=16, bzero=32768.0, bscale=1.0, extra_cards=cards
+    )
+    out_u16 = tmp_path / "adu16_out.fits"
+    emitted = _run_job(tmp_path, src_u16, out_u16, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted), emitted
+    raw_out = _read_raw_fits_f32(out_u16)
+    phys_out = _read_fits_physical(out_u16)
+    assert np.isclose(float(raw_out[0, 0]), 1000.0, atol=1.0)
+    assert np.isclose(float(raw_out[5, 5]), 60000.0, atol=1.0)
+    assert np.allclose(raw_out, adu_mono.astype(np.float32), atol=1.0)
+    assert np.allclose(phys_out, adu_mono.astype(np.float32), atol=1.0)
+    hdr_out = read_fits(out_u16).header
+    assert hdr_out.bscale == 1.0 and hdr_out.bzero == 0.0
+    hdr_text = b"".join(hdr_out.cards).decode("ascii")
+    assert "M31" in hdr_text and "Askar 103APO" in hdr_text and "ADU" in hdr_text
+
+    # 2x upscale of BITPIX 16 BZERO 32768 preserves ADU values too
+    out_u16_2x = tmp_path / "adu16_out_2x.fits"
+    emitted_2x = _run_job(tmp_path, src_u16, out_u16_2x, "fits", scale=2)
+    assert any(isinstance(m, JobCompleted) for m in emitted_2x), emitted_2x
+    raw_out_2x = _read_raw_fits_f32(out_u16_2x)
+    assert np.isclose(float(raw_out_2x[0, 0]), 1000.0, atol=1.0)
+    assert np.isclose(float(raw_out_2x[10, 10]), 60000.0, atol=1.0)
+
+    # RGB BITPIX 16 with BZERO 32768
+    adu_rgb = np.full((12, 16, 3), 1000, dtype=np.uint16)
+    adu_rgb[3, 4] = (60000, 30000, 15000)
+    src_rgb_u16 = _make_raw_fits(
+        tmp_path / "adu16_rgb.fits",
+        (adu_rgb.astype(np.int32) - 32768).astype(np.int16),
+        bitpix=16,
+        bzero=32768.0,
+        bscale=1.0,
+        extra_cards=cards,
+    )
+    out_rgb_u16 = tmp_path / "adu16_rgb_out.fits"
+    emitted_rgb = _run_job(tmp_path, src_rgb_u16, out_rgb_u16, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_rgb), emitted_rgb
+    assert np.allclose(_read_raw_fits_f32(out_rgb_u16), adu_rgb.astype(np.float32), atol=1.0)
+    assert np.allclose(_read_fits_physical(out_rgb_u16), adu_rgb.astype(np.float32), atol=1.0)
+
+    # 2. Signed BITPIX 16 (negative & positive) and custom BSCALE/BZERO
+    signed_i16 = np.full((12, 16), -5000, dtype=np.int16)
+    signed_i16[2, 3] = 0
+    signed_i16[4, 5] = 12000
+    src_signed = _make_raw_fits(tmp_path / "signed16.fits", signed_i16, bitpix=16)
+    out_signed = tmp_path / "signed16_out.fits"
+    emitted_signed = _run_job(tmp_path, src_signed, out_signed, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_signed), emitted_signed
+    assert np.allclose(_read_raw_fits_f32(out_signed), signed_i16.astype(np.float32), atol=1.0)
+    assert np.allclose(_read_fits_physical(out_signed), signed_i16.astype(np.float32), atol=1.0)
+
+    scaled_raw = np.full((12, 16), 2000, dtype=np.int16)
+    scaled_raw[3, 3] = 20000
+    src_bscale = _make_raw_fits(
+        tmp_path / "bscale16.fits", scaled_raw, bitpix=16, bscale=0.5, bzero=100.0
+    )
+    out_bscale = tmp_path / "bscale16_out.fits"
+    emitted_bscale = _run_job(tmp_path, src_bscale, out_bscale, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_bscale), emitted_bscale
+    expected_bscale = scaled_raw.astype(np.float32) * 0.5 + 100.0
+    assert np.allclose(_read_raw_fits_f32(out_bscale), expected_bscale, atol=1.0)
+    assert np.allclose(_read_fits_physical(out_bscale), expected_bscale, atol=1.0)
+
+    # 3. 8-bit BITPIX source keeps 0..255 physical values
+    arr8 = np.full((12, 16), 100, dtype=np.uint8)
+    arr8[0, 0] = 0
+    arr8[4, 4] = 255
+    src_u8 = _make_raw_fits(tmp_path / "img8.fits", arr8, bitpix=8)
+    out_u8 = tmp_path / "img8_out.fits"
+    emitted_u8 = _run_job(tmp_path, src_u8, out_u8, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_u8), emitted_u8
+    raw_out8 = _read_raw_fits_f32(out_u8)
+    phys_out8 = _read_fits_physical(out_u8)
+    assert np.allclose(raw_out8, arr8.astype(np.float32), atol=0.5)
+    assert np.allclose(phys_out8, arr8.astype(np.float32), atol=0.5)
+
+    # 4. Float sources keep today's behaviour (unit [0, 1] and physical ADU float32)
+    f32_unit = np.full((12, 16), 0.25, dtype=np.float32)
+    f32_unit[2, 2] = 0.75
+    src_f32_unit = _make_raw_fits(tmp_path / "f32_unit.fits", f32_unit, bitpix=-32)
+    out_f32_unit = tmp_path / "f32_unit_out.fits"
+    emitted_f32 = _run_job(tmp_path, src_f32_unit, out_f32_unit, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_f32), emitted_f32
+    assert np.allclose(_read_raw_fits_f32(out_f32_unit), f32_unit, atol=1e-4)
+
+    f64_adu = np.full((12, 16), 1000.0, dtype=np.float64)
+    f64_adu[5, 5] = 60000.0
+    src_f64 = _make_raw_fits(tmp_path / "f64_adu.fits", f64_adu, bitpix=-64)
+    out_f64 = tmp_path / "f64_adu_out.fits"
+    emitted_f64 = _run_job(tmp_path, src_f64, out_f64, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_f64), emitted_f64
+    assert np.allclose(_read_raw_fits_f32(out_f64), f64_adu.astype(np.float32), atol=1.0)
