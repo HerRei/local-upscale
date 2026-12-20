@@ -942,8 +942,7 @@ def test_l1_intel_notices_and_xpu_withholding_wording():
     ):
         assert snippet in collapsed, f"THIRD_PARTY_NOTICES.md missing L-1 notice text: {snippet!r}"
 
-    # XPU withholding wording must not contradict Windows torch shipping Intel OpenMP/MKL,
-    # and must not claim the owner accepted any risk.
+    # XPU withholding wording must not contradict Windows torch shipping Intel OpenMP/MKL.
     targets = json.loads((ROOT / "ci/tauri-targets.json").read_text(encoding="utf-8"))
     xpu = next(t for t in targets["withheld_targets"] if t["id"] == "linux-x86_64-xpu")
     assert "conflicts with LGPL relinking" not in xpu["reason"]
@@ -959,6 +958,58 @@ def test_l1_intel_notices_and_xpu_withholding_wording():
     xpu_plat = platforms_doc.split("**Intel XPU on Linux**", 1)[1].split("- **Windows ARM64", 1)[0]
     assert "indemnify Intel" not in xpu_plat
     assert "oneAPI" in xpu_plat
+
+
+def test_l1_intel_openmp_owner_acceptance_and_passthrough_terms():
+    eula_url = (
+        "https://www.intel.com/content/www/us/en/developer/articles/license/"
+        "end-user-license-agreement.html"
+    )
+    passthrough_quote = (
+        "Any Redistributables provided to You by Intel in Executable Code can only be "
+        "distributed (i) in Executable Code, and (ii) subject to a license agreement that "
+        "prohibits reverse engineering, decompiling or disassembly of those Redistributables"
+    )
+    indemnity_quote = (
+        "indemnify, hold harmless, and defend Intel and its suppliers from and against any "
+        "claims or lawsuits, costs, damages, and expenses, including attorney fees"
+    )
+
+    licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
+    collapsed_doc = " ".join(licensing_doc.split())
+    assert "(such as Intel OpenMP)" not in collapsed_doc
+    assessment = collapsed_doc.split("## Legal assessment", 1)[1]
+    for snippet in (
+        "20 December 2026",
+        "Hermes Reisner",
+        "libiomp5md.dll",
+        "libiompstubs5md.dll",
+        "Intel End User License Agreement for Developer Tools",
+        "2.1.D",
+        eula_url,
+        passthrough_quote,
+        indemnity_quote,
+        "0.8.1",
+    ):
+        assert snippet in assessment, f"docs/licensing-media.md missing L-1 acceptance: {snippet!r}"
+
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed_notices = " ".join(notices.split())
+    intel_section = collapsed_notices.split(
+        "**Intel OpenMP and oneMKL (PyTorch x86-64 builds)**", 1
+    )[1].split("- **macOS system codecs**", 1)[0]
+    for snippet in (
+        "libiomp5md.dll",
+        "libiompstubs5md.dll",
+        "Intel End User License Agreement for Developer Tools",
+        "2.1.D",
+        eula_url,
+        passthrough_quote,
+        "reverse engineered, decompiled or disassembled",
+    ):
+        assert snippet in intel_section, (
+            f"THIRD_PARTY_NOTICES.md missing Intel EULA pass-through clause: {snippet!r}"
+        )
 
 
 def test_l2_worker_spec_keeps_torch_third_party_licences_and_source_bundle_collects_them(
