@@ -1249,7 +1249,9 @@ function hostScript(scenario: Scenario): void {
         };
       emit('state-changed', null);
     },
-    finishBenchmark: () => {
+    // `modelTypes: false`: the model-type phase ended without a row (cancelled after the score).
+    finishBenchmark: (modelTypes = true) => {
+      if (!modelTypes) benchmarkEnabled = false;
       snapshot.latest_benchmark = benchmarkResult();
       if (!benchmarkEnabled) {
         snapshot.latest_benchmark.model_speeds = [];
@@ -1339,7 +1341,7 @@ function hostScript(scenario: Scenario): void {
         row('mps', 'mps', 'Apple M3 Pro', 'best', 4.373, 1762, 56.4),
         row('cpu', 'cpu', 'Apple M3 Pro', 'cleanup', 0.05184, 921, null),
       ],
-      // The model-type phase is on by default: one row of it, never part of a score.
+      // Every v4 run times model types after the score: one row of it, never part of a score.
       sweep_revision: 1,
       model_speeds: [
         {
@@ -5038,7 +5040,7 @@ type FakeHostControls = {
   failures: Record<string, unknown>;
   failOnce: Record<string, unknown>;
   startBenchmark: () => void;
-  finishBenchmark: () => void;
+  finishBenchmark: (modelTypes?: boolean) => void;
   answers: Record<string, unknown>;
   emit: (event: string, payload: unknown) => void;
   finishDownload: (modelId: string) => void;
@@ -5124,11 +5126,14 @@ export async function allow(page: Page, command: string): Promise<void> {
 }
 
 /** The benchmark run starts, or ends with the result of the scenario's Mac. */
-export async function benchmarkRun(page: Page, step: 'start' | 'finish'): Promise<void> {
+export async function benchmarkRun(
+  page: Page,
+  step: 'start' | 'finish' | 'finish-without-model-types',
+): Promise<void> {
   await page.evaluate((what) => {
     const host = (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost;
     if (what === 'start') host.startBenchmark();
-    else host.finishBenchmark();
+    else host.finishBenchmark(what === 'finish');
   }, step);
 }
 
