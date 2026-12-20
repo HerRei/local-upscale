@@ -804,6 +804,17 @@ class _OnnxImage(torch.nn.Module):
             _PROGRAMS[key] = self.programs = (after - before) or after
 
     def _rejected(self, *, allow_cpu_fallback: bool = True) -> GpuRouteRejected:
+        if self.automatic_device and allow_cpu_fallback:
+            label = self._label()
+            reason = {
+                None: f"{label} gives different results",
+                "preflight": f"a test run on {label} crashed",
+                "timeout": f"{label} did not finish a test run within five minutes",
+                "tile-timeout": f"{label} stopped responding during inference earlier",
+                "compile-timeout": f"{label} did not finish preparing it earlier",
+                "npu-compiler-missing": f"the compiler for {label} is not installed",
+            }.get(self.crash_cause or None, f"the engine crashed on {label} earlier")
+            return _CpuFallback(f"{self.architecture} runs on the CPU because {reason}.")
         if self.crash_cause == "npu-compiler-missing":
             return GpuRouteRejected(
                 f"{self._label()} cannot compile models because its compiler is not installed. "
@@ -843,10 +854,6 @@ class _OnnxImage(torch.nn.Module):
             return GpuRouteRejected(
                 f"{happened}, so LocalSR does not use that GPU. Select the CPU. LocalSR "
                 f"tries the GPU again {retry}."
-            )
-        if self.automatic_device and allow_cpu_fallback:
-            return _CpuFallback(
-                f"{self.architecture} runs on the CPU because {self._label()} gives different results."
             )
         return GpuRouteRejected(
             f"{self.architecture} gives different results on {self._label()} than on the CPU, "

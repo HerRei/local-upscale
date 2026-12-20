@@ -1994,7 +1994,10 @@ def test_cuda_allocation_failure_is_not_persisted_as_rejected_verdict(monkeypatc
 
 
 @pytest.mark.parametrize("provider", ["DmlExecutionProvider", "OpenVINOExecutionProvider"])
-@pytest.mark.parametrize("failure", ["slow", "parity", "tile-parity", "fast"])
+@pytest.mark.parametrize(
+    "failure",
+    ["slow", "parity", "tile-parity", "fast", "preflight", "timeout", "engine", "tile-timeout"],
+)
 @pytest.mark.parametrize("media", ["image", "video"])
 def test_automatic_onnx_device_falls_back_and_explicit_device_keeps_the_gate(
     monkeypatch, tmp_path, failure, media, provider
@@ -2002,7 +2005,7 @@ def test_automatic_onnx_device_falls_back_and_explicit_device_keeps_the_gate(
     """Run the real tile loops with a mocked accelerator session and the actual CPU reference."""
     import threading
 
-    from localsr.core import inference, onnx_runtime
+    from localsr.core import gpu_guard, inference, onnx_runtime
 
     directml = provider == "DmlExecutionProvider"
     route = OnnxRoute(
@@ -2016,7 +2019,31 @@ def test_automatic_onnx_device_falls_back_and_explicit_device_keeps_the_gate(
     monkeypatch.setattr(
         inference, "_onnx_route", lambda device: route if device == route.device else None
     )
-    monkeypatch.setattr(onnx_runtime._OnnxImage, "_preflight", lambda self: None)
+    crash_reasons = {
+        "preflight": f"a test run on {route.label} crashed",
+        "timeout": f"{route.label} did not finish a test run within five minutes",
+        "engine": f"the engine crashed on {route.label} earlier",
+        "tile-timeout": f"{route.label} stopped responding during inference earlier",
+    }
+    preflights = []
+    if failure in crash_reasons:
+        monkeypatch.delenv(gpu_guard.CHILD_ENV, raising=False)
+        monkeypatch.setattr(gpu_guard, "_CRASHED", {})
+        monkeypatch.setattr(gpu_guard, "_PREFLIGHT_TRIED", set())
+        monkeypatch.setattr(gpu_guard, "_PREFLIGHT_TIMEOUTS", set())
+
+        def preflight(device, *_):
+            preflights.append(device)
+            return "crashed" if failure == "preflight" else "timeout"
+
+        monkeypatch.setattr(gpu_guard, "run", preflight)
+        if failure in {"engine", "tile-timeout"}:
+            # The earlier engine left a crash note, which a fresh worker reads from disk.
+            converted = OnnxImageDescriptor(descriptor(), route=route)
+            assert converted.model.crashes.mark(converted.model._crash_key(), failure)
+            gpu_guard._CRASHED.clear()
+    else:
+        monkeypatch.setattr(onnx_runtime._OnnxImage, "_preflight", lambda self: None)
     opens = []
 
     def create(self, *args):
@@ -2112,6 +2139,40 @@ def test_automatic_onnx_device_falls_back_and_explicit_device_keeps_the_gate(
     assert engine.active_backend_id == "cpu"
     assert engine.automatic_actual_devices == ["cpu"]
     assert len([s for s in statuses if "runs on the CPU because" in s]) == 1
+    if failure in crash_reasons:
+        assert f"test runs on the CPU because {crash_reasons[failure]}." in statuses
+        assert not any("Select the CPU" in status for status in statuses)
+        assert calls == opens == []
+        assert not engine.active_model.model.sessions
+
+        # The recorded refusal also allows a new automatic job to run on the CPU.
+        # Crash notes survive an engine restart; preflight timeouts last for the process.
+        gpu_guard._CRASHED.clear()
+        gpu_guard._PREFLIGHT_TRIED.clear()
+        again = InferenceEngine(Adapter())
+        again.automatic_device = True
+        np.testing.assert_array_equal(render(again, route.device), expected)
+        assert again.automatic_actual_devices == ["cpu"]
+
+        # A deliberate choice still receives the full existing rejection, including retry advice.
+        retry = "after the next update of LocalSR or of the graphics driver."
+        explicit_messages = {
+            "preflight": f"A test run on {route.label} crashed, so LocalSR does not use that GPU. "
+            f"Select the CPU. LocalSR tries the GPU again {retry}",
+            "engine": f"The engine crashed on {route.label} earlier, so LocalSR does not use that GPU. "
+            f"Select the CPU. LocalSR tries the GPU again {retry}",
+            "timeout": f"{route.label} did not finish a test run within five minutes, so LocalSR "
+            "does not use that GPU for now. Select the CPU, or restart LocalSR to try again.",
+            "tile-timeout": f"{route.label} stopped responding during inference earlier, so LocalSR "
+            f"does not use that device. Select the CPU. LocalSR tries the device again {retry}",
+        }
+        engine.automatic_device = False
+        with pytest.raises(onnx_runtime.GpuRouteRejected) as rejected:
+            render(engine, route.device)
+        assert str(rejected.value) == explicit_messages[failure]
+        assert calls == opens == []
+        assert preflights == ([route.device] if failure in {"preflight", "timeout"} else [])
+        return
     # The gate already ran these calls: two per rejected config or three for a passing one.
     assert len(calls) == (
         2 * len(onnx_runtime.ROUTE_CONFIGS[provider]) if "parity" in failure else 3
