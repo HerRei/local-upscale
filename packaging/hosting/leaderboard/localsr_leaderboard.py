@@ -1044,10 +1044,6 @@ def client_keys(address: str) -> tuple[str, str | None]:
     )
 
 
-def client_key(address: str) -> str:
-    return client_keys(address)[0]
-
-
 class Limits:
     """Per-client sliding windows, in memory only; nothing here is ever written down.
 
