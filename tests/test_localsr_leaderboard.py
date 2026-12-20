@@ -2043,3 +2043,13 @@ def test_ipv6_48_table_is_bounded_and_returns_429_over_http(served):
     assert status == 429
     assert headers["Cache-Control"] == "no-store"
     assert headers["Retry-After"] == "3600"
+
+
+# ------------------------------------------------------------ security hardening (L4)
+
+
+def test_readme_elapsed_seconds_cap_matches_code():
+    readme = (LB_DIR / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"`elapsed_seconds` between 10 and (\d+)", readme)
+    assert match is not None
+    assert int(match.group(1)) == lb.MAX_ELAPSED_SECONDS

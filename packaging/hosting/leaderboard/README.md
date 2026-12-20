@@ -19,7 +19,7 @@ with HTTP 422. Each submission carries 1 to 32 workload rows with frozen model I
 `directml`/`openvino`; NPU `coreml`/`npu`), per-bucket part rules (`cpu` runs all three, `gpu`
 runs `quick` and `best`, `npu` runs `quick`), unique `(preset, device_type, device_slot)`, PSNR
 floors (50 dB on GPU, 45 dB on NPU, `null` on CPU), robust CV at most 5%, an allowlisted `thermal_state`,
-`elapsed_seconds` between 10 and 7200, and `workload_check: "ok"`.
+`elapsed_seconds` between 10 and 86400, and `workload_check: "ok"`.
 
 The engine checks [v4 stability](../../../docs/benchmark.md#stability) before rounding.
 The server receives the percentages and the stable flag. Individual pass times stay local.
