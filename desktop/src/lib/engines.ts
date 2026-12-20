@@ -1,3 +1,4 @@
+import { backendDetail } from './backendText';
 import { formatBytes } from './format';
 import { formatList, translate, type Translator } from './i18n';
 import { plainError } from './plainError';
@@ -130,7 +131,9 @@ export function recommendedEngineOffer(
     const installed = engines.installed.some(
       (item) => item.backend === backend && (engineUsable(item) || item.awaiting_file_list),
     );
-    return installed ? null : engineOffer(engines, backend, () => unavailableReason, tr);
+    return installed
+      ? null
+      : engineOffer(engines, backend, () => backendDetail(unavailableReason, tr), tr);
   }
   // An engine that waits for its file list has its own row, with Check again and Download.
   if (

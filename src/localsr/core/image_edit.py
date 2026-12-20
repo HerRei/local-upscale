@@ -627,13 +627,13 @@ class EditProgress:
     """
 
     PHASES = (
-        ("Checking the model files", 0.04),
-        ("Loading the model", 0.03),
-        ("Reading the photo", 0.14),
-        ("Reading your instruction", 0.14),
-        ("Editing", 0.38),
-        ("Finishing the image", 0.24),
-        ("Saving", 0.03),
+        ("checking_files", "Checking the model files", 0.04),
+        ("loading_model", "Loading the model", 0.03),
+        ("reading_photo", "Reading the photo", 0.14),
+        ("reading_instruction", "Reading your instruction", 0.14),
+        ("editing", "Editing", 0.38),
+        ("finishing_image", "Finishing the image", 0.24),
+        ("saving", "Saving", 0.03),
     )
     # Log markers that start each phase after the first two.
     MARKERS = (
@@ -683,7 +683,7 @@ class EditProgress:
 
     def snapshot(self) -> tuple[float, str]:
         """(percentage, label) for the current moment."""
-        label, share = self.PHASES[self.phase]
+        _, label, share = self.PHASES[self.phase]
         done, total = self.count
         if self.phase == 0:
             within = self.fraction
@@ -692,7 +692,7 @@ class EditProgress:
         else:
             # About two thirds of the phase after 15 s, never quite all of it.
             within = 0.9 * (1 - math.exp(-(self.clock() - self.since) / 15))
-        before = sum(weight for _, weight in self.PHASES[: self.phase])
+        before = sum(weight for _, _, weight in self.PHASES[: self.phase])
         # Never move the bar backwards.
         self.shown = max(self.shown, min(99.0, 100 * (before + share * within)))
         percentage = self.shown
@@ -1397,6 +1397,9 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 system_ram_available=sampler(device).available_ram,
                 unit="steps",
                 detail=label,
+                detail_phase=tracker.PHASES[tracker.phase][0],
+                detail_completed=tracker.count[0],
+                detail_total=tracker.count[1],
             )
         )
 

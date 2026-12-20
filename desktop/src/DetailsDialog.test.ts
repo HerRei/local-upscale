@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DetailsDialog from './DetailsDialog.svelte';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import { resetErrorContext, setErrorContext } from './lib/errorContext';
 
 const writeText = vi.fn<(_text: string) => Promise<void>>();
@@ -18,6 +19,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetErrorContext();
+  resetLocaleForTests();
   vi.useRealTimers();
 });
 
@@ -115,4 +117,18 @@ describe('DetailsDialog', () => {
     expect(screen.queryByRole('button', { name: 'Copy details' })).toBeNull();
     expect(document.querySelector('details.modal-raw-details')).toBeNull();
   });
+});
+
+it('localizes a backend failure in German while copying the original diagnostic text', async () => {
+  setLocalePreference('de');
+  const raw = 'The model folder is unavailable.';
+  render(DetailsDialog, { title: 'Download fehlgeschlagen', raw, onClose: vi.fn() });
+  expect(screen.getByRole('dialog').querySelector('.modal-message')?.textContent).toBe(
+    'Der Modellordner ist nicht verfügbar.',
+  );
+  expect(screen.getByRole('dialog').querySelector('pre')?.textContent).toContain(
+    'Der Modellordner ist nicht verfügbar.',
+  );
+  await fireEvent.click(screen.getByRole('button', { name: 'Details kopieren' }));
+  expect(writeText.mock.calls[0][0]).toContain(raw);
 });

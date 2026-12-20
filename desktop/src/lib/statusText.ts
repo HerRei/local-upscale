@@ -1,6 +1,7 @@
+import { backendDetail, backendTitle, stoppedKeptText } from './backendText';
 import { planHardwareTag } from './hardwarePreset';
 import { translate, type Translator } from './i18n';
-import { probeErrorSentence } from './plainError';
+import { jobFailureSentence, probeErrorSentence } from './plainError';
 import type { PlanStage } from './plan';
 import { interruptedReason, keptPartialLabel, plainFailureReason } from './rowRun';
 import type {
@@ -101,9 +102,7 @@ export function translateRuntimeTitle(title: string, tr: Translator = translate)
   }
   const stoppedMatch = /^Stopped, kept (.+)$/.exec(title);
   if (stoppedMatch) {
-    const rawPart = stoppedMatch[1];
-    const part = rawPart === 'the finished part' ? tr('worker.detail.theFinishedPart') : rawPart;
-    return tr('statusBar.status.stoppedKept', { part });
+    return stoppedKeptText(stoppedMatch[1], tr);
   }
   const batchMatch = /^(\d+) of (\d+) could not be saved$/.exec(title);
   if (batchMatch) {
@@ -112,7 +111,7 @@ export function translateRuntimeTitle(title: string, tr: Translator = translate)
       total: Number(batchMatch[2]),
     });
   }
-  return title;
+  return backendTitle(title, tr);
 }
 
 /** Translate known English status details emitted by the host runtime. */
@@ -126,7 +125,7 @@ export function translateRuntimeDetail(detail: string, tr: Translator = translat
   if (detail === 'Cancelled.') {
     return tr('statusBar.status.cancelledDetail');
   }
-  return detail;
+  return backendDetail(detail, tr);
 }
 
 export function resultKindMatchesTask(kind: string | undefined, task: TaskKind | ''): boolean {
@@ -456,9 +455,9 @@ export function selectedKeptTitle(
   tr: Translator = translate,
 ) {
   return selectedOutputPath && !outcomeFromOtherTask
-    ? keptPartialLabel(videoResult?.notes) ||
-        keptPartialLabel(showingRow?.notes) ||
-        keptPartialLabel(selectedLatestJob?.error)
+    ? keptPartialLabel(videoResult?.notes, tr) ||
+        keptPartialLabel(showingRow?.notes, tr) ||
+        keptPartialLabel(selectedLatestJob?.error, tr)
     : '';
 }
 
@@ -562,11 +561,17 @@ export function effectiveStatusDetail(
   tr: Translator = translate,
 ) {
   return selectedCancelled
-    ? selectedLatestJob?.error || tr('statusBar.status.cancelledDetail')
+    ? backendDetail(selectedLatestJob?.error || '', tr) || tr('statusBar.status.cancelledDetail')
     : selectedInterrupted
       ? interruptedReason(selectedLatestJob?.error)
       : selectedFailed
-        ? plainFailureReason(selectedLatestJob?.error || snapshot.runtime.status_detail) ||
+        ? (selectedLatestJob &&
+            jobFailureSentence(
+              selectedLatestJob.error_code,
+              { name: selectedLatestJob.media_name },
+              tr,
+            )) ||
+          plainFailureReason(selectedLatestJob?.error || snapshot.runtime.status_detail) ||
           tr('errors.plain.jobFinish')
         : outcomeFromOtherTask
           ? outcomeTitleOnRuntime ||
@@ -583,7 +588,8 @@ export function effectiveStatusDetail(
               tr('statusBar.status.batchSomeNotSaved')
             : statusOutcomeElsewhere
               ? selectedOutputPath
-                ? showingRow?.notes || videoResult?.notes || tr('statusBar.status.saved')
+                ? backendDetail(showingRow?.notes || videoResult?.notes || '', tr) ||
+                  tr('statusBar.status.saved')
                 : snapshot.runtime.worker === 'ready'
                   ? tr('statusBar.status.engineReadyDetail')
                   : ''
@@ -592,7 +598,8 @@ export function effectiveStatusDetail(
                   selectedOutputPath !== snapshot.runtime.last_output_path &&
                   (isCompleteTitle(effectiveStatusTitle, tr) ||
                     isStoppedKeptTitle(effectiveStatusTitle, tr))
-                ? showingRow?.notes || videoResult?.notes || tr('statusBar.status.saved')
+                ? backendDetail(showingRow?.notes || videoResult?.notes || '', tr) ||
+                  tr('statusBar.status.saved')
                 : isCouldNotFinishTitle(effectiveStatusTitle, tr)
                   ? plainFailureReason(runningStatusDetail)
                   : translateRuntimeDetail(runningStatusDetail, tr);

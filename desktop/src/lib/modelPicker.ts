@@ -1,3 +1,4 @@
+import { backendDetail } from './backendText';
 import { available, comingSoon, isComingSoon } from './comingSoon';
 import {
   editFamilyLabel,
@@ -274,7 +275,7 @@ function editSizeState(model: EditModel, context: EditPickContext, tr: Translato
   if (answer && answer.reason !== 'unknown_memory') {
     return {
       fit: 'too_heavy',
-      reason: answer.message || editFitLabel('too_heavy', tr),
+      reason: backendDetail(answer.message, tr) || editFitLabel('too_heavy', tr),
       missingBytes,
     };
   }

@@ -2931,6 +2931,27 @@ fn finished_notice_uses_localized_native_strings_when_set() {
         .as_deref(),
         Some("a: fertig. Blur übersprungen: no faces")
     );
+    lock(&state.native_strings)
+        .unwrap()
+        .update(std::collections::HashMap::from([
+            (
+                "native.notification.doneSkippedOne".into(),
+                "{{subject}}: fertig. {{step}} übersprungen: {{reason}}".into(),
+            ),
+            ("benchmark.role.blur".into(), "Unschärfe".into()),
+            (
+                "backend.detail.noFaces".into(),
+                "Es wurden keine Gesichter gefunden.".into(),
+            ),
+        ]));
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "skipped": [{"step": "Blur", "reason": "No faces were found."}]})
+        )
+        .as_deref(),
+        Some("a: fertig. Unschärfe übersprungen: Es wurden keine Gesichter gefunden.")
+    );
 }
 
 fn ready_for_batches(state: &AppState) {

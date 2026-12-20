@@ -384,6 +384,15 @@ describe('locale catalogs integrity', () => {
 });
 
 describe('native chrome strings bundle', () => {
+  it('includes German labels for native job phases, menus and skipped-fix notices', () => {
+    const de = buildNativeStrings('de');
+    expect(de['workerStage.loadingModel']).toBe('Videomodell wird geladen');
+    expect(de['backend.stage.deblock']).toBe('JPEG-Artefakte werden entfernt');
+    expect(de['native.menu.closeWindow']).toBe('Fenster schließen');
+    expect(de['native.menu.hide']).toBe('LocalSR ausblenden');
+    expect(de['backend.detail.noFaces']).toBe('Es wurden keine Gesichter gefunden.');
+    expect(Object.keys(de).length).toBeLessThanOrEqual(256);
+  });
   it('produces exact English defaults and preserves placeholders in pseudo-locale', () => {
     const enMap = buildNativeStrings('en');
     expect(enMap['native.menu.file']).toBe('File');

@@ -417,6 +417,11 @@ def test_lightning_edit_runs_four_steps_with_the_host_named_lora(monkeypatch, tm
     assert any("LoRA tags were removed" in log for log in logs)
     progress = [m for m in messages if type(m).__name__ == "ProgressUpdate"]
     assert progress and all(m.total_tiles == 4 for m in progress)
+    first_progress = json.loads(progress[0].to_json())["data"]
+    assert first_progress["detail_phase"] == "checking_files"
+    assert first_progress["detail_completed"] == 0
+    assert first_progress["detail_total"] == 0
+
     done = json.loads(messages[-1].to_json())
     assert done["type"] == "job_completed"
     assert done["data"]["notes"].endswith("Lightning: 4 steps.")

@@ -1,3 +1,4 @@
+import { backendDetail } from './backendText';
 import { translate, type MessageKey, type TranslationParams, type Translator } from './i18n';
 
 /**
@@ -126,6 +127,19 @@ export function plainError(
   const details = rawText(raw).trim();
   const text = stripPrefixes(details);
   if (!text) return { message: resolvedFallback, details };
+  // A persisted job can contain only the English detail of a coded error. Recognize
+  // those exact older messages, including the parameterized file/model names.
+  for (const key of CODED_BACKEND_ERROR_KEYS) {
+    const english = translate(key, undefined, 'en');
+    if (english === text) return { message: tr(key), details };
+    const token = '{{name}}';
+    if (english.startsWith(token) && text.endsWith(english.slice(token.length))) {
+      const name = text.slice(0, -english.slice(token.length).length);
+      if (name) return { message: tr(key, { name }), details };
+    }
+  }
+  const localized = backendDetail(text, tr);
+  if (localized !== text) return { message: localized, details };
 
   const externalFfmpeg = /^External FFmpeg failed during ([^:]+):/i.exec(text);
   if (externalFfmpeg) {
@@ -221,7 +235,7 @@ export function probeErrorSentence(
     case 'video_as_image':
       return tr('errors.probe.videoAsImage', { name: media.name });
     default:
-      return media.error || '';
+      return media.error ? plainError(media.error, '', tr).message : '';
   }
 }
 

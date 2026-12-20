@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import Dialog from './Dialog.svelte';
+  import { backendDetail } from './lib/backendText';
   import { buildErrorDetailsPayload } from './lib/actionError';
   import { errorContext } from './lib/errorContext';
   import { t } from './lib/i18n';
@@ -22,8 +23,8 @@
   let copied = false;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
-  $: parsed = plainError(raw);
-  $: summary = message.trim() || parsed.message;
+  $: parsed = plainError(raw, undefined, $t);
+  $: summary = backendDetail(message.trim(), $t) || parsed.message;
   $: detailsPayload =
     payload.trim() ||
     ($errorContext &&
@@ -57,7 +58,10 @@
   {#if detailsPayload}
     <details class="modal-raw-details">
       <summary>{$t('common.details')}</summary>
-      <pre>{detailsPayload}</pre>
+      <pre>{detailsPayload
+          .split('\n')
+          .map((line) => backendDetail(line, $t))
+          .join('\n')}</pre>
     </details>
   {/if}
   <div class="modal-actions">

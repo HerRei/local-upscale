@@ -1,3 +1,4 @@
+import { backendDetail } from './backendText';
 import { formatBytes } from './format';
 import { formatNumber, translate, type Translator } from './i18n';
 
@@ -334,6 +335,6 @@ export function downloadFailureText(
       : failure.message;
   return {
     title: translate('download.failure.failedTitle'),
-    detail: sentenceCase(raw),
+    detail: backendDetail(sentenceCase(raw)),
   };
 }

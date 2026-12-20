@@ -12,6 +12,7 @@
     dismissedVersion,
     invalidateUpdateAttempt,
     updateDialogOpen,
+    normalizeUpdateError,
     updateError,
     updateNow,
     updateState,
@@ -75,7 +76,7 @@
     try {
       updateState.set(await api.skipUpdate());
     } catch (error) {
-      updateError.set(String(error));
+      updateError.set(normalizeUpdateError(error));
     } finally {
       skipPending = false;
     }
@@ -157,7 +158,8 @@
           <button
             class="button primary compact"
             type="button"
-            on:click={() => api.openDownloadPage().catch((error) => updateError.set(String(error)))}
+            on:click={() =>
+              api.openDownloadPage().catch((error) => updateError.set(normalizeUpdateError(error)))}
           >
             {$t('common.download')}
           </button>
@@ -177,7 +179,8 @@
         <button
           class="button compact"
           type="button"
-          on:click={() => api.openUpdateDiscover().catch((error) => updateError.set(String(error)))}
+          on:click={() =>
+            api.openUpdateDiscover().catch((error) => updateError.set(normalizeUpdateError(error)))}
         >
           {$t('update.notice.whatsNew')}
         </button>

@@ -1,3 +1,4 @@
+import { backendDetail } from './backendText';
 import type { DownloadLine } from './downloadSummary';
 import type { EngineOffer } from './engines';
 import { formatBytes } from './format';
@@ -166,7 +167,7 @@ export function hardwareHint(
     ? cudaUnavailableReason
       ? engineOffer || snapshot.gpu_download_notice
         ? null
-        : { text: cudaUnavailableReason, downloads: false }
+        : { text: backendDetail(cudaUnavailableReason, tr), downloads: false }
       : settings.device_id === 'cpu' && Boolean(settings.task) && settings.task !== 'edit'
         ? cpuHint(snapshot.capabilities, platform, snapshot.build)
         : null
@@ -545,7 +546,8 @@ export function headBlockReason(
           : planState.status === 'loading' && planState.first
             ? tr('enhance.panel.plan.workingOut')
             : snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
-              ? snapshot.runtime.status_detail?.trim() || tr('startReasons.engineCouldNotStart')
+              ? backendDetail(snapshot.runtime.status_detail?.trim() || '', tr) ||
+                tr('startReasons.engineCouldNotStart')
               : !settings.task
                 ? tr('startReasons.chooseTask')
                 : '';

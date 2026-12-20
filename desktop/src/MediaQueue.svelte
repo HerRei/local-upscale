@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   import Icon from './Icon.svelte';
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import Progress from './Progress.svelte';
@@ -969,12 +970,12 @@
                   {$t('queue.row.interrupted')}
                 </small>{:else if !inflight.has(media.id) && state.cancelled}<small
                   class="queue-state"
-                  title={state.cancelled.error}
+                  title={backendDetail(state.cancelled.error, $t)}
                 >
                   {$t('queue.row.cancelled')}
                 </small>{:else if !inflight.has(media.id) && media.skip_reason}<small
                   class="queue-state skipped"
-                  title={media.skip_reason}
+                  title={backendDetail(media.skip_reason, $t)}
                 >
                   {$t('performance.v3.skipped')}
                 </small>{/if}

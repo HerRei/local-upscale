@@ -90,7 +90,7 @@ export function invalidateUpdateAttempt(): void {
 }
 
 export function normalizeUpdateError(error: unknown): unknown {
-  return extractFeedUnreachableError(error) ?? String(error);
+  return extractFeedUnreachableError(error) ?? error;
 }
 
 let dismissed = '';

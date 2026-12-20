@@ -21,6 +21,7 @@
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
+  import { backendDetail } from './lib/backendText';
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
   import { activeLocale, formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
@@ -1777,10 +1778,13 @@
       previews?.find((entry) => entry.reason === 'host_memory') ??
       previews?.find((entry) => entry.reason === 'mac_minimum') ??
       previews?.[0];
-    if (alternative && first?.smaller_size) return first.message;
+    if (alternative && first?.smaller_size) return backendDetail(first.message, $t);
     if (alternative && model)
-      return $t('app.edit.blockWontFit', { model: model.name, message: first?.message ?? '' });
-    if (first?.reason === 'runtime') return first.message;
+      return $t('app.edit.blockWontFit', {
+        model: model.name,
+        message: backendDetail(first?.message ?? '', $t),
+      });
+    if (first?.reason === 'runtime') return backendDetail(first.message, $t);
     if (first?.reason === 'mac_minimum') {
       const minimum = previews
         ?.filter((entry) => entry.reason === 'mac_minimum')
@@ -1794,11 +1798,13 @@
       first.device === 'cpu' &&
       first.required_bytes > totalRam
     )
-      return first.message.replace(
-        / About [^.]+(?:\.\d+)? GB is free now\.$/,
-        ` ${$t('app.edit.useFix')}`,
+      return (
+        backendDetail(first.message.replace(/ About [^.]+(?:\.\d+)? GB is free now\.$/, ''), $t) +
+        ` ${$t('app.edit.useFix')}`
       );
-    return [first?.message, $t('app.edit.blockCloseOtherApps')].filter(Boolean).join(' ');
+    return [backendDetail(first?.message ?? '', $t), $t('app.edit.blockCloseOtherApps')]
+      .filter(Boolean)
+      .join(' ');
   }
 
   $: editPlanNote =
@@ -2144,7 +2150,8 @@
   $: benchmarkMissingPresets = benchmarkPresetModels.filter((entry) => !entry.model.installed);
   $: benchmarkStartBlockReason =
     snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
-      ? snapshot.runtime.status_detail?.trim() || $t('startReasons.engineCouldNotStart')
+      ? statusText.translateRuntimeDetail(snapshot.runtime.status_detail?.trim() || '', $t) ||
+        $t('startReasons.engineCouldNotStart')
       : snapshot.runtime.worker !== 'ready'
         ? $t('app.benchmark.blockWaitingEngine')
         : (snapshot.runtime.active_job_id && !benchmarkRunning) ||
@@ -2371,7 +2378,7 @@
       : activeJobMediaId
         ? [
             activityModel,
-            runningStatusDetail,
+            statusText.translateRuntimeDetail(runningStatusDetail, $t),
             selectedMedia?.hdr_format && selectedMedia.id === activeJobMediaId
               ? $t('app.output.sdrDisplayPreview')
               : '',
@@ -5171,7 +5178,10 @@
       return;
     }
     if (message.type === 'live_preview_warning') {
-      livePreviewWarning = String(message.data.message ?? $t('app.preview.sampledFailed'));
+      livePreviewWarning = backendDetail(
+        String(message.data.message ?? $t('app.preview.sampledFailed')),
+        $t,
+      );
       return;
     }
 
@@ -8980,7 +8990,7 @@
               ? 'video'
               : 'photo';
           skippedStartNote = skippedNote(
-            skippedItems.map((item) => item.skip_reason ?? ''),
+            skippedItems.map((item) => backendDetail(item.skip_reason ?? '', $t)),
             noun,
             $t,
           );
@@ -9138,7 +9148,7 @@
             ? 'video'
             : 'photo';
         skippedStartNote = skippedNote(
-          skippedItems.map((item) => item.skip_reason ?? ''),
+          skippedItems.map((item) => backendDetail(item.skip_reason ?? '', $t)),
           noun,
           $t,
         );
@@ -11001,7 +11011,10 @@
 
 {#snippet statusBar()}
   {@const statusBarView = {
-    runtime: snapshot.runtime,
+    runtime: {
+      ...snapshot.runtime,
+      status_title: statusText.translateRuntimeTitle(snapshot.runtime.status_title, $t),
+    },
     settings,
     booting,
     cancelling,
@@ -11024,7 +11037,7 @@
     downloadedNote,
     visibleStoppedNote,
     idleSummary,
-    runningStatusDetail,
+    runningStatusDetail: statusText.translateRuntimeDetail(runningStatusDetail, $t),
     effectiveStatusDetail,
     downloadDetailText,
     folderScanNote,
