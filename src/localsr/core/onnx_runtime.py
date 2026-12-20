@@ -358,9 +358,10 @@ class GpuRouteRejected(RuntimeError):
 class _CpuFallback(GpuRouteRejected):
     """The automatic route has a CPU result or should render the tile on the CPU."""
 
-    def __init__(self, message: str, reference: np.ndarray | None = None):
+    def __init__(self, message: str, reference: np.ndarray | None = None, *, busy: bool = False):
         super().__init__(message)
         self.reference = reference
+        self.busy = busy
 
 
 class GpuDeviceLost(RuntimeError):
@@ -479,6 +480,7 @@ class _OnnxImage(torch.nn.Module):
         self.automatic_device = False
         self.cpu_fallback_reason: str | None = None
         self.cpu_fallback_announced = False
+        self._cpu_fallback_busy = False
         self.last_tile_used_gpu = False
         # Tiles that ran through PyTorch on the CPU because the route could not be checked.
         self.cpu_tiles = 0
@@ -545,22 +547,46 @@ class _OnnxImage(torch.nn.Module):
         # The device as well: two identical cards share an identity.
         return "|".join((self.route.identity, self.route.device, self.provider, _localsr_version()))
 
-    def _prepare(self, what: str, work, on_late=None, on_timeout=None):
+    def _prepare(
+        self,
+        what: str,
+        work,
+        on_late=None,
+        on_timeout=None,
+        *,
+        allow_cpu_fallback: bool = True,
+    ):
         """Run an export or a session build within the limit; a stop becomes a sentence."""
         try:
             return bounded_preparation(
                 f"{what} for {self._label()}",
                 ONNX_PREPARE_SECONDS,
                 work,
-                fallback="the job stops",
+                fallback=(
+                    "continues on the CPU"
+                    if self.automatic_device and allow_cpu_fallback
+                    else "the job stops"
+                ),
                 slot=ONNX_SLOT,
                 cancel_event=self.cancel_event,
                 status=self._status,
                 on_late=on_late,
             )
         except PreparationTimeout as error:
-            if on_timeout is not None and not error.busy:
-                on_timeout()
+            if not error.busy:
+                self.crash_cause = "compile-timeout"
+                if on_timeout is not None:
+                    on_timeout()
+            if self.automatic_device and allow_cpu_fallback:
+                reason = (
+                    f"{self._label()} is still preparing an earlier model"
+                    if error.busy
+                    else f"{self._label()} did not finish preparing it within five minutes"
+                )
+                raise _CpuFallback(
+                    f"{self.architecture} runs on the CPU because {reason}.",
+                    busy=error.busy,
+                ) from error
             reason = (
                 "is still preparing an earlier model"
                 if error.busy
@@ -871,7 +897,19 @@ class _OnnxImage(torch.nn.Module):
         # at the retained cache size.
         if len(self.sessions) >= self.session_limit:
             self.sessions.popitem(last=False)
-        graph = self._prepare("Converting the model", lambda: self._export(image))
+        export_key = self._compile_key(
+            f"export|{self.architecture}|{self.scale}|{self.output_channels}|{key}"
+        )
+        if self._gated and export_key in gpu_guard.COMPILE_TIMEOUTS:
+            self.crash_cause = "compile-timeout"
+            raise self._rejected()
+        graph = self._prepare(
+            "Converting the model",
+            lambda: self._export(image),
+            on_timeout=(
+                (lambda: gpu_guard.COMPILE_TIMEOUTS.add(export_key)) if self._gated else None
+            ),
+        )
         if len(graph) > _LARGE_GRAPH_BYTES:
             self.session_limit = 2
             while len(self.sessions) >= self.session_limit:
@@ -911,6 +949,15 @@ class _OnnxImage(torch.nn.Module):
                         "Preparing the model",
                         lambda config=config: self._create(state["graph"], config, state["hash"]),
                         self._discard_late_session,
+                        on_timeout=(
+                            (
+                                lambda graph_hash=state["hash"]: gpu_guard.COMPILE_TIMEOUTS.add(
+                                    self._compile_key(graph_hash)
+                                )
+                            )
+                            if self._gated
+                            else None
+                        ),
                     )
             except (InterruptedError, GpuRouteRejected, GpuDeviceLost):
                 raise
@@ -976,6 +1023,7 @@ class _OnnxImage(torch.nn.Module):
             self.sessions.clear()
             self.execution_verified = False
             self.cpu_fallback_reason = str(fallback)
+            self._cpu_fallback_busy = fallback.busy
             # The abandoned check's stack can hold its exported graph and candidate tile.
             fallback = fallback.with_traceback(None)
             return self._fallback_tile(image, fallback.reference)
@@ -1654,6 +1702,10 @@ class OnnxImageDescriptor:
         if enabled != self.model.automatic_device:
             self.reset_execution_evidence()
             self.model.cpu_fallback_announced = False
+        if self.model._cpu_fallback_busy and not busy_slot(ONNX_SLOT):
+            self.model.cpu_fallback_reason = None
+            self.model.cpu_fallback_announced = False
+            self.model._cpu_fallback_busy = False
         self.model.automatic_device = enabled
 
     @property
