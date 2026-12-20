@@ -759,8 +759,8 @@ def test_cleaned_audio_and_subtitle_index_collision_remux(tmp_path):
     ]
 
 
-def _write_surround_flac_mkv(
-    path, layout_name: str, *, rate: int = 48000, duration_seconds: float = 0.6
+def _write_surround_audio_mkv(
+    path, layout_name: str, *, rate: int = 48000, duration_seconds: float = 0.6, codec: str = "flac"
 ) -> tuple[list[str], list[int]]:
     layout = av.AudioLayout(layout_name)
     names = [channel.name for channel in layout.channels]
@@ -773,13 +773,24 @@ def _write_surround_flac_mkv(
     t = np.arange(burst_len, dtype=np.float32) / rate
     burst = 0.6 * np.sin(2.0 * np.pi * 1000.0 * t)
     for ch, pos in enumerate(impulses):
-        interleaved[0, pos * channels + ch : (pos + burst_len) * channels + ch : channels] = burst
-    pcm = (interleaved * (2**30)).astype(np.int32)
+        channel_burst = burst
+        if layout_name in ("6.1", "7 channels") and ch == 3:
+            # Opus surround mapping family 1 band-limits the LFE channel.
+            lfe_t = np.arange(rate // 100, dtype=np.float32) / rate
+            channel_burst = 0.6 * np.sin(2.0 * np.pi * 100.0 * lfe_t)
+        stop = (pos + len(channel_burst)) * channels + ch
+        interleaved[0, pos * channels + ch : stop : channels] = channel_burst
+    if codec == "pcm_s16le":
+        pcm = (interleaved * (2**15)).astype(np.int16)
+        sample_format = "s16"
+    else:
+        pcm = (interleaved * (2**30)).astype(np.int32)
+        sample_format = "s32"
     with av.open(str(path), mode="w", format="matroska") as container:
-        stream = container.add_stream("flac", rate=rate)
+        stream = container.add_stream(codec, rate=rate)
         stream.layout = layout_name
-        stream.format = "s32"
-        frame = av.AudioFrame.from_ndarray(pcm, format="s32", layout=layout_name)
+        stream.format = sample_format
+        frame = av.AudioFrame.from_ndarray(pcm, format=sample_format, layout=layout_name)
         frame.sample_rate = rate
         frame.pts = 0
         frame.time_base = Fraction(1, rate)
@@ -842,6 +853,30 @@ def _tiny_rgb_frames(count: int = 6, fps: int = 10):
     ("src_layout", "expected_layout", "expected_mapping", "expect_note"),
     [
         (
+            "5.0",
+            "5.0",
+            {name: [name] for name in ("FL", "FR", "FC", "BL", "BR")},
+            False,
+        ),
+        (
+            "6.1",
+            "6.1",
+            {name: [name] for name in ("FL", "FR", "FC", "LFE", "BC", "SL", "SR")},
+            False,
+        ),
+        (
+            "5 channels",
+            "5.0",
+            {name: [name] for name in ("FL", "FR", "FC", "BL", "BR")},
+            False,
+        ),
+        (
+            "7 channels",
+            "6.1",
+            {name: [name] for name in ("FL", "FR", "FC", "LFE", "BC", "SL", "SR")},
+            False,
+        ),
+        (
             "5.1(side)",
             "5.1",
             {
@@ -898,9 +933,18 @@ def test_opus_normalizes_equivalent_and_downmixes_unsupported_surround_layouts(
     """ENG-09: libopus rejects layouts like 5.1(side), 3.1, 4.0 and 2.1 with EINVAL."""
     duration_seconds = 0.6
     source = tmp_path / f"src_{src_layout}.mkv"
-    src_names, impulses = _write_surround_flac_mkv(
-        source, src_layout, duration_seconds=duration_seconds
+    unnamed = src_layout.endswith(" channels")
+    src_names, impulses = _write_surround_audio_mkv(
+        source,
+        src_layout,
+        duration_seconds=duration_seconds,
+        codec="pcm_s16le" if unnamed else "flac",
     )
+    if unnamed:
+        with av.open(str(source)) as container:
+            assert container.streams.audio[0].layout.name == src_layout
+        # Unnamed layouts use the canonical Opus layout's channel order by count.
+        src_names = [channel.name for channel in av.AudioLayout(expected_layout).channels]
     output = tmp_path / f"out_{src_layout}.mp4"
     notes: list[str] = []
     encode_video(
@@ -938,7 +982,7 @@ def test_pcm_and_stream_copy_preserve_surround_layouts(
 
     duration_seconds = 0.6
     source = tmp_path / f"src_{src_layout}.mkv"
-    src_names, impulses = _write_surround_flac_mkv(
+    src_names, impulses = _write_surround_audio_mkv(
         source, src_layout, duration_seconds=duration_seconds
     )
     output = tmp_path / f"out_{src_layout}.{container}"

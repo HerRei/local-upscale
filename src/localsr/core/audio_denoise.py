@@ -673,7 +673,8 @@ def _denoise_one_stream(
     out_stream.codec_context.layout = layout_name
     out_stream.metadata.update(stream.metadata)
 
-    to_fltp = av.AudioResampler(format="fltp", layout=layout_name)
+    to_fltp: av.AudioResampler | None = None
+    to_fltp_input = None
     to_48k: av.AudioResampler | None = None
     to_48k_in_rate: int | None = None
     to_orig = av.AudioResampler(format="s16", layout=layout_name, rate=orig_rate)
@@ -850,6 +851,12 @@ def _denoise_one_stream(
                 if trim_samples >= frame.samples:
                     continue
 
+        input_format = (frame.sample_rate, frame.format.name, frame.layout)
+        if to_fltp is None or to_fltp_input != input_format:
+            # PyAV binds a resampler to its first input format, layout and rate.
+            # This stage retains the input rate, so it has no rate-conversion tail.
+            to_fltp = av.AudioResampler(format="fltp", layout=layout_name)
+            to_fltp_input = input_format
         parts = [
             converted.to_ndarray().astype(np.float32, copy=False)
             for converted in to_fltp.resample(frame)

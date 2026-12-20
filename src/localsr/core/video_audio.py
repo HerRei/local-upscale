@@ -16,8 +16,7 @@ OPUS_RATE = 48000
 
 _OPUS_SUPPORTED_LAYOUTS = frozenset({"mono", "stereo", "3.0", "quad", "5.0", "5.1", "6.1", "7.1"})
 # Equivalent layouts mapped 1-to-1 by av.AudioResampler without remixing or loss.
-# 5.0(side) is excluded because libopus's 5.0 mapping permutes FC/BL/BR;
-# 6.1(back) is excluded because it folds BL/BR into BC and hits the same quirk on 6.1.
+# 6.1(back) is excluded because it folds BL/BR into BC.
 _OPUS_EQUIVALENT_LAYOUTS = {
     "5.1(side)": "5.1",
     "quad(side)": "quad",
@@ -69,6 +68,10 @@ def add_opus_stream(output_container, source_stream, note_callback=None):
     converted.layout = target_layout
     converted.format = "flt"
     out_channels = len(converted.layout.channels)
+    if out_channels in (5, 7):
+        # libopus's automatic mapping can permute the center and rear channels.
+        # Explicitly select the Vorbis surround mapping for 5.0 and 6.1.
+        converted.options = {"mapping_family": "1"}
     converted.bit_rate = 96000 * max(1, min(out_channels, 8)) if out_channels > 2 else 160000
     converted.metadata.update(source_stream.metadata)
     if note and note_callback is not None:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import shutil
 import threading
 from fractions import Fraction
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import av
 import numpy as np
@@ -17,6 +19,7 @@ from localsr.core.audio_denoise import (
     AUDIO_DENOISER_FACTORIES,
     DeepFilterNet3Denoiser,
     DPDFNetDenoiser,
+    _denoise_one_stream,
     denoise_video_audio,
     load_denoiser,
 )
@@ -745,6 +748,68 @@ class _IdentityDenoiser:
         if progress_cb is not None:
             progress_cb(channels.shape[1], max(1, channels.shape[1]))
         return channels.astype(np.float32, copy=True)
+
+
+@pytest.mark.parametrize(
+    ("middle_rate", "middle_format"),
+    [(44_100, "s16"), (48_000, "fltp"), (44_100, "fltp")],
+)
+def test_denoise_stream_handles_decoded_format_changes(middle_rate, middle_format):
+    rate = 48_000
+    initial_offset = Fraction(1, 4)
+    segment_duration = Fraction(1, 5)
+    frames = []
+    expected_tones = []
+    for idx, (frame_rate, sample_format) in enumerate(
+        [(rate, "s16"), (middle_rate, middle_format), (rate, "s16")]
+    ):
+        frequency = 400 * (idx + 1)
+        t = np.arange(int(segment_duration * frame_rate)) / frame_rate
+        tone = (0.5 * np.sin(2 * np.pi * frequency * t)).astype(np.float32)
+        pcm = (tone * 32768).astype(np.int16) if sample_format == "s16" else tone
+        frame = av.AudioFrame.from_ndarray(pcm[None, :], format=sample_format, layout="mono")
+        frame.sample_rate = frame_rate
+        frame.time_base = Fraction(1, frame_rate)
+        frame.pts = int((initial_offset + idx * segment_duration) * frame_rate)
+        frames.append(frame)
+        expected_tones.append(
+            0.5 * np.sin(2 * np.pi * frequency * np.arange(int(segment_duration * rate)) / rate)
+        )
+
+    stream = SimpleNamespace(
+        rate=rate,
+        codec_context=SimpleNamespace(channels=1, layout=av.AudioLayout("mono")),
+        metadata={},
+    )
+    src = SimpleNamespace(decode=lambda stream: iter(frames))
+    buffer = BytesIO()
+    with av.open(buffer, mode="w", format="matroska") as out:
+        _denoise_one_stream(
+            src,
+            stream,
+            out,
+            _IdentityDenoiser(),
+            stream_idx=0,
+            est_samples_per_stream=int(3 * segment_duration * rate),
+            total_est_work=int(3 * segment_duration * rate),
+            cancel_event=None,
+            progress_cb=None,
+        )
+
+    buffer.seek(0)
+    with av.open(buffer) as result:
+        output_stream = result.streams.audio[0]
+        assert output_stream.rate == rate
+        decoded = list(result.decode(output_stream))
+    assert decoded[0].pts * decoded[0].time_base == initial_offset
+    actual = np.concatenate([frame.to_ndarray()[0] for frame in decoded]) / 32768.0
+    expected = np.concatenate(expected_tones)
+    assert len(actual) == len(expected)
+    # Keep away from resampler filter skirts at the transitions.
+    segment_samples = int(segment_duration * rate)
+    for idx in range(3):
+        interior = slice(idx * segment_samples + 480, (idx + 1) * segment_samples - 480)
+        np.testing.assert_allclose(actual[interior], expected[interior], atol=0.005)
 
 
 def _write_timestamped_audio_mkv(
