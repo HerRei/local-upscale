@@ -2014,7 +2014,7 @@ describe('Edit Lightning toggle', () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(footCost()?.trim() ?? '').not.toContain('about');
     await user.type(screen.getByLabelText('What to change'), 'Warmer light');
-    await waitFor(() => expect(footCost()?.trim()).toBe('about 2 min'), { timeout: 4000 });
+    await waitFor(() => expect(footCost()?.trim()).toBe('2 min measured'), { timeout: 4000 });
     // A timer left by an earlier test may also have asked; this app asked for this one.
     expect(api.estimateEdit.mock.calls.map(([input]) => input)).toContainEqual(
       expect.objectContaining({
@@ -2037,7 +2037,7 @@ describe('Edit Lightning toggle', () => {
     snapshot.settings.edit_speed = 'lightning';
     const user = await mountWith(snapshot);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
-    await waitFor(() => expect(footCost()?.trim()).toBe('about 2 min'), { timeout: 4000 });
+    await waitFor(() => expect(footCost()?.trim()).toBe('2 min measured'), { timeout: 4000 });
     await user.click(lightningSwitch());
     await waitFor(() => expect(document.querySelector('.foot-cost')).toBeNull(), { timeout: 3000 });
   });
@@ -4245,7 +4245,7 @@ describe('LocalSR desktop interface', () => {
     const seedRow = within(library).getByRole('button', { name: /^SeedVR2-3B/ });
     // A model without jobs here shows the hardware estimate, marked as one, never a measured time.
     expect(flashRow.textContent).not.toContain('estimate');
-    expect(seedRow.textContent).toContain('per frame · rough estimate');
+    expect(seedRow.textContent).toContain('per frame · estimate');
     expect(seedRow.textContent).not.toMatch(/Quality|Speed/);
     await user.click(within(library).getByRole('button', { name: 'Close model library' }));
 
@@ -5416,12 +5416,14 @@ describe('LocalSR desktop interface', () => {
           settings: structuredClone(api.saveSettings.mock.lastCall?.[0] ?? snapshot.settings),
         }));
         await typeInstruction(user);
-        await waitFor(() => expect(footCost()).toBe('about 5 min for 2 edits'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('5 min for 2 edits measured'), {
+          timeout: 4000,
+        });
         expect(api.estimateEdit).toHaveBeenCalledWith(
           expect.objectContaining({ media_ids: ['photo', 'other'] }),
         );
         await user.click(screen.getByRole('button', { name: 'Edit this one' }));
-        await waitFor(() => expect(footCost()).toBe('about 2 min'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('2 min measured'), { timeout: 4000 });
       });
 
       it('offers no start and nothing to add while a queue of edits runs', async () => {
@@ -5537,7 +5539,9 @@ describe('LocalSR desktop interface', () => {
         await typeInstruction(user);
 
         // Before ticking Upscale the result, the Start button needs no upscale download and the time is edit-only.
-        await waitFor(() => expect(footCost()).toBe('about 6 min for 3 edits'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('6 min for 3 edits measured'), {
+          timeout: 4000,
+        });
         expect(startButtons()[1].textContent?.trim()).toBe('Edit all 3');
         expect(startButtons()[1].getAttribute('title')).toBe(
           'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them have a painted area and change only there.',
@@ -5545,7 +5549,9 @@ describe('LocalSR desktop interface', () => {
 
         // Ticking Upscale the result adds the chained upscale download to Start and adds its time in the foot.
         await user.click(screen.getByRole('checkbox', { name: 'Upscale the result' }));
-        await waitFor(() => expect(footCost()).toBe('about 9 min for 3 edits'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('9 min for 3 edits measured'), {
+          timeout: 4000,
+        });
         expect(startButtons()[1].textContent?.trim()).toMatch(
           /^Download [\d.]+ MB, then edit all 3$/,
         );
@@ -15160,7 +15166,7 @@ describe('Enhance panel foot', () => {
     await mountWith(snapshot);
     const foot = document.querySelector('.panel-foot') as HTMLElement;
     // The estimate waits for the plan and a 400 ms debounce on real timers.
-    await waitFor(() => expect(within(foot).getByText('about 40 s')).toBeTruthy(), {
+    await waitFor(() => expect(within(foot).getByText('40 s')).toBeTruthy(), {
       timeout: 4000,
     });
     expect(foot.querySelector('.foot-cost-download')).toBeNull();
@@ -29268,7 +29274,7 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     await waitFor(
       () =>
         expect(document.querySelector('.foot-cost-time [aria-hidden]')?.textContent).toContain(
-          'about 1 h 20 min',
+          '1 h 20 min',
         ),
       { timeout: 3000 },
     );

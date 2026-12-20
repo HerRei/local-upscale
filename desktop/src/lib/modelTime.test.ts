@@ -321,13 +321,13 @@ describe('the words of a time', () => {
     expect(ddcolorEst?.perRun).toBe(true);
 
     const videoEst = hardwareBundleEstimate('video', 'seedvr2_3b_q4', 'mps', 'Apple M1 Pro', m1Pro);
-    expect(videoEst?.cell.basis).toBe('per frame · rough estimate');
+    expect(videoEst?.cell.basis).toBe('per frame · estimate');
     expect(
       hardwareBundleEstimate('video', 'kandinsky_vsr_2_q8', 'mps', 'Apple M1 Pro', m1Pro),
     ).toBeUndefined();
 
     const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
-    expect(videoClassicCell?.basis).toBe('per frame · rough estimate');
+    expect(videoClassicCell?.basis).toBe('per frame · estimate');
   });
 
   it('matches Apple M1 Pro from device.chip when device.name is generic Apple GPU (Metal)', async () => {

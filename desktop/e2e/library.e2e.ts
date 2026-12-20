@@ -764,8 +764,8 @@ test.describe('Model library times and sizes', () => {
       .locator('.facts > div')
       .filter({ has: page.locator('dt', { hasText: 'Time here' }) });
     const line = fact.locator('dd small');
-    await expect(line).toHaveText('1080p target · per frame · rough estimate');
-    // It wraps inside its cell instead of losing "rough estimate" to an ellipsis.
+    await expect(line).toHaveText('1080p target · per frame · estimate');
+    // It wraps inside its cell instead of losing "estimate" to an ellipsis.
     const fits = await line.evaluate((small) => {
       const cell = small.closest('dd')!.getBoundingClientRect();
       const box = small.getBoundingClientRect();
