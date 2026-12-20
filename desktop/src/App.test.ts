@@ -263,7 +263,7 @@ const api = vi.hoisted(() => ({
       { x: 0, y: 724, width: 1280, height: 720, fps: 60, duration: 4, frames: 240, audio_url: '' },
     ],
   })),
-  requestCompare: vi.fn(async (_picks: ComparePick[]): Promise<void> => undefined),
+  requestCompare: vi.fn(async (_picks: ComparePick[]): Promise<number> => 0),
   requestPreviewRegions: vi.fn(async () => undefined),
   requestPatchPreview: vi.fn(async (_request: Record<string, unknown>): Promise<void> => undefined),
   cancelPatchPreview: vi.fn(async (_slot: string): Promise<void> => undefined),
@@ -2146,7 +2146,7 @@ beforeEach(() => {
   api.requestImageComparison.mockReset().mockResolvedValue(undefined);
   api.listMediaResults.mockReset().mockImplementation(async (id: string) => historyOf(id, []));
   api.listAllMediaResults.mockReset().mockResolvedValue([]);
-  api.requestCompare.mockReset().mockResolvedValue(undefined);
+  api.requestCompare.mockReset().mockResolvedValue(0);
   api.startModelTrials.mockReset().mockResolvedValue([]);
   api.estimateModelTrials.mockReset().mockResolvedValue([]);
   api.estimateStart.mockReset().mockResolvedValue(null);
@@ -9838,6 +9838,179 @@ describe('Comparing saved results', () => {
         { kind: 'original', media_id: 'first' },
       ]),
     );
+  });
+
+  it('keeps a picked result while it is being saved instead of pruning it and closing Compare', async () => {
+    let changed: () => void = () => {};
+    api.listenForStateChange.mockImplementation(async (handler) => {
+      changed = handler;
+      return () => undefined;
+    });
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('old')];
+    api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('old')])]);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'old, photo.png' }));
+    await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
+    expect(document.querySelector('.compare-pane')).toBeTruthy();
+
+    // Host reports the picked job as still saving (e.g. a brief saving entry during state sync).
+    const saving = structuredClone(snapshot);
+    saving.runtime.saving = [
+      {
+        job_id: 'old',
+        media_id: 'photo',
+        output_path: '/out/old.png',
+        preview_url: '',
+      },
+    ];
+    api.refreshSnapshot.mockResolvedValue(saving);
+    changed();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(document.querySelector('.compare-pane')).toBeTruthy();
+    expect(api.requestCompare).toHaveBeenLastCalledWith([
+      { kind: 'original', media_id: 'photo' },
+      { kind: 'output', media_id: 'photo', job_id: 'old' },
+    ]);
+  });
+
+  it('matches Compare slots by pick key rather than index after swap or removal', async () => {
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('r1'), completedJob('r2')];
+    const origPick: ComparePick = { kind: 'original', media_id: 'photo' };
+    const r1Pick: ComparePick = { kind: 'output', media_id: 'photo', job_id: 'r1' };
+    const r2Pick: ComparePick = { kind: 'output', media_id: 'photo', job_id: 'r2' };
+    snapshot.runtime.compare = {
+      generation: 1,
+      slots: [
+        {
+          pick: origPick,
+          status: 'ready',
+          preview_data_url: 'data:image/png;base64,orig',
+          width: 640,
+          height: 480,
+          preview_width: 640,
+          preview_height: 480,
+          error: '',
+        },
+        {
+          pick: r1Pick,
+          status: 'ready',
+          preview_data_url: 'data:image/png;base64,r1',
+          width: 640,
+          height: 480,
+          preview_width: 640,
+          preview_height: 480,
+          error: '',
+        },
+        {
+          pick: r2Pick,
+          status: 'ready',
+          preview_data_url: 'data:image/png;base64,r2',
+          width: 640,
+          height: 480,
+          preview_width: 640,
+          preview_height: 480,
+          error: '',
+        },
+      ],
+    };
+    api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('r1'), row('r2')])]);
+    // Keep requestCompare pending so snapshot.runtime.compare.slots still has the pre-swap order.
+    let resolveSwap: (() => void) | undefined;
+    let swapCalls = 0;
+    api.requestCompare.mockImplementation(async () => {
+      swapCalls += 1;
+      if (swapCalls >= 4) {
+        await new Promise<void>((resolve) => {
+          resolveSwap = resolve;
+        });
+      }
+      return swapCalls;
+    });
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'r1, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'r2, photo.png' }));
+    await user.click(screen.getByRole('button', { name: 'Compare these 3' }));
+    await user.click(screen.getByRole('button', { name: 'Swap slots 1 and 2' }));
+    // Before host replies, swapped slots must stay ready (matched by key), not flash Loading.
+    expect(document.querySelectorAll('.slot-state')).toHaveLength(0);
+    resolveSwap?.();
+  });
+
+  it('says why when a 5th tick or photo/video mix is rejected', async () => {
+    const snapshot = pairHost(readySnapshot([image('photo', true), video('clip')]));
+    snapshot.jobs = [
+      completedJob('r1', 'photo'),
+      completedJob('r2', 'photo'),
+      completedJob('r3', 'photo'),
+      completedJob('r4', 'photo'),
+      completedJob('v1', 'clip'),
+    ];
+    api.listAllMediaResults.mockResolvedValue([
+      historyOf('photo', [row('r1'), row('r2'), row('r3'), row('r4')]),
+      historyOf('clip', [{ ...row('v1'), kind: 'video' }]),
+    ]);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
+    // Try picking a video via keyboard Space while an image is picked: should explain why.
+    const videoRow = screen.getByRole('button', { name: /^Show Original\b.*clip\.mp4$/ });
+    await fireEvent.keyDown(videoRow, { key: ' ' });
+    expect(screen.getByText(/Compare images with images/i)).toBeTruthy();
+
+    // Pick 3 more photos (total 4), then try picking a 5th via Space: should explain why.
+    await user.click(screen.getByRole('checkbox', { name: 'r1, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'r2, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'r3, photo.png' }));
+    const fifthRow = screen.getByRole('button', { name: /^Show r4\b.*photo\.png$/ });
+    await fireEvent.keyDown(fifthRow, { key: ' ' });
+    expect(screen.getByText(/Compare holds 4 at most/i)).toBeTruthy();
+  });
+
+  it('offers Try again when a Compare request fails', async () => {
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('old')];
+    api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('old')])]);
+    api.requestCompare
+      .mockRejectedValueOnce(new Error('Engine busy'))
+      .mockRejectedValueOnce(new Error('Engine busy'))
+      .mockResolvedValueOnce(1);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'old, photo.png' }));
+    await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    await user.click(retry);
+    await waitFor(() => expect(api.requestCompare).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(document.querySelector('.compare-request-error')).toBeNull());
+  });
+
+  it('distinguishes two Compare results from the same model with a suffix', async () => {
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('r1'), completedJob('r2')];
+    api.listAllMediaResults.mockResolvedValue([
+      historyOf('photo', [
+        row('r1', { model_label: 'SPAN ×4' }),
+        row('r2', { model_label: 'SPAN ×4' }),
+      ]),
+    ]);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    const boxes = await screen.findAllByRole('checkbox', { name: 'SPAN ×4, photo.png' });
+    await user.click(boxes[0]);
+    await user.click(boxes[1]);
+    await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
+    const labels = [...document.querySelectorAll('.compare-slot .slot-label')].map(
+      (el) => el.textContent,
+    );
+    expect(labels).toHaveLength(2);
+    expect(new Set(labels).size).toBe(2);
   });
 
   it('drops a late history answer that belongs to another image', async () => {

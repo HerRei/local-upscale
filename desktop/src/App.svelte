@@ -93,10 +93,11 @@
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
   import {
+    disambiguateCompareLabels,
     outputGroups,
     resultDetails,
     pickKey,
-    toggleSlot,
+    toggleSlotOutcome,
     swapSlots,
     type CompareItem,
   } from './lib/compareOutputs';
@@ -547,8 +548,12 @@
   let bulkLoadedKey = '';
   let bulkRequest = 0;
   let compareRequestError: unknown = '';
+  let comparePickNote = '';
   let comparePending = false;
   let compareRevision = 0;
+  let compareAckRevision = 0;
+  let compareReturnedGeneration = 0;
+  let lastCompareWorkerState = '';
   $: desiredBulkKey = JSON.stringify([
     snapshot.media.map((m) => m.id),
     snapshot.jobs.map((j) => [j.id, j.status]),
@@ -564,58 +569,65 @@
         }));
   $: compareGroups = outputGroups(snapshot.media, filteredBulkHistories);
   $: compareHardware = groupedHardware(hardwareChoices(snapshot.capabilities));
-  $: compareItems = comparePicks.map((pick, index): CompareItem => {
-    const group = compareGroups.find((entry) => entry.media.id === pick.media_id);
-    const media = snapshot.media.find((entry) => entry.id === pick.media_id);
-    const result =
-      pick.kind === 'output'
-        ? group?.outputs.find((entry) => pickKey(entry.pick) === pickKey(pick))?.result
-        : undefined;
-    const candidate = snapshot.runtime.compare?.slots[index];
-    const slot = candidate && pickKey(candidate.pick) === pickKey(pick) ? candidate : undefined;
-    return {
-      key: pickKey(pick),
-      media_kind: media?.kind,
-      fps: result?.output_fps || media?.fps || 30,
-      has_audio: media?.has_audio,
-      framing_rounding: framingRounding(result),
-      pick,
-      media_name: media?.name ?? $t('app.compare.imageFallback'),
-      label:
-        pick.kind === 'original'
-          ? $t('modelExample.original')
-          : result?.model_label || $t('app.compare.earlierResult'),
-      meta: result
-        ? [
-            result.partial ? $t('unfinished.label') : '',
-            result.ui?.quality,
-            result.scale ? `${result.scale}×` : '',
-            result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : `${media?.width ?? 0} × ${media?.height ?? 0}`,
-      details: result
-        ? resultDetails(result, slot?.width, slot?.height, compareHardware)
-        : media?.width && media?.height
-          ? [$t('app.compare.sizeDetail', { width: media.width, height: media.height })]
-          : [],
-      unfinished: unfinishedMark(result, {
-        duration: media?.duration_seconds,
-        fps: media?.fps,
-        decoded: slot,
-        source: media,
-      }),
-      width: slot?.width || media?.width || 1,
-      height: slot?.height || media?.height || 1,
-      preview_data_url: slot?.preview_data_url ?? '',
-      preview_width: slot?.preview_width ?? 0,
-      preview_height: slot?.preview_height ?? 0,
-      region: slot?.region,
-      status: slot?.status ?? 'loading',
-      error: slot?.error ?? '',
-    };
-  });
+  $: compareItems = disambiguateCompareLabels(
+    comparePicks.map((pick): CompareItem => {
+      const group = compareGroups.find((entry) => entry.media.id === pick.media_id);
+      const media = snapshot.media.find((entry) => entry.id === pick.media_id);
+      const key = pickKey(pick);
+      const result =
+        pick.kind === 'output'
+          ? (group?.outputs.find((entry) => pickKey(entry.pick) === key)?.result ??
+            bulkHistories
+              .find((history) => history.media_id === pick.media_id)
+              ?.results.find((row) => row.job_id === pick.job_id))
+          : undefined;
+      const slot = snapshot.runtime.compare?.slots.find(
+        (candidate) => pickKey(candidate.pick) === key,
+      );
+      return {
+        key,
+        media_kind: media?.kind,
+        fps: result?.output_fps || media?.fps || 30,
+        has_audio: media?.has_audio,
+        framing_rounding: framingRounding(result),
+        pick,
+        media_name: media?.name ?? $t('app.compare.imageFallback'),
+        label:
+          pick.kind === 'original'
+            ? $t('modelExample.original')
+            : result?.model_label || $t('app.compare.earlierResult'),
+        meta: result
+          ? [
+              result.partial ? $t('unfinished.label') : '',
+              result.ui?.quality,
+              result.scale ? `${result.scale}×` : '',
+              result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : `${media?.width ?? 0} × ${media?.height ?? 0}`,
+        details: result
+          ? resultDetails(result, slot?.width, slot?.height, compareHardware)
+          : media?.width && media?.height
+            ? [$t('app.compare.sizeDetail', { width: media.width, height: media.height })]
+            : [],
+        unfinished: unfinishedMark(result, {
+          duration: media?.duration_seconds,
+          fps: media?.fps,
+          decoded: slot,
+          source: media,
+        }),
+        width: slot?.width || media?.width || 1,
+        height: slot?.height || media?.height || 1,
+        preview_data_url: slot?.preview_data_url ?? '',
+        preview_width: slot?.preview_width ?? 0,
+        preview_height: slot?.preview_height ?? 0,
+        region: slot?.region,
+        status: slot?.status ?? 'loading',
+        error: slot?.error ?? '',
+      };
+    }),
+  );
   let mainTabs: HTMLElement | undefined;
   // The update notice docks over the bottom of the stage; what sits there moves up by this.
 
@@ -838,12 +850,13 @@
     setComparePicks(
       comparePicks.filter((pick) => snapshot.media.some((media) => media.id === pick.media_id)),
     );
-  // A pick whose result has left the list has nothing to show either.
+  // A pick whose result has left the list has nothing to show either; keep a result while it is saving.
   $: if (
     bulkHistories.length &&
     comparePicks.some(
       (pick) =>
         pick.kind === 'output' &&
+        !savingJobIdSet.has(pick.job_id) &&
         bulkHistories.some((history) => history.media_id === pick.media_id) &&
         !compareGroups.some((group) =>
           group.outputs.some((output) => pickKey(output.pick) === pickKey(pick)),
@@ -854,6 +867,7 @@
       comparePicks.filter(
         (pick) =>
           pick.kind === 'original' ||
+          savingJobIdSet.has(pick.job_id) ||
           compareGroups.some((group) =>
             group.outputs.some((output) => pickKey(output.pick) === pickKey(pick)),
           ),
@@ -875,7 +889,17 @@
       });
     }
   }
+  function toggleComparePick(pick: ComparePick): void {
+    const outcome = toggleSlotOutcome(comparePicks, pick, snapshot.media, $t);
+    if (outcome.reason) {
+      comparePickNote = outcome.reason;
+      return;
+    }
+    comparePickNote = '';
+    setComparePicks(outcome.picks);
+  }
   function setComparePicks(picks: ComparePick[]): void {
+    comparePickNote = '';
     if (picks.length >= 3 && comparePicks.length < 3) compareLayout = 'boxes';
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     const compareTabFocused = Boolean(
@@ -892,6 +916,30 @@
       });
     }
   }
+  function retryComparePicks(): void {
+    compareRequestError = '';
+    compareRevision++;
+    void sendComparePicks();
+  }
+  $: {
+    const workerNow = snapshot.runtime.worker;
+    if (
+      workerNow === 'ready' &&
+      lastCompareWorkerState !== '' &&
+      lastCompareWorkerState !== 'ready' &&
+      comparePicks.length > 0 &&
+      (Boolean(compareRequestError) ||
+        (snapshot.runtime.compare?.slots ?? []).some((slot) => slot.status === 'error'))
+    ) {
+      retryComparePicks();
+    }
+    lastCompareWorkerState = workerNow;
+  }
+  $: compareGenerationPending = compareRevision !== compareAckRevision;
+  $: effectiveCompareGeneration = Math.max(
+    snapshot.runtime.compare?.generation ?? 0,
+    compareReturnedGeneration,
+  );
   async function sendComparePicks(): Promise<void> {
     if (comparePending || !api.isTauri()) return;
     comparePending = true;
@@ -899,11 +947,18 @@
     do {
       sent = compareRevision;
       try {
-        await api.requestCompare(comparePicks);
-        if (sent === compareRevision) compareRequestError = '';
+        const nextGeneration = await api.requestCompare(comparePicks);
+        if (typeof nextGeneration === 'number' && nextGeneration > compareReturnedGeneration) {
+          compareReturnedGeneration = nextGeneration;
+        }
+        if (sent === compareRevision) {
+          compareRequestError = '';
+          compareAckRevision = sent;
+        }
       } catch (error) {
         if (sent === compareRevision) {
           compareRequestError = error || $t('errors.plain.unknownFailure');
+          compareAckRevision = sent;
         }
       }
     } while (sent !== compareRevision);
@@ -11437,7 +11492,7 @@
         !snapshot.runtime.active_job_id}
       {requestThumbnail}
       picks={comparePicks}
-      togglePick={(pick) => setComparePicks(toggleSlot(comparePicks, pick, snapshot.media))}
+      togglePick={toggleComparePick}
       clearPicks={() => setComparePicks([])}
       clearOutputs={askClearOutputs}
       trashResult={(mediaId, result) => trashSingleResult(mediaId, result, 'outputs')}
@@ -11461,6 +11516,7 @@
         if (selectedMedia?.id !== first) void selectQueueMedia(first, false);
       }}
       compareActive={mainTab === 'compare'}
+      {comparePickNote}
       historyError={bulkHistoryError}
       openerError={resultOpenerError}
       items={snapshot.media}
@@ -11530,12 +11586,14 @@
       {/snippet}
       {#if mainTab === 'compare'}
         {#if compareRequestError}<div class="compare-request-error">
-            <InlineMessage raw={compareRequestError} />
+            <InlineMessage raw={compareRequestError} onTryAgain={retryComparePicks} />
           </div>{/if}
         <ComparePane
           items={compareItems}
           engineBusy={videoEngineBusy}
-          generation={snapshot.runtime.compare?.generation ?? 0}
+          generation={effectiveCompareGeneration}
+          generationPending={compareGenerationPending}
+          onRetry={retryComparePicks}
           requestRegions={(generation, regions) =>
             api.isTauri() ? api.requestCompareRegions(generation, regions) : Promise.resolve()}
           clearRegions={() => (api.isTauri() ? api.clearCompareRegions() : Promise.resolve())}

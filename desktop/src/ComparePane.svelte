@@ -51,6 +51,8 @@
   export let items: CompareItem[];
   export let showOutputs: (() => void) | undefined = undefined;
   export let generation = 0;
+  export let generationPending = false;
+  export let onRetry: (() => void) | undefined = undefined;
   export let engineBusy = false;
   export let prepareVideo: typeof api.prepareCompareVideo = (...args) =>
     api.prepareCompareVideo(...args);
@@ -778,16 +780,18 @@
     void activeAudioUrl;
     void tick().then(() => applyAudioSelection());
   }
-  $: prepareVideos(
-    JSON.stringify([
-      videos,
-      compactHidden,
-      generation,
-      engineBusy,
-      items.map((item) => [item.key, item.status]),
-    ]),
-    videos && !compactHidden ? items : [],
-  );
+  $: if (!generationPending) {
+    prepareVideos(
+      JSON.stringify([
+        videos,
+        compactHidden,
+        generation,
+        engineBusy,
+        items.map((item) => [item.key, item.status]),
+      ]),
+      videos && !compactHidden ? items : [],
+    );
+  }
 
   function regionsFor(
     entries: CompareItem[],
@@ -911,6 +915,7 @@
     items.map((item) => item.pick),
     videos ? 'video' : 'image',
     $t,
+    items,
   );
   $: shownLayout =
     (videos && items.length > 2) || (layout === 'slider' && block) ? 'boxes' : layout;
@@ -1758,7 +1763,14 @@
                   : item.error || $t('viewer.deferred.title')
               : null}
           {#if overlay}<div class="slot-state" class:right-state={index === 1} role="status">
-              {item.label}: {overlay}
+              <span>{item.label}: {overlay}</span>
+              {#if !videos && item.status === 'error' && onRetry}<button
+                  type="button"
+                  class="button compact"
+                  on:click|stopPropagation={onRetry}
+                >
+                  {$t('common.tryAgain')}
+                </button>{/if}
             </div>{/if}
         {/each}
         <SplitHandle
@@ -1804,11 +1816,20 @@
                   {#if overlay}<div class="slot-state" role="status">{overlay}</div>{/if}
                 {:else if shown.status !== 'ready'}
                   <div class="slot-state" role="status">
-                    {shown.status === 'loading'
-                      ? $t('benchmark.leaderboard.loading')
-                      : shown.status === 'missing'
-                        ? $t('compare.slot.fileMissing')
-                        : shown.error || $t('viewer.deferred.title')}
+                    <span>
+                      {shown.status === 'loading'
+                        ? $t('benchmark.leaderboard.loading')
+                        : shown.status === 'missing'
+                          ? $t('compare.slot.fileMissing')
+                          : shown.error || $t('viewer.deferred.title')}
+                    </span>
+                    {#if shown.status === 'error' && onRetry}<button
+                        type="button"
+                        class="button compact"
+                        on:click|stopPropagation={onRetry}
+                      >
+                        {$t('common.tryAgain')}
+                      </button>{/if}
                   </div>
                 {/if}
                 <div

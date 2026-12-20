@@ -671,6 +671,7 @@
   "compare.block.imagesWithImages": "Bilder mit Bildern vergleichen",
   "compare.block.pickTwo": "Zwei auswählen, um den Schieberegler zu nutzen",
   "compare.block.sameImage": "Der Schieberegler benötigt zwei Versionen desselben Bildes; Felder können verschiedene Bilder zeigen",
+  "compare.block.differentFraming": "Der Schieberegler benötigt denselben Bildausschnitt; Felder können verschiedene Zuschnitte oder Formate zeigen",
   "compare.block.sameVideo": "Der Schieberegler benötigt zwei Versionen desselben Videos; Felder können verschiedene Videos zeigen",
   "compare.block.videosWithVideos": "Videos mit Videos vergleichen",
   "compare.canvas.aria": "Vergleichsansicht",

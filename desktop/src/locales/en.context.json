@@ -671,6 +671,7 @@
   "compare.block.imagesWithImages": "Disabled tooltip when trying to mix a video into an image comparison.",
   "compare.block.pickTwo": "Tooltip explaining the slider layout needs at least two picked items.",
   "compare.block.sameImage": "Notice and tooltip when the first two picked images come from different sources.",
+  "compare.block.differentFraming": "Notice and tooltip when the first two picked items have different framing or aspect ratio, so Slider falls back to Boxes.",
   "compare.block.sameVideo": "Notice and tooltip when the first two picked videos come from different sources.",
   "compare.block.videosWithVideos": "Disabled tooltip when trying to mix an image into a video comparison.",
   "compare.canvas.aria": "Accessible region label for the Compare viewport.",

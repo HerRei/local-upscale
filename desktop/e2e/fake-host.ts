@@ -3354,7 +3354,7 @@ function hostScript(scenario: Scenario): void {
           generation: ++compareGeneration,
           slots: compareSlots(args.picks),
         };
-        return null;
+        return compareGeneration;
       case 'request_preview_regions': {
         if (!snapshot.engine?.features?.includes('preview_regions')) return null;
         const regions = (args.regions ?? {}) as Record<string, Json | null>;

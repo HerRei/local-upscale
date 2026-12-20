@@ -752,7 +752,7 @@ export const requestImageComparison = (
     ? invoke('request_image_comparison', { mediaId, showing: pair.showing, against: pair.against })
     : invoke('request_image_comparison', { mediaId });
 export const listAllMediaResults = (): Promise<MediaResults[]> => invoke('list_all_media_results');
-export const requestCompare = (picks: ComparePick[]): Promise<void> =>
+export const requestCompare = (picks: ComparePick[]): Promise<number> =>
   invoke('request_compare', { picks });
 export const listMediaResults = (
   mediaId: string,

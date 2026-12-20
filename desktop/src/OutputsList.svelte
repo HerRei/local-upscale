@@ -41,7 +41,10 @@
   export let showResult: (pick: ComparePick) => void;
   export let openCompare: () => void;
   export let compareActive: boolean;
+  export let pickNote = '';
   export let error = '';
+  let localPickNote = '';
+  $: displayedPickNote = pickNote || localPickNote;
   export let revealResult: ((path: string) => Promise<void>) | undefined = undefined;
   export let revealTrashFolder: ((path: string) => Promise<void>) | undefined = undefined;
   export let openResult: ((path: string) => Promise<void>) | undefined = undefined;
@@ -310,8 +313,18 @@
     }
     if (event.key !== ' ') return;
     event.preventDefault();
-    if (!unavailable && !kindBlock(pick) && (slot(pick) || picks.length < MAX_SLOTS))
-      togglePick(pick);
+    if (unavailable) return;
+    const blocked = kindBlock(pick);
+    if (blocked) {
+      localPickNote = blocked;
+      return;
+    }
+    if (!slot(pick) && picks.length >= MAX_SLOTS) {
+      localPickNote = $t('outputs.maxSlotsTitle');
+      return;
+    }
+    localPickNote = '';
+    togglePick(pick);
   }
 
   function rowControlKey(
@@ -587,6 +600,7 @@
               on:keydown={(event) => rowControlKey(event, group.media.id, entry.result)}
               on:click={() => {
                 activeKey = key;
+                localPickNote = '';
                 togglePick(entry.pick);
               }}
             >
@@ -640,6 +654,9 @@
       {/if}
     {/each}
   </div>
+  {#if displayedPickNote}
+    <p class="compare-pick-note" role="status">{displayedPickNote}</p>
+  {/if}
   <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
     {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}>
         {$t('outputs.compareThese', { count: fmtInt(picks.length) })}
@@ -823,5 +840,12 @@
     grid-column: 1 / -1;
     color: var(--secondary);
     font-size: var(--text-md);
+  }
+  .compare-pick-note {
+    margin: 0;
+    padding: var(--space-2) var(--space-6) 0;
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    line-height: 1.35;
   }
 </style>

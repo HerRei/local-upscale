@@ -671,6 +671,7 @@
   "compare.block.imagesWithImages": "Compare images with images",
   "compare.block.pickTwo": "Pick two to use the slider",
   "compare.block.sameImage": "The slider needs two versions of the same image; boxes can hold different images",
+  "compare.block.differentFraming": "The slider needs matching framing; boxes can hold different crops or shapes",
   "compare.block.sameVideo": "The slider needs two versions of the same video; boxes can hold different videos",
   "compare.block.videosWithVideos": "Compare videos with videos",
   "compare.canvas.aria": "Compare canvas",

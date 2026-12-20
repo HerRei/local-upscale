@@ -51,6 +51,7 @@
     showResult: (pick: ComparePick) => void;
     openCompare: () => void;
     compareActive: boolean;
+    comparePickNote?: string;
     historyError?: string;
     openerError?: { jobId?: string; path?: string; error: unknown } | null;
     items: MediaItem[];
@@ -107,6 +108,7 @@
     showResult,
     openCompare,
     compareActive,
+    comparePickNote = '',
     historyError = '',
     openerError = null,
     items,
@@ -840,6 +842,7 @@
       {showResult}
       {openCompare}
       {compareActive}
+      pickNote={comparePickNote}
       error={historyError}
       {openerError}
       bind:folded={foldedOutputs}
