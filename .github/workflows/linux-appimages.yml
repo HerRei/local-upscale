@@ -65,6 +65,12 @@ jobs:
       # holds its https address (docs/releasing.md); unset, the app has no board.
       LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
     steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false

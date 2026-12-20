@@ -699,3 +699,20 @@ def test_release_builds_take_the_leaderboard_address_from_a_repository_variable(
         assert job.get("env", {}).get("LOCALSR_LEADERBOARD_URL") == (
             "${{ vars.LOCALSR_LEADERBOARD_URL }}"
         ), job_id
+
+
+@pytest.mark.parametrize("name", ["linux-appimages.yml", "windows-installers.yml"])
+def test_attached_release_builds_require_leaderboard_address_before_building(name: str) -> None:
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    for job_id, job in workflow["jobs"].items():
+        if not any("build_tauri_preview.py" in str(step.get("run", "")) for step in job["steps"]):
+            continue
+        # The guard must precede checkout, dependencies and build steps, and
+        # must be skipped for artifact-only runs or when the address is set.
+        guard = job["steps"][0]
+        assert guard.get("if") == (
+            "${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}"
+        ), job_id
+        assert "LOCALSR_LEADERBOARD_URL" in guard["run"]
+        assert guard["run"].splitlines()[-1] == "exit 1"
+
