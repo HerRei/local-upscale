@@ -32,6 +32,7 @@ datas = spandrel_datas + [
     (str(ROOT / "LICENSE"), "."),
     (str(ROOT / "LICENSE-EXCEPTIONS"), "."),
     (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
+    (str(ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"), "."),
     (str(ROOT / "protocol" / "worker-protocol.schema.json"), "protocol"),
     (
         str(SOURCE / "localsr" / "core" / "benchmark_references.json"),

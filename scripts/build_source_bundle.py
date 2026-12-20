@@ -562,6 +562,9 @@ def build(arguments: argparse.Namespace) -> dict:
         report["components"]["openvino-plugin-notices"] = str(target.relative_to(output))
     for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, output / name)
+    rust_notices = ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"
+    if rust_notices.is_file():
+        shutil.copy2(rust_notices, output / rust_notices.name)
     shutil.copy2(ROOT / "packaging" / "ffmpeg" / "codec-policy.json", output / "codec-policy.json")
     if arguments.environment:
         # The Mac worker is frozen from the release Mac's Python environment rather than

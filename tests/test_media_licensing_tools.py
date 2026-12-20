@@ -1055,3 +1055,50 @@ def test_l3_appimage_runtime_pinned_with_libfuse_notice_and_sources(tmp_path: Pa
         "extra-sources/libfuse",
     ):
         assert snippet in notices, f"THIRD_PARTY_NOTICES.md missing L-3 snippet: {snippet!r}"
+
+
+def test_l4_bundled_native_and_rust_crate_notices(tmp_path: Path):
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed = " ".join(notices.split())
+    for snippet in (
+        "CPython",
+        "PSF-2.0",
+        "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2",
+        "OpenSSL",
+        "libcrypto-3",
+        "libffi",
+        "libffi-8",
+        "WebView2Loader",
+        "1.0.3800.47",
+        "libwebp",
+        "libwebm",
+        "RUST_CRATES_NOTICES.md",
+    ):
+        assert snippet in collapsed, f"THIRD_PARTY_NOTICES.md missing L-4 snippet: {snippet!r}"
+
+    crates_doc = ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md"
+    assert crates_doc.is_file(), "Generated Rust crates licence appendix is missing"
+    crates_text = crates_doc.read_text(encoding="utf-8")
+    lock = tomllib.loads((ROOT / "desktop/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+    external_crates = [
+        (pkg["name"], pkg["version"]) for pkg in lock["package"] if pkg.get("source") is not None
+    ]
+    assert len(external_crates) >= 500
+    for name, version in external_crates:
+        assert f"| `{name}` | `{version}` |" in crates_text, (
+            f"RUST_CRATES_NOTICES.md missing crate {name} {version}"
+        )
+    # Every MPL-2.0 crate in Cargo.lock must be named in both the appendix and THIRD_PARTY_NOTICES.md
+    # with an upstream source pointer.
+    for mpl_crate in ("cssparser", "cssparser-macros", "dtoa-short", "option-ext", "selectors"):
+        assert mpl_crate in crates_text
+        assert f"https://crates.io/crates/{mpl_crate}" in crates_text
+        assert mpl_crate in notices
+        assert f"https://crates.io/crates/{mpl_crate}" in notices
+
+    # Source bundle includes RUST_CRATES_NOTICES.md alongside THIRD_PARTY_NOTICES.md.
+    inventory = tmp_path / "engine"
+    _touch(inventory / "localsr-worker")
+    output = tmp_path / "bundle"
+    build_source_bundle.build(_bundle_arguments(inventory, output))
+    assert (output / "RUST_CRATES_NOTICES.md").read_bytes() == crates_doc.read_bytes()

@@ -7,13 +7,29 @@ notice, not a replacement for their license texts.
 
 - **Mobile app** — the iPhone and Android app in `mobile/` keeps its own notices: `mobile/Models/NOTICE.txt`
   for its two bundled models and `mobile/tools/NOTICE-third-party.txt` for its dependencies.
-- **Desktop host** — Tauri 2 is MIT/Apache-2.0 and Svelte is MIT. Transitive
-  components retain their upstream permissive or file-level terms (including Apache, BSD, ISC,
-  MIT, MPL, Unicode, and Zlib terms), while their versions are locked by Cargo and npm. Engine
+- **Desktop host** — Tauri 2 is MIT/Apache-2.0 and Svelte is MIT. Every external Rust crate
+  locked in `desktop/src-tauri/Cargo.lock` (586 crates) is listed with its version and declared
+  license in `packaging/third-party/RUST_CRATES_NOTICES.md` (included in the frozen worker and
+  corresponding-source bundle). The MPL-2.0 crates used unmodified by the host are
+  `cssparser` 0.38.0 (<https://crates.io/crates/cssparser/0.38.0>), `cssparser-macros` 0.7.1
+  (<https://crates.io/crates/cssparser-macros/0.7.1>), `dtoa-short` 0.3.5
+  (<https://crates.io/crates/dtoa-short/0.3.5>), `option-ext` 0.2.0
+  (<https://crates.io/crates/option-ext/0.2.0>), and `selectors` 0.41.0
+  (<https://crates.io/crates/selectors/0.41.0>). Engine
   chunk delta updates use `fastcdc` (Apache-2.0), `reflink-copy` (MIT/Apache-2.0), and `zstd`
-  (Meta Platforms, Inc., BSD-3-Clause, reproduced below). macOS uses WKWebView and Windows uses WebView2. The Linux AppImages bundle
-  WebKitGTK/GTK/GStreamer libraries from Ubuntu 22.04; these include LGPL and other
-  licenses and require the matching notices and applicable source/relinking materials.
+  (Meta Platforms, Inc., BSD-3-Clause, reproduced below). macOS uses WKWebView and Windows uses
+  Microsoft Edge WebView2 via **WebView2Loader** (`Microsoft.Web.WebView2` SDK `1.0.3800.47`,
+  bundled through `webview2-com-sys` 0.39.1; Copyright (C) Microsoft Corporation, BSD-3-Clause,
+  reproduced below; the Edge WebView2 Runtime itself is provided by Windows and not bundled). The
+  Linux AppImages bundle WebKitGTK/GTK/GStreamer libraries from Ubuntu 22.04; these include LGPL
+  and other licenses and require the matching notices and applicable source/relinking materials.
+- **Python runtime and bundled native libraries** — the frozen worker embeds **CPython 3.11**
+  (`python311.dll` on Windows, `libpython3.11` on macOS and Linux) under the Python Software
+  Foundation License Version 2 (`PSF-2.0`, reproduced below;
+  <https://docs.python.org/3.11/license.html>), **OpenSSL 3** (`libcrypto-3` and `libssl-3`,
+  Apache-2.0, <https://www.openssl.org/source/license-openssl-ssleay.txt>,
+  <https://www.apache.org/licenses/LICENSE-2.0>), and **libffi** (`libffi-8` / `libffi`, MIT,
+  reproduced below; <https://github.com/libffi/libffi/blob/v3.4.6/LICENSE>).
 - **IBM Plex Sans** — Copyright © 2017 IBM Corp., with Reserved Font Name "Plex", under the
   SIL Open Font License 1.1. The interface bundles the unmodified variable font from IBM's
   `@ibm/plex-sans-variable` 0.2.0 package; the license text is in
@@ -322,12 +338,16 @@ Review upstream license files and current terms before redistributing LocalSR or
 commercial workflow.
 
 - **Native image-editing runtime** — stable-diffusion.cpp and GGML (MIT), pinned to
-  `3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Its retained licenses, third-party
+  `f036d778c08c8dc7173adda072848cd89f22e47f`. Its retained licenses, third-party
   notices and source revision are bundled under `engine/_internal/edit/`.
   Source: https://github.com/leejet/stable-diffusion.cpp. The macOS and Linux runtimes are
   built with LocalSR's change `packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`
   (the `--cond-file` and `--one-step` options), named with its SHA-256 in the bundled
-  `SOURCE-NOTICES.txt`; the Windows runtimes are upstream's prebuilt archives, unchanged.
+  `SOURCE-NOTICES.txt`; the Windows runtimes are upstream's prebuilt archives, unchanged, and
+  also bundle **libwebp** (`webmproject/libwebp` `0c9546f7efc61eac7f79ae115c3f99c91c21c443`,
+  `libwebp*`) and **libwebm** (`webmproject/libwebm` `5bf12267eea773a32fcf4949de52b0add158a8d5`,
+  `webm.dll`) under Google's BSD-3-Clause license and Additional IP Rights Grant (Patents),
+  reproduced below and copied into `engine/_internal/edit/`.
 - **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
   Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
   Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
@@ -966,4 +986,183 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Python Software Foundation License Version 2 (CPython)
+
+From `LICENSE` of CPython 3.11 (<https://raw.githubusercontent.com/python/cpython/3.11/LICENSE>):
+
+```text
+PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+--------------------------------------------
+
+1. This LICENSE AGREEMENT is between the Python Software Foundation
+("PSF"), and the Individual or Organization ("Licensee") accessing and
+otherwise using this software ("Python") in source or binary form and
+its associated documentation.
+
+2. Subject to the terms and conditions of this License Agreement, PSF hereby
+grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+analyze, test, perform and/or display publicly, prepare derivative works,
+distribute, and otherwise use Python alone or in any derivative version,
+provided, however, that PSF's License Agreement and PSF's notice of copyright,
+i.e., "Copyright (c) 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010,
+2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023 Python Software Foundation;
+All Rights Reserved" are retained in Python alone or in any derivative version
+prepared by Licensee.
+
+3. In the event Licensee prepares a derivative work that is based on
+or incorporates Python or any part thereof, and wants to make
+the derivative work available to others as provided herein, then
+Licensee hereby agrees to include in any such work a brief summary of
+the changes made to Python.
+
+4. PSF is making Python available to Licensee on an "AS IS"
+basis.  PSF MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PSF MAKES NO AND
+DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON WILL NOT
+INFRINGE ANY THIRD PARTY RIGHTS.
+
+5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON,
+OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+6. This License Agreement will automatically terminate upon a material
+breach of its terms and conditions.
+
+7. Nothing in this License Agreement shall be deemed to create any
+relationship of agency, partnership, or joint venture between PSF and
+Licensee.  This License Agreement does not grant permission to use PSF
+trademarks or trade name in a trademark sense to endorse or promote
+products or services of Licensee, or any third party.
+
+8. By copying, installing or otherwise using Python, Licensee
+agrees to be bound by the terms and conditions of this License
+Agreement.
+```
+
+## libffi MIT notice
+
+From `LICENSE` of libffi v3.4.6 (<https://raw.githubusercontent.com/libffi/libffi/v3.4.6/LICENSE>):
+
+```text
+libffi - Copyright (c) 1996-2024  Anthony Green, Red Hat, Inc and others.
+See source files for details.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+``Software''), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED ``AS IS'', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Microsoft WebView2 SDK (WebView2Loader) BSD-3-Clause notice
+
+From `LICENSE.txt` of `Microsoft.Web.WebView2` `1.0.3800.47` (bundled via `webview2-com-sys` 0.39.1):
+
+```text
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices
+
+From `COPYING` and `PATENTS` of `webmproject/libwebp` (`0c9546f7efc61eac7f79ae115c3f99c91c21c443`)
+and `LICENSE.TXT` and `PATENTS.TXT` of `webmproject/libwebm`
+(`5bf12267eea773a32fcf4949de52b0add158a8d5`), bundled in the prebuilt Windows `edit/` runtimes:
+
+```text
+Copyright (c) 2010, Google Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of Google nor the names of its contributors may
+    be used to endorse or promote products derived from this software
+    without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Additional IP Rights Grant (Patents)
+------------------------------------
+
+"These implementations" means the copyrightable works that implement the WebM
+codecs distributed by Google as part of the WebM Project.
+
+Google hereby grants to you a perpetual, worldwide, non-exclusive, no-charge,
+royalty-free, irrevocable (except as stated in this section) patent license to
+make, have made, use, offer to sell, sell, import, transfer, and otherwise
+run, modify and propagate the contents of these implementations of WebM, where
+such license applies only to those patent claims, both currently owned by
+Google and acquired in the future, licensable by Google that are necessarily
+infringed by these implementations of WebM. This grant does not include claims
+that would be infringed only as a consequence of further modification of these
+implementations. If you or your agent or exclusive licensee institute or order
+or agree to the institution of patent litigation or any other patent
+enforcement activity against any entity (including a cross-claim or
+counterclaim in a lawsuit) alleging that any of these implementations of WebM
+or any code incorporated within any of these implementations of WebM
+constitute direct or contributory patent infringement, or inducement of
+patent infringement, then any patent rights granted to you under this License
+for these implementations of WebM shall terminate as of the date such
+litigation is filed.
 ```
