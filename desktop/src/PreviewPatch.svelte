@@ -10,6 +10,7 @@
   import { claimPatchKeysHint } from './lib/holdMHint';
   import { cropStyle } from './lib/compareRegions';
   import { activeLocale, formatNumber, t, translateTemplate } from './lib/i18n';
+  import { radioGroupKeydown } from './lib/keyboard';
   import { plainError } from './lib/plainError';
   import {
     matchedSteps,
@@ -587,6 +588,12 @@
     picked = pickedOriginal ? null : 'original';
   }
 
+  function selectPreviewOriginal(showOriginal: boolean): void {
+    if (loadingPhoto || failed || slotPlan.length === 0 || (!compare && !endResultReady)) return;
+    dismissHint();
+    picked = showOriginal ? 'original' : null;
+  }
+
   function handlePointerDown(event: PointerEvent): void {
     if (event.button !== 0 || !canDragHandle) return;
     if (stage.width <= 0 || stage.height <= 0 || zoom <= 0) return;
@@ -868,31 +875,50 @@
           </span>
         </button>
         <span class="patch-handle-sep" aria-hidden="true"></span>
-        <button
-          type="button"
-          role="switch"
-          class="patch-toggle-btn"
-          class:on={switchOn}
-          aria-checked={switchOn}
-          disabled={!endResultReady}
+        <div
+          class="patch-view-switch"
+          role="radiogroup"
           aria-label={$t('viewer.patch.toggleAria')}
-          aria-keyshortcuts={painting ? undefined : 'Space'}
-          title={!endResultReady
-            ? patchComputing
-              ? $t('viewer.patch.generatingTitle')
-              : $t('viewer.patch.notReadyTitle')
-            : pickedOriginal
-              ? $t('viewer.patch.showResultPeekTitle')
-              : $t('viewer.patch.showOriginalPeekTitle')}
-          on:click={togglePreviewResult}
         >
-          <span class="patch-switch-track" aria-hidden="true">
-            <span class="patch-switch-thumb"></span>
-          </span>
-          <span class="patch-switch-label">
-            {switchOn ? $t('common.on') : $t('common.off')}
-          </span>
-        </button>
+          <button
+            type="button"
+            role="radio"
+            class="patch-view-btn"
+            class:active={endResultReady ? originalNow : true}
+            aria-checked={endResultReady ? originalNow : true}
+            tabindex={originalNow || !endResultReady ? 0 : -1}
+            disabled={!endResultReady}
+            aria-keyshortcuts={painting ? undefined : 'Space'}
+            title={!endResultReady
+              ? patchComputing
+                ? $t('viewer.patch.generatingTitle')
+                : $t('viewer.patch.notReadyTitle')
+              : $t('viewer.patch.showOriginalPeekTitle')}
+            on:keydown={radioGroupKeydown}
+            on:click={() => selectPreviewOriginal(true)}
+          >
+            {$t('modelExample.original')}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="patch-view-btn"
+            class:active={switchOn}
+            aria-checked={switchOn}
+            tabindex={switchOn ? 0 : -1}
+            disabled={!endResultReady}
+            aria-keyshortcuts={painting ? undefined : 'Space'}
+            title={!endResultReady
+              ? patchComputing
+                ? $t('viewer.patch.generatingTitle')
+                : $t('viewer.patch.notReadyTitle')
+              : $t('viewer.patch.showResultPeekTitle')}
+            on:keydown={radioGroupKeydown}
+            on:click={() => selectPreviewOriginal(false)}
+          >
+            {$t('modelExample.resultFallback')}
+          </button>
+        </div>
         {#if compare && compare.kind !== 'plan'}
           <!-- A suggestion's Preview shows the suggestion; On/Off compares it with the original.
                Two models cannot be said with On/Off, so a model comparison keeps A/B and Use B. -->

@@ -18766,7 +18766,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     // Same square pill, showing the suggestion: no A/B (GUI check 18 Dec, item 5), no Use B or Keep A.
     const pill = screen.getByRole('group', { name: 'Preview square controls' });
     expect(within(pill).queryByRole('group', { name: 'Compare plans' })).toBeNull();
-    expect(within(pill).getByRole('switch', { name: 'Toggle enhanced preview' })).toBeTruthy();
+    expect(within(pill).getByRole('radiogroup', { name: 'Toggle enhanced preview' })).toBeTruthy();
     expect(within(pill).queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(within(pill).queryByRole('button', { name: 'Keep A' })).toBeNull();
     cleanup();
