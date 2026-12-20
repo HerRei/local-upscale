@@ -702,58 +702,68 @@ class Store:
 
     def groups(self) -> list[dict]:
         """Visible runs merged per hardware combination, medians per bucket."""
-        with self.lock:
-            rows = self.db.execute(
-                "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,app_version,label "
-                "FROM submissions WHERE hidden=0 ORDER BY id"
-            ).fetchall()
-        by: dict[str, list] = {}
-        for r in rows:
-            by.setdefault(r[1], []).append(r)
-        # The run closest to the median stands for the group's workload times. The hardware shown
-        # is the most common original label, ties to the earliest, so one spelling variant
-        # cannot rename a group.
-        reps, labels = {}, {}
-        for key, runs in by.items():
-            median_overall = statistics.median(r[2] for r in runs)
-            reps[key] = min(runs, key=lambda r, m=median_overall: (abs(r[2] - m), -r[0]))[0]
-            count, first = {}, {}
-            for r in runs:
-                count[r[7]] = count.get(r[7], 0) + 1
-                first.setdefault(r[7], r[0])
-            labels[key] = first[max(count, key=lambda label: (count[label], -first[label]))]
-        payloads = self._payloads(sorted(set(reps.values()) | set(labels.values())))
-        out = []
-        for key, runs in by.items():
+        for attempt in range(2):
+            with self.lock:
+                rows = self.db.execute(
+                    "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,app_version,label "
+                    "FROM submissions WHERE hidden=0 ORDER BY id"
+                ).fetchall()
+            by: dict[str, list] = {}
+            for r in rows:
+                by.setdefault(r[1], []).append(r)
+            # The run closest to the median stands for the group's workload times. The hardware
+            # shown is the most common original label, ties to the earliest, so one spelling
+            # variant cannot rename a group.
+            reps, labels = {}, {}
+            for key, runs in by.items():
+                median_overall = statistics.median(r[2] for r in runs)
+                reps[key] = min(runs, key=lambda r, m=median_overall: (abs(r[2] - m), -r[0]))[0]
+                count, first = {}, {}
+                for r in runs:
+                    count[r[7]] = count.get(r[7], 0) + 1
+                    first.setdefault(r[7], r[0])
+                labels[key] = first[max(count, key=lambda label: (count[label], -first[label]))]
+            needed = sorted(set(reps.values()) | set(labels.values()))
+            payloads = self._payloads(needed)
+            # A concurrent CLI delete can remove a chosen id between the scan and _payloads().
+            # Retry once to pick up the post-delete rows; if still racing, skip deleted groups.
+            if len(payloads) < len(needed) and attempt == 0:
+                continue
+            out = []
+            for key, runs in by.items():
+                full = payloads.get(reps[key])
+                label_payload = payloads.get(labels[key])
+                if full is None or label_payload is None:
+                    continue
 
-            def med(i, runs=runs):
-                vals = [r[i] for r in runs if r[i] is not None]
-                return round(statistics.median(vals)) if vals else None
+                def med(i, runs=runs):
+                    vals = [r[i] for r in runs if r[i] is not None]
+                    return round(statistics.median(vals)) if vals else None
 
-            overalls = [r[2] for r in runs]
-            full = payloads[reps[key]]
-            # Only what the page and the JSON show; the rest of the payload stays on disk.
-            sub = {
-                "hardware": payloads[labels[key]]["hardware"],
-                "workloads": full["workloads"],
-                "suite_tier": full["suite_tier"],
-                "benchmark_version": full.get("benchmark_version", BENCHMARK_VERSION),
-            }
-            out.append(
-                {
-                    "id": "comm-" + hashlib.sha1(key.encode()).hexdigest()[:12],
-                    "sub": sub,
-                    "app_version": runs[-1][6],
-                    "runs": len(runs),
-                    "overall": med(2),
-                    "cpu": med(3),
-                    "gpu": med(4),
-                    "npu": med(5),
-                    "min": min(overalls),
-                    "max": max(overalls),
+                overalls = [r[2] for r in runs]
+                # Only what the page and the JSON show; the rest of the payload stays on disk.
+                sub = {
+                    "hardware": label_payload["hardware"],
+                    "workloads": full["workloads"],
+                    "suite_tier": full["suite_tier"],
+                    "benchmark_version": full.get("benchmark_version", BENCHMARK_VERSION),
                 }
-            )
-        return out
+                out.append(
+                    {
+                        "id": "comm-" + hashlib.sha1(key.encode()).hexdigest()[:12],
+                        "sub": sub,
+                        "app_version": runs[-1][6],
+                        "runs": len(runs),
+                        "overall": med(2),
+                        "cpu": med(3),
+                        "gpu": med(4),
+                        "npu": med(5),
+                        "min": min(overalls),
+                        "max": max(overalls),
+                    }
+                )
+            return out
+        return []
 
     def data_version(self) -> int:
         """Changes whenever another connection (the owner CLI) commits to the database."""

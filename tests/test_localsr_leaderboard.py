@@ -2407,3 +2407,32 @@ def test_reposting_hidden_run_matches_visible_duplicate_response(served, monkeyp
     assert len(only_reply["entries"]) == 1
     assert only_reply["entries"][0]["hardware"]["cpu"]["name"] == "Hidden CPU"
     assert json.loads(call(base + "/v1/leaderboard")[1])["entries"] == []
+
+
+def test_delete_racing_store_groups_does_not_raise_key_error(served, monkeypatch):
+    app, base = served
+    store = app.store
+    store.add(make("Delete Me CPU", 1.0), 1_790_000_000)
+    store.add(make("Keeper CPU", 1.2), 1_790_000_001)
+    store.add(make("Keeper CPU", 1.4), 1_790_000_002)
+
+    real_payloads = store._payloads
+    raced = {"done": False}
+
+    def racing_payloads(ids):
+        if not raced["done"]:
+            raced["done"] = True
+            # Simulate owner CLI deleting row 1 (sole run) and row 3 (rep of Keeper CPU) mid-scan.
+            store.delete([1, 3])
+        return real_payloads(ids)
+
+    monkeypatch.setattr(store, "_payloads", racing_payloads)
+    app.cache = None
+    status, body, _ = call(base + "/v1/leaderboard")
+    assert status == 200, body
+    names = [e["hardware"]["cpu"]["name"] for e in json.loads(body)["entries"]]
+    assert names == ["Keeper CPU"]
+
+    # Even if payloads vanish on every retry (continuous deletes), never raise KeyError.
+    monkeypatch.setattr(store, "_payloads", lambda _ids: {})
+    assert store.groups() == []
