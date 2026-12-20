@@ -1102,3 +1102,40 @@ def test_l4_bundled_native_and_rust_crate_notices(tmp_path: Path):
     output = tmp_path / "bundle"
     build_source_bundle.build(_bundle_arguments(inventory, output))
     assert (output / "RUST_CRATES_NOTICES.md").read_bytes() == crates_doc.read_bytes()
+
+
+def test_small_licence_report_fixes():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed = " ".join(notices.split())
+
+    # Stale Linux CPU ONNX / ONNX Runtime versions corrected to match locks.
+    linux_cpu_lock = (ROOT / "requirements/locks/linux-x86_64-cpu.txt").read_text(encoding="utf-8")
+    assert "onnx==1.23.2" in linux_cpu_lock
+    assert "onnxruntime==1.31.1" in linux_cpu_lock
+    assert "Linux CPU edition also ships ONNX 1.22.0" not in collapsed
+    assert "ONNX 1.23.2 (Apache-2.0) and ONNX Runtime 1.31.1 (MIT)" in collapsed
+
+    # ROCm torch/torchvision versions noted.
+    rocm_lock = (ROOT / "requirements/locks/linux-x86_64-rocm.txt").read_text(encoding="utf-8")
+    assert "torch==2.13.0+rocm7.2" in rocm_lock
+    assert "torchvision==0.28.0+rocm7.2" in rocm_lock
+    assert "2.13.0+rocm7.2" in collapsed and "0.28.0" in collapsed
+
+    # LibRaw licence is "LGPL-2.1 or CDDL-1.0", never "LGPL-2.1-or-later".
+    raw_section = collapsed.split("**RAW images**", 1)[1].split("**DNG output**", 1)[0]
+    assert "LGPL-2.1-or-later" not in raw_section
+    assert "LGPL-2.1 or CDDL-1.0" in raw_section
+
+    # Docs must not overclaim that the current NVIDIA gate fails closed for every NVIDIA file.
+    policy = json.loads(
+        (ROOT / "packaging/nvidia/redistributables.json").read_text(encoding="utf-8")
+    )
+    assert "Anything NVIDIA-named that is not matched here fails the build" not in policy["summary"]
+    assert "nvidia_name_pattern" in policy["summary"]
+
+    licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
+    nvidia_gate_section = licensing_doc.split("## Release gates", 1)[1].split(
+        "## Withheld packages", 1
+    )[0]
+    assert "nvidia_name_pattern" in nvidia_gate_section
+    assert "Release builds fail closed when:" not in licensing_doc

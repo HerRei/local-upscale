@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Fail when a package contains NVIDIA libraries that may not be redistributed.
+"""Fail when a package contains forbidden or unrecognized matched NVIDIA libraries.
 
-The policy is ``packaging/nvidia/redistributables.json``. Every file whose name
-looks like an NVIDIA CUDA library must match an allowed entry; forbidden or
-unrecognized NVIDIA libraries fail the check.
+The policy is ``packaging/nvidia/redistributables.json``. Explicit ``forbidden``
+entries and any file whose basename matches ``nvidia_name_pattern`` without
+matching an ``allowed`` entry fail the check. Files outside ``nvidia_name_pattern``
+and ``forbidden`` are not classified by this script.
 """
 
 from __future__ import annotations
