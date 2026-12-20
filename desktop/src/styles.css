@@ -7394,20 +7394,24 @@ select {
   border-color: var(--warning);
 }
 .help-tip:hover,
-.help-tip:focus-visible {
+.help-tip:focus-visible,
+.help-tip.pinned {
   background: transparent;
   color: var(--text);
 }
 .help-tip.warning:hover,
-.help-tip.warning:focus-visible {
+.help-tip.warning:focus-visible,
+.help-tip.warning.pinned {
   color: var(--warning-text);
 }
 .help-tip:hover::before,
-.help-tip:focus-visible::before {
+.help-tip:focus-visible::before,
+.help-tip.pinned::before {
   border-color: var(--accent-line);
 }
 .help-tip.warning:hover::before,
-.help-tip.warning:focus-visible::before {
+.help-tip.warning:focus-visible::before,
+.help-tip.warning.pinned::before {
   border-color: var(--warning);
 }
 .help-tip:focus-visible {
@@ -7438,21 +7442,10 @@ select {
 .help-tip-para + .help-tip-para {
   margin-top: var(--space-3);
 }
-.help-tip-text::before {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  top: -8px;
-  height: 8px;
-}
 /* Near the bottom of a scrolling column the text opens upwards instead of being cut off. */
 .help-tip-text.above {
   top: auto;
   bottom: calc(100% + 6px);
-}
-.help-tip-text.above::before {
-  top: auto;
-  bottom: -8px;
 }
 .help-tip-text[hidden] {
   display: none;
