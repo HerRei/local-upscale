@@ -138,9 +138,12 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
 
 ## Withheld packages
 
-- **Intel XPU (Linux)** — Intel's oneAPI runtime license asks the distributor to
-  indemnify Intel. XPU support stays in the source; `ci/tauri-targets.json` lists
-  it under `withheld_targets`.
+- **Intel XPU (Linux)** — Intel XPU's oneAPI runtime (SYCL/DPC++, Level Zero,
+  Unified Runtime and GPU oneMKL libraries) is a separate, much larger set of
+  Intel runtime components than the CPU libraries bundled in PyTorch wheels, and
+  its terms and packaging scope have not been cleared for distribution. XPU
+  support stays in the source; `ci/tauri-targets.json` lists it under
+  `withheld_targets`.
 - **Windows ARM64 (Qualcomm QNN, Labs)** — Qualcomm's QTI AI Stack License (in
   `onnxruntime-qnn`) can be terminated at will, asks the distributor to indemnify
   Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU wheel

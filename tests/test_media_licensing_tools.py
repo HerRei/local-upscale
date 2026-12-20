@@ -890,3 +890,38 @@ def test_fetch_extra_sources_verify_only_rejects_mismatched_bytes_without_downlo
             {"libraw": tmp_path / "missing-rawpy-0.28.0.tar.gz", "gcc-runtime": gcc_path},
             registry,
         )
+
+
+def test_l1_intel_notices_and_xpu_withholding_wording():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed = " ".join(notices.split())
+    # L-1: Intel OpenMP and oneMKL notices must be present with verbatim ISSL text.
+    for snippet in (
+        "libiomp5md.dll",
+        "libiompstubs5md.dll",
+        "Intel End User License Agreement for Developer Tools",
+        "reverse engineered",
+        "torch_cpu",
+        "Intel Simplified Software License (Version October 2022)",
+        "Redistributions must reproduce the above copyright notice and these terms of use",
+        "No reverse engineering, decompilation, or disassembly of the Software is permitted",
+    ):
+        assert snippet in collapsed, f"THIRD_PARTY_NOTICES.md missing L-1 notice text: {snippet!r}"
+
+    # XPU withholding wording must not contradict Windows torch shipping Intel OpenMP/MKL,
+    # and must not claim the owner accepted any risk.
+    targets = json.loads((ROOT / "ci/tauri-targets.json").read_text(encoding="utf-8"))
+    xpu = next(t for t in targets["withheld_targets"] if t["id"] == "linux-x86_64-xpu")
+    assert "conflicts with LGPL relinking" not in xpu["reason"]
+    assert "indemnify Intel" not in xpu["reason"]
+    assert "oneAPI" in xpu["reason"]
+
+    licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
+    xpu_doc = licensing_doc.split("**Intel XPU (Linux)**", 1)[1].split("- **Windows ARM64", 1)[0]
+    assert "indemnify Intel" not in xpu_doc
+    assert "oneAPI" in xpu_doc
+
+    platforms_doc = (ROOT / "docs/platforms.md").read_text(encoding="utf-8")
+    xpu_plat = platforms_doc.split("**Intel XPU on Linux**", 1)[1].split("- **Windows ARM64", 1)[0]
+    assert "indemnify Intel" not in xpu_plat
+    assert "oneAPI" in xpu_plat
