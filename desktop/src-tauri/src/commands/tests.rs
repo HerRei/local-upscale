@@ -12999,6 +12999,174 @@ fn queue_contract_retries_a_failed_job_with_local_options_and_current_source() {
 }
 
 #[test]
+fn retrying_a_failed_edit_requeues_its_failed_chained_upscale() {
+    use edit_batches::{edit_input, edit_state, set_chained_upscale_model};
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = edit_state(directory.path());
+    set_chained_upscale_model(&state);
+    let mut input = edit_input(&["a"]);
+    input.then_upscale = true;
+    input.then_scale = Some(2);
+    start_edit_checked(&state, input).unwrap();
+
+    let (edit_id, child_id, orig_child_request) = {
+        let db = lock(&state.database).unwrap();
+        let jobs = db.queued_job_window(4).unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1].chained_from.as_deref(), Some(jobs[0].id.as_str()));
+        let child_req: Value = serde_json::from_str(&jobs[1].request_json).unwrap();
+        (jobs[0].id.clone(), jobs[1].id.clone(), child_req)
+    };
+
+    // Failing the edit fails its waiting chained upscale with EDIT_FAILED.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(
+            &edit_id,
+            "failed",
+            "",
+            "This photo changed after it was queued.",
+        )
+        .unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        let child = db
+            .jobs_by_id(std::slice::from_ref(&child_id))
+            .unwrap()
+            .remove(&child_id)
+            .unwrap();
+        assert_eq!(child.status, "failed");
+        assert_eq!(child.error, crate::database::EDIT_FAILED);
+    }
+
+    // Retry on the edit must re-queue both the edit and its chained upscale.
+    retry_job_checked(&state, &edit_id, Some(RetryJobOptions::default())).unwrap();
+    let waiting = lock(&state.database).unwrap().queued_job_window(8).unwrap();
+    assert_eq!(
+        waiting.len(),
+        2,
+        "expected retried edit plus chained upscale, got: {:?}",
+        waiting
+            .iter()
+            .map(|job| (&job.id, &job.chained_from))
+            .collect::<Vec<_>>()
+    );
+    let retried_edit = &waiting[0];
+    let retried_child = &waiting[1];
+    assert_eq!(retried_edit.chained_from, None);
+    assert_eq!(
+        retried_child.chained_from.as_deref(),
+        Some(retried_edit.id.as_str())
+    );
+    let edit_req: Value = serde_json::from_str(&retried_edit.request_json).unwrap();
+    let child_req: Value = serde_json::from_str(&retried_child.request_json).unwrap();
+    assert_eq!(child_req["data"]["job_id"], retried_child.id);
+    assert_eq!(
+        child_req["data"]["image_path"],
+        edit_req["data"]["output_path"]
+    );
+    assert_eq!(
+        child_req["data"]["output_scale"],
+        orig_child_request["data"]["output_scale"]
+    );
+    assert_eq!(
+        child_req["data"]["model_path"],
+        orig_child_request["data"]["model_path"]
+    );
+    assert_ne!(
+        child_req["data"]["output_path"],
+        edit_req["data"]["output_path"]
+    );
+
+    // Completing the retried edit lets the retried chained upscale pass verification.
+    let edit_output = edit_req["data"]["output_path"].as_str().unwrap();
+    fs::write(edit_output, b"edited png").unwrap();
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&retried_edit.id, "completed", edit_output, "")
+        .unwrap();
+    assert!(check_pending_job(&state, retried_child).is_ok());
+}
+
+#[test]
+fn retrying_a_failed_edit_does_not_duplicate_a_waiting_child_or_revive_a_cancelled_one() {
+    use edit_batches::{edit_input, edit_state, set_chained_upscale_model};
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = edit_state(directory.path());
+    set_chained_upscale_model(&state);
+    let mut input = edit_input(&["a"]);
+    input.then_upscale = true;
+    input.then_scale = Some(2);
+    start_edit_checked(&state, input).unwrap();
+    let (edit_id, child_id) = {
+        let db = lock(&state.database).unwrap();
+        let jobs = db.queued_job_window(4).unwrap();
+        (jobs[0].id.clone(), jobs[1].id.clone())
+    };
+    // User cancels the chained upscale before the edit fails: retrying the edit must not revive it.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&child_id, "cancelled", "", "Stopped before it started.")
+        .unwrap();
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&edit_id, "failed", "", "edit failed")
+        .unwrap();
+    retry_job_checked(&state, &edit_id, Some(RetryJobOptions::default())).unwrap();
+    let waiting = lock(&state.database).unwrap().queued_job_window(8).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].chained_from, None);
+
+    // If a child is still waiting for the parent edit, retrying does not create a duplicate child.
+    let _ = cancel_jobs_checked(&state, false);
+    let mut input_b = edit_input(&["b"]);
+    input_b.then_upscale = true;
+    input_b.then_scale = Some(2);
+    start_edit_checked(&state, input_b).unwrap();
+    let (edit_b, child_b, child_b_req) = {
+        let db = lock(&state.database).unwrap();
+        let jobs = db.queued_job_window(4).unwrap();
+        (
+            jobs[0].id.clone(),
+            jobs[1].id.clone(),
+            jobs[1].request_json.clone(),
+        )
+    };
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&edit_b, "failed", "", "edit failed")
+        .unwrap();
+    // Simulate a child still waiting alongside the failed parent.
+    lock(&state.database)
+        .unwrap()
+        .admit_jobs(|_| {
+            Ok(vec![crate::database::NewJob {
+                id: format!("{child_b}-still-waiting"),
+                media_id: "b".into(),
+                request_json: child_b_req,
+                ui_json: String::new(),
+                chained_from: Some(edit_b.clone()),
+            }])
+        })
+        .unwrap();
+    retry_job_checked(&state, &edit_b, Some(RetryJobOptions::default())).unwrap();
+    let waiting_b: Vec<_> = lock(&state.database)
+        .unwrap()
+        .queued_job_window(8)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.chained_from.is_some())
+        .collect();
+    assert_eq!(
+        waiting_b.len(),
+        1,
+        "a still-waiting child must not be duplicated"
+    );
+}
+
+#[test]
 fn c27_a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
     let (directory, state) = estimate_state();
     let photo = directory

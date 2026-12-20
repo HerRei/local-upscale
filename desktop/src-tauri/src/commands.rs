@@ -5348,14 +5348,21 @@ fn retry_job_checked(
         .is_none()
         .then(|| resolve_device(state, "cpu"))
         .transpose()?;
-    let source = lock(&state.database)?
-        .job_for_cpu_retry(job_id)?
-        .ok_or_else(|| {
+    let (source, failed_children) = {
+        let db = lock(&state.database)?;
+        let source = db.job_for_cpu_retry(job_id)?.ok_or_else(|| {
             AppError::coded(
                 "errors.host.failedJobNotFound",
                 "The failed job could not be found.",
             )
         })?;
+        let children = if source.status == "failed" {
+            db.failed_chained_children(job_id)?
+        } else {
+            Vec::new()
+        };
+        (source, children)
+    };
     if source.status != "failed" {
         return Err(AppError::Validation(
             if cpu_device.is_some() {
@@ -5378,6 +5385,25 @@ fn retry_job_checked(
     // only active model-file or model-directory grants can authorize a new job.
     for path in request_model_paths(&request) {
         state.grants.check_model_path(&path)?;
+    }
+    let mut checked_children = Vec::with_capacity(failed_children.len());
+    for child in failed_children {
+        if child.media_id != source.media_id {
+            return Err(AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()));
+        }
+        let mut child_request: Value = serde_json::from_str(&child.request_json)?;
+        if child_request["type"].as_str() != Some("job_request") {
+            return Err(AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()));
+        }
+        if let Some(reason) = retired_faces_refusal(&child_request) {
+            return Err(AppError::Validation(reason.into()));
+        }
+        relocate_portable_request_paths(state, &mut child_request);
+        check_retry_checkpoint_consent(state, &child_request)?;
+        for path in request_model_paths(&child_request) {
+            state.grants.check_model_path(&path)?;
+        }
+        checked_children.push((child, child_request));
     }
     let database = lock(&state.database)?;
     let request_type = request["type"].as_str().unwrap_or("");
@@ -5427,32 +5453,32 @@ fn retry_job_checked(
         ));
     }
     let output_path = Path::new(&original_output);
-    let output_parent = output_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| AppError::Validation("The failed job has no output folder.".into()))?;
-    if !crate::grants::is_local_volume(output_path) {
-        return Err(AppError::Validation(QUEUED_PATH_NOT_ALLOWED.into()));
-    }
-    let directory = crate::verified_dir::VerifiedDirHandle::open_existing(output_parent)
-        .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
-    if !is_section_output(state, &request, directory.identity()) {
-        if let Err(error) = state.grants.check_output_folder(output_parent) {
-            // Retry is a new admission. Beside authorizes only this accepted media's
-            // parent and only while Beside is selected.
-            if lock(&state.settings)?.output_location != Some(crate::types::OutputLocation::Beside)
-                || state
-                    .grants
-                    .beside_output_parent(Path::new(&media.path), media.image_sequence)?
-                    != output_parent
-            {
-                return Err(error);
-            }
-            destinations::check_beside_folder(output_parent)
-                .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
+    let dir_identity = verify_retry_output_directory(state, &request, &media, output_path)?;
+    request["data"]["expected_output_dir_identity"] = serde_json::to_value(dir_identity)?;
+    let mut prepared_children = Vec::with_capacity(checked_children.len());
+    for (child, mut child_request) in checked_children {
+        let child_from_launch =
+            serde_json::from_str::<ResultUi>(&child.ui_json).is_ok_and(|ui| ui.launch_folder);
+        if child_from_launch {
+            return Err(AppError::Validation(
+                "This job saved its result in the folder a plugin asked for, which is used only once. Start the photo again, from the plugin or in LocalSR.".into(),
+            ));
         }
+        let child_original_output = child_request["data"]["output_path"]
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| AppError::Validation("The failed job has no output path.".into()))?
+            .to_owned();
+        let child_output_path = PathBuf::from(&child_original_output);
+        let child_dir_identity =
+            verify_retry_output_directory(state, &child_request, &media, &child_output_path)?;
+        child_request["data"]["expected_output_dir_identity"] =
+            serde_json::to_value(child_dir_identity)?;
+        if let Some(fields) = child_request["data"].as_object_mut() {
+            fields.remove("expected_source_file_identity");
+        }
+        prepared_children.push((child, child_request, child_output_path));
     }
-    request["data"]["expected_output_dir_identity"] = serde_json::to_value(directory.identity())?;
     if let Some(options) = options {
         apply_retry_options(
             &mut request,
@@ -5473,18 +5499,70 @@ fn retry_job_checked(
             request["data"]["neural_engine"] = Value::Bool(false);
         }
         request["data"][output_key] = Value::String(retry_output.to_string_lossy().into_owned());
-        Ok(vec![NewJob {
+        let mut jobs = Vec::with_capacity(1 + prepared_children.len());
+        jobs.push(NewJob {
             id: new_job_id.clone(),
             media_id: media_id.clone(),
             request_json: serde_json::to_string(&request)?,
             ui_json: ui_json.clone(),
             chained_from: source.chained_from,
-        }])
+        });
+        for (child, mut child_request, child_output_path) in prepared_children {
+            let new_child_id = Uuid::new_v4().to_string();
+            let child_retry_output = reserve_retry_output(&child_output_path, reserved);
+            child_request["data"]["job_id"] = Value::String(new_child_id.clone());
+            child_request["data"]["image_path"] =
+                Value::String(retry_output.to_string_lossy().into_owned());
+            child_request["data"]["output_path"] =
+                Value::String(child_retry_output.to_string_lossy().into_owned());
+            jobs.push(NewJob {
+                id: new_child_id,
+                media_id: child.media_id,
+                request_json: serde_json::to_string(&child_request)?,
+                ui_json: child.ui_json,
+                chained_from: Some(new_job_id.clone()),
+            });
+        }
+        Ok(jobs)
     })?;
     drop(database);
     hold_queued_models(state, &queued);
     crate::stay_awake::sync(state);
     Ok(())
+}
+
+fn verify_retry_output_directory(
+    state: &AppState,
+    request: &Value,
+    media: &crate::types::MediaItem,
+    output_path: &Path,
+) -> AppResult<crate::verified_dir::FileIdentity> {
+    let output_parent = output_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| AppError::Validation("The failed job has no output folder.".into()))?;
+    if !crate::grants::is_local_volume(output_path) {
+        return Err(AppError::Validation(QUEUED_PATH_NOT_ALLOWED.into()));
+    }
+    let directory = crate::verified_dir::VerifiedDirHandle::open_existing(output_parent)
+        .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
+    if !is_section_output(state, request, directory.identity()) {
+        if let Err(error) = state.grants.check_output_folder(output_parent) {
+            // Retry is a new admission. Beside authorizes only this accepted media's
+            // parent and only while Beside is selected.
+            if lock(&state.settings)?.output_location != Some(crate::types::OutputLocation::Beside)
+                || state
+                    .grants
+                    .beside_output_parent(Path::new(&media.path), media.image_sequence)?
+                    != output_parent
+            {
+                return Err(error);
+            }
+            destinations::check_beside_folder(output_parent)
+                .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
+        }
+    }
+    Ok(directory.identity())
 }
 
 fn apply_retry_options(
