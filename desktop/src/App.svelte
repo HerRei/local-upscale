@@ -8248,6 +8248,8 @@
   $: footPreviewTitle = footPreviewTitleFor({
     anyPreviewOn,
     patchOn,
+    sectionOn,
+    sectionState,
     bothPreviewsOffered,
     patchJobBusy,
     otherJobBusy,
@@ -8285,7 +8287,7 @@
   async function clickFootPreview(): Promise<void> {
     if (anyPreviewOn) {
       if (patchOn) closePatch();
-      if (sectionOn) sectionOn = false;
+      if (sectionOn) previewPane?.toggleSection();
       previewMenuOpen = false;
       return;
     }
@@ -10815,6 +10817,8 @@
     cancelPreparation,
     cancelAllDownloads,
     clickFootPreview,
+    startSection,
+    stopSection,
     openSquarePreview,
     openSectionPreview,
     startScope,
@@ -11183,6 +11187,8 @@
     cancellingDownloads: $cancellingDownloads,
     squareOffered,
     sectionOffer,
+    sectionOn,
+    sectionState,
     anyPreviewOn,
     bothPreviewsOffered,
     footPreviewDisabled,
@@ -11558,8 +11564,6 @@
           sectionBlocked={otherJobBusy}
           {sectionState}
           sectionClip={sectionOpenClip}
-          onSectionRun={() => void startSection()}
-          onSectionStop={() => void stopSection()}
           sectionEmpty={hasNothingToRun}
           sectionShown={sectionOn}
           setSectionShown={(shown) => {

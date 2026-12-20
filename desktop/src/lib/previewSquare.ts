@@ -1,5 +1,6 @@
 import * as api from './api';
 import { suggestedEntries } from './autopilot';
+import { backendDetail } from './backendText';
 import { formatBytes } from './format';
 import { translate, type MessageKey, type Translator } from './i18n';
 import { findDownloadModel, modelDisplayName } from './modelNames';
@@ -24,6 +25,8 @@ import type {
   TaskKind,
   UiSettings,
 } from './types';
+
+import type { SectionPhase } from './videoSection';
 
 export type PatchSlot = 'a' | 'b';
 export type SuggestionPick = {
@@ -655,6 +658,8 @@ export function footPreviewTitleFor(
   input: {
     anyPreviewOn: boolean;
     patchOn: boolean;
+    sectionOn: boolean;
+    sectionState: SectionPhase;
     bothPreviewsOffered: boolean;
     patchJobBusy: boolean;
     otherJobBusy: boolean;
@@ -669,6 +674,12 @@ export function footPreviewTitleFor(
   },
   tr: Translator = translate,
 ): string {
+  if (input.sectionOn) {
+    if (input.sectionState.kind === 'empty') return backendDetail(input.sectionState.reason, tr);
+    if (input.sectionState.kind === 'done' && !input.sectionState.stale)
+      return tr('viewer.section.closeTitle');
+    return '';
+  }
   return input.anyPreviewOn
     ? input.patchOn
       ? tr('viewer.patch.closeSquareTitle')

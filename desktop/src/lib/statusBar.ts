@@ -1,6 +1,8 @@
 import type { ActionError } from './actionError';
 import type { DownloadLine } from './downloadSummary';
-import type { etaView } from './eta-display';
+import { formatEta, type etaView } from './eta-display';
+import type { Translator } from './i18n';
+import type { SectionPhase } from './videoSection';
 import type { PendingDownloads } from './plan';
 import type { TrashErrorState } from './trashOutputs';
 import type { Estimate, MediaItem, ModelDownloadStatus, RuntimeStatus, UiSettings } from './types';
@@ -86,6 +88,8 @@ export interface StatusBarView {
   cancellingDownloads: boolean;
   squareOffered: boolean;
   sectionOffer: boolean;
+  sectionOn: boolean;
+  sectionState: SectionPhase;
   anyPreviewOn: boolean;
   bothPreviewsOffered: boolean;
   footPreviewDisabled: boolean;
@@ -140,6 +144,8 @@ export interface StatusBarActions {
   cancelPreparation: () => Promise<void>;
   cancelAllDownloads: () => Promise<void>;
   clickFootPreview: () => Promise<void>;
+  startSection: () => Promise<void>;
+  stopSection: () => Promise<void>;
   openSquarePreview: () => Promise<void>;
   openSectionPreview: () => Promise<void>;
   startScope: (batch: boolean) => Promise<void>;
@@ -147,4 +153,37 @@ export interface StatusBarActions {
   prepareAndStart: () => Promise<void>;
   armStartAfterDownload: () => Promise<void>;
   start: () => Promise<boolean>;
+}
+
+/** The section command takes the place of the preview toggle while the range is open. */
+export function sectionActionFor(phase: SectionPhase, tr: Translator) {
+  switch (phase.kind) {
+    case 'ready': {
+      const eta = formatEta(phase.seconds ?? 0);
+      return {
+        action: 'start' as const,
+        label: phase.download
+          ? tr('viewer.section.downloadThenPreview', { size: phase.download })
+          : eta
+            ? tr('viewer.section.previewEta', { eta })
+            : tr('statusBar.preview'),
+      };
+    }
+    case 'running':
+      return { action: 'stop' as const, label: tr('common.stop') };
+    case 'done': {
+      if (!phase.stale) return { action: 'close' as const, label: tr('viewer.section.closeAria') };
+      const eta = formatEta(phase.seconds ?? 0);
+      return {
+        action: 'start' as const,
+        label: eta
+          ? tr('viewer.section.previewAgainEta', { eta })
+          : tr('viewer.section.previewAgain'),
+      };
+    }
+    case 'failed':
+      return { action: 'start' as const, label: tr('common.tryAgain') };
+    case 'empty':
+      return { action: null, label: tr('statusBar.preview') };
+  }
 }

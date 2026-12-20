@@ -220,6 +220,8 @@ describe('Lane D i18n extraction (Viewer, Compare, Painting, Find, and Media Que
       footPreviewTitleFor({
         anyPreviewOn: true,
         patchOn: true,
+        sectionOn: false,
+        sectionState: { kind: 'ready', seconds: null },
         bothPreviewsOffered: false,
         patchJobBusy: false,
         otherJobBusy: false,

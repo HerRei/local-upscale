@@ -245,6 +245,7 @@
           {@const time = section[handle]}
           <span
             class="section-handle"
+            class:end={handle === 'end'}
             class:dragging={dragging === handle}
             role="slider"
             tabindex="0"
