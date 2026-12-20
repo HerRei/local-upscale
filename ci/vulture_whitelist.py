@@ -14,6 +14,8 @@ completed_frames
 completed_tiles
 cpu_score
 cv_percent
+detail_completed  # ProgressUpdate field serialized by asdict() and read by the desktop frontend
+detail_total  # ProgressUpdate field serialized by asdict() and read by the desktop frontend
 end_to_end_fps
 engine_kind
 engine_version
