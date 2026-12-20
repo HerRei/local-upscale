@@ -45,7 +45,12 @@ pub struct VerifiedDirHandle {
 impl VerifiedDirHandle {
     /// Open an existing local directory without following symlinks or reparse points.
     pub fn open_existing(path: &Path) -> io::Result<Self> {
-        walk_dir(path, false, 0o755)
+        walk_dir(path, false, 0o755, false)
+    }
+
+    /// Open an existing directory with the listing access needed by `sweep_children`.
+    pub fn open_existing_for_sweep(path: &Path) -> io::Result<Self> {
+        walk_dir(path, false, 0o755, true)
     }
 
     /// Open or create a local directory component-by-component without following symlinks or
@@ -53,12 +58,12 @@ impl VerifiedDirHandle {
     /// any missing descendants.
     #[cfg(all(test, unix))]
     pub fn open_or_create(path: &Path) -> io::Result<Self> {
-        walk_dir(path, true, 0o755)
+        walk_dir(path, true, 0o755, false)
     }
 
     /// Open or create a private (`0o700` on Unix) directory without following links.
     pub fn open_or_create_private(path: &Path) -> io::Result<Self> {
-        walk_dir(path, true, 0o700)
+        walk_dir(path, true, 0o700, false)
     }
 
     /// Walk the longest existing non-symlink prefix of `path` without creating any directories,
@@ -752,7 +757,8 @@ impl VerifiedDirHandle {
     }
 
     /// Remove direct children that are not kept, using this directory for both listing and
-    /// removal. Descendants are opened without following links.
+    /// removal. Open the directory with `open_existing_for_sweep`. Descendants are opened
+    /// without following links.
     pub fn sweep_children(&self, keep: &dyn Fn(&std::ffi::OsStr) -> bool) -> io::Result<()> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
@@ -760,7 +766,7 @@ impl VerifiedDirHandle {
         }
         #[cfg(windows)]
         {
-            win::sweep_children(&self.dir_handle, keep)
+            win::sweep_relative_dir_handle(&self.dir_handle, keep)
         }
         #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
         {
@@ -1039,7 +1045,12 @@ fn unix_identity_of_fd(fd: libc::c_int) -> io::Result<FileIdentity> {
     })
 }
 
-fn walk_dir(raw_path: &Path, create_missing: bool, mode: u32) -> io::Result<VerifiedDirHandle> {
+fn walk_dir(
+    raw_path: &Path,
+    create_missing: bool,
+    mode: u32,
+    _list_final: bool,
+) -> io::Result<VerifiedDirHandle> {
     if !raw_path.is_absolute() || !grants::is_local_volume(raw_path) {
         return Err(Error::new(
             ErrorKind::InvalidInput,
@@ -1147,7 +1158,7 @@ fn walk_dir(raw_path: &Path, create_missing: bool, mode: u32) -> io::Result<Veri
     #[cfg(windows)]
     {
         let _ = mode;
-        win::windows_walk_dir(&path, create_missing)
+        win::windows_walk_dir(&path, create_missing, _list_final)
     }
 
     #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
@@ -1742,16 +1753,10 @@ mod win {
         Ok((file, id, meta))
     }
 
-    pub(super) fn sweep_children(dir: &File, keep: &dyn Fn(&OsStr) -> bool) -> io::Result<()> {
-        let directory = reopen_handle(
-            dir,
-            FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
-            FILE_FLAG_BACKUP_SEMANTICS,
-        )?;
-        sweep_relative_dir_handle(&directory, keep)
-    }
-
-    fn sweep_relative_dir_handle(dir: &File, keep: &dyn Fn(&OsStr) -> bool) -> io::Result<()> {
+    pub(super) fn sweep_relative_dir_handle(
+        dir: &File,
+        keep: &dyn Fn(&OsStr) -> bool,
+    ) -> io::Result<()> {
         use std::os::windows::ffi::OsStringExt;
 
         let mut child_names: Vec<Vec<u16>> = Vec::new();
@@ -1870,10 +1875,12 @@ mod win {
     pub(super) fn windows_walk_dir(
         path: &Path,
         create_missing: bool,
+        list_final: bool,
     ) -> io::Result<VerifiedDirHandle> {
         let mut built = PathBuf::new();
         let mut last_handle: Option<(File, FileIdentity)> = None;
-        for component in path.components() {
+        let mut components = path.components().peekable();
+        while let Some(component) = components.next() {
             match component {
                 Component::Prefix(prefix) => {
                     built.push(prefix.as_os_str());
@@ -1894,7 +1901,12 @@ mod win {
                         Error::new(ErrorKind::InvalidInput, "directory path has no root")
                     })?;
                     let wide: Vec<u16> = part.encode_wide().collect();
-                    let access = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+                    let mut access = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+                    // Request listing access on the pinned sweep root at the initial open.
+                    // ReOpenFile on the traversal-only directory handle can fail on Windows.
+                    if list_final && components.peek().is_none() {
+                        access |= FILE_LIST_DIRECTORY;
+                    }
                     let child = match nt_open_relative_dir_wide(parent, &wide, access, FILE_OPEN) {
                         Ok(dir) => dir,
                         Err(STATUS_OBJECT_NAME_NOT_FOUND) if create_missing => {
