@@ -36,6 +36,7 @@
     slotElapsedTime,
     visibleSlots,
     type CompareItem,
+    type CompareViewState,
   } from './lib/compareOutputs';
   import { alignedFraming } from './lib/results';
   import { formatMediaTime } from './lib/video-sync';
@@ -46,6 +47,7 @@
     panBounds,
     pointerCenteredPan,
     unscroll,
+    zoomLimits,
   } from './lib/viewport';
 
   export let items: CompareItem[];
@@ -81,17 +83,20 @@
   export let toggleMedia: (() => void) | undefined = undefined;
   export let photoFocus = false;
   export let onExitPhotoFocus: (() => void) | undefined = undefined;
+  export let savedState: CompareViewState | null = null;
+  export let onSaveState: ((state: CompareViewState) => void) | undefined = undefined;
 
   const BAR = 26;
   let well: HTMLDivElement | undefined;
   let canvasWidth = 1;
   let canvasHeight = 1;
-  let zoom = 1;
-  let panX = 0;
-  let panY = 0;
+  let zoom = savedState?.zoom ?? 1;
+  let panX = savedState?.panX ?? 0;
+  let panY = savedState?.panY ?? 0;
   let minZoom = 1;
   let maxZoom = 8;
-  let compare = 50;
+  let actualPixelZoom = 1;
+  let compare = savedState?.compare ?? 50;
   let dragging = false;
   let draggingLine = false;
   let dragStartX = 0;
@@ -143,11 +148,11 @@
   let preparedItemSet = '';
   let sync: SingleVideoCompareSync | undefined;
   let playing = false;
-  let currentTime = 0;
-  let desiredTime = 0;
+  let currentTime = savedState?.desiredTime ?? 0;
+  let desiredTime = savedState?.desiredTime ?? 0;
   let wantedPlayback = false;
   let duration = 0;
-  let playbackRate = 1;
+  let playbackRate = savedState?.playbackRate ?? 1;
   // Frames of the clock's span and the one shown; an unfinished side can end the span early.
   let frames = 0;
   let frame = 0;
@@ -156,7 +161,7 @@
    * The side whose sound plays: a slot's key, or 'off'. Slot 1 at first; from then on the
    * choice belongs to that result and stays with it when the slots are swapped.
    */
-  let audioChoice = '';
+  let audioChoice = savedState?.audioChoice ?? '';
   let preparationKey = '';
   let lastMediaKey = '';
   let preparationRevision = 0;
@@ -882,7 +887,21 @@
     );
   }
 
+  function snapshotViewState(): CompareViewState {
+    return {
+      zoom,
+      panX,
+      panY,
+      compare,
+      hiddenKeys: [...hiddenKeys],
+      desiredTime: sync && sync.duration > 0 ? sync.time : desiredTime,
+      playbackRate,
+      audioChoice,
+    };
+  }
+
   onDestroy(() => {
+    onSaveState?.(snapshotViewState());
     destroyed = true;
     clearTimeout(detailsTimer);
     stopSeekRepaint();
@@ -901,7 +920,7 @@
       .catch(() => {});
   });
 
-  let hiddenKeys = new Set<string>();
+  let hiddenKeys = new Set<string>(savedState?.hiddenKeys ?? []);
   let holdingOriginal = false;
   let localDetailsFolded =
     typeof window !== 'undefined' && window.innerHeight > 0 && window.innerHeight < 720;
@@ -1012,6 +1031,20 @@
     return isVideo ? slotFrameSize(videoSlots[index], fallback) : fallback;
   }
   $: fitted = fitSize(cell, mainSize, shownLayout === 'boxes' ? 12 : 56);
+  $: {
+    const limits = zoomLimits(mainSize, fitted);
+    minZoom = limits.min;
+    maxZoom = Math.max(8, limits.max);
+    actualPixelZoom = Math.max(minZoom, Math.min(maxZoom, limits.actual));
+  }
+  export function fitView(): void {
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+  }
+  export function actualSize(): void {
+    setZoom(actualPixelZoom);
+  }
   // Pan uses the first item's fitted coordinate system; each box clamps its own view.
   $: bounds =
     shownLayout === 'boxes'
@@ -1460,9 +1493,11 @@
           {zoom}
           {minZoom}
           {maxZoom}
+          {actualPixelZoom}
           onZoomOut={() => setZoom(zoom / 1.25)}
           onZoomIn={() => setZoom(zoom * 1.25)}
-          onFit={() => setZoom(1)}
+          onFit={fitView}
+          onActualSize={actualSize}
           {viewerBackground}
           {setViewerBackground}
         />
@@ -1577,7 +1612,7 @@
                     '.compare-slot .slot-remove:not(:disabled)',
                   ) ||
                   document.querySelector<HTMLElement>(
-                    '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .main-area .pane-tabs [role="tab"]:not(:disabled)',
+                    '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .compare-pane .button.done:not(:disabled), .preview-pane button:not(:disabled)',
                   )
                 )?.focus();
               }}
@@ -1895,9 +1930,11 @@
           {zoom}
           {minZoom}
           {maxZoom}
+          {actualPixelZoom}
           onZoomOut={() => setZoom(zoom / 1.25)}
           onZoomIn={() => setZoom(zoom * 1.25)}
-          onFit={() => setZoom(1)}
+          onFit={fitView}
+          onActualSize={actualSize}
           {viewerBackground}
           {setViewerBackground}
         />
@@ -1969,9 +2006,11 @@
           {zoom}
           {minZoom}
           {maxZoom}
+          {actualPixelZoom}
           onZoomOut={() => setZoom(zoom / 1.25)}
           onZoomIn={() => setZoom(zoom * 1.25)}
-          onFit={() => setZoom(1)}
+          onFit={fitView}
+          onActualSize={actualSize}
           {viewerBackground}
           {setViewerBackground}
           stopEvents={false}

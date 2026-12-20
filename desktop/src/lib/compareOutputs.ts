@@ -271,6 +271,17 @@ export function boxColumns(
   }
   return stageWidth / Math.max(1, stageHeight) >= 2.6 ? count : 2;
 }
+export interface CompareViewState {
+  zoom: number;
+  panX: number;
+  panY: number;
+  compare: number;
+  hiddenKeys: string[];
+  desiredTime: number;
+  playbackRate: number;
+  audioChoice: string;
+}
+
 export interface CompareItem {
   key: string;
   media_kind?: string;

@@ -100,6 +100,7 @@
     toggleSlotOutcome,
     swapSlots,
     type CompareItem,
+    type CompareViewState,
   } from './lib/compareOutputs';
   import { keptTilesText, unfinishedMark } from './lib/unfinished';
   import {
@@ -531,13 +532,25 @@
   $: if (mainTab !== lastMainTab) {
     if (mainTab === 'compare') {
       compareMediaHidden = windowWidth > 0 && windowWidth < 1100 && comparePicks.length >= 3;
+      compareLeftNote = '';
+      compareEnteredWithPair = comparePicks.length >= 2;
     } else {
       compareMediaHidden = false;
+      compareEnteredWithPair = false;
     }
+    if (api.isTauri()) void api.setCompareMenuMode?.(mainTab === 'compare').catch(() => {});
     lastMainTab = mainTab;
+  }
+  $: if (mainTab === 'compare' && comparePicks.length >= 2 && !compareEnteredWithPair) {
+    compareEnteredWithPair = true;
   }
   $: if (compactLayout && page !== 'preview' && photoFocus) photoFocus = false;
   let mediaQueue: MediaQueue | undefined;
+  let comparePane: ComparePane | undefined;
+  let compareViewState: CompareViewState | null = null;
+  let compareEnteredWithPair = false;
+  let compareLeftNote = '';
+  let compareLeftNoteTimer: ReturnType<typeof setTimeout> | undefined;
   let compareLayout: 'slider' | 'boxes' = 'slider';
   let comparePicks: ComparePick[] = [];
   let bulkHistories: MediaResults[] = [];
@@ -628,28 +641,44 @@
       };
     }),
   );
-  let mainTabs: HTMLElement | undefined;
   // The update notice docks over the bottom of the stage; what sits there moves up by this.
 
-  async function switchMainTab(next: 'preview' | 'compare', focusTab = false): Promise<void> {
-    if (next === 'compare' && comparePicks.length < 2) return;
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const shouldRestoreFocus = focusTab || Boolean(active && mainTabs?.contains(active));
-    mainTab = next;
-    if (shouldRestoreFocus) {
-      await tick();
-      mainTabs
-        ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-        [next === 'preview' ? 0 : 1]?.focus();
+  function showCompareLeftNote(text: string): void {
+    compareLeftNote = text;
+    if (compareLeftNoteTimer) clearTimeout(compareLeftNoteTimer);
+    compareLeftNoteTimer = setTimeout(() => {
+      compareLeftNote = '';
+      compareLeftNoteTimer = undefined;
+    }, 5000);
+  }
+
+  function enterCompare(selectFirstPick = true): void {
+    compareLeftNote = '';
+    compareEnteredWithPair = comparePicks.length >= 2;
+    mainTab = 'compare';
+    page = 'preview';
+    if (selectFirstPick && comparePicks.length > 0) {
+      const first = comparePicks[0].media_id;
+      if (selectedMedia?.id !== first) void selectQueueMedia(first, false);
     }
   }
 
-  async function mainTabKey(event: KeyboardEvent): Promise<void> {
-    const next = tabFromKey(event.key, mainTab === 'preview' ? 0 : 1, 2);
-    if (next === null) return;
-    if (next === 1 && comparePicks.length < 2) return;
-    event.preventDefault();
-    await switchMainTab(next === 0 ? 'preview' : 'compare', true);
+  async function leaveCompare(restoreFocus = false, note = ''): Promise<void> {
+    if (mainTab !== 'compare') return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadCompareFocus = Boolean(active?.closest?.('.compare-pane'));
+    mainTab = 'preview';
+    if (note) showCompareLeftNote(note);
+    if (restoreFocus || hadCompareFocus) {
+      await tick();
+      const current = document.activeElement;
+      if (!current || current === document.body) {
+        (
+          document.querySelector<HTMLElement>('.preview-pane button:not(:disabled)') ??
+          document.querySelector<HTMLElement>('.preview-pane .canvas-well')
+        )?.focus();
+      }
+    }
   }
 
   function exitPhotoFocus(): void {
@@ -735,14 +764,15 @@
         page = 'preview';
         await tick();
       }
-      const previewTab = mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)');
-      if (previewTab) {
-        previewTab.focus();
-        return true;
-      }
-      const fallback = document.querySelector<HTMLElement>('.main-area button:not(:disabled)');
-      if (fallback) {
-        fallback.focus();
+      const target =
+        mainTab === 'compare'
+          ? (document.querySelector<HTMLElement>('.compare-pane button.done:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.compare-pane button:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.compare-pane .compare-well'))
+          : (document.querySelector<HTMLElement>('.preview-pane button:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.main-area button:not(:disabled)'));
+      if (target) {
+        target.focus();
         return true;
       }
       return false;
@@ -873,21 +903,9 @@
           ),
       ),
     );
-  // Compare is open only while there is something to compare; keep focus on Preview when Compare closes.
-  $: if (mainTab === 'compare' && comparePicks.length < 2) {
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const hadCompareFocus = Boolean(
-      active && (mainTabs?.contains(active) || active.closest?.('.compare-pane')),
-    );
-    mainTab = 'preview';
-    if (hadCompareFocus) {
-      void tick().then(() => {
-        const current = document.activeElement;
-        if (!current || current === document.body) {
-          mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
-        }
-      });
-    }
+  // When an active Compare session drops below two picks, leave Compare with a short note.
+  $: if (mainTab === 'compare' && compareEnteredWithPair && comparePicks.length < 2) {
+    void leaveCompare(false, $t('compare.leftFewerThanTwo'));
   }
   function toggleComparePick(pick: ComparePick): void {
     const outcome = toggleSlotOutcome(comparePicks, pick, snapshot.media, $t);
@@ -901,20 +919,9 @@
   function setComparePicks(picks: ComparePick[]): void {
     comparePickNote = '';
     if (picks.length >= 3 && comparePicks.length < 3) compareLayout = 'boxes';
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const compareTabFocused = Boolean(
-      picks.length < 2 &&
-      active &&
-      mainTabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1] === active,
-    );
     comparePicks = picks;
     compareRevision++;
     void sendComparePicks();
-    if (compareTabFocused) {
-      void tick().then(() => {
-        mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
-      });
-    }
   }
   function retryComparePicks(): void {
     compareRequestError = '';
@@ -6915,7 +6922,6 @@
     await refresh();
     if (selecting?.id === id) selecting = undefined;
     ensureTaskMatchesSelection();
-    if (restoreLive) mainTab = 'preview';
     page = 'preview';
   }
 
@@ -7115,7 +7121,6 @@
     }
     if (filePaths.length || addedFromFolders) {
       if (!duringRun && !runBusy) {
-        mainTab = 'preview';
         page = 'preview';
       }
       await refresh();
@@ -7141,7 +7146,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7214,7 +7218,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7272,7 +7275,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7294,7 +7296,6 @@
       reportError($t('app.error.openSequence'), error);
       return;
     }
-    mainTab = 'preview';
     page = 'preview';
     await refresh();
     ensureTaskMatchesSelection();
@@ -7873,9 +7874,9 @@
     Boolean(snapshot.runtime.active_job_id) ||
     startingJob ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
-  // A job that starts or waits, a task without the preview, painting and the Compare tab end
-  // it. It does not come back when the job is done.
-  $: if (patchOn && (patchJobBusy || !patchAvailable || paintingRepair || mainTab === 'compare')) {
+  // A job that starts or waits, a task without the preview, or painting ends it.
+  // Opening Compare keeps the square state so returning to Preview restores it.
+  $: if (patchOn && (patchJobBusy || !patchAvailable || paintingRepair)) {
     closePatch();
   }
   // The section preview of a video: window state like the preview on a photo, never saved. It
@@ -8021,7 +8022,7 @@
   } else {
     sectionWasOn = true;
   }
-  $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
+  $: if (sectionOn && (!sectionOffered || otherJobBusy)) {
     sectionOn = false;
   }
   let offline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -9244,7 +9245,6 @@
         unpinResults(ids);
         // An add during a run never moves the view or the selected file (EQ-2).
         if (!adding) {
-          mainTab = 'preview';
           page = 'preview';
         }
         rememberQueued(ids, key);
@@ -9402,7 +9402,6 @@
       }
       unpinResults(ids);
       if (!adding) {
-        mainTab = 'preview';
         page = 'preview';
       }
       rememberQueued(ids, key);
@@ -10022,25 +10021,30 @@
           applyPreset('best');
           break;
         case 'view.fit':
-          previewPane?.fitView();
+          if (mainTab === 'compare') comparePane?.fitView();
+          else previewPane?.fitView();
           break;
         case 'view.actual':
-          previewPane?.actualSize();
+          if (mainTab === 'compare') comparePane?.actualSize();
+          else previewPane?.actualSize();
+          break;
+        case 'view.compare':
+          enterCompare();
           break;
         case 'view.compare-original':
-          previewPane?.setComparisonView('original');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('original');
           break;
         case 'view.compare-split':
-          previewPane?.setComparisonView('split');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('split');
           break;
         case 'view.compare-enhanced':
-          previewPane?.setComparisonView('enhanced');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('enhanced');
           break;
         case 'view.previous-result':
-          stepResult('older');
+          if (mainTab !== 'compare') stepResult('older');
           break;
         case 'view.next-result':
-          stepResult('newer');
+          if (mainTab !== 'compare') stepResult('newer');
           break;
         case 'view.refresh-hardware':
           await api.refreshCapabilities();
@@ -10454,7 +10458,6 @@
     }
     await refresh();
     ensureTaskMatchesSelection();
-    mainTab = 'preview';
     await mediaQueue?.showInput(id);
   }
 
@@ -10628,7 +10631,6 @@
         ...pairChoices,
         [mediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
       };
-      if (selectedMedia?.id === mediaId) mainTab = 'preview';
     }
   }
 
@@ -10792,7 +10794,6 @@
               ...pairChoices,
               [shownMediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
             };
-            mainTab = 'preview';
           }
           const line = trashMoveAllStatus(summary.moved, summary.stayed, trashWord);
           if (line) showTrashNote(line);
@@ -11508,12 +11509,7 @@
       {showResult}
       openCompare={() => {
         if (comparePicks.length < 2) return;
-        mainTab = 'compare';
-        page = 'preview';
-        // The panel, the header and Start describe the selected file, so it must be the
-        // one being compared.
-        const first = comparePicks[0].media_id;
-        if (selectedMedia?.id !== first) void selectQueueMedia(first, false);
+        enterCompare();
       }}
       compareActive={mainTab === 'compare'}
       {comparePickNote}
@@ -11534,7 +11530,13 @@
       {scopeHint}
       {benchmarkRunning}
       {inflightMediaIds}
-      {selectQueueMedia}
+      selectQueueMedia={(id) => {
+        if (mainTab === 'compare') {
+          toggleComparePick({ kind: 'original', media_id: id });
+          return Promise.resolve();
+        }
+        return selectQueueMedia(id);
+      }}
       {addFiles}
       {addFolder}
       locked={settingsLocked}
@@ -11553,42 +11555,12 @@
       aria-label={$t('shell.viewer.paneAria')}
       class:compact-hidden={page !== 'preview'}
     >
-      {#snippet paneTabs()}
-        <div
-          bind:this={mainTabs}
-          class="view-switch pane-tabs"
-          role="tablist"
-          tabindex="-1"
-          aria-label={$t('shell.mainTabs.aria')}
-          on:keydown={mainTabKey}
-        >
-          <button
-            role="tab"
-            aria-selected={mainTab === 'preview'}
-            tabindex={mainTab === 'preview' ? 0 : -1}
-            class:active={mainTab === 'preview'}
-            on:click={() => void switchMainTab('preview')}
-          >
-            {$t('shell.mainTabs.preview')}
-          </button>
-          <button
-            role="tab"
-            aria-selected={mainTab === 'compare'}
-            tabindex={mainTab === 'compare' ? 0 : -1}
-            class:active={mainTab === 'compare'}
-            disabled={comparePicks.length < 2}
-            title={comparePicks.length < 2 ? $t('shell.mainTabs.compareDisabledTitle') : undefined}
-            on:click={() => void switchMainTab('compare')}
-          >
-            {$t('shell.mainTabs.compare')}
-          </button>
-        </div>
-      {/snippet}
       {#if mainTab === 'compare'}
         {#if compareRequestError}<div class="compare-request-error">
             <InlineMessage raw={compareRequestError} onTryAgain={retryComparePicks} />
           </div>{/if}
         <ComparePane
+          bind:this={comparePane}
           items={compareItems}
           engineBusy={videoEngineBusy}
           generation={effectiveCompareGeneration}
@@ -11602,7 +11574,9 @@
           swapItems={(first, second) => setComparePicks(swapSlots(comparePicks, first, second))}
           removeItem={(key) =>
             setComparePicks(comparePicks.filter((pick) => pickKey(pick) !== key))}
-          close={() => void switchMainTab('preview', true)}
+          close={() => void leaveCompare(true)}
+          savedState={compareViewState}
+          onSaveState={(next) => (compareViewState = next)}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
@@ -11624,11 +11598,11 @@
             mediaQueue?.showOutputs();
             if (compactLayout) page = 'media';
           }}
-          asTab
-        >
-          <svelte:fragment slot="tabs">{@render paneTabs()}</svelte:fragment>
-        </ComparePane>
+        />
       {:else}
+        {#if compareLeftNote}
+          <p class="viewer-note compare-left-note" role="status">{compareLeftNote}</p>
+        {/if}
         <PreviewPane
           bind:this={previewPane}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
@@ -11810,7 +11784,6 @@
           hideSectionToggle={!compactLayout}
           {photoFocus}
           onExitPhotoFocus={exitPhotoFocus}
-          tabs={paneTabs}
         />
       {/if}
     </div>

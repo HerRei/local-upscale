@@ -754,6 +754,8 @@ export const requestImageComparison = (
 export const listAllMediaResults = (): Promise<MediaResults[]> => invoke('list_all_media_results');
 export const requestCompare = (picks: ComparePick[]): Promise<number> =>
   invoke('request_compare', { picks });
+export const setCompareMenuMode = (active: boolean): Promise<void> =>
+  invoke('set_compare_menu_mode', { active });
 export const listMediaResults = (
   mediaId: string,
   limit = 50,

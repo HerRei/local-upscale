@@ -298,6 +298,21 @@
     }
   }
 
+  function attemptTogglePick(pick: ComparePick, unavailable: boolean): void {
+    if (unavailable) return;
+    const blocked = kindBlock(pick);
+    if (blocked) {
+      localPickNote = blocked;
+      return;
+    }
+    if (!slot(pick) && picks.length >= MAX_SLOTS) {
+      localPickNote = $t('outputs.maxSlotsTitle');
+      return;
+    }
+    localPickNote = '';
+    togglePick(pick);
+  }
+
   /** Space on a focused row picks it; Enter and a click show it; ⌘⌫ / Delete moves a result to Trash. */
   function rowKey(
     event: KeyboardEvent,
@@ -313,18 +328,7 @@
     }
     if (event.key !== ' ') return;
     event.preventDefault();
-    if (unavailable) return;
-    const blocked = kindBlock(pick);
-    if (blocked) {
-      localPickNote = blocked;
-      return;
-    }
-    if (!slot(pick) && picks.length >= MAX_SLOTS) {
-      localPickNote = $t('outputs.maxSlotsTitle');
-      return;
-    }
-    localPickNote = '';
-    togglePick(pick);
+    attemptTogglePick(pick, unavailable);
   }
 
   function rowControlKey(
@@ -484,7 +488,11 @@
               on:focus={() => (activeKey = key)}
               on:click={() => {
                 activeKey = key;
-                showResult(entry.pick);
+                if (compareActive) {
+                  attemptTogglePick(entry.pick, !n && entry.result?.available === false);
+                } else {
+                  showResult(entry.pick);
+                }
               }}
               on:keydown={(event) =>
                 rowKey(
@@ -658,9 +666,11 @@
     <p class="compare-pick-note" role="status">{displayedPickNote}</p>
   {/if}
   <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
-    {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}>
-        {$t('outputs.compareThese', { count: fmtInt(picks.length) })}
-      </button>{/if}<MoreMenu label={$t('outputs.moreMenu.aria')} items={outputMoreItems} />
+    {#if !compareActive}
+      {#if picks.length >= 2}<button class="button" on:click={openCompare}>
+          {$t('outputs.compareThese', { count: fmtInt(picks.length) })}
+        </button>{:else}<span class="compare-hint">{$t('outputs.tickTwoToCompare')}</span>{/if}
+    {/if}<MoreMenu label={$t('outputs.moreMenu.aria')} items={outputMoreItems} />
     {#if picks.length}<span>
         {$t('outputs.chosenOf', { count: fmtInt(picks.length) })} ·
         <button class="link-button" on:click={clearPicks}>{$t('outputs.unpickAll')}</button>
@@ -836,7 +846,13 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .compare-bar span {
+  .compare-bar .compare-hint {
+    grid-column: 1;
+    align-self: center;
+    color: var(--secondary);
+    font-size: var(--text-md);
+  }
+  .compare-bar span:not(.compare-hint) {
     grid-column: 1 / -1;
     color: var(--secondary);
     font-size: var(--text-md);
