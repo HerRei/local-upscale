@@ -42,7 +42,7 @@ jobs:
   appimage:
     name: Build Linux x86_64 ${{ matrix.backend }} AppImage
     runs-on: ubuntu-22.04
-    timeout-minutes: 330
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -378,21 +378,40 @@ jobs:
           print("restore=upgrade-probes-ubuntu-22.04-x64-")
           PY
 
-      - name: Cache compiled older-release upgrade probes
+      # Restore and save are separate steps so the probes survive a failed or timed-out check
+      # (as in windows-installers.yml): with a single cache step nothing was saved when the job
+      # ran out of time. A partial set is saved under <key>-partial-<run>.
+      - name: Restore compiled older-release upgrade probes
         if: matrix.backend == 'CPU'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: upgrade-probe-restore
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: /mnt/lsr/upgrade-probe-cache
           key: ${{ steps.upgrade-cache-key.outputs.key }}
           restore-keys: |
+            ${{ steps.upgrade-cache-key.outputs.key }}-partial-
             ${{ steps.upgrade-cache-key.outputs.restore }}
 
       - name: Update from older releases with their own update code
         if: matrix.backend == 'CPU'
+        id: upgrade-check
+        # Leaves time for the probe cache save and the uploads within the job's limit.
+        timeout-minutes: 240
         run: |
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
             --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
             --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target
+
+      - name: Save compiled older-release upgrade probes
+        if: >-
+          always() && matrix.backend == 'CPU'
+          && steps.upgrade-cache-key.outputs.key != ''
+          && steps.upgrade-probe-restore.outputs.cache-hit != 'true'
+          && (steps.upgrade-check.outcome == 'success' || steps.upgrade-check.outcome == 'failure')
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/upgrade-probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}${{ steps.upgrade-check.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

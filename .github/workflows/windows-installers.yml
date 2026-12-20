@@ -40,7 +40,7 @@ jobs:
     # windows-2025 ships only Visual Studio 2026, which scikit-build 0.18 (OpenCV's
     # build) does not recognise; windows-2022 has Visual Studio 2022.
     runs-on: windows-2022
-    timeout-minutes: 330
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -248,16 +248,25 @@ jobs:
           python -c "import hashlib, pathlib, sys; sys.path.insert(0, 'scripts'); import upgrade_check; tags = ','.join(upgrade_check.OLDER_RELEASES); tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]; probe_bytes = pathlib.Path('scripts/upgrade_check/old_release_probe.rs').read_bytes() + pathlib.Path('scripts/upgrade_check/delta_release_probe.rs').read_bytes(); probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]; last_tag = upgrade_check.OLDER_RELEASES[-1]; print(f'key=upgrade-probes-windows-2022-x64-{last_tag}-{tag_hash}-{probe_hash}'); print('restore=upgrade-probes-windows-2022-x64-')" |
             Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Cache compiled older-release upgrade probes
+      # Restore and save are separate steps so the probes survive a failed or timed-out check:
+      # compiling all older releases from source takes about 4.5 hours on a hosted runner, and
+      # with a single cache step nothing was saved when the job ran out of time (0.8.0 RC2).
+      # A partial set is saved under <key>-partial-<run> and picked up by the next run.
+      - name: Restore compiled older-release upgrade probes
         if: matrix.backend == 'CUDA'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: upgrade-probe-restore
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: D:\lsr-upgrade\probe-cache
           key: ${{ steps.upgrade-cache-key.outputs.key }}
           restore-keys: |
+            ${{ steps.upgrade-cache-key.outputs.key }}-partial-
             ${{ steps.upgrade-cache-key.outputs.restore }}
 
       - name: Update from older releases with their own update code
+        id: upgrade-check
+        # Leaves time for the probe cache save and the uploads within the job's limit.
+        timeout-minutes: 265
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -300,6 +309,17 @@ jobs:
               --update-from $installers["v0.7.4-beta"]
             if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.4 does not uninstall cleanly" }
           }
+
+      - name: Save compiled older-release upgrade probes
+        if: >-
+          always() && matrix.backend == 'CUDA'
+          && steps.upgrade-cache-key.outputs.key != ''
+          && steps.upgrade-probe-restore.outputs.cache-hit != 'true'
+          && (steps.upgrade-check.outcome == 'success' || steps.upgrade-check.outcome == 'failure')
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: D:\lsr-upgrade\probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}${{ steps.upgrade-check.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       # The smoke test above runs as the runner's administrator. "Just me" must also install
       # for a standard user without administrator rights, and asking for "Everyone" without
