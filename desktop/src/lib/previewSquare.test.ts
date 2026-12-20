@@ -1109,6 +1109,8 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
     const baseTitle = {
       anyPreviewOn: false,
       patchOn: false,
+      sectionOn: false,
+      sectionState: { kind: 'ready' as const, seconds: null },
       bothPreviewsOffered: false,
       patchJobBusy: false,
       otherJobBusy: false,
@@ -1125,9 +1127,23 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
     expect(footPreviewTitleFor({ ...baseTitle, anyPreviewOn: true, patchOn: true })).toBe(
       'Close the one-square preview (P or Esc)',
     );
-    expect(footPreviewTitleFor({ ...baseTitle, anyPreviewOn: true, patchOn: false })).toBe(
-      'Close the preview (P or Esc)',
-    );
+    expect(footPreviewTitleFor({ ...baseTitle, anyPreviewOn: true, sectionOn: true })).toBe('');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        anyPreviewOn: true,
+        sectionOn: true,
+        sectionState: { kind: 'done', stale: false, seconds: 10 },
+      }),
+    ).toBe('Close (Esc)');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        anyPreviewOn: true,
+        sectionOn: true,
+        sectionState: { kind: 'empty', reason: 'Nothing to run. Pick what to fix.' },
+      }),
+    ).toBe('Nothing to run. Pick what to fix.');
     expect(
       footPreviewTitleFor({
         ...baseTitle,
