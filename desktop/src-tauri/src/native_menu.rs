@@ -249,6 +249,18 @@ enum LayoutEntry {
     ShowAll,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Undo,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Redo,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Cut,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Copy,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Paste,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    SelectAll,
     Minimize,
     Maximize,
     CloseWindow,
@@ -542,7 +554,7 @@ fn menu_layout_with(
         ));
     }
 
-    let mut submenus = Vec::with_capacity(6);
+    let mut submenus = Vec::with_capacity(7);
     if macos {
         submenus.push(SubmenuLayout {
             title: "LocalSR".into(),
@@ -574,11 +586,25 @@ fn menu_layout_with(
             ],
         });
     }
+    submenus.push(SubmenuLayout {
+        title: strings.get("native.menu.file", "File").to_owned(),
+        items: file_items,
+    });
+    if macos {
+        submenus.push(SubmenuLayout {
+            title: strings.get("native.menu.edit", "Edit").to_owned(),
+            items: vec![
+                LayoutEntry::Undo,
+                LayoutEntry::Redo,
+                LayoutEntry::Separator,
+                LayoutEntry::Cut,
+                LayoutEntry::Copy,
+                LayoutEntry::Paste,
+                LayoutEntry::SelectAll,
+            ],
+        });
+    }
     submenus.extend([
-        SubmenuLayout {
-            title: strings.get("native.menu.file", "File").to_owned(),
-            items: file_items,
-        },
         SubmenuLayout {
             title: strings.get("native.menu.presets", "Presets").to_owned(),
             items: presets_items(recipes, pins, strings),
@@ -678,6 +704,22 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                     .accelerator("CmdOrCtrl+Q")
                     .build(manager)?;
                     builder.item(&quit)
+                }
+                LayoutEntry::Undo => {
+                    builder.undo_with_text(strings.get("native.menu.undo", "Undo"))
+                }
+                LayoutEntry::Redo => {
+                    builder.redo_with_text(strings.get("native.menu.redo", "Redo"))
+                }
+                LayoutEntry::Cut => builder.cut_with_text(strings.get("native.menu.cut", "Cut")),
+                LayoutEntry::Copy => {
+                    builder.copy_with_text(strings.get("native.menu.copy", "Copy"))
+                }
+                LayoutEntry::Paste => {
+                    builder.paste_with_text(strings.get("native.menu.paste", "Paste"))
+                }
+                LayoutEntry::SelectAll => {
+                    builder.select_all_with_text(strings.get("native.menu.selectAll", "Select All"))
                 }
                 LayoutEntry::Minimize => {
                     builder.minimize_with_text(strings.get("native.menu.minimize", "Minimize"))
@@ -1286,5 +1328,43 @@ mod tests {
                 .any(|item| matches!(item, LayoutEntry::Item { id, .. } if id == ABOUT_ID)),
             "macOS keeps its native About panel in the LocalSR app menu"
         );
+    }
+
+    #[test]
+    fn macos_places_an_edit_submenu_after_file_without_changing_other_platforms() {
+        let mac_layout = menu_layout_for_platform(&[], &[], "macos");
+        let mac_titles: Vec<&str> = mac_layout
+            .iter()
+            .map(|submenu| submenu.title.as_str())
+            .collect();
+        assert_eq!(
+            mac_titles,
+            ["LocalSR", "File", "Edit", "Presets", "View", "Window", "Help"]
+        );
+        assert_eq!(
+            mac_layout[2].items,
+            [
+                LayoutEntry::Undo,
+                LayoutEntry::Redo,
+                LayoutEntry::Separator,
+                LayoutEntry::Cut,
+                LayoutEntry::Copy,
+                LayoutEntry::Paste,
+                LayoutEntry::SelectAll,
+            ]
+        );
+
+        for platform in ["windows", "linux"] {
+            let titles: Vec<String> = menu_layout_for_platform(&[], &[], platform)
+                .into_iter()
+                .map(|submenu| submenu.title)
+                .collect();
+            assert_eq!(titles, ["File", "Presets", "View", "Window", "Help"]);
+        }
+
+        let strings = NativeStrings::from_pairs(&[("native.menu.edit", "Bearbeiten")]);
+        let localized = menu_layout_with(&[], &[], &strings, false, false, "macos");
+        assert_eq!(localized[2].title, "Bearbeiten");
+        assert_eq!(localized[2].items, mac_layout[2].items);
     }
 }

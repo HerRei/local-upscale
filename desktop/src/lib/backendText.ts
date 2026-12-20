@@ -98,6 +98,12 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Stopped because there was not enough free disk space.': 'backend.detail.stoppedDisk',
   'Stopping the inference engine and releasing memory…': 'backend.detail.engineStopping',
   'The queue stopped.': 'backend.detail.queueStopped',
+  'This engine cannot preview a part of a photo. Update LocalSR.':
+    'backend.detail.patchEngineUnsupported',
+  'the picture no longer exists': 'backend.detail.patchPictureMissing',
+  'the preview patch needs a photo or video that is ready': 'backend.detail.patchNeedsReadyMedia',
+  'The preview patch is turned off in Settings.': 'backend.detail.patchTurnedOff',
+  'The suggested plan is previewed in slot b, on its own.': 'backend.detail.patchPlanSlotB',
   'that photo is no longer in the queue': 'backend.detail.photoNotQueued',
   'The file of found marks cannot be read.': 'backend.detail.marksMissing',
   'Text can be searched when the queue is done.': 'backend.detail.textBusy',

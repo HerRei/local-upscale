@@ -577,8 +577,6 @@ export function keepSameRows(
 export const followAllowed = (lastUserAt: number, now: number): boolean =>
   now - lastUserAt >= FOLLOW_IDLE_MS;
 
-export const CANNOT_REMOVE = 'Cannot remove while it is running. Cancel the run instead.';
-
 /** The engine has started processing this picture or already holds it in a batch. */
 export function beingWorkedOn(jobs: JobRecord[], mediaId: string, engineJobIds: string[]): boolean {
   return jobs.some(

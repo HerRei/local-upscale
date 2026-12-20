@@ -396,6 +396,13 @@ describe('native chrome strings bundle', () => {
   it('produces exact English defaults and preserves placeholders in pseudo-locale', () => {
     const enMap = buildNativeStrings('en');
     expect(enMap['native.menu.file']).toBe('File');
+    expect(enMap['native.menu.edit']).toBe('Edit');
+    expect(enMap['native.menu.undo']).toBe('Undo');
+    expect(enMap['native.menu.redo']).toBe('Redo');
+    expect(enMap['native.menu.cut']).toBe('Cut');
+    expect(enMap['native.menu.copy']).toBe('Copy');
+    expect(enMap['native.menu.paste']).toBe('Paste');
+    expect(enMap['native.menu.selectAll']).toBe('Select All');
     expect(enMap['native.menu.startProcessing']).toBe('Start Processing');
     expect(enMap['native.menu.minimize']).toBe('Minimize');
     expect(enMap['native.menu.maximize']).toBe('Maximize');
@@ -407,6 +414,13 @@ describe('native chrome strings bundle', () => {
     expect(enMap['statusBar.action.cancel']).toBe('Cancel');
 
     const deMap = buildNativeStrings('de');
+    expect(deMap['native.menu.edit']).toBe('Bearbeiten');
+    expect(deMap['native.menu.undo']).toBe('Rückgängig');
+    expect(deMap['native.menu.redo']).toBe('Wiederholen');
+    expect(deMap['native.menu.cut']).toBe('Ausschneiden');
+    expect(deMap['native.menu.copy']).toBe('Kopieren');
+    expect(deMap['native.menu.paste']).toBe('Einfügen');
+    expect(deMap['native.menu.selectAll']).toBe('Alles auswählen');
     expect(deMap['native.menu.minimize']).toBe('Minimieren');
     expect(deMap['native.menu.maximize']).toBe('Maximieren');
     expect(deMap['native.menu.closeWindow']).toBe('Fenster schließen');

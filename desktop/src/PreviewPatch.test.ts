@@ -2,6 +2,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetHoldMHint } from './lib/holdMHint';
+import { setLocalePreference, translate } from './lib/i18n';
 import PreviewPatch from './PreviewPatch.svelte';
 import type { PatchState } from './lib/types';
 
@@ -920,5 +921,26 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     const group = screen.getByRole('group', { name: 'Compare models' });
     expect(group.querySelectorAll('button')).toHaveLength(2);
     expect(screen.getByRole('button', { name: 'Use B' })).toBeTruthy();
+  });
+
+  it('formats and localizes host and worker patch failure messages through plainError', () => {
+    setLocalePreference('de');
+    try {
+      const failed: PatchState = {
+        media_id: 'm1',
+        state: 'failed',
+        region: REGION,
+        estimate_seconds: 0,
+        error: 'RuntimeError: A job is already running.',
+        steps: [],
+      };
+      renderPatch({ patch: failed });
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain(translate('errors.worker.jobAlreadyRunning'));
+      expect(alert.textContent).not.toContain('RuntimeError:');
+      expect(alert.textContent).not.toContain('A job is already running.');
+    } finally {
+      setLocalePreference('en');
+    }
   });
 });

@@ -8848,6 +8848,36 @@ describe('Comparing saved results', () => {
     expect(document.querySelector('.divider-labels')?.textContent).toContain('saved');
   });
 
+  it('renders coded host errors for image comparison pair and Compare tab requests without [object Object]', async () => {
+    const codedError = {
+      code: 'errors.host.engineNotReady',
+      detail: 'the inference engine is not ready',
+    };
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('first'), completedJob('older')];
+    api.listMediaResults.mockResolvedValue(historyOf('photo', [row('first'), row('older')]));
+    api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('first'), row('older')])]);
+    api.requestImageComparison.mockRejectedValue(codedError);
+    api.requestCompare.mockRejectedValue(codedError);
+
+    const user = await mountWith(snapshot);
+    await waitFor(() => {
+      const alert = document.querySelector('.comparison-error');
+      expect(alert?.textContent).toContain('the inference engine is not ready');
+      expect(alert?.textContent).not.toContain('[object Object]');
+    });
+
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'first, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'older, photo.png' }));
+    await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
+    await waitFor(() => {
+      const alert = document.querySelector('.compare-request-error');
+      expect(alert?.textContent).toContain('the inference engine is not ready');
+      expect(alert?.textContent).not.toContain('[object Object]');
+    });
+  });
+
   describe('an Edit result of a 4896 × 3264 photo', () => {
     const camera = { ...image('photo', true), width: 4896, height: 3264 };
     const open = async (size: { width: number; height: number }) => {
@@ -24153,6 +24183,44 @@ describe('ui3 fixes', () => {
       'Cannot remove while it is running. Cancel the run instead.',
     );
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.removeMedia).not.toHaveBeenCalled();
+  });
+
+  it('localizes the running-row remove refusal in German', async () => {
+    const snapshot = readySnapshot([
+      { ...image('two_faces', true), name: 'two_faces.jpg' },
+      image('other'),
+    ]);
+    snapshot.settings.language = 'de';
+    snapshot.jobs = [
+      {
+        id: 'job-running',
+        media_id: 'two_faces',
+        media_name: 'two_faces.jpg',
+        media_kind: 'image',
+        status: 'running',
+        progress: 42,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    snapshot.runtime.active_job_id = 'job-running';
+    snapshot.runtime.progress = 42;
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    const user = userEvent.setup();
+
+    const removeBtn = await screen.findByRole('button', { name: 'two_faces.jpg entfernen' });
+    expect(removeBtn.getAttribute('aria-disabled')).toBe('true');
+    await user.click(removeBtn);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Element konnte nicht entfernt werden');
+    expect(alert.textContent).toContain(
+      'Kann während der Ausführung nicht entfernt werden. Stattdessen den Durchlauf abbrechen.',
+    );
+    expect(alert.textContent).not.toContain('Cannot remove while it is running');
     expect(api.removeMedia).not.toHaveBeenCalled();
   });
 });

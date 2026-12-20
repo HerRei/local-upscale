@@ -40,17 +40,89 @@ function setJobStatus(
 const PLAIN_ROUTE_CONFIRMATION =
   /^[^\s,]+ runs on (?:the Neural Engine(?: and the GPU \(Core ML\))?|the GPU(?: \(Core ML\))?|(?:[^,;()]|\((?:R|TM|C)\))+(?:\s*\((?:iGPU|dGPU|DirectML|OpenVINO|QNN|NPU|Metal|CUDA|ROCm|XPU)\))*)\.$/;
 
-const AUTOMATIC_CPU_FALLBACK =
-  /^(.+?) runs on the CPU because (.+) (?:was slower \((\d+) ms against (\d+) ms per tile\)|gives different results)\.$/;
+interface AutomaticCpuFallbackPattern {
+  pattern: RegExp;
+  key: MessageKey;
+  params: (match: RegExpExecArray, model: string) => Record<string, string>;
+}
+
+const AUTOMATIC_CPU_FALLBACKS: readonly AutomaticCpuFallbackPattern[] = [
+  {
+    pattern:
+      /^(.+?) runs on the CPU because (.+) was slower \((\d+) ms against (\d+) ms per tile\)\.$/,
+    key: 'worker.detail.automaticCpuSlower',
+    params: (m, model) => ({ model, device: m[2], gpu: m[3], cpu: m[4] }),
+  },
+  {
+    pattern: /^(.+?) runs on the CPU because (.+) gives different results\.$/,
+    key: 'worker.detail.automaticCpuParity',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+  {
+    pattern: /^(.+?) runs on the CPU because a test run on (.+) crashed\.$/,
+    key: 'worker.detail.automaticCpuPreflight',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+  {
+    pattern: /^(.+?) runs on the CPU because (.+) did not finish a test run within five minutes\.$/,
+    key: 'worker.detail.automaticCpuTimeout',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+  {
+    pattern: /^(.+?) runs on the CPU because (.+) stopped responding during inference earlier\.$/,
+    key: 'worker.detail.automaticCpuTileTimeout',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+  {
+    pattern: /^(.+?) runs on the CPU because (.+) did not finish preparing it earlier\.$/,
+    key: 'worker.detail.automaticCpuCompileTimeout',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+  {
+    pattern: /^(.+?) runs on the CPU because the compiler for (.+) is not installed\.$/,
+    key: 'worker.detail.automaticCpuNpuCompilerMissing',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+  {
+    pattern: /^(.+?) runs on the CPU because the engine crashed on (.+) earlier\.$/,
+    key: 'worker.detail.automaticCpuEngineCrash',
+    params: (m, model) => ({ model, device: m[2] }),
+  },
+];
+
+function matchesFallbackTemplate(message: string, template: string): boolean {
+  const parts = template.split('\u0000');
+  if (parts.length < 2) return false;
+  let cursor = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (!part) continue;
+    if (i === 0) {
+      if (!message.startsWith(part)) return false;
+      cursor = part.length;
+    } else if (i === parts.length - 1) {
+      if (!message.endsWith(part) || message.length - part.length < cursor) return false;
+    } else {
+      const found = message.indexOf(part, cursor);
+      if (found < 0) return false;
+      cursor = found + part.length;
+    }
+  }
+  return true;
+}
 
 /** The hardware note can arrive as an engine sentence or already have been translated. */
 export function automaticCpuFallbackShown(message: string, tr: Translator = translate): boolean {
-  if (AUTOMATIC_CPU_FALLBACK.test(message)) return true;
-  const marker = tr('worker.detail.automaticCpuParity', {
+  if (AUTOMATIC_CPU_FALLBACKS.some(({ pattern }) => pattern.test(message))) return true;
+  const placeholderParams = {
     model: '\u0000',
     device: '\u0000',
-  }).split('\u0000')[1];
-  return Boolean(marker && message.includes(marker));
+    gpu: '\u0000',
+    cpu: '\u0000',
+  };
+  return AUTOMATIC_CPU_FALLBACKS.some(({ key }) =>
+    matchesFallbackTemplate(message, tr(key, placeholderParams)),
+  );
 }
 
 const NPU_PREPARING_MESSAGE =
@@ -120,9 +192,10 @@ export function formatEngineStatus(
 ): string | null {
   const trimmed = message.trim();
   if (!trimmed) return '';
-  const fallback = AUTOMATIC_CPU_FALLBACK.exec(trimmed);
-  if (fallback) {
-    const [, architecture, device, gpu, cpu] = fallback;
+  for (const fallback of AUTOMATIC_CPU_FALLBACKS) {
+    const matched = fallback.pattern.exec(trimmed);
+    if (!matched) continue;
+    const architecture = matched[1];
     const match = jobModelsInOrder(snapshot).find(
       (model) =>
         canonicalArchitecture(model.architecture) === canonicalArchitecture(architecture) ||
@@ -131,9 +204,7 @@ export function formatEngineStatus(
     const model = match
       ? modelDisplayName(snapshot, match.model_id, false, tr)
       : tr('worker.detail.thisModel');
-    return gpu !== undefined
-      ? tr('worker.detail.automaticCpuSlower', { model, device, gpu, cpu })
-      : tr('worker.detail.automaticCpuParity', { model, device });
+    return tr(fallback.key, fallback.params(matched, model));
   }
   if (PLAIN_ROUTE_CONFIRMATION.test(trimmed)) return null;
   if (NPU_PREPARING_MESSAGE.test(trimmed)) {

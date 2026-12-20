@@ -10,6 +10,7 @@
   import { claimHoldMHint } from './lib/holdMHint';
   import { cropStyle } from './lib/compareRegions';
   import { activeLocale, formatNumber, t, translateTemplate } from './lib/i18n';
+  import { plainError } from './lib/plainError';
   import {
     matchedSteps,
     frameOnScreen,
@@ -650,7 +651,12 @@
     | { kind: 'empty'; reason: string };
   $: barState = ((): SquareState => {
     if (loadingPhoto) return { kind: 'idle' };
-    if (failed) return { kind: 'failed', error: current?.error ?? '' };
+    if (failed) {
+      return {
+        kind: 'failed',
+        error: current?.error ? plainError(current.error, '', $t).message : '',
+      };
+    }
     if (slotPlan.length === 0)
       return { kind: 'empty', reason: emptyReason || $t('viewer.patch.emptyReasonDefault') };
     if (missingIndex >= 0 && current?.state !== 'running') {

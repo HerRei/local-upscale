@@ -128,13 +128,7 @@
     type QueueTask,
     type WantedJob,
   } from './lib/queueRun';
-  import {
-    CANNOT_REMOVE,
-    beingWorkedOn,
-    isSaving,
-    mediaRuns,
-    plainFailureReason,
-  } from './lib/rowRun';
+  import { beingWorkedOn, isSaving, mediaRuns, plainFailureReason } from './lib/rowRun';
   import {
     PROGRESS_INDICATOR_DELAY_MS,
     PROGRESS_NUMBERS_DELAY_MS,
@@ -555,7 +549,7 @@
   let bulkKey = '';
   let bulkLoadedKey = '';
   let bulkRequest = 0;
-  let compareRequestError = '';
+  let compareRequestError: unknown = '';
   let comparePending = false;
   let compareRevision = 0;
   $: desiredBulkKey = JSON.stringify([
@@ -911,7 +905,9 @@
         await api.requestCompare(comparePicks);
         if (sent === compareRevision) compareRequestError = '';
       } catch (error) {
-        if (sent === compareRevision) compareRequestError = String(error);
+        if (sent === compareRevision) {
+          compareRequestError = error || $t('errors.plain.unknownFailure');
+        }
       }
     } while (sent !== compareRevision);
     comparePending = false;
@@ -3192,7 +3188,7 @@
   let historyKey = '';
   let historyRequest = 0;
   let pairKey = '';
-  let pairError = '';
+  let pairError: unknown = '';
   $: selectedImage = selectedMedia?.kind === 'image' ? selectedMedia : undefined;
   // Any new, finished or cancelled job of this image can change its history.
   $: desiredHistoryKey = selectedImage
@@ -6888,7 +6884,7 @@
       await api.requestImageComparison(mediaId, { showing, against });
       if (key === pairKey) await refresh();
     } catch (error) {
-      if (key === pairKey) pairError = String(error);
+      if (key === pairKey) pairError = error || $t('errors.plain.unknownFailure');
     }
   }
 
@@ -10292,7 +10288,9 @@
       inflightMediaIds.has(id) ||
       beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
     ) {
-      reportError($t('app.error.removeItem'), '', { message: CANNOT_REMOVE });
+      reportError($t('app.error.removeItem'), '', {
+        message: $t('queue.row.cannotRemoveRunning'),
+      });
       return;
     }
     try {

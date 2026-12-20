@@ -3,6 +3,7 @@ import { suggestedEntries } from './autopilot';
 import { formatBytes } from './format';
 import { translate, type MessageKey, type Translator } from './i18n';
 import { findDownloadModel, modelDisplayName } from './modelNames';
+import { plainError } from './plainError';
 import { displayName, FIX_LABELS, type PlanStage } from './plan';
 import { patchRequestKey, patchStepDone, type PatchPlanEntry } from './previewPatch';
 import { buildStartInput } from './startInput';
@@ -841,7 +842,7 @@ export class PreviewSquare {
         // Only the newest request of a slot says what is on screen.
         if (sentAt === this.patchSentCount[slot]) this.patchInFlight[slot] = null;
         if (this.bindings.isOpen() && sentAt === this.patchSentCount[slot]) {
-          this.setPatchError(slot, String(error));
+          this.setPatchError(slot, plainError(error).message);
         }
       });
   }
