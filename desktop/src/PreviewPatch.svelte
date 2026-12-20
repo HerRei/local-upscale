@@ -1081,8 +1081,9 @@
           aria-hidden="true"
           style={`left:${statusPos.x}px;top:${statusPos.y}px;bottom:auto`}
         >
-          {#each holdMHintSegments as seg}{#if seg.kind === 'kbd'}<kbd>{seg.text}</kbd
-              >{:else}{seg.text}{/if}{/each}
+          {#each holdMHintSegments as seg}{#if seg.kind === 'kbd'}<kbd>
+                {seg.text}
+              </kbd>{:else}{seg.text}{/if}{/each}
         </div>
       {/if}
     {/if}
