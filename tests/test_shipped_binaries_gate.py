@@ -240,6 +240,67 @@ def test_intel_libiomp_passes_in_release_mode_with_notices(tmp_path: Path) -> No
     assert rel["missing_notices"] == []
 
 
+@pytest.mark.parametrize(
+    "notice_relpath",
+    [
+        "THIRD_PARTY_NOTICES.md",
+        "engine/_internal/THIRD_PARTY_NOTICES.md",
+    ],
+)
+def test_intel_openmp_notice_includes_eula_section_7_3_binding_liability_where_gate_checks(
+    tmp_path: Path, notice_relpath: str
+) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    intel_omp = next(e for e in manifest["entries"] if e["id"] == "intel-openmp-runtime")
+    notice_ref = intel_omp["notice"]
+    assert notice_ref.startswith("THIRD_PARTY_NOTICES.md#")
+    heading = notice_ref.split("#", 1)[1]
+
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / notice_relpath, (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    for dll_name in ("libiomp5md.dll", "libiompstubs5md.dll"):
+        _write(
+            tree / "engine/_internal/torch/lib" / dll_name,
+            build_minimal_pe(company_name="Intel Corporation"),
+        )
+
+    report_file = tmp_path / "report.json"
+    rc = gate.main(
+        [
+            str(tree),
+            "--platform",
+            "windows",
+            "--check-notices",
+            "--output",
+            str(report_file),
+        ]
+    )
+    assert rc == 0, report_file.read_text(encoding="utf-8")
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["passed"] is True
+    assert report["missing_notices"] == []
+
+    loaded = gate._load_notices_text([tree], repo_root=tmp_path / "no-repo-fallback")
+    assert heading in loaded
+    section = " ".join(loaded.split(heading, 1)[1].split("\n- **", 1)[0].split())
+    for required in (
+        "7.3",
+        "binding",
+        "loss of revenue",
+        "loss of, damage to, or corruption of data",
+        "indirect, incidental, special or consequential",
+        "$100",
+        "disclaims all warranties of any kind",
+        "reverse engineered, decompiled or disassembled",
+    ):
+        assert required in section, (
+            f"{notice_relpath} Intel OpenMP section missing EULA pass-through term: {required!r}"
+        )
+
+
 def test_unknown_intel_dll_fails_in_release_and_preview(tmp_path: Path) -> None:
     import verify_shipped_binaries as gate
 

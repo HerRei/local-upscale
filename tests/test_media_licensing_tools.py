@@ -1012,6 +1012,39 @@ def test_l1_intel_openmp_owner_acceptance_and_passthrough_terms():
         )
 
 
+def test_intel_openmp_eula_section_7_3_passthrough_terms():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed_notices = " ".join(notices.split())
+    intel_section = collapsed_notices.split(
+        "**Intel OpenMP and oneMKL (PyTorch x86-64 builds)**", 1
+    )[1].split("- **macOS system codecs**", 1)[0]
+
+    for snippet in (
+        "Section 7",
+        "7.3",
+        "binding",
+        "loss of revenue",
+        "actual or anticipated profits",
+        "loss of, damage to, or corruption of data",
+        "indirect, incidental, special or consequential",
+        "$100",
+        "Section 6.1",
+        "merchantability",
+        "fitness for any particular purpose",
+        "non-infringement",
+        "U.S. Government",
+    ):
+        assert snippet in intel_section, (
+            f"THIRD_PARTY_NOTICES.md Intel OpenMP notice missing §7.3/end-user term: {snippet!r}"
+        )
+
+    manifest = json.loads(
+        (ROOT / "packaging/third-party/binaries.json").read_text(encoding="utf-8")
+    )
+    intel_omp = next(e for e in manifest["entries"] if e["id"] == "intel-openmp-runtime")
+    assert "7.3" in intel_omp["basis"]
+
+
 def test_l2_worker_spec_keeps_torch_third_party_licences_and_source_bundle_collects_them(
     tmp_path: Path,
 ):

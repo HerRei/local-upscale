@@ -116,13 +116,27 @@ notice, not a replacement for their license texts.
   Executable Code can only be distributed (i) in Executable Code, and (ii) subject to a
   license agreement that prohibits reverse engineering, decompiling or disassembly of those
   Redistributables"*), those two files remain under Intel's terms (covered for AGPL
-  combination by `LICENSE-EXCEPTIONS`): they are distributed in executable/object form only
-  and solely as incorporated in LocalSR, may not be separated for stand-alone use, may not
-  be reverse engineered, decompiled or disassembled, and Intel's copyright notices must not
-  be removed or altered; LocalSR is not certified, guaranteed or endorsed by Intel. PyTorch's
-  x86-64 CPU library (`torch_cpu`) also statically links Intel oneAPI Math Kernel Library
-  (oneMKL, Copyright (C) Intel Corporation) under the Intel Simplified Software License
-  (Version October 2022), reproduced below.
+  combination by `LICENSE-EXCEPTIONS`): title stays with Intel or its suppliers; they are
+  distributed in executable/object form only and solely as incorporated in LocalSR, may not
+  be separated for stand-alone use, may not be modified or altered (including during
+  execution) or reverse engineered, decompiled or disassembled, and Intel's copyright and
+  proprietary notices must not be removed or altered; LocalSR is not certified, guaranteed or
+  endorsed by Intel. Under Section 6.1, Intel disclaims all warranties of any kind (express,
+  implied or statutory, including merchantability, fitness for any particular purpose and
+  non-infringement) and assumes no liability. As required by Section 7.3, Intel's limitations
+  of liability in Section 7 are conveyed to and binding upon every end user who acquires
+  these files: Intel will not be liable for any loss of revenue, loss of actual or
+  anticipated profits, loss of the use of money, loss of anticipated savings, loss of
+  business, loss of opportunity, loss of goodwill, loss of use of the software, loss of
+  reputation, loss of, damage to, or corruption of data, or any indirect, incidental, special
+  or consequential loss or damage however caused (whether foreseen, foreseeable, known or
+  otherwise); and Intel's total cumulative liability, including for direct damages for claims
+  relating to these files (whether for breach of contract, negligence or any other reason),
+  will not exceed $100. Under Section 11, these files are Commercial Items / commercial
+  computer software provided to U.S. Government end users with only the same rights granted
+  to all other end users under these terms. PyTorch's x86-64 CPU library (`torch_cpu`) also
+  statically links Intel oneAPI Math Kernel Library (oneMKL, Copyright (C) Intel Corporation)
+  under the Intel Simplified Software License (Version October 2022), reproduced below.
 - **macOS system codecs** — `localsr-media` links Apple's AVFoundation, CoreMedia, CoreVideo and
   VideoToolbox frameworks, which are part of macOS and not distributed by LocalSR. It adds no
   third-party code to the package.
