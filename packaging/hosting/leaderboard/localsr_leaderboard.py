@@ -1406,26 +1406,51 @@ def make_handler(app: App):
                 {"Cache-Control": "no-store", **(extra or {})},
             )
 
+        def _known_length(self) -> int | None:
+            """Valid decimal Content-Length when unambiguous and without Transfer-Encoding."""
+            if self.headers.get_all("Transfer-Encoding"):
+                return None
+            values = self.headers.get_all("Content-Length") or []
+            if len(values) != 1:
+                return None
+            value = values[0].strip(" \t")
+            return int(value) if re.fullmatch(r"[0-9]{1,9}", value) else None
+
+        def refuse_post(self, status, obj, extra=None):
+            """Answer an early POST refusal without leaving bounded unread bytes to trigger RST."""
+            length = self._known_length()
+            headers = dict(extra or {})
+            if length is not None and length <= MAX_BODY:
+                if length:
+                    self.rfile.read(length)
+            else:
+                self.close_connection = True
+                headers["Connection"] = "close"
+            self.json(status, obj, headers)
+
         def url(self):
             """The parsed request target, or None after answering 400 for one urlsplit refuses."""
             try:
                 return urlsplit(self.path)
             except ValueError:
-                self.json(400, {"message": "Bad request."})
+                if self.command == "POST":
+                    self.refuse_post(400, {"message": "Bad request."})
+                else:
+                    self.json(400, {"message": "Bad request."})
                 return None
 
         def body_length(self):
             """The body size from exactly one decimal Content-Length, or None after answering."""
             if self.headers.get_all("Transfer-Encoding"):
-                self.json(411, {"message": "Send the body with Content-Length."})
+                self.refuse_post(411, {"message": "Send the body with Content-Length."})
                 return None
             values = self.headers.get_all("Content-Length") or []
             if not values:
-                self.json(411, {"message": "Content-Length required."})
+                self.refuse_post(411, {"message": "Content-Length required."})
                 return None
             value = values[0].strip(" \t")
             if len(values) != 1 or not re.fullmatch(r"[0-9]{1,9}", value):
-                self.json(400, {"message": "Bad Content-Length."})
+                self.refuse_post(400, {"message": "Bad Content-Length."})
                 return None
             return int(value)
 
@@ -1479,20 +1504,20 @@ def make_handler(app: App):
                 return
             path = url.path
             if path not in ("/v1/submissions", "/v1/leaderboard"):
-                return self.json(404, {"message": "not found"})
+                return self.refuse_post(404, {"message": "not found"})
             if app.read_only():
-                return self.json(503, {"message": "The leaderboard is read-only right now."})
+                return self.refuse_post(503, {"message": "The leaderboard is read-only right now."})
             ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
             if ctype != "application/json":
-                return self.json(415, {"message": "JSON only."})
+                return self.refuse_post(415, {"message": "JSON only."})
             length = self.body_length()
             if length is None:
                 return
             if length > MAX_BODY:
-                return self.json(413, {"message": "Submission too large."})
+                return self.refuse_post(413, {"message": "Submission too large."})
             now = app.clock()
             if not app.limits.allow(self.client(), now):
-                return self.json(
+                return self.refuse_post(
                     429,
                     {"message": "Too many submissions. Try again later."},
                     {"Retry-After": "3600", "Cache-Control": "no-store"},

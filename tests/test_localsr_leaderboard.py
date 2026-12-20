@@ -2130,3 +2130,121 @@ def test_duplicate_posts_reuse_cached_board_entries_without_rebuilding(served, s
     assert json.loads(gb)["entries"] == first["entries"]
     assert len(board_calls) == 1
     assert len(entry_calls) == 1
+
+
+def _raw_http_response(
+    port: int, payload: bytes, timeout: float = 5.0
+) -> tuple[bytes, dict, bytes]:
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.sendall(payload)
+        chunks = []
+        while chunk := sock.recv(65536):
+            chunks.append(chunk)
+    raw = b"".join(chunks)
+    head, _, body = raw.partition(b"\r\n\r\n")
+    lines = head.split(b"\r\n")
+    headers = {}
+    for line in lines[1:]:
+        k, _, v = line.partition(b":")
+        headers[k.decode("latin1").strip().lower()] = v.decode("latin1").strip()
+    return lines[0], headers, body
+
+
+def test_early_post_refusals_drain_bounded_body_and_close_on_oversize_or_unknown_length(
+    tmp_path, monkeypatch
+):
+    readonly = tmp_path / "READONLY"
+    app = lb.App(lb.Store(tmp_path / "drain.sqlite3"), readonly, per_client=0)
+    srv = lb.Server(("127.0.0.1", 0), lb.make_handler(app))
+    unread_at_close: list[bytes] = []
+    real_close = srv.close_request
+
+    def observe_close(request):
+        try:
+            request.setblocking(False)
+            try:
+                unread_at_close.append(request.recv(1, socket.MSG_PEEK))
+            except BlockingIOError:
+                unread_at_close.append(b"")
+        except OSError:
+            unread_at_close.append(b"")
+        finally:
+            real_close(request)
+
+    monkeypatch.setattr(srv, "close_request", observe_close)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    try:
+        # 14 KiB body (> 8 KiB BufferedReader buffer, <= MAX_BODY): 429 must drain and arrive intact.
+        body_14k = b'{"pad":"' + b"x" * (14 * 1024 - 10) + b'"}'
+        assert 8 * 1024 < len(body_14k) <= lb.MAX_BODY
+        req_429 = (
+            b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {len(body_14k)}\r\n\r\n".encode()
+            + body_14k
+        )
+        unread_at_close.clear()
+        status_line, headers, body = _raw_http_response(port, req_429)
+        assert status_line.startswith(b"HTTP/1.0 429"), status_line
+        assert "Too many submissions" in json.loads(body)["message"]
+        assert headers.get("retry-after") == "3600"
+        assert unread_at_close == [b""]
+
+        # Other bounded early refusals (404, 415, 503 read-only) also drain <= MAX_BODY bodies.
+        body_12k = b"a" * (12 * 1024)
+        cases = [
+            (
+                b"POST /v1/other HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                + f"Content-Length: {len(body_12k)}\r\n\r\n".encode()
+                + body_12k,
+                b"HTTP/1.0 404",
+            ),
+            (
+                b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\n"
+                + f"Content-Length: {len(body_12k)}\r\n\r\n".encode()
+                + body_12k,
+                b"HTTP/1.0 415",
+            ),
+        ]
+        for req, expected in cases:
+            unread_at_close.clear()
+            status_line, _, body = _raw_http_response(port, req)
+            assert status_line.startswith(expected), status_line
+            assert json.loads(body)["message"]
+            assert unread_at_close == [b""]
+
+        readonly.write_text("")
+        unread_at_close.clear()
+        status_line, _, body = _raw_http_response(port, req_429)
+        assert status_line.startswith(b"HTTP/1.0 503"), status_line
+        assert "read-only" in json.loads(body)["message"]
+        assert unread_at_close == [b""]
+        readonly.unlink()
+
+        # > MAX_BODY (413) and unknown length (411/400) send Connection: close without reading.
+        oversize = (
+            b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {lb.MAX_BODY + 1}\r\n\r\n".encode()
+        )
+        status_line, headers, body = _raw_http_response(port, oversize)
+        assert status_line.startswith(b"HTTP/1.0 413"), status_line
+        assert headers.get("connection") == "close"
+        assert "too large" in json.loads(body)["message"].lower()
+
+        no_len = (
+            b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\r\n"
+        )
+        status_line, headers, _ = _raw_http_response(port, no_len)
+        assert status_line.startswith(b"HTTP/1.0 411"), status_line
+        assert headers.get("connection") == "close"
+
+        bad_len = (
+            b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            b"Content-Length: nope\r\n\r\n"
+        )
+        status_line, headers, _ = _raw_http_response(port, bad_len)
+        assert status_line.startswith(b"HTTP/1.0 400"), status_line
+        assert headers.get("connection") == "close"
+    finally:
+        srv.shutdown()
+        srv.server_close()
