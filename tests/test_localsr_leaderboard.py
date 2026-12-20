@@ -2003,19 +2003,19 @@ def test_default_global_hourly_budget_is_60_and_flag_overrides_it(monkeypatch, t
 
 
 def test_ipv6_48_prefix_has_its_own_budget_across_64_subnets():
-    # Default /48 budget is 10x the /64 budget.
+    # Default /48 budget is 4x the /64 budget (20/h at default per_client=5, well below 60/h global).
     lim = lb.Limits(per_client=2)
-    for subnet in range(10):
+    for subnet in range(4):
         assert lim.allow(f"2001:db8:aaaa:{subnet:x}::1", float(subnet * 2))
         assert lim.allow(f"2001:db8:aaaa:{subnet:x}::2", float(subnet * 2 + 1))
         # A refused /64 hit must not spend the /48 budget.
         assert not lim.allow(f"2001:db8:aaaa:{subnet:x}::3", float(subnet * 2 + 1))
-    # 11th distinct /64 in the same /48 hits the /48 budget.
-    assert not lim.allow("2001:db8:aaaa:a::1", 30.0)
+    # 5th distinct /64 in the same /48 hits the /48 budget.
+    assert not lim.allow("2001:db8:aaaa:4::1", 30.0)
     # A different /48 is unaffected.
     assert lim.allow("2001:db8:aaab:0::1", 31.0)
     # After the window elapses, the /48 budget resets.
-    assert lim.allow("2001:db8:aaaa:a::1", 3700.0)
+    assert lim.allow("2001:db8:aaaa:4::1", 3700.0)
 
 
 def test_ipv6_48_table_is_bounded_and_returns_429_over_http(served):
@@ -2320,3 +2320,13 @@ def test_malformed_ipv6_looking_token_with_trailing_dot_never_raises_value_error
     assert lb._addressish("GPU 2001:db8::zzzz.") is False
     status, _, _ = post(base, sub, headers={"X-Forwarded-For": "198.51.100.42"})
     assert status != 500
+
+
+def test_default_ipv6_48_budget_stays_well_below_global_hourly_cap():
+    lim = lb.Limits()
+    allowed = sum(
+        1 for i in range(lim.per_hour_global) if lim.allow(f"2001:db8:feed:{i:x}::1", float(i))
+    )
+    assert allowed <= 20
+    assert allowed * 3 <= lim.per_hour_global
+    assert allowed >= lim.per_client

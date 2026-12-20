@@ -1108,7 +1108,9 @@ class Limits:
     def allow(self, client: str, now: float) -> bool:
         key, key48 = client_keys(client)
         cutoff = now - self.window
-        cap48 = self.per_client * 10 if self.per_ipv6_48 is None else self.per_ipv6_48
+        # Default /48 cap is 4x per_client (20/h at default 5/h), well below the 60/h global cap
+        # so one residential or VPS /48 rotating across /64 subnets cannot exhaust the global hour.
+        cap48 = self.per_client * 4 if self.per_ipv6_48 is None else self.per_ipv6_48
         with self.lock:
             self._evict_expired(self.hits, cutoff)
             self._evict_expired(self.hits48, cutoff)
