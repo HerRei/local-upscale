@@ -172,15 +172,11 @@ test.describe('Compare on small windows: hide the original', () => {
         .locator('.compare-pane')
         .getByRole('button', { name: 'Hide the original from the boxes' })
         .click();
-      await page
-        .getByRole('tablist', { name: 'Main pane' })
-        .getByRole('tab', { name: 'Preview' })
-        .click();
-      await page
-        .getByRole('tablist', { name: 'Main pane' })
-        .getByRole('tab', { name: 'Compare' })
-        .click();
-      await expect(page.locator('.compare-pane .boxes .box')).toHaveCount(3);
+      await page.locator('.compare-pane').getByRole('button', { name: 'Done' }).click();
+      await openMedia(page);
+      await page.getByRole('button', { name: 'Compare these 3' }).click();
+      // ComparePane preserves hidden slots across enter/exit.
+      await expect(page.locator('.compare-pane .boxes .box')).toHaveCount(2);
     });
   }
 

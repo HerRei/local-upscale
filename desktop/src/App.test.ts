@@ -6753,7 +6753,9 @@ describe('LocalSR desktop interface', () => {
 
     await mountWith(snapshot);
 
-    expect(screen.queryByRole('radio', { name: 'Result' })).toBeNull();
+    expect((screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
     expect(screen.queryByLabelText('Before and after comparison')).toBeNull();
   });
 
@@ -7146,7 +7148,9 @@ describe('LocalSR desktop interface', () => {
     const drawImage = vi.mocked(context.drawImage);
     await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(2));
     expect(drawImage).toHaveBeenLastCalledWith(expect.any(DecodedImage), 0, 0, 34, 34);
-    expect(screen.queryByRole('radio', { name: 'Result' })).toBeNull();
+    expect((screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
     expect(screen.queryByLabelText('Before and after comparison')).toBeNull();
 
     for (let completed = 1; completed <= 100; completed += 1) {
@@ -8934,7 +8938,12 @@ describe('Comparing saved results', () => {
     it('stays alone, with the note, when it has another shape', async () => {
       await open({ width: 512, height: 512 });
       expect(screen.queryByRole('slider', { name: 'Before and after comparison' })).toBeNull();
-      expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+      const viewGroup = screen.getByRole('radiogroup', { name: 'Comparison view' });
+      expect(
+        within(viewGroup)
+          .getAllByRole('radio')
+          .every((b) => (b as HTMLButtonElement).disabled),
+      ).toBe(true);
       expect(document.querySelector('.comparison-note')?.textContent).toContain(
         'has a different framing from the original',
       );
@@ -9304,12 +9313,17 @@ describe('Comparing saved results', () => {
         .getAllByRole('radio')
         .map((view) => view.textContent?.trim());
 
-    it('on Original shows the original alone, without a divider or view options', async () => {
+    it('on Original shows the original alone, without a divider, and disables view options', async () => {
       const user = await open();
       await user.click(await screen.findByRole('button', { name: /^Show Original\b/ }));
       await waitFor(() => expect(document.querySelector('.source-image')).toBeTruthy());
       expect(screen.queryByRole('slider', { name: 'Before and after comparison' })).toBeNull();
-      expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+      const viewGroup = screen.getByRole('radiogroup', { name: 'Comparison view' });
+      expect(
+        within(viewGroup)
+          .getAllByRole('radio')
+          .every((b) => (b as HTMLButtonElement).disabled),
+      ).toBe(true);
       expect(document.querySelector('.result-image')).toBeNull();
     });
 
@@ -9340,7 +9354,11 @@ describe('Comparing saved results', () => {
       await user.click(screen.getByRole('button', { name: /^Show a2/ }));
       expect(await screen.findByText('Loading a2…')).toBeTruthy();
       expect(document.querySelector('.result-image')?.getAttribute('src')).toContain('a1');
-      expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+      expect(
+        within(screen.getByRole('radiogroup', { name: 'Comparison view' }))
+          .getAllByRole('radio')
+          .every((b) => (b as HTMLButtonElement).disabled),
+      ).toBe(true);
       expect(document.querySelector('.divider-labels')).toBeNull();
       release();
       await waitFor(() => expect(screen.queryByText('Loading a2…')).toBeNull());
@@ -9359,7 +9377,11 @@ describe('Comparing saved results', () => {
       expect(await screen.findByText('Loading a1…')).toBeTruthy();
       expect(document.querySelector('.source-image')).toBeTruthy();
       expect(document.querySelector('.result-image')).toBeNull();
-      expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+      expect(
+        within(screen.getByRole('radiogroup', { name: 'Comparison view' }))
+          .getAllByRole('radio')
+          .every((b) => (b as HTMLButtonElement).disabled),
+      ).toBe(true);
       await user.click(screen.getByRole('button', { name: /^Show a2/ }));
       await waitFor(() =>
         expect(document.querySelector('.result-image')?.getAttribute('src')).toContain('a2'),
@@ -9552,6 +9574,7 @@ describe('Comparing saved results', () => {
         }),
       };
       api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+      return 1;
     });
     api.listAllMediaResults.mockResolvedValue([historyOf('photo', [first, older])]);
     snapshot.capabilities.devices[0].neural_engine = true;
@@ -9845,9 +9868,11 @@ describe('Comparing saved results', () => {
     saving.runtime.saving = [
       {
         job_id: 'old',
-        media_id: 'photo',
-        output_path: '/out/old.png',
+        width: 640,
+        height: 480,
         preview_url: '',
+        preview_width: 0,
+        preview_height: 0,
       },
     ];
     api.refreshSnapshot.mockResolvedValue(saving);
@@ -20928,7 +20953,11 @@ describe('Dust & scratches', () => {
     expect(paint.getAttribute('aria-checked')).toBe('true');
     expect(document.querySelector('.patch-frame')).toBeNull();
     expect(green2PreviewButton().getAttribute('aria-pressed')).toBe('false');
-    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    expect(
+      within(screen.getByRole('radiogroup', { name: 'Comparison view' }))
+        .getAllByRole('radio')
+        .every((b) => (b as HTMLButtonElement).disabled),
+    ).toBe(true);
     expect(value()!.textContent?.trim()).toBe('Paint…');
     expect(value()!.title).toBe('Paint over the marks on this photo');
   });
@@ -21073,14 +21102,29 @@ describe('Dust & scratches', () => {
       api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
     });
     const user = await mountWith(snapshot);
-    await screen.findByRole('radiogroup', { name: 'Comparison view' });
+    const viewGroup = await screen.findByRole('radiogroup', { name: 'Comparison view' });
+    await waitFor(() =>
+      expect(
+        (within(viewGroup).getByRole('radio', { name: 'Split' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
     await user.click(value()!);
     await waitFor(() => expect(toolbar()).toBeTruthy());
-    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    expect(
+      within(screen.getByRole('radiogroup', { name: 'Comparison view' }))
+        .getAllByRole('radio')
+        .every((b) => (b as HTMLButtonElement).disabled),
+    ).toBe(true);
     await press('Escape');
     await waitFor(() => expect(toolbar()).toBeNull());
     expect(document.activeElement).toBe(value());
-    expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
+    expect(
+      (
+        within(screen.getByRole('radiogroup', { name: 'Comparison view' })).getByRole('radio', {
+          name: 'Split',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
   });
 
   it('another photo keeps painting with its own strokes; a video ends it', async () => {
@@ -23135,10 +23179,16 @@ describe('The section preview of a video', () => {
       }),
     );
     stateChanged();
-    const showing = await within(bar()!).findByRole('group', { name: 'Showing' });
-    expect(
-      within(showing).getByRole('button', { name: 'Split' }).getAttribute('aria-pressed'),
-    ).toBe('true');
+    expect(within(bar()!).queryByRole('group', { name: 'Showing' })).toBeNull();
+    const showing = await screen.findByRole('radiogroup', { name: 'Comparison view' });
+    await waitFor(() =>
+      expect(
+        (within(showing).getByRole('radio', { name: 'Split' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+    expect(within(showing).getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
     // The clip, not a result of the video: asked for by its job id.
     await waitFor(() =>
       expect(api.prepareVideoComparison).toHaveBeenCalledWith(
@@ -23156,7 +23206,13 @@ describe('The section preview of a video', () => {
       timeout: 4000,
     });
     expect(screen.getByRole('button', { name: /^Preview again/ })).toBeTruthy();
-    expect(within(bar()!).getByRole('group', { name: 'Showing' })).toBeTruthy();
+    expect(
+      (
+        within(screen.getByRole('radiogroup', { name: 'Comparison view' })).getByRole('radio', {
+          name: 'Split',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
   });
 
   it('closes the up-to-date section from the footer without another run', async () => {
@@ -23794,7 +23850,11 @@ describe('Text lines and sensitivity', () => {
     );
     await waitFor(() => expect(api.listMediaResults).toHaveBeenCalledWith('photo'));
 
-    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    expect(
+      within(screen.getByRole('radiogroup', { name: 'Comparison view' }))
+        .getAllByRole('radio')
+        .every((b) => (b as HTMLButtonElement).disabled),
+    ).toBe(true);
     expect(screen.queryByRole('slider', { name: 'Before and after comparison' })).toBeNull();
     expect(document.querySelector('.divider-labels')).toBeNull();
     expect(document.querySelector('.status-copy strong')?.textContent).not.toBe('Complete');
@@ -27479,63 +27539,66 @@ describe('Focus-the-photo mode and F2 E-7 Preview/Compare header', () => {
     },
   ];
 
-  it.each(previewReturnCases)('Compare mode transition on: $name', async ({ leavesCompare, trigger }) => {
-    const snapshot = readySnapshot([image('photo', true)]);
-    snapshot.catalog.models = snapshot.catalog.models.map((m) => ({ ...m, installed: true }));
-    snapshot.engine!.features = [
-      ...new Set([
-        ...snapshot.engine!.features,
-        'patch_preview',
-        'video_sequence_input',
-        'image_repair',
-        'stage_params_and_masks',
-        'image_multi_fix',
-      ]),
-    ];
-    snapshot.jobs = [
-      {
-        id: 'a1',
-        media_id: 'photo',
-        media_name: 'photo.png',
-        media_kind: 'image',
-        status: 'completed',
-        progress: 100,
-        output_path: '/out/a1.png',
-        error: '',
-        created_at: 1,
-      },
-      {
-        id: 'a2',
-        media_id: 'photo',
-        media_name: 'photo.png',
-        media_kind: 'image',
-        status: 'completed',
-        progress: 100,
-        output_path: '/out/a2.png',
-        error: '',
-        created_at: 2,
-      },
-    ];
-    const history = historyOf('photo', [row('a2'), row('a1')]);
-    api.listMediaResults.mockResolvedValue(history);
-    api.listAllMediaResults.mockResolvedValue([history]);
-    api.selectMedia.mockImplementation(async () => undefined);
-    const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
-    await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
-    await user.click(await screen.findByRole('checkbox', { name: 'a2, photo.png' }));
-    await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
-    await waitFor(() => expect(document.querySelector('.compare-pane')).toBeTruthy());
+  it.each(previewReturnCases)(
+    'Compare mode transition on: $name',
+    async ({ leavesCompare, trigger }) => {
+      const snapshot = readySnapshot([image('photo', true)]);
+      snapshot.catalog.models = snapshot.catalog.models.map((m) => ({ ...m, installed: true }));
+      snapshot.engine!.features = [
+        ...new Set([
+          ...snapshot.engine!.features,
+          'patch_preview',
+          'video_sequence_input',
+          'image_repair',
+          'stage_params_and_masks',
+          'image_multi_fix',
+        ]),
+      ];
+      snapshot.jobs = [
+        {
+          id: 'a1',
+          media_id: 'photo',
+          media_name: 'photo.png',
+          media_kind: 'image',
+          status: 'completed',
+          progress: 100,
+          output_path: '/out/a1.png',
+          error: '',
+          created_at: 1,
+        },
+        {
+          id: 'a2',
+          media_id: 'photo',
+          media_name: 'photo.png',
+          media_kind: 'image',
+          status: 'completed',
+          progress: 100,
+          output_path: '/out/a2.png',
+          error: '',
+          created_at: 2,
+        },
+      ];
+      const history = historyOf('photo', [row('a2'), row('a1')]);
+      api.listMediaResults.mockResolvedValue(history);
+      api.listAllMediaResults.mockResolvedValue([history]);
+      api.selectMedia.mockImplementation(async () => undefined);
+      const user = await mountWith(snapshot);
+      await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+      await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
+      await user.click(await screen.findByRole('checkbox', { name: 'a2, photo.png' }));
+      await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
+      await waitFor(() => expect(document.querySelector('.compare-pane')).toBeTruthy());
 
-    await trigger(user, snapshot);
+      await trigger(user, snapshot);
 
-    if (leavesCompare) {
-      await waitFor(() => expect(document.querySelector('.compare-pane')).toBeNull());
-    } else {
-      await tick();
-      expect(document.querySelector('.compare-pane')).toBeTruthy();
-    }
-  });
+      if (leavesCompare) {
+        await waitFor(() => expect(document.querySelector('.compare-pane')).toBeNull());
+      } else {
+        await tick();
+        expect(document.querySelector('.compare-pane')).toBeTruthy();
+      }
+    },
+  );
 });
 
 describe('F2 StatusBar limits, progress ownership & vocabulary (B-6, D-2, D-8)', () => {

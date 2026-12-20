@@ -33,8 +33,8 @@ const previewButton = (page: Page) =>
 const squareControls = (page: Page) => page.getByRole('group', { name: 'Preview square controls' });
 const moveHandle = (page: Page) =>
   squareControls(page).getByRole('button', { name: 'Drag handle to move preview square' });
-const toggleSwitch = (page: Page) =>
-  squareControls(page).getByRole('switch', { name: 'Toggle enhanced preview' });
+const toggleSwitch = (page: Page) => squareControls(page).getByRole('radio', { name: 'Result' });
+const originalRadio = (page: Page) => squareControls(page).getByRole('radio', { name: 'Original' });
 const frame = (page: Page) => page.getByTestId('patch-frame');
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Clean up' }).getByRole('checkbox', { name, exact: true });
@@ -118,10 +118,12 @@ test.describe('preview patch', () => {
     expect(await hostCalls(page, 'set_preference')).toContainEqual(
       expect.objectContaining({ args: { name: 'preview_patch_shown', value: true } }),
     );
-    // The comparison view became Original.
+    // The floating comparison pill stays in place, disabled while the square is open.
     await expect(
-      page.getByRole('radiogroup', { name: 'Comparison view' }).getByRole('radio'),
-    ).toHaveCount(0);
+      page
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .getByRole('radio', { name: 'Split' }),
+    ).toBeDisabled();
     // Other work in the app does not turn it off.
     await showPane(page, 'enhance');
     await fix(page, 'Blur').check();
@@ -192,12 +194,12 @@ test.describe('preview patch', () => {
     await expect(loading).toBeVisible();
     await expect(loading.locator('[role="progressbar"].patch-progress')).toHaveCount(1);
     await expect(toggleSwitch(page)).toBeDisabled();
-    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'false');
     await expect(loading).toHaveCount(0);
     await expect(frame(page).locator('img')).toHaveCount(1);
     const upscaled = await frame(page).locator('img').getAttribute('src');
     const before = (await requests(page)).length;
-    await toggleSwitch(page).click();
+    await originalRadio(page).click();
     await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'false');
     await expect(frame(page).locator('img')).toHaveCount(0);
     await toggleSwitch(page).click();
@@ -212,19 +214,20 @@ test.describe('preview patch', () => {
     await openApp(page, patchScenario);
     await turnOn(page);
     const toggle = toggleSwitch(page);
+    const orig = originalRadio(page);
     await expect(toggle).toBeEnabled({ timeout: 10_000 });
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
     await expect(toggle).toHaveAttribute('aria-keyshortcuts', 'Space');
-    await expect(toggle).toHaveAttribute('title', 'Show the original · Space, or hold M to peek');
+    await expect(orig).toHaveAttribute('title', 'Show the original · Space, or hold M to peek');
+    await expect(toggle).toHaveAttribute('title', 'Show the result · Space, or hold M to peek');
     await expect(toggle.locator('kbd.patch-key')).toHaveCount(0);
-    const label = toggle.locator('.patch-switch-label');
     const before = (await requests(page)).length;
 
     // Focus on nothing: Space flips the square to the original.
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.press('Space');
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
-    await expect(label).toHaveText('Off');
+    await expect(orig).toHaveAttribute('aria-checked', 'true');
     await expect(frame(page).locator('img')).toHaveCount(0);
 
     // A held Space repeats; it flips once.
@@ -233,17 +236,17 @@ test.describe('preview patch', () => {
     await page.keyboard.down('Space');
     await page.keyboard.up('Space');
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
-    await expect(label).toHaveText('On');
+    await expect(orig).toHaveAttribute('aria-checked', 'false');
     await expect(frame(page).locator('img')).toHaveCount(1);
 
-    // From the Move handle too; on the focused switch Space flips it once, not twice.
+    // From the Move handle too; on the focused radio Space triggers its own click without double-toggling.
     await moveHandle(page).focus();
     await page.keyboard.press('Space');
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
     await toggle.focus();
     await page.keyboard.press('Space');
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
-    await expect(toggle).toHaveAttribute('title', 'Show the original · Space, or hold M to peek');
+    await expect(orig).toHaveAttribute('title', 'Show the original · Space, or hold M to peek');
 
     // Flipping shows what is there; it asks for nothing.
     expect(await requests(page)).toHaveLength(before);
@@ -1079,13 +1082,13 @@ test.describe('preview patch, lifecycle', () => {
     await page.waitForTimeout(500);
     expect(await requests(page)).toHaveLength(0);
 
-    // Opening Preview from More shows the square on Original and hides the result controls.
+    // Opening Preview from More shows the square on Original and disables the floating view pill.
     await more.click();
     await page.getByRole('menuitem', { name: /^Preview\b/ }).click();
     await expect(squareControls(page)).toBeVisible();
     await expect(frame(page)).toBeVisible();
     await expect(stepChips).toHaveCount(0);
-    await expect(views).toHaveCount(0);
+    await expect(views.getByRole('radio', { name: 'Split' })).toBeDisabled();
     await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toHaveCount(0);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
 

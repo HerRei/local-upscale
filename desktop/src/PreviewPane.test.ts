@@ -2703,13 +2703,16 @@ describe('Patch', () => {
       'left: 40.8%; top: 30.4%; width: 19.2%; height: 38.4%',
     );
     expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
-    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    await fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    const toggleGroup = screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    const origRadio = within(toggleGroup).getByRole('radio', { name: 'Original' });
+    const resultRadio = within(toggleGroup).getByRole('radio', { name: 'Result' });
+    expect(resultRadio.getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(origRadio);
+    expect(origRadio.getAttribute('aria-checked')).toBe('true');
+    expect(resultRadio.getAttribute('aria-checked')).toBe('false');
     expect(frame(view.container)?.querySelector('img')).toBeNull();
-    await fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(resultRadio);
+    expect(resultRadio.getAttribute('aria-checked')).toBe('true');
     expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
       'asset://step2.png',
     );
@@ -2731,8 +2734,9 @@ describe('Patch', () => {
       patchDownloadSize: '30 MB',
     });
     expect(
-      (screen.getByRole('switch', { name: 'Toggle enhanced preview' }) as HTMLButtonElement)
-        .disabled,
+      within(screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' }))
+        .getAllByRole('radio')
+        .every((b) => (b as HTMLButtonElement).disabled),
     ).toBe(true);
     expect(frame(view.container)?.querySelector('img')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Download 30 MB' })).toBeNull();
@@ -2757,8 +2761,9 @@ describe('Patch', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(view.updatePatch).toHaveBeenCalledTimes(1);
     expect(
-      (screen.getByRole('switch', { name: 'Toggle enhanced preview' }) as HTMLButtonElement)
-        .disabled,
+      within(screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' }))
+        .getAllByRole('radio')
+        .every((b) => (b as HTMLButtonElement).disabled),
     ).toBe(true);
   });
 
@@ -2784,9 +2789,15 @@ describe('Patch', () => {
 
       // Another control in the handle bar does not move it.
       view.patchMoved.mockClear();
-      await fireEvent.keyDown(screen.getByRole('switch', { name: 'Toggle enhanced preview' }), {
-        key: 'ArrowRight',
-      });
+      await fireEvent.keyDown(
+        within(screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' })).getByRole(
+          'radio',
+          { name: 'Result' },
+        ),
+        {
+          key: 'ArrowRight',
+        },
+      );
       await vi.advanceTimersByTimeAsync(400);
       expect(view.patchMoved).not.toHaveBeenCalled();
     } finally {
@@ -2859,24 +2870,26 @@ describe('Patch', () => {
     expect(screen.getByRole('status').textContent).toContain('Nothing to run.');
   });
 
-  it('11. shows the original and flips the switch while M is held', async () => {
+  it('11. shows the original and flips the segmented control while M is held', async () => {
     const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
-    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+    const toggleGroup = screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    const origRadio = within(toggleGroup).getByRole('radio', { name: 'Original' });
+    const resultRadio = within(toggleGroup).getByRole('radio', { name: 'Result' });
     expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
       'asset://step2.png',
     );
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(toggle.textContent?.trim()).toBe('On');
+    expect(resultRadio.getAttribute('aria-checked')).toBe('true');
+    expect(origRadio.getAttribute('aria-checked')).toBe('false');
     await fireEvent.keyDown(window, { key: 'm' });
     expect(frame(view.container)?.querySelector('img')).toBeNull();
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.textContent?.trim()).toBe('Off');
+    expect(origRadio.getAttribute('aria-checked')).toBe('true');
+    expect(resultRadio.getAttribute('aria-checked')).toBe('false');
     await fireEvent.keyUp(window, { key: 'm' });
     expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
       'asset://step2.png',
     );
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(toggle.textContent?.trim()).toBe('On');
+    expect(resultRadio.getAttribute('aria-checked')).toBe('true');
+    expect(origRadio.getAttribute('aria-checked')).toBe('false');
   });
 
   it('13. the popover link turns the patch on', async () => {
@@ -3714,12 +3727,16 @@ describe('Patch', () => {
       expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
         'asset://b-up.png',
       );
-      const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+      const toggleGroup = screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+      const origRadio = within(toggleGroup).getByRole('radio', { name: 'Original' });
+      const resultRadio = within(toggleGroup).getByRole('radio', { name: 'Result' });
       await fireEvent.keyDown(window, { key: ' ' });
-      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      expect(origRadio.getAttribute('aria-checked')).toBe('true');
+      expect(resultRadio.getAttribute('aria-checked')).toBe('false');
       expect(frame(view.container)?.querySelector('img')).toBeNull();
       await fireEvent.keyDown(window, { key: ' ' });
-      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      expect(resultRadio.getAttribute('aria-checked')).toBe('true');
+      expect(origRadio.getAttribute('aria-checked')).toBe('false');
       expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
         'asset://b-up.png',
       );
@@ -5272,7 +5289,9 @@ describe('Viewer header and floating comparison pill (315)', () => {
     });
     const header = container.querySelector('.preview-header')!;
     const well = container.querySelector('.canvas-well')!;
-    expect(within(header as HTMLElement).queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    expect(
+      within(header as HTMLElement).queryByRole('radiogroup', { name: 'Comparison view' }),
+    ).toBeNull();
     const pill = within(well as HTMLElement).getByRole('radiogroup', { name: 'Comparison view' });
     expect(pill.classList.contains('comparison-view-pill')).toBe(true);
     expect([...pill.querySelectorAll('[role="radio"]')].map((b) => b.textContent?.trim())).toEqual([
@@ -5306,8 +5325,11 @@ describe('Viewer header and floating comparison pill (315)', () => {
       resultPreview: '',
       completedVideoOutput: '',
     });
-    const radios = () =>
-      [...screen.getByRole('radiogroup', { name: 'Comparison view' }).querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    const radios = () => [
+      ...screen
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
 
     // No result yet
     expect(radios().every((b) => b.disabled)).toBe(true);
@@ -5351,7 +5373,6 @@ describe('Viewer header and floating comparison pill (315)', () => {
       painting: false,
       patchAvailable: true,
       patchShown: true,
-      patchRegions: { p1: { x: 0, y: 0, width: 384, height: 384 } },
     });
     expect(radios().every((b) => b.disabled)).toBe(true);
     expect(radios()[0].title).toMatch(/square/i);

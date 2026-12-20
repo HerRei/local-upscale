@@ -411,7 +411,11 @@ test.describe('screens @visual', () => {
     await page.mouse.move(0, 0);
     await shootStill(page, 'section-ready');
     await previewButton.click();
-    await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+    await expect(
+      page
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .getByRole('radio', { name: 'Split' }),
+    ).toBeEnabled();
     await expect(page.locator('.video-loading')).toHaveCount(0);
     // A still frame: pause the loop and look at the same moment of both videos.
     await page.getByRole('button', { name: 'Pause comparison' }).click();
