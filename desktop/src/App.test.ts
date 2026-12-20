@@ -20926,6 +20926,10 @@ describe('Dust & scratches', () => {
     const rowTitle = () => box()!.closest('.fix-row')!.getAttribute('title');
     const startButton = () => screen.queryByRole('button', { name: /^Download [\d.]+ MB, then / });
     const tip = () => toolbar()!.querySelector<HTMLElement>('.help-tip-text')!.textContent ?? '';
+    const tipParagraphs = () =>
+      [...toolbar()!.querySelectorAll<HTMLElement>('.help-tip-para')].map(
+        (para) => para.textContent?.trim() ?? '',
+      );
 
     it('ticked, 3 marks, model missing: the cost line, Start and the row title ask for 28 MB', async () => {
       await mountWith(modelSnapshot([3]));
@@ -21006,14 +21010,18 @@ describe('Dust & scratches', () => {
 
     it("paint bar open, model missing: the tip adds the first start's download", async () => {
       await painting(modelSnapshot([3], false));
-      expect(tip().endsWith(' The first start downloads 28 MB.')).toBe(true);
+      const [body, shortcuts] = tipParagraphs();
+      expect(body.endsWith(' The first start downloads 28 MB.')).toBe(true);
+      expect(shortcuts).toBe('B paint · E erase · [ ] brush size · hold M: hide paint');
     });
 
     it("paint bar open, model missing: the tip's size is the catalog's, not a fixed 28 MB", async () => {
       const snapshot = modelSnapshot([3], false);
       snapshot.catalog.models.find((model) => model.model_id === 'migan')!.size_bytes = 41_000_000;
       await painting(snapshot);
-      expect(tip().endsWith(' The first start downloads 41 MB.')).toBe(true);
+      const [body, shortcuts] = tipParagraphs();
+      expect(body.endsWith(' The first start downloads 41 MB.')).toBe(true);
+      expect(shortcuts).toBe('B paint · E erase · [ ] brush size · hold M: hide paint');
     });
   });
 });

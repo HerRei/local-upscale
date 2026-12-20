@@ -329,9 +329,9 @@ describe('the area of a step', () => {
     expect(strokeMode('erase', true)).toBe('erase');
     expect(strokeMode('paint', true, false)).toBe('erase');
 
-    expect(textTip(false, false)).toContain('hold Alt for Not text');
+    expect(textTip(false, false)).toContain('hold Alt to mark false matches as Not text');
     expect(textTip(false, false)).not.toContain('Careful, Normal, and Thorough');
-    expect(textTip(true, true)).toContain('hold Option for Not text');
+    expect(textTip(true, true)).toContain('hold Option to mark false matches as Not text');
     expect(textTip(true, true)).toContain('Careful, Normal, and Thorough');
   });
 
