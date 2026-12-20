@@ -530,9 +530,11 @@ mod tests {
             fs::write(path, b"user data").unwrap();
             age_cache_entry(path);
         }
-        let mut settings = crate::types::UiSettings::default();
-        settings.output_directory = paths.preview_root.to_string_lossy().into_owned();
-        settings.auto_cache_cleanup = true;
+        let settings = crate::types::UiSettings {
+            output_directory: paths.preview_root.to_string_lossy().into_owned(),
+            auto_cache_cleanup: true,
+            ..Default::default()
+        };
         crate::settings::save(&paths, &settings, &[]).unwrap();
         let state = AppState::from_paths(paths).unwrap();
         cleanup_at_start(&state).unwrap();
