@@ -7215,6 +7215,8 @@
     clearActionError();
     try {
       await api.setImageSequenceFps(mediaId, fps);
+      // The host invalidates copies built at the old rate, including in-flight ones.
+      requestedSequenceProxies.delete(mediaId);
     } catch (error) {
       reportError($t('app.error.setRate'), error);
     }

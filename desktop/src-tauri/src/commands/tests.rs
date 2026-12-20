@@ -12251,6 +12251,202 @@ fn faces_is_refused_on_a_clip_whose_hdr_is_preserved_like_the_other_finish_steps
 }
 
 #[test]
+fn sequence_proxy_cache_tracks_rate_and_ignores_pre_fix_copies() {
+    exercise_sequence_proxy_rate_changes(true);
+}
+
+#[test]
+fn sequence_proxy_cache_invalidates_on_rate_change() {
+    exercise_sequence_proxy_rate_changes(false);
+}
+
+fn exercise_sequence_proxy_rate_changes(seed_legacy: bool) {
+    use sha2::{Digest, Sha256};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = trial_state(directory.path(), 0, |_| false);
+    let sequence = directory.path().join("sequence");
+    fs::create_dir(&sequence).unwrap();
+    let first = sequence.join("shot.0001.png");
+    fs::write(&first, b"first frame").unwrap();
+    let encoded = insert_image_sequence(&state, &first).unwrap();
+    let id = lock(&state.database)
+        .unwrap()
+        .get_media_by_path(&encoded)
+        .unwrap()
+        .unwrap()
+        .id;
+    let finish_probe = |fps: f64| {
+        lock(&state.database)
+            .unwrap()
+            .update_media_probe(
+                &encoded,
+                "video",
+                64,
+                64,
+                3,
+                fps,
+                3.0 / fps,
+                "",
+                "",
+                "",
+                false,
+                "",
+            )
+            .unwrap();
+    };
+    finish_probe(24.0);
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: vec!["sequence_proxy".into()],
+        model_formats: vec!["pth".into()],
+        video_engines: vec![],
+    });
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(tx);
+    let original_hash: String = Sha256::digest(format!("sequence-proxy-v1:{id}:{encoded}"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let original_path = state
+        .paths
+        .sequence_proxies_root
+        .join(format!("{original_hash}.mp4"));
+    if seed_legacy {
+        fs::create_dir_all(&state.paths.sequence_proxies_root).unwrap();
+        fs::write(&original_path, b"old cached copy").unwrap();
+    }
+
+    // The sidecar-timed sequence must ignore a pre-fix proxy even after restart.
+    assert_eq!(
+        crate::sequence_proxy::make_sequence_proxy_checked(&state, &id)
+            .unwrap()
+            .state,
+        "making"
+    );
+    let request = || -> serde_json::Value {
+        serde_json::from_str(&rx.try_recv().expect("fresh worker request")).unwrap()
+    };
+    let first_request = request();
+    assert_eq!(first_request["type"], "sequence_proxy_request");
+    assert!(first_request["data"]["sequence_fps"].is_null());
+    let first_path = first_request["data"]["output_path"].as_str().unwrap();
+    if seed_legacy {
+        assert_ne!(Path::new(first_path), original_path);
+    }
+    let ready = |req: &serde_json::Value, webm: bool| {
+        let data = &req["data"];
+        let requested_path = PathBuf::from(data["output_path"].as_str().unwrap());
+        let output_path = if webm {
+            requested_path.with_extension("webm")
+        } else {
+            requested_path
+        };
+        fs::write(&output_path, b"cached copy").unwrap();
+        crate::sequence_proxy::apply_message(
+            &state,
+            &crate::types::WorkerEnvelope {
+                message_type: "sequence_proxy_ready".into(),
+                data: json!({
+                    "request_id": data["request_id"],
+                    "media_path": encoded,
+                    "output_path": output_path,
+                }),
+            },
+        )
+        .unwrap();
+    };
+    let status = || lock(&state.sequence_proxies).unwrap().status_for(&id);
+    ready(&first_request, seed_legacy);
+    assert_eq!(status().unwrap().state, "ready");
+
+    set_image_sequence_fps_checked(&state, &id, Some(24.0)).unwrap();
+    finish_probe(24.0);
+    assert!(status().is_none_or(|proxy| proxy.state == "none"));
+    assert_eq!(
+        crate::sequence_proxy::make_sequence_proxy_checked(&state, &id)
+            .unwrap()
+            .state,
+        "making"
+    );
+    let explicit_request = request();
+    assert_eq!(explicit_request["data"]["sequence_fps"], 24.0);
+    assert_ne!(explicit_request["data"]["output_path"], first_path);
+    ready(&explicit_request, false);
+    let original_url = status().unwrap().url.unwrap();
+
+    set_image_sequence_fps_checked(&state, &id, Some(10.0)).unwrap();
+    finish_probe(10.0);
+    assert!(status().is_none_or(|proxy| proxy.state == "none" && proxy.url.is_none()));
+    // A late completion from the invalidated request cannot expose the old URL.
+    ready(&explicit_request, false);
+    assert!(status().is_none_or(|proxy| proxy.state == "none" && proxy.url.is_none()));
+    assert_eq!(
+        crate::sequence_proxy::make_sequence_proxy_checked(&state, &id)
+            .unwrap()
+            .state,
+        "making"
+    );
+    let next_request = request();
+    assert_eq!(next_request["data"]["sequence_fps"], 10.0);
+    assert_ne!(
+        next_request["data"]["output_path"],
+        explicit_request["data"]["output_path"]
+    );
+    ready(&next_request, true);
+    let next_status = status().unwrap();
+    assert_eq!(next_status.state, "ready");
+    assert_ne!(next_status.url.as_ref().unwrap(), &original_url);
+    ready(&explicit_request, false);
+    assert_eq!(status().unwrap().url, next_status.url);
+    for message_type in ["sequence_proxy_progress", "sequence_proxy_failed"] {
+        crate::sequence_proxy::apply_message(
+            &state,
+            &crate::types::WorkerEnvelope {
+                message_type: message_type.into(),
+                data: json!({
+                    "request_id": explicit_request["data"]["request_id"],
+                    "media_path": encoded,
+                    "progress": 0.5,
+                    "error_message": "old request",
+                }),
+            },
+        )
+        .unwrap();
+        let current = status().unwrap();
+        assert_eq!(current.state, "ready");
+        assert_eq!(current.url, next_status.url);
+    }
+
+    // A rate change while a copy is still building cancels it and ignores its late messages.
+    set_image_sequence_fps_checked(&state, &id, Some(12.0)).unwrap();
+    finish_probe(12.0);
+    crate::sequence_proxy::make_sequence_proxy_checked(&state, &id).unwrap();
+    let active_request = request();
+    set_image_sequence_fps_checked(&state, &id, None).unwrap();
+    let cancel = request();
+    assert_eq!(cancel["type"], "cancel_request");
+    assert_eq!(
+        cancel["data"]["job_id"],
+        format!("sequence_proxy:{}", active_request["data"]["request_id"])
+    );
+    finish_probe(24.0);
+    ready(&active_request, true);
+    assert!(status().is_none_or(|proxy| proxy.state == "none"));
+    // The corrected sidecar-timed copy can be recovered by its own cache key.
+    assert_eq!(
+        crate::sequence_proxy::make_sequence_proxy_checked(&state, &id)
+            .unwrap()
+            .state,
+        "ready"
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn image_sequence_is_one_video_row_with_a_rate_override_in_the_worker_job() {
     let directory = tempfile::tempdir().unwrap();
     let (state, _) = trial_state(directory.path(), 0, |_| false);

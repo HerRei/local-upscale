@@ -333,10 +333,13 @@ def _write_png_sequence(folder: Path, count: int = 6, size: tuple[int, int] = (1
     return folder / "shot_0001.png"
 
 
-def test_c16_make_sequence_proxy_creates_playable_mp4_emits_progress_and_cleans_on_cancel(
-    tmp_path: Path,
+def test_c16_make_sequence_proxy_creates_playable_copy_emits_progress_and_cleans_on_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proxy_codec_inventory
 ) -> None:
-    from localsr.core.sequence_proxy import make_sequence_proxy
+    from localsr.core import sequence_proxy
+
+    if proxy_codec_inventory == "release":
+        monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: None)
 
     seq_dir = tmp_path / "seq"
     first_frame = _write_png_sequence(seq_dir, count=6, size=(160, 120))
@@ -344,7 +347,7 @@ def test_c16_make_sequence_proxy_creates_playable_mp4_emits_progress_and_cleans_
     proxy_path = cache_dir / "seq_proxy.mp4"
 
     events: list[tuple[int, int, float]] = []
-    result = make_sequence_proxy(
+    result = sequence_proxy.make_sequence_proxy(
         first_frame,
         proxy_path,
         fps=12.0,
@@ -352,6 +355,8 @@ def test_c16_make_sequence_proxy_creates_playable_mp4_emits_progress_and_cleans_
         progress=lambda done, total, pct: events.append((done, total, pct)),
     )
 
+    if proxy_codec_inventory == "release":
+        proxy_path = proxy_path.with_suffix(".webm")
     assert proxy_path.is_file()
     assert result.output_path == str(proxy_path)
     assert result.frame_count == 6
@@ -359,23 +364,23 @@ def test_c16_make_sequence_proxy_creates_playable_mp4_emits_progress_and_cleans_
     assert result.width % 2 == 0 and result.height % 2 == 0
     assert events, "expected at least one progress event"
     assert events[-1][2] == pytest.approx(1.0)
-    # Cache directory holds only the finished MP4, no leftover temp files.
-    assert sorted(p.name for p in cache_dir.iterdir()) == ["seq_proxy.mp4"]
+    # Cache directory holds only the finished copy, no leftover temp files.
+    assert sorted(p.name for p in cache_dir.iterdir()) == [proxy_path.name]
 
-    # Verify the MP4 is actually playable and decodes 6 frames.
+    # Verify the copy is actually playable and decodes 6 frames.
     with av.open(str(proxy_path)) as container:
         assert container.streams.video
         decoded = list(container.decode(video=0))
         assert len(decoded) == 6
         assert (decoded[0].width, decoded[0].height) == (result.width, result.height)
 
-    # Cancel cleans up temp files and leaves no partial MP4 in cache.
+    # Cancel cleans up temp files and leaves no partial copy in cache.
     cancel_cache = tmp_path / "cache_cancel"
     cancelled_out = cancel_cache / "cancelled.mp4"
     cancel_event = threading.Event()
     cancel_event.set()
     with pytest.raises(InterruptedError):
-        make_sequence_proxy(
+        sequence_proxy.make_sequence_proxy(
             first_frame,
             cancelled_out,
             fps=12.0,
@@ -529,12 +534,15 @@ def test_c13_remove_find_feature_and_server_dispatch(
 
 
 def test_c16_sequence_proxy_service_emits_progress_ready_and_handles_short_sequence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proxy_codec_inventory
 ) -> None:
+    from localsr.core import sequence_proxy
     from localsr.worker import sequence_proxy as proxy_worker
     from localsr.worker import server
 
     assert "sequence_proxy" in server._engine_features([])
+    if proxy_codec_inventory == "release":
+        monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: None)
 
     seq_dir = tmp_path / "seq_srv"
     first_frame = _write_png_sequence(seq_dir, count=6, size=(128, 96))
@@ -559,7 +567,10 @@ def test_c16_sequence_proxy_service_emits_progress_ready_and_handles_short_seque
     ready = json.loads(sent[-1].to_json())["data"]
     assert ready["request_id"] == 31
     assert ready["frame_count"] == 6
-    assert Path(ready["output_path"]).is_file()
+    if proxy_codec_inventory == "release":
+        out_mp4 = out_mp4.with_suffix(".webm")
+    assert Path(ready["output_path"]) == out_mp4
+    assert out_mp4.is_file()
 
     # Single-frame sequence fails cleanly with sequence_proxy_failed.
     one_dir = tmp_path / "one"
@@ -595,6 +606,7 @@ def test_c16_tiff_sequence_and_proxy_apply_orientation_once(
     monkeypatch: pytest.MonkeyPatch,
     bits: int,
     orientation: int,
+    proxy_codec_inventory,
 ) -> None:
     import tifffile
 
@@ -654,6 +666,9 @@ def test_c16_tiff_sequence_and_proxy_apply_orientation_once(
         first, proxy_default, fps=12.0, max_dimension=960
     )
     assert (result_default.width, result_default.height) == (expected_w, expected_h)
+    if proxy_codec_inventory == "release":
+        proxy_default = proxy_default.with_suffix(".webm")
+    assert Path(result_default.output_path) == proxy_default
     with av.open(str(proxy_default)) as container:
         frame0 = next(container.decode(video=0)).to_ndarray(format="rgb24")
         assert frame0.shape == (expected_h, expected_w, 3)
@@ -671,6 +686,9 @@ def test_c16_tiff_sequence_and_proxy_apply_orientation_once(
     proxy_pyav = tmp_path / f"proxy_pyav_{bits}_{orientation}.mp4"
     result_pyav = sequence_proxy.make_sequence_proxy(first, proxy_pyav, fps=12.0, max_dimension=960)
     assert (result_pyav.width, result_pyav.height) == (expected_w, expected_h)
+    if proxy_codec_inventory == "release":
+        proxy_pyav = proxy_pyav.with_suffix(".webm")
+    assert Path(result_pyav.output_path) == proxy_pyav
     with av.open(str(proxy_pyav)) as container:
         frame0 = next(container.decode(video=0)).to_ndarray(format="rgb24")
         assert frame0.shape == (expected_h, expected_w, 3)
@@ -685,7 +703,7 @@ def test_c16_tiff_sequence_and_proxy_apply_orientation_once(
 
 
 def test_c16_pyav_fallback_resizes_frame_exceeding_proxy_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proxy_codec_inventory
 ) -> None:
     from localsr.core import sequence_proxy
 
@@ -718,6 +736,9 @@ def test_c16_pyav_fallback_resizes_frame_exceeding_proxy_limit(
         shape == (538, 960, 3) and dtype == np.uint8 and contiguous
         for shape, dtype, contiguous in seen_arrays
     )
+    if proxy_codec_inventory == "release":
+        out_mp4 = out_mp4.with_suffix(".webm")
+    assert Path(result.output_path) == out_mp4
     with av.open(str(out_mp4)) as container:
         decoded = list(container.decode(video=0))
         assert len(decoded) == 3
@@ -742,7 +763,7 @@ def _write_irregular_png_sequence(folder: Path, size: tuple[int, int] = (128, 96
 
 
 def test_c16_sequence_proxy_routes_percent_bearing_paths_to_pyav(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proxy_codec_inventory
 ) -> None:
     from localsr.core import sequence_proxy
     from localsr.core.external_ffmpeg import ExternalFFmpeg
@@ -772,8 +793,11 @@ def test_c16_sequence_proxy_routes_percent_bearing_paths_to_pyav(
     pct_result = sequence_proxy.make_sequence_proxy(pct_first, pct_out, fps=12.0, max_dimension=128)
     assert spawned == []
     assert (pct_result.width, pct_result.height, pct_result.frame_count) == (128, 96, 3)
+    if proxy_codec_inventory == "release":
+        pct_out = pct_out.with_suffix(".webm")
+    assert Path(pct_result.output_path) == pct_out
     _assert_playable_proxy(pct_out, 3, (128, 96))
-    assert sorted(p.name for p in pct_cache.iterdir()) == ["proxy.mp4"]
+    assert sorted(p.name for p in pct_cache.iterdir()) == [pct_out.name]
 
     # 2. Percent-bearing filename prefix routes directly to PyAV without staging symlinks.
     prefix_dir = tmp_path / "pct_prefix"
@@ -789,8 +813,11 @@ def test_c16_sequence_proxy_routes_percent_bearing_paths_to_pyav(
     )
     assert spawned == []
     assert (prefix_res.width, prefix_res.height, prefix_res.frame_count) == (128, 96, 3)
+    if proxy_codec_inventory == "release":
+        prefix_out = prefix_out.with_suffix(".webm")
+    assert Path(prefix_res.output_path) == prefix_out
     _assert_playable_proxy(prefix_out, 3, (128, 96))
-    assert sorted(p.name for p in prefix_cache.iterdir()) == ["proxy.mp4"]
+    assert sorted(p.name for p in prefix_cache.iterdir()) == [prefix_out.name]
 
     # 3. Percent-bearing staging cache parent with irregular numbering routes safely to PyAV.
     irreg_first = _write_irregular_png_sequence(tmp_path / "irregular_for_pct_cache")
@@ -801,12 +828,15 @@ def test_c16_sequence_proxy_routes_percent_bearing_paths_to_pyav(
     )
     assert spawned == []
     assert (pct_stage_res.width, pct_stage_res.height, pct_stage_res.frame_count) == (128, 96, 3)
+    if proxy_codec_inventory == "release":
+        pct_stage_out = pct_stage_out.with_suffix(".webm")
+    assert Path(pct_stage_res.output_path) == pct_stage_out
     _assert_playable_proxy(pct_stage_out, 3, (128, 96))
-    assert sorted(p.name for p in pct_stage_cache.iterdir()) == ["proxy.mp4"]
+    assert sorted(p.name for p in pct_stage_cache.iterdir()) == [pct_stage_out.name]
 
 
 def test_c16_sequence_proxy_irregular_numbering_symlink_fallback_and_cancel_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proxy_codec_inventory
 ) -> None:
     from localsr.core import sequence_proxy
     from localsr.core.external_ffmpeg import ExternalFFmpeg
@@ -820,8 +850,12 @@ def test_c16_sequence_proxy_irregular_numbering_symlink_fallback_and_cancel_clea
         irreg_first, irreg_out, fps=12.0, max_dimension=128
     )
     assert (irreg_result.width, irreg_result.height, irreg_result.frame_count) == (128, 96, 3)
+    # The external encoder may succeed even with a release codec inventory.
+    if proxy_codec_inventory == "release" and Path(irreg_result.output_path).suffix == ".webm":
+        irreg_out = irreg_out.with_suffix(".webm")
+    assert Path(irreg_result.output_path) == irreg_out
     _assert_playable_proxy(irreg_out, 3, (128, 96))
-    assert sorted(p.name for p in irreg_cache.iterdir()) == ["proxy.mp4"]
+    assert sorted(p.name for p in irreg_cache.iterdir()) == [irreg_out.name]
 
     # Ensure symlink staging is exercised even on hosts without an external FFmpeg binary.
     if sequence_proxy._resolve_h264_ffmpeg(None) is None:
@@ -866,8 +900,11 @@ def test_c16_sequence_proxy_irregular_numbering_symlink_fallback_and_cancel_clea
         96,
         3,
     )
+    if proxy_codec_inventory == "release":
+        fallback_out = fallback_out.with_suffix(".webm")
+    assert Path(fallback_result.output_path) == fallback_out
     _assert_playable_proxy(fallback_out, 3, (128, 96))
-    assert sorted(p.name for p in fallback_cache.iterdir()) == ["proxy.mp4"]
+    assert sorted(p.name for p in fallback_cache.iterdir()) == [fallback_out.name]
 
     # 3. Cancellation during symlink staging must propagate InterruptedError (not fall back to
     #    PyAV) and remove the incomplete staging directory and partial links.
@@ -895,3 +932,43 @@ def test_c16_sequence_proxy_irregular_numbering_symlink_fallback_and_cancel_clea
     assert spawned == []
     assert not cancel_out.exists()
     assert list(cancel_cache.iterdir()) == []
+
+
+@pytest.mark.parametrize("extension", ["tif", "png"])
+def test_c16_later_oriented_frame_bypasses_image2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extension: str, proxy_codec_inventory
+) -> None:
+    from localsr.core import image_sequence, sequence_proxy
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+
+    pixels = np.zeros((48, 64, 3), dtype=np.uint8)
+    pixels[:24, :32] = (220, 30, 10)
+    pixels[24:, 32:] = (20, 30, 220)
+    frames = [tmp_path / f"shot_{i:04d}.{extension}" for i in (1, 2)]
+    for path, orientation in zip(frames, (1, 3), strict=True):
+        exif = Image.Exif()
+        exif[274] = orientation
+        Image.fromarray(pixels).save(path, exif=exif)
+
+    fake = ExternalFFmpeg(
+        path="/nonexistent/ffmpeg", version="6.0", encoders=frozenset({"libx264"})
+    )
+    monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: (fake, "libx264"))
+
+    def forbid_image2(*_args, **_kwargs):
+        raise AssertionError("image2 cannot apply a later frame's EXIF orientation")
+
+    monkeypatch.setattr(sequence_proxy, "_encode_via_ffmpeg_image2", forbid_image2)
+    proxy = tmp_path / "proxy.mp4"
+    result = sequence_proxy.make_sequence_proxy(frames[0], proxy, fps=10.0)
+    if proxy_codec_inventory == "release":
+        proxy = proxy.with_suffix(".webm")
+    assert Path(result.output_path) == proxy
+    with av.open(str(proxy)) as container:
+        decoded = list(container.decode(video=0))
+    assert len(decoded) == 2
+    for frame, source in zip(decoded, frames, strict=True):
+        expected = image_sequence.rgb8(image_sequence.read_frame(source))
+        actual = frame.to_ndarray(format="rgb24")
+        assert actual.shape == expected.shape
+        assert np.abs(actual.astype(np.float32) - expected).mean() < 10
