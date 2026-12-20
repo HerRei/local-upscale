@@ -98,11 +98,12 @@ URLISH = re.compile(
     r"https?:|://|(?<![^\s@])[^\s@]+@[^\s@]+\.[A-Za-z]{2,}|[A-Za-z]:\\|^/", re.IGNORECASE
 )
 # A bare domain: dot-separated labels ending in a letters-only, TLD-like label ("www.example.com",
-# "evil.io"). "2.80GHz" and "ATI-4.8.101" do not match: their last label is not letters only.
+# "evil.io", including FQDN trailing dots). "2.80GHz" and "ATI-4.8.101" do not match: their last
+# label is not letters only.
 DOMAINISH = re.compile(
-    r"(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}(?![\w.-])", re.IGNORECASE
+    r"(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}\.*(?![\w.-])", re.IGNORECASE
 )
-IPV4ISH = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
+IPV4ISH = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}\.*(?![\d.])")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS submissions(
@@ -199,10 +200,11 @@ def _text(value, where: str, maxlen: int, pattern=None, allow_empty=False) -> st
 def _addressish(value: str) -> bool:
     if DOMAINISH.search(value) or IPV4ISH.search(value):
         return True
-    for token in re.split(r"[\s()\[\],;/]+", value):
-        if token.count(":") >= 2:
+    for token in re.split(r"[\s()\[\],;/=]+", value):
+        candidate = token.strip(".")
+        if candidate.count(":") >= 2:
             try:
-                ipaddress.ip_address(token)
+                ipaddress.ip_address(candidate)
                 return True
             except ValueError:
                 pass

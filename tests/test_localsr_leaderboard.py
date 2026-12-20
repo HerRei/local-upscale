@@ -2286,3 +2286,37 @@ def test_real_backend_and_app_version_labels_pass_address_check(sample):
     bad_ver["app_version"] = "0.8.0-evil.com"
     with pytest.raises(lb.Invalid):
         lb.validate(bad_ver)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "example.com.",
+        "www.example.com.",
+        "Buy at evil.io. today",
+        "example.com...",
+        "Apple M1 Pro 192.168.1.20.",
+        "GPU 2001:db8::1.",
+        "GPU ::1.",
+        "NPU fe80::1%eth0.",
+        "GPU 2001:db8::1...",
+    ],
+)
+def test_trailing_dots_in_domains_and_ip_addresses_are_rejected_cleanly(served, sample, name):
+    _, base = served
+    sub = copy.deepcopy(sample)
+    sub["hardware"]["gpu"]["name"] = name
+    with pytest.raises(lb.Invalid):
+        lb.validate(sub)
+    status, body, _ = post(base, sub, headers={"X-Forwarded-For": "198.51.100.41"})
+    assert status == 422, (name, status, body)
+    assert b"Rejected:" in body
+
+
+def test_malformed_ipv6_looking_token_with_trailing_dot_never_raises_value_error(served, sample):
+    _, base = served
+    sub = copy.deepcopy(sample)
+    sub["hardware"]["gpu"]["name"] = "GPU 2001:db8::zzzz."
+    assert lb._addressish("GPU 2001:db8::zzzz.") is False
+    status, _, _ = post(base, sub, headers={"X-Forwarded-For": "198.51.100.42"})
+    assert status != 500
