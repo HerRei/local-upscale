@@ -565,7 +565,8 @@ fn c16_make_and_cancel_sequence_proxy_forward_to_engine_and_track_ready() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     assert_eq!(
         Path::new(url),
-        fs::canonicalize(&out_path).unwrap().as_path()
+        // Windows playback exposes a plain drive path for the WebView asset URL.
+        crate::portable_copy::plain_path(fs::canonicalize(&out_path).unwrap()).as_path()
     );
 
     // An envelope pointing outside the generated-proxy cache must be rejected.

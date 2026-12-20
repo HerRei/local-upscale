@@ -111,7 +111,7 @@ impl ReferenceCopies {
             return;
         };
         let root = copies_root(next_root);
-        let Ok(directory) = VerifiedDirHandle::open_existing(&root) else {
+        let Ok(directory) = VerifiedDirHandle::open_existing_for_sweep(&root) else {
             return;
         };
         if let Err(error) =
@@ -316,6 +316,23 @@ mod tests {
         assert!(Path::new(&snapshot.paths[0]).is_file());
         drop(snapshot);
         assert_eq!(fs::read_dir(copies_root(&next)).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn sweep_removes_unreferenced_snapshots_and_keeps_named_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let next = directory.path().join("next");
+        let photo = directory.path().join("a.png");
+        fs::write(&photo, b"a").unwrap();
+        let originals = [photo.to_string_lossy().into_owned()];
+        let (kept, paths) = snapshot(&next, &originals).unwrap();
+        let (gone, _) = snapshot(&next, &originals).unwrap();
+        let request = serde_json::json!({"data": {"reference_paths": paths}});
+        ReferenceCopies::default().sweep(&next, &named_folders([&request]));
+        assert!(Path::new(paths[0].as_str()).is_file());
+        assert!(!gone.exists());
+        assert!(kept.is_dir());
+        assert_eq!(fs::read(photo).unwrap(), b"a");
     }
 
     #[test]
