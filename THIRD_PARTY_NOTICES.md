@@ -133,6 +133,20 @@ notice, not a replacement for their license texts.
 - **Linux AppImage media playback** — WebKitGTK plays media through GStreamer. Only the plugins
   listed in `scripts/build_tauri_preview.py` (`LINUX_GSTREAMER_PLUGIN_ALLOWLIST`) are distributed;
   the GStreamer libav, x264, openh264 and AAC plugins and their host FFmpeg libraries are removed.
+- **Linux AppImage runtime** — every Linux AppImage uses the pinned `AppImage/type2-runtime`
+  release `20251108` (commit `dd6cebedcbddde9c82f89b011e8e1d40b6e43868`, MIT, Copyright (c)
+  2004-23 probonopd; pinned by SHA-256 in `packaging/linux/appimage-runtime.json`). That runtime
+  executable statically links **libfuse** 3.15.0 (LGPL-2.1, patched with
+  `patches/libfuse/mount.c.diff` from `type2-runtime` `20251108`, upstream source at
+  <https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz>),
+  **squashfuse** 0.5.2 (BSD-2-Clause, reproduced below, upstream source at
+  <https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz>), **musl libc** (MIT), **libzstd**
+  (BSD-3-Clause, reproduced below), and **zlib** (zlib License). The exact source archives for
+  `type2-runtime` `20251108` (including `patches/libfuse/mount.c.diff`), `libfuse` 3.15.0 and
+  `squashfuse` 0.5.2 are registered in `packaging/extra-sources.json` and included in every Linux
+  AppImage corresponding-source bundle under `extra-sources/appimage-runtime/`,
+  `extra-sources/libfuse/` and `extra-sources/squashfuse/`. The `type2-runtime` MIT notice is
+  reproduced below.
 - **RAW images** — rawpy is MIT; the bundled LibRaw (0.22.2 via rawpy 0.28.0 on macOS arm64,
   and in the withheld Windows ARM64 lock; 0.22.1 via rawpy 0.27.1 on Linux x86_64 and Windows
   x86_64) is provided under
@@ -889,4 +903,67 @@ Feedback.  Should you provide Intel with comments, modifications, corrections, e
 Compliance with laws.  You agree to comply with all relevant laws and regulations governing your use, transfer, import or export (or prohibition thereof) of the Software.
 
 Governing law.  All disputes will be governed by the laws of the United States of America and the State of Delaware without reference to conflict of law principles and subject to the exclusive jurisdiction of the state or federal courts sitting in the State of Delaware, and each party agrees that it submits to the personal jurisdiction and venue of those courts and waives any objections. THE UNITED NATIONS CONVENTION ON CONTRACTS FOR THE INTERNATIONAL SALE OF GOODS (1980) IS SPECIFICALLY EXCLUDED AND WILL NOT APPLY TO THE SOFTWARE.
+```
+
+## AppImage type2-runtime MIT notice and statically linked libraries
+
+From `LICENSE` of `AppImage/type2-runtime` release `20251108` (`dd6cebedcbddde9c82f89b011e8e1d40b6e43868`):
+
+```text
+MIT License
+
+Copyright (c) 2004-23 probonopd
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+`type2-runtime` statically links **libfuse** 3.15.0 under the GNU Lesser General Public License
+version 2.1 (`LGPL-2.1`, <https://github.com/libfuse/libfuse/blob/master/LGPL2.txt>). Its exact
+source archive (`fuse-3.15.0.tar.xz`) and the `type2-runtime` `20251108` archive containing
+`patches/libfuse/mount.c.diff` and build scripts ship in every Linux AppImage corresponding-source
+bundle (`extra-sources/libfuse/` and `extra-sources/appimage-runtime/`).
+
+## squashfuse BSD-2-Clause notice
+
+From `LICENSE` of squashfuse 0.5.2 (statically linked into `AppImage/type2-runtime` `20251108`):
+
+```text
+Copyright (c) 2012 Dave Vasilevsky <dave@vasilevsky.ca>
+                   Phillip Lougher <phillip@squashfs.org.uk>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

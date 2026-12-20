@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "project": "AppImage/type2-runtime",
+  "release_tag": "20251108",
+  "commit": "dd6cebedcbddde9c82f89b011e8e1d40b6e43868",
+  "license": "MIT (runtime wrapper) with statically linked libfuse 3.15.0 (LGPL-2.1), squashfuse 0.5.2 (BSD-2-Clause), musl libc (MIT), libzstd (BSD-3-Clause) and zlib (Zlib)",
+  "binaries": {
+    "x86_64": {
+      "filename": "runtime-x86_64",
+      "url": "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+      "sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+      "size": 944632,
+      "version_marker": "https://github.com/AppImage/type2-runtime/commit/dd6cebe"
+    }
+  },
+  "corresponding_sources": {
+    "appimage-runtime": "https://github.com/AppImage/type2-runtime/archive/refs/tags/20251108.tar.gz",
+    "libfuse": "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz",
+    "squashfuse": "https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz"
+  }
+}

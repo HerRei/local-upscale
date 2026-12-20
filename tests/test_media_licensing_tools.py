@@ -468,7 +468,7 @@ def test_every_platform_registers_its_extra_sources():
     registry = json.loads((ROOT / "packaging/extra-sources.json").read_text())
     expected = {
         "macos-arm64": ["gcc-runtime", "libraw"],
-        "linux-x86_64": ["gcc-runtime", "libraw"],
+        "linux-x86_64": ["appimage-runtime", "gcc-runtime", "libfuse", "libraw", "squashfuse"],
         "windows-x86_64": ["gcc-runtime", "libraw"],
         "windows-arm64": ["libraw"],
     }
@@ -994,3 +994,64 @@ def test_l2_worker_spec_keeps_torch_third_party_licences_and_source_bundle_colle
         if p.is_file()
     )
     assert len(collected) == len(all_entries)
+
+
+def test_l3_appimage_runtime_pinned_with_libfuse_notice_and_sources(tmp_path: Path):
+    pin_file = ROOT / "packaging/linux/appimage-runtime.json"
+    assert pin_file.is_file(), "packaging/linux/appimage-runtime.json must pin the AppImage runtime"
+    pin = json.loads(pin_file.read_text(encoding="utf-8"))
+    assert pin["release_tag"] != "continuous"
+    assert len(pin["commit"]) == 40
+    x64 = pin["binaries"]["x86_64"]
+    assert x64["url"].startswith("https://github.com/AppImage/type2-runtime/releases/download/")
+    assert "/continuous/" not in x64["url"]
+    assert len(x64["sha256"]) == 64
+
+    registry = json.loads((ROOT / "packaging/extra-sources.json").read_text(encoding="utf-8"))
+    linux_entries = dict(fetch_extra_sources.entries_for("linux-x86_64", registry))
+    for key in ("appimage-runtime", "libfuse", "squashfuse"):
+        assert key in linux_entries, f"linux-x86_64 missing {key} in packaging/extra-sources.json"
+        assert len(linux_entries[key]["sha256"]) == 64
+
+    # An AppImage AppDir (contains AppRun) must require appimage-runtime, libfuse and squashfuse.
+    appdir = tmp_path / "LocalSR.AppDir"
+    _touch(appdir / "AppRun", "#!/bin/sh\n")
+    with pytest.raises(SystemExit, match="appimage-runtime"):
+        build_source_bundle.build(_bundle_arguments(appdir, tmp_path / "out-missing"))
+
+    rt_src = _touch(tmp_path / "20251108.tar.gz", "runtime src")
+    fuse_src = _touch(tmp_path / "fuse-3.15.0.tar.xz", "libfuse src")
+    sq_src = _touch(tmp_path / "0.5.2.tar.gz", "squashfuse src")
+    output = tmp_path / "out-ok"
+    report = build_source_bundle.build(
+        _bundle_arguments(
+            appdir,
+            output,
+            extra_source=[
+                f"appimage-runtime={rt_src}",
+                f"libfuse={fuse_src}",
+                f"squashfuse={sq_src}",
+            ],
+        )
+    )
+    assert {"appimage-runtime", "libfuse", "squashfuse"} <= set(report["components"])
+    assert (output / "extra-sources/libfuse/fuse-3.15.0.tar.xz").is_file()
+    assert "extra-sources/libfuse/" in (output / "README.md").read_text(encoding="utf-8")
+
+    # A non-AppImage Linux tree (such as a .deb extract without AppRun) must not require them.
+    deb_tree = tmp_path / "deb-extract"
+    _touch(deb_tree / "usr/bin/localsr-next", "elf")
+    deb_out = tmp_path / "out-deb"
+    deb_report = build_source_bundle.build(_bundle_arguments(deb_tree, deb_out))
+    assert "libfuse" not in deb_report["components"]
+
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for snippet in (
+        "type2-runtime",
+        pin["release_tag"],
+        "libfuse",
+        "LGPL-2.1",
+        "squashfuse",
+        "extra-sources/libfuse",
+    ):
+        assert snippet in notices, f"THIRD_PARTY_NOTICES.md missing L-3 snippet: {snippet!r}"
