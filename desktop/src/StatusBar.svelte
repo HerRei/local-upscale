@@ -695,13 +695,13 @@
             else if (sectionAction.action === 'stop') void actions.stopSection();
           }}
         >
-          <span
-            >{view.sectionOn
+          <span>
+            {view.sectionOn
               ? sectionAction.label
               : view.anyPreviewOn
                 ? $t('statusBar.previewOn')
-                : $t('statusBar.preview')}</span
-          >
+                : $t('statusBar.preview')}
+          </span>
           {#if view.bothPreviewsOffered && !view.anyPreviewOn}
             <Icon name="chevron-up" size={12} class="pop-chevron" />
           {/if}
