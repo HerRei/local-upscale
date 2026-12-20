@@ -378,6 +378,8 @@ class VideoMemoryMonitor:
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.started = time.monotonic()
+        self.requested_low_memory = bool(low_memory)
+        self._plan_from_vram = False
         plan = seed_memory_plan(device, low_memory)
         self.latest = VideoMemoryStatus(
             job_id=job_id,
@@ -411,6 +413,13 @@ class VideoMemoryMonitor:
 
     def use_seed_plan(self, plan: SeedMemoryPlan):
         with self.lock:
+            self._plan_from_vram = self.latest.device.startswith("cuda") and (
+                plan.keep_dit_resident
+                or (
+                    os.environ.get("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "1") != "0"
+                    and (plan.blocks_to_swap > 0 or plan.offload_tensors)
+                )
+            )
             self.latest.low_memory = plan.low_memory
             self.latest.clip_frames = plan.clip_frames
             self.latest.vae_tile_size = plan.vae_tile_size
@@ -466,15 +475,6 @@ class VideoMemoryMonitor:
                 if info.gpu_sample_available and info.device_total_memory
                 else ""
             )
-            recovery = (
-                "Apple GPU memory management is already active. "
-                if info.device.startswith("mps")
-                else (
-                    "Enable Reduce GPU memory (CPU block/tensor offload and smaller VAE tiles). "
-                    if not info.low_memory and info.device.startswith("cuda")
-                    else "Memory saving is already enabled. "
-                )
-            )
             if self.engine_name != "SeedVR2":
                 # Its memory plan was chosen from the free memory when it loaded.
                 size_detail = (
@@ -489,10 +489,45 @@ class VideoMemoryMonitor:
                     "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
                     "GPU capacity alone does not guarantee that this output fits."
                 )
+            if info.blocks_to_swap and info.offload_tensors:
+                offload = f"CPU block swap ({info.blocks_to_swap} blocks) and tensor offload on"
+            elif info.blocks_to_swap:
+                offload = f"CPU block swap ({info.blocks_to_swap} blocks) on"
+            elif info.offload_tensors:
+                offload = "CPU tensor offload on"
+            else:
+                offload = "CPU block swap and tensor offload off"
+            if info.device.startswith("mps"):
+                recovery = (
+                    "Apple GPU memory management is already active. "
+                    "Close other programs that use the GPU. "
+                )
+            elif info.device.startswith("cuda"):
+                if info.blocks_to_swap or info.offload_tensors:
+                    recovery = (
+                        "CPU block swap and tensor offload were already active. "
+                        "Close other programs that use the GPU. "
+                    )
+                elif self.requested_low_memory or self._plan_from_vram:
+                    recovery = (
+                        "The memory plan was chosen from free GPU memory. "
+                        "Close other programs that use the GPU. "
+                    )
+                else:
+                    tiles_note = " and smaller VAE tiles" if info.vae_tile_size > 128 else ""
+                    recovery = (
+                        f"Enable Reduce GPU memory (CPU block/tensor offload{tiles_note}). "
+                        "Close other programs that use the GPU. "
+                    )
+            else:
+                recovery = "Close other programs that use the GPU. "
             return (
                 f"{self.engine_name} ran out of memory during {stage}: "
-                f"{info.output_width} × {info.output_height}, up to {info.clip_frames} frames/clip. "
-                f"{memory}{recovery}Choose a smaller Output resolution or use tiled HAT-S. "
+                f"{info.output_width} × {info.output_height}, "
+                f"up to {info.clip_frames} frames/clip, "
+                f"{info.vae_tile_size} px VAE tiles, {offload}. "
+                f"{memory}{recovery}"
+                "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
                 "GPU capacity alone does not guarantee that this output fits."
             )
 
