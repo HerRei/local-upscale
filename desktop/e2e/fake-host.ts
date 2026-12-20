@@ -122,6 +122,8 @@ export interface Scenario {
   videoHasAudio?: boolean;
   /** What the fake video's probe says about interlacing; also makes it 768 × 576 at 25 fps. */
   videoFieldOrder?: 'progressive' | 'tff' | 'bff' | 'unknown';
+  /** HDR transfer format reported by the fake video probe (e.g. 'HLG'). */
+  videoHdrFormat?: 'HLG' | 'PQ';
   /** The fake video's frame rate when it is not the usual one (29.97 for an NTSC tape). */
   videoFps?: number;
   /** With `dust_find`: what a search of the photo finds (312 marks by default). */
@@ -1583,6 +1585,7 @@ function hostScript(scenario: Scenario): void {
           (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
         ...(scenario.videoFieldOrder ? { field_order: scenario.videoFieldOrder } : {}),
         ...(scenario.videoScan ? { scan: scenario.videoScan } : {}),
+        ...(scenario.videoHdrFormat ? { hdr_format: scenario.videoHdrFormat } : {}),
         ...(scenario.imageSequence
           ? {
               path: '/fixture/Alpine frames',
