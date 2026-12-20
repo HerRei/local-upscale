@@ -360,6 +360,95 @@ describe('createPaintSession', () => {
     expect(await flushPromise).toMatchObject({ ok: true });
   });
 
+  it('serializes concurrent flushes of the same dirty revision', async () => {
+    const { session } = setup();
+    const firstWrite = deferred<void>();
+    const secondWrite = deferred<void>();
+    let outstanding = 0;
+    let maxOutstanding = 0;
+    vi.mocked(api.setStepStrokes).mockImplementation(async () => {
+      outstanding += 1;
+      maxOutstanding = Math.max(maxOutstanding, outstanding);
+      await (vi.mocked(api.setStepStrokes).mock.calls.length === 1 ? firstWrite : secondWrite)
+        .promise;
+      outstanding -= 1;
+    });
+
+    await session.paintRepair();
+    const firstHistory = commit(emptyHistory(), [stroke]);
+    session.paintChanged(firstHistory);
+    await vi.advanceTimersByTimeAsync(300);
+
+    const secondStroke = { ...stroke, size: 24 };
+    session.paintChanged(commit(firstHistory, [stroke, secondStroke]));
+    const firstFlush = session.savePaints([first.id]);
+    const secondFlush = session.savePaints([first.id]);
+
+    firstWrite.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    secondWrite.finish();
+    expect(await Promise.all([firstFlush, secondFlush])).toEqual([
+      { ok: true, held: false },
+      { ok: true, held: false },
+    ]);
+    expect(api.setStepStrokes).toHaveBeenCalledTimes(2);
+    expect(api.setStepStrokes).toHaveBeenLastCalledWith(first.id, 'repair', [stroke, secondStroke]);
+    expect(maxOutstanding).toBe(1);
+  });
+
+  it('waits for all writes when two flushes overlap and painting adds a third revision', async () => {
+    const { session } = setup();
+    const writes: Array<{ strokes: RepairStroke[]; finish: () => void }> = [];
+    let outstanding = 0;
+    let persisted: RepairStroke[] = [];
+    vi.mocked(api.setStepStrokes).mockImplementation(async (_id, _step, strokes) => {
+      const write = deferred<void>();
+      writes.push({ strokes, finish: write.finish });
+      outstanding += 1;
+      await write.promise;
+      persisted = strokes;
+      outstanding -= 1;
+    });
+
+    await session.paintRepair();
+    const firstHistory = commit(emptyHistory(), [stroke]);
+    session.paintChanged(firstHistory);
+    await vi.advanceTimersByTimeAsync(300);
+
+    const secondStroke = { ...stroke, size: 24 };
+    const secondHistory = commit(firstHistory, [stroke, secondStroke]);
+    session.paintChanged(secondHistory);
+    const finishFlush = (result: { ok: boolean }) => ({ result, outstanding, persisted });
+    const firstFlush = session.savePaints([first.id]).then(finishFlush);
+    const secondFlush = session.savePaints([first.id]).then(finishFlush);
+
+    writes[0].finish();
+    await vi.advanceTimersByTimeAsync(0);
+    const revisionTwoWrites = writes.slice(1);
+    expect(revisionTwoWrites.length).toBeGreaterThan(0);
+
+    const thirdStroke = { ...stroke, size: 36 };
+    const latest = [stroke, secondStroke, thirdStroke];
+    session.paintChanged(commit(secondHistory, latest));
+
+    // Resolve the most recent revision-two write first. Any duplicate must still be awaited.
+    revisionTwoWrites.at(-1)!.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    const revisionThree = writes.at(-1)!;
+    expect(revisionThree.strokes).toEqual(latest);
+    revisionThree.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    for (const duplicate of revisionTwoWrites.slice(0, -1)) duplicate.finish();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const results = await Promise.all([firstFlush, secondFlush]);
+    expect(persisted).toEqual(latest);
+    expect(results).toEqual([
+      { result: { ok: true, held: false }, outstanding: 0, persisted: latest },
+      { result: { ok: true, held: false }, outstanding: 0, persisted: latest },
+    ]);
+  });
+
   it('keeps a failed background save dirty after switching photos without blocking another photo', async () => {
     const { app, callbacks, session } = setup();
     vi.mocked(api.setStepStrokes)

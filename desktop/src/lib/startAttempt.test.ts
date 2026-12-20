@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import { enhancePart } from './ownSettings';
 import {
   beginAttemptSubmission,
   cancelStartAttempt,
@@ -12,7 +13,7 @@ import {
   markAttemptCancelHandled,
   validateStartIntent,
 } from './startAttempt';
-import type { MediaItem } from './types';
+import type { EnhanceSettings, MediaItem } from './types';
 
 function makeMedia(id: string, selected = false): MediaItem {
   return {
@@ -124,6 +125,97 @@ describe('startAttempt intent capture and validation', () => {
           selectedMedia: a,
           media: [a],
         }),
+      ),
+    ).toBe('settings');
+  });
+
+  it.each([undefined, { strength: 0.5, fidelity: 0.8 }])(
+    'accepts a host round trip of per-photo settings with primary_params %j',
+    (primary_params) => {
+      const { settings } = demoSnapshot();
+      settings.task = 'upscale';
+      const a = makeMedia('a', true);
+      const b = makeMedia('b');
+      const own = enhancePart({
+        ...settings,
+        primary_params,
+        preset_pins: { upscale: 'model-a', noise: 'model-b' },
+        step_stages: [
+          { step: 'noise', params: { strength: 2, enabled: true } },
+          { step: 'sharpen' },
+        ],
+      });
+      const capture = (own_settings: EnhanceSettings | null) =>
+        captureStartIntent({
+          batch: true,
+          targetIds: ['a', 'b'],
+          sharedSettings: settings,
+          selectedMedia: a,
+          media: [{ ...a, own_settings }, b],
+        });
+      const captured = capture(own);
+      const { output_scale, target_size, primary_params: _params, ...rest } = own;
+      // Rust emits the Option as null and serializes maps in key order.
+      const hostOwn: EnhanceSettings = JSON.parse(
+        JSON.stringify({
+          ...rest,
+          preset_pins: { noise: 'model-b', upscale: 'model-a' },
+          step_stages: [
+            { step: 'noise', params: { enabled: true, strength: 2 } },
+            { step: 'sharpen' },
+          ],
+          primary_params: primary_params ? { fidelity: 0.8, strength: 0.5 } : null,
+          output_scale,
+          target_size,
+        }),
+      );
+
+      expect(validateStartIntent(captured, capture({ ...hostOwn, output_scale: 2 }))).toBe(
+        'settings',
+      );
+      expect(validateStartIntent(captured, capture(null))).toBe('settings');
+      expect(
+        validateStartIntent(
+          captured,
+          capture({ ...hostOwn, primary_params: { ...primary_params, strength: 0.7 } }),
+        ),
+      ).toBe('settings');
+      expect(
+        validateStartIntent(
+          captured,
+          capture({ ...hostOwn, step_stages: [...hostOwn.step_stages!].reverse() }),
+        ),
+      ).toBe('settings');
+      expect(validateStartIntent(captured, capture(hostOwn))).toBeNull();
+    },
+  );
+
+  it('accepts the host defaults for an own-settings target size but detects a different size', () => {
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    const a = makeMedia('a', true);
+    const b = makeMedia('b');
+    const own = enhancePart({ ...settings, target_size: { kind: 'width', pixels: 2000 } });
+    const capture = (own_settings: EnhanceSettings) =>
+      captureStartIntent({
+        batch: true,
+        targetIds: ['a', 'b'],
+        sharedSettings: settings,
+        selectedMedia: a,
+        media: [{ ...a, own_settings }, b],
+      });
+    const hostOwn: EnhanceSettings = JSON.parse(
+      JSON.stringify({
+        ...own,
+        target_size: { kind: 'width', pixels: 2000, width: 0, height: 0, unit: '' },
+      }),
+    );
+    const captured = capture(own);
+    expect(validateStartIntent(captured, capture(hostOwn))).toBeNull();
+    expect(
+      validateStartIntent(
+        captured,
+        capture({ ...own, target_size: { kind: 'width', pixels: 3000 } }),
       ),
     ).toBe('settings');
   });
