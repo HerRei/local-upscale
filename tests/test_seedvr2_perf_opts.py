@@ -393,20 +393,6 @@ def test_mlx_dit_parity_dense_q4_k_and_cancellation(monkeypatch, tmp_path) -> No
         assert is_mlx_dit_compatible(SimpleNamespace()) is False
         assert should_use_mlx_dit("cpu", None) is False
 
-        # Moving the shim must leave the unwrapped original's RoPE helper on CPU.
-        raw = _make_tiny_dit_3b()
-        wrapped = MLXNaDiT(raw, compute_dtype=mx.float32, release_torch_weights=False).to("mps")
-        assert "_rope_module_cpu" not in dict(wrapped.named_modules())
-        actual = wrapped(
-            vid=vid.to("mps"),
-            txt=txt.to("mps"),
-            vid_shape=vid_shape,
-            txt_shape=txt_shape,
-            timestep=ts,
-        ).vid_sample
-        expected = raw(vid=vid, txt=txt, vid_shape=vid_shape, txt_shape=txt_shape, timestep=ts)
-        torch.testing.assert_close(actual.cpu(), expected.vid_sample, atol=1e-5, rtol=1e-5)
-
         # Cancellation is checked before releasing the next block, including conversion.
         from localsr.video_models.seedvr2 import mlx_dit as mlx_seed
 
@@ -450,5 +436,38 @@ def test_mlx_dit_parity_dense_q4_k_and_cancellation(monkeypatch, tmp_path) -> No
         assert not should_use_mlx_dit("mps", q4, (1920, 1080))
         monkeypatch.setenv("LSR_SEEDVR2_MLX", "all")
         assert should_use_mlx_dit("mps", fp8, (960, 540))
+    finally:
+        mx.set_default_device(prev_dev)
+
+
+# A macOS VM can offer MLX a Metal device that PyTorch refuses ("Apple Paravirtual device
+# that does not support Metal 2.0"), so moving the shim to "mps" needs PyTorch's Apple GPU.
+@pytest.mark.skipif(not _HAS_MLX, reason="MLX is only available on Apple Silicon macOS")
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+def test_mlx_dit_shim_moved_to_mps_keeps_the_original_rope_helper_on_cpu() -> None:
+    import mlx.core as mx
+
+    from localsr.video_models.seedvr2.mlx_dit import MLXNaDiT
+
+    prev_dev = mx.default_device()
+    mx.set_default_device(mx.cpu)
+    try:
+        raw = _make_tiny_dit_3b()
+        vid = torch.randn(2 * 4 * 4, 16)
+        vid_shape = torch.tensor([[2, 4, 4]], dtype=torch.long)
+        txt = torch.randn(4, 64)
+        txt_shape = torch.tensor([[4]], dtype=torch.long)
+        ts = torch.tensor([500.0])
+        wrapped = MLXNaDiT(raw, compute_dtype=mx.float32, release_torch_weights=False).to("mps")
+        assert "_rope_module_cpu" not in dict(wrapped.named_modules())
+        actual = wrapped(
+            vid=vid.to("mps"),
+            txt=txt.to("mps"),
+            vid_shape=vid_shape,
+            txt_shape=txt_shape,
+            timestep=ts,
+        ).vid_sample
+        expected = raw(vid=vid, txt=txt, vid_shape=vid_shape, txt_shape=txt_shape, timestep=ts)
+        torch.testing.assert_close(actual.cpu(), expected.vid_sample, atol=1e-5, rtol=1e-5)
     finally:
         mx.set_default_device(prev_dev)

@@ -1532,7 +1532,15 @@ def test_streamed_pipeline_matches_resident_and_reuses_partial_vae_halves(monkey
     engine.models.host_cache = True
     frames = _frames(14, 48, 32)
     resolution = 32 * scale
-    reference = _tiny_engine().process_frames(frames, resolution=resolution)
+    models, _ = _tiny_models()
+    resident = KandinskyVSREngine.from_models(
+        models, plans.KVSRPlan("test", window=9, overlap=4, vae_segment=4, attention_chunk=128)
+    )
+    # The streamed decoder convolves in row bands. On macOS the CPU convolution rounds a band
+    # differently from the whole tile (one pixel off by one here), so the resident reference
+    # uses the same bands; test_banded_decoder_keeps_full_tile_arithmetic bounds that gap.
+    with kp.band_convolutions(models.vae.decoder):
+        reference = resident.process_frames(frames, resolution=resolution)
 
     for _ in range(2):
         outputs = engine.process_frames(frames, resolution=resolution)
