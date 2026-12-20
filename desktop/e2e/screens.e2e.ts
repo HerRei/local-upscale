@@ -1178,7 +1178,7 @@ test.describe('screens @visual', () => {
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText(
-      'about 28 min for 12 edits',
+      '28 min for 12 edits measured',
     );
     await page.mouse.move(0, 0);
     await shoot(page, 'edit-batch-ready');
@@ -1231,7 +1231,7 @@ test.describe('screens @visual', () => {
     );
     await page.mouse.move(0, 0);
     // Wait for the debounced estimate before capturing the footer.
-    await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
+    await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('2 min measured');
     await shoot(page, 'recipes-menu-edit');
   });
 

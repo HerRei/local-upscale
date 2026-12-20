@@ -226,7 +226,7 @@ test('live rows fill and cancel keeps completed measurements without saving a sc
   await expect(settings.getByText('Forget all measured speeds on this computer?')).toBeVisible();
   await settings.getByRole('button', { name: 'Forget', exact: true }).click();
   await expect(settings.getByText('Measured speeds forgotten.')).toBeAttached();
-  await expect(table.getByText('rough estimate')).toHaveCount(2);
+  await expect(table.getByText('estimate', { exact: true })).toHaveCount(2);
 });
 
 test('skipping model speeds keeps the old measurements and explains the result', async ({

@@ -1890,7 +1890,7 @@ describe('Library rows', () => {
     const seed = within(screen.getByLabelText('Models')).getByRole('button', {
       name: /^SeedVR2-3B/,
     });
-    expect(seed.querySelector('.time')?.textContent).toContain('per frame · rough estimate');
+    expect(seed.querySelector('.time')?.textContent).toContain('per frame · estimate');
   });
 
   it('shows a measured edit and the Lightning add-on one edit each', async () => {
