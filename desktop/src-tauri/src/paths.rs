@@ -221,13 +221,41 @@ fn path_is_same_or_ancestor(candidate: &Path, target: &Path) -> bool {
 }
 
 #[derive(Default)]
-struct ProtectedSet {
+pub(crate) struct ProtectedSet {
     lexical_paths: Vec<PathBuf>,
     exact_ids: std::collections::HashSet<FileId>,
     ancestor_ids: std::collections::HashSet<FileId>,
 }
 
 impl ProtectedSet {
+    pub(crate) fn configured_directories(settings: &crate::types::UiSettings) -> Self {
+        let mut protected = Self::default();
+        for dir in [&settings.output_directory, &settings.model_directory] {
+            if !dir.trim().is_empty() {
+                protected.insert(PathBuf::from(dir.trim()));
+            }
+        }
+        protected
+    }
+
+    /// Cache entries are removed as a whole, so any overlap with a protected folder
+    /// rules out deletion. Resolve aliases in either direction, as for uninstall.
+    pub(crate) fn overlaps(&self, candidate: &Path) -> bool {
+        if self.lexical_paths.is_empty() {
+            return false;
+        }
+        let id = file_id_follow(candidate);
+        let overlaps = |path: &Path| {
+            self.is_protected_or_inside(path, id) || self.is_ancestor_of_protected(path, id)
+        };
+        overlaps(candidate)
+            || std::fs::canonicalize(candidate).is_ok_and(|path| overlaps(&path))
+            || candidate
+                .ancestors()
+                .skip(1)
+                .any(|parent| file_id_follow(parent).is_some_and(|id| self.exact_ids.contains(&id)))
+    }
+
     fn insert(&mut self, path: PathBuf) {
         let cleaned = lexical_clean(&path);
         if cleaned.as_os_str().is_empty() {
@@ -1543,14 +1571,9 @@ pub(crate) fn run_uninstall_cleanup(
     // Collect configured output and model folders from settings (including any previous save
     // copy and legacy settings) so finished media and custom model folders stay intact even
     // when pointed inside LocalSR's profile tree or reached through an alias.
-    let mut protected = ProtectedSet::default();
-    protected.insert(paths.default_output.clone());
     let loaded = crate::settings::load(paths).0;
-    for dir in [&loaded.output_directory, &loaded.model_directory] {
-        if !dir.trim().is_empty() {
-            protected.insert(PathBuf::from(dir.trim()));
-        }
-    }
+    let mut protected = ProtectedSet::configured_directories(&loaded);
+    protected.insert(paths.default_output.clone());
     let settings_previous = paths.settings.with_extension("json.previous");
     for candidate_file in [&paths.settings, &settings_previous, &paths.legacy_settings] {
         if let Ok(raw) = std::fs::read_to_string(candidate_file) {

@@ -1,5 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
+    paths::ProtectedSet,
     state::{lock, AppState},
 };
 use std::{
@@ -82,9 +83,68 @@ fn children(path: &Path) -> AppResult<Vec<PathBuf>> {
         .collect::<Result<_, _>>()?)
 }
 
+// Video section output names end in `_section`, optionally with a job id and/or
+// a collision counter. The container is a video file or a `.frames` directory.
+fn is_section_entry(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let Some((prefix, tail)) = stem.rsplit_once("_section") else {
+        return false;
+    };
+    if prefix.is_empty() {
+        return false;
+    }
+    let numbered = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    let valid_tail = tail.is_empty()
+        || tail.strip_prefix('_').is_some_and(|tail| {
+            let (tag, counter) = tail
+                .split_once('_')
+                .map_or((tail, None), |(tag, counter)| (tag, Some(counter)));
+            (tag.len() == 8
+                && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && counter.is_none_or(numbered))
+                || numbered(tail)
+        });
+    if !valid_tail {
+        return false;
+    }
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("frames") => meta.is_dir(),
+            Some("mp4" | "mkv" | "mov") => meta.is_file(),
+            _ => false,
+        }
+    })
+}
+
+// The sequence proxy uses a SHA-256 name and either MP4 or WebM. Its writer
+// uses `.HASH.mp4.PID.THREAD.tmp.mp4` while encoding.
+fn is_sequence_proxy_entry(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let digest = |value: &str| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    let numbered = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    let generated = name
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| matches!(ext, "mp4" | "webm") && digest(stem))
+        || name
+            .strip_prefix('.')
+            .and_then(|name| name.strip_suffix(".tmp.mp4"))
+            .and_then(|name| name.split_once(".mp4."))
+            .is_some_and(|(hash, ids)| {
+                digest(hash)
+                    && ids
+                        .split_once('.')
+                        .is_some_and(|(pid, thread)| numbered(pid) && numbered(thread))
+            });
+    generated && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 // Each root and intermediate directory is checked before listing it. Only known,
 // regenerable program files are selected; verdicts and crash records stay intact.
-fn entries(base: &Path) -> AppResult<Vec<Entry>> {
+fn entries(base: &Path, protected: &ProtectedSet) -> AppResult<Vec<Entry>> {
     let mut paths = Vec::new();
     let mut section_paths = Vec::new();
     let localsr = base.join("LocalSR");
@@ -112,17 +172,28 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
         }
         let previews = localsr.join("previews");
         if local_children.contains(&previews) {
-            paths.extend(children(&previews)?);
+            paths.extend(children(&previews)?.into_iter().filter(|path| {
+                crate::preview_cache::is_generated_preview_name(path)
+                    && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+            }));
         }
         // The clips of video sections: a throw-away preview of a part of a video.
         let sections = localsr.join("sections");
         if local_children.contains(&sections) {
-            section_paths.extend(children(&sections)?);
+            section_paths.extend(
+                children(&sections)?
+                    .into_iter()
+                    .filter(|path| is_section_entry(path)),
+            );
         }
         // Low-resolution playback proxies of image sequences (C16).
         let sequence_proxies = localsr.join("sequence-proxies");
         if local_children.contains(&sequence_proxies) {
-            section_paths.extend(children(&sequence_proxies)?);
+            section_paths.extend(
+                children(&sequence_proxies)?
+                    .into_iter()
+                    .filter(|path| is_sequence_proxy_entry(path)),
+            );
         }
     }
     #[cfg(target_os = "macos")]
@@ -139,9 +210,13 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
     }
     let mut found = paths
         .into_iter()
+        .filter(|path| !protected.overlaps(path))
         .map(|path| inspect(&path))
         .collect::<AppResult<Vec<_>>>()?;
-    for path in section_paths {
+    for path in section_paths
+        .into_iter()
+        .filter(|path| !protected.overlaps(path))
+    {
         found.push(Entry {
             section: true,
             ..inspect(&path)?
@@ -202,9 +277,13 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
         ));
     }
     drop(runtime);
+    let protected = {
+        let settings = lock(&state.settings)?;
+        ProtectedSet::configured_directories(&settings)
+    };
     let mut found = Vec::new();
     for base in bases {
-        found.extend(entries(base)?);
+        found.extend(entries(base, &protected)?);
     }
     let keep = if clear {
         // Clear cache removes media previews and other caches, but keeps thumbnails of
@@ -248,7 +327,12 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
     }
     let mut remaining = 0u64;
     for base in bases {
-        remaining = remaining.saturating_add(entries(base)?.iter().map(|entry| entry.size).sum());
+        remaining = remaining.saturating_add(
+            entries(base, &protected)?
+                .iter()
+                .map(|entry| entry.size)
+                .sum(),
+        );
     }
     Ok(remaining)
 }
@@ -267,7 +351,11 @@ fn cleanup_at_start_in(state: &AppState, bases: &[PathBuf]) -> AppResult<()> {
 
 #[tauri::command]
 pub fn cache_size(state: State<'_, std::sync::Arc<AppState>>) -> AppResult<u64> {
-    Ok(entries(&state.paths.cache_base)?
+    let protected = {
+        let settings = lock(&state.settings)?;
+        ProtectedSet::configured_directories(&settings)
+    };
+    Ok(entries(&state.paths.cache_base, &protected)?
         .iter()
         .map(|entry| entry.size)
         .sum())
@@ -288,6 +376,188 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{Duration, SystemTime};
+
+    fn age_cache_entry(path: &Path) {
+        let old = SystemTime::now() - Duration::from_secs(40 * 86400);
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES and FILE_FLAG_BACKUP_SEMANTICS also allow aging directories.
+            fs::OpenOptions::new()
+                .access_mode(0x100)
+                .custom_flags(0x02000000)
+                .open(path)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let file = fs::File::open(path).unwrap();
+        file.set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+            .unwrap();
+    }
+
+    #[test]
+    fn data_loss_startup_keeps_output_inside_previews() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let output = paths.preview_root.join("SavedPhotos");
+        fs::create_dir_all(&output).unwrap();
+        let result = output.join("holiday_x4.png");
+        fs::write(&result, b"finished photo").unwrap();
+        age_cache_entry(&result);
+        age_cache_entry(&output);
+        let url =
+            crate::preview_cache::save_jpeg_bytes(&paths.preview_root, b"old preview").unwrap();
+        let old = crate::preview_cache::confined_preview_path(&paths.preview_root, &url).unwrap();
+        age_cache_entry(&old);
+        {
+            let mut settings = lock(&state.settings).unwrap();
+            settings.output_directory = output.to_string_lossy().into_owned();
+            settings.auto_cache_cleanup = true;
+        }
+        cleanup_at_start(&state).unwrap();
+        assert!(result.exists(), "configured Save-to result was deleted");
+        assert!(!old.exists(), "expired LocalSR preview was not cleaned");
+    }
+
+    #[test]
+    fn data_loss_startup_keeps_models_inside_section_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let section = paths.sections_root.join("clip_video_4x_section.frames");
+        let models = section.join("CustomModels");
+        fs::create_dir_all(&models).unwrap();
+        let checkpoint = models.join("my_model.pth");
+        fs::File::create(&checkpoint)
+            .unwrap()
+            .set_len(MAX_SECTION_SIZE + 1)
+            .unwrap();
+        let old = paths.sections_root.join("old_video_4x_section.mp4");
+        fs::write(&old, b"cache clip").unwrap();
+        age_cache_entry(&old);
+        {
+            let mut settings = lock(&state.settings).unwrap();
+            settings.model_directory = models.to_string_lossy().into_owned();
+            settings.auto_cache_cleanup = true;
+        }
+        cleanup_at_start(&state).unwrap();
+        assert!(
+            checkpoint.exists(),
+            "configured model inside a section entry was deleted"
+        );
+        assert!(!old.exists(), "expired LocalSR section was not cleaned");
+    }
+
+    #[test]
+    fn data_loss_startup_keeps_proxies_inside_configured_output_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        fs::create_dir_all(&paths.sequence_proxies_root).unwrap();
+        let file = paths
+            .sequence_proxies_root
+            .join(format!("{}.mp4", "a".repeat(64)));
+        fs::write(&file, b"user video").unwrap();
+        age_cache_entry(&file);
+        {
+            let mut settings = lock(&state.settings).unwrap();
+            settings.output_directory = paths.sequence_proxies_root.to_string_lossy().into_owned();
+            settings.auto_cache_cleanup = true;
+        }
+        cleanup_at_start(&state).unwrap();
+        assert!(
+            file.exists(),
+            "a file inside the configured output directory was deleted"
+        );
+    }
+
+    #[test]
+    fn data_loss_startup_keeps_foreign_cache_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        for root in [
+            &paths.preview_root,
+            &paths.sections_root,
+            &paths.sequence_proxies_root,
+        ] {
+            fs::create_dir_all(root).unwrap();
+            let notes = root.join("NOTES.txt");
+            fs::write(&notes, b"my notes").unwrap();
+            age_cache_entry(&notes);
+        }
+        let proxy = paths
+            .sequence_proxies_root
+            .join(format!("{}.webm", "b".repeat(64)));
+        fs::write(&proxy, b"old proxy").unwrap();
+        age_cache_entry(&proxy);
+        let models = paths.sequence_proxies_root.join("CustomModels");
+        fs::create_dir(&models).unwrap();
+        let checkpoint = models.join("my_model.pth");
+        fs::write(&checkpoint, b"checkpoint").unwrap();
+        age_cache_entry(&checkpoint);
+        age_cache_entry(&models);
+        {
+            let mut settings = lock(&state.settings).unwrap();
+            settings.model_directory = models.to_string_lossy().into_owned();
+            settings.auto_cache_cleanup = true;
+        }
+        cleanup_at_start(&state).unwrap();
+        assert!(!proxy.exists(), "expired LocalSR proxy was not cleaned");
+        assert_eq!(fs::read(&checkpoint).unwrap(), b"checkpoint");
+        for root in [
+            &paths.preview_root,
+            &paths.sections_root,
+            &paths.sequence_proxies_root,
+        ] {
+            assert!(
+                root.join("NOTES.txt").exists(),
+                "foreign file was deleted in {}",
+                root.display()
+            );
+        }
+    }
+
+    #[test]
+    fn data_loss_startup_preview_sweep_protects_a_configured_preview_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        fs::create_dir_all(&paths.preview_root).unwrap();
+        let photo = paths.preview_root.join(format!("{}.jpg", "c".repeat(64)));
+        let notes = paths.preview_root.join("NOTES.txt");
+        for path in [&photo, &notes] {
+            fs::write(path, b"user data").unwrap();
+            age_cache_entry(path);
+        }
+        let mut settings = crate::types::UiSettings::default();
+        settings.output_directory = paths.preview_root.to_string_lossy().into_owned();
+        settings.auto_cache_cleanup = true;
+        crate::settings::save(&paths, &settings, &[]).unwrap();
+        let state = AppState::from_paths(paths).unwrap();
+        cleanup_at_start(&state).unwrap();
+        assert_eq!(fs::read(&photo).unwrap(), b"user data");
+        assert_eq!(fs::read(&notes).unwrap(), b"user data");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_loss_clear_cache_keeps_a_model_folder_reached_through_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let models = paths.sections_root.join("clip_section_a1b2c3d4.frames");
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join("model.pth"), b"checkpoint").unwrap();
+        let alias = dir.path().join("models-alias");
+        std::os::unix::fs::symlink(&models, &alias).unwrap();
+        lock(&state.settings).unwrap().model_directory = alias.to_string_lossy().into_owned();
+        let disposable = paths.sections_root.join("clip_section_a1b2c3d4_1.mp4");
+        fs::write(&disposable, b"old section").unwrap();
+        guarded_cleanup(&state, &[paths.cache_base], true).unwrap();
+        assert_eq!(fs::read(models.join("model.pth")).unwrap(), b"checkpoint");
+        assert!(!disposable.exists());
+    }
 
     #[test]
     fn removes_expired_and_oldest_entries_to_fit_the_limit() {
@@ -352,7 +622,7 @@ mod tests {
         fs::write(coreml.join("verdicts.json"), b"verdict").unwrap();
         fs::write(gpu.join("crashes.json"), b"crash").unwrap();
         fs::write(gpu.join("npu-cache/program.blob"), b"blob").unwrap();
-        let found = entries(dir.path()).unwrap();
+        let found = entries(dir.path(), &ProtectedSet::default()).unwrap();
         assert_eq!(found.len(), 2);
         clean_entries(found, SystemTime::now(), Duration::ZERO, 0).unwrap();
         assert!(coreml.join("verdicts.json").exists());
@@ -375,7 +645,7 @@ mod tests {
         let other = dir.path().join("LocalSR/other/keep");
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         fs::write(&other, b"keep").unwrap();
-        let found = entries(dir.path()).unwrap();
+        let found = entries(dir.path(), &ProtectedSet::default()).unwrap();
         assert_eq!(found.iter().map(|entry| entry.size).sum::<u64>(), 9);
         // Old clips go with the age rule, all of them with Clear cache.
         let old = SystemTime::now() + Duration::from_secs(40 * 86400);
@@ -421,7 +691,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let found = entries(dir.path()).unwrap();
+        let found = entries(dir.path(), &ProtectedSet::default()).unwrap();
         // Everything beside the clips fits its limit of 50 bytes; the clips are over their cap
         // of 50 bytes (105 in all): the big clip goes, the models stay.
         clean_cache(
@@ -449,7 +719,7 @@ mod tests {
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         fs::write(bundle.join("program"), b"bundle").unwrap();
         fs::write(&other, b"keep").unwrap();
-        let found = entries(dir.path()).unwrap();
+        let found = entries(dir.path(), &ProtectedSet::default()).unwrap();
         assert_eq!(found.len(), 1);
         clean_entries(found, SystemTime::now(), Duration::ZERO, 0).unwrap();
         assert!(!bundle.exists());
@@ -608,7 +878,9 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(!entries(dir.path()).unwrap().is_empty());
+        assert!(!entries(dir.path(), &ProtectedSet::default())
+            .unwrap()
+            .is_empty());
         let remaining = guarded_cleanup(&state, &[dir.path().to_path_buf()], true).unwrap();
         assert_eq!(remaining, 0);
         assert!(!preview_file.exists());
