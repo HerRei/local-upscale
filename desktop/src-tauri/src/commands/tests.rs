@@ -13167,6 +13167,328 @@ fn retrying_a_failed_edit_does_not_duplicate_a_waiting_child_or_revive_a_cancell
 }
 
 #[test]
+fn retrying_a_photo_upscale_at_a_new_scale_updates_the_output_name_uniquely() {
+    let (directory, state) = estimate_state();
+    state
+        .grants
+        .grant_model_file(&directory.path().join("model.pth"));
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(crate::target_size::FEATURE.into());
+    fs::create_dir_all(&state.paths.default_output).unwrap();
+
+    // 1. Standard 4x photo upscale retried at 2x gets a 2x name, not _upscaled_4x.
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let job_4x = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let first_req: Value = serde_json::from_str(&job_4x.request_json).unwrap();
+    assert!(first_req["data"]["output_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("a_upscaled_4x.png"));
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job_4x.id, "failed", "", "out of memory")
+        .unwrap();
+    retry_job_checked(
+        &state,
+        &job_4x.id,
+        Some(RetryJobOptions {
+            safe_memory: None,
+            scale: Some(2),
+        }),
+    )
+    .unwrap();
+    let retried_2x = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let sent_2x: Value = serde_json::from_str(&retried_2x.request_json).unwrap();
+    assert_eq!(sent_2x["data"]["output_scale"], 2);
+    let path_2x = PathBuf::from(sent_2x["data"]["output_path"].as_str().unwrap());
+    assert_eq!(
+        path_2x.file_name().unwrap().to_str().unwrap(),
+        "a_upscaled_2x.png",
+        "2x retry must not keep 4x name: {}",
+        path_2x.display()
+    );
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&retried_2x.id, "failed", "", "test ended")
+        .unwrap();
+
+    // 2. Never overwrite an existing 2x file on disk: pick a unique numbered name.
+    fs::write(&path_2x, b"existing 2x result").unwrap();
+    retry_job_checked(
+        &state,
+        &job_4x.id,
+        Some(RetryJobOptions {
+            safe_memory: None,
+            scale: Some(2),
+        }),
+    )
+    .unwrap();
+    let retried_unique = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let sent_unique: Value = serde_json::from_str(&retried_unique.request_json).unwrap();
+    assert_eq!(
+        Path::new(sent_unique["data"]["output_path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "a_upscaled_2x_1.png"
+    );
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&retried_unique.id, "failed", "", "test ended")
+        .unwrap();
+
+    // 3. Target-size job (long_edge 3840px) retried at 2x drops the target name too.
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["b".into()],
+            target_size: Some(long_edge(3840)),
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let job_px = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let req_px: Value = serde_json::from_str(&job_px.request_json).unwrap();
+    assert!(req_px["data"]["output_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("b_3840px.png"));
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job_px.id, "failed", "", "out of memory")
+        .unwrap();
+    retry_job_checked(
+        &state,
+        &job_px.id,
+        Some(RetryJobOptions {
+            safe_memory: None,
+            scale: Some(2),
+        }),
+    )
+    .unwrap();
+    let retried_px = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let sent_px: Value = serde_json::from_str(&retried_px.request_json).unwrap();
+    assert_eq!(sent_px["data"]["output_scale"], 2);
+    assert!(sent_px["data"].get("target_size").is_none());
+    assert_eq!(
+        Path::new(sent_px["data"]["output_path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "b_upscaled_2x.png"
+    );
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&retried_px.id, "failed", "", "test ended")
+        .unwrap();
+
+    // 4. Print target-size job (30x20cm) retried at 2x drops the print size name too.
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["c".into()],
+            target_size: Some(print_size()),
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let job_print = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let req_print: Value = serde_json::from_str(&job_print.request_json).unwrap();
+    assert!(req_print["data"]["output_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("c_30x20cm.png"));
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job_print.id, "failed", "", "out of memory")
+        .unwrap();
+    retry_job_checked(
+        &state,
+        &job_print.id,
+        Some(RetryJobOptions {
+            safe_memory: None,
+            scale: Some(2),
+        }),
+    )
+    .unwrap();
+    let retried_print = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let sent_print: Value = serde_json::from_str(&retried_print.request_json).unwrap();
+    assert_eq!(
+        Path::new(sent_print["data"]["output_path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "c_upscaled_2x.png"
+    );
+}
+
+#[test]
+fn retry_scaled_output_path_handles_targets_models_patterns_and_long_names() {
+    let dir = Path::new("/out");
+    let cases = [
+        (
+            "photo_upscaled_4x.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_upscaled_4x_1.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_upscaled_4x_hat_s_x4.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "photo_upscaled_2x_hat_s_x4.png",
+        ),
+        (
+            "a_localsr_edit_11111111_upscaled_4x.png",
+            "/out/a_localsr_edit_11111111.png",
+            Some(4),
+            false,
+            2,
+            "a_localsr_edit_11111111_upscaled_2x.png",
+        ),
+        (
+            "photo_3840px.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_w3840px_1.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_h2160px.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_8.5x11in_hat_s_x4.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x_hat_s_x4.png",
+        ),
+        (
+            "photo_upscaled_3840px.png",
+            "/in/photo.png",
+            None,
+            true,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+        (
+            "photo_4x.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "photo_2x.png",
+        ),
+        (
+            "4x_photo.png",
+            "/in/photo.png",
+            Some(4),
+            false,
+            2,
+            "2x_photo.png",
+        ),
+        (
+            "photo_enhanced.png",
+            "/in/photo.png",
+            Some(1),
+            false,
+            2,
+            "photo_upscaled_2x.png",
+        ),
+    ];
+    for (orig, input_path, old_scale, had_target, new_scale, expected) in cases {
+        let actual = retry_scaled_output_path(
+            &dir.join(orig),
+            input_path,
+            old_scale,
+            had_target,
+            new_scale,
+        );
+        assert_eq!(
+            actual.file_name().unwrap().to_str().unwrap(),
+            expected,
+            "case {orig}"
+        );
+    }
+    // A name already near 255 bytes trims the stem rather than exceeding the limit.
+    let long_stem = "a".repeat(240);
+    let long_orig = dir.join(format!("{long_stem}_3840px.png"));
+    let fitted = retry_scaled_output_path(&long_orig, "/in/long.png", None, true, 2);
+    let fitted_name = fitted.file_name().unwrap().to_str().unwrap();
+    assert!(fitted_name.len() <= MAX_FILE_NAME_BYTES);
+    assert!(fitted_name.ends_with("_upscaled_2x.png"), "{fitted_name}");
+}
+
+#[test]
 fn c27_a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
     let (directory, state) = estimate_state();
     let photo = directory

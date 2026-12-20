@@ -5479,6 +5479,11 @@ fn retry_job_checked(
         }
         prepared_children.push((child, child_request, child_output_path));
     }
+    let old_scale = request["data"]["output_scale"].as_u64();
+    let had_target_size = request["data"]
+        .get("target_size")
+        .is_some_and(|value| !value.is_null());
+    let new_scale = options.as_ref().and_then(|opts| opts.scale);
     if let Some(options) = options {
         apply_retry_options(
             &mut request,
@@ -5487,12 +5492,19 @@ fn retry_job_checked(
             source.chained_from.is_some(),
         )?;
     }
+    let retry_base_output = match new_scale {
+        Some(scale) => {
+            let input_path = request["data"]["image_path"].as_str().unwrap_or_default();
+            retry_scaled_output_path(output_path, input_path, old_scale, had_target_size, scale)
+        }
+        None => output_path.to_path_buf(),
+    };
 
     let new_job_id = Uuid::new_v4().to_string();
     let media_id = source.media_id.clone();
     let ui_json = source.ui_json;
     let queued = database.admit_jobs(|reserved| {
-        let retry_output = reserve_retry_output(output_path, reserved);
+        let retry_output = reserve_retry_output(&retry_base_output, reserved);
         request["data"]["job_id"] = Value::String(new_job_id.clone());
         if let Some(cpu_device) = cpu_device {
             request["data"]["device"] = Value::String(cpu_device);
@@ -5619,6 +5631,206 @@ fn apply_retry_options(
         }
     }
     Ok(())
+}
+
+fn retry_scaled_output_path(
+    original: &Path,
+    input_path: &str,
+    old_scale: Option<u64>,
+    had_target_size: bool,
+    new_scale: u32,
+) -> PathBuf {
+    if !had_target_size && old_scale == Some(u64::from(new_scale)) {
+        return original.to_path_buf();
+    }
+    let parent = original.parent().unwrap_or_else(|| Path::new(""));
+    let stem = original
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("output");
+    let ext = original
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let input_stem = Path::new(input_path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if !input_stem.is_empty() && strip_trailing_counter(stem) == input_stem {
+        return original.to_path_buf();
+    }
+    let Some((prefix, replacement, tail)) =
+        rewrite_retry_scale_parts(stem, old_scale, had_target_size, new_scale)
+    else {
+        return original.to_path_buf();
+    };
+    let ending = if ext.is_empty() {
+        format!("{replacement}{tail}")
+    } else {
+        format!("{replacement}{tail}.{ext}")
+    };
+    let room = platform_path_limit().map(|limit| path_room(parent, limit));
+    let fitted = fit_stem(prefix, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+    let fitted = match room {
+        Some(room) => fit_stem_units(fitted, room.saturating_sub(ending.encode_utf16().count())),
+        None => fitted,
+    };
+    parent.join(format!("{fitted}{ending}"))
+}
+
+fn strip_trailing_counter(stem: &str) -> &str {
+    if let Some((head, tail)) = stem.rsplit_once('_') {
+        if !head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return head;
+        }
+    }
+    stem
+}
+
+fn strip_leading_counter(tail: &str) -> &str {
+    if let Some(digits) = tail.strip_prefix('_') {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return "";
+        }
+    }
+    tail
+}
+
+fn is_retry_token_sep(bytes: &[u8], index: usize) -> bool {
+    match bytes[index] {
+        b'_' | b'-' | b' ' => true,
+        b'.' => {
+            let left_digit = index > 0 && bytes[index - 1].is_ascii_digit();
+            let right_digit = index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit();
+            !(left_digit && right_digit)
+        }
+        _ => false,
+    }
+}
+
+fn is_target_number(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    match text.split_once('.') {
+        Some((whole, frac)) => {
+            !whole.is_empty()
+                && !frac.is_empty()
+                && whole.bytes().all(|b| b.is_ascii_digit())
+                && frac.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => text.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+fn is_target_size_token(token: &str) -> bool {
+    if let Some(body) = token.strip_suffix("px") {
+        let digits = body
+            .strip_prefix('w')
+            .or_else(|| body.strip_prefix('h'))
+            .unwrap_or(body);
+        return !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    }
+    if let Some(body) = token
+        .strip_suffix("cm")
+        .or_else(|| token.strip_suffix("in"))
+    {
+        if let Some((w, h)) = body.split_once('x') {
+            return is_target_number(w) && is_target_number(h);
+        }
+    }
+    false
+}
+
+fn find_rightmost_token(stem: &str, predicate: impl Fn(&str) -> bool) -> Option<(usize, usize)> {
+    let bytes = stem.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 {
+        while end > 0 && is_retry_token_sep(bytes, end - 1) {
+            end -= 1;
+        }
+        if end == 0 {
+            break;
+        }
+        let mut start = end;
+        while start > 0 && !is_retry_token_sep(bytes, start - 1) {
+            start -= 1;
+        }
+        if predicate(&stem[start..end]) {
+            return Some((start, end));
+        }
+        end = start;
+    }
+    None
+}
+
+fn find_rightmost_marker(stem: &str, marker: &str) -> Option<(usize, usize)> {
+    let bytes = stem.as_bytes();
+    let mut search_end = stem.len();
+    while let Some(pos) = stem[..search_end].rfind(marker) {
+        let end = pos + marker.len();
+        if end == bytes.len() || is_retry_token_sep(bytes, end) {
+            return Some((pos, end));
+        }
+        search_end = pos;
+    }
+    None
+}
+
+fn rewrite_retry_scale_parts(
+    stem: &str,
+    old_scale: Option<u64>,
+    had_target_size: bool,
+    new_scale: u32,
+) -> Option<(&str, String, &str)> {
+    if had_target_size {
+        let (start, end) = find_rightmost_token(stem, is_target_size_token)?;
+        let prefix = &stem[..start];
+        let tail = strip_leading_counter(&stem[end..]);
+        if let Some(before_sep) = prefix.strip_suffix('_') {
+            let preceded_by_upscaled =
+                before_sep == "upscaled" || before_sep.ends_with("_upscaled");
+            let replacement = if preceded_by_upscaled {
+                format!("_{new_scale}x")
+            } else {
+                format!("_upscaled_{new_scale}x")
+            };
+            return Some((before_sep, replacement, tail));
+        }
+        if start > 0 {
+            let sep_start = start - 1;
+            let sep = &stem[sep_start..start];
+            return Some((&stem[..sep_start], format!("{sep}{new_scale}x"), tail));
+        }
+        return Some((prefix, format!("{new_scale}x"), tail));
+    }
+    let old = old_scale?;
+    let old_marker = format!("_upscaled_{old}x");
+    if let Some((start, end)) = find_rightmost_marker(stem, &old_marker) {
+        return Some((
+            &stem[..start],
+            format!("_upscaled_{new_scale}x"),
+            strip_leading_counter(&stem[end..]),
+        ));
+    }
+    if old == 1 {
+        if let Some((start, end)) = find_rightmost_marker(stem, "_enhanced") {
+            return Some((
+                &stem[..start],
+                format!("_upscaled_{new_scale}x"),
+                strip_leading_counter(&stem[end..]),
+            ));
+        }
+    }
+    let old_token = format!("{old}x");
+    let (start, end) = find_rightmost_token(stem, |token| token == old_token)?;
+    let tail = strip_leading_counter(&stem[end..]);
+    if start > 0 {
+        let sep_start = start - 1;
+        let sep = &stem[sep_start..start];
+        return Some((&stem[..sep_start], format!("{sep}{new_scale}x"), tail));
+    }
+    Some((&stem[..start], format!("{new_scale}x"), tail))
 }
 
 fn reserve_retry_output(original: &Path, reserved: &mut ReservedOutputs) -> PathBuf {
