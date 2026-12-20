@@ -9,7 +9,6 @@
   export let rightBadge = '';
   export let single = '';
   export let compare = false;
-  export let compact = false;
   export let top: number | undefined = undefined;
   export let leftOffset: number | undefined = undefined;
   export let rightOffset: number | undefined = undefined;
@@ -24,14 +23,9 @@
 </script>
 
 {#if single}
-  <span class="original-chip" class:compact role="status" title={single}>{single}</span>
+  <span class="original-chip" role="status" title={single}>{single}</span>
 {:else if left || right}
-  <div
-    class="divider-labels"
-    class:compare-corner-labels={compare}
-    class:compact
-    style={pairStyle || undefined}
-  >
+  <div class="divider-labels" class:compare-corner-labels={compare} style={pairStyle || undefined}>
     <span class:original-chip={compare} class:side={compare} title={left}>
       {#if leftBadge}<b class="slot-number">{leftBadge}</b>{/if}{left}
     </span><span

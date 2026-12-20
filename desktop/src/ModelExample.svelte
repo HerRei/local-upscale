@@ -36,6 +36,8 @@
   let splitPercent = 50;
   let draggingDivider = false;
   let frameEl: HTMLDivElement | undefined;
+  let measuredWidth = 0;
+  let measuredHeight = 0;
   let aboutOpen = false;
   let sourceError = '';
   let lastExampleId = '';
@@ -97,8 +99,8 @@
         { id: 'after' as Side, label: ownResultLabel },
         ...(partner ? [{ id: 'partner' as Side, label: partner.label }] : []),
       ];
-  $: frameWidth = frameEl?.clientWidth || FRAME_WIDTH;
-  $: frameHeight = frameEl?.clientHeight || FRAME_HEIGHT;
+  $: frameWidth = measuredWidth || frameEl?.clientWidth || FRAME_WIDTH;
+  $: frameHeight = measuredHeight || frameEl?.clientHeight || FRAME_HEIGHT;
 
   function updateSplit(clientX: number): void {
     const rect = frameEl?.getBoundingClientRect();
@@ -181,6 +183,8 @@
   <!-- svelte-ignore a11y-no-static-element-interactions -->
   <div
     bind:this={frameEl}
+    bind:clientWidth={measuredWidth}
+    bind:clientHeight={measuredHeight}
     class="example-frame"
     class:checker={transparent}
     on:pointerdown={framePointerDown}
@@ -214,7 +218,6 @@
         draggable="false"
       />
       <SplitHandle
-        compact
         x={(frameWidth * splitPercent) / 100}
         top={0}
         bottom={frameHeight}
@@ -229,7 +232,7 @@
         })}
         onKeyDown={dividerKey}
       />
-      <CornerLabels compact left={originalLabel} right={activeLabel} />
+      <CornerLabels left={originalLabel} right={activeLabel} />
     {:else}
       <img
         class="example-after-img"
@@ -240,7 +243,7 @@
         height="195"
         draggable="false"
       />
-      <CornerLabels compact single={originalLabel} />
+      <CornerLabels single={originalLabel} />
     {/if}
   </div>
   <div class="example-bar">

@@ -2300,12 +2300,17 @@ select:focus-visible {
   --viewer-bg: #ffffff;
 }
 :root:is([data-viewer-bg='black'], [data-viewer-bg='grey'], [data-viewer-bg='white'])
-  .canvas-well:has(.image-stage) {
-  background-color: var(--viewer-bg);
-  background-image: none;
+  .canvas-well:has(.image-stage),
+:root:is([data-viewer-bg='black'], [data-viewer-bg='grey'], [data-viewer-bg='white'])
+  .example-frame {
   /* The divider reads on a fixed colour in either theme: light line, dark edges. */
   --compare-line-color: #f6f6f9;
   --shadow-hairline: rgba(0, 0, 0, 0.6);
+}
+:root:is([data-viewer-bg='black'], [data-viewer-bg='grey'], [data-viewer-bg='white'])
+  .canvas-well:has(.image-stage) {
+  background-color: var(--viewer-bg);
+  background-image: none;
 }
 :root:is([data-viewer-bg='black'], [data-viewer-bg='grey'], [data-viewer-bg='white'])
   .canvas-well
@@ -2767,23 +2772,6 @@ select:focus-visible {
   white-space: nowrap;
   pointer-events: none;
 }
-.divider-labels.compact {
-  left: 8px;
-  right: 8px;
-  top: 8px;
-  gap: var(--space-3);
-}
-.divider-labels.compact > span,
-.original-chip.compact {
-  height: auto;
-  padding: var(--space-1) var(--space-3);
-  font-size: var(--text-xs);
-  line-height: var(--leading-ui);
-}
-.original-chip.compact {
-  left: 8px;
-  top: 8px;
-}
 .progressive-image {
   position: absolute;
   inset: 0;
@@ -2859,11 +2847,6 @@ select:focus-visible {
   font-size: var(--text-xl);
   pointer-events: auto;
   cursor: col-resize;
-}
-.compare-line.compact .compare-handle {
-  width: 26px;
-  height: 26px;
-  font-size: var(--text-md);
 }
 /* Zoom readout stays visible; controls reveal on pointer over the image or keyboard focus. */
 .zoom-hud {
@@ -5856,9 +5839,9 @@ select {
 .example-frame {
   position: relative;
   isolation: isolate;
-  width: 312px;
-  max-width: 100%;
-  height: 195px;
+  width: 100%;
+  max-width: 312px;
+  aspect-ratio: 312 / 195;
   overflow: hidden;
   border-radius: var(--radius);
   background: var(--recess);
@@ -5869,8 +5852,8 @@ select {
   position: absolute;
   inset: 0;
   display: block;
-  width: 312px;
-  height: 195px;
+  width: 100%;
+  height: 100%;
   object-fit: fill;
 }
 @media (max-resolution: 1.5dppx) {
