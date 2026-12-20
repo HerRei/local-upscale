@@ -567,8 +567,8 @@ describe('image comparison', () => {
   it('labels both results, keeps M for the real Original and the slider values in step', async () => {
     const { container, rerender } = await renderComparison();
     await rerender(pair);
-    expect(screen.getByRole('radio', { name: 'Reference' })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: 'Showing' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Original' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Result' })).toBeTruthy();
     const labels = container.querySelector('.divider-labels')?.textContent ?? '';
     expect(labels).toContain('SwinIR-M · 2× output');
     expect(labels).toContain('HAT-L · 4× output');
@@ -615,10 +615,10 @@ describe('image comparison', () => {
     await fireEvent.keyUp(window, { key: 'm' });
   });
 
-  it('shows the reference result in the Reference view without the Original chip', async () => {
+  it('shows the reference result in the Original view without the Original chip', async () => {
     const { container, rerender } = await renderComparison();
     await rerender(pair);
-    await fireEvent.click(screen.getByRole('radio', { name: 'Reference' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
     expect(container.querySelector('.reference-image')).toBeTruthy();
     expect(container.querySelector('.original-chip')?.textContent).toBe('SwinIR-M · 2× output');
     await fireEvent.keyDown(window, { key: 'm' });
@@ -662,7 +662,13 @@ describe('image comparison', () => {
       ),
     );
     expect(screen.queryByRole('slider')).toBeNull();
-    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    const pillRadios = [
+      ...screen
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+    expect(pillRadios.every((btn) => btn.disabled)).toBe(true);
+    expect(pillRadios[0].title).toContain('different framing');
     expect(screen.getByText(/different framing/)).toBeTruthy();
     const source = container.querySelector('.source-image') as HTMLElement;
     expect(source.classList.contains('covered')).toBe(true);
@@ -839,13 +845,13 @@ describe('image comparison', () => {
   it('keeps reference view titles equal to the Spec A table', async () => {
     const { rerender } = await renderComparison();
     await rerender(pair);
-    expect(screen.getByRole('radio', { name: 'Reference' }).getAttribute('title')).toBe(
+    expect(screen.getByRole('radio', { name: 'Original' }).getAttribute('title')).toBe(
       'Show only the reference · hold M for the original',
     );
     expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('title')).toBe(
       'Reference left, Showing right · drag the divider',
     );
-    expect(screen.getByRole('radio', { name: 'Showing' }).getAttribute('title')).toBe(
+    expect(screen.getByRole('radio', { name: 'Result' }).getAttribute('title')).toBe(
       'Show only the Showing result · hold M for the original',
     );
   });
@@ -925,7 +931,7 @@ describe('image comparison', () => {
     expect(container.querySelector('.unfinished-chip')?.textContent).toContain(
       'Unfinished · 1 of 8 tiles',
     );
-    await fireEvent.click(screen.getByRole('radio', { name: 'Showing' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Result' }));
     expect(container.querySelector('.unfinished-chip')).toBeNull();
   });
 
@@ -953,13 +959,13 @@ describe('image comparison', () => {
     expect(showingTiles.classList.contains('lit')).toBe(false);
     await fireEvent.pointerLeave(chips()[0]);
 
-    // The Reference view still has the reference's mark, which shows its tiles.
-    await fireEvent.click(screen.getByRole('radio', { name: 'Reference' }));
+    // The Original view still has the reference's mark, which shows its tiles.
+    await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
     expect(chips().map((chip) => chip.textContent?.trim())).toEqual(['Unfinished · 1 of 8 tiles']);
     await fireEvent.click(chips()[0]);
     expect(chips()[0].getAttribute('aria-pressed')).toBe('true');
     expect(referenceTiles.classList.contains('lit')).toBe(true);
-    await fireEvent.click(screen.getByRole('radio', { name: 'Showing' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Result' }));
     expect(chips().map((chip) => chip.textContent?.trim())).toEqual(['Unfinished · 3 of 8 tiles']);
     expect(chips()[0].getAttribute('aria-pressed')).toBe('false');
   });
@@ -3311,11 +3317,16 @@ describe('Patch', () => {
     ).toBe('true');
     expect(patchControls()).not.toBeNull();
     expect(frame(view.container)).not.toBeNull();
-    // The head has the file and the button only: no Steps chips, no view switch.
-    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    // The head has the file and the button only; the floating pill stays in place, disabled.
+    const pillRadios = [
+      ...screen
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+    expect(pillRadios.every((btn) => btn.disabled)).toBe(true);
   });
 
-  it('while it is on, the head hides the Steps chips and the view switch, and they come back', async () => {
+  it('while it is on, the head hides the Steps chips and disables the floating view pill, and they come back', async () => {
     const stepChips = [
       { id: 'a', label: 'JPEG' },
       { id: 'b', label: '4×', pressed: true },
@@ -3325,16 +3336,21 @@ describe('Patch', () => {
       resultPreview: 'data:image/png;base64,result',
       stepChips,
     });
+    const pillRadios = () => [
+      ...screen
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
     expect(screen.getByRole('group', { name: 'Result after each step' })).toBeTruthy();
-    expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
+    expect(pillRadios().every((btn) => !btn.disabled)).toBe(true);
     await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
     await view.rerender({ patchShown: true });
     expect(screen.queryByRole('group', { name: 'Result after each step' })).toBeNull();
-    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    expect(pillRadios().every((btn) => btn.disabled)).toBe(true);
     expect(screen.getByRole('button', { name: 'Preview on photo' })).toBeTruthy();
     await view.rerender({ patchShown: false });
     expect(screen.getByRole('group', { name: 'Result after each step' })).toBeTruthy();
-    expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
+    expect(pillRadios().every((btn) => !btn.disabled)).toBe(true);
   });
 
   it('Esc closes with focus in the viewer and does nothing while a tip is open', async () => {
@@ -4238,7 +4254,12 @@ describe('painting Dust & scratches', () => {
       patchPlan: [{ name: 'Dust & scratches' }],
       painting: true,
     });
-    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    const pillRadios = [
+      ...screen
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+    expect(pillRadios.every((btn) => btn.disabled)).toBe(true);
     expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     expect(container.querySelector('.preview-header .help-tip')).toBeNull();
     expect(container.querySelector('.hold-m-hint')).toBeNull();
@@ -4859,10 +4880,15 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
       videoFps: 24,
     });
     await waitFor(() => expect(api.prepareVideoComparison).toHaveBeenCalled());
-    // Without a completed video result or finished section preview, the switch must stay hidden.
-    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    // Without a completed video result or finished section preview, the floating pill stays disabled.
+    const disabledRadios = [
+      ...screen
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+    expect(disabledRadios.every((btn) => btn.disabled)).toBe(true);
 
-    // Once the video has a completed result, Original | Split | Result appears.
+    // Once the video has a completed result, Original | Split | Result becomes enabled.
     await view.rerender({
       selectedMedia: clip,
       resultPreview: '',
@@ -4870,7 +4896,13 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
       videoFps: 24,
     });
     await waitFor(() =>
-      expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy(),
+      expect(
+        [
+          ...screen
+            .getByRole('radiogroup', { name: 'Comparison view' })
+            .querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+        ].every((btn) => !btn.disabled),
+      ).toBe(true),
     );
     expect(
       [
@@ -5212,5 +5244,116 @@ describe('W-22 #10: VideoTransport end label', () => {
       nextRate: vi.fn(),
     });
     expect(screen.getByText('0:12')).toBeTruthy();
+  });
+});
+
+describe('Viewer header and floating comparison pill (315)', () => {
+  const samplePhoto: MediaItem = {
+    id: 'p1',
+    path: '/p1.png',
+    name: 'p1.png',
+    kind: 'image',
+    width: 800,
+    height: 600,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/png;base64,src',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+
+  it('places Original | Split | Result in a floating pill inside .canvas-well and out of .preview-header', () => {
+    const { container } = render(PreviewPane, {
+      selectedMedia: samplePhoto,
+      resultPreview: 'data:image/png;base64,res',
+      completedVideoOutput: '',
+    });
+    const header = container.querySelector('.preview-header')!;
+    const well = container.querySelector('.canvas-well')!;
+    expect(within(header as HTMLElement).queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    const pill = within(well as HTMLElement).getByRole('radiogroup', { name: 'Comparison view' });
+    expect(pill.classList.contains('comparison-view-pill')).toBe(true);
+    expect([...pill.querySelectorAll('[role="radio"]')].map((b) => b.textContent?.trim())).toEqual([
+      'Original',
+      'Split',
+      'Result',
+    ]);
+  });
+
+  it('keeps one label set Original | Split | Result even when referenceIsResult is true', () => {
+    render(PreviewPane, {
+      selectedMedia: samplePhoto,
+      resultPreview: 'data:image/png;base64,res',
+      completedVideoOutput: '',
+      referenceIsResult: true,
+      referencePreview: 'data:image/png;base64,ref',
+      referenceLabel: 'SwinIR',
+      showingLabel: 'HAT',
+    });
+    const pill = screen.getByRole('radiogroup', { name: 'Comparison view' });
+    expect([...pill.querySelectorAll('[role="radio"]')].map((b) => b.textContent?.trim())).toEqual([
+      'Original',
+      'Split',
+      'Result',
+    ]);
+  });
+
+  it('keeps the floating pill visible and disabled with a reason title for no result, loading, framing mismatch, painting, and square open', async () => {
+    const view = render(PreviewPane, {
+      selectedMedia: samplePhoto,
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    const radios = () =>
+      [...screen.getByRole('radiogroup', { name: 'Comparison view' }).querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+
+    // No result yet
+    expect(radios().every((b) => b.disabled)).toBe(true);
+    expect(radios()[0].title).toMatch(/enhance|result/i);
+
+    // Loading
+    await view.rerender({
+      selectedMedia: samplePhoto,
+      resultPreview: 'data:image/png;base64,res',
+      loadingLabel: 'HAT',
+    });
+    expect(radios().every((b) => b.disabled)).toBe(true);
+    expect(radios()[0].title).toMatch(/loading/i);
+
+    // Different framing
+    await view.rerender({
+      selectedMedia: samplePhoto,
+      resultPreview: 'data:image/png;base64,res',
+      loadingLabel: '',
+      singleFrame: { width: 500, height: 500 },
+      comparisonNote: 'Edit has a different framing from the original.',
+    });
+    expect(radios().every((b) => b.disabled)).toBe(true);
+    expect(radios()[0].title).toContain('different framing');
+
+    // Painting
+    await view.rerender({
+      selectedMedia: samplePhoto,
+      resultPreview: 'data:image/png;base64,res',
+      singleFrame: null,
+      comparisonNote: '',
+      painting: true,
+    });
+    expect(radios().every((b) => b.disabled)).toBe(true);
+    expect(radios()[0].title).toMatch(/paint/i);
+
+    // Preview square open
+    await view.rerender({
+      selectedMedia: samplePhoto,
+      resultPreview: 'data:image/png;base64,res',
+      painting: false,
+      patchAvailable: true,
+      patchShown: true,
+      patchRegions: { p1: { x: 0, y: 0, width: 384, height: 384 } },
+    });
+    expect(radios().every((b) => b.disabled)).toBe(true);
+    expect(radios()[0].title).toMatch(/square/i);
   });
 });

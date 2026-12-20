@@ -388,49 +388,30 @@
     { x: panX, y: panY },
     compare,
   );
-  // The header switch keeps a view; holding M peeks at the other side from any of them.
-  // With a saved result as the reference the views are Reference / Split /
-  // Showing, and M still shows the real Original, not the reference.
+  // The floating comparison pill keeps one label set (Original | Split | Result);
+  // holding M peeks at the other side (or the real Original when comparing two results).
   type ComparisonView = 'original' | 'split' | 'enhanced';
   $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   $: effectiveReferenceLabel = referenceLabel || $t('modelExample.original');
-  $: comparisonViews = (
-    referenceIsResult
-      ? [
-          {
-            id: 'original',
-            label: $t('benchmark.tasks.reference'),
-            title: $t('viewer.view.referenceTitle'),
-          },
-          {
-            id: 'split',
-            label: $t('viewer.view.split'),
-            title: $t('viewer.view.splitReferenceTitle'),
-          },
-          {
-            id: 'enhanced',
-            label: $t('viewer.section.showing'),
-            title: $t('viewer.view.showingTitle'),
-          },
-        ]
-      : [
-          {
-            id: 'original',
-            label: $t('modelExample.original'),
-            title: $t('viewer.view.originalTitle'),
-          },
-          {
-            id: 'split',
-            label: $t('viewer.view.split'),
-            title: $t('viewer.view.splitTitle'),
-          },
-          {
-            id: 'enhanced',
-            label: $t('modelExample.resultFallback'),
-            title: $t('viewer.view.resultTitle'),
-          },
-        ]
-  ) as { id: ComparisonView; label: string; title: string }[];
+  $: comparisonViews = [
+    {
+      id: 'original',
+      label: $t('modelExample.original'),
+      title: referenceIsResult ? $t('viewer.view.referenceTitle') : $t('viewer.view.originalTitle'),
+    },
+    {
+      id: 'split',
+      label: $t('viewer.view.split'),
+      title: referenceIsResult
+        ? $t('viewer.view.splitReferenceTitle')
+        : $t('viewer.view.splitTitle'),
+    },
+    {
+      id: 'enhanced',
+      label: $t('modelExample.resultFallback'),
+      title: referenceIsResult ? $t('viewer.view.showingTitle') : $t('viewer.view.resultTitle'),
+    },
+  ] as { id: ComparisonView; label: string; title: string }[];
   let comparisonView: ComparisonView = 'split';
   let holdingOriginal = false;
   $: if (slowResult && comparisonView !== 'enhanced') comparisonView = 'enhanced';
@@ -1169,12 +1150,28 @@
     sectionClipId = sectionClip?.jobId ?? '';
     sectionView = 'split';
   }
-  $: sectionClipShown = Boolean(
+  $: sectionHasClip = Boolean(
     sectionPressed &&
     sectionClip &&
     sectionClip.mediaId === selectedMedia?.id &&
-    sectionView !== 'original',
+    sectionState.kind === 'done',
   );
+  $: sectionClipShown = Boolean(sectionHasClip && sectionView !== 'original');
+  $: pillView = sectionHasClip ? sectionView : comparisonView;
+  $: viewSwitchDisabledReason = painting
+    ? $t('viewer.view.disabledPainting')
+    : patchPressed
+      ? $t('viewer.view.disabledSquare')
+      : sectionPressed && !sectionHasClip
+        ? $t('viewer.view.disabledSection')
+        : loading
+          ? $t('viewer.view.disabledLoading')
+          : singleFrame
+            ? comparisonNote || $t('viewer.view.disabledFraming')
+            : !sectionHasClip && !canCompare
+              ? $t('viewer.view.disabledNoResult')
+              : '';
+  $: showViewSwitchPill = Boolean(selectedMedia && (videoComparison || sourcePreview));
   // The preview ends by itself where the file it is for is not the one shown, or the job starts.
   $: if (
     sectionShown &&
@@ -2430,6 +2427,10 @@
 
   /** The View menu's comparison commands; they do nothing without a result. */
   export function setComparisonView(view: ComparisonView): void {
+    if (sectionHasClip) {
+      sectionView = view;
+      return;
+    }
     if (canCompare && !(slowResult && view !== 'enhanced')) comparisonView = view;
   }
 
@@ -2712,25 +2713,38 @@
 
 <section bind:this={paneRoot} class="preview-pane" class:compact-hidden={compactHidden}>
   {#snippet viewSwitch()}
-    {#if canCompare}
+    {#if showViewSwitchPill}
       <div
-        class="view-switch seg-inline"
+        class="view-switch seg-inline comparison-view-pill"
+        class:disabled={Boolean(viewSwitchDisabledReason)}
         role="radiogroup"
+        tabindex="-1"
         aria-label={$t('viewer.view.groupAria')}
+        title={viewSwitchDisabledReason || undefined}
+        on:pointerdown|stopPropagation
+        on:wheel|stopPropagation
       >
         {#each comparisonViews as option (option.id)}
+          {@const optionDisabled =
+            Boolean(viewSwitchDisabledReason) || (slowResult && !sectionHasClip && option.id !== 'enhanced')}
           <button
             type="button"
             role="radio"
-            aria-checked={comparisonView === option.id}
-            class:active={comparisonView === option.id}
-            tabindex={comparisonView === option.id ? 0 : -1}
-            disabled={slowResult && option.id !== 'enhanced'}
-            title={slowResult && option.id !== 'enhanced'
-              ? $t('viewer.view.slowMotionDisabledTitle')
-              : option.title}
+            aria-checked={pillView === option.id}
+            class:active={pillView === option.id}
+            tabindex={pillView === option.id ? 0 : -1}
+            disabled={optionDisabled}
+            title={viewSwitchDisabledReason ||
+              (slowResult && !sectionHasClip && option.id !== 'enhanced'
+                ? $t('viewer.view.slowMotionDisabledTitle')
+                : sectionHasClip && option.id === 'original'
+                  ? $t('viewer.section.viewOriginalTitle')
+                  : option.title)}
             on:keydown={radioGroupKeydown}
-            on:click={() => (comparisonView = option.id)}
+            on:click={() => {
+              if (sectionHasClip) sectionView = option.id;
+              else comparisonView = option.id;
+            }}
           >
             {option.label}
           </button>
@@ -2924,15 +2938,15 @@
           ariaLabel={$t('viewer.header.resultAfterStepAria')}
           onSelect={selectStepChip}
         />
-        {@render viewSwitch()}
-        {@render focusRestore()}
-        {@render zoomHeader()}
-        {@render patchButton()}
-        {@render sectionButton()}
+        <div class="header-tools" data-tauri-drag-region>
+          {@render focusRestore()}
+          {@render zoomHeader()}
+          {@render patchButton()}
+          {@render sectionButton()}
+        </div>
       </div>
-    {:else if canCompare || headerZoom || (photoFocus && onExitPhotoFocus) || (patchOffered && !hidePatchToggle) || (sectionAvailable && !hideSectionToggle)}
+    {:else if headerZoom || (photoFocus && onExitPhotoFocus) || (patchOffered && !hidePatchToggle) || (sectionAvailable && !hideSectionToggle)}
       <div class="header-tools" data-tauri-drag-region>
-        {@render viewSwitch()}
         {@render focusRestore()}
         {@render zoomHeader()}
         {@render patchButton()}
@@ -3396,11 +3410,10 @@
         <SectionBar
           range={sectionRange}
           phase={sectionState}
-          view={sectionView}
-          onView={(view) => (sectionView = view)}
           onClose={closeSectionByUser}
         />
       {/if}
+      {@render viewSwitch()}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}
           <button

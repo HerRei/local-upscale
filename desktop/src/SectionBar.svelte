@@ -7,10 +7,8 @@
    * end of the first row in every state.
    */
   import HelpTip from './HelpTip.svelte';
-  import StepChips from './StepChips.svelte';
   import { formatEta } from './lib/eta-display';
   import { formatNumber, t } from './lib/i18n';
-  import type { StepChip } from './lib/jobSteps';
   import {
     isCancelledSectionError,
     sectionLabel,
@@ -20,31 +18,13 @@
 
   export let range: SectionRange;
   export let phase: SectionPhase = { kind: 'ready', seconds: null };
-  /** What the viewer shows once a clip is there. */
-  export let view: 'original' | 'split' | 'enhanced' = 'split';
-  export let onView: (view: 'original' | 'split' | 'enhanced') => void = () => {};
   export let onClose: () => void = () => {};
-
-  $: views = [
-    {
-      id: 'original',
-      label: $t('modelExample.original'),
-      title: $t('viewer.section.viewOriginalTitle'),
-    },
-    { id: 'split', label: $t('viewer.view.split'), title: $t('viewer.view.splitTitle') },
-    {
-      id: 'enhanced',
-      label: $t('modelExample.resultFallback'),
-      title: $t('viewer.view.resultTitle'),
-    },
-  ] as const;
 
   $: effectivePhase = (
     phase.kind === 'failed' && isCancelledSectionError(phase.error)
       ? { kind: 'ready', seconds: null }
       : phase
   ) as SectionPhase;
-  $: chips = views.map((entry): StepChip => ({ ...entry, pressed: entry.id === view }));
   $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
 </script>
 
@@ -82,12 +62,6 @@
             {backendDetail(effectivePhase.error, $t)}
           </span>{/if}
       {:else if effectivePhase.kind === 'done'}
-        <StepChips
-          {chips}
-          label={$t('viewer.section.showing')}
-          ariaLabel={$t('viewer.section.showing')}
-          onSelect={(id) => onView(id as typeof view)}
-        />
         {#if effectivePhase.stale}
           <span>{$t('viewer.section.outOfDate')}</span>
         {/if}

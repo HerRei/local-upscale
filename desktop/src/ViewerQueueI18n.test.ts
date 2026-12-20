@@ -317,7 +317,6 @@ describe('Lane D i18n extraction (Viewer, Compare, Painting, Find, and Media Que
     const section = render(SectionBar, {
       range: { start: 0, end: 5 },
       phase: { kind: 'done', stale: true, seconds: 10 },
-      view: 'split',
     });
     expect(section.container.textContent).toMatch(PSEUDO_RE);
     expect(section.container.textContent).not.toContain('Out of date');
