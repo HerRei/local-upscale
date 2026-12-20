@@ -265,10 +265,34 @@ def read_tiff_16(source: str | Path | bytes, sample_bits: int | None = None) -> 
         arr = page.asarray()
     if arr.ndim == 3 and planarconfig == 2:
         arr = np.ascontiguousarray(np.moveaxis(arr, 0, -1))
-    if arr.ndim == 3 and arr.shape[2] == 1:
-        arr = arr[:, :, 0]
-    if arr.ndim not in (2, 3) or (arr.ndim == 3 and arr.shape[2] not in (2, 3, 4)):
+    if arr.ndim not in (2, 3):
         raise OSError("Unsupported TIFF channel layout.")
+    # ExtraSamples: 1 = associated alpha, 2 = unassociated alpha, 0 = unspecified
+    # (e.g. an IR dust channel or saved selection). Keep only a real first alpha
+    # sample and drop unspecified or further extra samples.
+    first_extra = extrasamples[0] if extrasamples else None
+    has_associated_alpha = False
+    if arr.ndim == 3:
+        if photometric in (0, 1):
+            if arr.shape[2] < 1:
+                raise OSError("Unsupported TIFF channel layout.")
+            if arr.shape[2] >= 2 and first_extra in (1, 2):
+                arr = np.ascontiguousarray(arr[:, :, :2])
+                has_associated_alpha = first_extra == 1
+            else:
+                arr = np.ascontiguousarray(arr[:, :, 0])
+        elif photometric == 2:
+            if arr.shape[2] < 3:
+                raise OSError("Unsupported TIFF channel layout.")
+            if arr.shape[2] > 3 and first_extra in (1, 2):
+                arr = np.ascontiguousarray(arr[:, :, :4])
+                has_associated_alpha = first_extra == 1
+            elif arr.shape[2] > 3:
+                arr = np.ascontiguousarray(arr[:, :, :3])
+        elif arr.shape[2] == 1:
+            arr = arr[:, :, 0]
+        elif arr.shape[2] not in (2, 3, 4):
+            raise OSError("Unsupported TIFF channel layout.")
     if np.issubdtype(arr.dtype, np.floating):
         raise OSError("Floating-point colour TIFF is not supported.")
     if np.issubdtype(arr.dtype, np.signedinteger):
@@ -293,7 +317,7 @@ def read_tiff_16(source: str | Path | bytes, sample_bits: int | None = None) -> 
         else:
             arr = arr.copy()
             arr[..., 0] = np.uint16(65535) - arr[..., 0]
-    if 1 in extrasamples and arr.ndim == 3 and arr.shape[2] in (2, 4):
+    if has_associated_alpha and arr.ndim == 3 and arr.shape[2] in (2, 4):
         # Associated (premultiplied) alpha: unpremultiply so colour matches straight-alpha export.
         alpha = arr[..., -1]
         nonzero = alpha > 0
