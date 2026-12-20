@@ -1,6 +1,6 @@
-"""Low-resolution H.264/MP4 playback proxy generation for image sequences (Contract C16).
+"""Low-resolution playback proxy generation for image sequences (Contract C16).
 
-Turns a numbered PNG or TIFF sequence into a disposable MP4 playback copy written cleanly into
+Turns a numbered PNG or TIFF sequence into a disposable MP4 or WebM playback copy written into
 the cache directory via an atomic rename, emitting per-frame progress and cleaning up partial
 files on cancellation or failure.
 """
@@ -32,6 +32,7 @@ from .external_ffmpeg import (
 )
 from .image_formats import oriented_pillow_size
 from .image_sequence import ImageSequence, _frame_key, open_sequence, read_frame, rgb8
+from .media_codecs import encode_spec, encoder_available
 from .pixel_budget import require_pixel_budget
 
 PROXY_MAX_DIMENSION = 960
@@ -70,8 +71,9 @@ def _target_dimensions(first_frame: Path, max_dimension: int) -> tuple[int, int]
     return target_w, target_h
 
 
-def _has_non_default_orientation(first_frame: Path) -> bool:
-    with Image.open(first_frame) as image:
+def _has_non_default_orientation(frame: Path) -> bool:
+    with Image.open(frame) as image:
+        require_pixel_budget(*image.size)
         orientation = int(image.getexif().get(274, 1) or 1)
     return orientation in range(2, 9)
 
@@ -264,6 +266,10 @@ def _encode_via_ffmpeg_image2(
 
 
 def _variable_time_base(intervals: tuple[Fraction, ...], codec_name: str) -> Fraction:
+    # libvpx derives an internal frame duration from the nominal rate. A coarse
+    # time base (e.g. 1/8 at 24 fps) rounds that duration to zero and fails encoding.
+    if codec_name == "libvpx-vp9":
+        return Fraction(1, 1_000_000)
     # MPEG-4 Part 2 limits vop_time_increment_resolution to 16 bits (<= 65535).
     max_denominator = 65_535 if codec_name == "mpeg4" else 1_000_000
     denominator = 1
@@ -283,13 +289,17 @@ def _encode_via_pyav(
     crf: int,
     progress: Callable[[int, int, float], None] | None,
     cancel_event: threading.Event | None,
-) -> None:
+) -> str:
     import av
     import numpy as np
 
     total = len(sequence.files)
     codec_name = next(
-        (name for name in ("libx264", "h264", "mpeg4") if name in av.codecs_available),
+        (
+            name
+            for name in ("libx264", "h264", "mpeg4", "libvpx-vp9")
+            if name in av.codecs_available and encoder_available(name)
+        ),
         None,
     )
     if codec_name is None:
@@ -298,12 +308,28 @@ def _encode_via_pyav(
     variable_timing = bool(sequence.intervals)
     time_base = _variable_time_base(sequence.intervals, codec_name) if variable_timing else None
     options = {"crf": str(int(crf)), "preset": "veryfast"} if codec_name == "libx264" else {}
+    if codec_name == "libvpx-vp9":
+        # The bundled media runtime includes VP9. Use the same fast encoder settings
+        # as other playback copies and keep one visible packet per recorded frame.
+        options = encode_spec("vp9", crf=crf, fast=True).options
+        options.update({"lag-in-frames": "0", "auto-alt-ref": "0"})
     if variable_timing and codec_name == "libx264":
         # Keep packets in presentation order so MP4 stts assigns the final recorded duration
         # to the last displayed frame rather than the last B-frame in decode order.
         options["bf"] = "0"
-    with av.open(str(tmp_output), mode="w", format="mp4", options={"movflags": "faststart"}) as out:
-        stream = out.add_stream(codec_name, rate=sequence.rate)
+    # WebKit on macOS can fail to decode small VP9 MP4s. Its WebM playback path
+    # supports these sizes, as used by the other bundled video playback copies.
+    container_format = "webm" if codec_name == "libvpx-vp9" else "mp4"
+    mux_options = {"movflags": "faststart"} if container_format == "mp4" else {}
+    stream_rate = sequence.rate
+    if container_format == "webm" and variable_timing:
+        # WebKit estimates the playback end from the last PTS plus the WebM track's
+        # default duration. Set that default to the last recorded interval (WebM
+        # uses millisecond ticks); the packet timestamps/durations still carry
+        # all of the individual intervals.
+        stream_rate = Fraction(1000, max(1, round(sequence.intervals[-1] * 1000)))
+    with av.open(str(tmp_output), mode="w", format=container_format, options=mux_options) as out:
+        stream = out.add_stream(codec_name, rate=stream_rate)
         if time_base is not None:
             stream.time_base = time_base
             stream.codec_context.time_base = time_base
@@ -354,6 +380,7 @@ def _encode_via_pyav(
         _check_cancelled(cancel_event)
         for packet in stream.encode(None):
             mux(packet)
+    return container_format
 
 
 def make_sequence_proxy(
@@ -367,7 +394,7 @@ def make_sequence_proxy(
     progress: Callable[[int, int, float], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> SequenceProxyResult:
-    """Build a low-res H.264/MP4 playback copy of an image sequence into ``output_path``."""
+    """Build a low-res playback copy, using a WebM sibling for bundled VP9."""
     _check_cancelled(cancel_event)
     sequence = open_sequence(str(source_path), sequence_fps=fps)
     total = len(sequence.files)
@@ -389,11 +416,15 @@ def make_sequence_proxy(
         # External FFmpeg's image2 demuxer is constant-rate and ignores EXIF orientation on
         # older versions (e.g. FFmpeg 6 on TIFFs, and PNG eXIf generally). Route recorded
         # variable intervals and oriented sequences through PyAV so timing and pixels match.
-        resolved_ffmpeg = (
-            None
-            if sequence.intervals or _has_non_default_orientation(sequence.files[0])
-            else _resolve_h264_ffmpeg(external_ffmpeg)
-        )
+        resolved_ffmpeg = None
+        if not sequence.intervals and not _has_non_default_orientation(sequence.files[0]):
+            resolved_ffmpeg = _resolve_h264_ffmpeg(external_ffmpeg)
+            if resolved_ffmpeg is not None:
+                for frame_path in sequence.files[1:]:
+                    _check_cancelled(cancel_event)
+                    if _has_non_default_orientation(frame_path):
+                        resolved_ffmpeg = None
+                        break
         encoded = False
         if resolved_ffmpeg is not None:
             ffmpeg, encoder = resolved_ffmpeg
@@ -409,7 +440,7 @@ def make_sequence_proxy(
                 cancel_event=cancel_event,
             )
         if not encoded:
-            _encode_via_pyav(
+            container_format = _encode_via_pyav(
                 sequence,
                 tmp_output,
                 width=width,
@@ -418,6 +449,8 @@ def make_sequence_proxy(
                 progress=progress,
                 cancel_event=cancel_event,
             )
+            if container_format == "webm":
+                destination = destination.with_suffix(".webm")
         _check_cancelled(cancel_event)
         os.replace(tmp_output, destination)
     finally:

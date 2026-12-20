@@ -9170,7 +9170,12 @@ fn set_image_sequence_fps_checked(
         .get_media(media_id)?
         .ok_or_else(|| AppError::Validation("That media item is unavailable.".into()))?;
     state.grants.check_media_input(Path::new(&media.path))?;
-    Ok(database.set_image_sequence_fps(media_id, fps)?.path)
+    let previous = database.set_image_sequence_fps(media_id, fps)?;
+    drop(database);
+    if previous.sequence_fps != fps {
+        crate::sequence_proxy::cancel_sequence_proxy_checked(state, media_id)?;
+    }
+    Ok(previous.path)
 }
 
 #[tauri::command]

@@ -5,6 +5,7 @@ import struct
 import subprocess
 import threading
 from fractions import Fraction
+from pathlib import Path
 from types import SimpleNamespace
 
 import av
@@ -733,12 +734,15 @@ def _write_timed_png_sequence(folder, intervals, *, nominal_fps="24", size=(64, 
         "high-denominator-capped",
     ],
 )
-def test_sequence_proxy_preserves_variable_frame_timing(tmp_path, intervals):
+def test_sequence_proxy_preserves_variable_frame_timing(tmp_path, intervals, proxy_codec_inventory):
     from localsr.core.sequence_proxy import make_sequence_proxy
 
     first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
     proxy = tmp_path / "cache" / "proxy.mp4"
     result = make_sequence_proxy(first, proxy, max_dimension=128)
+    if proxy_codec_inventory == "release":
+        proxy = proxy.with_suffix(".webm")
+    assert Path(result.output_path) == proxy
 
     expected_pts = []
     cumulative = Fraction(0)
@@ -754,8 +758,14 @@ def test_sequence_proxy_preserves_variable_frame_timing(tmp_path, intervals):
     assert len(out_times) == len(intervals)
     assert out_times == pytest.approx(expected_pts, abs=0.001)
 
-    with av.open(str(proxy)) as container:
+    # Inspect the container's sample durations directly. FFmpeg's parser can replace
+    # the packet durations with a guessed constant rate even when mux timing is correct.
+    with av.open(str(proxy), options={"fflags": "+noparse+nofillin"}) as container:
         stream = container.streams.video[0]
+        if proxy_codec_inventory == "release":
+            # The WebM track default duration must also match the last frame:
+            # WebKit uses it to estimate the end of variable-rate playback.
+            assert float(1 / stream.average_rate) == pytest.approx(float(intervals[-1]), abs=0.001)
         packets = [
             pkt
             for pkt in container.demux(stream)
@@ -779,9 +789,12 @@ def test_sequence_proxy_preserves_variable_frame_timing(tmp_path, intervals):
     assert probe_video(str(proxy)).duration_seconds == pytest.approx(expected_duration, abs=0.002)
 
 
-def test_sequence_proxy_variable_timing_bypasses_ffmpeg_image2(tmp_path, monkeypatch):
+def test_sequence_proxy_variable_timing_bypasses_ffmpeg_image2(
+    tmp_path, monkeypatch, proxy_codec_inventory
+):
     from localsr.core import sequence_proxy
     from localsr.core.external_ffmpeg import ExternalFFmpeg
+    from localsr.worker.sequence_proxy import run_sequence_proxy
 
     fake = ExternalFFmpeg(
         path="/nonexistent/ffmpeg",
@@ -798,10 +811,25 @@ def test_sequence_proxy_variable_timing_bypasses_ffmpeg_image2(tmp_path, monkeyp
     intervals = (Fraction("0.5"), Fraction("0.125"), Fraction("0.375"))
     first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
     proxy = tmp_path / "cache" / "proxy_pyav.mp4"
-    result = sequence_proxy.make_sequence_proxy(first, proxy, max_dimension=128)
+    result = run_sequence_proxy(
+        {
+            "request_id": 1,
+            "media_path": str(first),
+            "output_path": str(proxy),
+            "external_ffmpeg": fake.path,
+            "max_dimension": 128,
+        },
+        send=lambda _message: None,
+    )
+    if proxy_codec_inventory == "release":
+        proxy = proxy.with_suffix(".webm")
+    assert Path(result.output_path) == proxy
     assert result.duration_seconds == pytest.approx(1.0, abs=0.002)
     assert timestamps(proxy) == pytest.approx([0.0, 0.5, 0.625], abs=0.001)
     assert probe_video(str(proxy)).duration_seconds == pytest.approx(1.0, abs=0.002)
+    if proxy_codec_inventory == "release":
+        with av.open(str(proxy)) as container:
+            assert container.streams.video[0].average_rate == Fraction(8, 3)
 
 
 def test_sequence_proxy_variable_timing_mpeg4_time_base_cap(tmp_path, monkeypatch):
@@ -826,9 +854,13 @@ def test_sequence_proxy_variable_timing_mpeg4_time_base_cap(tmp_path, monkeypatc
     assert probe_video(str(proxy)).duration_seconds == pytest.approx(expected_duration, abs=0.002)
 
 
-def test_sequence_proxy_explicit_fps_override_uses_constant_rate(tmp_path):
-    from localsr.core.sequence_proxy import make_sequence_proxy
+def test_sequence_proxy_explicit_fps_override_uses_constant_rate(
+    tmp_path, monkeypatch, proxy_codec_inventory
+):
+    from localsr.core import sequence_proxy
 
+    if proxy_codec_inventory == "release":
+        monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: None)
     intervals = (
         Fraction("0.5"),
         Fraction("0.125"),
@@ -837,7 +869,10 @@ def test_sequence_proxy_explicit_fps_override_uses_constant_rate(tmp_path):
     )
     first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
     proxy = tmp_path / "cache" / "proxy_cfr.mp4"
-    result = make_sequence_proxy(first, proxy, fps=10.0, max_dimension=128)
+    result = sequence_proxy.make_sequence_proxy(first, proxy, fps=10.0, max_dimension=128)
+    if proxy_codec_inventory == "release":
+        proxy = proxy.with_suffix(".webm")
+    assert Path(result.output_path) == proxy
 
     expected_duration = len(intervals) / 10.0
     assert result.fps == pytest.approx(10.0)

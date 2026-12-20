@@ -1239,8 +1239,9 @@ class FindStampsFailed:
 
 @dataclass
 class SequenceProxyRequest:
-    """Asks the engine to build a low-res MP4 playback proxy for an image sequence (Contract C16,
-    engine feature sequence_proxy)."""
+    """Asks the engine to build a low-res playback proxy for an image sequence (Contract C16,
+    engine feature sequence_proxy). The ready message may report a WebM sibling of output_path.
+    """
 
     request_id: int
     media_path: str

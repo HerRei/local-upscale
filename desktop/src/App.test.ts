@@ -21593,6 +21593,24 @@ describe('Image sequence as a video', () => {
     await waitFor(() => expect(api.setImageSequenceFps).toHaveBeenLastCalledWith('seq', 25));
   });
 
+  it('requests a fresh playback copy when the source rate changes during its first build', async () => {
+    const snapshot = sequenceSnapshot();
+    snapshot.engine!.features.push('sequence_proxy');
+    api.setImageSequenceFps.mockImplementation(async (_id, fps) => {
+      snapshot.media[0].sequence_fps = fps;
+      snapshot.media[0].fps = fps ?? 24;
+      snapshot.media[0].proxy = { state: 'none', progress: 0 };
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    });
+
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect(api.makeSequenceProxy).toHaveBeenCalledTimes(1));
+    // The first request is tracked locally even if the host has not reported a ready copy.
+    await user.selectOptions(rate()!, '25 fps');
+    await waitFor(() => expect(api.setImageSequenceFps).toHaveBeenCalledWith('seq', 25));
+    await waitFor(() => expect(api.makeSequenceProxy).toHaveBeenCalledTimes(2));
+  });
+
   it('a stored 18 fps is listed', async () => {
     await mountWith(sequenceSnapshot({ sequence_fps: 18, fps: 18 }));
     expect(rate()!.selectedOptions[0].textContent).toBe('18 fps');

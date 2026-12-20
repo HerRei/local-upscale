@@ -108,9 +108,17 @@ fn cancel_job_id(request_id: u64) -> String {
     format!("sequence_proxy:{request_id}")
 }
 
-fn proxy_output_path(root: &Path, media_id: &str, media_path: &str) -> PathBuf {
+fn proxy_output_path(
+    root: &Path,
+    media_id: &str,
+    media_path: &str,
+    sequence_fps: Option<f64>,
+) -> PathBuf {
     let mut hash = Sha256::new();
-    hash.update(format!("sequence-proxy-v1:{media_id}:{media_path}"));
+    // v2 also invalidates pre-fix copies whose recorded timing or orientation was lost.
+    hash.update(format!(
+        "sequence-proxy-v2:{sequence_fps:?}:{media_id}:{media_path}"
+    ));
     let hex: String = hash
         .finalize()
         .iter()
@@ -137,7 +145,7 @@ fn ensure_real_directory(root: &Path) -> AppResult<PathBuf> {
 }
 
 /// Authorizes the dedicated generated sequence-proxy cache folder nonrecursively so
-/// WebView asset URLs (used on Windows) can read generated proxy `.mp4` files without
+/// WebView asset URLs (used on Windows) can read generated MP4 and WebM proxies without
 /// exposing subdirectories or unrelated user files.
 pub(crate) fn authorize_cache_directory(
     scope: &tauri::scope::fs::Scope,
@@ -178,7 +186,7 @@ pub(crate) fn verified_proxy_path(root: &Path, candidate: &Path) -> Option<PathB
     if !candidate
         .extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("webm"))
     {
         return None;
     }
@@ -241,22 +249,31 @@ pub(crate) fn make_sequence_proxy_checked(
         ));
     }
 
-    let output_path = proxy_output_path(&state.paths.sequence_proxies_root, media_id, &media.path);
+    let output_path = proxy_output_path(
+        &state.paths.sequence_proxies_root,
+        media_id,
+        &media.path,
+        media.sequence_fps,
+    );
     {
         let mut book = lock(&state.sequence_proxies)?;
+        let cached = [&output_path, &output_path.with_extension("webm")]
+            .into_iter()
+            .find_map(|path| verified_proxy_path(&state.paths.sequence_proxies_root, path));
         if let Some(existing) = book.by_media.get(media_id) {
-            if existing.status.state == "making" {
+            if existing.status.state == "making"
+                && existing.output_path.as_ref() == Some(&output_path)
+            {
                 return Ok(existing.status.clone());
             }
             if existing.status.state == "ready"
-                && verified_proxy_path(&state.paths.sequence_proxies_root, &output_path).is_some()
+                && cached.is_some()
+                && cached == existing.output_path
             {
                 return Ok(existing.status.clone());
             }
         }
-        if let Some(verified) =
-            verified_proxy_path(&state.paths.sequence_proxies_root, &output_path)
-        {
+        if let Some(verified) = cached {
             let status = SequenceProxyStatus {
                 state: "ready".into(),
                 progress: 100.0,
@@ -345,8 +362,9 @@ pub(crate) fn cancel_sequence_proxy_checked(state: &AppState, media_id: &str) ->
         let Some(entry) = book.by_media.get_mut(media_id) else {
             return Ok(());
         };
+        let request_id = entry.request_id.take();
         let active = if entry.status.state == "making" {
-            entry.request_id.take()
+            request_id
         } else {
             None
         };
@@ -370,13 +388,14 @@ pub(crate) fn cancel_sequence_proxy_checked(state: &AppState, media_id: &str) ->
     Ok(())
 }
 
-/// Start building a low-resolution MP4 playback copy for an image sequence (C16).
+/// Start building a low-resolution playback copy for an image sequence (C16).
 #[tauri::command]
 pub fn make_sequence_proxy(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     media_id: String,
 ) -> AppResult<SequenceProxyStatus> {
+    let _scheduler = lock(&state.scheduler)?;
     let status = make_sequence_proxy_checked(&state, &media_id)?;
     emit_state_changed(&app);
     Ok(status)
@@ -389,6 +408,7 @@ pub fn cancel_sequence_proxy(
     app: AppHandle,
     media_id: String,
 ) -> AppResult<()> {
+    let _scheduler = lock(&state.scheduler)?;
     cancel_sequence_proxy_checked(&state, &media_id)?;
     emit_state_changed(&app);
     Ok(())
@@ -433,10 +453,7 @@ pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppR
             let pct = if raw <= 1.0 { raw * 100.0 } else { raw }.clamp(0.0, 100.0);
             let mut book = lock(&state.sequence_proxies)?;
             if let Some(entry) = book.by_media.get_mut(&media_id) {
-                if request_id.is_some()
-                    && entry.request_id.is_some()
-                    && entry.request_id != request_id
-                {
+                if entry.request_id != request_id {
                     return Ok(());
                 }
                 entry.status = SequenceProxyStatus {
@@ -495,13 +512,11 @@ pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppR
             };
             let mut book = lock(&state.sequence_proxies)?;
             if let Some(entry) = book.by_media.get_mut(&media_id) {
-                if request_id.is_some()
-                    && entry.request_id.is_some()
-                    && entry.request_id != request_id
-                {
+                if entry.request_id != request_id {
                     return Ok(());
                 }
-                entry.request_id = None;
+                // Retain the completed request's identity until invalidation so a
+                // late result from a previous rate cannot replace this ready copy.
                 entry.output_path = next_output_path;
                 entry.status = next_status;
             } else {
@@ -528,10 +543,7 @@ pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppR
                 .to_owned();
             let mut book = lock(&state.sequence_proxies)?;
             if let Some(entry) = book.by_media.get_mut(&media_id) {
-                if request_id.is_some()
-                    && entry.request_id.is_some()
-                    && entry.request_id != request_id
-                {
+                if entry.request_id != request_id {
                     return Ok(());
                 }
                 entry.request_id = None;
