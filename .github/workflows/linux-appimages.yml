@@ -186,6 +186,7 @@ jobs:
 
       - name: Build, verify and smoke-test the AppImage
         run: |
+          set -o pipefail
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
           if [ "${{ matrix.backend }}" = CUDA ]; then
             build/tauri-preview/worker-dist/engine/localsr-worker --check-cuda-arch
@@ -304,6 +305,7 @@ jobs:
       - name: Build, verify and smoke-test the CPU .deb
         if: matrix.backend == 'CPU'
         run: |
+          set -o pipefail
           # Reuses the worker built above; Tauri's deb bundler adds the host compiled with
           # the .deb's identity. WebKitGTK, GTK and GStreamer come from the system.
           python scripts/build_tauri_preview.py --skip-worker --skip-checks --bundles deb
