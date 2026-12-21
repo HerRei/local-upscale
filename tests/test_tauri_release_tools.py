@@ -182,6 +182,7 @@ UPDATE_TARGETS = {
     "linux-x86_64-cpu-deb": "linux-x86_64-cpu-deb",
     "linux-x86_64-cuda": "linux-x86_64-cuda-native",
     "linux-x86_64-rocm": "linux-x86_64-rocm-native",
+    "linux-x86_64-xpu": "linux-x86_64-xpu-native",
 }
 
 
@@ -1242,7 +1243,10 @@ def test_feed_contract_cli(tmp_path: Path) -> None:
     ]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
-    assert f"{len(release_targets.feed_targets())} update targets and their signatures" in result.stdout
+    assert (
+        f"{len(release_targets.feed_targets())} update targets and their signatures"
+        in result.stdout
+    )
     for changed in (command[:-1] + ["1.2.4-beta"], command[:4] + command[-2:]):
         result = subprocess.run(changed, capture_output=True, text=True, check=False)
         assert result.returncode != 0
