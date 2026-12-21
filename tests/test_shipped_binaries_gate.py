@@ -1529,3 +1529,43 @@ def test_linux_xpu_libopencl_dist_info_parent_record_distinguishes_ocl_icd_from_
             "evidence": "dist-info=intel_opencl_rt",
         }
     ]
+
+
+def test_linux_gstreamer_allowlist_matches_manifest_and_rejects_tauriasset(
+    tmp_path: Path,
+) -> None:
+    import build_tauri_preview as build
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    gst_entry = next(
+        entry
+        for entry in manifest["entries"]
+        if entry["id"] == "linux-gstreamer-allowlisted-plugins"
+    )
+    prefix = "usr/lib/gstreamer-1.0/libgst{"
+    suffix = "}.so"
+    assert gst_entry["glob"].startswith(prefix) and gst_entry["glob"].endswith(suffix)
+    manifest_plugins = frozenset(gst_entry["glob"][len(prefix) : -len(suffix)].split(","))
+    assert manifest_plugins == build.LINUX_GSTREAMER_PLUGIN_ALLOWLIST
+    assert "tauriasset" not in manifest_plugins
+
+    # Unpruned .deb tree containing Tauri's libgsttauriasset.so must fail closed.
+    deb_tree = _clean_linux_tree(tmp_path / "deb")
+    deb_plugin = _write(deb_tree / "usr/lib/LocalSR/gstreamer-1.0/libgsttauriasset.so", ELF_MAGIC)
+    deb_before = gate.verify_trees([deb_tree], platform_name="linux", manifest=manifest)
+    assert not deb_before["passed"]
+    assert deb_before["unmatched"] == ["usr/lib/LocalSR/gstreamer-1.0/libgsttauriasset.so"]
+
+    # Unpruned AppImage tree containing libgsttauriasset.so must also fail closed.
+    app_tree = _clean_linux_tree(tmp_path / "appimage")
+    app_plugin = _write(app_tree / "usr/lib/gstreamer-1.0/libgsttauriasset.so", ELF_MAGIC)
+    app_before = gate.verify_trees([app_tree], platform_name="linux", manifest=manifest)
+    assert not app_before["passed"]
+    assert app_before["unmatched"] == ["usr/lib/gstreamer-1.0/libgsttauriasset.so"]
+
+    # Pruning both trees with the shared allowlist removes libgsttauriasset.so and passes the gate.
+    assert build.prune_patent_encumbered_media(deb_tree) == [deb_plugin]
+    assert build.prune_patent_encumbered_media(app_tree) == [app_plugin]
+    assert gate.verify_trees([deb_tree], platform_name="linux", manifest=manifest)["passed"]
+    assert gate.verify_trees([app_tree], platform_name="linux", manifest=manifest)["passed"]

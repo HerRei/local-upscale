@@ -48,6 +48,12 @@ CPU_APPIMAGE_UPDATE_INFO = (
 # WebKitGTK plays media through GStreamer. Only plugins for royalty-free or
 # patent-expired formats and generic plumbing are distributed; libav, x264,
 # openh264, AAC and similar plugins pulled in from the build host are removed.
+# Tauri 2.13.0's libgsttauriasset.so ("tauriasset") is also intentionally omitted
+# from both AppImage and .deb: on Linux, LocalSR serves every <video> and <audio>
+# stream over its loopback HTTP MediaServer (desktop/src-tauri/src/media_server.rs)
+# rather than asset://, still images use WebKitGTK's custom URI scheme handler
+# (not GStreamer), and libgsttauriasset.so opens asset:// paths directly via
+# File::open without checking assetProtocol.scope.
 # See packaging/ffmpeg/codec-policy.json.
 LINUX_GSTREAMER_PLUGIN_ALLOWLIST = frozenset(
     {
@@ -511,9 +517,11 @@ def _copy_bytes(source: Path, destination: Path, *, limit: int | None = None) ->
 def prune_patent_encumbered_media(appdir: Path) -> list[Path]:
     """Remove GStreamer plugins and host codec libraries outside the codec policy.
 
-    Only the AppDir's host library directory and GStreamer plugin directories
-    are pruned. The frozen worker's own LGPL media runtime lives elsewhere and
-    is validated separately by ``verify_codec_allowlist.py``.
+    Applies to both Linux AppDirs (``usr/lib/gstreamer-1.0``) and unpacked
+    ``.deb`` package trees (``usr/lib/<productName>/gstreamer-1.0``) so both
+    formats enforce the same ``LINUX_GSTREAMER_PLUGIN_ALLOWLIST``. The frozen
+    worker's own LGPL media runtime lives elsewhere and is validated separately
+    by ``verify_codec_allowlist.py``.
     """
     removed: list[Path] = []
     for plugin_dir in sorted(appdir.rglob("gstreamer-1.0")):
@@ -710,6 +718,13 @@ def _includes_linux_appimage_bundle(bundles: str | None, *, no_bundle: bool = Fa
         return False
     requested = _requested_bundle_formats(bundles)
     return not requested or "all" in requested or "appimage" in requested
+
+
+def _includes_linux_deb_bundle(bundles: str | None, *, no_bundle: bool = False) -> bool:
+    if not sys.platform.startswith("linux") or no_bundle:
+        return False
+    requested = _requested_bundle_formats(bundles)
+    return not requested or "all" in requested or "deb" in requested
 
 
 def stage_engine_into_appdir(
@@ -1192,6 +1207,73 @@ def _repack_linux_appimages_with_system_mksquashfs(
             flush=True,
         )
     return repacked
+
+
+def _prune_linux_deb_packages(bundle_root: Path) -> list[Path]:
+    """Apply ``prune_patent_encumbered_media`` to Linux ``.deb`` bundles.
+
+    Tauri 2.13.0's Debian bundler unconditionally downloads and bundles
+    ``usr/lib/<productName>/gstreamer-1.0/libgsttauriasset.so``. LocalSR's
+    Linux GUI plays every ``<video>`` and ``<audio>`` stream through the
+    loopback HTTP ``MediaServer`` rather than ``asset://``, and the AppImage
+    path already strips ``libgsttauriasset.so`` via
+    ``LINUX_GSTREAMER_PLUGIN_ALLOWLIST``. Pruning ``.deb`` payloads through
+    the same allowlist keeps both Linux formats consistent and avoids shipping
+    an unused plugin that opens ``asset://`` paths outside
+    ``assetProtocol.scope``.
+    """
+    if not sys.platform.startswith("linux"):
+        return []
+
+    deb_dir = bundle_root / "deb"
+    if not deb_dir.is_dir():
+        return []
+
+    packages = sorted(path for path in deb_dir.glob("*.deb") if path.is_file())
+    if not packages:
+        return []
+
+    dpkg_deb = shutil.which("dpkg-deb")
+    if dpkg_deb is None:
+        raise SystemExit("dpkg-deb is required to prune Linux .deb packages")
+
+    pruned: list[Path] = []
+    for package in packages:
+        with tempfile.TemporaryDirectory(prefix=f".{package.name}.prune-", dir=deb_dir) as tmp:
+            repack_dir = Path(tmp) / "tree"
+            run([dpkg_deb, "-R", str(package), str(repack_dir)])
+            removed = prune_patent_encumbered_media(repack_dir)
+            if not removed:
+                continue
+            removed_rel = {path.relative_to(repack_dir).as_posix() for path in removed}
+            for plugin_dir in sorted(
+                {path.parent for path in removed if path.parent.name == "gstreamer-1.0"}
+            ):
+                if plugin_dir.is_dir() and not any(plugin_dir.iterdir()):
+                    plugin_dir.rmdir()
+            md5sums = repack_dir / "DEBIAN" / "md5sums"
+            if md5sums.is_file():
+                kept_lines = [
+                    line
+                    for line in md5sums.read_text(encoding="utf-8").splitlines(keepends=True)
+                    if len(line.split("  ", 1)) != 2
+                    or line.split("  ", 1)[1].strip().removeprefix("./") not in removed_rel
+                ]
+                md5sums.write_text("".join(kept_lines), encoding="utf-8")
+            replacement = package.with_name(f"{package.name}.localsr-pruned")
+            replacement.unlink(missing_ok=True)
+            try:
+                run([dpkg_deb, "--root-owner-group", "-b", str(repack_dir), str(replacement)])
+                replacement.replace(package)
+            finally:
+                replacement.unlink(missing_ok=True)
+            pruned.append(package)
+            print(
+                f"Removed {len(removed)} disallowed media plugin/library file(s) from "
+                f"{package.name}.",
+                flush=True,
+            )
+    return pruned
 
 
 def npm_executable() -> str:
@@ -1957,6 +2039,7 @@ def main() -> int:
         )
     defer_engine_for_appimage = _is_linux_appimage_only_bundle(args.bundles)
     includes_appimage = _includes_linux_appimage_bundle(args.bundles, no_bundle=args.no_bundle)
+    includes_deb = _includes_linux_deb_bundle(args.bundles, no_bundle=args.no_bundle)
     write_bundle_overlay(
         require_signing=args.require_signing,
         payload=payload,
@@ -2022,6 +2105,8 @@ def main() -> int:
                 runtime_path=pinned_runtime,
                 engine_dir=ENGINE_DIR,
             )
+        if includes_deb:
+            _prune_linux_deb_packages(bundles)
     finally:
         _restore_linuxdeploy_wrapper(linuxdeploy_backup)
         removed_linuxdeploy_symlinks = False
