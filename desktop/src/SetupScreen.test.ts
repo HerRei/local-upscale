@@ -99,7 +99,7 @@ it('opens each privacy explanation with its exact text', async () => {
   const entries = [
     [
       'Check for updates when LocalSR starts',
-      "Reads LocalSR's update feed once at launch. The server sees only your IP address, nothing about you or your files. Check for Updates… in the LocalSR menu always works.",
+      "Reads LocalSR's update feed once at launch. The server sees only your IP address, nothing about you or your files. Check for Updates… in the LocalSR menu still works when this is off.",
     ],
     [
       'Send an anonymous count with each update check',

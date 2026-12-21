@@ -3073,7 +3073,7 @@
   "settings.performance.videoWebgl.label": "GPU-accelerated video split comparison",
   "settings.privacy.anonymousCount.full": "Sends app version, platform and release channel with an update check, at most once a day. No ID, cookies, files or settings; your IP address is not stored.",
   "settings.privacy.anonymousCount.label": "Send an anonymous count with each update check",
-  "settings.privacy.checkUpdates.full": "Reads LocalSR's update feed once at launch. The server sees only your IP address, nothing about you or your files. Check for Updates… in the {{menu}} menu always works.",
+  "settings.privacy.checkUpdates.full": "Reads LocalSR's update feed once at launch. The server sees only your IP address, nothing about you or your files. Check for Updates… in the {{menu}} menu still works when this is off.",
   "settings.privacy.checkUpdates.label": "Check for updates when LocalSR starts",
   "settings.privacy.crashReports.full": "After a crash, LocalSR asks at the next start whether you want to report it. Reports stay on this computer, without file names or paths, until you open a GitHub issue.",
   "settings.privacy.crashReports.label": "Offer to report crashes",
