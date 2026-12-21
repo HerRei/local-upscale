@@ -4,6 +4,7 @@ import { editVariantName } from './editing';
 import { formatNumber, translate, type Translator } from './i18n';
 import { fixLabel, modelVariantLabel, stepLabel } from './modelCopy';
 import { displayName, fixesOf } from './plan';
+import { videoModelShortName } from './videoEngines';
 import type { CatalogModel, CatalogVideoModel, EditModel, FixKind } from './types';
 
 /**
@@ -130,7 +131,7 @@ export function subjectOfVideo(
     variant,
     tag: '',
     download: model.total_size_bytes,
-    label: variant || model.name,
+    label: variant || videoModelShortName(model),
     fixes: [],
   };
 }

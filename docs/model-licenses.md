@@ -884,12 +884,12 @@ these entries has a published download URL, byte size, or SHA-256 yet; the engin
 download or run them in normal jobs until real weights are trained, cleared, and pinned.
 
 - **LocalSR Dust v3 (`localsr_dust_v3`)** — 1× dust and scratch detector/fill for Dust & scratches
-  (planned U-Net / DINOv2-Dust), planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+  (planned U-Net / DINOv2-Dust), planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.
 - **LocalSR Text v3 (`localsr_text_v3`)** — text restoration for the Text step (planned PULSE /
-  NAFNet-TextSR, 2×–4×), planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+  NAFNet-TextSR, 2×–4×), planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.
 - **LocalSR Scans S & M (`localsr_scans_s_x4_v1`, `localsr_scans_m_x4_v1`) and Descreen (`localsr_descreen_x1`)** —
   ×4 scan upscalers (PULSE 64×8 and 96×12) and a 1× print-scan halftone descreener
-  (`NAFNet-Descreen-DCT`), planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+  (`NAFNet-Descreen-DCT`), planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.
 - **LocalSR Colour v2 (`localsr_colour_v2`)** — 1× black-and-white photo colourisation (`DDColor`),
   planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models` with the same output/notice
   terms as `localsr_faces_x1` and `localsr_diagnosis_v2`. No weights yet.
@@ -899,19 +899,19 @@ download or run them in normal jobs until real weights are trained, cleared, and
 - **LocalSR Astro Denoise & Astro Deconvolution (`localsr_astro_denoise_x1`, `localsr_astro_deconv_x1`)** —
   linear-light 1× astrophotography denoiser (`AstroDenoise-NAFNet`, 18.01M parameters) and star PSF
   deconvolution (`AstroDeconv-NAFNet`, 21.73M parameters) for 32-bit FITS masters and nightscapes,
-  planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+  planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.
 - **LocalSR RAW Bayer, RAW X-Trans & RAW Linear (`localsr_raw_bayer_x1`, `localsr_raw_xtrans_x1`, `localsr_raw_linear_x1`)** —
   sensor-space and linear-light 1× RAW denoise models (`RAW-NAFNet` 2×2 Bayer 28.02M,
-  6×6 X-Trans 21.75M, and linear) writing Linear DNG output, planned under CC BY 4.0 in
-  `HerRei/localsr-models`. No weights yet.
+  6×6 X-Trans 21.75M, and linear) writing Linear DNG output, planned under PolyForm Shield 1.0.0 in
+  `HerRei/localsr-app-models`. No weights yet.
 - **Planned temporal video models (in `video_models`):**
   - **LocalSR Video Denoise (`localsr_video_denoise`)** — 1× temporal video denoiser
-    (`Gated Shift-NAFNet`, 7-frame window, 6.45M parameters), planned under CC BY 4.0. No weights yet.
+    (`Gated Shift-NAFNet`, 7-frame window, 6.45M parameters), planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.
   - **LocalSR Video SR ×2 & ×4 (`localsr_vsr_x2`, `localsr_vsr_x4`)** — 2× and 4× multi-frame
     temporal video upscalers (`Gated Shift-PLK-U`, 7-frame window, ~10.3M parameters), planned under
-    CC BY 4.0. No weights yet.
+    PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.
   - **LocalSR Deint Clean & Analog VHS/DVD (`localsr_deint_clean`, `localsr_analog_vhs_dvd`)** —
     1× parity-aware neural bob-deinterlacer (`Shift-NAFNet`, 5-field window, 3.62M parameters) and
-    analog VHS/MiniDV/DVD restorer (7-field window, 5.56M parameters), planned under CC BY 4.0. No weights yet.
+    analog VHS/MiniDV/DVD restorer (7-field window, 5.56M parameters), planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.
   - **LocalSR Video Flicker Fix (`localsr_video_flicker`)** — 1× post-upscale temporal flicker-fix
-    pass (`TemporalFix / BC2`, 4-frame window), planned under CC BY 4.0. No weights yet.
+    pass (`TemporalFix / BC2`, 4-frame window), planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.

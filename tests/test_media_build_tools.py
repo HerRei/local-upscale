@@ -287,3 +287,78 @@ def test_clean_pyav_build_matches_the_locked_pyav_version():
     assert pyav[0]["version"] == version
     assert pyav[0]["filename"] == f"av-{version}.tar.gz"
     assert pyav[0]["url"].rsplit("/", 1)[-1] == f"av-{version}.tar.gz"
+
+
+def test_darwin_x86_64_ffmpeg_configure_adds_arch_flag_and_leaves_arm64_unchanged():
+    x86_args = media.ffmpeg_configure_args("/prefix", {}, "Darwin", arch="x86_64")
+    flag = f"-mmacosx-version-min={media.MACOS_DEPLOYMENT_TARGET}"
+    assert f"--extra-cflags={flag} -arch x86_64" in x86_args
+    assert f"--extra-ldflags={flag} -arch x86_64 -Wl,-dead_strip_dylibs" in x86_args
+
+    arm_args = media.ffmpeg_configure_args("/prefix", {}, "Darwin", arch="arm64")
+    assert f"--extra-cflags={flag}" in arm_args
+    assert f"--extra-ldflags={flag} -Wl,-dead_strip_dylibs" in arm_args
+    assert not any("-arch x86_64" in arg for arg in arm_args)
+
+
+def test_darwin_x86_64_dav1d_passes_meson_cross_file_and_libvpx_sets_x86_64_target(
+    tmp_path: Path, monkeypatch
+):
+    import argparse
+    import json
+
+    def make_builder(machine: str, subdir: str):
+        monkeypatch.setattr(media.platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(media.platform, "machine", lambda: machine)
+        args = argparse.Namespace(
+            work_dir=tmp_path / subdir / "work",
+            output_dir=tmp_path / subdir / "dist",
+            source_cache=tmp_path / subdir / "cache",
+            jobs=2,
+        )
+        builder = media.Builder(args)
+        builder.archives["dav1d"] = tmp_path / "dav1d.tar.bz2"
+        builder.archives["libvpx"] = tmp_path / "libvpx.tar.gz"
+        return builder
+
+    x86_commands: list[list[str]] = []
+    builder = make_builder("x86_64", "x86")
+    builder.work.mkdir(parents=True)
+
+    def fake_extract(_archive: Path, destination: Path) -> Path:
+        destination.mkdir(parents=True, exist_ok=True)
+        return destination
+
+    monkeypatch.setattr(media, "extract_fresh", fake_extract)
+    monkeypatch.setattr(builder, "sh", lambda cmd, **kwargs: x86_commands.append(list(cmd)) or "")
+    monkeypatch.setattr(builder, "fix_install_names", lambda: None)
+
+    builder.build_dav1d()
+    meson_cmd = x86_commands[0]
+    assert meson_cmd[:2] == ["meson", "setup"]
+    assert "--cross-file" in meson_cmd
+    cross_file = Path(meson_cmd[meson_cmd.index("--cross-file") + 1])
+    assert cross_file.is_file()
+    cross_text = cross_file.read_text(encoding="utf-8")
+    assert "c = ['clang', '-arch', 'x86_64']" in cross_text
+    assert "cpu_family = 'x86_64'" in cross_text
+    dav1d_stamp = json.loads((builder.stamps / "dav1d.json").read_text(encoding="utf-8"))
+    assert dav1d_stamp["machine"] == "x86_64"
+
+    x86_commands.clear()
+    builder.build_libvpx()
+    vpx_cmd = x86_commands[0]
+    assert "--target=x86_64-darwin25-gcc" in vpx_cmd
+
+    # arm64 remains unchanged: no Meson cross-file and arm64 libvpx target.
+    arm_commands: list[list[str]] = []
+    arm_builder = make_builder("arm64", "arm")
+    arm_builder.work.mkdir(parents=True)
+    monkeypatch.setattr(arm_builder, "sh", lambda cmd, **kw: arm_commands.append(list(cmd)) or "")
+    monkeypatch.setattr(arm_builder, "fix_install_names", lambda: None)
+
+    arm_builder.build_dav1d()
+    assert "--cross-file" not in arm_commands[0]
+    arm_commands.clear()
+    arm_builder.build_libvpx()
+    assert "--target=arm64-darwin25-gcc" in arm_commands[0]

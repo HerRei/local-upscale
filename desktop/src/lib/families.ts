@@ -7,18 +7,129 @@ import {
   rankFixesForHardware,
   rankUpscalersForHardware,
 } from './hardwarePreset';
-import { formatList, formatNumber, translate, type Translator } from './i18n';
+import { formatNumber, translate, type Translator } from './i18n';
 import { modelVariantLabel } from './modelCopy';
 import { displayName, type Fit } from './plan';
 import type {
   AppSnapshot,
+  CapabilityInfo,
   CatalogModel,
   CatalogVideoModel,
   DeviceInfo,
   EditModel,
+  EngineInfo,
   ModelFile,
+  PhotoPlanEntry,
   VideoPlanPreview,
 } from './types';
+
+const GIB = 1024 ** 3;
+const KANDINSKY_MLX_MIN_BYTES = 8 * GIB;
+const MAC_8GB_LIMIT_BYTES = 8 * GIB;
+
+/** Current machine and engine context used to check whether LocalSR's own quant/optimisation applies. */
+export interface LocalQuantContext {
+  /** Selected photo/video device id (`device?.id || settings.device_id`). */
+  deviceId: string;
+  /** Selected edit GPU device id (`editGpu?.id`), when an edit GPU is available. */
+  editDeviceId?: string;
+  /** Engine handshake info (`snapshot.engine`). */
+  engine: Pick<EngineInfo, 'features' | 'video_engines'> | null | undefined;
+  /** Machine memory and device list (`snapshot.capabilities`). */
+  capabilities: Pick<CapabilityInfo, 'system_ram_total' | 'system_ram_available' | 'devices'>;
+  /** Live available system RAM when idle (`0` when unknown or busy). */
+  liveAvailableRam?: number;
+  /** Current precision setting (`settings.precision`). */
+  precision?: string;
+  /** Build architecture (`snapshot.build?.arch`), when known. */
+  buildArch?: 'x64' | 'arm64';
+  /** Authoritative worker photo bundle memory plans (`photoPlans`), when available. */
+  photoPlans?: Readonly<Record<string, PhotoPlanEntry | undefined>>;
+}
+
+function isAppleSiliconDevice(deviceId: string, buildArch?: 'x64' | 'arm64'): boolean {
+  return deviceId === 'mps' && buildArch !== 'x64';
+}
+
+function hasUsableMlx(
+  deviceId: string,
+  buildArch: 'x64' | 'arm64' | undefined,
+  engine: LocalQuantContext['engine'],
+): boolean {
+  // On macOS arm64, `video_engines` lists `flashvsr` iff `mlx_installed() and mlx_usable()`
+  // (`src/localsr/core/video_engines.py:143-155`).
+  return (
+    isAppleSiliconDevice(deviceId, buildArch) && Boolean(engine?.video_engines.includes('flashvsr'))
+  );
+}
+
+/**
+ * One plain sentence describing LocalSR's own quant or optimisation when the engine actually takes
+ * that path on this computer, or an empty string otherwise.
+ */
+export function localQuantNote(
+  modelId: string,
+  fit: SizeLine['fit'],
+  ctx: LocalQuantContext | undefined,
+  tr: Translator = translate,
+): string {
+  if (!ctx || fit === 'too_heavy' || fit === 'unavailable') return '';
+  const totalRam = ctx.capabilities.system_ram_total ?? 0;
+  const availableRam =
+    (ctx.liveAvailableRam ?? 0) > 0
+      ? ctx.liveAvailableRam!
+      : (ctx.capabilities.system_ram_available ?? 0);
+
+  if (modelId === 'kandinsky_imagesr_2_q8') {
+    if (!isAppleSiliconDevice(ctx.deviceId, ctx.buildArch)) return '';
+    const plan = ctx.photoPlans?.['kandinsky_imagesr_2_q8'];
+    if (plan) {
+      return plan.admitted && plan.execution_unit === 'mlx'
+        ? tr('modelSizes.local.kandinskyQ8Mlx')
+        : '';
+    }
+    if (!hasUsableMlx(ctx.deviceId, ctx.buildArch, ctx.engine)) return '';
+    if (!ctx.engine?.features.includes('image_kandinsky_sr')) return '';
+    // `_dtypes("mps", precision, True)` selects bf16 unless precision is explicitly fp16.
+    if (ctx.precision === 'fp16') return '';
+    if (totalRam > 0 && Math.round(totalRam / GIB) < 16) return '';
+    if (availableRam > 0 && availableRam < KANDINSKY_MLX_MIN_BYTES) return '';
+    return tr('modelSizes.local.kandinskyQ8Mlx');
+  }
+
+  if (modelId === 'seedvr2_3b_q4') {
+    if (!hasUsableMlx(ctx.deviceId, ctx.buildArch, ctx.engine)) return '';
+    if (!ctx.engine?.video_engines.includes('seedvr2')) return '';
+    if (totalRam > 0 && Math.round(totalRam / GIB) < 16) return '';
+    return tr('modelSizes.local.seedvr2Q4Mlx');
+  }
+
+  if (modelId === 'flux2_klein_4b_q4_0') {
+    // `_unified_8gb_need` in `src/localsr/core/edit_memory.py` only applies to <= 8 GiB Macs.
+    if (!isAppleSiliconDevice(ctx.editDeviceId ?? '', ctx.buildArch)) return '';
+    if (totalRam <= 0 || totalRam > MAC_8GB_LIMIT_BYTES) return '';
+    return tr('modelSizes.local.flux2Klein8GbMac');
+  }
+
+  if (modelId === 'kandinsky_5_i2i_lite_int8') {
+    const editDev = ctx.editDeviceId ?? '';
+    if (isAppleSiliconDevice(editDev, ctx.buildArch)) {
+      if (totalRam > 0 && Math.round(totalRam / GIB) < 24) return '';
+      return tr('modelSizes.local.kandinskyI2iInt8Mac');
+    }
+    if (/^cuda(?::\d+)?$/.test(editDev)) {
+      return tr('modelSizes.local.kandinskyI2iInt8Gpu');
+    }
+    return '';
+  }
+
+  if (modelId === 'qwen_edit_2511_small') {
+    if (!ctx.editDeviceId) return '';
+    return tr('modelSizes.local.qwenSmallOwnQuant');
+  }
+
+  return '';
+}
 
 /** One member of a family: a size of one design, as `Sizes of this model` lists it. */
 export interface SizeLine {
@@ -49,9 +160,9 @@ export interface SizeLine {
   fit: Fit | 'over_gpu' | 'unavailable';
   /** Which kind of model, so the caller can look up its time. */
   kind: 'image' | 'video' | 'edit' | 'reflection' | 'photo_bundle';
+  /** One plain sentence describing LocalSR's own quant/optimisation on this computer, when active. */
+  localNote?: string;
 }
-
-const GIB = 1024 ** 3;
 
 /** Count unique destination files once, excluding files already verified on disk (SPEC §5/§12). */
 export function computeMissingBundleBytes(
@@ -107,6 +218,8 @@ export interface FamilyContext {
   photoUnavailable?: Record<string, unknown>;
   /** Optional verified local filenames (used to compute exact missing bytes for shared files). */
   installedFiles?: ReadonlySet<string>;
+  /** Current machine/engine context for LocalSR's own quant/optimisation notes. */
+  localQuant?: LocalQuantContext;
 }
 
 /**
@@ -153,61 +266,20 @@ export function formatFactMemory(
   return parts.join(' · ');
 }
 
-function hardwareFitsPhrase(
-  line: Pick<SizeLine, 'min_vram_gb' | 'min_unified_memory_gb'>,
-  tr: Translator,
-): string {
-  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
-  const parts: string[] = [];
-  if (line.min_vram_gb > 0) {
-    parts.push(tr('modelSizes.hardwareFits.gpu', { gb: fmtInt(line.min_vram_gb) }));
-  }
-  if (line.min_unified_memory_gb > 0) {
-    parts.push(tr('modelSizes.hardwareFits.mac', { gb: fmtInt(line.min_unified_memory_gb) }));
-  }
-  return formatList(parts);
-}
-
-function streamingClause(
-  line: Pick<SizeLine, 'min_vram_gb' | 'peak_vram_bytes'>,
-  tr: Translator,
-): string {
-  if (!line.min_vram_gb || !line.peak_vram_bytes) return '';
-  const residentGb = Math.round(line.peak_vram_bytes / GIB);
-  return residentGb > line.min_vram_gb
-    ? tr('modelSizes.streamingClause', { gb: formatNumber(residentGb, { useGrouping: false }) })
-    : '';
-}
-
-/** Short quality and hardware summary shown under the active quantisation box. */
+/** Short plain-word summary shown under the active quantisation box (without repeating memory numbers). */
 export function quantBlurb(
-  line: Pick<
-    SizeLine,
-    | 'kind'
-    | 'tag'
-    | 'variant'
-    | 'rawVariant'
-    | 'min_vram_gb'
-    | 'min_unified_memory_gb'
-    | 'peak_vram_bytes'
-  >,
+  line: Pick<SizeLine, 'kind' | 'tag' | 'variant' | 'rawVariant'> &
+    Partial<Pick<SizeLine, 'min_vram_gb' | 'min_unified_memory_gb' | 'peak_vram_bytes'>>,
   tr: Translator = translate,
 ): string {
   const rawTag = line.tag.toLowerCase();
   const combined = `${rawTag} ${line.rawVariant ?? line.variant}`.toLowerCase();
-  const hardware = hardwareFitsPhrase(line, tr);
-  const streaming = streamingClause(line, tr);
   if (line.kind === 'photo_bundle') {
     if (/\bq8\b|q8_/.test(rawTag)) {
-      return hardware
-        ? tr('modelSizes.blurb.photoQ8Hardware', { hardware, streaming })
-        : tr('modelSizes.blurb.photoQ8');
+      return tr('modelSizes.blurb.photoQ8');
     }
     if (/bf16|fp16/.test(rawTag)) {
-      const precision = /fp16/.test(rawTag) ? 'FP16' : 'BF16';
-      return hardware
-        ? tr('modelSizes.blurb.photo16Hardware', { precision, hardware, streaming })
-        : tr('modelSizes.blurb.photo16', { precision });
+      return tr('modelSizes.blurb.photo16');
     }
   }
   if (line.kind === 'edit' || line.kind === 'reflection') {
@@ -215,9 +287,7 @@ export function quantBlurb(
       return tr('modelSizes.blurb.editQ2Mix');
     }
     if (/\bq2\b|q2_/.test(rawTag)) {
-      return hardware
-        ? tr('modelSizes.blurb.editQ2Hardware', { hardware })
-        : tr('modelSizes.blurb.editQ2');
+      return tr('modelSizes.blurb.editQ2');
     }
     if (/\bq3\b|q3_/.test(rawTag)) {
       return tr('modelSizes.blurb.editQ3');
@@ -314,6 +384,7 @@ export function familyOf(
           ? computeMissingBundleBytes(model.files, presentFiles)
           : model.total_size_bytes;
       const unavail = context.videoUnavailable[model.model_id];
+      const fit: SizeLine['fit'] = unavail ? 'unavailable' : 'runs';
       return {
         model_id: model.model_id,
         variant: modelVariantLabel(model.variant ?? '', tr),
@@ -326,8 +397,9 @@ export function familyOf(
         min_vram_gb: model.min_vram_gb,
         min_unified_memory_gb: model.min_unified_memory_gb,
         need: formatSizeNeed(model, tr),
-        fit: unavail ? 'unavailable' : 'runs',
+        fit,
         kind: 'video',
+        localNote: localQuantNote(model.model_id, fit, context.localQuant, tr) || undefined,
       };
     });
   }
@@ -346,6 +418,7 @@ export function familyOf(
           : model.total_size_bytes;
       const unavail = context.photoUnavailable?.[model.model_id];
       const rawVariant = model.variant || (/q8/i.test(shortTag) ? 'Compact' : 'Full detail');
+      const fit: SizeLine['fit'] = unavail ? 'too_heavy' : 'runs';
       return {
         model_id: model.model_id,
         variant: modelVariantLabel(rawVariant, tr),
@@ -359,8 +432,9 @@ export function familyOf(
         min_unified_memory_gb: model.min_unified_memory_gb,
         peak_vram_bytes: model.peak_vram_bytes,
         need: formatSizeNeed(model, tr),
-        fit: unavail ? 'too_heavy' : 'runs',
+        fit,
         kind: 'photo_bundle' as const,
+        localNote: localQuantNote(model.model_id, fit, context.localQuant, tr) || undefined,
       };
     });
   }
@@ -369,24 +443,28 @@ export function familyOf(
       (model) => model.family === bundle.family && !model.kind,
     );
     const presentFiles = installedFamilyFilenames(siblings, context.installedFiles);
-    lines = siblings.map((model) => ({
-      model_id: model.model_id,
-      variant: editVariantName(model, tr),
-      rawVariant: model.variant_name ?? '',
-      tag: model.quantization,
-      download: model.total_size_bytes,
-      installed: model.installed,
-      missingBytes: model.installed
-        ? 0
-        : model.files?.length
-          ? computeMissingBundleBytes(model.files, presentFiles)
-          : model.total_size_bytes,
-      min_vram_gb: model.min_vram_gb,
-      min_unified_memory_gb: model.min_unified_memory_gb,
-      need: formatSizeNeed(model, tr),
-      fit: context.editFit(model),
-      kind: 'edit',
-    }));
+    lines = siblings.map((model) => {
+      const fit = context.editFit(model);
+      return {
+        model_id: model.model_id,
+        variant: editVariantName(model, tr),
+        rawVariant: model.variant_name ?? '',
+        tag: model.quantization,
+        download: model.total_size_bytes,
+        installed: model.installed,
+        missingBytes: model.installed
+          ? 0
+          : model.files?.length
+            ? computeMissingBundleBytes(model.files, presentFiles)
+            : model.total_size_bytes,
+        min_vram_gb: model.min_vram_gb,
+        min_unified_memory_gb: model.min_unified_memory_gb,
+        need: formatSizeNeed(model, tr),
+        fit,
+        kind: 'edit',
+        localNote: localQuantNote(model.model_id, fit, context.localQuant, tr) || undefined,
+      };
+    });
   }
   if (reflections.some((model) => model.model_id === modelId)) {
     const presentFiles = installedFamilyFilenames(reflections, context.installedFiles);

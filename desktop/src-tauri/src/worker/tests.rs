@@ -8550,6 +8550,81 @@ fn hipc_give_up_on_engine_fails_loading_compare_and_pair_slots() {
 }
 
 #[test]
+fn engine_ready_retries_errored_compare_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let photo = directory.path().join("photo.png");
+    std::fs::write(&photo, b"pixels").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+    }
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "e".into(),
+        engine_version: "1".into(),
+        features: vec!["compare_regions".into()],
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    });
+    let (old_sender, _old_rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(old_sender);
+
+    crate::commands::request_compare_checked(
+        &state,
+        &[crate::compare::ComparePick::Original {
+            media_id: "m1".into(),
+        }],
+    )
+    .unwrap();
+    mark_engine_unavailable(&state, "The engine stopped repeatedly.".into());
+    assert_eq!(
+        lock(&state.runtime).unwrap().compare.slots[0].status,
+        crate::compare::CompareStatus::Error
+    );
+
+    let (new_sender, new_rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(new_sender);
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "engine_info",
+            json!({
+                "protocol_version": 1,
+                "minimum_protocol_version": 1,
+                "engine_id": "e",
+                "engine_version": "1",
+                "features": ["compare_regions"],
+                "model_formats": [],
+                "video_engines": []
+            }),
+        ),
+    )
+    .unwrap();
+    let messages: Vec<Value> = new_rx
+        .try_iter()
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+        .collect();
+    let resent = messages
+        .iter()
+        .find(|msg| msg["type"] == "preview_request" && msg["data"]["slot"] == "slot1");
+    assert!(
+        resent.is_some(),
+        "replacement engine must re-request Error Compare slots; got {messages:?}"
+    );
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(
+        runtime.compare.slots[0].status,
+        crate::compare::CompareStatus::Loading
+    );
+    assert!(runtime.compare.slots[0].error.is_empty());
+}
+
+#[test]
 fn hipc_engine_exit_wakes_scan_check_and_model_speeds_and_clears_patch() {
     let directory = tempfile::tempdir().unwrap();
     let state =

@@ -439,7 +439,7 @@ test('a hand-picked temporal video model has its own controls', async ({ page })
   await showPane(page, 'enhance');
   await openUpscalerLibrary(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
-  const flash = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flash = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await flash.click();
   await flash.click();
   await library.getByRole('button', { name: 'Use for this job' }).click();
@@ -745,7 +745,7 @@ test('Strength: the open popover and the scroll stay put while the Time row refr
   await page.getByRole('button', { name: 'Not now' }).click();
   await fix(page, 'Noise').check();
   const time = page.locator('.panel-foot .foot-cost');
-  await expect(time).toContainText('about 4 min');
+  await expect(time).toContainText('4 min');
   // Watch the foot: the Time row must never be taken out while the plan and estimate refresh.
   await page.evaluate(() => {
     const win = window as unknown as { __timeRowRemoved: number };

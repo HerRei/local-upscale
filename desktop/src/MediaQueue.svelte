@@ -39,6 +39,8 @@
     clearPicks: () => void;
     clearOutputs: () => void;
     trashResult?: ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
+    retryTrashResult?:
+      ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
     hideResult?: ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
     trashAllOutputs?: (() => void) | undefined;
     trashBlockReason?: ((result: ResultSummary) => string) | undefined;
@@ -51,6 +53,7 @@
     showResult: (pick: ComparePick) => void;
     openCompare: () => void;
     compareActive: boolean;
+    comparePickNote?: string;
     historyError?: string;
     openerError?: { jobId?: string; path?: string; error: unknown } | null;
     items: MediaItem[];
@@ -58,6 +61,7 @@
     activeJobId: string;
     /** Live progress and step list of the active job, passed without remapping `jobs`. */
     activeProgress?: number | undefined;
+    patchRunningMediaId?: string;
     activeJobSteps?: readonly JobStep[];
     stepNameSettings?: StepNameSettings | undefined;
     showJobProgress?: boolean;
@@ -95,6 +99,7 @@
     clearPicks,
     clearOutputs,
     trashResult = undefined,
+    retryTrashResult = undefined,
     hideResult = undefined,
     trashAllOutputs = undefined,
     trashBlockReason = undefined,
@@ -107,12 +112,14 @@
     showResult,
     openCompare,
     compareActive,
+    comparePickNote = '',
     historyError = '',
     openerError = null,
     items,
     jobs,
     activeJobId,
     activeProgress = undefined,
+    patchRunningMediaId = '',
     activeJobSteps = [],
     stepNameSettings = undefined,
     showJobProgress = true,
@@ -827,6 +834,7 @@
       {clearPicks}
       {clearOutputs}
       {trashResult}
+      {retryTrashResult}
       {hideResult}
       {trashAllOutputs}
       {trashBlockReason}
@@ -840,6 +848,7 @@
       {showResult}
       {openCompare}
       {compareActive}
+      pickNote={comparePickNote}
       error={historyError}
       {openerError}
       bind:folded={foldedOutputs}
@@ -1053,6 +1062,12 @@
               edge="bottom"
               label={$t('queue.row.progressAria', { name: media.name })}
               value={run.progress === null ? null : run.progress / 100}
+            />
+          {:else if patchRunningMediaId === media.id}
+            <Progress
+              class="row-progress"
+              edge="bottom"
+              label={$t('queue.row.progressAria', { name: media.name })}
             />
           {/if}
         </div>

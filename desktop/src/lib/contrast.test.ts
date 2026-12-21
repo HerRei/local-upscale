@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { deriveAccentTokens } from './accent';
 import { smallestCvdDistance } from './cvd';
 
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
@@ -298,5 +299,79 @@ describe('colour-blind palette separation', () => {
     [['#004f78', '#7d3100', '#5e4000', '#004f38'], 1.2],
   ])('reproduces dc2bb271 minimum CVD distances (%j -> %s)', (colors, expected) => {
     expect(Math.abs(smallestCvdDistance(colors) - expected)).toBeLessThanOrEqual(0.1);
+  });
+});
+
+describe('custom accent contrast across every theme', () => {
+  const CUSTOM_SAMPLES = [
+    ['very light', '#f5f5f5'],
+    ['very dark', '#111122'],
+    ['saturated', '#ff0066'],
+  ] as const;
+
+  describe.each([
+    ['dark', false, false],
+    ['black', false, false],
+    ['light', false, false],
+    ['dark', true, false],
+    ['black', true, false],
+    ['light', true, false],
+    ['dark', false, true],
+    ['black', false, true],
+    ['light', false, true],
+    ['dark', true, true],
+    ['black', true, true],
+    ['light', true, true],
+  ] as const)('theme=%s accessible=%s high=%s', (theme, accessible, high) => {
+    it.each(CUSTOM_SAMPLES)(
+      'keeps %s (%s) custom accent tokens contrast-safe',
+      (_label, customHex) => {
+        const base = palette(theme, accessible, high);
+        // Colour-blind and high-contrast modes keep their stylesheet accents (like system accent);
+        // standard default palette applies derived custom accent tokens.
+        const effective =
+          !accessible && !high
+            ? {
+                ...base,
+                ...deriveAccentTokens(customHex, theme),
+              }
+            : base;
+        if (!accessible && !high) {
+          effective['--recipe-button-text'] = effective['--on-accent'];
+        }
+
+        const minText = high ? 7 : 4.5;
+        for (const [foreground, background] of [
+          ['--on-accent', '--accent'],
+          ['--on-accent', '--accent-hi'],
+          ['--on-accent', '--accent-press'],
+          ['--recipe-button-text', '--accent'],
+        ]) {
+          expect(
+            ratio(rgb(effective[foreground]), rgb(effective[background])),
+            `${foreground} on ${background}`,
+          ).toBeGreaterThanOrEqual(minText);
+        }
+        for (const surface of ['--panel', '--raised', '--hover']) {
+          expect(
+            ratio(rgb(effective['--accent-text']), rgb(effective[surface])),
+            `--accent-text on ${surface}`,
+          ).toBeGreaterThanOrEqual(minText);
+        }
+        const panel = rgb(effective['--panel']);
+        const accentEdge = effective['--accent-edge'];
+        if (accentEdge === 'transparent') {
+          expect(
+            ratio(rgb(effective['--accent']), panel),
+            '--accent against --panel',
+          ).toBeGreaterThanOrEqual(3);
+        } else {
+          expect(
+            ratio(rgb(accentEdge), panel),
+            '--accent-edge against --panel',
+          ).toBeGreaterThanOrEqual(3);
+        }
+      },
+    );
   });
 });

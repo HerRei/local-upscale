@@ -339,9 +339,11 @@ export type PreferenceName =
   | 'contrast'
   | 'viewer_background'
   | 'accent'
+  | 'accent_custom'
   | 'auto_cache_cleanup'
   | 'keep_awake'
   | 'stopped_job_result'
+  | 'confirm_trash_output'
   | 'appearance'
   | 'interface_font'
   | 'folder_frames'
@@ -368,6 +370,7 @@ export const setPreference = (
     | NonNullable<UiSettings['viewer_background']>
     | NonNullable<UiSettings['preview_patch']>
     | NonNullable<UiSettings['accent']>
+    | NonNullable<UiSettings['accent_custom']>
     | NonNullable<UiSettings['stopped_job_result']>
     | NonNullable<UiSettings['interface_font']>
     | NonNullable<UiSettings['folder_frames']>
@@ -752,8 +755,10 @@ export const requestImageComparison = (
     ? invoke('request_image_comparison', { mediaId, showing: pair.showing, against: pair.against })
     : invoke('request_image_comparison', { mediaId });
 export const listAllMediaResults = (): Promise<MediaResults[]> => invoke('list_all_media_results');
-export const requestCompare = (picks: ComparePick[]): Promise<void> =>
+export const requestCompare = (picks: ComparePick[]): Promise<number> =>
   invoke('request_compare', { picks });
+export const setCompareMenuMode = (active: boolean): Promise<void> =>
+  invoke('set_compare_menu_mode', { active });
 export const listMediaResults = (
   mediaId: string,
   limit = 50,

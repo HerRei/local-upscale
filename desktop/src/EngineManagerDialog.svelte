@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { backendDetail } from './lib/backendText';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
@@ -44,6 +45,9 @@
   let dismissedKeys: Record<string, string> = {};
   let linkError: unknown = null;
   let linkErrorScope = '';
+  let confirmingRemoveId = '';
+  let cancelRemoveBtn: HTMLButtonElement | undefined;
+  let removeTriggerEl: HTMLElement | null = null;
 
   function unreachableKey(actions: EngineErrorActions): string {
     return `${actions.hosts.join('|')}|${actions.portableUrl}`;
@@ -90,6 +94,13 @@
   }
 
   $: rows = engineListRows(engines);
+  $: if (
+    confirmingRemoveId &&
+    !rows.some((row) => row.removable && row.installedEntry?.id === confirmingRemoveId)
+  ) {
+    confirmingRemoveId = '';
+    removeTriggerEl = null;
+  }
   $: download = engines.download;
   $: downloadInProgress =
     download.stage === 'downloading' ||
@@ -168,6 +179,40 @@
       .join(' · ');
   }
 
+  async function askRemove(id: string, event?: MouseEvent): Promise<void> {
+    if (busy || processing) return;
+    removeTriggerEl = (event?.currentTarget as HTMLElement | null) ?? null;
+    confirmingRemoveId = id;
+    await tick();
+    cancelRemoveBtn?.focus({ focusVisible: true } as FocusOptions);
+  }
+
+  function cancelRemove(): void {
+    confirmingRemoveId = '';
+    const trigger = removeTriggerEl;
+    removeTriggerEl = null;
+    void tick().then(() => {
+      if (trigger?.isConnected) {
+        trigger.focus({ focusVisible: true } as FocusOptions);
+      }
+    });
+  }
+
+  function confirmRemove(id: string): void {
+    if (busy || processing) return;
+    confirmingRemoveId = '';
+    removeTriggerEl = null;
+    onRemove(id);
+  }
+
+  function handleEscape(): void {
+    if (confirmingRemoveId) {
+      cancelRemove();
+      return;
+    }
+    handleClose();
+  }
+
   function handleClose(): void {
     if (!lockClose) onClose();
   }
@@ -178,7 +223,8 @@
   titleId="engine-dialog-title"
   closeOnScrim
   canClose={!lockClose}
-  onClose={handleClose}
+  dirty={Boolean(confirmingRemoveId)}
+  onClose={handleEscape}
 >
   <h2 id="engine-dialog-title">{$t('settings.performance.engine.label')}</h2>
   <p class="engine-intro">
@@ -259,7 +305,19 @@
       {@const rowError =
         !rowDownloading && failingBackend === row.backend && !rowUnreachableRaw ? activeError : ''}
       {@const meta = rowMeta(row, rowError || rowUnreachable ? '' : verifiedBackend, $t)}
-      <li class="engine-item" class:active={row.active} class:unreachable={Boolean(rowUnreachable)}>
+      {@const rowConfirmingRemove = Boolean(
+        !rowDownloading &&
+        !rowUnreachable &&
+        row.removable &&
+        row.installedEntry &&
+        confirmingRemoveId === row.installedEntry.id,
+      )}
+      <li
+        class="engine-item"
+        class:active={row.active}
+        class:unreachable={Boolean(rowUnreachable)}
+        class:confirming-remove={rowConfirmingRemove}
+      >
         <div class="engine-item-main">
           <div class="engine-item-head">
             <strong>{row.label}</strong>
@@ -311,6 +369,16 @@
               <p class="download-error" role="alert">{row.installedEntry.file_list_error}</p>
             {/if}
           {/if}
+          {#if rowConfirmingRemove}
+            <p class="recipe-question engine-remove-question">
+              <b>{$t('modelLibrary.remove.confirmTitle', { name: row.label })}</b>
+              <span>
+                {row.sizeBytes > 0
+                  ? $t('modelLibrary.remove.confirmNote', { size: formatBytes(row.sizeBytes) })
+                  : $t('engine.remove.confirmNote')}
+              </span>
+            </p>
+          {/if}
         </div>
         <div class="engine-item-actions">
           {#if rowDownloading}
@@ -345,6 +413,25 @@
               on:click={() => dismissScope(rowScope, rowUnreachable)}
             >
               {$t('common.notNow')}
+            </button>
+          {:else if rowConfirmingRemove && row.installedEntry}
+            {@const removeId = row.installedEntry.id}
+            <button
+              type="button"
+              class="button danger compact"
+              disabled={busy || processing}
+              on:click={() => confirmRemove(removeId)}
+            >
+              {$t('settings.general.linuxMenu.remove')}
+            </button>
+            <button
+              bind:this={cancelRemoveBtn}
+              type="button"
+              class="button compact"
+              disabled={busy || processing}
+              on:click={cancelRemove}
+            >
+              {$t('statusBar.action.cancel')}
             </button>
           {:else if !row.installed}
             <button
@@ -413,7 +500,10 @@
                 type="button"
                 class="link-button danger"
                 disabled={busy || processing}
-                on:click={() => onRemove(removeId)}
+                on:click={(event) =>
+                  rowError && failingAction === 'remove'
+                    ? onRemove(removeId)
+                    : void askRemove(removeId, event)}
               >
                 {rowError && failingAction === 'remove'
                   ? $t('common.tryAgain')

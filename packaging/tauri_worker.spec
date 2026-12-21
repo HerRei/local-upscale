@@ -32,6 +32,7 @@ datas = spandrel_datas + [
     (str(ROOT / "LICENSE"), "."),
     (str(ROOT / "LICENSE-EXCEPTIONS"), "."),
     (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
+    (str(ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"), "."),
     (str(ROOT / "protocol" / "worker-protocol.schema.json"), "protocol"),
     (
         str(SOURCE / "localsr" / "core" / "benchmark_references.json"),
@@ -302,21 +303,6 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
     for distribution_name in runtime.metadata_names:
         datas += copy_metadata(distribution_name)
 
-# Filter out deeply nested license and third-party vendor subtrees in wheel
-# dist-info (notably kineto/dynolog/civetweb inside torch.dist-info) that exceed
-# the Win32 MAX_PATH (260 characters) limit during PyInstaller assembly.
-# Distribution metadata needed for runtime version checks (METADATA, entry_points.txt,
-# top-level license files) is preserved.
-filtered_datas = []
-for src, dst in datas:
-    normalized_dst = dst.replace("\\", "/")
-    if "/licenses/third_party" in normalized_dst or normalized_dst.startswith("licenses/third_party"):
-        continue
-    if "licenses" in normalized_dst and normalized_dst.count("/") > 3:
-        continue
-    filtered_datas.append((src, dst))
-datas = filtered_datas
-
 analysis = Analysis(
     [str(ROOT / "packaging" / "worker_entrypoint.py")],
     pathex=[str(SOURCE)],
@@ -375,6 +361,26 @@ analysis.binaries = TOC(
     for entry in analysis.binaries
     if not Path(entry[0]).name.lower().startswith("opencv_videoio_ffmpeg")
 )
+
+# On Linux XPU builds, dpcpp-cpp-rt installs intel-opencl-rt (Intel's CPU OpenCL
+# runtime and its own libOpenCL.so.1) into sys.prefix even though LocalSR excludes
+# intel-opencl-rt. Ensure libur_adapter_opencl.so.0 resolves libOpenCL.so.1 from
+# Ubuntu's BSD-2-Clause ocl-icd loader instead of Intel's venv copy.
+if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
+    _venv_root = Path(sys.prefix).resolve()
+    _system_opencl = Path("/usr/lib/x86_64-linux-gnu/libOpenCL.so.1")
+    _rewritten_binaries = []
+    for _dest, _src, _kind in analysis.binaries:
+        if Path(_dest).name == "libOpenCL.so.1" and Path(_src).resolve().is_relative_to(_venv_root):
+            if not _system_opencl.is_file():
+                raise RuntimeError(
+                    "Linux XPU build requires system ocl-icd "
+                    "/usr/lib/x86_64-linux-gnu/libOpenCL.so.1 instead of intel-opencl-rt"
+                )
+            _rewritten_binaries.append((_dest, str(_system_opencl.resolve()), _kind))
+        else:
+            _rewritten_binaries.append((_dest, _src, _kind))
+    analysis.binaries = TOC(_rewritten_binaries)
 # The CUDA wheels contain optional profiling libraries and alternate builds outside
 # the redistribution list in the CUDA Toolkit EULA's Attachment A, plus the unused
 # NVBLAS drop-in (listed in Attachment A, excluded because LocalSR does not load it).
@@ -408,6 +414,100 @@ def _is_unused_bundle_entry(dest_name: str) -> bool:
     return False
 
 
+# Licence review finding L-6 (release-review-1220/opus-L-licences.md):
+# "These are Windows system components. They are not in the UCRT redistributable
+# list or the Windows SDK redist.txt... PyInstaller collected them as binary
+# dependencies. Windows loads its own copies regardless."
+# PyInstaller's dylib._win_includes overrides WinExcludeList for api-ms-win-core*,
+# api-ms-win-crt*, and ucrtbase.dll (for legacy Windows 7/8.1), and WinExcludeList
+# only filters paths under %WINDIR%, so DLLs resolved from Windows Kits or MSVC on
+# PATH (notably WINTRUST.dll and api-ms-win-eventing-provider-l1-1-0.dll) also
+# enter analysis.binaries. Every supported Windows (10/11) ships these OS DLLs and
+# UCRT in System32. Redistributable VC++ runtime DLLs (vcruntime140*, msvcp140*,
+# vcomp140.dll, concrt140.dll), dbghelp.dll, and DirectML.dll are NOT excluded.
+_WINDOWS_SYSTEM_DLL_PREFIXES = (
+    "api-ms-win-",
+    "ext-ms-win-",
+)
+_WINDOWS_SYSTEM_DLLS = frozenset(
+    {
+        "ucrtbase.dll",
+        "wintrust.dll",
+        "crypt32.dll",
+        "cryptbase.dll",
+        "cryptsp.dll",
+        "bcrypt.dll",
+        "bcryptprimitives.dll",
+        "ncrypt.dll",
+        "secur32.dll",
+        "sspicli.dll",
+        "advapi32.dll",
+        "cabinet.dll",
+        "cfgmgr32.dll",
+        "combase.dll",
+        "comctl32.dll",
+        "comdlg32.dll",
+        "coredll.dll",
+        "d3d11.dll",
+        "d3d12.dll",
+        "d3d12core.dll",
+        "dnsapi.dll",
+        "dwmapi.dll",
+        "dxgi.dll",
+        "gdi32.dll",
+        "gdi32full.dll",
+        "imagehlp.dll",
+        "imm32.dll",
+        "iphlpapi.dll",
+        "kernel32.dll",
+        "kernelbase.dll",
+        "mf.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
+        "mfuuid.dll",
+        "mpr.dll",
+        "msimg32.dll",
+        "msvcrt.dll",
+        "mswsock.dll",
+        "netapi32.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "oleacc.dll",
+        "oleaut32.dll",
+        "powrprof.dll",
+        "profapi.dll",
+        "propsys.dll",
+        "psapi.dll",
+        "rpcrt4.dll",
+        "sechost.dll",
+        "setupapi.dll",
+        "shcore.dll",
+        "shell32.dll",
+        "shlwapi.dll",
+        "user32.dll",
+        "userenv.dll",
+        "usp10.dll",
+        "uxtheme.dll",
+        "version.dll",
+        "wevtapi.dll",
+        "win32u.dll",
+        "winhttp.dll",
+        "wininet.dll",
+        "winmm.dll",
+        "wldap32.dll",
+        "ws2_32.dll",
+        "wtsapi32.dll",
+    }
+)
+
+
+def _is_windows_system_dll(dest_name: str) -> bool:
+    name = Path(dest_name.replace("\\", "/")).name.lower()
+    if not name.endswith(".dll"):
+        return False
+    return name.startswith(_WINDOWS_SYSTEM_DLL_PREFIXES) or name in _WINDOWS_SYSTEM_DLLS
+
+
 analysis.binaries = TOC(
     entry
     for entry in analysis.binaries
@@ -420,6 +520,7 @@ analysis.binaries = TOC(
         )
         or Path(entry[0]).name.lower().endswith(".alt.dll")
         or _is_unused_bundle_entry(entry[0])
+        or _is_windows_system_dll(entry[0])
     )
 )
 
@@ -437,23 +538,23 @@ executable = EXE(
     console=True,
     target_arch=target_arch,
 )
-# Filter analysis.datas after Analysis and all built-in PyInstaller hooks have
-# run to remove deeply nested license and vendor trees in wheel dist-info
-# (notably kineto/dynolog/civetweb inside torch.dist-info) that exceed
-# Win32 MAX_PATH (260 characters) during COLLECT assembly on Windows.
-filtered_analysis_datas = []
-for entry in analysis.datas:
-    dest_name = entry[0].replace("\\", "/")
-    if _is_unused_bundle_entry(dest_name):
-        continue
-    if "/licenses/third_party" in dest_name or dest_name.startswith("licenses/third_party"):
-        continue
-    if "licenses" in dest_name and dest_name.count("/") > 3:
-        continue
-    if len(entry[0]) > 140 and "dist-info" in dest_name:
-        continue
-    filtered_analysis_datas.append(entry)
-analysis.datas = TOC(filtered_analysis_datas)
+# Keep wheel dist-info third-party license texts (notably PyTorch's ~60 bundled
+# third-party licenses under torch-*.dist-info/licenses/third_party/) while
+# flattening deeply nested paths into short filenames under
+# <dist-info>/licenses/third-party/ so COLLECT stays well under Win32 MAX_PATH
+# (260 characters) and build_source_bundle.py collects every license file.
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+import dist_info_licenses  # noqa: E402
+
+kept_analysis_datas = [
+    entry
+    for entry in analysis.datas
+    if not _is_unused_bundle_entry(entry[0].replace("\\", "/"))
+]
+analysis.datas = TOC(
+    dist_info_licenses.flatten_dist_info_license_entries(kept_analysis_datas)
+)
 
 collection = COLLECT(
     executable,

@@ -1258,7 +1258,7 @@ it('Details folds the strip to one line and D toggles it', async () => {
 
     // Help tip includes the W-19 sentence.
     expect(view.container.querySelector('.compare-header .help-tip-text')?.textContent).toContain(
-      'D folds the details, and the eye on a slot hides it.',
+      'The eye hides a slot, D folds the details;',
     );
     view.unmount();
 
@@ -1320,8 +1320,8 @@ it('any slot can be hidden, the last one cannot', async () => {
 it('Slider shows hidden slots again', async () => {
   const entries = [
     originalItem('orig', 'a'),
-    { ...item('span', 'a'), label: 'SPAN ×4' },
-    { ...item('hat', 'a'), label: 'HAT-S ×4' },
+    { ...item('span', 'a'), label: 'SPAN ×4', width: 600, height: 400 },
+    { ...item('hat', 'a'), label: 'HAT-S ×4', width: 600, height: 400 },
   ];
   const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
   await fireEvent.click(screen.getByRole('button', { name: 'Hide SPAN ×4 from the boxes' }));
@@ -1337,4 +1337,66 @@ it('Slider shows hidden slots again', async () => {
       .getAttribute('aria-pressed'),
   ).toBe('false');
   view.unmount();
+});
+
+it('falls back to Boxes with a note when the first two items have different framing', () => {
+  const wide = { ...item('one', 'a'), width: 1600, height: 1067 };
+  const square = { ...item('two', 'a'), width: 1000, height: 1000 };
+  const view = render(ComparePane, { ...props, layout: 'slider', items: [wide, square] });
+  expect(screen.queryByRole('slider')).toBeNull();
+  expect(view.container.querySelectorAll('.box')).toHaveLength(2);
+  expect(view.container.querySelector('.compare-slots-note')?.textContent).toMatch(
+    /framing|boxes/i,
+  );
+  view.unmount();
+});
+
+it('waits for the new compare generation before preparing video on swap or add', async () => {
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  const prepareVideo = vi.fn(async () => makeCombinedDescriptor(2));
+  const cancelVideo = vi.fn(async () => {});
+  const entries = [item('one', 'v'), item('two', 'v')].map((entry) => ({
+    ...entry,
+    media_kind: 'video',
+    fps: 30,
+  }));
+  try {
+    const view = render(ComparePane, {
+      ...props,
+      items: entries,
+      generation: 1,
+      prepareVideo,
+      cancelVideo,
+    });
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(1));
+    expect(prepareVideo).toHaveBeenLastCalledWith(1, expect.any(String), false, false);
+    // Swap items while host generation has not advanced yet (syncing / waiting for new generation).
+    await view.rerender({
+      ...props,
+      items: [entries[1], entries[0]],
+      generation: 1,
+      generationPending: true,
+      prepareVideo,
+      cancelVideo,
+    } as Record<string, unknown>);
+    await svelteTick();
+    await Promise.resolve();
+    expect(prepareVideo).toHaveBeenCalledTimes(1);
+    // Once request_compare returns generation 2, prepareVideo runs with generation 2.
+    await view.rerender({
+      ...props,
+      items: [entries[1], entries[0]],
+      generation: 2,
+      generationPending: false,
+      prepareVideo,
+      cancelVideo,
+    } as Record<string, unknown>);
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(2));
+    expect(prepareVideo).toHaveBeenLastCalledWith(2, expect.any(String), false, false);
+    view.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+  }
 });

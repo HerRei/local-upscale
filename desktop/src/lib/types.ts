@@ -2,7 +2,14 @@ export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
 export type ModelAvailability = 'available' | 'coming_soon';
 export type ModelDetail = 'faithful' | 'texture' | 'generative';
 export type SettingsSection =
-  'general' | 'appearance' | 'performance' | 'benchmark' | 'storage' | 'privacy' | 'labs';
+  | 'general'
+  | 'appearance'
+  | 'accessibility'
+  | 'performance'
+  | 'benchmark'
+  | 'storage'
+  | 'privacy'
+  | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
 export type JobStatus =
   | 'queued'
@@ -749,8 +756,8 @@ export interface UiSettings {
   colour_blind_palette: boolean;
   contrast?: 'system' | 'standard' | 'high';
   viewer_background?: 'checker' | 'black' | 'grey' | 'white';
-  /** Interface typeface choice: IBM Plex Sans or Atkinson Hyperlegible (C22). */
-  interface_font?: 'plex' | 'legible';
+  /** Interface typeface choice: IBM Plex Sans, Atkinson Hyperlegible, or Lexend (Labs). */
+  interface_font?: 'plex' | 'legible' | 'lexend';
   /** How folders of >= 8 consecutive numbered frames are imported (C17). */
   folder_frames?: 'ask' | 'sequence' | 'photos';
   /** Interface language preference: follow OS default or an explicit catalog. */
@@ -774,7 +781,8 @@ export interface UiSettings {
   auto_recipe_on_open?: boolean;
   /** Show subtle falling snow while the Christmas theme is active. */
   festive_snow?: boolean;
-  accent?: 'system' | 'localsr';
+  accent?: 'system' | 'localsr' | 'custom';
+  accent_custom?: string;
   interface_scale: 100 | 110 | 125 | 150;
   output_name_pattern?: string;
   batch_mode: boolean;
@@ -880,6 +888,7 @@ export interface UiSettings {
   auto_cache_cleanup?: boolean;
   keep_awake?: boolean;
   stopped_job_result?: 'ask' | 'keep' | 'discard';
+  confirm_trash_output?: boolean;
 }
 
 export interface ModelMoveProgress {

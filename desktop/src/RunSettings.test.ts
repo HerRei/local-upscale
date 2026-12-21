@@ -264,7 +264,7 @@ describe('Precision selection', () => {
     ]);
     expect((screen.getByLabelText('Precision') as HTMLSelectElement).value).toBe('fp16');
     expect(document.getElementById('help-precision')?.textContent).toContain(
-      'Keep FP32 on CPU, DirectML, and OpenVINO; NPUs run FP16.',
+      'keep FP32 on CPU, DirectML and OpenVINO.',
     );
     expect(document.getElementById('help-hardware')?.textContent).toContain(
       ' On a Snapdragon PC the NPU runs supported models like Quick.',
@@ -329,7 +329,7 @@ describe('Precision selection', () => {
     });
     const tip = document.getElementById('help-safe-memory-mode')?.textContent ?? '';
     expect(tip).not.toContain('a bit slower');
-    expect(tip).toMatch(/noticeably slower on some GPUs/i);
+    expect(tip).toMatch(/can be noticeably slower/i);
   });
 });
 

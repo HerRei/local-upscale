@@ -180,7 +180,7 @@ describe('Lane D i18n extraction (Viewer, Compare, Painting, Find, and Media Que
     expect(brushModes({ kind: 'text' }, true)[1].title).toMatch(PSEUDO_RE);
     expect(repairTip(true, '30 MB')).toMatch(PSEUDO_RE);
     expect(repairTip(true, '30 MB')).toContain('MI-GAN');
-    expect(removeTip('30 MB', true, 0.15)).toMatch(PSEUDO_RE);
+    expect(removeTip('30 MB', 0.15)).toMatch(PSEUDO_RE);
     expect(areaTip('Noise')).toMatch(PSEUDO_RE);
     expect(textTip(true, true)).toMatch(PSEUDO_RE);
 
@@ -221,6 +221,8 @@ describe('Lane D i18n extraction (Viewer, Compare, Painting, Find, and Media Que
       footPreviewTitleFor({
         anyPreviewOn: true,
         patchOn: true,
+        sectionOn: false,
+        sectionState: { kind: 'ready', seconds: null },
         bothPreviewsOffered: false,
         patchJobBusy: false,
         otherJobBusy: false,
@@ -320,7 +322,6 @@ describe('Lane D i18n extraction (Viewer, Compare, Painting, Find, and Media Que
     const section = render(SectionBar, {
       range: { start: 0, end: 5 },
       phase: { kind: 'done', stale: true, seconds: 10 },
-      view: 'split',
     });
     expect(section.container.textContent).toMatch(PSEUDO_RE);
     expect(section.container.textContent).not.toContain('Out of date');

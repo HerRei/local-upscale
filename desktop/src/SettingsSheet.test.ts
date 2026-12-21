@@ -27,7 +27,7 @@ vi.mock('./lib/api', () => api);
 
 import SettingsSheet from './SettingsSheet.svelte';
 import { demoSnapshot } from './lib/demo';
-import { resetLocaleForTests } from './lib/i18n';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import type { CapabilityInfo, SettingsSection, UiSettings } from './lib/types';
 
 afterEach(() => {
@@ -298,6 +298,11 @@ describe('SettingsSheet', () => {
       await user.click(screen.getByRole('radio', { name: 'Light' }));
       expect(props.setPreference).toHaveBeenCalledWith('appearance', 'light');
 
+      await user.selectOptions(screen.getByLabelText('Viewer background'), 'grey');
+      expect(props.setPreference).toHaveBeenCalledWith('viewer_background', 'grey');
+
+      // Accessibility
+      await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
       await user.click(screen.getByRole('switch', { name: 'Colour-blind friendly colours' }));
       expect(props.setPreference).toHaveBeenCalledWith('colour_blind_palette', true);
 
@@ -306,9 +311,6 @@ describe('SettingsSheet', () => {
 
       await user.selectOptions(screen.getByLabelText('Interface text'), '125');
       expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 125);
-
-      await user.selectOptions(screen.getByLabelText('Viewer background'), 'grey');
-      expect(props.setPreference).toHaveBeenCalledWith('viewer_background', 'grey');
 
       // Performance
       await user.click(screen.getByRole('tab', { name: 'Performance' }));
@@ -427,10 +429,12 @@ describe('SettingsSheet', () => {
     ).toBe(false);
 
     await user.click(screen.getByRole('tab', { name: 'Appearance' }));
+    expect((screen.getByLabelText('Viewer background') as HTMLSelectElement).disabled).toBe(false);
+
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
     expect(
       (screen.getByRole('switch', { name: 'High contrast' }) as HTMLInputElement).disabled,
     ).toBe(false);
-    expect((screen.getByLabelText('Viewer background') as HTMLSelectElement).disabled).toBe(false);
 
     cleanup();
     const missingSettings = { ...demoSnapshot().settings };
@@ -461,24 +465,26 @@ describe('SettingsSheet', () => {
     const settings = { ...demoSnapshot().settings };
     delete settings.contrast;
     delete settings.viewer_background;
-    const { props } = renderSheet({ settings, section: 'appearance' });
+    renderSheet({ settings, section: 'appearance' });
 
-    const contrastSwitch = screen.getByRole('switch', {
-      name: 'High contrast',
-    }) as HTMLInputElement;
     const backgroundSelect = screen.getByLabelText('Viewer background') as HTMLSelectElement;
-    expect(contrastSwitch.checked).toBe(false);
     expect(backgroundSelect.value).toBe('checker');
 
     const tipButton = screen.getByRole('button', { name: 'About Viewer background' });
     await user.click(tipButton);
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Background behind pictures in the viewer and Compare. Grey is 18% neutral grey for judging brightness and colour, Black and White check edges, and Checkerboard shows transparency. Saved files are unchanged.',
+      'Background behind pictures in the viewer and Compare. Grey is neutral for judging brightness and colour; Checkerboard shows transparency. Saved files are unchanged.',
     );
+
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
+    const contrastSwitch = screen.getByRole('switch', {
+      name: 'High contrast',
+    }) as HTMLInputElement;
+    expect(contrastSwitch.checked).toBe(false);
 
     cleanup();
     const highSettings = { ...demoSnapshot().settings, contrast: 'high' as const };
-    const { props: highProps } = renderSheet({ settings: highSettings, section: 'appearance' });
+    const { props: highProps } = renderSheet({ settings: highSettings, section: 'accessibility' });
     const onSwitch = screen.getByRole('switch', { name: 'High contrast' }) as HTMLInputElement;
     expect(onSwitch.checked).toBe(true);
     await user.click(onSwitch);
@@ -809,6 +815,20 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('stopped_job_result', 'discard');
   });
 
+  it('shows Ask before moving an output to the Trash in General and saves confirm_trash_output via setPreference', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ settingsLocked: true });
+    const toggle = screen.getByRole('switch', {
+      name: /Ask before moving an output to the (Trash|Recycle Bin)/,
+    }) as HTMLInputElement;
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByText('“Move all” always asks.')).toBeTruthy();
+
+    await user.click(toggle);
+    expect(props.setPreference).toHaveBeenCalledWith('confirm_trash_output', false);
+  });
+
   describe('Labs', () => {
     it('is not offered by an engine that cannot check photos', () => {
       renderSheet();
@@ -919,7 +939,7 @@ describe('SettingsSheet', () => {
     renderSheet({ suggestionsAvailable: true });
     const tablist = screen.getByRole('tablist', { name: 'Settings sections' });
     const tabs = within(tablist).getAllByRole('tab');
-    expect(tabs).toHaveLength(7);
+    expect(tabs).toHaveLength(8);
     expect(document.activeElement).toBe(tabs[0]);
 
     await user.keyboard('{Tab}');
@@ -1137,32 +1157,40 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'photos');
   });
 
-  it('Language choice lists System default and complete catalogs while incomplete ones stay hidden', async () => {
+  it('Language choice lists System default and complete catalogs with machine-translated labels', async () => {
     const user = userEvent.setup();
     const { props } = renderSheet({ section: 'general' });
     const select = screen.getByLabelText('Language') as HTMLSelectElement;
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
-      'Deutsch',
+      '简体中文（机器翻译）',
+      'Deutsch (maschinell übersetzt)',
     ]);
-    expect([...select.options].map((option) => option.value)).toEqual(['system', 'en', 'de']);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'system',
+      'en',
+      'zh-CN',
+      'de',
+    ]);
     expect(select.value).toBe('system');
     await user.selectOptions(select, 'en');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'en');
+    await user.selectOptions(select, 'zh-CN');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
     await user.selectOptions(select, 'de');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
     await user.selectOptions(select, 'system');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'system');
   });
 
-  it('hides the pseudo-locale and incomplete catalogs by default, and shows all languages when the dev flag is enabled', async () => {
+  it('hides the pseudo-locale by default, and shows it when the dev flag is enabled', async () => {
     const user = userEvent.setup();
     const first = renderSheet({ section: 'general' });
     const closedSelect = screen.getByLabelText('Language') as HTMLSelectElement;
     expect([...closedSelect.options].some((o) => o.value === 'pseudo')).toBe(false);
     expect([...closedSelect.options].some((o) => o.value === 'de')).toBe(true);
-    expect([...closedSelect.options].some((o) => o.value === 'zh-CN')).toBe(false);
+    expect([...closedSelect.options].some((o) => o.value === 'zh-CN')).toBe(true);
     first.unmount();
 
     localStorage.setItem('localsr.i18n.pseudo', '1');
@@ -1171,8 +1199,8 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
-      '简体中文',
-      'Deutsch',
+      '简体中文（机器翻译）',
+      'Deutsch (maschinell übersetzt)',
       'Pseudo [Þšëüðö]',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
@@ -1191,20 +1219,139 @@ describe('SettingsSheet', () => {
     expect(document.getElementById('settings-title')?.textContent).toMatch(/^\[.+\]$/);
   });
 
-  it('Font has two choices and writes interface_font', async () => {
+  it('shows machine-translated option labels in every UI language and shows the machineNote only when the resolved locale is machine translated', async () => {
     const user = userEvent.setup();
-    const { props } = renderSheet({ section: 'appearance' });
+    const originalLanguages = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
+    try {
+      // English active: no machineNote, aria-describedby only references main desc.
+      setLocalePreference('en');
+      const view = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'en' },
+      });
+      const select = screen.getByLabelText('Language') as HTMLSelectElement;
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        'System default',
+        'English',
+        '简体中文（机器翻译）',
+        'Deutsch (maschinell übersetzt)',
+      ]);
+      expect(document.getElementById('settings-language-machine-note')).toBeNull();
+      expect(select.getAttribute('aria-describedby')).toBe('settings-language-desc');
+
+      // Explicit German: shows German machineNote, added to aria-describedby, option labels stay native.
+      await user.selectOptions(select, 'de');
+      const deNote = document.getElementById('settings-language-machine-note');
+      expect(deNote?.textContent?.trim()).toBe(
+        'Maschinell übersetzt. Manche Formulierungen können ungenau sein.',
+      );
+      expect(deNote?.classList.contains('setting-desc')).toBe(true);
+      expect(select.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        'Systemstandard',
+        'English',
+        '简体中文（机器翻译）',
+        'Deutsch (maschinell übersetzt)',
+      ]);
+
+      // Explicit Simplified Chinese: shows Chinese machineNote, option labels stay native.
+      await user.selectOptions(select, 'zh-CN');
+      const zhNote = document.getElementById('settings-language-machine-note');
+      expect(zhNote?.textContent?.trim()).toBe('界面文本由机器翻译生成，部分措辞可能不准确。');
+      expect(select.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        '系统默认',
+        'English',
+        '简体中文（机器翻译）',
+        'Deutsch (maschinell übersetzt)',
+      ]);
+      view.unmount();
+
+      // System default on a German computer: resolved active language is de -> shows machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['de-DE'],
+      });
+      setLocalePreference('system');
+      const sysDe = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysDeSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysDeSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')?.textContent?.trim()).toBe(
+        'Maschinell übersetzt. Manche Formulierungen können ungenau sein.',
+      );
+      expect(sysDeSelect.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      sysDe.unmount();
+
+      // System default on a Chinese computer: resolved active language is zh-CN -> shows machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['zh-CN'],
+      });
+      setLocalePreference('system');
+      const sysZh = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysZhSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysZhSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')?.textContent?.trim()).toBe(
+        '界面文本由机器翻译生成，部分措辞可能不准确。',
+      );
+      expect(sysZhSelect.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      sysZh.unmount();
+
+      // System default on an English computer: resolved active language is en -> hides machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['en-US'],
+      });
+      setLocalePreference('system');
+      const sysEn = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysEnSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysEnSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')).toBeNull();
+      expect(sysEnSelect.getAttribute('aria-describedby')).toBe('settings-language-desc');
+      sysEn.unmount();
+    } finally {
+      if (originalLanguages) {
+        Object.defineProperty(Navigator.prototype, 'languages', originalLanguages);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).languages;
+      }
+    }
+  });
+
+  it('Font has three choices and writes interface_font', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'accessibility' });
     const select = screen.getByLabelText('Font') as HTMLSelectElement;
     expect(document.getElementById('settings-interface-font-desc')?.textContent?.trim()).toBe(
-      'Atkinson Hyperlegible has letter shapes that are harder to mix up.',
+      'Atkinson Hyperlegible has letter shapes that are harder to mix up; Lexend spaces letters wider for dyslexia.',
     );
     expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
       ['plex', 'IBM Plex Sans'],
       ['legible', 'Atkinson Hyperlegible · easier to read'],
+      ['lexend', 'Lexend · dyslexia-friendly · Labs'],
     ]);
     expect(select.value).toBe('plex');
     await user.selectOptions(select, 'legible');
     expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'legible');
+    await user.selectOptions(select, 'lexend');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'lexend');
     await user.selectOptions(select, 'plex');
     expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'plex');
   });
@@ -1215,9 +1362,112 @@ describe('SettingsSheet', () => {
     await user.click(screen.getByRole('radio', { name: 'Black' }));
     expect(props.setPreference).toHaveBeenCalledWith('appearance', 'black');
 
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
     const scale = screen.getByLabelText('Interface text') as HTMLSelectElement;
     expect([...scale.options].map((option) => option.value)).toEqual(['100', '110', '125', '150']);
     await user.selectOptions(scale, '150');
     expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 150);
+  });
+
+  it('Accent colour row offers System, LocalSR blue, Custom with swatches and live colour input', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    const { props, unmount } = renderSheet({
+      section: 'appearance',
+      settings: { ...snapshot.settings, accent: 'system' },
+    });
+
+    const select = screen.getByLabelText('Accent colour') as HTMLSelectElement;
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['system', 'System'],
+      ['localsr', 'LocalSR blue'],
+      ['custom', 'Custom'],
+    ]);
+    expect(select.value).toBe('system');
+    expect(screen.queryByLabelText('Pick a custom accent colour')).toBeNull();
+
+    await user.selectOptions(select, 'custom');
+    expect(props.setPreference).toHaveBeenCalledWith('accent', 'custom');
+    unmount();
+
+    const customView = renderSheet({
+      section: 'appearance',
+      settings: {
+        ...snapshot.settings,
+        accent: 'custom' as UiSettings['accent'],
+        accent_custom: '#2968de',
+      } as UiSettings,
+    });
+    const swatchesGroup = screen.getByRole('group', { name: 'Custom accent colours' });
+    const swatches = within(swatchesGroup).getAllByRole('button');
+    expect(swatches.length).toBeGreaterThanOrEqual(6);
+    expect(swatches.length).toBeLessThanOrEqual(8);
+
+    await user.click(within(swatchesGroup).getByRole('button', { name: 'Orange' }));
+    expect(customView.props.setPreference).toHaveBeenCalledWith('accent_custom', '#f37513');
+
+    const picker = screen.getByLabelText('Pick a custom accent colour') as HTMLInputElement;
+    expect(picker.type).toBe('color');
+    await fireEvent.input(picker, { target: { value: '#c026d3' } });
+    expect(customView.props.setPreference).toHaveBeenCalledWith('accent_custom', '#c026d3');
+  });
+
+  it('places Accessibility after Appearance with readability controls while Appearance keeps Theme, Accent and Viewer background', async () => {
+    const user = userEvent.setup();
+    renderSheet({ section: 'appearance' });
+    const tabs = screen.getAllByRole('tab').map((tab) => tab.textContent?.trim());
+    const appearanceIndex = tabs.indexOf('Appearance');
+    const accessibilityIndex = tabs.indexOf('Accessibility');
+    expect(appearanceIndex).toBeGreaterThan(-1);
+    expect(accessibilityIndex).toBe(appearanceIndex + 1);
+
+    // Appearance keeps Theme, Accent colour, and Viewer background; readability controls moved out.
+    expect(screen.getByText('Theme')).toBeTruthy();
+    expect(screen.getByLabelText('Accent colour')).toBeTruthy();
+    expect(screen.getByLabelText('Viewer background')).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Colour-blind friendly colours' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'High contrast' })).toBeNull();
+    expect(screen.queryByLabelText('Interface text')).toBeNull();
+    expect(screen.queryByLabelText('Font')).toBeNull();
+
+    // Accessibility holds colour-blind palette, high contrast, interface text scale, and font.
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
+    expect(screen.getByRole('switch', { name: 'Colour-blind friendly colours' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'High contrast' })).toBeTruthy();
+    expect(screen.getByLabelText('Interface text')).toBeTruthy();
+    expect(screen.getByLabelText('Font')).toBeTruthy();
+  });
+
+  it('Font in Accessibility offers Plex, Atkinson Hyperlegible, and Lexend (Labs) with HelpTip and Labs note', async () => {
+    const user = userEvent.setup();
+    const { props, unmount } = renderSheet({ section: 'accessibility' });
+    const select = screen.getByLabelText('Font') as HTMLSelectElement;
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['plex', 'IBM Plex Sans'],
+      ['legible', 'Atkinson Hyperlegible · easier to read'],
+      ['lexend', 'Lexend · dyslexia-friendly · Labs'],
+    ]);
+    await user.selectOptions(select, 'lexend');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'lexend');
+
+    const tipButton = screen.getByRole('button', { name: 'About Font' });
+    await user.click(tipButton);
+    expect(screen.getByRole('tooltip').textContent).toContain('Lexend');
+    expect(screen.getByRole('tooltip').textContent).toContain('Labs');
+    expect(document.getElementById('settings-interface-font-labs-desc')).toBeNull();
+    unmount();
+
+    renderSheet({
+      section: 'accessibility',
+      settings: {
+        ...demoSnapshot().settings,
+        interface_font: 'lexend',
+      },
+    });
+    const labsNote = document.getElementById('settings-interface-font-labs-desc');
+    expect(labsNote?.textContent?.trim()).toContain('Not fully tested yet');
+    expect(
+      (screen.getByLabelText('Font') as HTMLSelectElement).getAttribute('aria-describedby'),
+    ).toContain('settings-interface-font-labs-desc');
   });
 });

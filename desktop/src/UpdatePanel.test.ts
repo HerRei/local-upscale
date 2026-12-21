@@ -387,3 +387,42 @@ it('keeps a coded host refusal localizable in the German update panel', async ()
   await screen.findByText('Ein Update wird gerade installiert.');
   expect(screen.queryByText('[object Object]')).toBeNull();
 });
+
+it('shows edition-not-ready status cleanly in English and German without unreachable error and keeps Check for updates enabled', async () => {
+  updateError.set('');
+  const status = {
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'linux-x86_64-xpu-native',
+    stage: 'unavailable',
+    version: '',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message: "A newer LocalSR is out, but the build for this edition isn't ready yet.",
+    settings_recovery: false,
+  };
+  api.updateStatus.mockResolvedValue(status);
+  const view = render(UpdatePanel);
+  await screen.findByText(
+    "A newer LocalSR is out, but the build for this edition isn't ready yet.",
+  );
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText(/Could not reach/i)).toBeNull();
+  const checkButton = screen.getByRole('button', { name: 'Check for updates' });
+  expect(checkButton.matches(':disabled')).toBe(false);
+  view.unmount();
+
+  setLocalePreference('de');
+  onTestFinished(resetLocaleForTests);
+  render(UpdatePanel);
+  await screen.findByText(
+    'Eine neuere Version von LocalSR ist erschienen, aber der Build für diese Edition ist noch nicht fertig.',
+  );
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Nach Updates suchen' }).matches(':disabled')).toBe(
+    false,
+  );
+});

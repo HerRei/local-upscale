@@ -4,6 +4,7 @@ import { formatNumber, translate, translateTemplate, type Translator } from './i
 import { formatDate } from './i18n/format';
 import { optionLabel, type HardwareGroup } from './hardwareRoutes';
 import { NEURAL_ENGINE_ID } from './neuralEngine';
+import { alignedFraming } from './results';
 import type { UnfinishedMark } from './unfinished';
 
 function matchesTemplate(fact: string, template: string, placeholder: string): string | null {
@@ -155,17 +156,40 @@ export function pickKindBlock(
     ? tr('compare.block.videosWithVideos')
     : tr('compare.block.imagesWithImages');
 }
+export function toggleSlotOutcome(
+  picks: ComparePick[],
+  pick: ComparePick,
+  media?: { id: string; kind: string }[],
+  tr: Translator = translate,
+): { picks: ComparePick[]; reason: string } {
+  const key = pickKey(pick);
+  if (picks.some((entry) => pickKey(entry) === key)) {
+    return { picks: picks.filter((entry) => pickKey(entry) !== key), reason: '' };
+  }
+  const kindError = media ? pickKindBlock(picks, pick, media, tr) : '';
+  if (kindError) return { picks, reason: kindError };
+  if (picks.length >= MAX_SLOTS) {
+    return { picks, reason: tr('outputs.maxSlotsTitle') };
+  }
+  return { picks: [...picks, pick], reason: '' };
+}
 export function toggleSlot(
   picks: ComparePick[],
   pick: ComparePick,
   media?: { id: string; kind: string }[],
 ): ComparePick[] {
-  const key = pickKey(pick);
-  if (picks.some((entry) => pickKey(entry) === key))
-    return picks.filter((entry) => pickKey(entry) !== key);
-  return picks.length < MAX_SLOTS && !(media && pickKindBlock(picks, pick, media))
-    ? [...picks, pick]
-    : picks;
+  return toggleSlotOutcome(picks, pick, media).picks;
+}
+export function disambiguateCompareLabels<T extends { label: string }>(items: readonly T[]): T[] {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(item.label, (counts.get(item.label) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    if ((counts.get(item.label) ?? 0) <= 1) return item;
+    const next = (seen.get(item.label) ?? 0) + 1;
+    seen.set(item.label, next);
+    return { ...item, label: `${item.label} #${next}` };
+  });
 }
 export function swapSlots(picks: ComparePick[], first: number, second: number): ComparePick[] {
   if (first < 0 || second < 0 || first >= picks.length || second >= picks.length) return picks;
@@ -177,10 +201,29 @@ export function sliderBlock(
   picks: readonly ComparePick[],
   kind = 'image',
   tr: Translator = translate,
+  items?: readonly Pick<CompareItem, 'width' | 'height' | 'status' | 'framing_rounding'>[],
 ): string {
   if (picks.length < 2) return tr('compare.block.pickTwo');
   if (picks[0].media_id !== picks[1].media_id) {
     return kind === 'video' ? tr('compare.block.sameVideo') : tr('compare.block.sameImage');
+  }
+  if (items && items.length >= 2) {
+    const [first, second] = items;
+    if (
+      first.status === 'ready' &&
+      second.status === 'ready' &&
+      first.width > 0 &&
+      first.height > 0 &&
+      second.width > 0 &&
+      second.height > 0 &&
+      !alignedFraming(
+        first,
+        second,
+        Math.max(first.framing_rounding ?? 1, second.framing_rounding ?? 1),
+      )
+    ) {
+      return tr('compare.block.differentFraming');
+    }
   }
   return '';
 }
@@ -228,6 +271,17 @@ export function boxColumns(
   }
   return stageWidth / Math.max(1, stageHeight) >= 2.6 ? count : 2;
 }
+export interface CompareViewState {
+  zoom: number;
+  panX: number;
+  panY: number;
+  compare: number;
+  hiddenKeys: string[];
+  desiredTime: number;
+  playbackRate: number;
+  audioChoice: string;
+}
+
 export interface CompareItem {
   key: string;
   media_kind?: string;

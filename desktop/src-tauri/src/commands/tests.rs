@@ -737,7 +737,8 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
         ("appearance", serde_json::json!("light")),
         ("contrast", serde_json::json!("high")),
         ("viewer_background", serde_json::json!("grey")),
-        ("accent", serde_json::json!("localsr")),
+        ("accent", serde_json::json!("custom")),
+        ("accent_custom", serde_json::json!("#F37513")),
         ("interface_scale", serde_json::json!(125)),
         ("language", serde_json::json!("zh-CN")),
     ] {
@@ -760,7 +761,8 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
     assert_eq!(saved.appearance, "light");
     assert_eq!(saved.contrast, "high");
     assert_eq!(saved.viewer_background, "grey");
-    assert_eq!(saved.accent, "localsr");
+    assert_eq!(saved.accent, "custom");
+    assert_eq!(saved.accent_custom, "#f37513");
     assert_eq!(saved.interface_scale, 125);
     assert_eq!(saved.language, "zh-CN");
 
@@ -785,12 +787,16 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
     assert!(apply_preference(&state, "viewer_background", &serde_json::json!("blue")).is_err());
     assert!(apply_preference(&state, "accent", &serde_json::json!("red")).is_err());
     assert!(apply_preference(&state, "accent", &serde_json::json!(true)).is_err());
+    assert!(apply_preference(&state, "accent_custom", &serde_json::json!("red")).is_err());
+    assert!(apply_preference(&state, "accent_custom", &serde_json::json!("#fff")).is_err());
+    assert!(apply_preference(&state, "accent_custom", &serde_json::json!(123)).is_err());
     assert!(apply_preference(&state, "interface_scale", &serde_json::json!(200)).is_err());
     assert!(apply_preference(&state, "interface_scale", &serde_json::json!("125")).is_err());
     let still_saved = crate::settings::load(&state.paths).0;
     assert_eq!(still_saved.contrast, "high");
     assert_eq!(still_saved.viewer_background, "grey");
-    assert_eq!(still_saved.accent, "localsr");
+    assert_eq!(still_saved.accent, "custom");
+    assert_eq!(still_saved.accent_custom, "#f37513");
 
     // An unreadable settings file refuses the write; memory goes back to match the disk.
     fs::write(&state.paths.settings, b"{ not json").unwrap();
@@ -811,7 +817,8 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
         colour_blind_palette: true,
         contrast: "high".into(),
         viewer_background: "white".into(),
-        accent: "localsr".into(),
+        accent: "custom".into(),
+        accent_custom: "#3ed0c8".into(),
         interface_scale: 125,
         completion_sound: true,
         menu_bar_icon_monochrome: false,
@@ -834,7 +841,8 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
     assert!(incoming.colour_blind_palette);
     assert_eq!(incoming.contrast, "high");
     assert_eq!(incoming.viewer_background, "white");
-    assert_eq!(incoming.accent, "localsr");
+    assert_eq!(incoming.accent, "custom");
+    assert_eq!(incoming.accent_custom, "#3ed0c8");
     assert_eq!(incoming.interface_scale, 125);
     assert!(incoming.completion_sound);
     assert!(!incoming.menu_bar_icon_monochrome);
@@ -859,6 +867,42 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
     assert!(loaded.auto_cache_cleanup);
     assert!(loaded.keep_awake);
     assert_eq!(loaded.stopped_job_result, "ask");
+}
+
+#[test]
+fn confirm_trash_output_defaults_true_and_round_trips() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    fs::create_dir_all(&paths.next_root).unwrap();
+    fs::create_dir_all(&paths.model_root).unwrap();
+    let state = AppState::from_paths(paths).unwrap();
+
+    // Default is true on a fresh settings file.
+    assert!(UiSettings::default().confirm_trash_output);
+    assert!(crate::settings::load(&state.paths).0.confirm_trash_output);
+
+    // Persists through apply_preference and rejects non-bool values.
+    apply_preference(&state, "confirm_trash_output", &serde_json::json!(false)).unwrap();
+    assert!(!crate::settings::load(&state.paths).0.confirm_trash_output);
+    assert!(apply_preference(&state, "confirm_trash_output", &serde_json::json!("no")).is_err());
+
+    // A full settings save preserves the host-owned preference.
+    let current = UiSettings {
+        confirm_trash_output: false,
+        ..UiSettings::default()
+    };
+    let mut incoming = UiSettings::default();
+    keep_update_switches(&current, &mut incoming);
+    assert!(!incoming.confirm_trash_output);
+
+    // Older settings files without confirm_trash_output deserialize as true.
+    let mut saved = serde_json::to_value(UiSettings::default()).unwrap();
+    saved
+        .as_object_mut()
+        .unwrap()
+        .remove("confirm_trash_output");
+    let loaded = serde_json::from_value::<UiSettings>(saved).unwrap();
+    assert!(loaded.confirm_trash_output);
 }
 
 #[test]
@@ -4539,7 +4583,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
         ),
         (
             "request_compare",
-            request_compare_checked(&state, &ungranted_original),
+            request_compare_checked(&state, &ungranted_original).map(drop),
         ),
         (
             "request_compare_regions",
@@ -5132,8 +5176,10 @@ fn compare_refuses_an_original_that_is_ungranted_or_became_a_link() {
     assert!(lock(&state.runtime).unwrap().compare.slots.is_empty());
 
     // Granted, then swapped for a link to a file nobody granted.
-    request_compare_checked(&state, &[original("m")]).unwrap();
+    let returned_generation = request_compare_checked(&state, &[original("m")]).unwrap();
     let generation = lock(&state.runtime).unwrap().compare.generation;
+    assert_eq!(returned_generation, generation);
+    assert!(returned_generation > 0);
     fs::remove_file(&photo).unwrap();
     std::os::unix::fs::symlink(&private, &photo).unwrap();
     assert!(request_compare_regions_checked(&state, generation, &[None]).is_err());
@@ -19554,7 +19600,7 @@ fn bench_v4_start_request_and_no_installed_model_required() {
     assert!(sent["data"].get("include_kandinsky").is_none());
     assert!(sent["data"].get("skip_model_speeds").is_none());
 
-    // Finish active job and test estimate_all: false.
+    // An old caller can still send model_speeds: false; v4 must time model types anyway.
     lock(&state.runtime).unwrap().take_active_job();
     lock(&state.worker.cancellation).unwrap().finish().unwrap();
     start_benchmark_checked(
@@ -19569,7 +19615,7 @@ fn bench_v4_start_request_and_no_installed_model_required() {
     let raw = pipe.try_recv().unwrap();
     let sent: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(sent["data"]["workload"], "v4");
-    assert_eq!(sent["data"]["estimate_all"], false);
+    assert_eq!(sent["data"]["estimate_all"], true);
     assert!(sent["data"].get("include_kandinsky").is_none());
 
     // An engine with only benchmark_v1 keeps v3 and requires an installed preset model.

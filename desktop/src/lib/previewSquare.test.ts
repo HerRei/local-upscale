@@ -1109,6 +1109,8 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
     const baseTitle = {
       anyPreviewOn: false,
       patchOn: false,
+      sectionOn: false,
+      sectionState: { kind: 'ready' as const, seconds: null },
       bothPreviewsOffered: false,
       patchJobBusy: false,
       otherJobBusy: false,
@@ -1125,9 +1127,23 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
     expect(footPreviewTitleFor({ ...baseTitle, anyPreviewOn: true, patchOn: true })).toBe(
       'Close the one-square preview (P or Esc)',
     );
-    expect(footPreviewTitleFor({ ...baseTitle, anyPreviewOn: true, patchOn: false })).toBe(
-      'Close the preview (P or Esc)',
-    );
+    expect(footPreviewTitleFor({ ...baseTitle, anyPreviewOn: true, sectionOn: true })).toBe('');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        anyPreviewOn: true,
+        sectionOn: true,
+        sectionState: { kind: 'done', stale: false, seconds: 10 },
+      }),
+    ).toBe('Close (Esc)');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        anyPreviewOn: true,
+        sectionOn: true,
+        sectionState: { kind: 'empty', reason: 'Nothing to run. Pick what to fix.' },
+      }),
+    ).toBe('Nothing to run. Pick what to fix.');
     expect(
       footPreviewTitleFor({
         ...baseTitle,
@@ -1207,5 +1223,270 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
       }),
     ).toBe('Runs the plan on a few seconds of this video (P)');
     expect(footPreviewTitleFor(baseTitle)).toBe('');
+  });
+
+  it('derives download-then-preview and offline titles and disabled states', () => {
+    const baseTitle = {
+      anyPreviewOn: false,
+      patchOn: false,
+      sectionOn: false,
+      sectionState: { kind: 'ready' as const, seconds: null },
+      bothPreviewsOffered: false,
+      patchJobBusy: false,
+      otherJobBusy: false,
+      previewMediaReason: '',
+      squareOffered: true,
+      squareDisabled: false,
+      patchSequence: false,
+      selectedMediaKind: 'image' as const,
+      sectionOffer: false,
+      sectionDisabled: false,
+      sectionDisabledReason: '',
+    };
+
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+      }),
+    ).toBe('Downloads the missing models (120 MB), then previews one square (P)');
+
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        anyPreviewOn: true,
+        patchOn: true,
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+      }),
+    ).toBe('Downloads the missing models (120 MB), then previews one square (P)');
+
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+        offline: true,
+      }),
+    ).toBe('Connect to the internet to download the required models.');
+
+    expect(
+      isFootPreviewDisabled({
+        anyPreviewOn: false,
+        bothPreviewsOffered: false,
+        patchJobBusy: false,
+        otherJobBusy: false,
+        previewMediaReason: '',
+        squareOffered: true,
+        squareDisabled: false,
+        sectionDisabled: false,
+        patchNeedsDownload: true,
+        offline: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      isFootPreviewDisabled({
+        anyPreviewOn: false,
+        bothPreviewsOffered: false,
+        patchJobBusy: false,
+        otherJobBusy: false,
+        previewMediaReason: '',
+        squareOffered: true,
+        squareDisabled: false,
+        sectionDisabled: false,
+        patchNeedsDownload: false,
+        offline: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('computes combined remaining download size with dedupe, resumable bytes, and both comparison sides', async () => {
+    const mod = (await import('./previewSquare')) as Record<string, unknown>;
+    expect(typeof mod.patchPendingDownloads).toBe('function');
+    const patchPendingDownloads = mod.patchPendingDownloads as (input: Record<string, unknown>) => {
+      targets: { model_id: string }[];
+      bytes: number;
+      unknownSize: boolean;
+      sizeLabel: string;
+      hasManualOrTermsMissing: boolean;
+    };
+
+    const baseCatalogModel = demoSnapshot().catalog.models[0];
+    const makeModel = (
+      id: string,
+      sizeBytes: number,
+      extra: Partial<CatalogModel> = {},
+    ): CatalogModel => ({
+      ...baseCatalogModel,
+      model_id: id,
+      name: id,
+      filename: `${id}.safetensors`,
+      sha256: `sha-${id}`,
+      size_bytes: sizeBytes,
+      installed: false,
+      automated_download_allowed: true,
+      terms_acceptance_required: false,
+      ...extra,
+    });
+    const makePhotoBundle = (
+      id: string,
+      totalBytes: number,
+      extra: Partial<CatalogVideoModel> = {},
+    ): CatalogVideoModel => ({
+      model_id: id,
+      name: id,
+      description: '',
+      family: 'kandinsky',
+      engine_kind: 'kandinsky',
+      files: [],
+      license_name: 'MIT',
+      license_url: '',
+      author: 'Test',
+      source_url: '',
+      min_unified_memory_gb: 16,
+      min_vram_gb: 8,
+      temporal_window: 1,
+      temporal_overlap: 0,
+      commercial_use_allowed: true,
+      automated_download_allowed: true,
+      terms_acceptance_required: false,
+      engine_id: 'localsr.kandinsky',
+      support_tier: 'supported',
+      total_size_bytes: totalBytes,
+      installed: false,
+      ...extra,
+    });
+
+    const sharedVae = {
+      role: 'vae',
+      filename: 'shared_vae.safetensors',
+      size_bytes: 50_000_000,
+      sha256: 'sha-vae',
+      download_url: 'https://example.test/vae',
+    };
+    const modelA = {
+      ...makeModel('denoise_a', 100_000_000, { installed: false }),
+      filename: 'denoise_a.safetensors',
+      sha256: 'sha-a',
+    };
+    const detector = {
+      ...makeModel('detector_x', 20_000_000, { installed: false }),
+      filename: 'detector_x.onnx',
+      sha256: 'sha-det',
+    };
+    const bundleA = {
+      ...makePhotoBundle('bundle_a', 150_000_000, { installed: false }),
+      files: [
+        {
+          role: 'transformer',
+          filename: 'bundle_a.safetensors',
+          size_bytes: 100_000_000,
+          sha256: 'sha-ba',
+          download_url: 'https://example.test/ba',
+        },
+        sharedVae,
+      ],
+    };
+    const bundleB = {
+      ...makePhotoBundle('bundle_b', 170_000_000, { installed: false }),
+      files: [
+        {
+          role: 'transformer',
+          filename: 'bundle_b.safetensors',
+          size_bytes: 120_000_000,
+          sha256: 'sha-bb',
+          download_url: 'https://example.test/bb',
+        },
+        sharedVae,
+      ],
+    };
+    const videoOnlyModel = makeModel('interp_model', 500_000_000, { installed: false });
+    const snap = {
+      catalog: {
+        models: [modelA, detector, videoOnlyModel],
+        video_models: [],
+        interpolation_models: [],
+        audio_models: [],
+        photo_models: [bundleA, bundleB],
+      },
+      edit: { models: [], addons: [], step_models: [], runtime_path: '' },
+    };
+
+    const plan = [
+      {
+        kind: 'restore',
+        role: 'fix',
+        fix: 'noise',
+        label: 'Noise',
+        model: modelA,
+        downloads: [detector],
+        installed: false,
+        canDownload: true,
+        needsFile: false,
+        sizeBytes: 120_000_000,
+      },
+      {
+        kind: 'upscale',
+        role: 'primary',
+        label: 'Upscale ×4',
+        photoModel: bundleA,
+        downloads: [detector],
+        installed: false,
+        canDownload: true,
+        needsFile: false,
+        sizeBytes: 170_000_000,
+      },
+      {
+        kind: 'interpolate',
+        role: 'video',
+        label: 'Frame rate',
+        model: videoOnlyModel,
+        installed: false,
+        canDownload: true,
+        needsFile: false,
+        sizeBytes: 500_000_000,
+      },
+    ];
+
+    // Combined: modelA (100M - 30M kept = 70M) + detector (20M, deduped across stages)
+    // + bundleA (150M) + bundleB (170M - 50M shared VAE = 120M) = 360M; video-only ignored.
+    const result = patchPendingDownloads({
+      plan,
+      snapshot: snap,
+      patchBPick: { slot: 'b', fix: 'upscale', model_id: 'bundle_b' },
+      kept: { denoise_a: 30_000_000 },
+    });
+    expect(result.targets.map((t) => t.model_id)).toEqual([
+      'denoise_a',
+      'detector_x',
+      'bundle_a',
+      'bundle_b',
+    ]);
+    expect(result.bytes).toBe(360_000_000);
+    expect(result.sizeLabel).toBe('360 MB');
+    expect(result.unknownSize).toBe(false);
+
+    // Unknown size (0 bytes) falls back cleanly.
+    const unknownModel = makeModel('unknown_m', 0, { installed: false });
+    const unknownResult = patchPendingDownloads({
+      plan: [
+        {
+          kind: 'upscale',
+          role: 'primary',
+          label: 'Upscale ×4',
+          model: unknownModel,
+          installed: false,
+          canDownload: true,
+          needsFile: false,
+          sizeBytes: 0,
+        },
+      ],
+      snapshot: { ...snap, catalog: { ...snap.catalog, models: [unknownModel] } },
+    });
+    expect(unknownResult.targets.map((t) => t.model_id)).toEqual(['unknown_m']);
+    expect(unknownResult.unknownSize).toBe(true);
+    expect(unknownResult.sizeLabel).toBe('');
   });
 });

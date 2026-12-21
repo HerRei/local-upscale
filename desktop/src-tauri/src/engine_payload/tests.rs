@@ -489,7 +489,8 @@ fn installs_the_engine_package_of_every_edition() {
         ("CPU", true),
         ("MPS", true),
         ("DIRECTML", true),
-        ("XPU", false),
+        ("XPU", true),
+        ("UNKNOWN", false),
     ] {
         let root = tempfile::tempdir().unwrap();
         let manifest = payload(root.path(), false, false);
@@ -668,7 +669,7 @@ fn a_manifest_that_breaks_one_rule_is_refused_before_anything_is_touched() {
         ("schema_version", 3.into(), true),
         ("schema_version", 0.into(), true),
         ("format", "zip".into(), true),
-        ("backend", "XPU".into(), true),
+        ("backend", "UNKNOWN".into(), true),
         ("backend", "cuda".into(), true),
         ("parts", serde_json::json!([]), true),
         ("parts", many(65).into(), true),

@@ -40,6 +40,7 @@
   } from './lib/previewPatch';
   import {
     areaTip,
+    editMaskTip,
     brushLimits,
     brushModes,
     commit,
@@ -196,7 +197,13 @@
   export let useCandidate: () => void = () => {};
   /** The plan line's names, one per step; empty when nothing would run. */
   export let patchPlan: PatchPlanEntry[] = [];
+  export let patchNeedsDownload = false;
   export let patchDownloadSize = '';
+  export let patchDownloadProgress: {
+    phase: 'downloading' | 'verifying' | 'preparing';
+    percent: number;
+  } | null = null;
+  export let offline = false;
   export let patchEstimateSeconds = 0;
   /** The panel's line for a plan with nothing in it. */
   export let patchEmptyReason = '';
@@ -212,7 +219,7 @@
   export let patchFrame = -1;
   export let patchFrameChanged: (mediaId: string, frame: number) => void = () => {};
   export let updatePatch: () => void = () => {};
-  export let downloadPatchModel: () => void = () => {};
+  export let onPatchDownloadAndPreview: (() => void) | null = null;
   /** Hide the viewer-header Preview toggle when the Enhance panel foot already owns it. */
   export let hidePatchToggle = false;
   export let hideSectionToggle = false;
@@ -326,8 +333,6 @@
   export let sectionState: SectionPhase = { kind: 'ready', seconds: null };
   /** The clip of the last section run of a video, and where in the video it starts (seconds). */
   export let sectionClip: { mediaId: string; jobId: string; offset: number } | null = null;
-  export let onSectionRun: () => void = () => {};
-  export let onSectionStop: () => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
   export let addFolder: (() => void) | undefined = undefined;
@@ -384,49 +389,30 @@
     { x: panX, y: panY },
     compare,
   );
-  // The header switch keeps a view; holding M peeks at the other side from any of them.
-  // With a saved result as the reference the views are Reference / Split /
-  // Showing, and M still shows the real Original, not the reference.
+  // The floating comparison pill keeps one label set (Original | Split | Result);
+  // holding M peeks at the other side (or the real Original when comparing two results).
   type ComparisonView = 'original' | 'split' | 'enhanced';
   $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   $: effectiveReferenceLabel = referenceLabel || $t('modelExample.original');
-  $: comparisonViews = (
-    referenceIsResult
-      ? [
-          {
-            id: 'original',
-            label: $t('benchmark.tasks.reference'),
-            title: $t('viewer.view.referenceTitle'),
-          },
-          {
-            id: 'split',
-            label: $t('viewer.view.split'),
-            title: $t('viewer.view.splitReferenceTitle'),
-          },
-          {
-            id: 'enhanced',
-            label: $t('viewer.section.showing'),
-            title: $t('viewer.view.showingTitle'),
-          },
-        ]
-      : [
-          {
-            id: 'original',
-            label: $t('modelExample.original'),
-            title: $t('viewer.view.originalTitle'),
-          },
-          {
-            id: 'split',
-            label: $t('viewer.view.split'),
-            title: $t('viewer.view.splitTitle'),
-          },
-          {
-            id: 'enhanced',
-            label: $t('modelExample.resultFallback'),
-            title: $t('viewer.view.resultTitle'),
-          },
-        ]
-  ) as { id: ComparisonView; label: string; title: string }[];
+  $: comparisonViews = [
+    {
+      id: 'original',
+      label: $t('modelExample.original'),
+      title: referenceIsResult ? $t('viewer.view.referenceTitle') : $t('viewer.view.originalTitle'),
+    },
+    {
+      id: 'split',
+      label: $t('viewer.view.split'),
+      title: referenceIsResult
+        ? $t('viewer.view.splitReferenceTitle')
+        : $t('viewer.view.splitTitle'),
+    },
+    {
+      id: 'enhanced',
+      label: $t('modelExample.resultFallback'),
+      title: referenceIsResult ? $t('viewer.view.showingTitle') : $t('viewer.view.resultTitle'),
+    },
+  ] as { id: ComparisonView; label: string; title: string }[];
   let comparisonView: ComparisonView = 'split';
   let holdingOriginal = false;
   $: if (slowResult && comparisonView !== 'enhanced') comparisonView = 'enhanced';
@@ -851,11 +837,30 @@
     (!canCompare || comparisonView === 'original') &&
     patch?.state !== 'busy',
   );
+  // Each time the preview opens is a session; a callback queued for one does not act on the next.
+  let patchSession = 0;
+  let patchWasShown = false;
+  $: if (patchShown !== patchWasShown) {
+    patchWasShown = patchShown;
+    if (patchShown) {
+      patchSession += 1;
+      if (
+        !slowResult &&
+        canCompare &&
+        comparisonView !== 'original' &&
+        !pairShown &&
+        patchOffered
+      ) {
+        comparisonView = 'original';
+      }
+    }
+  }
   // The preview ends by itself where the photo it is cut from is not what the viewer shows: a
   // result view (Split, Enhanced), two saved results, or a mode that has no preview. It does
   // not come back, and the user's choice is what shows.
   $: if (
     patchShown &&
+    viewedMediaId === selectedMedia?.id &&
     (!patchOffered || (canCompare && comparisonView !== 'original') || pairShown)
   ) {
     setPatchShown(false);
@@ -981,13 +986,6 @@
   } | null = null;
   let paneRoot: HTMLElement | undefined;
   $: if (!patchShown) patchReturn = null;
-  // Each time the preview opens is a session; a callback queued for one does not act on the next.
-  let patchSession = 0;
-  let patchWasShown = false;
-  $: if (patchShown !== patchWasShown) {
-    patchWasShown = patchShown;
-    if (patchShown) patchSession += 1;
-  }
 
   let wasPatchBar = false;
   $: if (patchBar !== wasPatchBar) {
@@ -1165,12 +1163,28 @@
     sectionClipId = sectionClip?.jobId ?? '';
     sectionView = 'split';
   }
-  $: sectionClipShown = Boolean(
+  $: sectionHasClip = Boolean(
     sectionPressed &&
     sectionClip &&
     sectionClip.mediaId === selectedMedia?.id &&
-    sectionView !== 'original',
+    sectionState.kind === 'done',
   );
+  $: sectionClipShown = Boolean(sectionHasClip && sectionView !== 'original');
+  $: pillView = sectionHasClip ? sectionView : comparisonView;
+  $: viewSwitchDisabledReason = painting
+    ? $t('viewer.view.disabledPainting')
+    : patchPressed
+      ? $t('viewer.view.disabledSquare')
+      : sectionPressed && !sectionHasClip
+        ? $t('viewer.view.disabledSection')
+        : loading
+          ? $t('viewer.view.disabledLoading')
+          : singleFrame
+            ? comparisonNote || $t('viewer.view.disabledFraming')
+            : !sectionHasClip && !canCompare
+              ? $t('viewer.view.disabledNoResult')
+              : '';
+  $: showViewSwitchPill = Boolean(selectedMedia && (videoComparison || sourcePreview));
   // The preview ends by itself where the file it is for is not the one shown, or the job starts.
   $: if (
     sectionShown &&
@@ -1366,9 +1380,9 @@
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
-    // Another file ends the preview; opening on a video also keeps the normal video player until Preview is pressed.
-    if ((viewedMediaId !== '' || selectedMedia?.kind === 'video') && patchShown)
-      setPatchShown(false);
+    // The window decides whether a selection owns an open preview. An initially opened video
+    // still starts in the normal player.
+    if (!viewedMediaId && selectedMedia?.kind === 'video' && patchShown) setPatchShown(false);
     viewedMediaId = selectedMedia?.id ?? '';
     patchVideoPlaying = false;
     previewNaturalWidth = Math.max(1, selectedMedia?.width ?? 1);
@@ -1382,6 +1396,7 @@
     clearScheduledRegions(true);
     resetProgressivePreview();
     resetMediaViewport();
+    if (patchShown) comparisonView = 'original';
     scheduleViewportReset();
   }
 
@@ -1399,6 +1414,27 @@
     void repairSelectedPreview();
   }
 
+  let videoHudEl: HTMLElement | null = null;
+  let videoHudObserver: ResizeObserver | undefined;
+  function syncVideoHudRoom(): void {
+    if (!canvasWell) return;
+    const hud = canvasWell.querySelector<HTMLElement>('.video-hud');
+    if (hud !== videoHudEl) {
+      if (videoHudEl) videoHudObserver?.unobserve(videoHudEl);
+      videoHudEl = hud;
+      if (hud) videoHudObserver?.observe(hud);
+    }
+    const height = hud ? Math.ceil(hud.getBoundingClientRect().height) : 0;
+    if (height > 0) canvasWell.style.setProperty('--video-hud-room', `${height + 10}px`);
+    else canvasWell.style.removeProperty('--video-hud-room');
+  }
+  $: if (canvasWell) {
+    void videoComparison;
+    void patchBar;
+    void sectionPressed;
+    void tick().then(syncVideoHudRoom);
+  }
+
   onMount(() => {
     const preparationClock = setInterval(() => {
       if (videoPreparation)
@@ -1407,8 +1443,14 @@
     const observer =
       typeof ResizeObserver === 'undefined'
         ? undefined
-        : new ResizeObserver(() => updateViewport());
+        : new ResizeObserver(() => {
+            updateViewport();
+            syncVideoHudRoom();
+          });
+    videoHudObserver =
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(syncVideoHudRoom);
     if (canvasWell) observer?.observe(canvasWell);
+    syncVideoHudRoom();
     scheduleViewportReset();
     return () => {
       disposed = true;
@@ -1416,6 +1458,8 @@
       if (videoRequestId) void api.cancelVideoComparison(videoRequestId).catch(() => {});
       void playbackListener?.then((unlisten) => unlisten()).catch(() => {});
       observer?.disconnect();
+      videoHudObserver?.disconnect();
+      videoHudEl = null;
       progressiveGeneration += 1;
       clearTimeout(stagePreviewTimer);
       stagePreviewTimer = undefined;
@@ -2386,7 +2430,9 @@
     }
     if (!patchPressed && !patchOffered) return false;
     if (patchPressed) closeByUser();
-    else showPatch();
+    else if (patchNeedsDownload && onPatchDownloadAndPreview) {
+      if (!offline) onPatchDownloadAndPreview();
+    } else showPatch();
     event.preventDefault();
     return true;
   }
@@ -2424,6 +2470,10 @@
 
   /** The View menu's comparison commands; they do nothing without a result. */
   export function setComparisonView(view: ComparisonView): void {
+    if (sectionHasClip) {
+      sectionView = view;
+      return;
+    }
     if (canCompare && !(slowResult && view !== 'enhanced')) comparisonView = view;
   }
 
@@ -2434,11 +2484,13 @@
     const wasSection = videoComparisonKey.includes(':section:');
     videoComparisonKey = key;
     if (key && !key.includes(':section:')) {
-      comparisonView = completedVideoOutput
-        ? slowResult || stabilisedVideoResult
-          ? 'enhanced'
-          : 'split'
-        : 'original';
+      comparisonView = patchShown
+        ? 'original'
+        : completedVideoOutput
+          ? slowResult || stabilisedVideoResult
+            ? 'enhanced'
+            : 'split'
+          : 'original';
       if (completedVideoOutput && !wasSection) returnTo = null;
     }
     videoComparison = null;
@@ -2542,14 +2594,14 @@
 
   /** New media selected: fit it in Split while keeping the last divider position (FINAL U1 / F-3). */
   function resetMediaViewport(): void {
-    comparisonView = 'split';
+    comparisonView = slowResult || stabilisedVideoResult ? 'enhanced' : 'split';
     fitView();
   }
 
   /** New media or a new result: fit it and return to a centred split. */
   export function resetView(): void {
     compare = 50;
-    comparisonView = 'split';
+    comparisonView = slowResult || stabilisedVideoResult ? 'enhanced' : 'split';
     fitView();
   }
 
@@ -2706,25 +2758,39 @@
 
 <section bind:this={paneRoot} class="preview-pane" class:compact-hidden={compactHidden}>
   {#snippet viewSwitch()}
-    {#if canCompare}
+    {#if showViewSwitchPill}
       <div
-        class="view-switch seg-inline"
+        class="view-switch seg-inline comparison-view-pill"
+        class:disabled={Boolean(viewSwitchDisabledReason)}
         role="radiogroup"
+        tabindex="-1"
         aria-label={$t('viewer.view.groupAria')}
+        title={viewSwitchDisabledReason || undefined}
+        on:pointerdown|stopPropagation
+        on:wheel|stopPropagation
       >
         {#each comparisonViews as option (option.id)}
+          {@const optionDisabled =
+            Boolean(viewSwitchDisabledReason) ||
+            (slowResult && !sectionHasClip && option.id !== 'enhanced')}
           <button
             type="button"
             role="radio"
-            aria-checked={comparisonView === option.id}
-            class:active={comparisonView === option.id}
-            tabindex={comparisonView === option.id ? 0 : -1}
-            disabled={slowResult && option.id !== 'enhanced'}
-            title={slowResult && option.id !== 'enhanced'
-              ? $t('viewer.view.slowMotionDisabledTitle')
-              : option.title}
+            aria-checked={pillView === option.id}
+            class:active={pillView === option.id}
+            tabindex={pillView === option.id ? 0 : -1}
+            disabled={optionDisabled}
+            title={viewSwitchDisabledReason ||
+              (slowResult && !sectionHasClip && option.id !== 'enhanced'
+                ? $t('viewer.view.slowMotionDisabledTitle')
+                : sectionHasClip && option.id === 'original'
+                  ? $t('viewer.section.viewOriginalTitle')
+                  : option.title)}
             on:keydown={radioGroupKeydown}
-            on:click={() => (comparisonView = option.id)}
+            on:click={() => {
+              if (sectionHasClip) sectionView = option.id;
+              else comparisonView = option.id;
+            }}
           >
             {option.label}
           </button>
@@ -2779,7 +2845,7 @@
         spacePanning={spaceHeld}
         painting={paintsHere}
         keyInViewer={focusInViewer}
-        downloadSize={patchDownloadSize}
+        downloadProgress={patchDownloadProgress}
         expectedSeconds={patchEstimateSeconds}
         emptyReason={patchEmptyReason || undefined}
         backTo={patchBackTo}
@@ -2789,7 +2855,6 @@
         onOpenEnhance={patchOpenEnhance}
         onMove={movePatchTo}
         onUpdate={updatePatch}
-        onDownload={downloadPatchModel}
         onRetry={updatePatch}
         onClose={closeByUser}
       />
@@ -2798,19 +2863,34 @@
 
   {#snippet patchButton()}
     {#if patchOffered && !hidePatchToggle}
+      {@const dlAction = patchNeedsDownload && !patchBlocked}
       <button
         type="button"
         class="patch-toggle"
-        aria-pressed={patchPressed}
+        aria-pressed={dlAction ? undefined : patchPressed}
         disabled={patchBlocked ||
           (Boolean(patchUnreadyReason) && !patchPressed) ||
-          (patchEmpty && !patchPressed)}
-        title={patchButtonTitle}
-        on:click={togglePatch}
+          (patchEmpty && !patchPressed) ||
+          Boolean(dlAction && offline)}
+        title={dlAction
+          ? offline
+            ? $t('viewer.patch.offline')
+            : patchDownloadSize
+              ? $t('viewer.patch.downloadThenPreviewTitle', { size: patchDownloadSize })
+              : $t('viewer.patch.downloadThenPreviewUnknownTitle')
+          : patchButtonTitle}
+        on:click={() => {
+          if (dlAction && onPatchDownloadAndPreview) onPatchDownloadAndPreview();
+          else togglePatch();
+        }}
       >
-        {selectedMedia?.kind === 'video'
-          ? $t('viewer.patch.buttonVideo')
-          : $t('settings.general.previewPatch.label')}
+        {dlAction
+          ? patchDownloadSize
+            ? $t('statusBar.downloadThenPreview', { size: patchDownloadSize })
+            : $t('statusBar.downloadThenPreviewUnknown')
+          : selectedMedia?.kind === 'video'
+            ? $t('viewer.patch.buttonVideo')
+            : $t('settings.general.previewPatch.label')}
       </button>
     {/if}
   {/snippet}
@@ -2904,15 +2984,15 @@
           ariaLabel={$t('viewer.header.resultAfterStepAria')}
           onSelect={selectStepChip}
         />
-        {@render viewSwitch()}
-        {@render focusRestore()}
-        {@render zoomHeader()}
-        {@render patchButton()}
-        {@render sectionButton()}
+        <div class="header-tools" data-tauri-drag-region>
+          {@render focusRestore()}
+          {@render zoomHeader()}
+          {@render patchButton()}
+          {@render sectionButton()}
+        </div>
       </div>
-    {:else if canCompare || headerZoom || (photoFocus && onExitPhotoFocus) || (patchOffered && !hidePatchToggle) || (sectionAvailable && !hideSectionToggle)}
+    {:else if headerZoom || (photoFocus && onExitPhotoFocus) || (patchOffered && !hidePatchToggle) || (sectionAvailable && !hideSectionToggle)}
       <div class="header-tools" data-tauri-drag-region>
-        {@render viewSwitch()}
         {@render focusRestore()}
         {@render zoomHeader()}
         {@render patchButton()}
@@ -3162,16 +3242,11 @@
             tip={paintTarget.kind === 'repair'
               ? repairTip(repairModel, repairModelMissing, $t)
               : paintTarget.kind === 'remove'
-                ? removeTip(
-                    removeModelMissing,
-                    Boolean(onRemovePreview),
-                    selectedMedia?.remove_generative?.limit,
-                    $t,
-                  )
+                ? removeTip(removeModelMissing, selectedMedia?.remove_generative?.limit, $t)
                 : paintTarget.kind === 'text'
                   ? textTip(mac, true, $t)
                   : paintTarget.step === EDIT_MASK_STEP
-                    ? $t('paint.tip.editMask')
+                    ? editMaskTip($t)
                     : areaTip(paintTarget.label, $t)}
           >
             {#if paintTarget.kind === 'text'}
@@ -3373,16 +3448,9 @@
         {@render patchView()}
       {/if}
       {#if sectionPressed && sectionRange}
-        <SectionBar
-          range={sectionRange}
-          phase={sectionState}
-          view={sectionView}
-          onView={(view) => (sectionView = view)}
-          onRun={onSectionRun}
-          onStop={onSectionStop}
-          onClose={closeSectionByUser}
-        />
+        <SectionBar range={sectionRange} phase={sectionState} onClose={closeSectionByUser} />
       {/if}
+      {@render viewSwitch()}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}
           <button

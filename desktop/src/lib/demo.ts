@@ -217,6 +217,7 @@ export function demoSnapshot(scenario?: DemoScenario): AppSnapshot {
       contrast: 'system',
       viewer_background: 'checker',
       accent: 'localsr',
+      accent_custom: '#2968de',
       anonymous_update_count: false,
       completion_sound: false,
       check_updates_at_launch: true,
@@ -254,6 +255,7 @@ export function demoSnapshot(scenario?: DemoScenario): AppSnapshot {
       auto_cache_cleanup: true,
       keep_awake: true,
       stopped_job_result: 'ask',
+      confirm_trash_output: true,
     },
     recipes: [],
     capabilities: {

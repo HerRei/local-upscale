@@ -122,6 +122,8 @@ export interface Scenario {
   videoHasAudio?: boolean;
   /** What the fake video's probe says about interlacing; also makes it 768 × 576 at 25 fps. */
   videoFieldOrder?: 'progressive' | 'tff' | 'bff' | 'unknown';
+  /** HDR transfer format reported by the fake video probe (e.g. 'HLG'). */
+  videoHdrFormat?: 'HLG' | 'PQ';
   /** The fake video's frame rate when it is not the usual one (29.97 for an NTSC tape). */
   videoFps?: number;
   /** With `dust_find`: what a search of the photo finds (312 marks by default). */
@@ -369,6 +371,8 @@ export interface Scenario {
   sectionRun?: { fail?: string; hold?: boolean };
   /** Override system_accent response on macOS. */
   systemAccent?: { light: string; dark: string };
+  /** Internal per-installFakeHost id so set_preference survives page.reload without leaking across openApp calls. */
+  hostSessionId?: string;
   /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
   editRuntime?: string;
   /** Reference images and dialog pick list for Edit references. */
@@ -453,6 +457,17 @@ export interface Scenario {
     fail?: string;
     hold?: boolean;
   };
+  /** Make `start_jobs` reject with this message (for testing app-level error banners). */
+  failStart?: string;
+  /** Mark the configured model folder as missing (`snapshot.model_directory_missing`). */
+  modelDirectoryMissing?: boolean;
+  /** Pre-seed a user-supplied custom Edit model (`snapshot.edit.custom_model`). */
+  customEditModel?: {
+    family?: string;
+    name?: string;
+    installed?: boolean;
+    total_size_bytes?: number;
+  };
   /** Pre-seeded failed jobs for testing G-2 row badges, R2-7 row retry, and G-8 fix buttons. */
   failedJobs?: {
     media: number;
@@ -498,6 +513,9 @@ function hostScript(scenario: Scenario): void {
   if (scenario.platform) {
     Object.defineProperty(navigator, 'platform', { get: () => scenario.platform });
   }
+  // Fake-host downloads do not use the network; isolated CI containers without a non-loopback
+  // interface report navigator.onLine === false, which would disable download-then-preview actions.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
 
   // A fixed picture per hue; shapes only, so every browser draws the same thing.
   // Another pixel size shows the same picture filling its frame, as an edit of the
@@ -1143,8 +1161,12 @@ function hostScript(scenario: Scenario): void {
     probe.state = 'stopped';
     if (probe.items[probe.done]) probe.items[probe.done].state = 'stopped';
     snapshot.runtime.active_job_id = '';
-    if (probe.done > 0 && scenario.speedProbe?.measured)
+    if (probe.done > 0 && scenario.speedProbe?.measured) {
       scenario.startEstimate = scenario.speedProbe.measured;
+      if (scenario.suggestions && scenario.suggestions.estimate !== undefined)
+        scenario.suggestions.estimate = scenario.speedProbe.measured;
+    }
+    refreshAutopilot();
     snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
     emit('state-changed', null);
   }
@@ -1163,6 +1185,12 @@ function hostScript(scenario: Scenario): void {
       if (probe.done === probe.total) {
         probe.state = 'done';
         scenario.startEstimate = scenario.speedProbe?.measured;
+        if (
+          scenario.suggestions &&
+          scenario.suggestions.estimate !== undefined &&
+          scenario.speedProbe?.measured
+        )
+          scenario.suggestions.estimate = scenario.speedProbe.measured;
         if (scenario.modelTimes)
           scenario.modelTimes = scenario.modelTimes.map((row) =>
             probe.items.some((entry: Json) => entry.model_id === row.model_id)
@@ -1176,6 +1204,7 @@ function hostScript(scenario: Scenario): void {
     }
     if (probe.state !== 'running') {
       snapshot.runtime.active_job_id = '';
+      refreshAutopilot();
       snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
     }
     emit('state-changed', null);
@@ -1249,7 +1278,9 @@ function hostScript(scenario: Scenario): void {
         };
       emit('state-changed', null);
     },
-    finishBenchmark: () => {
+    // `modelTypes: false`: the model-type phase ended without a row (cancelled after the score).
+    finishBenchmark: (modelTypes = true) => {
+      if (!modelTypes) benchmarkEnabled = false;
       snapshot.latest_benchmark = benchmarkResult();
       if (!benchmarkEnabled) {
         snapshot.latest_benchmark.model_speeds = [];
@@ -1339,7 +1370,7 @@ function hostScript(scenario: Scenario): void {
         row('mps', 'mps', 'Apple M3 Pro', 'best', 4.373, 1762, 56.4),
         row('cpu', 'cpu', 'Apple M3 Pro', 'cleanup', 0.05184, 921, null),
       ],
-      // The model-type phase is on by default: one row of it, never part of a score.
+      // Every v4 run times model types after the score: one row of it, never part of a score.
       sweep_revision: 1,
       model_speeds: [
         {
@@ -1559,6 +1590,34 @@ function hostScript(scenario: Scenario): void {
         model.relative_time = weight;
       }
     }
+    if (scenario.modelDirectoryMissing) {
+      s.model_directory_missing = true;
+    }
+    if (scenario.customEditModel) {
+      const custom = scenario.customEditModel;
+      s.edit.custom_model = {
+        model_id: '__custom__',
+        family: custom.family ?? 'qwen-image-edit-2511',
+        name: custom.name ?? 'Custom edit checkpoint',
+        variant_name: 'Custom',
+        quantization: 'Q4_K_M',
+        installed: custom.installed ?? true,
+        total_size_bytes: custom.total_size_bytes ?? 4_200_000_000,
+        min_vram_gb: 8,
+        min_unified_memory_gb: 16,
+        default_steps: 20,
+        license_name: 'Custom',
+        source_url: '',
+        files: [
+          {
+            role: 'diffusion',
+            filename: 'custom-edit-q4.gguf',
+            size_bytes: 4_200_000_000,
+            sha256: '',
+          },
+        ],
+      };
+    }
     s.media = Array.from({ length: scenario.photos ?? 0 }, (_, i) => photo(i + 1));
     if (scenario.running && scenario.selected)
       for (const [i, m] of s.media.entries()) m.selected = i + 1 === scenario.selected;
@@ -1581,6 +1640,7 @@ function hostScript(scenario: Scenario): void {
           (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
         ...(scenario.videoFieldOrder ? { field_order: scenario.videoFieldOrder } : {}),
         ...(scenario.videoScan ? { scan: scenario.videoScan } : {}),
+        ...(scenario.videoHdrFormat ? { hdr_format: scenario.videoHdrFormat } : {}),
         ...(scenario.imageSequence
           ? {
               path: '/fixture/Alpine frames',
@@ -1697,6 +1757,13 @@ function hostScript(scenario: Scenario): void {
     try {
       const savedSetup = sessionStorage.getItem('localsr.fakeHost.setupSettings');
       if (savedSetup) Object.assign(s.settings, JSON.parse(savedSetup));
+      const savedPrefs = sessionStorage.getItem('localsr.fakeHost.preferences');
+      if (savedPrefs) {
+        const parsed = JSON.parse(savedPrefs) as { id?: string; values?: Record<string, unknown> };
+        if (parsed.id && parsed.id === scenario.hostSessionId && parsed.values) {
+          Object.assign(s.settings, parsed.values);
+        }
+      }
     } catch {
       /* sessionStorage unavailable */
     }
@@ -2939,6 +3006,21 @@ function hostScript(scenario: Scenario): void {
         return null;
       case 'set_preference':
         snapshot.settings[args.name] = args.value;
+        try {
+          const raw = sessionStorage.getItem('localsr.fakeHost.preferences');
+          const parsed = raw
+            ? (JSON.parse(raw) as { id?: string; values?: Record<string, unknown> })
+            : {};
+          const values =
+            parsed.id === scenario.hostSessionId && parsed.values ? { ...parsed.values } : {};
+          values[String(args.name)] = args.value;
+          sessionStorage.setItem(
+            'localsr.fakeHost.preferences',
+            JSON.stringify({ id: scenario.hostSessionId, values }),
+          );
+        } catch {
+          /* sessionStorage unavailable */
+        }
         emit('state-changed', null);
         return null;
       case 'set_privacy_choice': {
@@ -3354,6 +3436,8 @@ function hostScript(scenario: Scenario): void {
           generation: ++compareGeneration,
           slots: compareSlots(args.picks),
         };
+        return compareGeneration;
+      case 'set_compare_menu_mode':
         return null;
       case 'request_preview_regions': {
         if (!snapshot.engine?.features?.includes('preview_regions')) return null;
@@ -3518,6 +3602,10 @@ function hostScript(scenario: Scenario): void {
                 ...step,
                 state:
                   scenario.patch?.missing === index ||
+                  (scenario.concurrentDownloads &&
+                    snapshot.catalog.models.some(
+                      (model: Json) => model.model_id === step.model_id && !model.installed,
+                    )) ||
                   (step.kind === 'remove' &&
                     hasPatchRemove &&
                     step.model_id === 'migan' &&
@@ -3683,6 +3771,9 @@ function hostScript(scenario: Scenario): void {
         return null;
       }
       case 'start_jobs': {
+        if (scenario.failStart) {
+          throw new Error(scenario.failStart);
+        }
         const askFolder = (args.input as Json | undefined)?.ask_output_directory;
         if (askFolder) {
           snapshot.settings.output_directory = askFolder;
@@ -5012,6 +5103,7 @@ export async function installFakeHost(page: Page, scenario: Scenario): Promise<v
   }
   const enriched: Scenario = {
     ...scenario,
+    hostSessionId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     ...(scenario.videoCompare || scenario.videoSource ? { playbackFixtures: videoFixtures } : {}),
     ...(scenario.videoSyncCompare ? { playbackFixtureMap: loadSyncFixtures() } : {}),
     ...(compare || scenario.compareFixtures
@@ -5038,7 +5130,7 @@ type FakeHostControls = {
   failures: Record<string, unknown>;
   failOnce: Record<string, unknown>;
   startBenchmark: () => void;
-  finishBenchmark: () => void;
+  finishBenchmark: (modelTypes?: boolean) => void;
   answers: Record<string, unknown>;
   emit: (event: string, payload: unknown) => void;
   finishDownload: (modelId: string) => void;
@@ -5124,11 +5216,14 @@ export async function allow(page: Page, command: string): Promise<void> {
 }
 
 /** The benchmark run starts, or ends with the result of the scenario's Mac. */
-export async function benchmarkRun(page: Page, step: 'start' | 'finish'): Promise<void> {
+export async function benchmarkRun(
+  page: Page,
+  step: 'start' | 'finish' | 'finish-without-model-types',
+): Promise<void> {
   await page.evaluate((what) => {
     const host = (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost;
     if (what === 'start') host.startBenchmark();
-    else host.finishBenchmark();
+    else host.finishBenchmark(what === 'finish');
   }, step);
 }
 
