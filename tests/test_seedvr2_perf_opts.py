@@ -471,3 +471,28 @@ def test_mlx_dit_shim_moved_to_mps_keeps_the_original_rope_helper_on_cpu() -> No
         torch.testing.assert_close(actual.cpu(), expected.vid_sample, atol=1e-5, rtol=1e-5)
     finally:
         mx.set_default_device(prev_dev)
+
+
+def test_gguf_q4_shift_auto_is_scoped_to_real_measured_mps_shapes(monkeypatch):
+    from types import SimpleNamespace
+
+    from localsr.video_models.seedvr2.vendor.optimization import gguf_dequant
+
+    monkeypatch.setattr(gguf_dequant, "FAST_GGUF_DEQUANT", None)
+    monkeypatch.delenv("LOCALSR_SEEDVR2_FAST_GGUF_DEQUANT", raising=False)
+    monkeypatch.setattr(gguf_dequant, "_m1_pro_q4", lambda: True)
+
+    def cache(device="mps", blocks=25600, dtype=torch.float16):
+        packed = SimpleNamespace(device=torch.device(device), shape=(blocks, 144))
+        return gguf_dequant._cache_q4_shift(packed, dtype)
+
+    assert cache()
+    assert cache(blocks=76800)
+    assert cache(blocks=69120)
+    assert not cache(blocks=16)
+    assert not cache(device="cpu")
+    assert not cache(dtype=torch.float32)
+    monkeypatch.setenv("LOCALSR_SEEDVR2_FAST_GGUF_DEQUANT", "0")
+    assert not cache()
+    monkeypatch.setattr(gguf_dequant, "FAST_GGUF_DEQUANT", True)
+    assert cache(device="cpu")
