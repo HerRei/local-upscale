@@ -275,7 +275,9 @@ def seed_group(args):
                 print(flag, sample, elapsed, stages, flush=True)
                 if sample:
                     times[flag].append(elapsed)
-        qualities.append(quality([outputs[0]], [outputs[1]]))
+        qualities.append(
+            quality(outputs[0][0].transpose(1, 0, 2, 3), outputs[1][0].transpose(1, 0, 2, 3))
+        )
     summarize(*times, qualities)
 
 
@@ -483,62 +485,119 @@ def measure_kvae(args, kp):
     )
     times = [[], []]
     latent = {}
-    vae = kp.load_vae(args.weights, device, dtype, parts=("encoder",))
 
-    def torch_encode(flag, vae=vae):
-        with (
-            patch.dict(os.environ, {"LOCALSR_ENABLE_FUSED_KVAE_NORMS": str(flag)}),
-            kp.fused_kvae_norms(vae.encoder, device),
-            kp.conv3d_by_taps(vae.encoder, device),
-        ):
-            return kp.encode_latents(vae, video.to(device), 4).float().cpu()
+    def load_part(part, destination):
+        if not args.stage_host_copy:
+            return kp.load_vae(args.weights, destination, dtype, parts=(part,))
+        # For checkpoints on a remote mount, copy into ordinary host storage before
+        # handing pointers to Metal. Model preparation is outside the timed stages.
+        print("Staging", part, "in host memory", flush=True)
+        staged = kp.load_vae(args.weights, torch.device("cpu"), dtype, parts=(part,))
+        module = getattr(staged, part)
+        for parameter in module.parameters():
+            parameter.data = parameter.detach().clone()
+        for buffer in module.buffers():
+            buffer.data = buffer.detach().clone()
+        module.to(destination)
+        print("Prepared", part, flush=True)
+        return staged
 
-    def record_encode(flag, sample, encode):
-        start = time.perf_counter()
-        latent[flag] = encode()
-        elapsed = time.perf_counter() - start
-        assert latent[flag].isfinite().all()
-        print(flag, sample, elapsed, flush=True)
-        if sample:
-            times[flag].append(elapsed)
+    metadata = {
+        "variant": args.variant,
+        "size": list(args.size),
+        "frames": args.frames,
+        "device": args.device,
+        "repeats": args.repeats,
+    }
+    if args.kvae_phase == "decode":
+        with np.load(args.kvae_state, allow_pickle=False) as saved:
+            assert json.loads(str(saved["metadata"])) == metadata
+            times = saved["times"].tolist()
+            latent = {flag: torch.from_numpy(saved[f"latent{flag}"]) for flag in (0, 1)}
+    else:
+        vae = load_part("encoder", device)
 
-    for sample in range(args.repeats + 1):
-        order = ((0, 1) if sample % 2 == 0 else (1, 0)) if args.variant == "kvae-norms" else (0,)
-        for flag in order:
-            record_encode(flag, sample, lambda value=flag, fn=torch_encode: fn(value))
-    del vae, torch_encode
-    gc.collect()
-    if device.type == "mps":
-        torch.mps.empty_cache()
-    elif device.type == "cuda":
-        torch.cuda.empty_cache()
+        def torch_encode(flag, vae=vae):
+            with (
+                patch.dict(os.environ, {"LOCALSR_ENABLE_FUSED_KVAE_NORMS": str(flag)}),
+                kp.fused_kvae_norms(vae.encoder, device),
+                kp.conv3d_by_taps(vae.encoder, device),
+            ):
+                return kp.encode_latents(vae, video.to(device), 4).float().cpu()
 
-    if args.variant == "kvae-mlx":
-        import mlx.core as mx
+        def record_encode(flag, sample, encode):
+            start = time.perf_counter()
+            latent[flag] = encode()
+            elapsed = time.perf_counter() - start
+            assert latent[flag].isfinite().all()
+            print(flag, sample, elapsed, flush=True)
+            if sample:
+                times[flag].append(elapsed)
 
-        from localsr.video_models.kandinsky_vsr.mlx_kvae import load_mlx_kvae_encoder
-
-        cache_limit = mx.set_cache_limit(256 * 2**20)
-        if cache_limit < 256 * 2**20:
-            mx.set_cache_limit(cache_limit)
-        encoder = load_mlx_kvae_encoder(args.weights, mx.bfloat16)
-
-        def mlx_encode():
-            out = encoder.encode_video(mx.array(video.numpy()), 4).astype(mx.float32)
-            mx.eval(out)
-            result = torch.from_numpy(np.array(out))
-            mx.clear_cache()
-            return result
-
-        with mx.stream(mx.gpu):
-            for sample in range(args.repeats + 1):
-                record_encode(1, sample, mlx_encode)
-        del encoder, mlx_encode
+        for sample in range(args.repeats + 1):
+            order = (
+                ((0, 1) if sample % 2 == 0 else (1, 0)) if args.variant == "kvae-norms" else (0,)
+            )
+            for flag in order:
+                record_encode(flag, sample, lambda value=flag, fn=torch_encode: fn(value))
+        del vae, torch_encode
         gc.collect()
-        mx.clear_cache()
-        mx.set_cache_limit(cache_limit)
-        torch.mps.empty_cache()
-    decoder = kp.load_vae(args.weights, device, dtype, parts=("decoder",))
+        if device.type == "mps":
+            torch.mps.empty_cache()
+        elif device.type == "cuda":
+            torch.cuda.empty_cache()
+
+        if args.variant == "kvae-mlx":
+            import mlx.core as mx
+
+            from localsr.video_models.kandinsky_vsr.mlx_kvae import (
+                MLXKVAEEncoder,
+                load_mlx_kvae_encoder,
+            )
+
+            cache_limit = mx.set_cache_limit(256 * 2**20)
+            if cache_limit < 256 * 2**20:
+                mx.set_cache_limit(cache_limit)
+            if args.stage_host_copy:
+                host = load_part("encoder", torch.device("cpu"))
+                encoder = MLXKVAEEncoder.from_torch(host, mx.bfloat16)
+                del host
+                gc.collect()
+            else:
+                encoder = load_mlx_kvae_encoder(args.weights, mx.bfloat16)
+
+            def mlx_encode():
+                out = encoder.encode_video(mx.array(video.numpy()), 4).astype(mx.float32)
+                mx.eval(out)
+                result = torch.from_numpy(np.array(out))
+                mx.clear_cache()
+                return result
+
+            with mx.stream(mx.gpu):
+                for sample in range(args.repeats + 1):
+                    record_encode(1, sample, mlx_encode)
+            del encoder, mlx_encode
+            gc.collect()
+            mx.clear_cache()
+            mx.set_cache_limit(cache_limit)
+            torch.mps.empty_cache()
+        if args.kvae_phase == "encode":
+            np.savez(
+                args.kvae_state,
+                metadata=json.dumps(metadata),
+                times=np.array(times),
+                latent0=latent[0].numpy(),
+                latent1=latent[1].numpy(),
+            )
+            print(
+                "Encoder times",
+                times,
+                "max latent difference",
+                float((latent[0] - latent[1]).abs().max()),
+                flush=True,
+            )
+            return
+    decoder = load_part("decoder", device)
     out = {}
     decode_times = [[], []]
     for sample in range(args.repeats + 1 if args.variant == "kvae-norms" else 1):
@@ -561,12 +620,14 @@ def measure_kvae(args, kp):
             elapsed = time.perf_counter() - start
             assert decoded.isfinite().all()
             out[flag] = decoded.float().cpu().clamp(-1, 1).add(1).mul(127.5).round().byte().numpy()
+            del decoded
+            print("decode", flag, sample, elapsed, flush=True)
             if sample:
                 decode_times[flag].append(elapsed)
     print("decode seconds", decode_times, flush=True)
     if args.variant == "kvae-norms":
         times = [list(np.asarray(a) + b) for a, b in zip(times, decode_times, strict=True)]
-    summarize(*times, [quality([out[0]], [out[1]])])
+    summarize(*times, [quality(out[0][0].transpose(1, 0, 2, 3), out[1][0].transpose(1, 0, 2, 3))])
 
 
 def main():
@@ -596,11 +657,20 @@ def main():
     parser.add_argument("--auto", action="store_true", help="Exercise candidate automatic policy.")
     parser.add_argument("--expected-frames", type=int, default=100)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument(
+        "--stage-host-copy",
+        action="store_true",
+        help="Stage remote KVAE weights in anonymous host memory before GPU upload.",
+    )
     parser.add_argument("--flash-plan", choices=("auto", "dense", "compact"), default="auto")
     parser.add_argument("--flash-dtype", choices=("bfloat16", "float16"))
     parser.add_argument("--flash-output", type=Path)
     parser.add_argument("--sample-output", type=Path)
+    parser.add_argument("--kvae-phase", choices=("both", "encode", "decode"), default="both")
+    parser.add_argument("--kvae-state", type=Path)
     args = parser.parse_args()
+    if args.kvae_phase != "both" and args.kvae_state is None:
+        parser.error("Separated KVAE phases require --kvae-state")
     if args.variant == "gguf-samples" and args.sample_output is None:
         parser.error("gguf-samples needs --sample-output")
     if args.flash_dtype and args.flash_output is None:
