@@ -1419,35 +1419,11 @@
       if (videoPreparation)
         videoPreparationElapsed = Math.floor((Date.now() - videoPreparationStarted) / 1000);
     }, 1000);
-    let observedVideoHud: HTMLElement | null = null;
-    const syncVideoHudRoom = () => {
-      if (!canvasWell) return;
-      const hud = canvasWell.querySelector<HTMLElement>('.video-hud');
-      if (hud !== observedVideoHud) {
-        if (observedVideoHud) hudObserver?.unobserve(observedVideoHud);
-        observedVideoHud = hud;
-        if (observedVideoHud) hudObserver?.observe(observedVideoHud);
-      }
-      const height = hud ? Math.round(hud.getBoundingClientRect().height) : 0;
-      if (height > 0) canvasWell.style.setProperty('--video-hud-room', `${height + 10}px`);
-      else canvasWell.style.removeProperty('--video-hud-room');
-    };
-    const hudObserver =
-      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(syncVideoHudRoom);
-    const hudMutation =
-      typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(syncVideoHudRoom);
     const observer =
       typeof ResizeObserver === 'undefined'
         ? undefined
-        : new ResizeObserver(() => {
-            updateViewport();
-            syncVideoHudRoom();
-          });
-    if (canvasWell) {
-      observer?.observe(canvasWell);
-      hudMutation?.observe(canvasWell, { childList: true, subtree: true });
-      syncVideoHudRoom();
-    }
+        : new ResizeObserver(() => updateViewport());
+    if (canvasWell) observer?.observe(canvasWell);
     scheduleViewportReset();
     return () => {
       disposed = true;
@@ -1455,8 +1431,6 @@
       if (videoRequestId) void api.cancelVideoComparison(videoRequestId).catch(() => {});
       void playbackListener?.then((unlisten) => unlisten()).catch(() => {});
       observer?.disconnect();
-      hudObserver?.disconnect();
-      hudMutation?.disconnect();
       progressiveGeneration += 1;
       clearTimeout(stagePreviewTimer);
       stagePreviewTimer = undefined;
