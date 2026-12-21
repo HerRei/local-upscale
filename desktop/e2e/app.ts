@@ -21,7 +21,13 @@ export async function classicScrollbars(page: Page): Promise<void> {
 export async function openApp(page: Page, scenario: Scenario): Promise<void> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
-  await installFakeHost(page, scenario);
+  const forcedFont = process.env.E2E_FORCE_FONT as
+    NonNullable<Scenario['settings']>['interface_font'] | undefined;
+  const effectiveScenario: Scenario =
+    forcedFont && !scenario.settings?.interface_font
+      ? { ...scenario, settings: { ...scenario.settings, interface_font: forcedFont } }
+      : scenario;
+  await installFakeHost(page, effectiveScenario);
   if (process.env.CLASSIC_SCROLLBARS) await classicScrollbars(page);
   await page.goto('/');
   await expect(page.locator('.app-shell')).not.toHaveClass(/booting/);

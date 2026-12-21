@@ -124,10 +124,11 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(visible.map((o) => o.id)).toEqual(['en', 'de']);
   });
 
-  it('lists complete bundled catalogs (en, de) while zh-CN is empty, and lists all when includeIncomplete is set', () => {
+  it('lists complete bundled catalogs (en, de) while zh-CN is below threshold, and lists all when includeIncomplete is set', () => {
     expect(catalogCoverage('en')).toBe(1);
     expect(catalogCoverage('de')).toBe(1);
-    expect(catalogCoverage('zh-CN')).toBe(0);
+    expect(catalogCoverage('zh-CN')).toBeGreaterThan(0);
+    expect(catalogCoverage('zh-CN')).toBeLessThan(MIN_LOCALE_COVERAGE);
     expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'de']);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
       'en',
@@ -154,7 +155,7 @@ describe('reactive locale store and per-key English fallback', () => {
 
     setLocalePreference('zh-CN');
     expect(get(activeLocale)).toBe('zh-CN');
-    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.documentElement.lang).toBe('zh-Hans');
     expect(get(t)('settings.title')).toBe('Settings');
   });
 

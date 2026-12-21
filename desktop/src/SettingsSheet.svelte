@@ -199,6 +199,7 @@
   $: sections = [
     { id: 'general' as const, label: $t('settings.section.general') },
     { id: 'appearance' as const, label: $t('settings.section.appearance') },
+    { id: 'accessibility' as const, label: $t('settings.section.accessibility') },
     { id: 'performance' as const, label: $t('settings.section.performance') },
     { id: 'benchmark' as const, label: $t('settings.section.benchmark') },
     { id: 'storage' as const, label: $t('settings.section.storage') },
@@ -782,48 +783,6 @@
           </div>
         {/if}
 
-        <div class="setting-row">
-          <div class="setting-copy">
-            <label class="setting-label" for="settings-colour-blind">
-              {$t('settings.appearance.colourBlind.label')}
-            </label>
-            <p class="setting-desc" id="settings-colour-blind-desc">
-              {$t('settings.appearance.colourBlind.desc')}
-            </p>
-          </div>
-          <input
-            id="settings-colour-blind"
-            class="switch"
-            type="checkbox"
-            role="switch"
-            aria-describedby="settings-colour-blind-desc"
-            checked={settings.colour_blind_palette}
-            on:change={(event) =>
-              setPreference('colour_blind_palette', event.currentTarget.checked)}
-          />
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-copy">
-            <label class="setting-label" for="settings-contrast">
-              {$t('settings.appearance.contrast.label')}
-            </label>
-            <p class="setting-desc" id="settings-contrast-desc">
-              {$t('settings.appearance.contrast.desc')}
-            </p>
-          </div>
-          <input
-            id="settings-contrast"
-            class="switch"
-            type="checkbox"
-            role="switch"
-            aria-describedby="settings-contrast-desc"
-            checked={settings.contrast === 'high'}
-            on:change={(event) =>
-              setPreference('contrast', event.currentTarget.checked ? 'high' : 'system')}
-          />
-        </div>
-
         <div class="setting-block settings-block">
           <div class="setting-row">
             <div class="setting-copy">
@@ -898,6 +857,75 @@
 
         <div class="setting-row">
           <div class="setting-copy">
+            <span class="label-with-tip">
+              <label class="setting-label" for="settings-viewer-background">
+                {$t('settings.appearance.viewerBackground.label')}
+              </label>
+              <HelpTip
+                label={$t('settings.appearance.viewerBackground.label')}
+                text={$t('settings.appearance.viewerBackground.tip')}
+              />
+            </span>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-viewer-background"
+              value={settings.viewer_background ?? 'checker'}
+              on:change={(event) =>
+                setPreference('viewer_background', event.currentTarget.value as ViewerBackground)}
+            >
+              {#each VIEWER_BACKGROUNDS as option}
+                <option value={option.id}>{backgroundLabel(option.id, $t)}</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+      {:else if section === 'accessibility'}
+        <h3 class="settings-section-heading">{$t('settings.section.accessibility')}</h3>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-colour-blind">
+              {$t('settings.appearance.colourBlind.label')}
+            </label>
+            <p class="setting-desc" id="settings-colour-blind-desc">
+              {$t('settings.appearance.colourBlind.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-colour-blind"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-colour-blind-desc"
+            checked={settings.colour_blind_palette}
+            on:change={(event) =>
+              setPreference('colour_blind_palette', event.currentTarget.checked)}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-contrast">
+              {$t('settings.appearance.contrast.label')}
+            </label>
+            <p class="setting-desc" id="settings-contrast-desc">
+              {$t('settings.appearance.contrast.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-contrast"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-contrast-desc"
+            checked={settings.contrast === 'high'}
+            on:change={(event) =>
+              setPreference('contrast', event.currentTarget.checked ? 'high' : 'system')}
+          />
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
             <label class="setting-label" for="settings-interface-scale">
               {$t('settings.appearance.scale.label')}
             </label>
@@ -926,17 +954,30 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-interface-font">
-              {$t('settings.appearance.font.label')}
-            </label>
+            <span class="label-with-tip">
+              <label class="setting-label" for="settings-interface-font">
+                {$t('settings.appearance.font.label')}
+              </label>
+              <HelpTip
+                label={$t('settings.appearance.font.label')}
+                text={$t('settings.appearance.font.tip')}
+              />
+            </span>
             <p class="setting-desc" id="settings-interface-font-desc">
               {$t('settings.appearance.font.desc')}
             </p>
+            {#if settings.interface_font === 'lexend'}
+              <p class="setting-desc" id="settings-interface-font-labs-desc">
+                {$t('settings.appearance.font.lexendNote')}
+              </p>
+            {/if}
           </div>
           <div class="setting-control">
             <select
               id="settings-interface-font"
-              aria-describedby="settings-interface-font-desc"
+              aria-describedby={settings.interface_font === 'lexend'
+                ? 'settings-interface-font-desc settings-interface-font-labs-desc'
+                : 'settings-interface-font-desc'}
               value={settings.interface_font ?? 'plex'}
               on:change={(event) =>
                 setPreference(
@@ -946,32 +987,7 @@
             >
               <option value="plex">{$t('settings.appearance.font.plex')}</option>
               <option value="legible">{$t('settings.appearance.font.legible')}</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="label-with-tip">
-              <label class="setting-label" for="settings-viewer-background">
-                {$t('settings.appearance.viewerBackground.label')}
-              </label>
-              <HelpTip
-                label={$t('settings.appearance.viewerBackground.label')}
-                text={$t('settings.appearance.viewerBackground.tip')}
-              />
-            </span>
-          </div>
-          <div class="setting-control">
-            <select
-              id="settings-viewer-background"
-              value={settings.viewer_background ?? 'checker'}
-              on:change={(event) =>
-                setPreference('viewer_background', event.currentTarget.value as ViewerBackground)}
-            >
-              {#each VIEWER_BACKGROUNDS as option}
-                <option value={option.id}>{backgroundLabel(option.id, $t)}</option>
-              {/each}
+              <option value="lexend">{$t('settings.appearance.font.lexend')}</option>
             </select>
           </div>
         </div>

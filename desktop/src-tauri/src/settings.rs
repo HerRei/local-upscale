@@ -1219,6 +1219,30 @@ mod tests {
     }
 
     #[test]
+    fn interface_font_defaults_round_trips_lexend_and_falls_back_to_plex() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+
+        let defaults: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.interface_font, "plex");
+
+        for font in ["plex", "legible", "lexend"] {
+            let settings = UiSettings {
+                interface_font: font.into(),
+                ..defaults.clone()
+            };
+            save(&paths, &settings, &[]).unwrap();
+            let (reloaded, _) = load(&paths);
+            assert_eq!(reloaded.interface_font, font);
+        }
+
+        let unknown: UiSettings =
+            serde_json::from_str(r#"{"interface_font":"comic-sans"}"#).unwrap();
+        assert_eq!(unknown.interface_font, "plex");
+    }
+
+    #[test]
     fn preview_patch_settings_default_for_older_files_and_refuse_unknown_values() {
         let older: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(older.preview_patch, "auto");

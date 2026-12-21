@@ -1095,7 +1095,7 @@ fn deserialize_interface_font<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    Ok(if matches!(value.as_str(), "plex" | "legible") {
+    Ok(if matches!(value.as_str(), "plex" | "legible" | "lexend") {
         value
     } else {
         default_interface_font()

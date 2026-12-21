@@ -3282,7 +3282,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "interface_font" => {
                 let font = value
                     .as_str()
-                    .filter(|s| matches!(*s, "plex" | "legible"))
+                    .filter(|s| matches!(*s, "plex" | "legible" | "lexend"))
                     .ok_or_else(|| AppError::Validation("unknown interface font".into()))?;
                 settings.interface_font = font.into();
             }
@@ -11246,7 +11246,7 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
             "interface scale must be 100, 110, 125, or 150 percent".into(),
         ));
     }
-    if !matches!(settings.interface_font.as_str(), "plex" | "legible") {
+    if !matches!(settings.interface_font.as_str(), "plex" | "legible" | "lexend") {
         return Err(AppError::Validation("unknown interface font".into()));
     }
     if !matches!(
