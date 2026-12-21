@@ -558,12 +558,13 @@ def plan_tiles(
     budget_bytes: int | None = None,
     max_tile_side: int = MAX_TILE_SIDE,
     tile_size_override: tuple[int, int] | None = None,
+    layout: str = "v11",
 ) -> FlashVSRTilePlan:
     """Plan 128-aligned output tiles and feather weights from the backend memory budget."""
     if backend not in _MEMORY_MODELS:
         raise ValueError(f"Unsupported FlashVSR memory model backend: {backend!r}")
     fixed_bytes, per_pixel_bytes, calibrated_pad_frames, unified_memory = _MEMORY_MODELS[backend]
-    n_pad = padded_frame_count(n_frames)
+    n_pad = padded_frame_count(n_frames, layout)
     scaled_per_pixel = per_pixel_bytes * max(1.0, float(n_pad) / float(calibrated_pad_frames))
 
     pad_w = ceil_multiple(out_width, SPATIAL_MULTIPLE)
@@ -1292,7 +1293,8 @@ class FlashVSREngine:
 
         in_h, in_w = frames[0].shape[:2]
         n_in = len(frames)
-        n_pad = padded_frame_count(n_in, getattr(self, "_layout", "v11"))
+        layout = getattr(self, "_layout", "v11")
+        n_pad = padded_frame_count(n_in, layout)
         final_w, final_h = output_size(in_w, in_h, resolution)
         out_w, out_h = model_size(in_w, in_h, final_w, final_h)
         mac_plan = getattr(self, "_mac_plan", None)
@@ -1326,6 +1328,7 @@ class FlashVSREngine:
             device=getattr(self, "device", "mps"),
             budget_bytes=budget_bytes,
             tile_size_override=tile_size,
+            layout=layout,
         )
 
         resample = getattr(self, "_upscale_resample", Image.Resampling.BICUBIC)

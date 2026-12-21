@@ -230,6 +230,19 @@ def test_flashvsr_plus_is_refused_on_apple_gpu():
         FlashVSREngine("/nonexistent", "mps", "bf16", model_id="flashvsr_plus_base")
 
 
+def test_plan_tiles_scales_budget_with_flashvsr_plus_padded_frame_count():
+    v11_plan = plan_tiles(
+        1920, 1080, n_frames=30, backend="cuda", budget_bytes=12_000_000_000, layout="v11"
+    )
+    plus_plan = plan_tiles(
+        1920, 1080, n_frames=30, backend="cuda", budget_bytes=12_000_000_000, layout="plus_turbo"
+    )
+    # 30 frames pads to 41 for v11 vs 49 for FlashVSR+ (16n+1), so FlashVSR+ has less area budget.
+    assert padded_frame_count(30, "v11") == 41
+    assert padded_frame_count(30, "plus_turbo") == 49
+    assert plus_plan.max_tile_area < v11_plan.max_tile_area
+
+
 def test_odd_size_padding_to_128_multiples_and_crop_back_is_exact():
     frames = _synthetic_frames(3, width=97, height=61)
     engine, calls = _stub_engine(budget_bytes=20_000_000_000)

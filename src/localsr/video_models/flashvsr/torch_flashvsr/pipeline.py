@@ -543,7 +543,9 @@ class FlashVSRTinyPipeline:
                         clips = [
                             slice(max(0, i * 4 - 3), (i + 1) * 4 - 3) for i in range(inner_loop_num)
                         ]
-                        LQ_latents = _lq_conditions(lq_proj, [LQ_video[:, :, clip] for clip in clips])
+                        LQ_latents = _lq_conditions(
+                            lq_proj, [LQ_video[:, :, clip] for clip in clips]
+                        )
                     else:
                         LQ_latents = None
                     LQ_cur_idx = (inner_loop_num - 1) * 4 - 3
@@ -562,7 +564,9 @@ class FlashVSRTinyPipeline:
                             slice(start_f + i * 4, start_f + i * 4 + 4)
                             for i in range(inner_loop_num)
                         ]
-                        LQ_latents = _lq_conditions(lq_proj, [LQ_video[:, :, clip] for clip in clips])
+                        LQ_latents = _lq_conditions(
+                            lq_proj, [LQ_video[:, :, clip] for clip in clips]
+                        )
                     else:
                         LQ_latents = None
                     LQ_cur_idx = cur_process_idx * 8 + 21
@@ -674,11 +678,19 @@ class FlashVSRTinyPipeline:
                     _sync()
                     t_lq0 = time.perf_counter()
                 start = 1 + chunk * frames_per_chunk
-                clips = [LQ_video[:, :, :1]] if chunk == 0 else []
-                clips += [
-                    LQ_video[:, :, s : s + 4] for s in range(start, start + frames_per_chunk, 4)
-                ]
-                lq_latents = _lq_conditions(lq_proj, clips)
+                if self.batched_lq_proj:
+                    lq_slice = (
+                        LQ_video[:, :, : 1 + frames_per_chunk, :, :]
+                        if chunk == 0
+                        else LQ_video[:, :, start : start + frames_per_chunk, :, :]
+                    )
+                    lq_latents = lq_proj.stream_forward_batched(lq_slice)
+                else:
+                    clips = [LQ_video[:, :, :1]] if chunk == 0 else []
+                    clips += [
+                        LQ_video[:, :, s : s + 4] for s in range(start, start + frames_per_chunk, 4)
+                    ]
+                    lq_latents = _lq_conditions(lq_proj, clips)
                 if stage_timings is not None:
                     _sync()
                     stage_timings["lq_proj"] = stage_timings.get("lq_proj", 0.0) + (

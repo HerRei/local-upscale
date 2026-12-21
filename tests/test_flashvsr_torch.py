@@ -451,6 +451,22 @@ def test_flashvsr_plus_turbo_streams_chunks_with_per_layer_kv_cache(tmp_path, mo
     # sliding layer 1 keeps 1.
     assert cache_blocks == [[4, 2], [6, 2]]
 
+    # Batched LQ projection (enabled on CUDA sm_80+) must also run and match serial output.
+    batched_calls: list[int] = []
+    orig_batched = pipe.dit.LQ_proj_in.stream_forward_batched
+
+    def spy_batched(video_clips):
+        batched_calls.append(int(video_clips.shape[2]))
+        return orig_batched(video_clips)
+
+    monkeypatch.setattr(pipe.dit.LQ_proj_in, "stream_forward_batched", spy_batched)
+    pipe.batched_lq_proj = True
+    out_batched = pipe(
+        height=128, width=256, num_frames=frames, seed=1, LQ_video=lq, local_range=11
+    )
+    assert batched_calls == [17, 16]
+    assert torch.allclose(out_batched, out, atol=1e-4, rtol=1e-4)
+
 
 def test_gather_attention_matches_reference_on_random_and_lcsa_masks(monkeypatch):
     monkeypatch.delenv("FLASHVSR_ATTENTION", raising=False)
@@ -738,7 +754,7 @@ def test_explicit_cuda_dtype_reaches_weights_and_tile_upload(monkeypatch, tmp_pa
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     seen = {}
 
-    def preload(_cls, _bundle, *, device, dtype):
+    def preload(_cls, _bundle, *, device, dtype, layout="v11"):
         seen["weights"] = dtype
 
         def infer(*, LQ_video, **_options):

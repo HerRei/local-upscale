@@ -763,7 +763,7 @@ def test_engine_auto_dtype_turing_fp16_and_cuda_serial_channels_last(monkeypatch
                 clean_mem=lambda: None,
             )
 
-    def fake_from_pretrained(cls, bundle_dir, *, device, dtype):
+    def fake_from_pretrained(cls, bundle_dir, *, device, dtype, layout="v11"):
         captured["dtype"] = dtype
         pipe = _FakePipe(dtype)
         captured["pipe"] = pipe
