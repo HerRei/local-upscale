@@ -497,3 +497,180 @@ def test_level_zero_loader_is_host_provided_and_spec_guards_intel_opencl_icd() -
         encoding="utf-8"
     )
     assert "libOpenCL.so.1" in spec_text and "/usr/lib/x86_64-linux-gnu/libOpenCL.so.1" in spec_text
+
+
+def _playable_gstreamer(appdir: Path) -> None:
+    plugin_dir = appdir / "usr" / "lib" / "gstreamer-1.0"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    for name in (*build_tauri_preview.LINUX_GSTREAMER_REQUIRED_PLUGINS, "videoconvert"):
+        (plugin_dir / f"libgst{name}.so").write_text("plugin", encoding="utf-8")
+    scanner = appdir / "usr" / "lib" / "gstreamer1.0" / "gstreamer-1.0" / "gst-plugin-scanner"
+    scanner.parent.mkdir(parents=True, exist_ok=True)
+    scanner.write_text("scanner", encoding="utf-8")
+    hooks = appdir / "apprun-hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "linuxdeploy-plugin-gstreamer.sh").write_text("export X=1\n", encoding="utf-8")
+    (appdir / "AppRun").write_text(
+        '#!/bin/sh\nsource "$this_dir"/apprun-hooks/"linuxdeploy-plugin-gstreamer.sh"\n',
+        encoding="utf-8",
+    )
+
+
+def test_appimage_build_keeps_engine_elfs_untouched_when_linuxdeploy_rewrites_rpath(
+    tmp_path: Path, intel_runtime, monkeypatch
+) -> None:
+    """Model CI bug #377: linuxdeploy rewrites RPATH on every ELF inside the AppDir.
+
+    If engine/ is deployed into the AppDir before linuxdeploy runs, linuxdeploy mutates
+    Intel XPU libraries (like libccl.so.2) and other wheel libraries (like av/*.so),
+    causing verify_bundled_runtime to fail with a SHA-256 RECORD mismatch.
+    """
+    internal = assemble(tmp_path / "work", intel_runtime)
+    engine_dir = internal.parent
+    (engine_dir / "localsr-worker").write_bytes(elf(payload=b"worker"))
+    av_plane = internal / "av" / "audio" / "plane.abi3.so"
+    av_plane.parent.mkdir(parents=True, exist_ok=True)
+    original_av_bytes = elf(payload=b"original-wheel-rpath")
+    av_plane.write_bytes(original_av_bytes)
+
+    root = tmp_path / "repo"
+    desktop = root / "desktop"
+    (desktop / "node_modules").mkdir(parents=True)
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "localsr"\nversion = "0.8.0-beta"\n',
+        encoding="utf-8",
+    )
+    for notice in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
+        (root / notice).write_text(notice, encoding="utf-8")
+
+    config_path = tmp_path / "build" / "tauri-worker.conf.json"
+    cargo_target = tmp_path / "cargo-target"
+    bundles = cargo_target / "release" / "bundle"
+    appdir = bundles / "appimage" / "LocalSR.AppDir"
+    image = bundles / "appimage" / "LocalSR.AppImage"
+    runtime_prefix = b"ELF-runtime-prefix"
+    linuxdeploy_patched: list[str] = []
+    symlink_calls: list[bool] = []
+
+    def fake_run(command, *, cwd=None, env=None):
+        if "tauri" in command and "build" in command:
+            overlay = json.loads(config_path.read_text(encoding="utf-8"))
+            resources = overlay["bundle"]["resources"]
+            product_dir = appdir / "usr" / "lib" / "LocalSR"
+            product_dir.mkdir(parents=True, exist_ok=True)
+            for src_str, dst_rel in resources.items():
+                src = Path(src_str)
+                dst = product_dir / dst_rel.rstrip("/")
+                if src.is_dir():
+                    shutil.copytree(src, dst)
+                else:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+            # Simulate linuxdeploy rewriting RPATH on every ELF present under usr/lib.
+            for candidate in sorted((appdir / "usr" / "lib").rglob("*")):
+                if candidate.is_file() and candidate.read_bytes().startswith(b"\x7fELF"):
+                    candidate.write_bytes(
+                        candidate.read_bytes() + b"RPATH=$ORIGIN/../lib:$ORIGIN\x00"
+                    )
+                    linuxdeploy_patched.append(candidate.relative_to(appdir).as_posix())
+            _playable_gstreamer(appdir)
+            image.write_bytes(runtime_prefix + b"hsqs-zstd-payload")
+            return
+        if command[0] == "/usr/bin/mksquashfs":
+            Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+            return
+
+    def fake_subprocess_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime_prefix)}\n", stderr="")
+        if len(command) > 1 and str(command[1]).endswith(
+            ("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")
+        ):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build_tauri_preview.sys, "platform", "linux")
+    monkeypatch.setattr(build_tauri_preview, "ROOT", root)
+    monkeypatch.setattr(build_tauri_preview, "DESKTOP", desktop)
+    monkeypatch.setattr(build_tauri_preview, "ENGINE_DIR", engine_dir)
+    monkeypatch.setattr(build_tauri_preview, "CONFIG_PATH", config_path)
+    monkeypatch.setattr(
+        build_tauri_preview,
+        "rust_build_environment",
+        lambda: {"PATH": "/usr/bin", "CARGO_TARGET_DIR": str(cargo_target)},
+    )
+    monkeypatch.setattr(build_tauri_preview, "npm_executable", lambda: "npm")
+    monkeypatch.setattr(
+        build_tauri_preview,
+        "_symlink_engine_libs_for_linuxdeploy",
+        lambda: symlink_calls.append(True) or [],
+    )
+    monkeypatch.setattr(build_tauri_preview, "_wrap_linuxdeploy_for_appimage", lambda: None)
+    monkeypatch.setattr(build_tauri_preview, "_restore_linuxdeploy_wrapper", lambda backup: None)
+    monkeypatch.setattr(build_tauri_preview, "ensure_pinned_appimage_runtime", lambda arch: None)
+    monkeypatch.setattr(build_tauri_preview, "_elf_dynamic", lambda path: (None, set()))
+    monkeypatch.setattr(
+        build_tauri_preview.shutil,
+        "which",
+        lambda name, path=None: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build_tauri_preview, "run", fake_run)
+    monkeypatch.setattr(build_tauri_preview.subprocess, "run", fake_subprocess_run)
+    monkeypatch.setattr(
+        sys, "argv", ["build", "--skip-worker", "--skip-checks", "--bundles", "appimage"]
+    )
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", "xpu")
+    monkeypatch.setenv("LOCALSR_UPDATE_KIND", "native")
+
+    assert build_tauri_preview.main() == 0
+
+    staged_internal = appdir / "usr" / "lib" / "LocalSR" / "engine" / "_internal"
+    result = verify_bundled_runtime(staged_internal, TORCH_VERSION)
+    assert result["xpu_runtime_files_verified"] is True
+    assert result["xpu_runtime_hashes_verified"] is True
+    assert (staged_internal / "av" / "audio" / "plane.abi3.so").read_bytes() == original_av_bytes
+    # linuxdeploy must never have seen or RPATH-patched any file under engine/.
+    assert linuxdeploy_patched == []
+    assert symlink_calls == []
+
+
+def test_repack_refuses_to_ship_appdir_with_rpath_patched_xpu_library(
+    tmp_path: Path, intel_runtime, monkeypatch
+) -> None:
+    """Even if an AppDir reaches repack with a patched XPU ELF, repack must refuse to pack it."""
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    staged_internal = appdir / "usr" / "lib" / "LocalSR" / "engine" / "_internal"
+    assembled = assemble(tmp_path / "work", intel_runtime)
+    shutil.copytree(assembled, staged_internal)
+    # Simulate patchelf/linuxdeploy mutating libccl.so.2 after RECORD collection.
+    ccl = staged_internal / "libccl.so.2"
+    ccl.write_bytes(ccl.read_bytes() + b"RPATH=$ORIGIN/../lib:$ORIGIN\x00")
+    _playable_gstreamer(appdir)
+    image = appimage_dir / "LocalSR.AppImage"
+    image.write_bytes(b"ELF-runtime" + b"hsqs-zstd")
+
+    mksquashfs_called: list[bool] = []
+
+    def fake_run(command, **kwargs):
+        mksquashfs_called.append(True)
+        Path(command[2]).write_bytes(b"hsqs-gzip")
+
+    def fake_subprocess_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(b'ELF-runtime')}\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+
+    monkeypatch.setattr(build_tauri_preview.sys, "platform", "linux")
+    monkeypatch.setattr(build_tauri_preview, "_elf_dynamic", lambda path: (None, set()))
+    monkeypatch.setattr(
+        build_tauri_preview.shutil,
+        "which",
+        lambda name, path=None: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build_tauri_preview, "run", fake_run)
+    monkeypatch.setattr(build_tauri_preview.subprocess, "run", fake_subprocess_run)
+
+    with pytest.raises(RuntimeError, match=r"SHA-256 mismatch.*libccl\.so\.2"):
+        build_tauri_preview._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle")
+    assert mksquashfs_called == []

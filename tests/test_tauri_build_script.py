@@ -1346,3 +1346,78 @@ def test_cuda_uninstall_uses_release_list_instead_of_remove_dir_no_reparse(
     assert 'Push "engine\\_internal\\cudart64_12.dll"' in text
     assert 'Push "engine\\_internal\\old_cuda.dll"' in text
     assert 'Push "engine"' in text
+
+
+def test_linux_appimage_overlay_omits_engine_while_deb_keeps_it(
+    monkeypatch, tmp_path: Path
+) -> None:
+    config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(build.sys, "platform", "linux")
+
+    build.write_bundle_overlay(include_engine=False)
+    appimage_resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
+    assert f"{(tmp_path / 'engine').as_posix()}/" not in appimage_resources
+    assert set(appimage_resources.values()) == {
+        "LICENSE",
+        "LICENSE-EXCEPTIONS",
+        "THIRD_PARTY_NOTICES.md",
+    }
+
+    build.write_bundle_overlay(include_engine=True)
+    deb_resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
+    assert deb_resources[f"{(tmp_path / 'engine').as_posix()}/"] == "engine/"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
+def test_repack_stages_untouched_engine_after_linuxdeploy_for_all_backends(
+    monkeypatch, tmp_path: Path
+) -> None:
+    engine = tmp_path / "worker-dist" / "engine"
+    torch_lib = engine / "_internal" / "torch" / "lib"
+    cuda_lib = engine / "_internal" / "nvidia" / "cu13" / "lib"
+    torch_lib.mkdir(parents=True)
+    cuda_lib.mkdir(parents=True)
+    (engine / "localsr-worker").write_bytes(b"\x7fELFworker")
+    (engine / "localsr-worker").chmod(0o755)
+    original_rocm = b"\x7fELFrocm-original-rpath"
+    original_cuda = b"\x7fELFcuda-original-rpath"
+    (torch_lib / "libamdhip64.so").write_bytes(original_rocm)
+    (cuda_lib / "libcudart.so.13").write_bytes(original_cuda)
+
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    # Even if a multi-bundle build left a linuxdeploy-patched engine inside AppDir,
+    # staging replaces it with the untouched engine_dir before packing.
+    stale_rocm = appdir / "usr" / "lib" / "LocalSR" / "engine" / "_internal" / "torch" / "lib"
+    stale_rocm.mkdir(parents=True)
+    (stale_rocm / "libamdhip64.so").write_bytes(original_rocm + b"PATCHED-RPATH")
+    _playable_gstreamer(appdir)
+    image = appimage_dir / "LocalSR.AppImage"
+    runtime = b"ELF-runtime-prefix"
+    image.write_bytes(runtime + b"hsqs-old-zstd")
+
+    def fake_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime)}\n")
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build, "_elf_dynamic", lambda path: (None, set()))
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+
+    build._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle", engine_dir=engine)
+
+    staged = appdir / "usr" / "lib" / "LocalSR" / "engine"
+    assert (staged / "localsr-worker").stat().st_mode & 0o111
+    assert (staged / "_internal" / "torch" / "lib" / "libamdhip64.so").read_bytes() == original_rocm
+    assert (
+        staged / "_internal" / "nvidia" / "cu13" / "lib" / "libcudart.so.13"
+    ).read_bytes() == original_cuda
