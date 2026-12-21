@@ -122,6 +122,25 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'The engine reported a result the app did not ask for.': 'backend.detail.resultNotAsked',
   'File already exists.': 'backend.detail.fileExists',
   'Could not make a playback copy.': 'backend.detail.playbackCopy',
+  "Hardware video decoding could not preserve the video's timing. Turn off hardware video decoding under Settings > Labs and run again.":
+    'backend.detail.hardwareDecodeTiming',
+
+  'HEVC export failed on Windows; the video was written as AV1 instead.':
+    'backend.detail.windowsHevcFallback',
+
+  'Windows has no usable HEVC encoder. Install the HEVC Video Extensions from the Microsoft Store, or choose H.264 or AV1.':
+    'backend.detail.windowsHevc',
+  'Windows has no usable H.264 encoder. Install the Media Feature Pack or choose AV1.':
+    'backend.detail.windowsH264',
+  'Windows needs a HEVC Main 10 encoder for 10-bit export. Install the HEVC Video Extensions or choose AV1.':
+    'backend.detail.windowsMain10',
+  'Apple ProRes is not provided by Windows system codecs. Choose HEVC, H.264 or AV1.':
+    'backend.detail.windowsProres',
+  'Windows system codecs write H.264 and HEVC into MP4. Choose MP4, or select an FFmpeg you installed for MKV or MOV.':
+    'backend.detail.windowsContainer',
+  'Windows could not decode this video. For HEVC videos, install the HEVC Video Extensions from the Microsoft Store, or select an FFmpeg you installed.':
+    'backend.detail.windowsDecode',
+
   'This video uses a patent-licensed format (for example H.264, HEVC, WMV or MPEG-4 Part 2) that LocalSR does not include.':
     'backend.detail.undecodableVideo',
   'The source audio stays unchanged.': 'backend.detail.audioUnchanged',
@@ -310,6 +329,35 @@ interface DetailPattern {
 }
 
 const patterns: readonly DetailPattern[] = [
+  {
+    pattern: /^HEVC export failed on Windows; retrying with AV1\. (.+)$/s,
+    key: 'backend.format.windowsHevcRetry',
+    params: (m) => ({ detail: m[1] }),
+  },
+
+  {
+    pattern:
+      /^(Windows|macOS) cannot encode (H264|HEVC) at (\d+)x(\d+)\. Choose AV1 or select an FFmpeg you installed\.$/,
+    key: 'backend.format.systemEncodeSize',
+    params: (m) => ({
+      platform: m[1],
+      codec: m[2] === 'H264' ? 'H.264' : m[2],
+      width: decimal(m[3]),
+      height: decimal(m[4]),
+    }),
+  },
+  {
+    pattern: /^macOS cannot encode (H264|HEVC) with these settings\. Choose AV1\.$/,
+    key: 'backend.format.macEncodeSettings',
+    params: (m) => ({ codec: m[1] === 'H264' ? 'H.264' : m[1] }),
+  },
+  {
+    pattern:
+      /^Windows cannot encode the video's (\d+) Hz audio as AAC\. Choose AV1 under Advanced > Video format\.$/,
+    key: 'backend.format.windowsAac',
+    params: (m) => ({ rate: decimal(m[1]) }),
+  },
+
   {
     pattern:
       /^This portable copy carries no engine: the (.+) engine is larger than one download may be\. Download it, or import its files under Settings › Performance › Engine\.$/,

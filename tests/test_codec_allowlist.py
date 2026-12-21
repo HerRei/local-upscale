@@ -331,3 +331,11 @@ def test_windows_build_uses_mingw_threads_and_static_codecs(policy):
     assert builder.WINDOWS_SYSTEM_DLL.match("api-ms-win-crt-runtime-l1-1-0.dll")
     assert builder.WINDOWS_SYSTEM_DLL.match("KERNEL32.dll")
     assert not builder.WINDOWS_SYSTEM_DLL.match("libx264-164.dll")
+
+
+def test_only_named_royalty_free_hardware_codecs_are_allowed(policy):
+    assert not verifier.check_codecs(
+        ["av1", "av1_nvenc", "av1_qsv", "av1_vaapi", "av1_amf", "vp9_qsv"], policy
+    )
+    for codec in ["h264_qsv", "hevc_nvenc", "hevc_amf", "mpeg2_qsv", "vp9_vaapi"]:
+        assert "forbidden_codecs" in checks(verifier.check_codecs([codec], policy))

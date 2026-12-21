@@ -10226,3 +10226,23 @@ fn engine_info_clears_stale_install_prepare_rows_from_runtime_downloads() {
     assert!(runtime.download_model_id.is_empty());
     assert_eq!(runtime.download_progress, 0.0);
 }
+
+#[test]
+fn hardware_video_labs_environment_is_opt_in_and_respects_overrides() {
+    use crate::types::UiSettings;
+    let mut command = Command::new("worker");
+    let defaults = UiSettings::default();
+    assert!(!defaults.hardware_video_encode && !defaults.hardware_video_decode);
+    set_hardware_video_environment(&mut command, &defaults, |_| false);
+    assert_eq!(command.get_envs().count(), 0);
+    let settings = UiSettings {
+        hardware_video_encode: true,
+        hardware_video_decode: true,
+        ..defaults
+    };
+    set_hardware_video_environment(&mut command, &settings, |name| name == "LOCALSR_HW_DECODE");
+    let envs: Vec<_> = command.get_envs().collect();
+    assert_eq!(envs.len(), 1);
+    assert_eq!(envs[0].0, std::ffi::OsStr::new("LOCALSR_HW_AV1_ENCODE"));
+    assert_eq!(envs[0].1, Some(std::ffi::OsStr::new("auto")));
+}

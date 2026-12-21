@@ -1481,6 +1481,10 @@ def build_worker(
         raise SystemExit(f"worker build did not create {executable}")
     if sys.platform == "darwin":
         build_media_helper(target_arch)
+    elif sys.platform == "win32":
+        from build_windows_media_helper import build
+
+        build(ENGINE_DIR / "localsr-media.exe", arch=resolved_arch, force=True)
     if sys.platform.startswith("linux"):
         use_distribution_libraries()
 

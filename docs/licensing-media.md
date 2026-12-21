@@ -62,7 +62,7 @@ worker over pipes. LocalSR's binaries still contain no code for these
 formats, and the helper adds no third-party code to the package. It writes
 H.264/HEVC into MP4 or MOV and Apple ProRes 422 into MOV; MKV output and formats macOS cannot read (WMV,
 DivX, FLV, H.263) still go through a user-installed FFmpeg. Windows has
-equivalent codecs in Media Foundation; a helper for them is planned.
+equivalent codecs in Media Foundation, reached by the Windows helper below.
 
 HEIC and HEIF photos carry HEVC too. On macOS the worker hands them, and JPEG
 XL, to ImageIO through `/usr/bin/sips`, which writes a temporary TIFF that
@@ -77,10 +77,42 @@ GIF (its LZW patents expired in 2004) and BMP through Pillow itself, and camera
 RAW files from Canon, Nikon, Sony, Fujifilm, Olympus, Panasonic, Pentax and
 others through LibRaw, whose source ships with every release.
 
+## System codecs on Windows
+
+The Windows engine includes `localsr-media.exe`, built from
+[`packaging/windows/media-helper/src/main.cpp`](../packaging/windows/media-helper/src/main.cpp).
+It uses the operating system's Media Foundation source reader and sink writer,
+Direct3D 11/DXGI and COM. H.264 and AAC come from the installed system, and HEVC
+requires an available HEVC Media Foundation transform, normally supplied by the
+HEVC Video Extensions or the PC's OEM/graphics driver. The helper tests actual
+encode and decode before LocalSR discovers it. Windows N users can install the
+Media Feature Pack. Media Foundation chooses a suitable hardware transform
+when available, with software transforms as a fallback. Windows exports MP4
+and probes HEVC Main 10 and HDR metadata preservation before offering that
+route. No FFmpeg code, GPU driver codec or HEVC extension is distributed in the
+helper. A missing or failing helper leaves the existing media routes available.
+
+## Royalty-free hardware acceleration in the bundled media runtime
+
+Release builds of the LGPL runtime can include the explicitly allowlisted
+AV1 encoders (`av1_nvenc`, `av1_qsv`, `av1_amf`, `av1_vaapi`) and
+AV1/VP9 hardware decode implementations. The build installs only pinned
+MIT-licensed NVIDIA and AMD SDK headers, the Intel VPL dispatcher and Linux
+libva/libdrm dispatchers where applicable. The actual vendor hardware drivers
+remain supplied by the host. The corresponding-source bundle contains the
+exact verified sources and licence notices, including the AMF headers and
+licence without the upstream archive's precompiled sample programs. macOS
+can build the royalty-free VideoToolbox decode accelerators using Apple
+system frameworks. The configuration still excludes patent-licensed codecs,
+GPL and nonfree components. The allowlist explicitly names the optional
+royalty-free codecs. The new bundled hardware encode and decode paths are
+opt-in under Settings → Labs and use the normal CPU path when a probe fails.
+
 ## What users can add themselves
 
-Most phone and camera videos use H.264 or HEVC. On macOS they open through the
-system codecs. Elsewhere, or for formats macOS cannot read, a user can install
+Most phone and camera videos use H.264 or HEVC. On macOS and supported Windows PCs
+they open through the system codecs. For other formats or when the system codecs
+are unavailable, a user can install
 FFmpeg (for example `brew install ffmpeg`, `winget install Gyan.FFmpeg` or their
 Linux package manager). An FFmpeg on the PATH or in the usual locations is used
 automatically; selecting one under **Settings → Storage → External FFmpeg** picks

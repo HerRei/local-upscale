@@ -30,6 +30,14 @@ from av.video.reformatter import VideoReformatter
 from PIL import Image
 
 from .hdr import tone_map_to_sdr
+from .hw_video import (
+    HardwareDecodedInput,
+    configured_encode_queue_depth,
+    make_decode_hwaccel,
+    make_encode_hwaccel,
+    overlap_iterator,
+    resolve_av1_encode_spec,
+)
 from .image_sequence import ImageSequence, export_sequence, open_sequence, read_frame, rgb8, rgb16
 from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
@@ -462,9 +470,8 @@ def _effective_codec_threads(requested: int, width: int, height: int) -> int:
 
 @contextmanager
 def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int = 0):
-    with av.open(
-        path, options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
-    ) as container:
+    open_options = {"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
+    with av.open(path, options=open_options) as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
             raise ValueError(no_video_stream_message(path, container))
@@ -483,8 +490,18 @@ def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int 
                 stream.thread_type = "FRAME"
             except (KeyError, ValueError):
                 pass
+        hwaccel = None
         try:
-            yield container, stream
+            hwaccel = make_decode_hwaccel(str(stream.codec_context.name or ""))
+        except (av.FFmpegError, ValueError, RuntimeError, NotImplementedError):
+            pass
+        try:
+            yield (
+                HardwareDecodedInput(container, path, hwaccel, open_options)
+                if hwaccel is not None
+                else container,
+                stream,
+            )
         finally:
             # Early trim, cancellation and rejected frames leave buffered work
             # in FFmpeg's decoder threads. Flush while PyAV releases the GIL,
@@ -1897,6 +1914,10 @@ def streams_to_system(
         and int(width) % 2 == 0
         and int(height) % 2 == 0
         and _system_encodes(system, video_codec, container)
+        and (
+            (getattr(system, "label", None) != "Windows" and getattr(system, "version", 1) < 3)
+            or system.can_encode(video_codec, width, height)
+        )
     )
 
 
@@ -2092,6 +2113,7 @@ def encode_video(
         and video_codec == "hevc"
         and options.get("container_format", "mp4") == "mp4"
     ):
+        system = getattr(options.get("external_ffmpeg"), "system", None)
         return automatic_export(
             frames,
             destination_path,
@@ -2102,6 +2124,7 @@ def encode_video(
             temporary_directory=options.get("temporary_directory"),
             note_callback=note_callback,
             warning_callback=options.get("warning_callback"),
+            system_name="Windows" if getattr(system, "label", None) == "Windows" else "this Mac",
         )
     try:
         return _encode_video(
@@ -2167,6 +2190,9 @@ def _encode_video(
     video_bit_depth: int = 8,
     ffv1_pixel_format: str | None = None,
     av1_film_grain: int = 0,
+    compute_device: str = "",
+    compute_vendor: str = "",
+    encode_queue_depth: int = 0,
 ) -> str:
     """Encode H×W×3 RGB frames into a video file or sequence.
 
@@ -2249,18 +2275,38 @@ def _encode_video(
             video_bit_depth=10 if high_depth else video_bit_depth,
         )
     effective_threads = _effective_codec_threads(encoder_threads, int(width), int(height))
-    spec = encode_spec(
-        video_codec,
-        crf=crf,
-        hdr=bool(hdr_format),
-        threads=effective_threads
+    svt_threads = (
+        effective_threads
         if (encoder_threads > 0 or int(width) * int(height) >= _1080P_THREAD_CAP_PIXELS)
-        else 0,
-        fast=fast,
-        video_bit_depth=video_bit_depth,
-        ffv1_pixel_format=ffv1_pixel_format,
-        av1_film_grain=av1_film_grain if video_codec == "av1" else 0,
+        else 0
     )
+    if video_codec == "av1":
+        spec = resolve_av1_encode_spec(
+            crf=crf,
+            hdr=bool(hdr_format),
+            threads=svt_threads,
+            fast=fast,
+            video_bit_depth=video_bit_depth,
+            av1_film_grain=av1_film_grain,
+            hdr_metadata=hdr_metadata,
+            compute_device=compute_device,
+            compute_vendor=compute_vendor,
+            fast_export=fast,
+            width=int(width),
+            height=int(height),
+            fps=float(fps or 25),
+        )
+    else:
+        spec = encode_spec(
+            video_codec,
+            crf=crf,
+            hdr=bool(hdr_format),
+            threads=svt_threads,
+            fast=fast,
+            video_bit_depth=video_bit_depth,
+            ffv1_pixel_format=ffv1_pixel_format,
+            av1_film_grain=0,
+        )
     require_bundled_encoder(spec)
     pixel_format = spec.pixel_format
     destination = Path(destination_path)
@@ -2270,11 +2316,17 @@ def _encode_video(
     stream = None
     mux = None
     frame = None
+    overlap_depth = configured_encode_queue_depth(encode_queue_depth)
+    source_frames = (
+        overlap_iterator(iter(frames), max_items=overlap_depth, cancel_event=cancel_event)
+        if overlap_depth > 0
+        else frames
+    )
     try:
         fps_fraction = (
             Fraction(str(float(fps))).limit_denominator(100_000) if fps else Fraction(25, 1)
         )
-        iterator = iter(frames)
+        iterator = iter(source_frames)
         first = next(iterator, None)
         if first is None:
             raise ValueError("the inference pipeline produced no frames")
@@ -2283,51 +2335,94 @@ def _encode_video(
         time_base = first.time_base if timed else Fraction(1, 1) / fps_fraction
         if timed:
             source_start_seconds = float(origin)
-        output_container = av.open(
-            str(encoded_temporary), mode="w", format=muxer_format(container_format)
-        )
-        stream = output_container.add_stream(spec.encoder, rate=fps_fraction)
-        if not declare_frame_rate:
-            # Without a nominal rate Matroska writes no DefaultDuration. GStreamer (Linux
-            # WebKit) uses that duration for every frame of a variable-rate file, so a
-            # seek lands on an earlier frame whose assumed duration overlaps the target.
-            stream.codec_context.framerate = Fraction(0, 1)
-        stream.codec_context.thread_count = effective_threads
-        stream.time_base = time_base
-        stream.codec_context.time_base = time_base
-        stream.width = int(width)
-        stream.height = int(height)
-        stream.pix_fmt = pixel_format
-        resolved_sdr_color: VideoColor | None = None
-        if not hdr_format:
-            resolved_sdr_color = _resolve_encode_sdr_color(
+        resolved_sdr_color = (
+            _resolve_encode_sdr_color(
                 sdr_bt709=sdr_bt709,
                 sdr_color=sdr_color,
                 first=first,
                 width=int(width),
                 height=int(height),
             )
-            stream.codec_context.color_primaries = resolved_sdr_color.primaries
-            stream.codec_context.color_trc = resolved_sdr_color.transfer
-            stream.codec_context.colorspace = resolved_sdr_color.matrix
-            stream.codec_context.color_range = resolved_sdr_color.range
-        stream.options = dict(spec.options)
-        if hdr_metadata is not None and spec.encoder == "libsvtav1":
-            # SVT-AV1 writes it as a metadata OBU with every key frame.
-            svt_hdr = hdr_metadata.svtav1_params()
-            if svt_hdr:
-                stream.options = {
-                    **stream.options,
-                    "svtav1-params": ":".join(
-                        filter(None, (spec.options.get("svtav1-params"), svt_hdr))
-                    ),
-                }
-        if hdr_format:
-            transfer = 18 if hdr_format == "HLG" else 16
-            stream.codec_context.color_primaries = 9
-            stream.codec_context.color_trc = transfer
-            stream.codec_context.colorspace = 9
-            stream.codec_context.color_range = 1
+            if not hdr_format
+            else None
+        )
+
+        def open_encoder(spec):
+            nonlocal output_container, stream, transfer
+            output_container = av.open(
+                str(encoded_temporary), mode="w", format=muxer_format(container_format)
+            )
+            encode_hwaccel = make_encode_hwaccel(spec.encoder, device=spec.device)
+            stream_kwargs = {"rate": fps_fraction}
+            if encode_hwaccel is not None:
+                stream_kwargs["hwaccel"] = encode_hwaccel
+            stream = output_container.add_stream(spec.encoder, **stream_kwargs)
+            if not declare_frame_rate:
+                # Without a nominal rate Matroska writes no DefaultDuration. GStreamer (Linux
+                # WebKit) uses that duration for every frame of a variable-rate file, so a
+                # seek lands on an earlier frame whose assumed duration overlaps the target.
+                stream.codec_context.framerate = Fraction(0, 1)
+            stream.codec_context.thread_count = effective_threads
+            stream.time_base = time_base
+            stream.codec_context.time_base = time_base
+            stream.width = int(width)
+            stream.height = int(height)
+            stream.pix_fmt = spec.pixel_format
+            if resolved_sdr_color is not None:
+                stream.codec_context.color_primaries = resolved_sdr_color.primaries
+                stream.codec_context.color_trc = resolved_sdr_color.transfer
+                stream.codec_context.colorspace = resolved_sdr_color.matrix
+                stream.codec_context.color_range = resolved_sdr_color.range
+            stream.options = dict(spec.options)
+            if hdr_metadata is not None and spec.encoder == "libsvtav1":
+                # SVT-AV1 writes it as a metadata OBU with every key frame.
+                svt_hdr = hdr_metadata.svtav1_params()
+                if svt_hdr:
+                    stream.options = {
+                        **stream.options,
+                        "svtav1-params": ":".join(
+                            filter(None, (spec.options.get("svtav1-params"), svt_hdr))
+                        ),
+                    }
+            if hdr_format:
+                transfer = 18 if hdr_format == "HLG" else 16
+                stream.codec_context.color_primaries = 9
+                stream.codec_context.color_trc = transfer
+                stream.codec_context.colorspace = 9
+                stream.codec_context.color_range = 1
+            if spec.encoder in {"av1_qsv", "av1_vaapi", "av1_nvenc", "av1_amf"}:
+                # Configure the device, codec and muxer before submitting any frames.
+                output_container.start_encoding()
+                logging.getLogger(__name__).debug(
+                    "Using hardware AV1 encoder %s on %s", spec.encoder, spec.device
+                )
+
+        transfer = 0
+        try:
+            open_encoder(spec)
+        except (av.FFmpegError, ValueError, RuntimeError, NotImplementedError) as error:
+            if video_codec != "av1" or spec.encoder == "libsvtav1":
+                raise
+            logging.getLogger(__name__).debug(
+                "Hardware AV1 initialization failed, using SVT-AV1: %s", error
+            )
+            if output_container is not None:
+                try:
+                    output_container.close()
+                except av.FFmpegError:
+                    pass
+                output_container = None
+            spec = encode_spec(
+                "av1",
+                crf=crf,
+                hdr=bool(hdr_format),
+                threads=svt_threads,
+                fast=fast,
+                video_bit_depth=video_bit_depth,
+                av1_film_grain=av1_film_grain,
+            )
+            open_encoder(spec)
+            pixel_format = spec.pixel_format
         frame_count = 0
         durations = {}
         previous_pts = None
