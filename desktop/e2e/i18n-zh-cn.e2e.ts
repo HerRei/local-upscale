@@ -226,7 +226,7 @@ for (const theme of ['dark', 'light'] as const) {
 
     // 1. Main window (photo ready + outputs + Enhance panel)
     await openApp(page, withChinese(withOutputs, theme));
-    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await capture(page, '01-main-ready', allIssues);
 

@@ -69,7 +69,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await expect(multiFrameHead).toBeVisible();
   await expect(multiFrameHead).toContainText('use neighbouring frames · much slower');
 
-  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await flashRow.click();
   await expect(flashRow).toHaveAttribute('aria-pressed', 'true');
   await expect(flashRow).toBeInViewport();
@@ -142,7 +142,7 @@ test('on the CPU of the same Mac the library marks both FlashVSR and SeedVR2 una
   await openPlanSheet(page);
   await expect(page.locator('.video-models-link')).toHaveCount(0);
   const library = await openUpscalerLibrary(page);
-  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await expect(flashRow.locator('.pill.bad')).toHaveText('Unavailable');
   await flashRow.click();
   await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
@@ -195,7 +195,7 @@ test('on a Windows PC each video model is judged by its own rule in the library'
   await expect(page.locator('.model-output-note')).toHaveCount(0);
 
   const library = await openUpscalerLibrary(page);
-  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await expect(flashRow.locator('.pill.bad')).toHaveText('Unavailable');
   await flashRow.click();
   await expect(library.locator('.detail .fit')).toHaveText(
@@ -233,7 +233,7 @@ test('in Photo upscale the library shows no video rows in For this job', async (
   await expect(page.locator('.video-models-link')).toHaveCount(0);
   const library = await openUpscalerLibrary(page);
   await expect(library.getByText('Several frames at once · Labs')).toHaveCount(0);
-  await expect(library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toHaveCount(0);
+  await expect(library.getByRole('button', { name: /^FlashVSR v1\.1\b/ })).toHaveCount(0);
 });
 
 test.describe('Bit depth', () => {
