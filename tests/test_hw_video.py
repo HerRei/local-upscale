@@ -512,3 +512,99 @@ def test_hw_av1_encoder_initialization_failure_uses_svt(tmp_path, monkeypatch):
         fps=30,
     )
     assert len(list(video_io.decode_timed_frames(str(path)))) == len(frames)
+
+
+def test_intel_igpu_compute_prefers_qsv_and_falls_back_to_vaapi_then_svt(monkeypatch):
+    from localsr.core import hw_video
+
+    hw_video.clear_hw_probe_cache()
+    intel_drm = (
+        hw_video.LinuxDrmDevice(path="/dev/dri/renderD128", vendor="intel", vendor_id="0x8086"),
+    )
+
+    # Intel iGPU compute (XPU or OpenVINO) on Linux picks Quick Sync first, then Intel VA-API.
+    for compute_device in ("xpu:0", "openvino:8680677d060000000002000000000000"):
+        cands = hw_video.candidate_hw_av1_encoders(
+            compute_device=compute_device, platform_name="linux", drm_devices=intel_drm
+        )
+        assert [c.encoder for c in cands[:2]] == ["av1_qsv", "av1_vaapi"]
+        assert cands[0].device == "/dev/dri/renderD128"
+        assert cands[1].device == "/dev/dri/renderD128"
+
+    # Intel iGPU compute on Windows picks Quick Sync first.
+    win_cands = hw_video.candidate_hw_av1_encoders(
+        compute_device="openvino:8680677d060000000002000000000000", platform_name="win32"
+    )
+    assert win_cands[0].encoder == "av1_qsv"
+
+    # When av1_qsv probe fails on Linux Intel iGPU, fall back to av1_vaapi with Intel ICQ mode.
+    monkeypatch.setenv(hw_video.HW_AV1_ENCODE_ENV, "auto")
+    monkeypatch.setattr(hw_video, "discover_linux_vaapi_devices", lambda: intel_drm)
+    monkeypatch.setattr(
+        hw_video, "encoder_available", lambda name: name in {"av1_qsv", "av1_vaapi", "libsvtav1"}
+    )
+    monkeypatch.setattr(
+        hw_video, "_probe_encoder_frames", lambda cand, **kw: cand.encoder == "av1_vaapi"
+    )
+
+    spec = hw_video.resolve_av1_encode_spec(
+        crf=18, compute_device="xpu:0", platform_name="linux", fast_export=True
+    )
+    assert spec.encoder == "av1_vaapi"
+    assert spec.device == "/dev/dri/renderD128"
+    assert spec.options["rc_mode"] == "ICQ"
+
+
+def test_qsv_hwaccel_uses_child_device_and_gates_royalty_free_decode(monkeypatch):
+    from types import SimpleNamespace
+
+    from localsr.core import hw_video
+
+    calls: list[tuple[tuple, dict]] = []
+
+    def fake_hwaccel(*args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(args=args, kwargs=kwargs)
+
+    fake_av = SimpleNamespace(
+        codec=SimpleNamespace(
+            hwaccel=SimpleNamespace(
+                hwdevices_available=lambda: ["qsv", "vaapi"],
+                HWAccel=fake_hwaccel,
+            )
+        )
+    )
+    monkeypatch.setitem(sys.modules, "av", fake_av)
+
+    # QSV encode hwaccel must pass render node via child_device, not device.
+    enc_hw = hw_video.make_encode_hwaccel("av1_qsv", device="/dev/dri/renderD128")
+    assert enc_hw is not None
+    assert calls[-1] == (
+        ("qsv",),
+        {
+            "device": None,
+            "options": {"child_device": "/dev/dri/renderD128"},
+            "allow_software_fallback": False,
+        },
+    )
+
+    # Opt-in QSV decode allows royalty-free AV1/VP9 (including libdav1d) and refuses H.264/HEVC.
+    monkeypatch.setenv(hw_video.HW_DECODE_ENV, "qsv")
+    monkeypatch.setenv(hw_video.HW_DEVICE_ENV, "/dev/dri/renderD128")
+    assert hw_video.selected_hw_decode_backend("av1", platform_name="linux") == "qsv"
+    assert hw_video.selected_hw_decode_backend("libdav1d", platform_name="linux") == "qsv"
+    assert hw_video.selected_hw_decode_backend("vp9", platform_name="win32") == "qsv"
+    assert hw_video.selected_hw_decode_backend("h264", platform_name="linux") is None
+    assert hw_video.selected_hw_decode_backend("hevc", platform_name="win32") is None
+
+    dec_hw = hw_video.make_decode_hwaccel("av1", platform_name="linux")
+    assert dec_hw is not None
+    assert calls[-1] == (
+        ("qsv",),
+        {
+            "device": None,
+            "options": {"child_device": "/dev/dri/renderD128"},
+            "allow_software_fallback": False,
+            "is_hw_owned": False,
+        },
+    )

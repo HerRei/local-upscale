@@ -940,3 +940,279 @@ def test_mps_capability_report_carries_apple_chip_name(monkeypatch):
     mps = next(device for device in report["devices"] if device["id"] == "mps")
     assert mps["name"] == "Apple GPU (Metal)"
     assert mps.get("chip") == "Apple M1 Pro"
+
+
+def test_windows_intel_igpu_detected_on_both_directml_and_openvino(monkeypatch, tmp_path):
+    from localsr.core import onnx_runtime, openvino_devices, windows_adapters
+
+    gib = 1024**3
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    monkeypatch.delenv("LOCALSR_SKIP_DIRECTML_PROBE", raising=False)
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 12 * gib))
+    monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _total, _available: {})
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(hardware.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        hardware.torch, "xpu", SimpleNamespace(is_available=lambda: False), raising=False
+    )
+    monkeypatch.setattr(onnx_runtime, "directml_available", lambda: True)
+    monkeypatch.setattr(
+        windows_adapters,
+        "directml_adapters",
+        lambda **_: [
+            {
+                "index": 0,
+                "name": "Intel(R) Iris(R) Xe Graphics",
+                "dedicated_memory": 128 * 1024**2,
+                "shared_memory": 8 * gib,
+                "vendor_id": 0x8086,
+                "uma": True,
+                "budget": 6 * gib,
+                "usage": 0,
+                "shared_budget": 4 * gib,
+                "shared_usage": 0,
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        openvino_devices,
+        "gpu_devices",
+        lambda: [
+            {
+                "key": "8680a09a010000000002000000000000",
+                "name": "Intel(R) Iris(R) Xe Graphics (iGPU)",
+                "integrated": True,
+                "total_memory": 8 * gib,
+                "max_allocation": 4 * gib,
+                "luid": "",
+                "device_id": "0x9aa0",
+                "architecture": "GPU: vendor=0x8086",
+                "plugin_version": "1.8.1",
+                "ep_device": object(),
+            }
+        ],
+    )
+    monkeypatch.setattr(openvino_devices, "npu_devices", lambda: [])
+
+    report = hardware.get_capability_report()
+    by_id = {device["id"]: device for device in report["devices"]}
+
+    assert {"directml:0", "openvino:8680a09a010000000002000000000000", "cpu"} == set(by_id)
+    assert by_id["directml:0"]["is_integrated"] is True
+    assert by_id["directml:0"]["free_memory"] == 6 * gib
+    assert by_id["openvino:8680a09a010000000002000000000000"]["is_integrated"] is True
+    assert by_id["openvino:8680a09a010000000002000000000000"]["free_memory"] == 6 * gib
+    assert report["device_choice"]["code"] == "picked"
+    assert report["device_choice"]["device_id"] in {
+        "directml:0",
+        "openvino:8680a09a010000000002000000000000",
+    }
+
+
+def test_auto_device_choice_prefers_discrete_gpu_over_integrated_gpu(monkeypatch, tmp_path):
+    gib = 1024**3
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+
+    # Hybrid DirectML laptop: iGPU listed first with 16 GiB shared RAM, dGPU second with 6 GiB VRAM.
+    dml_hybrid = [
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "Intel(R) Iris(R) Xe Graphics (DirectML)",
+            "total_memory": 16 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "directml:1",
+            "type": "directml",
+            "name": "AMD Radeon RX 6600M (DirectML)",
+            "total_memory": 6 * gib,
+            "is_integrated": False,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+    ]
+    assert hardware._device_choice(dml_hybrid) == {"device_id": "directml:1", "code": "picked"}
+
+    # Native ROCm/CUDA dGPU beats Intel OpenVINO iGPU even when the iGPU reports more shared RAM.
+    rocm_and_igpu = [
+        {
+            "id": "openvino:8680677d060000000002000000000000",
+            "type": "openvino",
+            "name": "Intel(R) Graphics (iGPU) (OpenVINO)",
+            "total_memory": 30 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "cuda:0",
+            "type": "rocm",
+            "name": "AMD Radeon RX 9060 XT (ROCm)",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 64 * gib,
+            "is_integrated": False,
+        },
+    ]
+    assert hardware._device_choice(rocm_and_igpu) == {"device_id": "cuda:0", "code": "picked"}
+
+    # Intel XPU discrete Arc beats Intel XPU integrated even when iGPU reports higher shared memory.
+    xpu_hybrid = [
+        {
+            "id": "xpu:0",
+            "type": "xpu",
+            "name": "Intel Arc Graphics (Intel XPU, integrated)",
+            "total_memory": 16 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "xpu:1",
+            "type": "xpu",
+            "name": "Intel Arc A750 (Intel XPU, discrete)",
+            "total_memory": 8 * gib,
+            "is_integrated": False,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 32 * gib,
+            "is_integrated": False,
+        },
+    ]
+    assert hardware._device_choice(xpu_hybrid) == {"device_id": "xpu:1", "code": "picked"}
+
+    # OpenVINO iGPU (tier 2) beats OpenVINO NPU (tier 1).
+    igpu_and_npu = [
+        {
+            "id": "openvino:npu0",
+            "type": "npu",
+            "name": "Intel(R) AI Boost (NPU)",
+            "total_memory": 12 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "openvino:gpu0",
+            "type": "openvino",
+            "name": "Intel(R) Graphics (iGPU) (OpenVINO)",
+            "total_memory": 8 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+    ]
+    assert hardware._device_choice(igpu_and_npu) == {"device_id": "openvino:gpu0", "code": "picked"}
+
+
+def test_igpu_fallback_picks_sole_igpu_and_falls_back_when_slower_than_cpu(monkeypatch, tmp_path):
+    import json
+
+    gib = 1024**3
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+
+    # Sole AMD APU is picked automatically when no dGPU is present.
+    sole_apu = [
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "AMD Radeon 780M (DirectML)",
+            "total_memory": 16 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+    ]
+    assert hardware._device_choice(sole_apu) == {"device_id": "directml:0", "code": "picked"}
+
+    # Apple Silicon unified MPS is picked even though is_integrated=True.
+    apple_mps = [
+        {
+            "id": "mps",
+            "type": "mps",
+            "name": "Apple GPU (Metal)",
+            "total_memory": 12 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+    ]
+    assert hardware._device_choice(apple_mps) == {"device_id": "mps", "code": "picked"}
+
+    # When an Intel OpenVINO iGPU is slower than CPU, Auto falls back to CPU with cleaned name.
+    (tmp_path / "verdicts.json").write_text(
+        json.dumps(
+            {
+                "uhd620-ov": {
+                    "accepted": True,
+                    "device": "Intel(R) UHD Graphics 620 (iGPU) (OpenVINO)",
+                    "device_id": "openvino:uhd620",
+                    "gpu_ms": 620.0,
+                    "cpu_ms": 180.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ov_igpu = [
+        {
+            "id": "openvino:uhd620",
+            "type": "openvino",
+            "name": "Intel(R) UHD Graphics 620 (iGPU) (OpenVINO)",
+            "total_memory": 8 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+    ]
+    assert hardware._device_choice(ov_igpu) == {
+        "device_id": "cpu",
+        "code": "cpu_faster",
+        "slower_name": "Intel UHD Graphics 620",
+    }
+
+    # When one iGPU route (OpenVINO) is slower than CPU, Auto falls back to the other (DirectML).
+    dual_route_igpu = [
+        *ov_igpu[:-1],
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "Intel(R) UHD Graphics 620 (DirectML)",
+            "total_memory": 16 * gib,
+            "is_integrated": True,
+        },
+        ov_igpu[-1],
+    ]
+    assert hardware._device_choice(dual_route_igpu) == {
+        "device_id": "directml:0",
+        "code": "picked",
+    }
