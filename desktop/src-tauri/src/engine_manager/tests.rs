@@ -4382,3 +4382,115 @@ fn mlx_component_install_and_remove_propagate_restart_failures() {
         .contains("simulated remove restart timeout"));
     assert!(!paths.next_root.join("components/mlx").exists());
 }
+
+#[test]
+fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
+    use crate::engine_files::test_signing;
+    use base64::Engine;
+
+    assert!(backend_supported_on_os("linux", "xpu"));
+    assert!(!backend_supported_on_os("windows", "xpu"));
+    assert!(!backend_supported_on_os("macos", "xpu"));
+    assert_eq!(normalized_manifest_backend("XPU").unwrap(), "xpu");
+    assert_eq!(
+        infer_backend_from_id("linux-x86_64-xpu-0123456789ab").as_deref(),
+        Some("xpu")
+    );
+    assert!(graphics_backend("xpu"));
+    assert!(backend_sort_rank("xpu") < backend_sort_rank("cpu"));
+
+    let base_url = "http://127.0.0.1:1";
+    let version = "0.8.0-beta";
+    let engine_id = "linux-x86_64-xpu-0123456789ab";
+    let manifest_bytes = b"{\"schema_version\":2,\"backend\":\"XPU\"}";
+    let part_bytes = b"xpu-part";
+    let manifest_sha = sha256_hex(manifest_bytes);
+    let part_sha = sha256_hex(part_bytes);
+    let pkg_sha = sha256_hex(b"xpu-package");
+    let manifest_file = DownloadFile {
+        name: "engine-payload.json".into(),
+        url: format!("{base_url}/engine-payload.json"),
+        size: manifest_bytes.len() as u64,
+        sha256: manifest_sha.clone(),
+        signature: test_signing::sign(manifest_bytes),
+    };
+    let part_file = DownloadFile {
+        name: "engine-part-00.tar.gz".into(),
+        url: format!("{base_url}/engine-part-00.tar.gz"),
+        size: part_bytes.len() as u64,
+        sha256: part_sha.clone(),
+        signature: test_signing::sign(part_bytes),
+    };
+    let statement_json = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 2,
+        "version": version,
+        "channel": "beta",
+        "target": "linux-x86_64-xpu-native",
+        "backend": "xpu",
+        "kind": "native",
+        "protocol": PROTOCOL_VERSION,
+        "engine_id": engine_id,
+        "size": 21u64,
+        "unpacked_size": 1024u64,
+        "sha256": pkg_sha,
+        "parts": [],
+        "engine_manifest": {
+            "name": manifest_file.name,
+            "size": manifest_file.size,
+            "sha256": manifest_sha,
+        },
+        "engine_parts": [{
+            "name": part_file.name,
+            "size": part_file.size,
+            "sha256": part_sha,
+        }],
+    }))
+    .unwrap();
+    let contract = ReleaseContract {
+        channel: "beta".into(),
+        backend: "xpu".into(),
+        kind: "native".into(),
+        protocol: PROTOCOL_VERSION,
+        engine_id: engine_id.into(),
+        size: 21,
+        unpacked_size: 1024,
+        sha256: pkg_sha,
+        parts: Vec::new(),
+        statement_v2: base64::engine::general_purpose::STANDARD.encode(&statement_json),
+        statement_v2_signature: test_signing::sign(&statement_json),
+        engine: Some(EngineUpdate {
+            id: engine_id.into(),
+            manifest: manifest_file,
+            parts: vec![part_file],
+            files: None,
+            chunks: None,
+            packs: Vec::new(),
+        }),
+        app_chunks: None,
+        app_packs: Vec::new(),
+        mlx_component: None,
+    };
+    let config = UpdateConfig {
+        public_key: test_signing::public_key(),
+        feed: base_url.into(),
+        backend: "cpu".into(),
+        engine_id: "linux-x86_64-cpu-000000000000".into(),
+        kind: "native".into(),
+    };
+    let feed = serde_json::json!({
+        "version": version,
+        "notes": "Test release",
+        "platforms": {
+            "linux-x86_64-xpu-native": {
+                "url": "http://127.0.0.1:1/xpu.AppImage",
+                "signature": "unused",
+                "localsr": serde_json::to_value(&contract).unwrap(),
+            }
+        }
+    });
+    let entries =
+        parse_feed_engines_for(&feed, &config, "beta", version, "linux", "x86_64").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].backend, "xpu");
+    assert_eq!(entries[0].engine_id, engine_id);
+}
