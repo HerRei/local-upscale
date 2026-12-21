@@ -367,3 +367,6 @@ older_releases_for
 required_targets
 optional_targets
 optional_feed_targets
+
+# PyAV av.Packet write-only Cython flag set before muxing raw Matroska video packets (video_io.py).
+is_keyframe
