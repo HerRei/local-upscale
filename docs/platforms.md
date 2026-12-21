@@ -6,14 +6,14 @@ fetched on demand.
 
 | Package | Engine | Status | Runs on (our machines and user reports) |
 | --- | --- | --- | --- |
-| macOS · Apple Silicon | MPS and Neural Engine | Published (v0.7.4-beta) | MacBook Pro M1 Pro, 16 GB |
-| Windows · x86-64 | CPU | Published (v0.7.4-beta) · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
-| Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published (v0.7.4-beta) · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
+| macOS · Apple Silicon | MPS and Neural Engine | Published | MacBook Pro M1 Pro, 16 GB |
+| Windows · x86-64 | CPU | Published · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
+| Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
 | Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |
-| Windows · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) · not code-signed | GeForce RTX 3050 Laptop 4 GB (#219, #230), RTX 4070 (#160, #194), RTX 5050 (#177) |
-| Linux · x86-64 | CPU | Published (v0.7.4-beta) | Fedora 44 |
-| Linux · x86-64 | AMD ROCm | Published (v0.7.4-beta) | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
-| Linux · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) | GeForce RTX 5080 (#185) |
+| Windows · x86-64 | NVIDIA CUDA | Published · not code-signed | GeForce RTX 3050 Laptop 4 GB (#219, #230), RTX 4070 (#160, #194), RTX 5050 (#177) |
+| Linux · x86-64 | CPU | Published | Fedora 44 |
+| Linux · x86-64 | AMD ROCm | Published | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
+| Linux · x86-64 | NVIDIA CUDA | Published | GeForce RTX 5080 (#185) |
 | Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux Tier A download (CPU, CUDA and ROCm; not the Intel XPU Labs edition) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU (Intel Arc and Core Ultra GPUs, Labs) | Labs (Tier B, untested) | — |
 | Windows · ARM64 | Qualcomm QNN (Snapdragon NPU, Labs) | Withheld | — |
@@ -24,7 +24,7 @@ from people running LocalSR on that hardware. Our own machines ran the recorded 
 where applicable, an installed upgrade. Neither means that every model and resolution works on
 every GPU of that family: memory differs, and so do drivers.
 
-The Windows and Linux packages of v0.7.4-beta were built on GitHub-hosted runners
+The Windows and Linux packages are built on GitHub-hosted runners
 (`.github/workflows/windows-installers.yml` and `linux-appimages.yml`) with the
 allowlisted LGPL media runtime, passed the codec policy and an automated smoke test
 of the installed app, and ship with their corresponding-source bundles. They update

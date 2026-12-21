@@ -1,6 +1,6 @@
 # Known limitations
 
-These apply to v0.7.4-beta: the limits you are most likely to meet, grouped by what you are doing.
+These are the limits you are most likely to meet, grouped by what you are doing.
 Each group links to the details.
 
 ## Before you start
@@ -50,8 +50,10 @@ Details: [Downloading and installing](docs/download.md), [Updates and portable c
 
 ## Opening and saving files
 
-- On Windows and Linux, H.264, HEVC and AAC (most phone videos) need an FFmpeg you install
-  yourself; LocalSR shows the command. On a Mac they open through the system.
+- On Linux, H.264, HEVC and AAC (most phone videos) need an FFmpeg you install yourself;
+  LocalSR shows the command. On macOS they go through the system codecs (`localsr-media`,
+  AVFoundation) and on Windows 10/11 through `localsr-media.exe` (Media Foundation; HEVC
+  requires an installed Windows HEVC transform, or a user-installed FFmpeg).
 - HEIC, HEIF and JPEG XL photos open on a Mac only. Animated GIFs use their first image.
 - A DNG result holds the developed picture, not the sensor data: clipped highlights stay clipped,
   and noise reduction and sharpening are baked in.
@@ -63,8 +65,9 @@ Details: [Media formats](docs/licensing-media.md), [DNG output](docs/metadata.md
 - Video is not real time. A five-minute 480p clip upscaled 2× with SPAN took about 100 minutes on
   a Radeon RX 9060 XT. Try a short clip first.
 - Video is upscaled one frame at a time, so fine detail can flicker.
-- The default format, Automatic, writes HEVC on a Mac for SDR MP4 and AV1 otherwise. Some older
-  players cannot open AV1; choose VP9, or H.264 through the Mac or your FFmpeg.
+- The default format, Automatic, writes HEVC on macOS and supported Windows PCs for SDR MP4
+  and AV1 otherwise. Some older players cannot open AV1; choose VP9, or H.264 through the
+  system codecs (macOS and Windows) or your FFmpeg.
 - Slow motion is saved without sound.
 - Stabilise crops 3, 5 or 8 % off each edge. It does not remove rolling-shutter wobble.
 - Film grain makes a video file several times larger.
