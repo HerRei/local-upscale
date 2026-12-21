@@ -8919,7 +8919,7 @@ label.setting-label {
   bottom: calc(max(16px, var(--notice-room, 0px)) + 42px);
 }
 .canvas-well:has(.video-hud):has(.comparison-view-pill) > .hold-m-hint {
-  bottom: calc(max(14px, var(--notice-room, 0px)) + 86px);
+  bottom: calc(var(--video-hud-room, calc(max(14px, var(--notice-room, 0px)) + 44px)) + 42px);
 }
 .comparison-view-pill {
   position: absolute;
@@ -8939,7 +8939,7 @@ label.setting-label {
   min-height: 24px;
 }
 .canvas-well:has(.video-hud) .comparison-view-pill {
-  bottom: calc(max(14px, var(--notice-room, 0px)) + 44px);
+  bottom: var(--video-hud-room, calc(max(14px, var(--notice-room, 0px)) + 44px));
 }
 .canvas-well .patch-layer .hold-m-hint {
   left: auto;
