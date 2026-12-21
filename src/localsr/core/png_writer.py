@@ -239,26 +239,30 @@ class _LibdeflateHandle:
 def _load_libdeflate() -> ctypes.CDLL | None:
     """Locate libdeflate if bundled or installed on the host, binding its zlib C API."""
     candidates: list[str] = []
-    bundle = getattr(sys, "_MEIPASS", None) if getattr(sys, "frozen", False) else None
+    frozen = bool(getattr(sys, "frozen", False))
+    bundle = getattr(sys, "_MEIPASS", None) if frozen else None
     if bundle:
         suffix = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so*")
         candidates.extend(sorted(glob.glob(os.path.join(bundle, f"*deflate*{suffix}"))))
-    if sys.platform == "darwin":
-        candidates.extend(
-            [
-                "/opt/homebrew/lib/libdeflate.0.dylib",
-                "/usr/local/lib/libdeflate.0.dylib",
-                "libdeflate.0.dylib",
-                "libdeflate.dylib",
-            ]
-        )
-    elif sys.platform == "win32":
-        candidates.extend(["libdeflate.dll", "deflate.dll"])
-    else:
-        candidates.extend(["libdeflate.so.0", "libdeflate.so"])
-    found = ctypes.util.find_library("deflate")
-    if found:
-        candidates.append(found)
+    if not frozen:
+        # Development runs only: a packaged app never loads a host library (an unrelated
+        # libdeflate in a user-writable folder or on the DLL search path is not ours).
+        if sys.platform == "darwin":
+            candidates.extend(
+                [
+                    "/opt/homebrew/lib/libdeflate.0.dylib",
+                    "/usr/local/lib/libdeflate.0.dylib",
+                    "libdeflate.0.dylib",
+                    "libdeflate.dylib",
+                ]
+            )
+        elif sys.platform == "win32":
+            candidates.extend(["libdeflate.dll", "deflate.dll"])
+        else:
+            candidates.extend(["libdeflate.so.0", "libdeflate.so"])
+        found = ctypes.util.find_library("deflate")
+        if found:
+            candidates.append(found)
 
     seen: set[str] = set()
     for path in candidates:

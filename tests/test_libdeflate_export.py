@@ -106,3 +106,23 @@ def test_write_tiff_strips_libdeflate_matches_zlib_ng_pixels_bit_identically(
     if dtype is np.uint8:
         with Image.open(io.BytesIO(buf_ld.getvalue())) as pil_img:
             assert np.array_equal(np.asarray(pil_img), arr)
+
+
+def test_packaged_app_never_loads_a_host_libdeflate(monkeypatch, tmp_path):
+    """A frozen build only looks inside its own bundle, never Homebrew or the DLL search path."""
+    import ctypes
+    import sys
+
+    from localsr.core import png_writer
+
+    tried: list[str] = []
+
+    def refuse(path, *args, **kwargs):
+        tried.append(path)
+        raise OSError("not loadable")
+
+    monkeypatch.setattr(ctypes, "CDLL", refuse)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert png_writer._load_libdeflate() is None
+    assert all(path.startswith(str(tmp_path)) for path in tried), tried
