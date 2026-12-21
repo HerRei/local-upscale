@@ -5,6 +5,8 @@ This excludes PySide6, which the desktop app does not use. The resulting engine 
 private subprocess resource, not a second user-facing application.
 """
 
+import hashlib
+import json
 import os
 import sys
 from importlib import metadata
@@ -104,6 +106,17 @@ if flashvsr_aot_dir and "+cu132" in metadata.version("torch"):
         manifest = cubin.with_suffix(".json")
         if not manifest.is_file():
             raise RuntimeError(f"Missing FlashVSR AOT manifest for {cubin}")
+        binary = cubin.read_bytes()
+        kernel_info = json.loads(manifest.read_text(encoding="utf-8"))
+        # ELF EM_CUDA (190) is GPU application code, not a host compiler or
+        # runtime executable renamed with a cubin suffix.
+        if (
+            binary[:6] != b"\x7fELF\x02\x01"
+            or int.from_bytes(binary[18:20], "little") != 190
+            or kernel_info.get("abi") != 1
+            or kernel_info.get("sha256") != hashlib.sha256(binary).hexdigest()
+        ):
+            raise RuntimeError(f"Invalid FlashVSR AOT application kernel: {cubin}")
         datas += [
             (str(path), "localsr/video_models/flashvsr/torch_flashvsr/aot")
             for path in (cubin, manifest)
