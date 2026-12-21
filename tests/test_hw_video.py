@@ -214,28 +214,45 @@ def test_bounded_overlap_runs_producer_and_fake_encoder_concurrently():
     in_flight_max = 0
     in_flight = 0
     lock = threading.Lock()
+    consumer_busy_with_0 = threading.Event()
+    item0_consumer_done = threading.Event()
+    item3_produced = threading.Event()
+    producer_overlapped_with_0 = False
+    consumer_saw_producer_ahead = False
 
     def slow_producer():
-        nonlocal in_flight, in_flight_max
+        nonlocal in_flight, in_flight_max, producer_overlapped_with_0
         for idx in range(6):
-            time.sleep(0.03)
+            if idx == 1:
+                producer_overlapped_with_0 = (
+                    consumer_busy_with_0.wait(timeout=5.0) and not item0_consumer_done.is_set()
+                )
             with lock:
                 in_flight += 1
                 in_flight_max = max(in_flight_max, in_flight)
-            produced.append(idx)
+                produced.append(idx)
+            if idx == 3:
+                item3_produced.set()
             yield idx
 
-    t0 = time.perf_counter()
     for item in overlap_iterator(slow_producer(), max_items=2):
         with lock:
             in_flight -= 1
-        time.sleep(0.03)  # fake encoder work
+        if item == 0:
+            consumer_busy_with_0.set()
+            consumer_saw_producer_ahead = item3_produced.wait(timeout=5.0)
+            # While the encoder still holds item 0, the max_items=2 queue holds 1 and 2
+            # and blocks the producer on item 3, so item 4 cannot be produced yet.
+            with lock:
+                assert 4 not in produced
+            item0_consumer_done.set()
         consumed.append(item)
-    elapsed = time.perf_counter() - t0
 
     assert consumed == [0, 1, 2, 3, 4, 5]
-    # Serial would be 6 * (0.03 + 0.03) = 0.36s; overlapped is ~7 * 0.03 = 0.21s.
-    assert elapsed < 0.31, f"expected producer/encoder overlap, took {elapsed:.3f}s"
+    assert producer_overlapped_with_0, "expected producer to run while encoder held item 0"
+    assert consumer_saw_producer_ahead, (
+        "expected producer to advance ahead while fake encoder was busy with item 0"
+    )
     # Bounded queue never holds more than max_items + 1 active item.
     assert in_flight_max <= 3
 
