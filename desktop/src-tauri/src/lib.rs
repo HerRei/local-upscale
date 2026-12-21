@@ -57,6 +57,7 @@ mod model_speeds;
 mod model_storage;
 mod name_pattern;
 mod native_menu;
+mod native_strings;
 mod output_names;
 mod patch_preview;
 mod paths;
@@ -453,13 +454,7 @@ fn build_application(
         gpu_notice::warm_engine_recommendation(&state.paths.next_root, move || {
             state::emit_state_changed(&detecting_app)
         });
-        app.asset_protocol_scope()
-            .allow_directory(&state.paths.preview_root, false)
-            .map_err(|error| {
-                crate::error::AppError::Config(format!(
-                    "could not authorize the preview cache: {error}"
-                ))
-            })?;
+        authorize_asset_caches(&app.asset_protocol_scope(), &state.paths)?;
         if !smoke_test {
             show_startup_notices(app.handle(), &state);
         }
@@ -574,6 +569,7 @@ fn build_application(
                 commands::trash_all_results,
                 commands::save_settings,
                 commands::set_preference,
+                commands::set_native_strings,
                 system_accent::system_accent,
                 commands::set_run_low_priority,
                 commands::set_privacy_choice,
@@ -585,6 +581,7 @@ fn build_application(
                 commands::remove_queued,
                 commands::open_edit_link,
                 commands::start_edit,
+                commands::preview_edit_memory,
                 commands::choose_edit_references,
                 commands::add_edit_references,
                 commands::remove_edit_references,
@@ -603,6 +600,7 @@ fn build_application(
                 commands::cancel_video_comparison,
                 commands::request_image_comparison,
                 commands::request_compare,
+                commands::set_compare_menu_mode,
                 commands::request_compare_regions,
                 commands::clear_compare_regions,
                 commands::request_preview_regions,
@@ -757,6 +755,29 @@ fn report_second_copy(app: &tauri::AppHandle, other: &Path) {
         },
     );
     focus_main_window(app);
+}
+
+pub(crate) fn authorize_asset_caches(
+    scope: &tauri::scope::fs::Scope,
+    paths: &paths::AppPaths,
+) -> error::AppResult<()> {
+    scope
+        .allow_directory(&paths.preview_root, false)
+        .map_err(|error| {
+            crate::error::AppError::Config(format!(
+                "could not authorize the preview cache: {error}"
+            ))
+        })?;
+    // The optional sequence cache may not exist yet, or may be unavailable. Authorize it
+    // when a proxy is requested as well, so neither condition prevents app startup.
+    if paths.sequence_proxies_root.exists() {
+        if let Err(error) =
+            sequence_proxy::authorize_cache_directory(scope, &paths.sequence_proxies_root)
+        {
+            eprintln!("LocalSR could not authorize the sequence proxy cache: {error}");
+        }
+    }
+    Ok(())
 }
 
 fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy) -> ParsedLaunch {
@@ -1035,42 +1056,74 @@ fn resolve_quit(app: tauri::AppHandle, state: Arc<AppState>, failures: u64, dead
     }
 }
 
+fn quit_prompt_copy(
+    saving: bool,
+    strings: &crate::native_strings::NativeStrings,
+) -> (String, String, String, String, String) {
+    let title = strings
+        .get(
+            "native.dialog.quitTitle",
+            "Quit before the run is finished?",
+        )
+        .to_owned();
+    let (message, keep) = if saving {
+        (
+            strings
+                .get(
+                    "native.dialog.quitSavingMessage",
+                    "A photo is still being saved. Quitting now may lose this result.",
+                )
+                .to_owned(),
+            strings
+                .get("native.dialog.keepSaving", "Keep saving")
+                .to_owned(),
+        )
+    } else {
+        (
+            strings
+                .get(
+                    "native.dialog.quitRunningMessage",
+                    "Quitting stops the unfinished work. Finished files are kept.",
+                )
+                .to_owned(),
+            strings
+                .get("native.dialog.keepRunning", "Keep running")
+                .to_owned(),
+        )
+    };
+    let quit = strings
+        .get("native.dialog.quitAnyway", "Quit anyway")
+        .to_owned();
+    let cancel = strings.get("statusBar.action.cancel", "Cancel").to_owned();
+    (title, message, keep, quit, cancel)
+}
+
 fn prompt_for_quit(app: tauri::AppHandle, state: Arc<AppState>, saving: bool) {
     use tauri_plugin_dialog::{
         DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
     };
 
-    let (message, keep) = if saving {
-        (
-            "A photo is still being saved. Quitting now may lose this result.",
-            "Keep saving",
-        )
-    } else {
-        (
-            "Quitting stops the unfinished work. Finished files are kept.",
-            "Keep running",
-        )
-    };
-    let quit = "Quit anyway";
+    let strings = state.native_strings_snapshot();
+    let (title, message, keep, quit, cancel) = quit_prompt_copy(saving, &strings);
     // The first native button is the default. Closing the dialog also keeps the app open.
     let prompt_app = app.clone();
     let _ = app.run_on_main_thread(move || {
         let mut dialog = prompt_app
             .dialog()
             .message(message)
-            .title("Quit before the run is finished?")
+            .title(title)
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::YesNoCancelCustom(
-                keep.into(),
-                quit.into(),
-                "Cancel".into(),
+                keep,
+                quit.clone(),
+                cancel,
             ));
         if let Some(window) = prompt_app.get_webview_window("main") {
             let _ = window.show();
             dialog = dialog.parent(&window);
         }
         dialog.show_with_result(move |answer| {
-            let intent = if answer == MessageDialogResult::Custom(quit.into()) {
+            let intent = if answer == MessageDialogResult::Custom(quit) {
                 ExitIntent::Quit
             } else {
                 ExitIntent::KeepRunning
@@ -1314,5 +1367,36 @@ mod tests {
         assert_eq!(smoke_terminal_exit_code("unavailable"), None);
         assert_eq!(smoke_terminal_exit_code("ready"), Some(0));
         assert_eq!(smoke_terminal_exit_code("failed"), Some(1));
+    }
+
+    #[test]
+    fn quit_prompt_copy_uses_localized_native_strings_with_english_fallback() {
+        let default_copy =
+            quit_prompt_copy(false, &crate::native_strings::NativeStrings::default());
+        assert_eq!(default_copy.0, "Quit before the run is finished?");
+        assert_eq!(
+            default_copy.1,
+            "Quitting stops the unfinished work. Finished files are kept."
+        );
+        assert_eq!(default_copy.2, "Keep running");
+        assert_eq!(default_copy.3, "Quit anyway");
+        assert_eq!(default_copy.4, "Cancel");
+
+        let de = crate::native_strings::NativeStrings::from_pairs(&[
+            ("native.dialog.quitTitle", "Vor dem Abschluss beenden?"),
+            (
+                "native.dialog.quitSavingMessage",
+                "Ein Foto wird noch gespeichert.",
+            ),
+            ("native.dialog.keepSaving", "Weiter speichern"),
+            ("native.dialog.quitAnyway", "Trotzdem beenden"),
+            ("statusBar.action.cancel", "Abbrechen"),
+        ]);
+        let saving_copy = quit_prompt_copy(true, &de);
+        assert_eq!(saving_copy.0, "Vor dem Abschluss beenden?");
+        assert_eq!(saving_copy.1, "Ein Foto wird noch gespeichert.");
+        assert_eq!(saving_copy.2, "Weiter speichern");
+        assert_eq!(saving_copy.3, "Trotzdem beenden");
+        assert_eq!(saving_copy.4, "Abbrechen");
     }
 }

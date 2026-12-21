@@ -11,6 +11,7 @@
    * keep PreviewPane's viewport and the same side descriptions.
    */
   import { clipUnderCrop, cropStyle, regionHasAlpha } from './lib/compareRegions';
+  import { formatNumber, t, type Translator } from './lib/i18n';
   import type { ComparisonSide } from './lib/results';
   import CornerLabels from './CornerLabels.svelte';
   import SplitHandle from './SplitHandle.svelte';
@@ -25,7 +26,7 @@
   export let showing: ComparisonSide;
   /** A saved result under the divider; undefined when the reference is the Original. */
   export let reference: ComparisonSide | undefined = undefined;
-  export let showingAlt = 'Result';
+  export let showingAlt = '';
   export let divider: { x: number; top: number; bottom: number; handleY: number; percent: number };
   export let dividerDown: (event: PointerEvent) => void;
   export let dividerMove: (event: PointerEvent) => void;
@@ -34,12 +35,15 @@
   /** A crop image that did not load: the pane asks for it again (#230). */
   export let cropFailed: () => void = () => {};
 
-  $: referenceLabel = reference?.label ?? 'Original';
-  $: showingLabel = showing.label || 'Result';
+  $: originalWord = $t('modelExample.original');
+  $: resultWord = $t('modelExample.resultFallback');
+  $: resolvedShowingAlt = showingAlt || resultWord;
+  $: referenceLabel = reference?.label ?? originalWord;
+  $: showingLabel = showing.label || resultWord;
   $: chip = peeking
     ? view === 'enhanced' && !reference
       ? showingLabel
-      : 'Original'
+      : originalWord
     : split && view === 'original'
       ? referenceLabel
       : '';
@@ -70,10 +74,13 @@
   }
   $: sideLabels = split && view === 'split' && !peeking && Boolean(showing.label);
 
-  function placeholder(side: ComparisonSide): string {
+  function placeholder(side: ComparisonSide, tr: Translator): string {
     return side.state === 'error'
-      ? `${side.label}: ${side.error || 'the preview could not be decoded'}. The saved file is unchanged.`
-      : `Loading ${side.label}…`;
+      ? tr('viewer.split.sideError', {
+          label: side.label,
+          error: side.error || tr('viewer.split.previewDecodeError'),
+        })
+      : tr('viewer.split.loadingSide', { label: side.label });
   }
 </script>
 
@@ -85,7 +92,7 @@
         class="reference-image"
         style={referenceImageClip}
         src={reference.src}
-        alt={`Reference: ${reference.label}`}
+        alt={$t('viewer.split.referenceAlt', { label: reference.label })}
         decoding="async"
         draggable="false"
       />
@@ -107,7 +114,7 @@
       {/if}
     {:else}
       <div class="side-placeholder" class:failed={reference.state === 'error'} role="status">
-        <span>{placeholder(reference)}</span>
+        <span>{placeholder(reference, $t)}</span>
       </div>
     {/if}
   {/if}
@@ -116,7 +123,7 @@
       class="result-image"
       style={showingImageClip}
       src={showing.src}
-      alt={showingAlt}
+      alt={resolvedShowingAlt}
       decoding="async"
       draggable="false"
     />
@@ -143,7 +150,7 @@
       style={`clip-path: inset(0 0 0 ${resultClip}%)`}
       role="status"
     >
-      <span>{placeholder(showing)}</span>
+      <span>{placeholder(showing, $t)}</span>
     </div>
   {/if}
 </div>
@@ -155,8 +162,13 @@
     handleY={divider.handleY}
     percent={divider.percent}
     hidden={view !== 'split' || peeking}
-    ariaLabel="Before and after comparison"
-    ariaValuetext={`${divider.percent}% ${referenceLabel}, ${100 - divider.percent}% ${showingLabel}`}
+    ariaLabel={$t('viewer.split.dividerAria')}
+    ariaValuetext={$t('viewer.split.dividerValueText', {
+      leftPercent: formatNumber(divider.percent, { useGrouping: false }),
+      leftLabel: referenceLabel,
+      rightPercent: formatNumber(100 - divider.percent, { useGrouping: false }),
+      rightLabel: showingLabel,
+    })}
     onPointerDown={dividerDown}
     onPointerMove={dividerMove}
     onPointerUp={dividerUp}

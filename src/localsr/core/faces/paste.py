@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 
 import numpy as np
@@ -27,6 +28,7 @@ class PasteOptions:
     tone_sigma: float = 20.0
 
 
+@functools.lru_cache(maxsize=8)
 def oval_mask(options: PasteOptions, *, size: int = SIZE) -> np.ndarray:
     """The feathered face oval in crop pixels, values 0..1, shape (size, size)."""
     import cv2
@@ -37,7 +39,9 @@ def oval_mask(options: PasteOptions, *, size: int = SIZE) -> np.ndarray:
     ax, ay = options.oval_axes[0] * scale, options.oval_axes[1] * scale
     inside = ((xx + 0.5 - cx) / ax) ** 2 + ((yy + 0.5 - cy) / ay) ** 2 <= 1.0
     sigma = max(0.5, options.feather * scale / 2.0)
-    return np.clip(cv2.GaussianBlur(inside.astype(np.float32), (0, 0), sigma), 0.0, 1.0)
+    mask = np.clip(cv2.GaussianBlur(inside.astype(np.float32), (0, 0), sigma), 0.0, 1.0)
+    mask.setflags(write=False)
+    return mask
 
 
 # Mean difference between the colour channels of a crop (0..1) under which it counts as grey.

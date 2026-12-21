@@ -1,18 +1,30 @@
 import { formatBytes } from './format';
 import { strengthLabel } from './fixRows';
+import { formatNumber, translate, type Translator } from './i18n';
+import { stepLabel as catalogStepLabel } from './modelCopy';
 import { timeText } from './timeText';
 import { STEPS } from './steps';
 import type { AutopilotAlternative, AutopilotExplainItem, AutopilotPlan } from './types';
 
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1).replaceAll('_', ' ') : '');
-const duration = (seconds: number) => timeText(seconds).text;
-const label = (element: string) => {
+const duration = (seconds: number, tr: Translator) => timeText(seconds, undefined, tr).text;
+const label = (element: string, tr: Translator) => {
   const key = element.split(':').pop() ?? element;
-  if (key === 'deflicker') return 'De-flicker';
-  return STEPS.find((step) => step.id === key || step.fix_kind === key)?.label ?? cap(key);
+  if (key === 'deflicker') return tr('modelCatalog.step.deflicker');
+  const step = STEPS.find((entry) => entry.id === key || entry.fix_kind === key);
+  if (step) return catalogStepLabel(step.id, tr) || step.label;
+  if (key === 'content') return tr('enhance.panel.content.label');
+  if (key === 'size' || key === 'output_scale') return tr('modelLibrary.kv.size');
+  if (key === 'upscaler') return tr('enhance.panel.upscalerSlot');
+  return cap(key);
 };
 
-export function explainPlan(plan: AutopilotPlan, modelName: (id: string) => string) {
+export function explainPlan(
+  plan: AutopilotPlan,
+  modelName: (id: string) => string,
+  tr: Translator = translate,
+) {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   let rejectedCount = 0;
   return (plan.explain ?? []).flatMap((item: AutopilotExplainItem) => {
     if (item.action === 'keep' && item.because.every((reason) => reason.code === 'kept_setting'))
@@ -32,101 +44,163 @@ export function explainPlan(plan: AutopilotPlan, modelName: (id: string) => stri
     );
     if (seen)
       sentences.push(
-        `${cap(String(seen.kind))}: ${seen.sure ? 'it looks like' : 'most likely'} a ${String(seen.kind)}.`,
+        tr(seen.sure ? 'suggestions.explain.seenKindSure' : 'suggestions.explain.seenKindLikely', {
+          kind: cap(String(seen.kind)),
+          rawKind: String(seen.kind),
+        }),
       );
     if (size) {
       const scale = plan.change?.output_scale ?? Number(item.chosen);
       if (size.reason === 'small' && size.width && size.height && scale > 0)
-        sentences.push(`${scale}×: the photo is small, ${size.width} × ${size.height}.`);
+        sentences.push(
+          tr('suggestions.explain.sizeSmall', {
+            scale: fmtInt(scale),
+            width: fmtInt(Number(size.width)),
+            height: fmtInt(Number(size.height)),
+          }),
+        );
       else if (String(size.reason).startsWith('already_upscaled'))
-        sentences.push('Same size: this file looks enlarged already.');
+        sentences.push(tr('suggestions.explain.sizeAlreadyUpscaled'));
       else if (size.reason === 'high_res' && size.megapixels)
-        sentences.push(`Same size: ${size.megapixels} MP is already large.`);
+        sentences.push(tr('suggestions.explain.sizeHighRes', { mp: String(size.megapixels) }));
     }
-    if (reason('target_size_set')) sentences.push('Kept: you set the size.');
+    if (reason('target_size_set')) sentences.push(tr('suggestions.explain.targetSizeKept'));
     if (reason('kept_setting') && item.element === 'content' && item.chosen)
-      sentences.push(`${cap(item.chosen)}: kept as you set it.`);
+      sentences.push(tr('suggestions.explain.contentKept', { content: cap(item.chosen) }));
     if (reason('same_size') && item.element === 'upscaler')
-      sentences.push('Left off: Same size needs no upscaler.');
+      sentences.push(tr('suggestions.explain.sameSizeNoUpscaler'));
     if (item.element === 'upscaler' && name) {
-      if (reason('pinned')) sentences.push(`${name}: you chose it for ${cap(plan.quality)}.`);
+      if (reason('pinned'))
+        sentences.push(tr('suggestions.explain.pinned', { name, quality: cap(plan.quality) }));
       else if (reason('quality_rank') && reason('fits'))
         sentences.push(
-          `${name}: the best ${content ? `${content} ` : ''}model at ${cap(plan.quality)} that runs well here.`,
+          tr('suggestions.explain.bestModel', {
+            name,
+            content: content ? `${content} ` : '',
+            quality: cap(plan.quality),
+          }),
         );
       else if (reason('content_fit'))
-        sentences.push(`${name}: made for ${String(reason('content_fit')?.content ?? content)}.`);
+        sentences.push(
+          tr('suggestions.explain.madeFor', {
+            name,
+            content: String(reason('content_fit')?.content ?? content),
+          }),
+        );
     }
     if (item.element.startsWith('fix:')) {
       const level = String(found?.level ?? '');
       const defect = String(found?.defect ?? item.element.split(':')[1]);
       if (item.action === 'skip') {
         if (reason('chance'))
-          sentences.push(`Left off: ${level} ${defect}, and a fix was not likely enough to help.`);
+          sentences.push(tr('suggestions.explain.skip.chance', { level, defect }));
         else if (reason('time') || reason('quick_time_gate')) {
           const seconds = Number((reason('time') ?? reason('quick_time_gate'))?.seconds);
           sentences.push(
-            `Left off at Quick: ${seconds > 0 ? `it would add ${duration(seconds)}. ` : ''}Best would use it.`,
+            seconds > 0
+              ? tr('suggestions.explain.skip.quickTimeWithDuration', {
+                  duration: duration(seconds, tr),
+                })
+              : tr('suggestions.explain.skip.quickTime'),
           );
         } else if (reason('not_measured'))
-          sentences.push('Left off: no fix has been tested for this yet.');
-        else if (reason('one_fix_only'))
+          sentences.push(tr('suggestions.explain.skip.notMeasured'));
+        else if (reason('one_fix_only')) {
+          const otherArg = reason('one_fix_only')?.other;
           sentences.push(
-            `Left off: one fix at a time, and ${label(String(reason('one_fix_only')?.other ?? 'another fix'))} helps more here.`,
+            tr('suggestions.explain.skip.oneFixOnly', {
+              other: otherArg ? label(String(otherArg), tr) : tr('suggestions.explain.anotherFix'),
+            }),
           );
-        else if (reason('film_grain_kept'))
-          sentences.push('Left off: this is film grain, and it is kept.');
+        } else if (reason('film_grain_kept'))
+          sentences.push(tr('suggestions.explain.skip.filmGrainKept'));
       } else if (found && name) {
         const at =
           strength && typeof strength.strength === 'number'
-            ? ` at ${strengthLabel(strength.strength)}`
+            ? tr('suggestions.explain.fixAtStrength', {
+                strength: strengthLabel(strength.strength, tr),
+              })
             : '';
         const places =
           found.places != null && found.of != null
-            ? ` in ${found.places} of ${found.of} places`
+            ? tr('suggestions.explain.fixPlaces', {
+                places: fmtInt(Number(found.places)),
+                total: fmtInt(Number(found.of)),
+              })
             : '';
-        sentences.push(`${name}${at}: ${level} ${defect}${places}.`);
+        sentences.push(tr('suggestions.explain.fixFound', { name, at, level, defect, places }));
       }
       const helped = reason('helped');
       if (helped && Number(helped.count) > 0) {
         const count = Number(helped.count);
         sentences.push(
           count < 20
-            ? `It helped in ${Number(helped.helped_count ?? Math.round(Number(helped.chance) * count))} of ${count} test photos like this.`
-            : `It helped in ${Math.round(Number(helped.chance) * 100)} % of test photos like this.`,
+            ? tr('suggestions.explain.helpedCount', {
+                helped: fmtInt(
+                  Number(helped.helped_count ?? Math.round(Number(helped.chance) * count)),
+                ),
+                total: fmtInt(count),
+              })
+            : tr('suggestions.explain.helpedPercent', {
+                percent: fmtInt(Math.round(Number(helped.chance) * 100)),
+              }),
         );
       }
     }
     const faces = reason('faces_seen');
-    if (faces && !reason('faces_sharp') && Number(faces.count) > 0)
-      sentences.push(
-        `${strength && typeof strength.strength === 'number' ? strengthLabel(strength.strength) + ': ' : ''}${Number(faces.count) === 1 ? '1 face' : `${faces.count} faces`}${faces.min_face_px ? `, ${Number(faces.count) === 1 ? '' : 'the smallest '}${faces.min_face_px} px` : ''}.`,
-      );
+    if (faces && !reason('faces_sharp') && Number(faces.count) > 0) {
+      const count = Number(faces.count);
+      const prefix =
+        strength && typeof strength.strength === 'number'
+          ? `${strengthLabel(strength.strength, tr)}: `
+          : '';
+      const faceWords = tr('suggestions.explain.facesCount', { count });
+      if (faces.min_face_px) {
+        sentences.push(
+          tr(
+            count === 1
+              ? 'suggestions.explain.facesDetailSingle'
+              : 'suggestions.explain.facesDetailMulti',
+            {
+              prefix,
+              faces: faceWords,
+              px: fmtInt(Number(faces.min_face_px)),
+            },
+          ),
+        );
+      } else {
+        sentences.push(tr('suggestions.explain.facesDetailPlain', { prefix, faces: faceWords }));
+      }
+    }
     if (reason('faces_sharp'))
       sentences.push(
-        `Left off: ${Number(reason('faces_sharp')?.count) === 1 ? 'the one face is' : 'the faces are'} large and sharp.`,
+        tr('suggestions.explain.facesSharp', {
+          count: Number(reason('faces_sharp')?.count ?? 2),
+        }),
       );
-    if (reason('lowlight_seen')) sentences.push('Low light was found.');
-    if (reason('text_seen')) sentences.push('Text was found.');
+    if (reason('lowlight_seen')) sentences.push(tr('suggestions.explain.lowlightFound'));
+    if (reason('text_seen')) sentences.push(tr('suggestions.explain.textFound'));
     if (item.element === 'step:sharpen' && found)
-      sentences.push('Softness or mild blur was found.');
-    if (reason('scan_seen')) sentences.push('Interlaced scan was found.');
-    if (reason('shake_seen')) sentences.push('Camera shake was found.');
-    if (reason('flicker_seen')) sentences.push('Flicker was found.');
+      sentences.push(tr('suggestions.explain.softnessFound'));
+    if (reason('scan_seen')) sentences.push(tr('suggestions.explain.interlacedFound'));
+    if (reason('shake_seen')) sentences.push(tr('suggestions.explain.cameraShakeFound'));
+    if (reason('flicker_seen')) sentences.push(tr('suggestions.explain.flickerFound'));
     if (item.action === 'skip' && reason('same_size') && item.element.startsWith('step:'))
-      sentences.push('Left off: this step needs enlargement.');
+      sentences.push(tr('suggestions.explain.skip.sameSize'));
     if (item.action === 'skip' && reason('media_kind'))
-      sentences.push('Left off: this step is not available for this media.');
+      sentences.push(tr('suggestions.explain.skip.mediaKind'));
     if (item.action === 'skip' && reason('bit_depth'))
-      sentences.push('Left off: this output bit depth cannot use de-flicker.');
+      sentences.push(tr('suggestions.explain.skip.bitDepth'));
     if (item.action === 'skip' && reason('no_model'))
-      sentences.push('Left off: its model is not downloaded.');
+      sentences.push(tr('suggestions.explain.skip.noModel'));
     if (item.action === 'skip' && reason('faithful_upscaler'))
-      sentences.push('Left off: this upscaler already keeps text faithful.');
+      sentences.push(tr('suggestions.explain.skip.faithfulUpscaler'));
     if (item.action === 'skip' && reason('engine_lacks'))
-      sentences.push('Left off: this version cannot run it.');
+      sentences.push(tr('suggestions.explain.skip.engineLacks'));
     if (item.action === 'set' && item.estimate && item.estimate.seconds > 0)
-      sentences.push(`Adds ${timeText(item.estimate).text}.`);
+      sentences.push(
+        tr('suggestions.explain.addsTime', { time: timeText(item.estimate, undefined, tr).text }),
+      );
     const rejected: string[] = [];
     for (const option of (item.rejected ?? []).slice(0, 2)) {
       if (rejected.length >= 2 || rejectedCount >= 6) break;
@@ -134,54 +208,92 @@ export function explainPlan(plan: AutopilotPlan, modelName: (id: string) => stri
       let text = '';
       switch (option.reason.code) {
         case 'too_heavy':
-          text = `needs ${Number((Number(args.needs_mb) / 1024).toFixed(1))} GB, ${args.shared_memory ? 'this computer' : 'this graphics card'} has ${Number((Number(args.has_mb) / 1024).toFixed(1))} GB`;
+          text = tr(
+            args.shared_memory
+              ? 'suggestions.explain.rejected.tooHeavyComputer'
+              : 'suggestions.explain.rejected.tooHeavyCard',
+            {
+              needs: String(Number((Number(args.needs_mb) / 1024).toFixed(1))),
+              has: String(Number((Number(args.has_mb) / 1024).toFixed(1))),
+            },
+          );
           break;
         case 'slower':
           text =
             args.seconds && args.chosen_seconds
-              ? `${duration(Number(args.seconds))} instead of ${duration(Number(args.chosen_seconds)).replace(/^about /, '')}`
-              : `about ${Number(Number(args.factor).toFixed(1))} times as long`;
+              ? tr('suggestions.explain.rejected.slowerTimes', {
+                  slower: duration(Number(args.seconds), tr),
+                  chosen: duration(Number(args.chosen_seconds), tr).replace(/^about /, ''),
+                })
+              : tr('suggestions.explain.rejected.slowerFactor', {
+                  factor: String(Number(Number(args.factor).toFixed(1))),
+                });
           break;
         case 'lower_quality':
-          text = content ? `less detail on ${content}` : 'less detail';
+          text = content
+            ? tr('suggestions.explain.rejected.lowerQualityContent', { content })
+            : tr('suggestions.explain.rejected.lowerQuality');
           break;
         case 'not_for_content':
-          text = `made for ${Array.isArray(args.content) ? args.content.join(', ') : String(args.content ?? 'other content')}`;
+          text = tr('suggestions.explain.rejected.notForContent', {
+            content: Array.isArray(args.content)
+              ? args.content.join(', ')
+              : String(args.content ?? tr('suggestions.explain.otherContent')),
+          });
           break;
         case 'licence':
-          text = 'its licence needs your OK in the library first';
+          text = tr('suggestions.explain.rejected.licence');
           break;
         case 'not_preset':
-          text = 'it is not one of the preset models';
+          text = tr('suggestions.explain.rejected.notPreset');
           break;
         case 'not_installed':
-          text = `a ${formatBytes(Number(args.bytes))} download`;
+          text = tr('suggestions.explain.rejected.notInstalled', {
+            size: formatBytes(Number(args.bytes)),
+          });
           break;
       }
       if (text) {
-        rejected.push(`Not ${modelName(option.id)}: ${text}.`);
+        rejected.push(
+          tr('suggestions.explain.rejected', { model: modelName(option.id), reason: text }),
+        );
         rejectedCount++;
       }
     }
     if (!sentences.length && !rejected.length) return [];
-    return [{ label: label(item.element), text: sentences.join(' '), rejected }];
+    return [{ label: label(item.element, tr), text: sentences.join(' '), rejected }];
   });
 }
 
 export const keepUnits = (text: string): string =>
   text.replace(/(\d(?:\.\d+)?) (s|min|h)\b/g, '$1\u00a0$2');
 
-export function quickerText(alt: AutopilotAlternative, modelName: (id: string) => string) {
+export function quickerText(
+  alt: AutopilotAlternative,
+  modelName: (id: string) => string,
+  tr: Translator = translate,
+) {
   const rough = alt.estimate.source === 'catalog' || alt.main_estimate.source === 'catalog';
   const time = rough
-    ? `about ${Math.round(alt.main_estimate.seconds / alt.estimate.seconds)} times as fast · rough estimate`
-    : `${timeText(alt.estimate).text} instead of ${timeText(alt.main_estimate).text.replace(/^about /, '')}`;
+    ? tr('suggestions.alt.quickerRough', {
+        factor: formatNumber(Math.round(alt.main_estimate.seconds / alt.estimate.seconds), {
+          useGrouping: false,
+        }),
+      })
+    : tr('suggestions.alt.quickerTimeInsteadOf', {
+        time: timeText(alt.estimate, undefined, tr).text,
+        main: timeText(alt.main_estimate, undefined, tr).text.replace(/^about /, ''),
+      });
   const changes = alt.notes.flatMap((note) => {
     if (note.code === 'upscaler_switch')
       return [
-        `${modelName(String(note.args.model_id))} instead of ${modelName(String(note.args.previous_model_id))}`,
+        tr('suggestions.alt.upscalerSwitch', {
+          model: modelName(String(note.args.model_id)),
+          previous: modelName(String(note.args.previous_model_id)),
+        }),
       ];
-    if (note.code === 'removed_fix') return [`no ${label(String(note.args.fix))} fix`];
+    if (note.code === 'removed_fix')
+      return [tr('suggestions.alt.noFix', { fix: label(String(note.args.fix), tr) })];
     return [];
   });
   return { time, detail: changes.join(' · ') };
@@ -191,15 +303,16 @@ export function moreDetailText(
   alt: AutopilotAlternative,
   modelName: (id: string) => string,
   deviceName?: string,
+  tr: Translator = translate,
 ) {
-  const estimate = timeText(alt.estimate, { form: 'line', modelName, deviceName });
+  const estimate = timeText(alt.estimate, { form: 'line', modelName, deviceName }, tr);
   const modelId = alt.generative?.model_id ?? alt.change.upscaler_model_id ?? '';
   const resolved = modelId ? modelName(modelId) : '';
   const name = resolved && resolved !== 'a model' ? resolved : 'Kandinsky ImageSR';
   return {
     time: `${estimate.text}${estimate.label ? ` · ${estimate.label}` : ''}`,
     title: estimate.title,
-    warning: `${name} redraws fine detail. It is not recovered from the photo.`,
-    useTitle: `Uses ${name} for the upscale. Fine texture will be new, not the photo's own. Undo brings your settings back.`,
+    warning: tr('suggestions.alt.moreDetailWarning', { model: name }),
+    useTitle: tr('suggestions.alt.moreDetailUseTitle', { model: name }),
   };
 }

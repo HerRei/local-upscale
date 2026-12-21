@@ -1,7 +1,8 @@
-"""Measured memory for a temporal job; never an estimated model fit guarantee."""
+"""SeedVR2 memory planning and measured temporal-job memory telemetry."""
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Iterable, Sequence
@@ -17,6 +18,19 @@ GIB = 1024**3
 # Measured 1080p host-RAM footprints from model_catalog.py (SPEC §1).
 _SEEDVR2_3B_Q4_HOST_1080P_BYTES = int(7.1 * GIB)
 _SEEDVR2_7B_HOST_1080P_BYTES = int(11.3 * GIB)
+_TEMPORAL_ENGINE_NAMES = {
+    "seedvr2": "SeedVR2",
+    "flashvsr": "FlashVSR",
+    "kandinsky_vsr": "Kandinsky VSR 2.0",
+}
+
+
+def temporal_engine_name(model_kind: str | None) -> str:
+    """Display name for a temporal video engine's status and OOM messages."""
+    key = str(model_kind or "").strip()
+    if not key:
+        return "The video model"
+    return _TEMPORAL_ENGINE_NAMES.get(key, key)
 
 
 @dataclass(frozen=True)
@@ -26,6 +40,7 @@ class SeedMemoryPlan:
     vae_tile_size: int
     blocks_to_swap: int
     offload_tensors: bool
+    keep_dit_resident: bool = False
 
 
 @dataclass(frozen=True)
@@ -259,17 +274,55 @@ def choose_video_bundle_from_preview(
     return next((p for p in eligible if p.engine_kind == "seedvr2"), eligible[0])
 
 
-def seed_memory_plan(device: str, low_memory: bool) -> SeedMemoryPlan:
-    separate_gpu = device.startswith("cuda")  # Also PyTorch's ROCm device API.
-    shared_gpu = device.startswith("mps") or device == "cpu"
-    low_memory = low_memory and separate_gpu
-    return SeedMemoryPlan(
-        low_memory=low_memory,
-        clip_frames=5 if low_memory or shared_gpu else 9,
-        vae_tile_size=128 if low_memory or shared_gpu else 512,
-        blocks_to_swap=32 if low_memory and separate_gpu else 0,
-        offload_tensors=low_memory and separate_gpu,
-    )
+def seed_memory_plan(
+    device: str,
+    low_memory: bool,
+    *,
+    free_bytes: int = 0,
+    dit_bytes: int = 0,
+    output_size: tuple[int, int] | None = None,
+    total_frames: int = 0,
+) -> SeedMemoryPlan:
+    if not device.startswith("cuda"):  # CUDA is also PyTorch's ROCm device API.
+        return SeedMemoryPlan(False, 5, 128, 0, False)
+
+    if os.environ.get("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "1") == "0":
+        return SeedMemoryPlan(
+            low_memory,
+            5 if low_memory else 9,
+            128 if low_memory else 512,
+            32 if low_memory else 0,
+            low_memory,
+        )
+
+    width, height = output_size or (1280, 720)
+    # Pad like the VAE. L4 residency added 3.2 GiB. T4 round 5 used 5.50 GiB
+    # reserved at 704x576 and 33 frames with phase offload. Include resident
+    # weights separately and leave space for an FP32 VAE retry and allocator slack.
+    pixels = ((width + 15) // 16 * 16) * ((height + 15) // 16 * 16)
+    area = pixels / (1280 * 720)
+    activation_bytes = int((3.5 + 2 * area) * GIB)
+    # At the T4 test size, the allocator reserve grew by 0.118 GiB per
+    # added frame. Round the allowance up to 0.132 GiB at that size.
+    per_frame_bytes = max(1, int(0.30 * area * GIB))
+    keep_resident = dit_bytes > 0 and free_bytes >= dit_bytes + activation_bytes
+    clip_frames = 5
+    if total_frames > 0:
+        if keep_resident:
+            spare = free_bytes - dit_bytes
+            clip_frames += max(0, spare - activation_bytes) // per_frame_bytes
+        clip_frames = 1 + 4 * ((min(clip_frames, total_frames) - 1) // 4)
+
+    # T4 round 7 (3B Q4, 33f): 128 px beat 256 px (+0.10..+0.19 dB, ~1.4% faster, ~1.2 GiB less).
+    swap = not keep_resident and (low_memory or bool(free_bytes))
+    return SeedMemoryPlan(swap, clip_frames, 128, 32 if swap else 0, swap, keep_resident)
+
+
+def seed_mps_peak_estimate(output_size: tuple[int, int], *, mlx: bool) -> int:
+    # Round above the measured 3B Q4 PyTorch 540p and 720p peaks. The MLX
+    # model remains allocated during VAE decode, with +1.86 GIB seen at 540p.
+    pixels = output_size[0] * output_size[1]
+    return int((3.0 + 2.3 * pixels / 1_000_000 + (2.0 if mlx else 0.0)) * GIB)
 
 
 def read_memory(device: str) -> dict:
@@ -325,6 +378,8 @@ class VideoMemoryMonitor:
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.started = time.monotonic()
+        self.requested_low_memory = bool(low_memory)
+        self._plan_from_vram = False
         plan = seed_memory_plan(device, low_memory)
         self.latest = VideoMemoryStatus(
             job_id=job_id,
@@ -355,6 +410,21 @@ class VideoMemoryMonitor:
         with self.lock:
             self.latest.output_width, self.latest.output_height = width, height
             self.latest.clip_frames = clip_frames
+
+    def use_seed_plan(self, plan: SeedMemoryPlan):
+        with self.lock:
+            self._plan_from_vram = self.latest.device.startswith("cuda") and (
+                plan.keep_dit_resident
+                or (
+                    os.environ.get("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "1") != "0"
+                    and (plan.blocks_to_swap > 0 or plan.offload_tensors)
+                )
+            )
+            self.latest.low_memory = plan.low_memory
+            self.latest.clip_frames = plan.clip_frames
+            self.latest.vae_tile_size = plan.vae_tile_size
+            self.latest.blocks_to_swap = plan.blocks_to_swap
+            self.latest.offload_tensors = plan.offload_tensors
 
     def phase(self, stage):
         with self.lock:
@@ -405,22 +475,59 @@ class VideoMemoryMonitor:
                 if info.gpu_sample_available and info.device_total_memory
                 else ""
             )
-            recovery = (
-                "Apple GPU memory management is already active. "
-                if info.device.startswith("mps")
-                else (
-                    "Enable Reduce GPU memory (CPU block/tensor offload and smaller VAE tiles). "
-                    if not info.low_memory and info.device.startswith("cuda")
-                    else "Memory saving is already enabled. "
-                )
-            )
             if self.engine_name != "SeedVR2":
                 # Its memory plan was chosen from the free memory when it loaded.
+                size_detail = (
+                    f"{info.output_width} × {info.output_height}, "
+                    f"windows of {info.clip_frames} frames"
+                    if info.clip_frames
+                    else f"{info.output_width} × {info.output_height}"
+                )
+                return (
+                    f"{self.engine_name} ran out of memory during {stage}: {size_detail}. "
+                    f"{memory}Close other programs that use the GPU. "
+                    "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
+                    "GPU capacity alone does not guarantee that this output fits."
+                )
+            if info.blocks_to_swap and info.offload_tensors:
+                offload = f"CPU block swap ({info.blocks_to_swap} blocks) and tensor offload on"
+            elif info.blocks_to_swap:
+                offload = f"CPU block swap ({info.blocks_to_swap} blocks) on"
+            elif info.offload_tensors:
+                offload = "CPU tensor offload on"
+            else:
+                offload = "CPU block swap and tensor offload off"
+            if info.device.startswith("mps"):
+                recovery = (
+                    "Apple GPU memory management is already active. "
+                    "Close other programs that use the GPU. "
+                )
+            elif info.device.startswith("cuda"):
+                if info.blocks_to_swap or info.offload_tensors:
+                    recovery = (
+                        "CPU block swap and tensor offload were already active. "
+                        "Close other programs that use the GPU. "
+                    )
+                elif self.requested_low_memory or self._plan_from_vram:
+                    recovery = (
+                        "The memory plan was chosen from free GPU memory. "
+                        "Close other programs that use the GPU. "
+                    )
+                else:
+                    tiles_note = " and smaller VAE tiles" if info.vae_tile_size > 128 else ""
+                    recovery = (
+                        f"Enable Reduce GPU memory (CPU block/tensor offload{tiles_note}). "
+                        "Close other programs that use the GPU. "
+                    )
+            else:
                 recovery = "Close other programs that use the GPU. "
             return (
                 f"{self.engine_name} ran out of memory during {stage}: "
-                f"{info.output_width} × {info.output_height}, up to {info.clip_frames} frames/clip. "
-                f"{memory}{recovery}Choose a smaller Output resolution or use tiled HAT-S. "
+                f"{info.output_width} × {info.output_height}, "
+                f"up to {info.clip_frames} frames/clip, "
+                f"{info.vae_tile_size} px VAE tiles, {offload}. "
+                f"{memory}{recovery}"
+                "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
                 "GPU capacity alone does not guarantee that this output fits."
             )
 

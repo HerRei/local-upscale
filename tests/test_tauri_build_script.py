@@ -569,6 +569,9 @@ def test_a_windows_build_with_its_engine_inside_hands_its_uninstaller_what_earli
         *remove("engine\\_internal\\pkg\\sub", "1"),
         *remove("engine\\_internal\\pkg", "1"),
         "${EndIf}",
+        # 0.7.x shipped the engine-chunks release tool next to LocalSR.exe; 0.8.0 does not, so
+        # after an update from 0.7.x the uninstall left it (Windows CI, 0.6.4 -> 0.7.0 -> 0.8.0).
+        *remove("engine-chunks.exe", "0"),
     ]
 
 
@@ -1144,8 +1147,80 @@ def test_appimage_zsync_update_info_is_only_enabled_for_cpu_variant(
 
     workflow = (ROOT / ".github" / "workflows" / "linux-appimages.yml").read_text(encoding="utf-8")
     assert "zsyncmake" in workflow
-    assert "assets/*.AppImage.zsync" in workflow
+    assert 'files+=("$pkg.zsync")' in workflow
     assert 'if [ "${{ matrix.backend }}" = CPU ]' in workflow
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
+def test_repack_embeds_verified_pinned_appimage_runtime_and_rejects_mismatch(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import hashlib  # noqa: PLC0415
+
+    pinned_bytes = _minimal_elf64_runtime()
+    pinned_sha = hashlib.sha256(pinned_bytes).hexdigest()
+    pin_file = tmp_path / "appimage-runtime.json"
+    pin_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "release_tag": "20251108",
+                "commit": "dd6cebedcbddde9c82f89b011e8e1d40b6e43868",
+                "binaries": {
+                    "x86_64": {
+                        "filename": "runtime-x86_64",
+                        "url": "https://example.invalid/runtime-x86_64",
+                        "sha256": pinned_sha,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    local_runtime = tmp_path / "runtime-x86_64"
+    local_runtime.write_bytes(pinned_bytes)
+    monkeypatch.setenv("LOCALSR_APPIMAGE_RUNTIME_PATH", str(local_runtime))
+    resolved = build.ensure_pinned_appimage_runtime("x86_64", pin_path=pin_file)
+    assert resolved == local_runtime
+
+    # Tampered runtime must fail SHA-256 verification.
+    bad_runtime = tmp_path / "bad-runtime"
+    bad_runtime.write_bytes(b"tampered")
+    monkeypatch.setenv("LOCALSR_APPIMAGE_RUNTIME_PATH", str(bad_runtime))
+    with pytest.raises(SystemExit, match="SHA-256 mismatch"):
+        build.ensure_pinned_appimage_runtime("x86_64", pin_path=pin_file)
+
+    # Repacking with runtime_path replaces Tauri's unpinned runtime prefix with the pinned bytes.
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    (appdir / "usr" / "lib" / "LocalSR" / "engine").mkdir(parents=True)
+    _playable_gstreamer(appdir)
+    image = appimage_dir / "LocalSR.AppImage"
+    image.write_bytes(b"UNPINNED-TAURI-RUNTIME" + b"hsqs-old-zstd-payload")
+
+    def fake_run(command, **kwargs):
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", "cpu")
+    monkeypatch.setenv("LOCALSR_UPDATE_KIND", "native")
+
+    build._repack_linux_appimages_with_system_mksquashfs(
+        tmp_path / "bundle", runtime_path=local_runtime
+    )
+    assert build.read_appimage_update_information(image) == build.CPU_APPIMAGE_UPDATE_INFO
+    assert image.read_bytes()[len(pinned_bytes) :] == b"hsqs-gzip-payload"
 
 
 def _simulate_nsis_stack_ops(lines: list[str], regs: dict[str, str], stack: list[str]) -> None:

@@ -241,3 +241,24 @@ describe('the clips of sections', () => {
     expect(clips.a).toHaveLength(1);
   });
 });
+
+describe('W-20: sequence section frame mapping', () => {
+  it('a section on a sequence maps to frame numbers', async () => {
+    const mod = (await import('./videoSection')) as Record<string, unknown>;
+    const sequenceFrameRange = mod.sequenceFrameRange as (
+      range: { start: number; end: number },
+      media: { fps: number; sequence_fps?: number | null; frame_count: number },
+    ) => { start_frame: number; end_frame: number } | null;
+    expect(typeof sequenceFrameRange).toBe('function');
+    // Uses Source rate (sequence_fps) when set, falling back to fps, and clamps to frame_count.
+    expect(
+      sequenceFrameRange({ start: 2, end: 5 }, { fps: 24, sequence_fps: 30, frame_count: 240 }),
+    ).toEqual({ start_frame: 60, end_frame: 150 });
+    expect(
+      sequenceFrameRange({ start: 2, end: 5 }, { fps: 24, sequence_fps: null, frame_count: 240 }),
+    ).toEqual({ start_frame: 48, end_frame: 120 });
+    expect(
+      sequenceFrameRange({ start: 4, end: 9 }, { fps: 24, sequence_fps: 30, frame_count: 200 }),
+    ).toEqual({ start_frame: 120, end_frame: 200 });
+  });
+});

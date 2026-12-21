@@ -1,15 +1,94 @@
 // @vitest-environment jsdom
 
-import { render, screen, within } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import App from './App.svelte';
 import EnhancePanel from './EnhancePanel.svelte';
 import { demoSnapshot } from './lib/demo';
 import type { EnhancePanelActions, EnhancePanelView } from './lib/enhancePanel';
 import { NO_AREAS } from './lib/maskPaint';
 import type { PlanStage } from './lib/plan';
-import type { AppSnapshot, MediaItem, UiSettings } from './lib/types';
+import type { AppSnapshot, EnhanceSettings, MediaItem, UiSettings } from './lib/types';
+
+const scopeApi = vi.hoisted(() => ({
+  enabled: false,
+  bootstrap: vi.fn<() => Promise<AppSnapshot>>(),
+  refreshSnapshot: vi.fn<() => Promise<AppSnapshot>>(),
+  saveSettings: vi.fn<(settings: UiSettings, onlyIfQueueIdle?: boolean) => Promise<void>>(
+    async () => undefined,
+  ),
+  setMediaSettings: vi.fn<(mediaId: string, settings: EnhanceSettings | null) => Promise<void>>(
+    async () => undefined,
+  ),
+  selectMedia: vi.fn<(id: string) => Promise<void>>(async () => undefined),
+  startJobs: vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined),
+}));
+
+vi.mock('./lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/api')>();
+  return {
+    ...actual,
+    isTauri: vi.fn(() => scopeApi.enabled),
+    bootstrap: (...args: Parameters<typeof actual.bootstrap>) =>
+      scopeApi.enabled ? scopeApi.bootstrap(...args) : actual.bootstrap(...args),
+    refreshSnapshot: (...args: Parameters<typeof actual.refreshSnapshot>) =>
+      scopeApi.enabled ? scopeApi.refreshSnapshot(...args) : actual.refreshSnapshot(...args),
+    saveSettings: (...args: Parameters<typeof actual.saveSettings>) =>
+      scopeApi.enabled ? scopeApi.saveSettings(...args) : actual.saveSettings(...args),
+    setMediaSettings: (...args: Parameters<typeof actual.setMediaSettings>) =>
+      scopeApi.enabled ? scopeApi.setMediaSettings(...args) : actual.setMediaSettings(...args),
+    selectMedia: (...args: Parameters<typeof actual.selectMedia>) =>
+      scopeApi.enabled ? scopeApi.selectMedia(...args) : actual.selectMedia(...args),
+    startJobs: (...args: Parameters<typeof actual.startJobs>) =>
+      scopeApi.enabled ? scopeApi.startJobs(...args) : actual.startJobs(...args),
+    listenForWorker: vi.fn(async () => () => {}),
+    listenForStateChange: vi.fn(async () => () => {}),
+    listenForNativeMenu: vi.fn(async () => () => {}),
+    listenForLaunchIntent: vi.fn(async () => () => {}),
+    listenForSecondCopy: vi.fn(async () => () => {}),
+    listenForFileDrops: vi.fn(async () => () => {}),
+    listenForEngineStatus: vi.fn(async () => () => {}),
+    listenForModelMove: vi.fn(async () => () => {}),
+    listenForUpdates: vi.fn(async () => () => {}),
+    takeLaunchIntents: vi.fn(async () => []),
+    listAllMediaResults: vi.fn(async () => []),
+    listAllResults: vi.fn(async () => []),
+    listMediaResults: vi.fn(async () => ({
+      media_id: '',
+      results: [],
+      total_count: 0,
+      completed_count: 0,
+      available_count: 0,
+      default_result_id: null,
+    })),
+    planJob: vi.fn(async () => []),
+    estimateJob: vi.fn(async () => null),
+    estimateEdit: vi.fn(async () => null),
+    systemAccent: vi.fn(async () => null),
+    getCacheSize: vi.fn(async () => 0),
+    getStepStrokes: vi.fn(async () => []),
+    getRepairStrokes: vi.fn(async () => []),
+    getFoundMarks: vi.fn(async () => []),
+    getFoundMask: vi.fn(async () => null),
+    listCrashReports: vi.fn(async () => []),
+    updateStatus: vi.fn(async () => ({
+      state: 'idle',
+      current_version: '0.8.0',
+      checked_at: null,
+      update: null,
+      progress: null,
+      error: '',
+    })),
+    checkForUpdates: vi.fn(async () => null),
+    previewOutputName: vi.fn(async () => ({ name: 'photo_4x.png' })),
+    probePath: vi.fn(async () => undefined),
+    requestThumbnail: vi.fn(async () => undefined),
+    modelSpeeds: vi.fn(async () => ({ speeds: [], runs: [] })),
+    prepareRequest: vi.fn(async () => undefined),
+  };
+});
 
 function photoMedia(): MediaItem {
   return {
@@ -242,6 +321,14 @@ function makeView(
 }
 
 afterEach(() => {
+  scopeApi.enabled = false;
+  scopeApi.bootstrap.mockReset();
+  scopeApi.refreshSnapshot.mockReset();
+  scopeApi.saveSettings.mockClear();
+  scopeApi.setMediaSettings.mockClear();
+  scopeApi.selectMedia.mockClear();
+  scopeApi.startJobs.mockClear();
+  cleanup();
   vi.useRealTimers();
 });
 
@@ -292,6 +379,100 @@ describe('EnhancePanel', () => {
       termsAccepted: {},
     });
     expect(screen.queryByText('Locked while running')).toBeNull();
+  });
+
+  it('a video says Try others on this frame, a photo on this photo (GUI round 2, #7)', () => {
+    const video = makeView({}, { task: 'video', content: 'photo' });
+    const clip: MediaItem = {
+      ...video.view.selectedMedia!,
+      kind: 'video',
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+    };
+    const panel = (view: EnhancePanelView) => ({
+      props: {
+        view,
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    render(EnhancePanel, panel({ ...video.view, selectedMedia: clip }));
+    let upscale = screen.getByRole('region', { name: 'Upscale' });
+    expect(within(upscale).getByRole('button', { name: 'Try others on this frame' })).toBeTruthy();
+    expect(within(upscale).queryByRole('button', { name: /this photo/ })).toBeNull();
+
+    cleanup();
+    render(EnhancePanel, panel(makeView().view));
+    upscale = screen.getByRole('region', { name: 'Upscale' });
+    expect(within(upscale).getByRole('button', { name: 'Try others on this photo' })).toBeTruthy();
+    expect(within(upscale).queryByRole('button', { name: /this frame/ })).toBeNull();
+  });
+
+  it('an unreadable file has no input-to-output size in the Upscale heading (GUI round 2, #26)', () => {
+    const { view } = makeView();
+    const panel = (selectedMedia: MediaItem) => ({
+      props: {
+        view: { ...view, selectedMedia },
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    const heading = () =>
+      screen.getByRole('region', { name: 'Upscale' }).querySelector('.panel-head-value');
+    render(
+      EnhancePanel,
+      panel({
+        ...view.selectedMedia!,
+        probe_status: 'failed',
+        probe_error_code: 'video_as_image',
+        error: 'Could not decode TIFF header.',
+      }),
+    );
+    expect(heading()).toBeNull();
+    cleanup();
+    // A readable photo keeps its sizes.
+    render(EnhancePanel, panel(view.selectedMedia!));
+    expect(heading()?.textContent?.trim()).toBe('1600×1067 → 6400 × 4268');
+  });
+
+  it('Edit is disabled for a video and says why; a photo has no such title (GUI round 2, #8)', () => {
+    const video = makeView({}, { task: 'video', content: 'photo' });
+    const clip: MediaItem = {
+      ...video.view.selectedMedia!,
+      kind: 'video',
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+    };
+    const panel = (view: EnhancePanelView) => ({
+      props: {
+        view,
+        actions: makeActions(),
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    const editRadio = () =>
+      within(screen.getByRole('radiogroup', { name: 'Task' })).getByRole('radio', {
+        name: 'Edit',
+      }) as HTMLButtonElement;
+    render(EnhancePanel, panel({ ...video.view, selectedMedia: clip }));
+    expect(editRadio().disabled).toBe(true);
+    expect(editRadio().title).toBe('Edit is for photos.');
+
+    cleanup();
+    render(EnhancePanel, panel(makeView().view));
+    expect(editRadio().disabled).toBe(false);
+    expect(editRadio().hasAttribute('title')).toBe(false);
   });
 
   it('uses shared ModelPicker at Upscale, keeps "Try others on this photo", and blocks stand-ins by pointer and keyboard', async () => {
@@ -514,7 +695,7 @@ describe('EnhancePanel', () => {
     expect(screen.getByRole('region', { name: 'Motion and timing' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Clean up and detail' })).toBeTruthy();
     // Content is hidden under Video AI even with keeps_steps.
-    expect(screen.queryByLabelText('Content')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Content,/ })).toBeNull();
     // Tuning control appears for vsr_tuning models.
     expect(screen.getByRole('radiogroup', { name: 'Tuning' })).toBeTruthy();
     // Deinterlacer row appears under Scan on an interlaced clip and lists Deint Clean · soon.
@@ -674,5 +855,892 @@ describe('EnhancePanel', () => {
         '1024 px is above the 512 px LocalSR recommends here. The edit may be very slow or run out of memory.',
       ),
     ).toBeTruthy();
+  });
+
+  it('Upscale the result stores then_upscale and its size', async () => {
+    const user = userEvent.setup();
+    const { view } = makeView(
+      {},
+      { task: 'edit', edit_model_id: 'flux2_klein_4b_q4_0', then_upscale: false, then_scale: 2 },
+    );
+    const actions = makeActions();
+    const { rerender } = render(EnhancePanel, {
+      props: {
+        view,
+        actions,
+        editPrompt: 'Remove the cable on the left',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+
+    const promptSection = screen.getByRole('region', { name: 'Edit prompt' });
+    expect(within(promptSection).getByText('After')).toBeTruthy();
+    await user.click(within(promptSection).getByRole('button', { name: 'About After' }));
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      'Upscales each edited photo straight after its edit, with the Upscale & restore settings and the size chosen here. The edit is saved too.',
+    );
+
+    const tick = within(promptSection).getByRole('checkbox', {
+      name: 'Upscale the result',
+    }) as HTMLInputElement;
+    const scale = within(promptSection).getByRole('combobox', {
+      name: 'Upscale size after edit',
+    }) as HTMLSelectElement;
+    expect(tick.checked).toBe(false);
+    expect(scale.value).toBe('2');
+    expect(Array.from(scale.options).map((o) => o.textContent)).toEqual(['2×', '3×', '4×']);
+
+    await user.click(tick);
+    expect(actions.updateSettings).toHaveBeenLastCalledWith({
+      then_upscale: true,
+      then_scale: 2,
+    });
+
+    await rerender({
+      view: { ...view, settings: { ...view.settings, then_upscale: true, then_scale: 2 } },
+      actions,
+      editPrompt: 'Remove the cable on the left',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    });
+
+    await user.selectOptions(scale, '3');
+    expect(actions.updateSettings).toHaveBeenLastCalledWith({ then_scale: 3 });
+
+    await rerender({
+      view: { ...view, settings: { ...view.settings, then_upscale: true, then_scale: 3 } },
+      actions,
+      editPrompt: 'Remove the cable on the left',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    });
+    await user.click(tick);
+    expect(actions.updateSettings).toHaveBeenLastCalledWith({
+      then_upscale: false,
+      then_scale: 3,
+    });
+  });
+
+  it('the switch shows only with two or more files', async () => {
+    const p1 = photoMedia();
+    const p2: MediaItem = { ...photoMedia(), id: 'photo-2', name: 'Bridge.jpg', selected: false };
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    snapshot.media = [p1];
+    const actions = makeActions();
+    const mounted = render(EnhancePanel, {
+      props: {
+        view: { ...view, snapshot, selectedMedia: p1 },
+        actions,
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+
+    // One file: no Applies to switch.
+    expect(screen.queryByRole('radiogroup', { name: 'Applies to' })).toBeNull();
+
+    // Two photos: Applies to switch with All photos / This photo.
+    snapshot.media = [p1, p2];
+    await mounted.rerender({
+      view: { ...view, snapshot: { ...snapshot, media: [p1, p2] }, selectedMedia: p1 },
+    });
+    const group = screen.getByRole('radiogroup', { name: 'Applies to' });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios.map((r) => [r.textContent?.trim(), r.getAttribute('aria-checked')])).toEqual([
+      ['All photos', 'true'],
+      ['This photo', 'false'],
+    ]);
+
+    // Edit task: no Applies to switch even with two photos.
+    await mounted.rerender({
+      view: {
+        ...view,
+        snapshot: { ...snapshot, media: [p1, p2] },
+        settings: { ...view.settings, task: 'edit' },
+        selectedMedia: p1,
+      },
+    });
+    expect(screen.queryByRole('radiogroup', { name: 'Applies to' })).toBeNull();
+  });
+});
+
+describe('Applies to scope switch (W-24)', () => {
+  function twoPhotoHost(): AppSnapshot {
+    const snapshot = demoSnapshot();
+    snapshot.runtime.worker = 'ready';
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'demo',
+      engine_version: '0.8.0',
+      features: ['image_multi_fix', 'fix_strength'],
+      model_formats: ['pth'],
+      video_engines: [],
+    };
+    const p1: MediaItem = {
+      ...photoMedia(),
+      id: 'photo-1',
+      name: 'Market.jpg',
+      path: '/photos/Market.jpg',
+      selected: true,
+    };
+    const p2: MediaItem = {
+      ...photoMedia(),
+      id: 'photo-2',
+      name: 'Bridge.jpg',
+      path: '/photos/Bridge.jpg',
+      selected: false,
+    };
+    snapshot.media = [p1, p2];
+    snapshot.settings = {
+      ...snapshot.settings,
+      task: 'upscale',
+      quality: 'quick',
+      content: 'photo',
+      output_scale: 4,
+      selected_model_id: 'localsr_quick_x4_v1',
+      fixes: [],
+      fix_stages: [],
+      step_stages: [],
+      output_directory: '/Users/test/Desktop',
+      output_format: 'png',
+      device_id: 'mps',
+      tile_size: 256,
+      check_updates_at_launch: false,
+    };
+    return snapshot;
+  }
+
+  async function mountTwoPhotos(snapshot: AppSnapshot) {
+    scopeApi.enabled = true;
+    const live = structuredClone(snapshot);
+    scopeApi.bootstrap.mockResolvedValue(structuredClone(live));
+    scopeApi.refreshSnapshot.mockImplementation(async () => structuredClone(live));
+    scopeApi.setMediaSettings.mockImplementation(
+      async (mediaId: string, own: EnhanceSettings | null) => {
+        const target = live.media.find((m) => m.id === mediaId);
+        if (target) target.own_settings = own ? structuredClone(own) : null;
+      },
+    );
+    scopeApi.saveSettings.mockImplementation(async (next: UiSettings) => {
+      live.settings = structuredClone(next);
+    });
+    scopeApi.selectMedia.mockImplementation(async (id: string) => {
+      live.media = live.media.map((m) => ({ ...m, selected: m.id === id }));
+    });
+    render(App);
+    const scope = await screen.findByRole('radiogroup', { name: 'Applies to' });
+    return { scope, live };
+  }
+
+  it('This photo copies the shared settings to the open photo', async () => {
+    const user = userEvent.setup();
+    const { scope } = await mountTwoPhotos(twoPhotoHost());
+    const thisPhoto = within(scope).getByRole('radio', { name: 'This photo' });
+
+    await user.click(thisPhoto);
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    const [mediaId, copied] = scopeApi.setMediaSettings.mock.calls[0];
+    expect(mediaId).toBe('photo-1');
+    expect(copied).toEqual(
+      expect.objectContaining({
+        quality: 'quick',
+        content: 'photo',
+        output_scale: 4,
+        selected_model_id: 'localsr_quick_x4_v1',
+      }),
+    );
+    const record = copied as unknown as Record<string, unknown>;
+    expect(record.output_directory).toBeUndefined();
+    expect(record.device_id).toBeUndefined();
+    expect(thisPhoto.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it("a change goes to the photo's own settings when it has them", async () => {
+    const user = userEvent.setup();
+    const { scope, live } = await mountTwoPhotos(twoPhotoHost());
+    await user.click(within(scope).getByRole('radio', { name: 'This photo' }));
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    scopeApi.saveSettings.mockClear();
+    scopeApi.setMediaSettings.mockClear();
+
+    const sharedScaleBefore = live.settings.output_scale;
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: '2×' }));
+
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    expect(scopeApi.setMediaSettings).toHaveBeenCalledWith(
+      'photo-1',
+      expect.objectContaining({ output_scale: 2 }),
+    );
+    expect(scopeApi.saveSettings).not.toHaveBeenCalled();
+    expect(live.settings.output_scale).toBe(sharedScaleBefore);
+  });
+
+  it('All photos drops them', async () => {
+    const user = userEvent.setup();
+    const { scope } = await mountTwoPhotos(twoPhotoHost());
+    await user.click(within(scope).getByRole('radio', { name: 'This photo' }));
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    scopeApi.setMediaSettings.mockClear();
+
+    const allPhotos = within(scope).getByRole('radio', { name: 'All photos' });
+    expect(allPhotos.getAttribute('title')).toBe(
+      "Drops this photo's own settings and uses the shared ones.",
+    );
+    await user.click(allPhotos);
+
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledWith('photo-1', null));
+    expect(allPhotos.getAttribute('aria-checked')).toBe('true');
+    const status = document.querySelector('.status-bar [role="status"]');
+    expect(status?.textContent).toContain('Market.jpg uses the shared settings again.');
+  });
+
+  it('Ctrl+Z restores item-scoped settings without touching shared settings, and Redo reapplies them', async () => {
+    const user = userEvent.setup();
+    const { scope, live } = await mountTwoPhotos(twoPhotoHost());
+    // Give photo-1 its own settings and change Size to 2×.
+    await user.click(within(scope).getByRole('radio', { name: 'This photo' }));
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    scopeApi.saveSettings.mockClear();
+    scopeApi.setMediaSettings.mockClear();
+
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: '2×' }));
+    await waitFor(() =>
+      expect(scopeApi.setMediaSettings).toHaveBeenLastCalledWith(
+        'photo-1',
+        expect.objectContaining({ output_scale: 2 }),
+      ),
+    );
+    expect(scopeApi.saveSettings).not.toHaveBeenCalled();
+
+    // Ctrl+Z undoes photo-1's Size back to 4× via set_media_settings and announces Undone: Size.
+    await user.keyboard('{Control>}z{/Control}');
+    await waitFor(() =>
+      expect(scopeApi.setMediaSettings).toHaveBeenLastCalledWith(
+        'photo-1',
+        expect.objectContaining({ output_scale: 4 }),
+      ),
+    );
+    expect(scopeApi.saveSettings).not.toHaveBeenCalled();
+    expect(live.settings.output_scale).toBe(4);
+    expect(document.querySelector('.status-bar [role="status"]')?.textContent).toContain(
+      'Undone: Size',
+    );
+
+    // Ctrl+Shift+Z redoes photo-1's Size back to 2× and announces Redone: Size.
+    await user.keyboard('{Control>}{Shift>}z{/Shift}{/Control}');
+    await waitFor(() =>
+      expect(scopeApi.setMediaSettings).toHaveBeenLastCalledWith(
+        'photo-1',
+        expect.objectContaining({ output_scale: 2 }),
+      ),
+    );
+    expect(document.querySelector('.status-bar [role="status"]')?.textContent).toContain(
+      'Redone: Size',
+    );
+  });
+});
+
+describe('Model row without a dot (GUI check 18 Dec, item 10)', () => {
+  const panelProps = (view: EnhancePanelView) => ({
+    props: {
+      view,
+      actions: makeActions(),
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+
+  it('a hand-picked upscaler shows no dot and says Chosen by you', () => {
+    const { view } = makeView({}, { task: 'upscale', content: 'illustration' });
+    const picked = view.plan[0].model!;
+    render(
+      EnhancePanel,
+      panelProps({
+        ...view,
+        changedPicks: [{ key: 'upscaler', model: picked, preset: undefined }],
+      }),
+    );
+    const row = document.querySelector('.upscale-model-row') as HTMLElement;
+    expect(row.querySelector('.pick-mark')).toBeNull();
+    // The spoken text and the note still say it was chosen by hand.
+    expect(row.querySelector('.upscale-model-name .visually-hidden')?.textContent?.trim()).toBe(
+      ', chosen by you',
+    );
+    expect(row.querySelector('.plan-note')?.textContent?.trim()).toMatch(/^Chosen by you · /);
+  });
+
+  it('a hand-picked several-frames video model and a Redraw photo model say Chosen by you', () => {
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    const video = snapshot.catalog.video_models.find(
+      (model) => model.model_id === 'seedvr2_3b_q4',
+    )!;
+    const photo = (snapshot.catalog.photo_models ?? []).find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+    )!;
+    const pick = (model: unknown) => [
+      { key: 'upscaler' as const, model: model as never, preset: undefined },
+    ];
+    render(
+      EnhancePanel,
+      panelProps({
+        ...view,
+        usingTemporalVideo: true,
+        selectedVideoModel: video,
+        changedPicks: pick(video),
+      }),
+    );
+    let note = document.querySelector('.upscale-model-row .plan-note')?.textContent?.trim() ?? '';
+    expect(note).toMatch(/^Chosen by you · Several frames at once/);
+    expect(document.querySelector('.upscale-model-row .pick-mark')).toBeNull();
+    cleanup();
+    render(
+      EnhancePanel,
+      panelProps({ ...view, chosenPhotoModel: photo, changedPicks: pick(photo) }),
+    );
+    note = document.querySelector('.upscale-model-row .plan-note')?.textContent?.trim() ?? '';
+    expect(note).toMatch(/^Chosen by you · Invents fine texture/);
+    // Without a pick the note starts as before.
+    cleanup();
+    render(EnhancePanel, panelProps({ ...view, chosenPhotoModel: photo }));
+    note = document.querySelector('.upscale-model-row .plan-note')?.textContent?.trim() ?? '';
+    expect(note).toMatch(/^Invents fine texture/);
+  });
+});
+
+describe('Method segments (GUI check 18 Dec, item 2)', () => {
+  const panelProps = (view: EnhancePanelView) => ({
+    props: {
+      view,
+      actions: makeActions(),
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+  const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+
+  it('the selected Method segment has no accent class, for photos and videos', async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    // The photo Method switch lists generative bundles the engine can run.
+    (snapshot.engine!.features as string[]).push('image_kandinsky_sr');
+    const photo = (snapshot.catalog.photo_models ?? []).find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+    )!;
+    render(EnhancePanel, panelProps({ ...view, chosenPhotoModel: photo }));
+    let redraw = within(method()).getByRole('radio', { name: 'Redraw' });
+    expect(redraw.getAttribute('aria-checked')).toBe('true');
+    expect(redraw.classList.contains('active')).toBe(true);
+    expect(redraw.classList.contains('active-accent')).toBe(false);
+    cleanup();
+    render(EnhancePanel, panelProps(view));
+    const faithful = within(method()).getByRole('radio', { name: 'Faithful' });
+    expect(faithful.classList.contains('active')).toBe(true);
+    expect(faithful.className).not.toContain('accent');
+
+    cleanup();
+    const video = makeView({}, { task: 'video', content: 'photo' });
+    const clip = {
+      ...video.view.selectedMedia!,
+      kind: 'video' as const,
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+    };
+    const temporal = video.snapshot.catalog.video_models.find(
+      (model) => model.model_id === 'seedvr2_3b_q4',
+    )!;
+    render(
+      EnhancePanel,
+      panelProps({
+        ...video.view,
+        selectedMedia: clip,
+        usingTemporalVideo: true,
+        selectedVideoModel: temporal,
+      }),
+    );
+    redraw = within(method()).getByRole('radio', { name: 'Redraw' });
+    expect(redraw.getAttribute('aria-checked')).toBe('true');
+    expect(redraw.classList.contains('active-accent')).toBe(false);
+    // The video Method help names the segment as it reads: Redraw, not Video AI.
+    await user.click(screen.getByRole('button', { name: 'About Method' }));
+    const tip = screen.getByRole('tooltip').textContent ?? '';
+    expect(tip).toContain('Redraw runs multi-frame models');
+    expect(tip).not.toContain('Video AI');
+  });
+});
+
+describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
+  const at = new Date('2026-12-05T10:00:00').getTime() / 1000;
+  const answer = (seconds: number) => ({
+    seconds,
+    low: seconds,
+    high: seconds,
+    source: 'probe' as const,
+    measured_at: at,
+    parts: [],
+    device_name: 'Apple GPU',
+  });
+  const scope = { kind: 'plan' as const, plan_id: 'p1' };
+  const props = (view: EnhancePanelView) => ({
+    view,
+    actions: makeActions(),
+    editPrompt: '',
+    recipeName: '',
+    recipeEditorOpen: false,
+    termsAccepted: {},
+  });
+  const row = () => document.querySelector('.foot-cost') as HTMLElement | null;
+
+  it('the estimate is a Time row with no date in its value', () => {
+    const { view } = makeView();
+    render(EnhancePanel, {
+      props: props({ ...view, startAnswer: answer(2), estimateScope: scope }),
+    });
+    expect(row()!.querySelector('.foot-output-key')?.textContent?.trim()).toBe('Time');
+    const value = row()!.querySelector('.foot-cost-time')!;
+    expect(value.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('2 s');
+    expect(value.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
+    expect(value.textContent).not.toContain('·');
+    expect(value.textContent).not.toContain('Dec');
+    // The date stays in the tooltip.
+    expect(value.getAttribute('title')).toBe('Measured on Apple GPU on 5 Dec.');
+  });
+
+  it('keeps the Time row with … while the plan and the estimate refresh, then shows the new time', async () => {
+    const { view } = makeView();
+    const ready = { ...view, startAnswer: answer(2), estimateScope: scope };
+    const { rerender } = render(EnhancePanel, { props: props(ready) });
+    const first = row();
+    expect(first).not.toBeNull();
+    // A setting changed: the plan reloads, and the old answer and scope are cleared.
+    await rerender({
+      view: {
+        ...ready,
+        planState: { status: 'loading', stages: view.plan, first: false },
+        startAnswer: null,
+        estimateScope: null,
+      },
+    });
+    expect(row()).toBe(first);
+    expect(row()!.querySelector('.foot-output-key')?.textContent?.trim()).toBe('Time');
+    expect(row()!.querySelector('.foot-cost-time')?.textContent?.trim()).toBe('…');
+    expect(row()!.textContent).not.toContain('2 s');
+    expect(within(row()!).queryByRole('button')).toBeNull();
+    // The plan is ready and the estimate is on its way: still held.
+    await rerender({
+      view: { ...ready, startAnswer: null, estimateScope: scope, estimatePending: true },
+    });
+    expect(row()).toBe(first);
+    expect(row()!.querySelector('.foot-cost-time')?.textContent?.trim()).toBe('…');
+    // The new answer arrives.
+    await rerender({ view: { ...ready, startAnswer: answer(8), estimatePending: false } });
+    expect(row()).toBe(first);
+    expect(row()!.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('8 s');
+    expect(row()!.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
+  });
+
+  it('lets the Time row go for another photo, a first load, a plan error or no estimate', async () => {
+    const { view } = makeView();
+    const ready = { ...view, startAnswer: answer(2), estimateScope: scope };
+    const loading = {
+      ...ready,
+      planState: { status: 'loading' as const, stages: view.plan, first: false },
+      startAnswer: null,
+      estimateScope: null,
+    };
+    const { rerender } = render(EnhancePanel, { props: props(ready) });
+    // Another photo is open.
+    await rerender({
+      view: { ...loading, selectedMedia: { ...view.selectedMedia!, id: 'photo-2' } },
+    });
+    expect(row()).toBeNull();
+    // The first load.
+    await rerender({ view: ready });
+    await rerender({
+      view: { ...loading, planState: { status: 'loading', stages: [], first: true } },
+    });
+    expect(row()).toBeNull();
+    // A plan error.
+    await rerender({ view: ready });
+    await rerender({
+      view: { ...loading, planState: { status: 'error', stages: [], message: 'no plan' } },
+    });
+    expect(row()).toBeNull();
+    // The refresh ends without an estimate.
+    await rerender({ view: ready });
+    await rerender({ view: loading });
+    expect(row()).not.toBeNull();
+    await rerender({ view: { ...ready, startAnswer: null, estimateScope: null } });
+    expect(row()).toBeNull();
+  });
+
+  it('renders estimate as a benchmark link button with no dot, about, rough, ImproveEstimate, or reserved line', async () => {
+    const user = userEvent.setup();
+    const { view } = makeView();
+    const actions = makeActions();
+    render(EnhancePanel, {
+      props: {
+        ...props({
+          ...view,
+          startAnswer: {
+            seconds: 110,
+            low: 40,
+            high: 180,
+            source: 'catalog',
+            measured_at: null,
+            parts: [],
+            device_name: 'Apple GPU',
+            class_name: 'Apple M1 Pro class',
+            improve: { models: 1, of: 1, seconds: 15 },
+          },
+          estimateScope: scope,
+        }),
+        actions,
+      },
+    });
+    const footRow = row()!;
+    expect(footRow.classList.contains('has-improve')).toBe(false);
+    expect(footRow.style.minHeight).toBe('');
+    expect(footRow.textContent).not.toContain('·');
+    const val = footRow.querySelector('.foot-cost-value')!.textContent!.trim();
+    expect(val).toBe('40 s to 3 min');
+    expect(val).not.toContain('about');
+    expect(within(footRow).queryByRole('button', { name: 'Improve estimate' })).toBeNull();
+    const btn = within(footRow).getByRole('button', { name: 'estimate' });
+    expect(btn.textContent?.trim()).toBe('estimate');
+    expect(btn.getAttribute('title')).toContain(
+      'Opens the benchmark, which measures this computer.',
+    );
+    await user.click(btn);
+    expect(actions.openSettings).toHaveBeenCalledWith('benchmark');
+  });
+
+  it('renders measured, anchor, arch and job states as plain measured with no button', () => {
+    const sources: Array<NonNullable<EnhancePanelView['startAnswer']>> = [
+      answer(240),
+      { ...answer(240), source: 'job', whole_job: true },
+      {
+        ...answer(240),
+        source: 'anchor',
+        parts: [
+          {
+            model_id: 'localsr_quick_x4_v1',
+            stage: 'upscale',
+            seconds: 240,
+            source: 'anchor',
+            measured_at: at,
+            anchor_model_id: 'localsr_best_x4_v1',
+          },
+        ],
+      },
+      { ...answer(240), source: 'arch' },
+    ];
+    for (const startAnswer of sources) {
+      cleanup();
+      const { view } = makeView();
+      render(EnhancePanel, {
+        props: props({ ...view, startAnswer, estimateScope: scope }),
+      });
+      const footRow = row()!;
+      expect(footRow.classList.contains('has-improve')).toBe(false);
+      expect(within(footRow).queryByRole('button')).toBeNull();
+      expect(footRow.textContent).not.toContain('·');
+      expect(footRow.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('4 min');
+      expect(footRow.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
+      expect(footRow.querySelector('.visually-hidden')?.textContent).toContain('measured');
+    }
+  });
+
+  it('renders stale measurement as an estimate link and no-time as a Measure it link, and measuring… during a benchmark', async () => {
+    const user = userEvent.setup();
+    const { view } = makeView();
+    const actions = makeActions();
+    const { rerender } = render(EnhancePanel, {
+      props: {
+        ...props({
+          ...view,
+          startAnswer: {
+            ...answer(240),
+            parts: [
+              {
+                model_id: 'localsr_quick_x4_v1',
+                stage: 'upscale',
+                seconds: 240,
+                source: 'probe',
+                measured_at: at,
+                stale: 'age',
+              },
+            ],
+          },
+          estimateScope: scope,
+        }),
+        actions,
+      },
+    });
+    const staleBtn = within(row()!).getByRole('button', { name: 'estimate' });
+    await user.click(staleBtn);
+    expect(actions.openSettings).toHaveBeenCalledWith('benchmark');
+
+    const probeSnap = structuredClone(view.snapshot);
+    probeSnap.engine = {
+      ...(probeSnap.engine ?? {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '1',
+        model_formats: [],
+        video_engines: [],
+        features: [],
+      }),
+      features: [...(probeSnap.engine?.features ?? []), 'speed_probe_v1'],
+    };
+    await rerender({
+      view: {
+        ...view,
+        snapshot: probeSnap,
+        startAnswer: null,
+        estimateScope: scope,
+      },
+      actions,
+    });
+    expect(row()!.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('No time yet');
+    const measureBtn = within(row()!).getByRole('button', { name: 'Measure it' });
+    await user.click(measureBtn);
+    expect(actions.openSettings).toHaveBeenCalledTimes(2);
+
+    const benchSnap = structuredClone(view.snapshot);
+    benchSnap.runtime.active_job_id = 'benchmark-1';
+    await rerender({
+      view: { ...view, snapshot: benchSnap, startAnswer: answer(70), estimateScope: scope },
+      actions,
+    });
+    expect(within(row()!).queryByRole('button')).toBeNull();
+    expect(row()!.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measuring…');
+  });
+});
+
+describe('Edit Size row (GUI check 18 Dec, item 9)', () => {
+  function renderEdit(modelId: string, chosenId = modelId) {
+    const { snapshot, view } = makeView({}, { task: 'edit', edit_model_id: chosenId });
+    const model = snapshot.edit.models.find((m) => m.model_id === modelId)!;
+    const chosen = snapshot.edit.models.find((m) => m.model_id === chosenId)!;
+    const actions = makeActions();
+    render(EnhancePanel, {
+      props: {
+        view: {
+          ...view,
+          editModel: chosen,
+          plan: [
+            {
+              role: 'primary',
+              kind: 'edit',
+              label: 'Edit',
+              editModel: model,
+              installed: false,
+              canDownload: true,
+              needsFile: false,
+              sizeBytes: model.total_size_bytes,
+            },
+          ],
+        },
+        actions,
+        editPrompt: 'Warm sky',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    return { actions, model };
+  }
+
+  it("the Size row lists a family's sizes and its ? explains them", async () => {
+    const user = userEvent.setup();
+    const { actions } = renderEdit('qwen_edit_2511_q2_k');
+    const modelSection = screen.getByRole('region', { name: 'Model plan' });
+    const sizeTrigger = within(modelSection).getByRole('button', {
+      name: 'Size, Compact · Q2_K',
+    });
+    expect(sizeTrigger.textContent?.replace(/\s+/g, ' ').trim()).toBe('Compact · Q2_K');
+    // The note under Model leaves the size word to the Size row.
+    const note = modelSection.querySelector('.edit-model-row .plan-note');
+    expect(note?.textContent ?? '').not.toMatch(/Compact/);
+    // Its ? says what a size is.
+    expect(within(modelSection).getByRole('button', { name: 'About Size' })).toBeTruthy();
+    expect(
+      Array.from(modelSection.querySelectorAll('.help-tip-text')).map((node) => node.textContent),
+    ).toContain(
+      'Smaller sizes store the same model with less precision: less memory, slightly less fine detail. Take Recommended unless this computer has memory to spare.',
+    );
+
+    await user.click(sizeTrigger);
+    const pop = screen.getByRole('group', { name: 'Size options' });
+    const menu = within(pop).getByRole('menu', { name: 'Size' });
+    const items = within(menu).getAllByRole('menuitemradio');
+    expect(
+      items.map((item) =>
+        item.querySelector('.picker-name')?.textContent?.replace(/\s+/g, ' ').trim(),
+      ),
+    ).toEqual([
+      'Small Q2_K mix',
+      'Compact Q2_K',
+      'Compact Q3_K_S',
+      'Balanced Q4_K_M',
+      'High detail Q5_K_M',
+      'High detail Q6_K',
+      'Full detail Q8_0',
+    ]);
+    expect(items[1].getAttribute('aria-checked')).toBe('true');
+    expect(items.filter((item) => item.textContent?.includes('Recommended'))).toHaveLength(1);
+    expect(items[1].querySelector('.picker-sub')?.textContent).toMatch(/ download/);
+    // On this 16 GB Mac the larger sizes cannot be chosen.
+    expect((items.at(-1) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(items[0]);
+    expect(actions.updateSettings).toHaveBeenCalledWith({
+      edit_model_id: 'qwen_edit_2511_small',
+      edit_steps: 0,
+    });
+  });
+
+  it('keeps the Size row while the plan still names the size chosen before (GUI check 18 Dec, item 4)', () => {
+    // FLUX.2 klein was just chosen; the plan for it has not come back, so the Model row
+    // still shows Qwen Compact. The Size row stays with it rather than going away for a moment.
+    renderEdit('qwen_edit_2511_q2_k', 'flux2_klein_4b_q8_0');
+    const modelSection = screen.getByRole('region', { name: 'Model plan' });
+    expect(within(modelSection).getByRole('button', { name: 'Size, Compact · Q2_K' })).toBeTruthy();
+    expect(modelSection.querySelector('.edit-model-row .plan-note')?.textContent ?? '').not.toMatch(
+      /Compact/,
+    );
+  });
+
+  it('no Size row for a family with one size', () => {
+    renderEdit('mage_flow_edit_turbo_q6_k');
+    const modelSection = screen.getByRole('region', { name: 'Model plan' });
+    expect(within(modelSection).queryByRole('button', { name: /^Size, / })).toBeNull();
+    expect(within(modelSection).queryByText('Size')).toBeNull();
+    // Without a Size row the note keeps the size word.
+    expect(modelSection.querySelector('.edit-model-row .plan-note')?.textContent).toMatch(
+      /High detail/,
+    );
+  });
+
+  it('the Edit model list names each family once and chooses the size it names', async () => {
+    const user = userEvent.setup();
+    const { actions } = renderEdit('flux2_klein_4b_q4_0');
+    const modelSection = screen.getByRole('region', { name: 'Model plan' });
+    await user.click(within(modelSection).getByRole('button', { name: /^Edit model/ }));
+    const menu = within(screen.getByRole('group', { name: 'Edit model options' })).getByRole(
+      'menu',
+      { name: 'Edit model' },
+    );
+    const names = within(menu)
+      .getAllByRole('menuitemradio')
+      .map((item) => item.querySelector('.picker-name')?.textContent?.replace(/\s+/g, ' ').trim());
+    expect(names.filter((name) => name?.startsWith('Qwen Image Edit 2511'))).toHaveLength(1);
+    const qwen = within(menu).getByRole('menuitemradio', { name: /^Qwen Image Edit 2511/ });
+    expect(qwen.querySelector('.picker-sub')?.textContent).toMatch(
+      /^Compact · Q2_K · .+ download$/,
+    );
+    await user.click(qwen);
+    expect(actions.updateSettings).toHaveBeenCalledWith({
+      edit_model_id: 'qwen_edit_2511_q2_k',
+      edit_steps: 0,
+    });
+  });
+});
+
+describe('Content menu (GUI check 18 Dec, item 1)', () => {
+  const props = (view: EnhancePanelView, actions = makeActions()) => ({
+    props: {
+      view,
+      actions,
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+  const names = (menu: HTMLElement) =>
+    within(menu)
+      .getAllByRole('menuitemradio')
+      .map((item) => item.querySelector('.picker-name')?.textContent?.replace(/\s+/g, ' ').trim());
+  const withAstroStandIn = (snapshot: AppSnapshot) => {
+    snapshot.catalog.models = snapshot.catalog.models.filter(
+      (model) => !model.content?.includes('astro'),
+    );
+    snapshot.catalog.models.push({
+      ...structuredClone(snapshot.catalog.models[0]),
+      model_id: 'astro_soon',
+      name: 'Astro stand-in',
+      content: ['astro'],
+      availability: 'coming_soon',
+    });
+  };
+
+  it("Content opens the app's menu and chooses on click", async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { content: 'photo' });
+    withAstroStandIn(snapshot);
+    const actions = makeActions();
+    render(EnhancePanel, props(view, actions));
+    expect(screen.queryByRole('combobox', { name: 'Content' })).toBeNull();
+    const trigger = screen.getByRole('button', { name: 'Content, Photo' });
+    expect(trigger.classList.contains('select-trigger')).toBe(true);
+    expect(trigger.querySelector('.pop-chevron')).toBeTruthy();
+    // The row keeps its label and ?.
+    expect(screen.getByRole('button', { name: 'About Content' })).toBeTruthy();
+    await user.click(trigger);
+    const menu = within(screen.getByRole('group', { name: 'Content' })).getByRole('menu', {
+      name: 'Content',
+    });
+    expect(names(menu)).toEqual(['Photo', 'Illustration', 'Film', 'Old video', 'Astro · soon']);
+    expect(within(menu).getAllByRole('menuitemradio')[0].getAttribute('aria-checked')).toBe('true');
+    await user.click(within(menu).getByRole('menuitemradio', { name: /^Illustration/ }));
+    expect(actions.setContent).toHaveBeenCalledWith('illustration');
+    expect(screen.queryByRole('menu', { name: 'Content' })).toBeNull();
+  });
+
+  it('Astro is listed disabled with · soon', async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { content: 'photo' });
+    withAstroStandIn(snapshot);
+    const actions = makeActions();
+    render(EnhancePanel, props(view, actions));
+    await user.click(screen.getByRole('button', { name: /^Content,/ }));
+    const astro = screen.getByRole('menuitemradio', { name: /^Astro/ }) as HTMLButtonElement;
+    expect(astro.disabled).toBe(true);
+    expect(astro.title).toBe('Coming in an update.');
+    await user.click(astro);
+    expect(actions.setContent).not.toHaveBeenCalled();
+  });
+
+  it('Content is disabled at Same size with its reason', () => {
+    const { view } = makeView({ restoring: true }, { content: 'photo' });
+    render(EnhancePanel, props(view));
+    const trigger = screen.getByRole('button', { name: /^Content,/ }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe('Content chooses the upscaler. Nothing is enlarged at Same size.');
+  });
+
+  it('names the automatic pick with (Auto)', () => {
+    const { view } = makeView(
+      { contentAuto: true, contentAutoReason: 'it has many flat colours' },
+      { content: 'illustration' },
+    );
+    render(EnhancePanel, props(view));
+    expect(screen.getByRole('button', { name: 'Content, Illustration (Auto)' })).toBeTruthy();
   });
 });

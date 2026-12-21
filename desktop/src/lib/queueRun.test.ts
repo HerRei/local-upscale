@@ -5,9 +5,12 @@ import {
   jobCountText,
   photoJobLabel,
   queueMatch,
+  queueSummary,
+  skippedNote,
+  unqueued,
   type WantedJob,
 } from './queueRun';
-import type { JobRecord } from './types';
+import type { JobRecord, MediaItem, QueueSummary } from './types';
 
 const job = (over: Partial<JobRecord>): JobRecord => ({
   id: 'j1',
@@ -118,5 +121,69 @@ describe('jobCountText', () => {
   it('says job where one file can have several', () => {
     expect(jobCountText(1)).toBe('1 job');
     expect(jobCountText(3)).toBe('3 jobs');
+  });
+});
+
+describe('unqueued', () => {
+  const item = (id: string): MediaItem => ({
+    id,
+    path: `/${id}.jpg`,
+    name: `${id}.jpg`,
+    kind: 'image',
+    width: 800,
+    height: 600,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: '',
+    probe_status: 'ready',
+    error: '',
+    selected: false,
+  });
+
+  it('returns only media not covered by the running queue', () => {
+    const media = [item('p1'), item('p2'), item('p3')];
+    const jobs = [
+      job({ id: 'j1', media_id: 'p1', status: 'running', created_at: 100 }),
+      job({ id: 'j2', media_id: 'p2', status: 'queued', created_at: 100 }),
+    ];
+    expect(unqueued(media, jobs).map((m) => m.id)).toEqual(['p3']);
+  });
+});
+
+describe('queueSummary (W-26)', () => {
+  it('14 done, 2 cancelled reads as one line without the zero parts', () => {
+    const summary: QueueSummary = {
+      done: 14,
+      failed: 0,
+      cancelled: 2,
+      skipped: 0,
+      seconds: 540,
+    };
+    expect(queueSummary(summary)).toBe('14 done · 2 cancelled · 9 min');
+  });
+
+  it('orders non-zero parts as done, failed, cancelled, skipped, time and omits empty summaries', () => {
+    expect(
+      queueSummary({
+        done: 3,
+        failed: 1,
+        cancelled: 2,
+        skipped: 4,
+        seconds: 90,
+      }),
+    ).toBe('3 done · 1 failed · 2 cancelled · 4 skipped · 2 min');
+    expect(queueSummary(undefined)).toBe('');
+    expect(queueSummary({ done: 0, failed: 0, cancelled: 0, skipped: 0, seconds: 0 })).toBe('');
+  });
+});
+
+describe('skippedNote (W-26)', () => {
+  it('formats single, shared-reason, and mixed-reason skip notes', () => {
+    const webp = 'A WebP image holds at most 16383 pixels on a side.';
+    expect(skippedNote([])).toBe('');
+    expect(skippedNote([webp])).toBe(`1 photo is skipped: ${webp}`);
+    expect(skippedNote([webp, webp])).toBe(`2 photos are skipped: ${webp}`);
+    expect(skippedNote([webp, 'File missing.'])).toBe('2 photos are skipped. Their rows say why.');
   });
 });

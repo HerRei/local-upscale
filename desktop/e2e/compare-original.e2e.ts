@@ -56,10 +56,10 @@ test.describe('Compare on small windows: hide the original', () => {
     {
       width: 1024,
       height: 700,
-      canvas: { width: 748, height: 427 },
-      before: { width: 262, height: 175 },
-      after: { width: 361, height: 241 },
-      stacked: false,
+      canvas: { width: 465, height: 447 },
+      before: { width: 220, height: 146 },
+      after: { width: 277, height: 185 },
+      stacked: true,
     },
     {
       width: 1280,
@@ -172,15 +172,11 @@ test.describe('Compare on small windows: hide the original', () => {
         .locator('.compare-pane')
         .getByRole('button', { name: 'Hide the original from the boxes' })
         .click();
-      await page
-        .getByRole('tablist', { name: 'Main pane' })
-        .getByRole('tab', { name: 'Preview' })
-        .click();
-      await page
-        .getByRole('tablist', { name: 'Main pane' })
-        .getByRole('tab', { name: 'Compare' })
-        .click();
-      await expect(page.locator('.compare-pane .boxes .box')).toHaveCount(3);
+      await page.locator('.compare-pane').getByRole('button', { name: 'Done' }).click();
+      await openMedia(page);
+      await page.getByRole('button', { name: 'Compare these 3' }).click();
+      // ComparePane preserves hidden slots across enter/exit.
+      await expect(page.locator('.compare-pane .boxes .box')).toHaveCount(2);
     });
   }
 
@@ -205,7 +201,7 @@ test.describe('Compare on small windows: hide the original', () => {
     // Help tip includes the hide-original and hold-M sentence.
     await page.getByRole('button', { name: 'About Compare' }).click();
     await expect(
-      page.getByText(/Hide the original with the eye on its slot; hold M to look at it\./),
+      page.getByText(/The eye hides a slot, D folds the details; hold M for the original\./),
     ).toBeVisible();
 
     // Eye button sits before × in tab order and toggles with keyboard.

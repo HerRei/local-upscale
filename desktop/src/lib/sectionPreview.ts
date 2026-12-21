@@ -5,6 +5,8 @@
  */
 import * as api from './api';
 import { formatBytes } from './format';
+import { translate } from './i18n';
+import { plainError } from './plainError';
 import { measurementAnnouncement } from './improveEstimate';
 import { stageTargets, type PendingDownloads, type StageTarget } from './plan';
 import type {
@@ -17,9 +19,10 @@ import type {
   UiSettings,
 } from './types';
 import {
-  frameRange,
   sectionEstimate,
   sectionPhase,
+  sequenceFps,
+  sequenceFrameRange,
   type FrameRange,
   type SectionPhase,
   type SectionRange,
@@ -83,7 +86,7 @@ interface SectionPreviewDeps {
   waitForPlan: () => Promise<void>;
   keepBenchmarkModelsUsed: (ids: (string | undefined)[]) => void;
   refresh: () => Promise<void>;
-  showModal: (title: string, message: string) => void;
+  reportError: (title: string, error: unknown) => void;
   clearMeasurement?: () => void;
   api?: SectionPreviewApi;
 }
@@ -136,7 +139,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
       selectedMedia?.kind === 'video' &&
       selectedMedia.probe_status === 'ready' &&
       (selectedMedia.frame_count ?? 0) > 0 &&
-      (selectedMedia.fps ?? 0) > 0
+      sequenceFps(selectedMedia) > 0
     );
   }
 
@@ -224,11 +227,12 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     clipRow: ResultSummary,
     selectedMedia: MediaItem | undefined,
   ): SectionClip {
+    const fps = selectedMedia ? sequenceFps(selectedMedia) : 1;
     return {
       mediaId: run.mediaId,
       jobId: clipRow.job_id,
       key: run.key,
-      offset: run.frames.start_frame / Math.max(1, selectedMedia?.fps ?? 1),
+      offset: run.frames.start_frame / Math.max(1, fps),
     };
   }
 
@@ -236,8 +240,8 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     return run?.stopped
       ? ''
       : run?.failure ||
-          (job && ['failed', 'cancelled', 'interrupted'].includes(job.status)
-            ? job.error || 'The preview did not finish.'
+          (job && ['failed', 'interrupted'].includes(job.status)
+            ? job.error || translate('sectionPreview.didNotFinish')
             : '');
   }
 
@@ -299,6 +303,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
       ),
       download:
         input.canPrepare && input.downloads.bytes > 0 ? formatBytes(input.downloads.bytes) : '',
+      downloadNeeded: input.canPrepare && input.downloads.stages.length > 0,
       estimate:
         input.sectionRangeNow && input.selectedMedia
           ? sectionEstimate(
@@ -323,13 +328,13 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     )
       return;
     const range = getRanges()[media.id];
-    const frames = range ? frameRange(range, media.fps, media.frame_count) : null;
+    const frames = range ? sequenceFrameRange(range, media) : null;
     if (!range || !frames) return;
     const task = currentSettings.task;
     // Models that are not downloaded yet come first, as they do for Start.
     if (deps.getCanPrepare()) {
       const targets = deps.getDownloads().stages.flatMap((stage) => stageTargets(stage));
-      if (!(await deps.downloadModels(targets, 'preview'))) return;
+      if (!(await deps.downloadModels(targets, translate('startReasons.verbPreview')))) return;
       await deps.waitForPlan();
       // Another file, task or job meanwhile: the click is not for this any more.
       if (
@@ -366,9 +371,9 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
       const currentRun = getRun();
       if (currentRun && job) setRun({ ...currentRun, jobId: job.id });
     } catch (error) {
-      // The host's own sentence, as it is.
+      // Plain error text without raw code prefixes.
       const currentRun = getRun();
-      if (currentRun) setRun({ ...currentRun, failure: String(error).replace(/^Error: /, '') });
+      if (currentRun) setRun({ ...currentRun, failure: plainError(error).message });
     } finally {
       deps.setStartingJob(false);
     }
@@ -383,7 +388,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     try {
       await cancelJobsForMedia(media);
     } catch (error) {
-      deps.showModal('Could not stop the preview', String(error));
+      deps.reportError(translate('sectionPreview.stopFailed'), error);
     }
   }
 

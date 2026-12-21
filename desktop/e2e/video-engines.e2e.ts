@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
+import { contentButton, openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 import { video as videoScenario } from './fixtures';
 
@@ -78,7 +78,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await expect(flashRow).not.toContainText(/Quality|Speed/);
 
   const seedRow = library.getByRole('button', { name: /^SeedVR2-3B/ });
-  await expect(seedRow.locator('.time span').first()).toHaveText('per frame · rough estimate');
+  await expect(seedRow.locator('.time span').first()).toHaveText('per frame · estimate');
   await expect(seedRow).not.toContainText(/Quality|Speed/);
 
   await library.getByRole('button', { name: 'About Frame by frame' }).click();
@@ -101,8 +101,8 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await expect(page.getByLabel('Reduce GPU memory')).toHaveCount(0);
   const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
   await expect(sizeGroup).toBeVisible();
-  await expect(sizeGroup.getByRole('radio')).toHaveText(['2×', '3×', '4×', 'Target ▾']);
-  await sizeGroup.getByRole('radio', { name: 'Target ▾' }).click();
+  await expect(sizeGroup.getByRole('radio')).toHaveText(['2×', '3×', '4×', 'Target']);
+  await sizeGroup.getByRole('radio', { name: 'Target', exact: true }).click();
   const targetPop = page.getByRole('group', { name: 'Target resolution' });
   await expect(targetPop.getByRole('button')).toHaveText([
     '256p',
@@ -205,7 +205,6 @@ test('on a Windows PC each video model is judged by its own rule in the library'
   const seedFamily = library.getByRole('button', { name: /^SeedVR2-3B/ });
   await expect(seedFamily.locator('.pill.bad')).toHaveText('Unavailable');
   await seedFamily.click();
-  await library.getByRole('button', { name: 'More sizes' }).click();
   for (const quant of [/FP8/, /^Full detail/]) {
     await library
       .getByRole('list', { name: 'Sizes of this model' })
@@ -395,14 +394,18 @@ test.describe('SDR to HDR', () => {
   });
 });
 
-test('the view switch appears with the first result', async ({ page }) => {
+test('the view switch enables with the first result', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp(page, { ...videoScenario, worker: 'ready', videoSource: true });
   await showPane(page, 'preview');
-  // Before the video has any output or finished section preview, Original | Split | Result is hidden.
-  await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
+  // Before the video has any output or finished section preview, the floating pill stays visible but disabled.
+  const beforeViews = page.getByRole('radiogroup', { name: 'Comparison view' });
+  await expect(beforeViews).toBeVisible();
+  for (const label of ['Original', 'Split', 'Result']) {
+    await expect(beforeViews.getByRole('radio', { name: label })).toBeDisabled();
+  }
 
-  // With a completed video result, Original | Split | Result appears in the Preview header.
+  // With a completed video result, Original | Split | Result enables on the floating pill.
   await openApp(page, {
     photos: 0,
     video: true,
@@ -414,6 +417,7 @@ test('the view switch appears with the first result', async ({ page }) => {
   const views = page.getByRole('radiogroup', { name: 'Comparison view' });
   await expect(views).toBeVisible();
   await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
+  await expect(views.getByRole('radio', { name: 'Split' })).toBeEnabled();
 });
 
 test('a multi-frame upscaler with tuning keeps Scan and Frames', async ({ page }) => {
@@ -477,7 +481,7 @@ test('a multi-frame upscaler with tuning keeps Scan and Frames', async ({ page }
   if (await notNow.isVisible()) await notNow.click();
 
   // Content is hidden under Video AI, while Size is limited to the model's scales (2×).
-  await expect(page.locator('#upscale-content')).toHaveCount(0);
+  await expect(contentButton(page)).toHaveCount(0);
   const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
   await expect(sizeGroup.getByRole('radio', { name: '2×' })).toHaveAttribute(
     'aria-checked',

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetHoldMHint } from './lib/holdMHint';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { claimHoldMHint, resetHoldMHint, resetPatchKeysHint } from './lib/holdMHint';
+import { setLocalePreference, translate } from './lib/i18n';
 import PreviewPatch from './PreviewPatch.svelte';
 import type { PatchState } from './lib/types';
 
@@ -83,6 +84,7 @@ function renderPatch(overrides: Record<string, unknown> = {}) {
 describe('PreviewPatch', () => {
   beforeEach(() => {
     resetHoldMHint();
+    resetPatchKeysHint();
   });
 
   it('hides the top PatchBar in normal preview and renders the compact Move handle instead', () => {
@@ -91,53 +93,53 @@ describe('PreviewPatch', () => {
     expect(screen.getByRole('button', { name: 'Drag handle to move preview square' })).toBeTruthy();
   });
 
-  it('does not flip when clicking or pressing Enter/Space on the square; the switch is the toggle', async () => {
+  it('does not flip when clicking or pressing Enter on the square; Original | Result is the control', async () => {
     const { onMove } = renderPatch();
     const frame = screen.getByTestId('patch-frame');
-    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+    const originalBtn = screen.getByRole('radio', { name: 'Original' });
+    const resultBtn = screen.getByRole('radio', { name: 'Result' });
     expect(frame.getAttribute('aria-label')).toBe('Preview square');
     expect(frame.getAttribute('role')).toBe('group');
     expect(frame.getAttribute('aria-pressed')).toBeNull();
     expect(frame.getAttribute('title')).toBeNull();
     expect(frame.querySelector('img')).toBeTruthy();
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(toggle.textContent?.trim()).toBe('On');
-    expect(toggle.getAttribute('title')).toBe('Show the original · hold M to peek');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
+    expect(originalBtn.getAttribute('aria-checked')).toBe('false');
+    expect(originalBtn.getAttribute('title')).toBe('Show the original · Space, or hold M to peek');
+    expect(resultBtn.getAttribute('title')).toBe('Show the result · Space, or hold M to peek');
 
     await fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
     await fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 301, clientY: 300 });
     await fireEvent.keyDown(frame, { key: 'Enter' });
-    await fireEvent.keyDown(frame, { key: ' ' });
 
     expect(frame.querySelector('img')).toBeTruthy();
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(toggle.textContent?.trim()).toBe('On');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
     expect(onMove).not.toHaveBeenCalled();
 
-    await fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.textContent?.trim()).toBe('Off');
-    expect(toggle.getAttribute('title')).toBe('Show the result · hold M to peek');
+    await fireEvent.click(originalBtn);
+    expect(originalBtn.getAttribute('aria-checked')).toBe('true');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('false');
     expect(frame.querySelector('img')).toBeNull();
   });
 
-  it('switches enhanced preview on and off from the floating pill switch without recomputing', async () => {
+  it('switches between Original and Result from the floating pill without recomputing', async () => {
     const { onMove, onUpdate } = renderPatch();
     const frame = screen.getByTestId('patch-frame');
-    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    const originalBtn = screen.getByRole('radio', { name: 'Original' });
+    const resultBtn = screen.getByRole('radio', { name: 'Result' });
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
     expect(frame.querySelector('img')).toBeTruthy();
 
-    await fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.textContent?.trim()).toBe('Off');
+    await fireEvent.click(originalBtn);
+    expect(originalBtn.getAttribute('aria-checked')).toBe('true');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('false');
     expect(frame.querySelector('img')).toBeNull();
     expect(onMove).not.toHaveBeenCalled();
     expect(onUpdate).not.toHaveBeenCalled();
 
-    await fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(toggle.textContent?.trim()).toBe('On');
+    await fireEvent.click(resultBtn);
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
+    expect(originalBtn.getAttribute('aria-checked')).toBe('false');
     expect(frame.querySelector('img')).toBeTruthy();
     expect(onMove).not.toHaveBeenCalled();
     expect(onUpdate).not.toHaveBeenCalled();
@@ -247,9 +249,10 @@ describe('PreviewPatch', () => {
         { ...inBetween.steps[2], state: 'missing' },
       ],
     };
-    await rerender({ plan: multiPlan, patch: stoppedOnMissing, downloadSize: '5 MB' });
+    await rerender({ plan: multiPlan, patch: stoppedOnMissing });
     expect(frame.querySelector('img')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Download 5 MB' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
 
     // Once all steps complete, the progress bar is gone and only the final step image is shown.
     const finished: PatchState = {
@@ -351,28 +354,30 @@ describe('PreviewPatch', () => {
     }
   });
 
-  it('does not flip the switch to Off when clicked before the preview result is ready', async () => {
+  it('does not flip to Original when clicked before the preview result is ready', async () => {
     const { rerender } = renderPatch({ patch: runningPatch() });
     const frame = screen.getByTestId('patch-frame');
-    const toggle = screen.getByRole('switch', {
-      name: 'Toggle enhanced preview',
-    }) as HTMLButtonElement;
-    expect(toggle.disabled).toBe(true);
+    const originalBtn = screen.getByRole('radio', { name: 'Original' }) as HTMLButtonElement;
+    const resultBtn = screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement;
+    expect(originalBtn.disabled).toBe(true);
+    expect(resultBtn.disabled).toBe(true);
 
     await fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
     await fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
 
     await rerender({ patch: donePatch() });
-    expect(toggle.disabled).toBe(false);
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(originalBtn.disabled).toBe(false);
+    expect(resultBtn.disabled).toBe(false);
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
     expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
   });
 
-  it('shows the hold-M pill when ready, never mentions Space, dismisses on M or 4s, and holds M to flip from On or Off', async () => {
+  it('shows the hold-M pill when ready, dismisses on M or 4s, and holds M to flip from On or Off', async () => {
     vi.useFakeTimers();
     try {
       const { container, rerender } = renderPatch({ patch: runningPatch() });
-      const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+      const originalBtn = screen.getByRole('radio', { name: 'Original' });
+      const resultBtn = screen.getByRole('radio', { name: 'Result' });
       const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
       const frame = screen.getByTestId('patch-frame');
       handle.focus();
@@ -380,41 +385,33 @@ describe('PreviewPatch', () => {
       // Hint stays hidden while running.
       expect(container.querySelector('.hold-m-hint')).toBeNull();
 
-      // Finishing keeps hint hidden until pointer-over; then reveals once with no mention of Space.
+      // Finishing keeps hint hidden until pointer-over; then reveals once.
       await rerender({ patch: donePatch() });
       expect(container.querySelector('.hold-m-hint')).toBeNull();
       await fireEvent.pointerEnter(frame);
       const hint = container.querySelector('.hold-m-hint');
-      expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hold M for the original');
-      expect(hint?.querySelector('kbd')?.textContent).toBe('M');
-      expect(container.textContent).not.toContain('Space');
-      expect(
-        Array.from(container.querySelectorAll('[title], [aria-label]')).some(
-          (el) =>
-            (el.getAttribute('title') ?? '').includes('Space') ||
-            (el.getAttribute('aria-label') ?? '').includes('Space'),
-        ),
-      ).toBe(false);
-
-      // Pressing Space does NOT toggle On/Off.
-      await fireEvent.keyDown(handle, { key: ' ' });
-      await fireEvent.keyDown(window, { key: ' ' });
-      expect(toggle.getAttribute('aria-checked')).toBe('true');
-      expect(toggle.textContent?.trim()).toBe('On');
+      expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'Space shows the original · hold M to peek',
+      );
+      expect(Array.from(hint?.querySelectorAll('kbd') ?? []).map((el) => el.textContent)).toEqual([
+        'Space',
+        'M',
+      ]);
+      expect(resultBtn.getAttribute('aria-checked')).toBe('true');
 
       // keydown M dismisses the pill at once.
       await fireEvent.keyDown(window, { key: 'm' });
       expect(container.querySelector('.hold-m-hint')).toBeNull();
 
-      // Holding M peeks at the original when On, and peeks at the result when Off.
+      // Holding M peeks at the original when Result is selected, and peeks at the result when Original is selected.
       await rerender({ holdingOriginal: true });
       expect(frame.querySelector('img')).toBeNull();
       expect(frame.classList.contains('dashed')).toBe(true);
       await rerender({ holdingOriginal: false });
       expect(frame.querySelector('img')).toBeTruthy();
 
-      await fireEvent.click(toggle);
-      expect(toggle.textContent?.trim()).toBe('Off');
+      await fireEvent.click(originalBtn);
+      expect(originalBtn.getAttribute('aria-checked')).toBe('true');
       expect(frame.querySelector('img')).toBeNull();
       await rerender({ holdingOriginal: true });
       expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
@@ -633,39 +630,40 @@ describe('PreviewPatch', () => {
     }
   });
 
-  it('flips the switch label and aria-checked while M is held and restores them on release', async () => {
+  it('flips Original | Result checked state while M is held and restores on release', async () => {
     const { rerender } = renderPatch();
-    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+    const originalBtn = screen.getByRole('radio', { name: 'Original' });
+    const resultBtn = screen.getByRole('radio', { name: 'Result' });
     const frame = screen.getByTestId('patch-frame');
 
-    // Starting On: holding M flips to Off / aria-checked=false, releasing restores On / true.
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(toggle.textContent?.trim()).toBe('On');
+    // Starting on Result: holding M flips to Original, releasing restores Result.
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
+    expect(originalBtn.getAttribute('aria-checked')).toBe('false');
     expect(frame.querySelector('img')).toBeTruthy();
 
     await rerender({ holdingOriginal: true });
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.textContent?.trim()).toBe('Off');
+    expect(originalBtn.getAttribute('aria-checked')).toBe('true');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('false');
     expect(frame.querySelector('img')).toBeNull();
 
     await rerender({ holdingOriginal: false });
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(toggle.textContent?.trim()).toBe('On');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
+    expect(originalBtn.getAttribute('aria-checked')).toBe('false');
     expect(frame.querySelector('img')).toBeTruthy();
 
-    // Starting Off: holding M flips to On / aria-checked=true, releasing restores Off / false.
-    await fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.textContent?.trim()).toBe('Off');
+    // Starting on Original: holding M flips to Result, releasing restores Original.
+    await fireEvent.click(originalBtn);
+    expect(originalBtn.getAttribute('aria-checked')).toBe('true');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('false');
 
     await rerender({ holdingOriginal: true });
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(toggle.textContent?.trim()).toBe('On');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
+    expect(originalBtn.getAttribute('aria-checked')).toBe('false');
     expect(frame.querySelector('img')).toBeTruthy();
 
     await rerender({ holdingOriginal: false });
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.textContent?.trim()).toBe('Off');
+    expect(originalBtn.getAttribute('aria-checked')).toBe('true');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('false');
     expect(frame.querySelector('img')).toBeNull();
   });
 
@@ -711,7 +709,7 @@ describe('PreviewPatch', () => {
     await fireEvent.click(useB);
     expect(onUseB).toHaveBeenCalledTimes(1);
 
-    // Plan comparison has Compare plans and omits Use B.
+    // A suggestion's Preview (plan comparison) draws no A/B group and no Use B: just On/Off.
     await rerender({
       compare: {
         kind: 'plan',
@@ -722,9 +720,11 @@ describe('PreviewPatch', () => {
       },
       patchB: donePatch(),
     });
-    expect(screen.getByRole('group', { name: 'Compare plans' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^[AB] / })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
+    expect(screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' })).toBeTruthy();
   });
 
   it('a comparison that ends on a settings change says so', async () => {
@@ -764,15 +764,15 @@ describe('PreviewPatch', () => {
       patch: donePatch(),
       patchB: donePatch(),
       compare: {
-        kind: 'plan',
-        groupLabel: 'Compare plans',
-        aName: 'As set',
-        bName: 'Suggested',
-        bEntries: PLAN,
+        kind: 'model',
+        aName: 'Quick ×4',
+        bName: 'HAT-S ×4',
+        fix: 'upscale',
+        modelId: 'hat_s_x4',
       },
       side: 'a',
     });
-    const compareGroup = screen.getByRole('group', { name: 'Compare plans' });
+    const compareGroup = screen.getByRole('group', { name: 'Compare models' });
     const [aBtn, bBtn] = [...compareGroup.querySelectorAll('button')];
     aBtn.focus();
     expect(document.activeElement).toBe(aBtn);
@@ -785,7 +785,7 @@ describe('PreviewPatch', () => {
     expect(aBtn.getAttribute('aria-pressed')).toBe('true');
     expect(document.activeElement).toBe(aBtn);
 
-    // Focus outside the Compare plans group is left untouched when pressing X.
+    // Focus outside the Compare models group is left untouched when pressing X.
     const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
     handle.focus();
     await fireEvent.keyDown(window, { key: 'x' });
@@ -808,5 +808,275 @@ describe('PreviewPatch', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => {
+  const wide = (width: number) =>
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  beforeEach(() => {
+    resetHoldMHint();
+    resetPatchKeysHint();
+  });
+  afterEach(() => wide(1024));
+  const originalRadio = () => screen.getByRole('radio', { name: 'Original' }) as HTMLButtonElement;
+  const resultRadio = () => screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement;
+  const label = () =>
+    resultRadio().getAttribute('aria-checked') === 'true' ? 'Result' : 'Original';
+
+  it('the segmented control omits permanent keycaps and Space toggles the square once per press', async () => {
+    wide(1440);
+    renderPatch();
+    const group = screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    expect(group.querySelector('kbd')).toBeNull();
+    expect(resultRadio().getAttribute('aria-keyshortcuts')).toBe('Space');
+    expect(label()).toBe('Result');
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('Original');
+    // A held key repeats: no second toggle.
+    await fireEvent.keyDown(window, { key: ' ', repeat: true });
+    expect(label()).toBe('Original');
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('Result');
+    // From the Move handle too, which has no Space action of its own.
+    const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
+    await fireEvent.keyDown(handle, { key: ' ' });
+    expect(label()).toBe('Original');
+    // Enter does nothing; neither does Space with a modifier.
+    await fireEvent.keyDown(window, { key: 'Enter' });
+    await fireEvent.keyDown(window, { key: ' ', metaKey: true });
+    expect(label()).toBe('Original');
+  });
+
+  it('under 1100 px no key cap is shown and Space still toggles', async () => {
+    wide(1024);
+    renderPatch();
+    expect(
+      screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' }).querySelector('kbd'),
+    ).toBeNull();
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('Original');
+  });
+
+  it('Space does not toggle while painting, in a text field, outside the viewer or on the radio', async () => {
+    wide(1440);
+    const { rerender } = renderPatch({ painting: true });
+    expect(resultRadio().getAttribute('aria-keyshortcuts')).toBeNull();
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('Result');
+    await rerender({ painting: false });
+    const field = document.createElement('input');
+    document.body.append(field);
+    try {
+      await fireEvent.keyDown(field, { key: ' ' });
+      expect(label()).toBe('Result');
+    } finally {
+      field.remove();
+    }
+    // The radio answers Space itself: no second toggle from the window.
+    await fireEvent.keyDown(resultRadio(), { key: ' ' });
+    expect(label()).toBe('Result');
+    // Focus outside the viewer (the viewer's own rule says no).
+    await rerender({ keyInViewer: () => false });
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('Result');
+  });
+
+  it('Space does nothing until the result is ready, and Original stays checked', async () => {
+    wide(1440);
+    renderPatch({ patch: runningPatch() });
+    expect(originalRadio().disabled).toBe(true);
+    expect(resultRadio().disabled).toBe(true);
+    expect(label()).toBe('Original');
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(label()).toBe('Original');
+  });
+
+  it('a plan comparison shows no A/B group, starts on the suggestion, and X does nothing', async () => {
+    renderPatch({
+      patch: donePatch(),
+      patchB: donePatch(),
+      compare: {
+        kind: 'plan',
+        groupLabel: 'Compare plans',
+        aName: 'As set',
+        bName: 'Suggested',
+        bEntries: PLAN,
+      },
+      side: 'b',
+    });
+    expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
+    const controls = screen.getByRole('group', { name: 'Preview square controls' });
+    const names = Array.from(controls.querySelectorAll('button')).map(
+      (button) => button.getAttribute('aria-label') ?? button.textContent?.trim(),
+    );
+    expect(names).toEqual([
+      'Drag handle to move preview square',
+      'Original',
+      'Result',
+      'Close preview',
+    ]);
+    await fireEvent.keyDown(window, { key: 'x' });
+    expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
+  });
+
+  it('a model comparison keeps A/B and Use B', () => {
+    renderPatch({
+      patch: donePatch(),
+      patchB: donePatch(),
+      compare: {
+        kind: 'model',
+        aName: 'Quick ×4',
+        bName: 'HAT-S ×4',
+        fix: 'upscale',
+        modelId: 'hat_s_x4',
+      },
+      side: 'b',
+    });
+    const group = screen.getByRole('group', { name: 'Compare models' });
+    expect(group.querySelectorAll('button')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Use B' })).toBeTruthy();
+  });
+
+  it('shows the two-key Space and M hint when ready, uses M-only while painting, and switches wording for original', async () => {
+    const { container, rerender } = renderPatch();
+    const frame = screen.getByTestId('patch-frame');
+    await fireEvent.pointerEnter(frame);
+    const hint = container.querySelector('.hold-m-hint');
+    expect(hint?.getAttribute('aria-hidden')).toBe('true');
+    expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Space shows the original · hold M to peek',
+    );
+    expect(Array.from(hint?.querySelectorAll('kbd') ?? []).map((el) => el.textContent)).toEqual([
+      'Space',
+      'M',
+    ]);
+
+    await rerender({ picked: 'original' });
+    expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Space shows the result · hold M to peek',
+    );
+
+    // While painting, Space pans: fall back to the M-only hint text.
+    await rerender({ picked: null, painting: true });
+    expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hold M for the original');
+    expect(Array.from(hint?.querySelectorAll('kbd') ?? []).map((el) => el.textContent)).toEqual([
+      'M',
+    ]);
+  });
+
+  it('gives the square hint its own session claim even after the main viewer M hint was shown', async () => {
+    expect(claimHoldMHint()).toBe(true);
+    const first = renderPatch();
+    await fireEvent.pointerEnter(screen.getByTestId('patch-frame'));
+    const hint = first.container.querySelector('.hold-m-hint');
+    expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Space shows the original · hold M to peek',
+    );
+    first.unmount();
+
+    // Once shown on the square, it does not reappear in the same session.
+    const second = renderPatch();
+    await fireEvent.pointerEnter(screen.getByTestId('patch-frame'));
+    expect(second.container.querySelector('.hold-m-hint')).toBeNull();
+  });
+
+  it('dismisses the two-key hint when Space toggles the square', async () => {
+    wide(1440);
+    const { container } = renderPatch();
+    await fireEvent.pointerEnter(screen.getByTestId('patch-frame'));
+    expect(container.querySelector('.hold-m-hint')).toBeTruthy();
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(container.querySelector('.hold-m-hint')).toBeNull();
+    expect(label()).toBe('Original');
+  });
+
+  it('formats and localizes host and worker patch failure messages through plainError', () => {
+    setLocalePreference('de');
+    try {
+      const failed: PatchState = {
+        media_id: 'm1',
+        state: 'failed',
+        region: REGION,
+        estimate_seconds: 0,
+        error: 'RuntimeError: A job is already running.',
+        steps: [],
+      };
+      renderPatch({ patch: failed });
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain(translate('errors.worker.jobAlreadyRunning'));
+      expect(alert.textContent).not.toContain('RuntimeError:');
+      expect(alert.textContent).not.toContain('A job is already running.');
+    } finally {
+      setLocalePreference('en');
+    }
+  });
+
+  it('shows status text instead of a download pill when a model is missing, and shows download progress over the original', async () => {
+    const missingPatch: PatchState = {
+      media_id: 'm1',
+      state: 'ready',
+      region: REGION,
+      estimate_seconds: 0,
+      error: '',
+      steps: [
+        {
+          kind: 'upscale',
+          fix: '',
+          model_id: 'localsr_quick_x4_v1',
+          state: 'missing',
+          url: '',
+          width: 0,
+          height: 0,
+          seconds: 0,
+          note: '',
+        },
+      ],
+    };
+    const plan = [
+      { key: 'upscale', name: '4×', modelId: 'localsr_quick_x4_v1', modelName: 'Quick ×4' },
+    ];
+    const { rerender } = renderPatch({ plan, patch: missingPatch });
+
+    // No download pill button in the square; reuses sideNotDownloaded status text.
+    expect(screen.queryByRole('button', { name: /Download/i })).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Quick ×4 is not downloaded.');
+
+    // While downloading, shows "Downloading · {{percent}}%" over the original.
+    await rerender({
+      plan,
+      patch: donePatch(),
+      downloadProgress: { phase: 'downloading', percent: 42 },
+    });
+    expect(screen.getByTestId('patch-frame').querySelector('img')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Downloading · 42%');
+
+    // During verification, shows existing verification text.
+    await rerender({
+      plan,
+      patch: missingPatch,
+      downloadProgress: { phase: 'verifying', percent: 100 },
+    });
+    expect(screen.getByRole('status').textContent).toContain('Verifying…');
+  });
+
+  it('uses a segmented Original | Result radiogroup instead of an On/Off switch', async () => {
+    renderPatch();
+    expect(screen.queryByRole('switch')).toBeNull();
+    const group = screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    const radios = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(radios.map((b) => b.textContent?.trim())).toEqual(['Original', 'Result']);
+    expect(radios[0].getAttribute('aria-checked')).toBe('false');
+    expect(radios[1].getAttribute('aria-checked')).toBe('true');
+
+    await fireEvent.click(radios[0]);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    expect(radios[1].getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByTestId('patch-frame').querySelector('img')).toBeNull();
+
+    await fireEvent.click(radios[1]);
+    expect(radios[0].getAttribute('aria-checked')).toBe('false');
+    expect(radios[1].getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('patch-frame').querySelector('img')).toBeTruthy();
   });
 });

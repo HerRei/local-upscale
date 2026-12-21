@@ -1,4 +1,6 @@
 import { available } from './comingSoon';
+import { formatNumber, translate, type MessageKey, type Translator } from './i18n';
+import { modelVariantLabel } from './modelCopy';
 import type { Fit } from './plan';
 import type {
   CapabilityInfo,
@@ -215,17 +217,42 @@ export const EDIT_FIT_LABELS: Record<Fit, string> = {
   unknown: '',
 };
 
+const EDIT_FIT_KEYS: Partial<Record<Fit, MessageKey>> = {
+  runs: 'modelLibrary.edit.fit.runs',
+  heavy: 'modelLibrary.edit.fit.heavy',
+  too_heavy: 'modelLibrary.edit.fit.tooHeavy',
+};
+
+export function editFitLabel(fit: Fit, tr: Translator = translate): string {
+  const key = EDIT_FIT_KEYS[fit];
+  return key ? tr(key) : '';
+}
+
+const EDIT_FAMILY_SUMMARY_KEYS: Record<string, MessageKey> = {
+  'qwen-image-edit-2511': 'modelLibrary.edit.familySummary.qwen2511',
+  'qwen-image-2.1': 'modelLibrary.edit.familySummary.qwen21',
+  'flux2-klein-4b': 'modelLibrary.edit.familySummary.flux2',
+  'flux2-klein': 'modelLibrary.edit.familySummary.flux2',
+  'flux-3-image-klein': 'modelLibrary.edit.familySummary.flux3',
+  'flux3-klein': 'modelLibrary.edit.familySummary.flux3',
+  'mage-flow-edit-turbo': 'modelLibrary.edit.familySummary.mageFlow',
+  'kandinsky-5-i2i-lite': 'modelLibrary.edit.familySummary.kandinsky5',
+};
+
 /**
  * A plain name for a quantization. People choose between sizes, not GGUF
  * formats; the technical name stays in the library's details.
  */
-export function editVariantName(model: Pick<EditModel, 'quantization' | 'variant_name'>): string {
-  if (model.variant_name) return model.variant_name;
+export function editVariantName(
+  model: Pick<EditModel, 'quantization' | 'variant_name'>,
+  tr: Translator = translate,
+): string {
+  if (model.variant_name) return modelVariantLabel(model.variant_name, tr);
   const bits = Number(/^Q(\d)/i.exec(model.quantization)?.[1] ?? 0);
-  if (bits >= 8) return 'Full detail';
-  if (bits >= 5) return 'High detail';
-  if (bits === 4) return 'Balanced';
-  return bits ? 'Compact' : model.quantization;
+  if (bits >= 8) return tr('modelCatalog.variant.fullDetail');
+  if (bits >= 5) return tr('modelCatalog.variant.highDetail');
+  if (bits === 4) return tr('modelLibrary.creativity.balanced');
+  return bits ? tr('modelCatalog.variant.compact') : model.quantization;
 }
 
 export function editFamilyLabel(family: string): string {
@@ -236,7 +263,9 @@ export function editFamilyLabel(family: string): string {
   );
 }
 
-export function editFamilySummary(family: string): string {
+export function editFamilySummary(family: string, tr: Translator = translate): string {
+  const key = EDIT_FAMILY_SUMMARY_KEYS[family];
+  if (key) return tr(key);
   return (
     EDIT_FAMILIES.find((candidate) => candidate.id === family)?.summary.split(' · ')[0] ??
     CUSTOM_EDIT_FAMILIES.find((candidate) => candidate.id === family)?.summary ??
@@ -245,10 +274,83 @@ export function editFamilySummary(family: string): string {
 }
 
 /** Editing runs natively on Apple Silicon (Metal) or a CUDA/ROCm card; never on the CPU. */
-export function editingDevices(capabilities: CapabilityInfo): DeviceInfo[] {
-  return capabilities.devices.filter(
-    (device) => device.id === 'mps' || /^cuda(?::\d+)?$/.test(device.id),
+export function editingDevices(
+  capabilities: CapabilityInfo,
+  model?: Pick<EditModel, 'cpu_only'>,
+): DeviceInfo[] {
+  return capabilities.devices.filter((device) =>
+    model?.cpu_only ? device.id === 'cpu' : editGpuDevice(device),
   );
+}
+
+export function editGpuDevice(device: DeviceInfo): boolean {
+  return device.id === 'mps' || (!device.is_integrated && /^cuda(?::\d+)?$/.test(device.id));
+}
+
+export const EDIT_PREVIEW_FEATURE = 'edit_memory_preview';
+
+export interface EditPreviewCandidate {
+  model_id: string;
+  max_dimension: number;
+  speed: EditSpeed;
+  edit_text_encoder: EditExpertState['textEncoder'];
+  edit_vae: EditExpertState['vae'];
+  edit_vram_limit_mb: number;
+  edit_allow_any_size: boolean;
+  edit_allow_over_minimum: boolean;
+}
+
+export interface EditMemoryPreview {
+  model_id: string;
+  device: string;
+  plan: {
+    max_dimension: number;
+    required_ram: number;
+    reserve_ram: number;
+    gpu_budget: number;
+    process_limit?: number;
+    vae_tiling?: boolean;
+    stream_text_encoder?: boolean;
+    stream_dit_blocks?: boolean;
+    use_flash_attention?: boolean;
+    text_encoder: 'cpu' | 'gpu';
+    vae: 'cpu' | 'gpu';
+    offload: boolean;
+    kandinsky_memory_plan?: string | null;
+  } | null;
+  automatic: boolean;
+  reason: string;
+  message: string;
+  required_bytes: number;
+  available_ram: number;
+  available_gpu: number;
+  missing_bytes: number;
+  ceiling: number;
+  smaller_size: number | null;
+  sizes: number[];
+}
+
+export interface EditMemoryPreviewReply {
+  device: string;
+  busy: boolean;
+  results: EditMemoryPreview[];
+}
+
+export function editPreviewChoice(
+  results: readonly EditMemoryPreview[],
+  preferredId: string,
+): EditMemoryPreview | undefined {
+  return preferredId
+    ? results.find((entry) => entry.model_id === preferredId && entry.plan)
+    : results.find((entry) => entry.automatic && entry.plan);
+}
+
+export function editPreviewFit(preview: EditMemoryPreview | null): Fit {
+  return preview?.plan
+    ? 'runs'
+    : preview?.reason === 'unknown_memory' || !preview
+      ? 'unknown'
+      : 'too_heavy';
 }
 
 /** The GPU an edit uses: the chosen hardware when it can edit, otherwise the first that can. */
@@ -324,7 +426,7 @@ export function editModelFits(
   expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
   addon?: EditModel,
 ): boolean {
-  if (!device) return false;
+  if (!device || (!editGpuDevice(device) && !editRunsOnCpu(model))) return false;
   const peak = editPeakEstimate(model);
   if (editInHostMemory(model, device) && peak) {
     const total = capabilities.system_ram_total;
@@ -432,7 +534,7 @@ export function editRunsQuick(
  * 64 GB → Q6_K, 96 GB → Q8_0; with Best, 36 GB → Qwen Q3_K_S and 48 GB → Q4_K_M). Qwen at 2 bits
  * is left to an explicit choice: FLUX.2 klein Q8_0 is the faster default there.
  * A dedicated GPU, and a Mac where nothing fits the share, take the preferred
- * family's largest bundle that fits; otherwise the smallest bundle of all.
+ * family's largest compatible bundle, if any. Workers with live admission supply their own order.
  */
 export function recommendAnyEditModel(
   listed: EditModel[],
@@ -440,11 +542,8 @@ export function recommendAnyEditModel(
   device?: DeviceInfo,
   quickFor: (model: EditModel) => boolean = () => false,
 ): EditModel | undefined {
-  // A speed add-on shares the catalog file but is never a model to edit with: as "the
-  // smallest bundle of all" it would win the last fallback below. A size that is an alternative
-  // to another (Qwen Small beside Q2_K) is offered in its place, never started with, and a
-  // bundle gated behind explicit licence terms (FLUX.3 Image Klein) is never selected as a
-  // default.
+  // Keep speed add-ons, Labs, licensed opt-ins and alternatives such as Qwen Small
+  // available for their explicit entry points.
   const models = available(listed).filter(
     (model) =>
       !model.kind &&
@@ -473,9 +572,7 @@ export function recommendAnyEditModel(
       .at(-1);
     if (fit) return fit;
   }
-  const size = (model: EditModel): number =>
-    model.total_size_bytes || model.files.reduce((total, file) => total + file.size_bytes, 0);
-  return [...models].sort((left, right) => size(left) - size(right))[0];
+  return undefined;
 }
 
 /** The engine feature for `speed` and `lightning_lora_path` on an edit job. */
@@ -557,13 +654,16 @@ function validPlacement(value: string | undefined): EditPlacement {
 }
 
 /** GPU memory choices for a discrete card: Automatic plus whole-GB bounds from 4 GB up. */
-export function editVramOptions(device?: DeviceInfo): EditVramOption[] {
-  const options: EditVramOption[] = [{ value: 0, label: 'Automatic' }];
+export function editVramOptions(device?: DeviceInfo, tr: Translator = translate): EditVramOption[] {
+  const options: EditVramOption[] = [{ value: 0, label: tr('settings.general.previewPatch.auto') }];
   if (!device || device.id === 'mps') return options;
   const maxGb = Math.floor((device.total_memory + EDIT_GIB / 4) / EDIT_GIB);
   const totalMb = Math.floor(device.total_memory / EDIT_MIB);
   for (let gb = 4; gb <= maxGb; gb++) {
-    options.push({ value: Math.min(gb * 1024, totalMb), label: `Up to ${gb} GB` });
+    options.push({
+      value: Math.min(gb * 1024, totalMb),
+      label: tr('edit.expert.upToGb', { gb: formatNumber(gb, { useGrouping: false }) }),
+    });
   }
   return options;
 }
@@ -628,22 +728,28 @@ export function editModelOverMinimum(
 }
 
 /** Human-readable phrases for each active expert override, in display order. */
-export function editExpertChanges(expert: EditExpertState): string[] {
+export function editExpertChanges(expert: EditExpertState, tr: Translator = translate): string[] {
   const changes: string[] = [];
   if (expert.textEncoder !== 'auto') {
-    changes.push(`Text encoder on the ${expert.textEncoder === 'cpu' ? 'CPU' : 'GPU'}`);
+    changes.push(
+      tr('edit.expert.textEncoderOn', { where: expert.textEncoder === 'cpu' ? 'CPU' : 'GPU' }),
+    );
   }
   if (expert.vae !== 'auto') {
-    changes.push(`VAE on the ${expert.vae === 'cpu' ? 'CPU' : 'GPU'}`);
+    changes.push(tr('edit.expert.vaeOn', { where: expert.vae === 'cpu' ? 'CPU' : 'GPU' }));
   }
   if (expert.vramLimitMb > 0) {
-    changes.push(`GPU memory up to ${Math.round(expert.vramLimitMb / 1024)} GB`);
+    changes.push(
+      tr('edit.expert.vramUpToGb', {
+        gb: formatNumber(Math.round(expert.vramLimitMb / 1024), { useGrouping: false }),
+      }),
+    );
   }
   if (expert.allowAnySize) {
-    changes.push('Any edit size');
+    changes.push(tr('edit.expert.anyEditSize'));
   }
   if (expert.allowOverMinimum) {
-    changes.push('Models larger than the GPU');
+    changes.push(tr('edit.expert.modelsLargerThanGpu'));
   }
   return changes;
 }
@@ -1020,6 +1126,7 @@ export function editSizeFor(
   recommendedSize: number,
   expert: Pick<EditExpertState, 'allowAnySize'>,
 ): number {
+  if (!savedSize) return recommendedSize;
   return expert.allowAnySize ? savedSize : Math.min(savedSize, recommendedSize);
 }
 
@@ -1030,23 +1137,41 @@ export function editDimensions(width: number, height: number, limit: number): [n
   return [align(width), align(height)];
 }
 
+/**
+ * The computer an edit or Reflections time is for, as the noun in `A rough estimate for {unit}.`
+ * and `Measured in your own jobs on {unit}.`: `this Mac`, the graphics card's name, else
+ * `this computer`. (`editHardwareLabel` is a clause: "this Mac has 16 GB of unified memory".)
+ */
+export function editTimeUnit(
+  device?: DeviceInfo,
+  model?: Pick<EditModel, 'cpu_only'>,
+  tr: Translator = translate,
+): string {
+  if (device?.id === 'mps') return tr('modelLibrary.edit.hardware.thisMac');
+  if (!device || device.id === 'cpu' || (model && editInHostMemory(model, device)))
+    return tr('estimate.time.thisComputer');
+  return device.name;
+}
+
 /** What this computer offers, for the sentence beside a bundle's requirement. */
 export function editHardwareLabel(
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
   model?: Pick<EditModel, 'cpu_only'>,
   where?: 'unified' | 'system' | 'gpu',
+  tr: Translator = translate,
 ): string {
-  if (!device) return 'No Apple Silicon or CUDA/ROCm GPU was detected';
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  if (!device) return tr('modelLibrary.edit.hardware.noGpu');
   if (where === 'system') {
     const sysGb = Math.round(capabilities.system_ram_total / EDIT_GIB);
-    return `this computer has ${sysGb} GB of memory`;
+    return tr('modelLibrary.edit.hardware.systemHas', { gb: fmtInt(sysGb) });
   }
   const gb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
-  if (device.id === 'mps') return `this Mac has ${gb} GB of unified memory`;
+  if (device.id === 'mps') return tr('modelLibrary.edit.hardware.macHas', { gb: fmtInt(gb) });
   return model && editInHostMemory(model, device)
-    ? `this computer has ${gb} GB of memory`
-    : `${device.name} has ${gb} GB`;
+    ? tr('modelLibrary.edit.hardware.systemHas', { gb: fmtInt(gb) })
+    : tr('modelLibrary.edit.hardware.deviceHas', { device: device.name, gb: fmtInt(gb) });
 }
 
 /**
@@ -1078,12 +1203,15 @@ export function editNeededMemory(
 export function editRuntimeLabel(
   device?: DeviceInfo,
   model?: Pick<EditModel, 'cpu_only' | 'runtime'>,
+  tr: Translator = translate,
 ): string {
   if (model?.runtime === 'kandinsky5_i2i') {
-    return device?.id === 'mps' ? 'PyTorch (Metal)' : 'PyTorch (CUDA or ROCm)';
+    return device?.id === 'mps'
+      ? tr('modelLibrary.edit.runtime.pytorchMetal')
+      : tr('modelLibrary.edit.runtime.pytorchCudaRocm');
   }
   if (model && editRunsOnCpu(model)) return 'CPU';
-  return device?.id === 'mps' ? 'Metal' : 'CUDA, ROCm or Vulkan';
+  return device?.id === 'mps' ? 'Metal' : tr('modelLibrary.edit.runtime.cudaRocmVulkan');
 }
 
 export interface EditStartNote {
@@ -1095,21 +1223,25 @@ export interface EditStartNote {
  * The single status note shown above Start for Edit, in priority order: first match wins.
  * Keeping the order in one list makes it straightforward to insert additional Edit notes.
  */
-export function editStartNote(params: {
-  blockReason: string;
-  canChooseRuntime?: boolean;
-  model: EditModel | undefined;
-  capabilities: CapabilityInfo;
-  device: DeviceInfo | undefined;
-  expert: Pick<
-    EditExpertState,
-    'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum' | 'allowAnySize'
-  >;
-  overMinimum: boolean;
-  sizeShown: number;
-  recommendedSize?: number;
-  sysState: EditSystemMemoryState | undefined;
-}): EditStartNote | null {
+export function editStartNote(
+  params: {
+    blockReason: string;
+    canChooseRuntime?: boolean;
+    model: EditModel | undefined;
+    capabilities: CapabilityInfo;
+    device: DeviceInfo | undefined;
+    expert: Pick<
+      EditExpertState,
+      'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum' | 'allowAnySize'
+    >;
+    overMinimum: boolean;
+    sizeShown: number;
+    recommendedSize?: number;
+    sysState: EditSystemMemoryState | undefined;
+  },
+  tr: Translator = translate,
+): EditStartNote | null {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const {
     blockReason,
     canChooseRuntime,
@@ -1130,13 +1262,21 @@ export function editStartNote(params: {
     {
       when: Boolean(sysState?.exceedsAvailable),
       note: () => ({
-        text: `${sizeShown} px needs about ${sysState!.neededGb} GB of system memory and about ${sysState!.availableGbText} GB is free right now. Close other apps, or start anyway.`,
+        text: tr('edit.memory.noteExceedsAvailable', {
+          size: fmtInt(sizeShown),
+          neededGb: fmtInt(sysState!.neededGb),
+          availGb: sysState!.availableGbText,
+        }),
       }),
     },
     {
       when: Boolean(sysState?.exceedsTotal || sysState?.exceedsShare),
       note: () => ({
-        text: `${sizeShown} px needs about ${sysState!.neededGb} GB of system memory; this computer has ${sysState!.totalGb} GB. The edit may be very slow or run out of memory.`,
+        text: tr('edit.memory.noteExceedsTotal', {
+          size: fmtInt(sizeShown),
+          neededGb: fmtInt(sysState!.neededGb),
+          totalGb: fmtInt(sysState!.totalGb),
+        }),
       }),
     },
     {
@@ -1145,14 +1285,20 @@ export function editStartNote(params: {
         const need = editNeededMemory(model!, device, capabilities, expert);
         const cardGb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
         return {
-          text: `Larger than this GPU: needs ${need.gb} GB of GPU memory, the card has ${cardGb} GB. The edit may be very slow or run out of memory.`,
+          text: tr('edit.memory.noteOverMinimum', {
+            neededGb: fmtInt(need.gb),
+            cardGb: fmtInt(cardGb),
+          }),
         };
       },
     },
     {
       when: Boolean(expert.allowAnySize && recommendedSize && sizeShown > recommendedSize),
       note: () => ({
-        text: `${sizeShown} px is above the ${recommendedSize} px LocalSR recommends here. The edit may be very slow or run out of memory.`,
+        text: tr('edit.memory.noteAboveRecommended', {
+          size: fmtInt(sizeShown),
+          recommended: fmtInt(recommendedSize!),
+        }),
       }),
     },
   ];
@@ -1165,29 +1311,47 @@ function editNeedsText(
   device: DeviceInfo,
   capabilities: CapabilityInfo,
   expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>,
+  tr: Translator,
 ): string {
   const need = editNeededMemory(model, device, capabilities, expert);
-  if (need.where === 'unified') return `${need.gb} GB of unified memory`;
-  return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
+  const gb = formatNumber(need.gb, { useGrouping: false });
+  if (need.where === 'unified') return tr('edit.memory.needsUnified', { gb });
+  return need.where === 'system'
+    ? tr('edit.memory.needsSystem', { gb })
+    : tr('edit.memory.needsGpu', { gb });
 }
 
 /** Block reason text when the chosen edit model exceeds this computer's memory. */
-export function editBlockMemoryMessage(params: {
-  model: EditModel;
-  device: DeviceInfo;
-  capabilities: CapabilityInfo;
-  editModels: readonly EditModel[];
-  expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
-  sysState?: EditSystemMemoryState;
-}): string {
+export function editBlockMemoryMessage(
+  params: {
+    model: EditModel;
+    device: DeviceInfo;
+    capabilities: CapabilityInfo;
+    editModels: readonly EditModel[];
+    expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
+    sysState?: EditSystemMemoryState;
+  },
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const { model, device, capabilities, editModels, expert, sysState } = params;
   const pickLine = editModels.some((candidate) => editModelFits(candidate, capabilities, device))
-    ? 'Choose a smaller model.'
-    : 'No listed model fits this computer yet.';
+    ? tr('edit.memory.chooseSmaller')
+    : tr('edit.memory.noListedFits');
   if (sysState?.minimumExceedsTotal) {
-    return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;
+    return tr('edit.memory.blockSystemRam', {
+      model: model.name,
+      neededGb: fmtInt(sysState.neededGb),
+      totalGb: fmtInt(sysState.totalGb),
+      pickLine,
+    });
   }
-  return `${model.name} needs ${editNeedsText(model, device, capabilities, expert)} and ${editHardwareLabel(capabilities, device, model)}. ${pickLine}`;
+  return tr('edit.memory.blockHardware', {
+    model: model.name,
+    needs: editNeedsText(model, device, capabilities, expert, tr),
+    hardware: editHardwareLabel(capabilities, device, model, undefined, tr),
+    pickLine,
+  });
 }
 
 /** Whether a model id belongs to the edit catalog (models, speed add-ons, or step models). */

@@ -27,4 +27,5 @@ the project), you agree to the following for that contribution and every later o
    requires one.
 
 To agree, tick the contributor licence agreement box in your pull request, or write "I agree to
-the LocalSR contributor licence agreement" in it. Once is enough.
+the LocalSR contributor licence agreement" in it or in the issue comment that sends your
+contribution. Once is enough.

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
+  import { t, type MessageKey } from './lib/i18n';
   import type { UiSettings } from './lib/types';
 
   type Appearance = UiSettings['appearance'];
@@ -10,11 +11,12 @@
 
   const dispatch = createEventDispatcher<{ choose: Appearance }>();
 
-  const APPEARANCES: { id: Appearance; label: string }[] = [
-    { id: 'dark', label: 'Dark' },
-    { id: 'light', label: 'Light' },
-    { id: 'system', label: 'Match system' },
-    { id: 'christmas', label: 'Christmas' },
+  const APPEARANCES: { id: Appearance; key: MessageKey }[] = [
+    { id: 'dark', key: 'settings.appearance.theme.dark' },
+    { id: 'black', key: 'settings.appearance.theme.black' },
+    { id: 'light', key: 'settings.appearance.theme.light' },
+    { id: 'system', key: 'settings.appearance.theme.system' },
+    { id: 'christmas', key: 'settings.appearance.theme.christmas' },
   ];
 
   let tileButtons: HTMLButtonElement[] = [];
@@ -106,7 +108,7 @@
       {/if}
       <span class="setup-theme-label">
         <span class="setup-theme-dot" aria-hidden="true"></span>
-        <span>{option.label}</span>
+        <span>{$t(option.key)}</span>
       </span>
     </button>
   {/each}

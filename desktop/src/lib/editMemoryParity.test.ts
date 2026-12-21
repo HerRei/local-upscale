@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import rawCatalog from '../../../src/localsr/core/edit_catalog.json';
-import { dereflectSizeFit } from './dereflect';
+import { dereflectDefault, dereflectSizeFit } from './dereflect';
 import { demoSnapshot } from './demo';
 import {
   EDIT_GIB,
@@ -10,6 +10,8 @@ import {
   editFitFor,
   editHostMemoryGb,
   editPeakEstimate,
+  editPreviewChoice,
+  type EditMemoryPreview,
   editReserve,
 } from './editing';
 import type { Fit } from './plan';
@@ -21,6 +23,13 @@ import type { DeviceInfo, EditModel } from './types';
  * and peaks the window must show, worked out by core/edit_memory.py and core/dereflect.py.
  */
 interface Cases {
+  live: {
+    name: string;
+    device: string;
+    preferred: string;
+    selected: string | null;
+    results: EditMemoryPreview[];
+  }[];
   reserves: { total: number; unified: boolean; reserve: number }[];
   peaks: Record<string, { unified: number | null; quick: number | null }>;
   fits: { model_id: string; ram_gb: number; quick: boolean; fit: Fit }[];
@@ -45,6 +54,30 @@ const catalog = (
   total_size_bytes: 0,
 }));
 const byId = new Map(catalog.map((model) => [model.model_id, model]));
+
+describe('the desktop selects the worker’s live plan', () => {
+  it('does not let the CPU pass as a Reflections device', () => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = 32 * EDIT_GIB;
+    const device = { ...nvidia(32), id: 'cpu', type: 'cpu' };
+    const models = catalog.filter((model) => model.task === 'dereflect');
+    expect(models.length).toBeGreaterThan(0);
+    expect(
+      models.every((model) => dereflectSizeFit(model, capabilities, device) === 'too_heavy'),
+    ).toBe(true);
+    expect(dereflectDefault(models, capabilities, device)).toBeUndefined();
+  });
+
+  it.each(cases.live)('$name', ({ preferred, selected, results }) => {
+    const choice = editPreviewChoice(results, preferred);
+    expect(choice?.model_id ?? null).toBe(selected);
+    if (choice?.plan) {
+      expect(choice.sizes).toContain(choice.plan.max_dimension);
+      expect(choice.available_ram).toBeGreaterThanOrEqual(choice.required_bytes);
+    }
+    if (choice?.device === 'cpu') expect(byId.get(choice.model_id)?.cpu_only).toBe(true);
+  });
+});
 
 const mac = (gb: number): DeviceInfo => ({
   id: 'mps',

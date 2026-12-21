@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { errorMessageText, jobFailureSentence, plainError } from './plainError';
+import { afterEach, describe, expect, it } from 'vitest';
+import { resetLocaleForTests, setLocalePreference } from './i18n';
+import { errorMessageText, jobFailureSentence, plainError, probeErrorSentence } from './plainError';
+
+afterEach(() => {
+  resetLocaleForTests();
+});
 
 const FALLBACK = 'LocalSR could not finish this.';
 
@@ -96,4 +101,85 @@ it('takes the Error message verbatim and stringifies non-Error values', () => {
   expect(errorMessageText('failure')).toBe('failure');
   expect(errorMessageText({ message: 'failure' })).toBe('[object Object]');
   expect(errorMessageText(null)).toBe('null');
+});
+
+describe('coded backend errors and localization', () => {
+  it('translates coded Rust and Python errors while preserving raw English detail', () => {
+    const simple = plainError({
+      code: 'errors.host.updateInstalling',
+      detail: 'An update is being installed',
+    });
+    expect(simple).toEqual({
+      message: 'An update is being installed',
+      details: 'An update is being installed',
+    });
+
+    const parameterized = plainError({
+      code: 'errors.host.modelNotInstalled',
+      params: { name: 'SPAN' },
+      detail: 'SPAN is not installed.',
+    });
+    expect(parameterized).toEqual({
+      message: 'SPAN is not installed.',
+      details: 'SPAN is not installed.',
+    });
+
+    const worker = plainError({
+      code: 'errors.worker.jobAlreadyRunning',
+      detail: 'A job is already running.',
+    });
+    expect(worker).toEqual({
+      message: 'A job is already running.',
+      details: 'A job is already running.',
+    });
+
+    // Unknown codes fall back to detail rather than leaking raw key strings.
+    const unknown = plainError({
+      code: 'errors.host.futureCode',
+      detail: 'Something new happened.',
+    });
+    expect(unknown).toEqual({
+      message: 'Something new happened.',
+      details: 'Something new happened.',
+    });
+  });
+
+  it('translates coded errors, pattern matchers, job failures, and probe errors in pseudo-locale', () => {
+    const storage = new Map<string, string>([['localsr.i18n.pseudo', '1']]);
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => storage.set(k, v),
+        removeItem: (k: string) => storage.delete(k),
+      },
+    });
+    try {
+      setLocalePreference('pseudo');
+      const coded = plainError({
+        code: 'errors.host.modelNotInstalled',
+        params: { name: 'SPAN' },
+        detail: 'SPAN is not installed.',
+      });
+      expect(coded.message).toMatch(/^\[.*SPAN.*\]$/);
+      expect(coded.details).toBe('SPAN is not installed.');
+
+      const net = plainError('network error: error sending request for url (https://x)');
+      expect(net.message).toMatch(/^\[.+\]$/);
+      expect(net.details).toContain('error sending request');
+
+      expect(jobFailureSentence('source_changed', { name: 'Harbour.jpg' })).toMatch(
+        /^\[.*Harbour\.jpg.*\]$/,
+      );
+      expect(probeErrorSentence({ name: 'Clip.mp4', probe_error_code: 'no_video' })).toMatch(
+        /^\[.*Clip\.mp4.*\]$/,
+      );
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: prevStorage,
+      });
+    }
+  });
 });

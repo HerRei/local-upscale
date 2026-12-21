@@ -298,28 +298,128 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     await showPane(page, 'preview');
     await expect(page.locator('.video-loading')).toHaveCount(0, { timeout: 15_000 });
 
+    const video = page.locator('.video-comparison video');
+    const scrubber = page.getByRole('slider', { name: 'Video position' });
+    const playBtn = page.getByRole('button', { name: 'Play video' });
+    const pauseBtn = page.getByRole('button', { name: 'Pause video' });
+    const rateBtn = page.getByRole('button', { name: 'Playback speed' });
+
     await page.locator('.status-bar .foot-preview-btn').click();
-    await page.getByRole('slider', { name: 'Video position' }).fill('8');
+    await scrubber.fill('8');
+    await expect
+      .poll(() =>
+        video.evaluate((v: HTMLVideoElement) => !v.seeking && Math.abs(v.currentTime - 8) < 0.15),
+      )
+      .toBe(true);
     await page.keyboard.press('i');
-    await page.getByRole('slider', { name: 'Video position' }).fill('10');
+    await expect(page.getByRole('slider', { name: 'Section start' })).toHaveAttribute(
+      'aria-valuenow',
+      '8',
+    );
+
+    await scrubber.fill('10');
+    await expect
+      .poll(() => video.evaluate((v: HTMLVideoElement) => !v.seeking && v.currentTime >= 9.85))
+      .toBe(true);
     await page.keyboard.press('o');
+    await expect(page.getByRole('slider', { name: 'Section end' })).toHaveAttribute(
+      'aria-valuenow',
+      '10',
+    );
 
     // Scrubbing to 10s while paused must NOT auto-start playback.
-    await expect(page.getByRole('button', { name: 'Play video' })).toBeVisible();
-    await page.getByRole('button', { name: 'Playback speed' }).click();
-    await page.getByRole('button', { name: 'Playback speed' }).click();
-    await page.getByRole('button', { name: 'Play video' }).click();
+    await expect(playBtn).toBeVisible();
+    expect(await video.evaluate((v: HTMLVideoElement) => v.paused && !v.seeking)).toBe(true);
 
-    await expect(page.getByRole('button', { name: 'Pause video' })).toBeVisible();
-    await page.waitForTimeout(1500);
-    await expect(page.getByRole('button', { name: 'Pause video' })).toBeVisible();
+    await rateBtn.click();
+    await rateBtn.click();
+    await expect(rateBtn).toHaveText('2×');
+
+    // Observe real playback progression and end-of-video wrap-around on the media element so
+    // the test waits for an actual loop instead of a fixed timeout.
+    await video.evaluate((v: HTMLVideoElement) => {
+      const tracker = {
+        startedInSection: false,
+        maxAfterStart: 0,
+        sawEndOrHigh: false,
+        looped: false,
+      };
+      const sample = () => {
+        const t = v.currentTime;
+        if (!v.paused && !v.seeking && t >= 7.8 && t <= 9.6) {
+          tracker.startedInSection = true;
+        }
+        if (tracker.startedInSection && !v.seeking) {
+          if (t > tracker.maxAfterStart) tracker.maxAfterStart = t;
+          if (t >= 9.3) tracker.sawEndOrHigh = true;
+          if (tracker.sawEndOrHigh && t >= 7.8 && t < tracker.maxAfterStart - 0.5 && t <= 9.2) {
+            tracker.looped = true;
+          }
+        }
+      };
+      const onEnded = () => {
+        if (tracker.startedInSection) tracker.sawEndOrHigh = true;
+      };
+      const tick = () => {
+        sample();
+        if (!tracker.looped) requestAnimationFrame(tick);
+      };
+      v.addEventListener('timeupdate', sample);
+      v.addEventListener('seeked', sample);
+      v.addEventListener('ended', onEnded);
+      requestAnimationFrame(tick);
+      (window as unknown as Record<string, unknown>).__sectionLoopTracker = { tracker, sample };
+    });
+
+    await playBtn.click();
+    await expect(pauseBtn).toBeVisible();
+
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const state = (
+              window as unknown as Record<
+                string,
+                {
+                  tracker: {
+                    startedInSection: boolean;
+                    sawEndOrHigh: boolean;
+                    looped: boolean;
+                  };
+                  sample: () => void;
+                }
+              >
+            ).__sectionLoopTracker;
+            state.sample();
+            const v = document.querySelector('.video-comparison video') as HTMLVideoElement;
+            return {
+              startedInSection: state.tracker.startedInSection,
+              sawEndOrHigh: state.tracker.sawEndOrHigh,
+              looped: state.tracker.looped,
+              paused: v.paused,
+              seeking: v.seeking,
+            };
+          }),
+        { timeout: 15_000 },
+      )
+      .toEqual({
+        startedInSection: true,
+        sawEndOrHigh: true,
+        looped: true,
+        paused: false,
+        seeking: false,
+      });
+
+    await expect(pauseBtn).toBeVisible();
     let loopState = { t: 0, paused: true, seeking: true };
     await expect
       .poll(async () => {
-        loopState = await page.evaluate(() => {
-          const v = document.querySelector('.video-comparison video') as HTMLVideoElement;
-          return { t: v.currentTime, paused: v.paused, seeking: v.seeking };
-        });
+        loopState = await video.evaluate((v: HTMLVideoElement) => ({
+          t: v.currentTime,
+          paused: v.paused,
+          seeking: v.seeking,
+        }));
         return !loopState.paused && !loopState.seeking;
       })
       .toBe(true);

@@ -6,8 +6,10 @@ import sys
 def main():
     from localsr.core.mlx_runtime import configure_mlx_runtime
     from localsr.core.rocm_env import configure_rocm_env
+    from localsr.core.triton_runtime import configure_triton_cache
 
-    configure_rocm_env()
+    configure_rocm_env(set_miopen_gemm=False)
+    configure_triton_cache()
     configure_mlx_runtime()
     if sys.argv[1:2] == ["--check-cuda-arch"]:
         import torch

@@ -4,11 +4,13 @@
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
   import {
     exampleUrl,
+    exampleVariantLabel,
     sharedCount,
     type ExamplePair,
     type ExamplePartner,
     type ModelExampleEntry,
   } from './lib/examples';
+  import { activeLocale, formatNumber, t } from './lib/i18n';
 
   export let example: ModelExampleEntry;
   /** The caption's text, made by the caller from the model and the fix. */
@@ -72,19 +74,26 @@
   // A cut-out lies on the viewer's checkered background; its before picture is opaque.
   $: transparent =
     entry.kind === 'step' && entry.step === 'remove_background' && shown !== 'before';
-  $: ownResultLabel = partner ? partner.ownLabel : modelLabel.trim() || 'Result';
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false }, $activeLocale);
+  $: originalLabel = $t('modelExample.original');
+  $: ownResultLabel = partner
+    ? partner.ownLabel
+    : modelLabel.trim() || $t('modelExample.resultFallback');
   $: activeLabel = activeVariant
-    ? activeVariant.label
+    ? exampleVariantLabel(activeVariant.label, $t)
     : shown === 'partner' && partner
       ? partner.label
       : ownResultLabel;
   $: segments = variants.length
     ? [
-        { id: 'before' as Side, label: 'Original' },
-        ...variants.map((item, idx) => ({ id: `variant:${idx}` as Side, label: item.label })),
+        { id: 'before' as Side, label: originalLabel },
+        ...variants.map((item, idx) => ({
+          id: `variant:${idx}` as Side,
+          label: exampleVariantLabel(item.label, $t),
+        })),
       ]
     : [
-        { id: 'before' as Side, label: 'Original' },
+        { id: 'before' as Side, label: originalLabel },
         { id: 'after' as Side, label: ownResultLabel },
         ...(partner ? [{ id: 'partner' as Side, label: partner.label }] : []),
       ];
@@ -131,17 +140,17 @@
     event.preventDefault();
   }
   $: views = [
-    { id: 'whole' as const, label: 'Whole' },
-    { id: 'detail' as const, label: 'Detail' },
+    { id: 'whole' as const, label: $t('modelExample.view.whole') },
+    { id: 'detail' as const, label: $t('modelExample.view.detail') },
   ];
   $: shared = sharedCount(example);
   $: sharpScreen = typeof window === 'undefined' || (window.devicePixelRatio ?? 1) >= 1.5;
   $: shownText =
     view === 'whole'
-      ? 'the whole picture, reduced'
+      ? $t('modelExample.shown.whole')
       : sharpScreen
-        ? 'a detail, one picture pixel per screen pixel'
-        : 'the middle of a detail at full size';
+        ? $t('modelExample.shown.detailSharp')
+        : $t('modelExample.shown.detailFull');
 
   function arrows(
     event: KeyboardEvent,
@@ -211,11 +220,16 @@
         bottom={frameHeight}
         handleY={frameHeight / 2}
         percent={Math.round(splitPercent)}
-        ariaLabel={`Compare Original and ${activeLabel}`}
-        ariaValuetext={`${Math.round(splitPercent)}% Original, ${Math.round(100 - splitPercent)}% ${activeLabel}`}
+        ariaLabel={$t('modelExample.compareAria', { before: originalLabel, after: activeLabel })}
+        ariaValuetext={$t('modelExample.compareValueText', {
+          beforePercent: fmtInt(Math.round(splitPercent)),
+          before: originalLabel,
+          afterPercent: fmtInt(Math.round(100 - splitPercent)),
+          after: activeLabel,
+        })}
         onKeyDown={dividerKey}
       />
-      <CornerLabels compact left="Original" right={activeLabel} />
+      <CornerLabels compact left={originalLabel} right={activeLabel} />
     {:else}
       <img
         class="example-after-img"
@@ -226,11 +240,15 @@
         height="195"
         draggable="false"
       />
-      <CornerLabels compact single="Original" />
+      <CornerLabels compact single={originalLabel} />
     {/if}
   </div>
   <div class="example-bar">
-    <div class="seg-inline example-switch" role="radiogroup" aria-label="Example picture">
+    <div
+      class="seg-inline example-switch"
+      role="radiogroup"
+      aria-label={$t('modelExample.switchAria')}
+    >
       {#each segments as segment (segment.id)}
         <button
           type="button"
@@ -245,12 +263,18 @@
               side,
               (id) => (side = id as Side),
             )}
-          on:click={() => (side = segment.id)}>{segment.label}</button
+          on:click={() => (side = segment.id)}
         >
+          {segment.label}
+        </button>
       {/each}
     </div>
     {#if hasWhole}
-      <div class="seg-inline example-switch example-view" role="radiogroup" aria-label="View">
+      <div
+        class="seg-inline example-switch example-view"
+        role="radiogroup"
+        aria-label={$t('modelExample.viewAria')}
+      >
         {#each views as item (item.id)}
           <button
             type="button"
@@ -265,8 +289,10 @@
                 view,
                 (id) => (viewChoice = id as View),
               )}
-            on:click={() => (viewChoice = item.id)}>{item.label}</button
+            on:click={() => (viewChoice = item.id)}
           >
+            {item.label}
+          </button>
         {/each}
       </div>
     {/if}
@@ -278,14 +304,16 @@
       class="link-button example-about"
       aria-expanded={aboutOpen}
       aria-controls="example-about"
-      on:click={() => (aboutOpen = !aboutOpen)}>About this picture</button
+      on:click={() => (aboutOpen = !aboutOpen)}
     >
+      {$t('modelExample.aboutButton')}
+    </button>
   </div>
   {#if aboutOpen}
     <div class="example-provenance" id="example-about">
       <dl class="kv example-kv">
         <div>
-          <dt>Picture</dt>
+          <dt>{$t('modelExample.meta.picture')}</dt>
           <dd>
             {example.source.title}
             <span class="example-source">
@@ -294,45 +322,49 @@
                 type="button"
                 class="link-button"
                 disabled={!openSource}
-                on:click={() => void open()}>Source ↗</button
+                on:click={() => void open()}
               >
+                {$t('modelCredit.sourceLink')}
+              </button>
             </span>
           </dd>
         </div>
         <div>
-          <dt>Made with</dt>
+          <dt>{$t('modelExample.meta.madeWith')}</dt>
           <dd>LocalSR {example.made.app} · {activeSettings}</dd>
         </div>
         {#if example.kind === 'edit' && example.made.prompt}
           <div>
-            <dt>Prompt</dt>
+            <dt>{$t('modelExample.meta.prompt')}</dt>
             <dd>{example.made.prompt}</dd>
           </div>
         {/if}
         {#if example.made.notes.length}
           <div>
-            <dt>Prepared</dt>
+            <dt>{$t('modelExample.meta.prepared')}</dt>
             <dd>{example.made.notes.join('; ')}</dd>
           </div>
         {/if}
         <div>
-          <dt>Shown</dt>
+          <dt>{$t('modelExample.meta.shown')}</dt>
           <dd>{shownText}</dd>
         </div>
         {#if shared > 0}
           <div>
-            <dt>Also for</dt>
+            <dt>{$t('modelExample.meta.alsoFor')}</dt>
             <dd>
-              {shared === 1 ? '1 other model uses' : `${shared} other models use`} this picture
+              {$t('modelExample.meta.sharedModels', { count: shared, formatted: fmtInt(shared) })}
             </dd>
           </div>
         {/if}
       </dl>
       <p class="example-honest">
-        Nothing was retouched, and no result was picked from several tries.
+        {$t('modelExample.honestyNote')}
       </p>
       {#if sourceError}
-        <p class="example-honest" role="status">The page could not be opened: {sourceError}</p>
+        <p class="example-honest" role="status">
+          {$t('modelExample.sourceError', { error: sourceError })}
+        </p>
       {/if}
     </div>
   {/if}

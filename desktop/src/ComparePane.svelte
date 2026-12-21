@@ -16,11 +16,7 @@
   import type { CompareVideoSlot } from './lib/types';
   import { SingleVideoCompareSync } from './lib/compare-video-sync';
   import { croppedBoxView, croppedSlotDraw, slotFrameSize } from './lib/compareVideoCrop';
-  import {
-    createCompareWebglRenderer,
-    isAppleWebKit,
-    type CompareWebglRenderer,
-  } from './lib/compareVideoWebgl';
+  import { createCompareWebglRenderer, type CompareWebglRenderer } from './lib/compareVideoWebgl';
   import VideoTransport from './VideoTransport.svelte';
   import ViewerHud, { VIEWER_HEADER_ZOOM_MIN_WIDTH } from './ViewerHud.svelte';
   import SplitHandle from './SplitHandle.svelte';
@@ -31,6 +27,7 @@
   import HelpTip from './HelpTip.svelte';
   import UnfinishedTiles from './UnfinishedTiles.svelte';
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
+  import { formatNumber, t, type Translator } from './lib/i18n';
   import { isShortcutBlockedTarget, radioGroupKeydown } from './lib/keyboard';
   import {
     boxColumns,
@@ -39,6 +36,7 @@
     slotElapsedTime,
     visibleSlots,
     type CompareItem,
+    type CompareViewState,
   } from './lib/compareOutputs';
   import { alignedFraming } from './lib/results';
   import { formatMediaTime } from './lib/video-sync';
@@ -49,11 +47,14 @@
     panBounds,
     pointerCenteredPan,
     unscroll,
+    zoomLimits,
   } from './lib/viewport';
 
   export let items: CompareItem[];
   export let showOutputs: (() => void) | undefined = undefined;
   export let generation = 0;
+  export let generationPending = false;
+  export let onRetry: (() => void) | undefined = undefined;
   export let engineBusy = false;
   export let prepareVideo: typeof api.prepareCompareVideo = (...args) =>
     api.prepareCompareVideo(...args);
@@ -82,17 +83,20 @@
   export let toggleMedia: (() => void) | undefined = undefined;
   export let photoFocus = false;
   export let onExitPhotoFocus: (() => void) | undefined = undefined;
+  export let savedState: CompareViewState | null = null;
+  export let onSaveState: ((state: CompareViewState) => void) | undefined = undefined;
 
   const BAR = 26;
   let well: HTMLDivElement | undefined;
   let canvasWidth = 1;
   let canvasHeight = 1;
-  let zoom = 1;
-  let panX = 0;
-  let panY = 0;
+  let zoom = savedState?.zoom ?? 1;
+  let panX = savedState?.panX ?? 0;
+  let panY = savedState?.panY ?? 0;
   let minZoom = 1;
   let maxZoom = 8;
-  let compare = 50;
+  let actualPixelZoom = 1;
+  let compare = savedState?.compare ?? 50;
   let dragging = false;
   let draggingLine = false;
   let dragStartX = 0;
@@ -144,11 +148,11 @@
   let preparedItemSet = '';
   let sync: SingleVideoCompareSync | undefined;
   let playing = false;
-  let currentTime = 0;
-  let desiredTime = 0;
+  let currentTime = savedState?.desiredTime ?? 0;
+  let desiredTime = savedState?.desiredTime ?? 0;
   let wantedPlayback = false;
   let duration = 0;
-  let playbackRate = 1;
+  let playbackRate = savedState?.playbackRate ?? 1;
   // Frames of the clock's span and the one shown; an unfinished side can end the span early.
   let frames = 0;
   let frame = 0;
@@ -157,7 +161,7 @@
    * The side whose sound plays: a slot's key, or 'off'. Slot 1 at first; from then on the
    * choice belongs to that result and stays with it when the slots are swapped.
    */
-  let audioChoice = '';
+  let audioChoice = savedState?.audioChoice ?? '';
   let preparationKey = '';
   let lastMediaKey = '';
   let preparationRevision = 0;
@@ -253,12 +257,6 @@
       width: combinedVideo.videoWidth || videoState.width || 1,
       height: combinedVideo.videoHeight || videoState.height || 1,
     };
-    // On macOS WKWebView, `combinedVideo` is backed by a GPU IOSurface and synchronous
-    // `drawImage(combinedVideo, ...)` blits all boxes from the same frame in ~0.05 ms,
-    // avoiding a 1684x1280+ off-DOM staging canvas allocation and full-atlas copy.
-    if (isAppleWebKit()) {
-      return { source: combinedVideo, frame };
-    }
     // Copy the live video element once into an offscreen staging canvas so every side
     // crops from the exact same decoded frame even when WebKit updates AVPlayer async.
     if (!stagingCanvas && typeof document !== 'undefined') {
@@ -745,7 +743,7 @@
     videoState = {
       ...emptyVideoState(),
       status: compatible ? 'loading' : 'error',
-      error: 'Preview unavailable',
+      error: $t('viewer.deferred.title'),
     };
     rebuild();
     if (compatible) {
@@ -760,14 +758,15 @@
     item: CompareItem,
     index: number,
     current: VideoState,
+    tr: Translator,
   ): string | null {
-    if (item.status === 'loading') return 'Loading…';
-    if (item.status === 'missing') return 'File missing';
-    if (item.status !== 'ready') return item.error || 'Preview unavailable';
-    if (current.status === 'error') return current.error || 'Preview unavailable';
-    if (current.status !== 'ready' || !current.loaded) return 'Loading…';
+    if (item.status === 'loading') return tr('benchmark.leaderboard.loading');
+    if (item.status === 'missing') return tr('compare.slot.fileMissing');
+    if (item.status !== 'ready') return item.error || tr('viewer.deferred.title');
+    if (current.status === 'error') return current.error || tr('viewer.deferred.title');
+    if (current.status !== 'ready' || !current.loaded) return tr('benchmark.leaderboard.loading');
     const slot = current.slots[index];
-    if (!slot || slot.width <= 0 || slot.height <= 0) return 'Preview unavailable';
+    if (!slot || slot.width <= 0 || slot.height <= 0) return tr('viewer.deferred.title');
     return null;
   }
   $: videos = items[0]?.media_kind === 'video';
@@ -786,16 +785,18 @@
     void activeAudioUrl;
     void tick().then(() => applyAudioSelection());
   }
-  $: prepareVideos(
-    JSON.stringify([
-      videos,
-      compactHidden,
-      generation,
-      engineBusy,
-      items.map((item) => [item.key, item.status]),
-    ]),
-    videos && !compactHidden ? items : [],
-  );
+  $: if (!generationPending) {
+    prepareVideos(
+      JSON.stringify([
+        videos,
+        compactHidden,
+        generation,
+        engineBusy,
+        items.map((item) => [item.key, item.status]),
+      ]),
+      videos && !compactHidden ? items : [],
+    );
+  }
 
   function regionsFor(
     entries: CompareItem[],
@@ -886,7 +887,21 @@
     );
   }
 
+  function snapshotViewState(): CompareViewState {
+    return {
+      zoom,
+      panX,
+      panY,
+      compare,
+      hiddenKeys: [...hiddenKeys],
+      desiredTime: sync && sync.duration > 0 ? sync.time : desiredTime,
+      playbackRate,
+      audioChoice,
+    };
+  }
+
   onDestroy(() => {
+    onSaveState?.(snapshotViewState());
     destroyed = true;
     clearTimeout(detailsTimer);
     stopSeekRepaint();
@@ -905,7 +920,7 @@
       .catch(() => {});
   });
 
-  let hiddenKeys = new Set<string>();
+  let hiddenKeys = new Set<string>(savedState?.hiddenKeys ?? []);
   let holdingOriginal = false;
   let localDetailsFolded =
     typeof window !== 'undefined' && window.innerHeight > 0 && window.innerHeight < 720;
@@ -918,6 +933,8 @@
   $: block = sliderBlock(
     items.map((item) => item.pick),
     videos ? 'video' : 'image',
+    $t,
+    items,
   );
   $: shownLayout =
     (videos && items.length > 2) || (layout === 'slider' && block) ? 'boxes' : layout;
@@ -962,21 +979,27 @@
     }
     hiddenKeys = next;
   }
-  function slotEyeLabel(item: CompareItem, hidden: boolean): string {
+  function slotEyeLabel(item: CompareItem, hidden: boolean, tr: Translator): string {
     if (item.pick.kind === 'original') {
-      return hidden ? 'Show the original in the boxes' : 'Hide the original from the boxes';
+      return hidden ? tr('compare.slot.showOriginalAria') : tr('compare.slot.hideOriginalAria');
     }
-    return hidden ? `Show ${item.label} in the boxes` : `Hide ${item.label} from the boxes`;
+    return hidden
+      ? tr('compare.slot.showLabelAria', { label: item.label })
+      : tr('compare.slot.hideLabelAria', { label: item.label });
   }
-  function slotEyeTitle(item: CompareItem, hidden: boolean, lastVisible: boolean): string {
-    if (lastVisible) return 'One picture stays.';
+  function slotEyeTitle(
+    item: CompareItem,
+    hidden: boolean,
+    lastVisible: boolean,
+    tr: Translator,
+  ): string {
+    if (lastVisible) return tr('compare.slot.lastVisibleTitle');
     if (item.pick.kind === 'original') {
-      return hidden
-        ? 'Show the original · hold M to look at it'
-        : 'Hide the original, so the results get its room';
+      return hidden ? tr('compare.slot.showOriginalTitle') : tr('compare.slot.hideOriginalTitle');
     }
-    return hidden ? 'Show this result' : 'Hide this result, so the others get its room';
+    return hidden ? tr('compare.slot.showResultTitle') : tr('compare.slot.hideResultTitle');
   }
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   $: canPeekAny =
     shownLayout === 'boxes' &&
     !videos &&
@@ -1008,6 +1031,20 @@
     return isVideo ? slotFrameSize(videoSlots[index], fallback) : fallback;
   }
   $: fitted = fitSize(cell, mainSize, shownLayout === 'boxes' ? 12 : 56);
+  $: {
+    const limits = zoomLimits(mainSize, fitted);
+    minZoom = limits.min;
+    maxZoom = Math.max(8, limits.max);
+    actualPixelZoom = Math.max(minZoom, Math.min(maxZoom, limits.actual));
+  }
+  export function fitView(): void {
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+  }
+  export function actualSize(): void {
+    setZoom(actualPixelZoom);
+  }
   // Pan uses the first item's fitted coordinate system; each box clamps its own view.
   $: bounds =
     shownLayout === 'boxes'
@@ -1341,19 +1378,23 @@
 <section class="preview-pane compare-pane" class:compact-hidden={compactHidden}>
   <div class="preview-header compare-header" data-tauri-drag-region>
     <slot name="tabs" />
-    <span class="compare-names"
-      ><span class="names"
-        >{#if inputs.length > 2}{inputs.length}
-          {videos ? 'videos' : 'images'}{:else}{#each inputs as name, index (name)}{#if index}<span
-                class="names-and">and</span
-              >{/if}<FileName {name} />{/each}{/if}</span
-      ><HelpTip
-        label="Compare"
-        text="Slider compares slot 1 against slot 2, and Boxes shows every slot with shared zoom and pan. Hide the original with the eye on its slot; hold M to look at it. D folds the details, and the eye on a slot hides it."
-      /></span
-    >
+    <span class="compare-names">
+      <span class="names">
+        {#if inputs.length > 2}{videos
+            ? $t('compare.header.countVideos', {
+                count: inputs.length,
+                formatted: fmtInt(inputs.length),
+              })
+            : $t('compare.header.countImages', {
+                count: inputs.length,
+                formatted: fmtInt(inputs.length),
+              })}{:else}{#each inputs as name, index (name)}{#if index}<span class="names-and">
+                {$t('compare.header.and')}
+              </span>{/if}<FileName {name} />{/each}{/if}
+      </span><HelpTip label={$t('shell.mainTabs.compare')} text={$t('compare.header.helpTip')} />
+    </span>
     <div class="compare-tools">
-      <div class="view-switch seg-inline" role="radiogroup" aria-label="Compare layout">
+      <div class="view-switch seg-inline" role="radiogroup" aria-label={$t('compare.layout.aria')}>
         <button
           type="button"
           role="radio"
@@ -1361,20 +1402,24 @@
           class:active={shownLayout === 'slider'}
           tabindex={shownLayout === 'slider' ? 0 : -1}
           disabled={Boolean(block) || (videos && items.length > 2)}
-          title={block || 'Slot 1 left, slot 2 right · drag the divider'}
+          title={block || $t('compare.layout.sliderTitle')}
           on:keydown={radioGroupKeydown}
-          on:click={() => setLayout('slider')}>Slider</button
+          on:click={() => setLayout('slider')}
         >
+          {$t('compare.layout.slider')}
+        </button>
         <button
           type="button"
           role="radio"
           aria-checked={shownLayout === 'boxes'}
           class:active={shownLayout === 'boxes'}
           tabindex={shownLayout === 'boxes' ? 0 : -1}
-          title="Every slot in its own box · one zoom and pan"
+          title={$t('compare.layout.boxesTitle')}
           on:keydown={radioGroupKeydown}
-          on:click={() => setLayout('boxes')}>Boxes</button
+          on:click={() => setLayout('boxes')}
         >
+          {$t('compare.layout.boxes')}
+        </button>
       </div>
       {#if items.length >= 2}
         <button
@@ -1382,7 +1427,7 @@
           class="compare-toggle"
           aria-pressed={!isDetailsFolded}
           aria-keyshortcuts="D"
-          title="Show or hide the details under the pictures (D)"
+          title={$t('compare.toggle.detailsTitle')}
           on:click={toggleDetails}
         >
           <svg
@@ -1400,7 +1445,7 @@
           >
             <path d="M4 10l4-4 4 4" />
           </svg>
-          Details
+          {$t('common.details')}
         </button>
       {/if}
       {#if showMediaToggle && toggleMedia}
@@ -1409,7 +1454,7 @@
           class="compare-toggle"
           aria-pressed={!mediaHidden}
           aria-keyshortcuts="L"
-          title="Show or hide the media list while comparing (L)"
+          title={$t('compare.toggle.mediaTitle')}
           on:click={toggleMedia}
         >
           <svg
@@ -1426,7 +1471,7 @@
             <rect x="2" y="3" width="12" height="10" rx="1.5" />
             <path d="M6 3v10" />
           </svg>
-          Media
+          {$t('shell.toolbar.media')}
         </button>
       {/if}
       {#if photoFocus && onExitPhotoFocus}
@@ -1434,21 +1479,25 @@
           type="button"
           class="compare-toggle photo-focus-restore"
           aria-keyshortcuts="F"
-          title="Show media list and Enhance panel (F)"
-          on:click={onExitPhotoFocus}>Show panels</button
+          title={$t('viewer.focus.showPanelsTitle')}
+          on:click={onExitPhotoFocus}
         >
+          {$t('viewer.focus.showPanels')}
+        </button>
       {/if}
       {#if headerZoom}
         <ViewerHud
           placement="header"
-          label="Compare zoom readout"
+          label={$t('compare.hud.zoomReadoutAria')}
           showMaxTitle={false}
           {zoom}
           {minZoom}
           {maxZoom}
+          {actualPixelZoom}
           onZoomOut={() => setZoom(zoom / 1.25)}
           onZoomIn={() => setZoom(zoom * 1.25)}
-          onFit={() => setZoom(1)}
+          onFit={fitView}
+          onActualSize={actualSize}
           {viewerBackground}
           {setViewerBackground}
         />
@@ -1456,8 +1505,10 @@
       {#if !asTab}<button
           class="button compact done"
           on:click={close}
-          title="Back to the preview (Escape)">Done</button
-        >{/if}
+          title={$t('compare.doneTitle')}
+        >
+          {$t('settings.footer.done')}
+        </button>{/if}
     </div>
   </div>
   <div class="compare-slots-bar">
@@ -1465,7 +1516,7 @@
       class="compare-slots"
       class:two-up={items.length === 2 && !(block && layout === 'slider')}
       role="list"
-      aria-label="Compared items"
+      aria-label={$t('compare.slots.listAria')}
     >
       {#each items as item, index (item.key)}
         {@const hidden = isSlotHidden(item.key)}
@@ -1480,32 +1531,35 @@
             {#if (items.length < 2 || (shownLayout === 'slider' && index > 1)) && item.status !== 'ready'}<span
                 class="slot-meta"
                 role="status"
-                >{item.status === 'loading'
-                  ? 'Loading…'
+              >
+                {item.status === 'loading'
+                  ? $t('benchmark.leaderboard.loading')
                   : item.status === 'missing'
-                    ? 'File missing'
+                    ? $t('compare.slot.fileMissing')
                     : videos
-                      ? videoState.error || 'Loading…'
-                      : item.error || 'Preview unavailable'}</span
-              >{/if}
-            {#if shownLayout !== 'boxes'}<span class="slot-meta"
-                >{item.meta}{#if inputs.length > 1}{item.meta ? ' · ' : ''}<FileName
+                      ? videoState.error || $t('benchmark.leaderboard.loading')
+                      : item.error || $t('viewer.deferred.title')}
+              </span>{/if}
+            {#if shownLayout !== 'boxes'}<span class="slot-meta">
+                {item.meta}{#if inputs.length > 1}{item.meta ? ' · ' : ''}<FileName
                     name={item.media_name}
-                  />{/if}</span
-              >{/if}
+                  />{/if}
+              </span>{/if}
             {#if index > 1 && !videos}<button
                 class="slot-remove"
-                aria-label={`Move ${item.label} to slider slot 2`}
-                title="Move to slider slot 2"
-                on:click={() => swapItems(1, index)}>↥</button
-              >{/if}
+                aria-label={$t('compare.slots.moveToSlot2Aria', { label: item.label })}
+                title={$t('compare.slots.moveToSlot2Title')}
+                on:click={() => swapItems(1, index)}
+              >
+                ↥
+              </button>{/if}
             {#if canHideSlots}<button
                 type="button"
                 class="slot-remove slot-rest"
                 disabled={lastVisible}
                 aria-pressed={hidden}
-                aria-label={slotEyeLabel(item, hidden)}
-                title={slotEyeTitle(item, hidden, lastVisible)}
+                aria-label={slotEyeLabel(item, hidden, $t)}
+                title={slotEyeTitle(item, hidden, lastVisible, $t)}
                 on:click={() => toggleSlotVisibility(item.key)}
               >
                 {#if hidden}
@@ -1549,7 +1603,7 @@
             <button
               type="button"
               class="slot-remove"
-              aria-label={`Remove ${item.label} from the compare`}
+              aria-label={$t('compare.slots.removeAria', { label: item.label })}
               on:click={async () => {
                 removeItem(item.key);
                 await tick();
@@ -1558,18 +1612,22 @@
                     '.compare-slot .slot-remove:not(:disabled)',
                   ) ||
                   document.querySelector<HTMLElement>(
-                    '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .main-area .pane-tabs [role="tab"]:not(:disabled)',
+                    '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .compare-pane .button.done:not(:disabled), .preview-pane button:not(:disabled)',
                   )
                 )?.focus();
-              }}>×</button
+              }}
             >
+              ×
+            </button>
           </span>
           {#if index === 0 && items.length > 1}<button
               class="slot-remove compare-swap"
-              aria-label="Swap slots 1 and 2"
-              title="Swap slots 1 and 2"
-              on:click={() => swapItems(0, 1)}>⇄</button
-            >{/if}
+              aria-label={$t('compare.slots.swap12')}
+              title={$t('compare.slots.swap12')}
+              on:click={() => swapItems(0, 1)}
+            >
+              ⇄
+            </button>{/if}
         </span>
       {/each}
     </div>
@@ -1583,7 +1641,7 @@
       class:panning={dragging}
       class:comparing={draggingLine}
       role="region"
-      aria-label="Compare canvas"
+      aria-label={$t('compare.canvas.aria')}
       tabindex="-1"
       on:scroll={unscroll}
       on:wheel={onWheel}
@@ -1622,9 +1680,11 @@
       {#if items.length < 2}
         <div class="canvas-empty">
           <EmptyState
-            title="Nothing to compare yet"
-            line="Tick two results in Outputs."
-            actions={showOutputs ? [{ label: 'Show Outputs', onClick: showOutputs }] : []}
+            title={$t('compare.empty.title')}
+            line={$t('compare.empty.line')}
+            actions={showOutputs
+              ? [{ label: $t('compare.empty.showOutputs'), onClick: showOutputs }]
+              : []}
           />
         </div>
       {:else if shownLayout === 'slider'}
@@ -1637,7 +1697,10 @@
             {#if !sliderGlFailed}
               <canvas
                 use:sliderWebglCanvas
-                aria-label={`1: ${items[0].label} vs 2: ${items[1].label}`}
+                aria-label={$t('compare.slider.canvasAria', {
+                  first: items[0].label,
+                  second: items[1].label,
+                })}
               ></canvas>
             {:else}
               {@const hasSlot0 = Boolean(
@@ -1726,16 +1789,23 @@
         {/if}
         {#each items.slice(0, 2) as item, index (item.key)}
           {@const overlay = videos
-            ? slotOverlayMessage(item, index, videoState)
+            ? slotOverlayMessage(item, index, videoState, $t)
             : item.status !== 'ready'
               ? item.status === 'loading'
-                ? 'Loading…'
+                ? $t('benchmark.leaderboard.loading')
                 : item.status === 'missing'
-                  ? 'File missing'
-                  : item.error || 'Preview unavailable'
+                  ? $t('compare.slot.fileMissing')
+                  : item.error || $t('viewer.deferred.title')
               : null}
           {#if overlay}<div class="slot-state" class:right-state={index === 1} role="status">
-              {item.label}: {overlay}
+              <span>{item.label}: {overlay}</span>
+              {#if !videos && item.status === 'error' && onRetry}<button
+                  type="button"
+                  class="button compact"
+                  on:click|stopPropagation={onRetry}
+                >
+                  {$t('common.tryAgain')}
+                </button>{/if}
             </div>{/if}
         {/each}
         <SplitHandle
@@ -1744,8 +1814,12 @@
           bottom={geometry.bottom}
           handleY={geometry.handleY}
           percent={Math.round(100 - geometry.enhancedPercent)}
-          ariaLabel="Divider between slot 1 and slot 2"
-          ariaValuetext={`${Math.round(100 - geometry.enhancedPercent)}% ${items[0].label}, rest ${items[1].label}`}
+          ariaLabel={$t('compare.slider.dividerAria')}
+          ariaValuetext={$t('compare.slider.dividerValueText', {
+            percent: fmtInt(Math.round(100 - geometry.enhancedPercent)),
+            first: items[0].label,
+            second: items[1].label,
+          })}
           onKeyDown={lineKey}
         />
         <CornerLabels
@@ -1773,15 +1847,24 @@
               </div>
               <div class="box-well" on:scroll={unscroll}>
                 {#if videos}
-                  {@const overlay = slotOverlayMessage(item, slotIndex, videoState)}
+                  {@const overlay = slotOverlayMessage(item, slotIndex, videoState, $t)}
                   {#if overlay}<div class="slot-state" role="status">{overlay}</div>{/if}
                 {:else if shown.status !== 'ready'}
                   <div class="slot-state" role="status">
-                    {shown.status === 'loading'
-                      ? 'Loading…'
-                      : shown.status === 'missing'
-                        ? 'File missing'
-                        : shown.error || 'Preview unavailable'}
+                    <span>
+                      {shown.status === 'loading'
+                        ? $t('benchmark.leaderboard.loading')
+                        : shown.status === 'missing'
+                          ? $t('compare.slot.fileMissing')
+                          : shown.error || $t('viewer.deferred.title')}
+                    </span>
+                    {#if shown.status === 'error' && onRetry}<button
+                        type="button"
+                        class="button compact"
+                        on:click|stopPropagation={onRetry}
+                      >
+                        {$t('common.tryAgain')}
+                      </button>{/if}
                   </div>
                 {/if}
                 <div
@@ -1842,21 +1925,23 @@
           placement="hud"
           headerActive={headerZoom}
           shown={hovering}
-          label="Compare zoom"
+          label={$t('compare.hud.zoomAria')}
           showMaxTitle={false}
           {zoom}
           {minZoom}
           {maxZoom}
+          {actualPixelZoom}
           onZoomOut={() => setZoom(zoom / 1.25)}
           onZoomIn={() => setZoom(zoom * 1.25)}
-          onFit={() => setZoom(1)}
+          onFit={fitView}
+          onActualSize={actualSize}
           {viewerBackground}
           {setViewerBackground}
         />
       {/if}
-      <span class="visually-hidden" role="status"
-        >{holdingOriginal && canPeekAny ? 'Showing the original' : ''}</span
-      >
+      <span class="visually-hidden" role="status">
+        {holdingOriginal && canPeekAny ? $t('compare.peekingOriginalStatus') : ''}
+      </span>
     </div>
     {#if videos}
       <div class="video-hud">
@@ -1874,8 +1959,12 @@
           {seekFrame}
         >
           {#if hasAudioTrack}
-            <div class="transport-audio" role="radiogroup" aria-label="Audio">
-              <span aria-hidden="true">Audio</span>
+            <div
+              class="transport-audio"
+              role="radiogroup"
+              aria-label={$t('modelLibrary.group.audio')}
+            >
+              <span aria-hidden="true">{$t('modelLibrary.group.audio')}</span>
               {#each boxes as item (item.key)}
                 {@const slotIndex = items.indexOf(item)}
                 <button
@@ -1883,43 +1972,58 @@
                   role="radio"
                   aria-checked={audioKey === item.key}
                   class:active={audioKey === item.key}
-                  aria-label={`Audio of slot ${slotIndex + 1}: ${item.label}`}
-                  title={`Play the audio of slot ${slotIndex + 1}: ${item.label}`}
-                  on:click={() => chooseAudio(item.key)}>{slotIndex + 1}</button
+                  aria-label={$t('compare.audio.slotAria', {
+                    slot: fmtInt(slotIndex + 1),
+                    label: item.label,
+                  })}
+                  title={$t('compare.audio.slotTitle', {
+                    slot: fmtInt(slotIndex + 1),
+                    label: item.label,
+                  })}
+                  on:click={() => chooseAudio(item.key)}
                 >
+                  {slotIndex + 1}
+                </button>
               {/each}
               <button
                 type="button"
                 role="radio"
                 aria-checked={!audioKey}
                 class:active={!audioKey}
-                aria-label="No audio"
-                title="No audio"
-                on:click={() => chooseAudio('off')}>Off</button
+                aria-label={$t('compare.audio.none')}
+                title={$t('compare.audio.none')}
+                on:click={() => chooseAudio('off')}
               >
+                {$t('common.off')}
+              </button>
             </div>
           {/if}
         </VideoTransport>
         <ViewerHud
           placement="bar"
-          label="Compare zoom"
+          label={$t('compare.hud.zoomAria')}
           showMaxTitle={false}
           {zoom}
           {minZoom}
           {maxZoom}
+          {actualPixelZoom}
           onZoomOut={() => setZoom(zoom / 1.25)}
           onZoomIn={() => setZoom(zoom * 1.25)}
-          onFit={() => setZoom(1)}
+          onFit={fitView}
+          onActualSize={actualSize}
           {viewerBackground}
           {setViewerBackground}
           stopEvents={false}
         />
       </div>
-      {#if limited}<span class="compare-slots-note" role="status"
-          >Playback ends where the unfinished result ends, after {duration < 1
-            ? `${frames} ${frames === 1 ? 'frame' : 'frames'}`
-            : formatMediaTime(duration)}.</span
-        >{/if}
+      {#if limited}<span class="compare-slots-note" role="status">
+          {$t('compare.limitedNote', {
+            duration:
+              duration < 1
+                ? $t('unfinished.frameCount', { count: frames, formatted: fmtInt(frames) })
+                : formatMediaTime(duration),
+          })}
+        </span>{/if}
       {#if videoState.note}<span class="compare-slots-note">{videoState.note}</span>{/if}
     {/if}
   </div>
@@ -1927,7 +2031,7 @@
     <div
       class="compare-details"
       class:folded={isDetailsFolded}
-      aria-label={isDetailsFolded ? 'Compared slot summary' : undefined}
+      aria-label={isDetailsFolded ? $t('compare.details.summaryAria') : undefined}
       style={isDetailsFolded
         ? undefined
         : `grid-template-columns: repeat(${boxes.length}, minmax(0, 1fr));`}
@@ -1936,10 +2040,10 @@
         {#each boxes as item (item.key)}
           {@const slotIndex = items.indexOf(item)}
           {@const elapsed = slotElapsedTime(item)}
-          <span class="details-folded-item"
-            ><b class="slot-number">{slotIndex + 1}</b>
-            <strong>{item.label}</strong>{#if elapsed}<span>{' · '}{elapsed}</span>{/if}</span
-          >
+          <span class="details-folded-item">
+            <b class="slot-number">{slotIndex + 1}</b>
+            <strong>{item.label}</strong>{#if elapsed}<span>{' · '}{elapsed}</span>{/if}
+          </span>
         {/each}
       {:else}
         {#each boxes as item, boxIndex (item.key)}
@@ -1956,7 +2060,10 @@
             on:pointerenter={() => hoverDetails(item.key)}
             on:pointerleave={() => hoverDetails('')}
           >
-            <div role="group" aria-label={`Slot ${slotIndex + 1} details`}>
+            <div
+              role="group"
+              aria-label={$t('compare.details.slotAria', { slot: fmtInt(slotIndex + 1) })}
+            >
               <div class="details-title">
                 <b class="slot-number">{slotIndex + 1}</b>
                 <strong data-clip>{item.label}</strong>
@@ -1964,7 +2071,7 @@
                     type="button"
                     class="link-button details-more"
                     aria-expanded={open}
-                    aria-label={`More details of slot ${slotIndex + 1}`}
+                    aria-label={$t('compare.details.moreAria', { slot: fmtInt(slotIndex + 1) })}
                     on:focus={(event) => {
                       if (event.currentTarget.matches(':focus-visible')) detailsHovered = item.key;
                     }}
@@ -1973,8 +2080,9 @@
                       detailsPinned = '';
                     }}
                     on:click={() => (detailsPinned = detailsPinned === item.key ? '' : item.key)}
-                    >More</button
-                  >{/if}
+                  >
+                    {$t('compare.details.more')}
+                  </button>{/if}
               </div>
               {#if mark}
                 {#if mark.tiles && !videos}<button
@@ -1982,8 +2090,8 @@
                     class="unfinished-mark"
                     data-clip
                     aria-pressed={tilesPinned === item.key}
-                    aria-label={`${mark.label}. Show the finished tiles`}
-                    title="Show the finished tiles · click to keep them shown"
+                    aria-label={$t('viewer.unfinished.showTilesAria', { label: mark.label })}
+                    title={$t('viewer.unfinished.showTilesTitle')}
                     on:pointerenter={() => {
                       // The tiles show on the canvas, where the list of details would open.
                       hoverDetails('');
@@ -1998,12 +2106,13 @@
                     }}
                     on:blur={() => (tilesHovered = '')}
                     on:click={() => (tilesPinned = tilesPinned === item.key ? '' : item.key)}
-                    >{mark.label}</button
-                  >{:else}<span class="unfinished-mark" data-clip>{mark.label}</span>{/if}
+                  >
+                    {mark.label}
+                  </button>{:else}<span class="unfinished-mark" data-clip>{mark.label}</span>{/if}
               {/if}
-              {#each detailLines(facts, mark ? 3 : 4) as line}<span class="details-line" data-clip
-                  >{#each line as fact}<span>{fact}</span>{/each}</span
-                >{/each}
+              {#each detailLines(facts, mark ? 3 : 4) as line}<span class="details-line" data-clip>
+                  {#each line as fact}<span>{fact}</span>{/each}
+                </span>{/each}
             </div>
             {#if open}
               <div class="details-full">

@@ -5,10 +5,13 @@ import { demoSnapshot } from './demo';
 import type { AppSnapshot } from './types';
 import {
   applyWorkerEnvelope,
+  automaticCpuFallbackShown,
+  formatEngineStatus,
   resultPreviewForSelectedMedia,
   withFinishedTiles,
   withoutProbeJob,
 } from './workerEvents';
+import { translate } from './i18n';
 import {
   choosePresetModel,
   libraryModelsForTask,
@@ -457,6 +460,119 @@ describe('desktop state', () => {
     expect(snapshot.runtime.status_detail).toBe(beforeStale);
   });
 
+  it('keeps the automatic CPU fallback visible and localizes the reason', () => {
+    let snapshot = demoSnapshot();
+    snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+    snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+    const message =
+      'PULSE runs on the CPU because Intel UHD 620 (DirectML) was slower (10 ms against 1 ms per tile).';
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: { job_id: 'job-1', message },
+    });
+    expect(snapshot.runtime.hardware_note).toBe(
+      'LocalSR Photo M runs on the CPU because Intel UHD 620 (DirectML) was slower (10 ms against 1 ms per tile).',
+    );
+    expect(automaticCpuFallbackShown(snapshot.runtime.hardware_note)).toBe(true);
+    const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+      translate(key, params, 'de');
+    const parity = 'PULSE runs on the CPU because directml:0 gives different results.';
+    const translated = formatEngineStatus(parity, snapshot, de);
+    expect(translated).toBe(
+      'LocalSR Photo M läuft auf der CPU, weil directml:0 andere Ergebnisse liefert.',
+    );
+    expect(automaticCpuFallbackShown(translated!, de)).toBe(true);
+  });
+
+  it('recognises and localizes the crash, timeout, and compiler-missing automatic CPU fallbacks', () => {
+    const label = 'AMD Radeon RX 7900 XT (DirectML)';
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      [
+        'preflight',
+        `a test run on ${label} crashed`,
+        `LocalSR Photo M läuft auf der CPU, weil ein Testlauf auf ${label} abgestürzt ist.`,
+      ],
+      [
+        'timeout',
+        `${label} did not finish a test run within five minutes`,
+        `LocalSR Photo M läuft auf der CPU, weil ${label} einen Testlauf nicht innerhalb von fünf Minuten abgeschlossen hat.`,
+      ],
+      [
+        'tile-timeout',
+        `${label} stopped responding during inference earlier`,
+        `LocalSR Photo M läuft auf der CPU, weil ${label} zuvor bei der Berechnung nicht mehr reagiert hat.`,
+      ],
+      [
+        'compile-timeout',
+        `${label} did not finish preparing it earlier`,
+        `LocalSR Photo M läuft auf der CPU, weil ${label} die Vorbereitung zuvor nicht abgeschlossen hat.`,
+      ],
+      [
+        'npu-compiler-missing',
+        `the compiler for ${label} is not installed`,
+        `LocalSR Photo M läuft auf der CPU, weil der Compiler für ${label} nicht installiert ist.`,
+      ],
+      [
+        'engine',
+        `the engine crashed on ${label} earlier`,
+        `LocalSR Photo M läuft auf der CPU, weil die Engine zuvor auf ${label} abgestürzt ist.`,
+      ],
+    ];
+    const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+      translate(key, params, 'de');
+
+    for (const [cause, reason, expectedDe] of cases) {
+      let snapshot = demoSnapshot();
+      snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+      snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+      const message = `PULSE runs on the CPU because ${reason}.`;
+      snapshot = applyWorkerEnvelope(snapshot, {
+        type: 'engine_status',
+        data: { job_id: 'job-1', message },
+      });
+      expect(snapshot.runtime.hardware_note, cause).toBe(
+        `LocalSR Photo M runs on the CPU because ${reason}.`,
+      );
+      expect(automaticCpuFallbackShown(snapshot.runtime.hardware_note), cause).toBe(true);
+      expect(automaticCpuFallbackShown(snapshot.runtime.hardware_note, de), cause).toBe(true);
+      const german = formatEngineStatus(message, snapshot, de);
+      expect(german, cause).toBe(expectedDe);
+      expect(automaticCpuFallbackShown(german!, de), cause).toBe(true);
+    }
+  });
+
+  it.each([
+    ['is still preparing an earlier model', 'noch ein früheres Modell vorbereitet'],
+    [
+      'did not finish preparing it within five minutes',
+      'es nicht innerhalb von fünf Minuten vorbereiten konnte',
+    ],
+  ])(
+    'localizes and recognises automatic CPU fallback when the device %s',
+    (reason, germanReason) => {
+      const device = 'AMD Radeon RX 7900 XT (DirectML)';
+      let snapshot = demoSnapshot();
+      snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+      snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+      const message = `PULSE runs on the CPU because ${device} ${reason}.`;
+      snapshot = applyWorkerEnvelope(snapshot, {
+        type: 'engine_status',
+        data: { job_id: 'job-1', message },
+      });
+      const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+        translate(key, params, 'de');
+      const german = formatEngineStatus(message, snapshot, de);
+      expect
+        .soft(snapshot.runtime.hardware_note)
+        .toBe(`LocalSR Photo M runs on the CPU because ${device} ${reason}.`);
+      expect.soft(automaticCpuFallbackShown(snapshot.runtime.hardware_note, de)).toBe(true);
+      expect
+        .soft(german)
+        .toBe(`LocalSR Photo M läuft auf der CPU, weil ${device} ${germanReason}.`);
+      expect(automaticCpuFallbackShown(german!, de)).toBe(true);
+    },
+  );
+
   it('shows Preparing {model} for the NPU… without ETA for NPU preparation events', () => {
     let snapshot = demoSnapshot();
     snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
@@ -648,7 +764,7 @@ describe('desktop state', () => {
       },
     });
     expect(snapshot.runtime.progress).toBe(14.5);
-    expect(snapshot.runtime.status_detail).toBe('mps · s1-classroom · iteration 8');
+    expect(snapshot.runtime.status_detail).toBe('Measurement · iteration 8');
 
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'benchmark_completed',
@@ -1104,6 +1220,97 @@ it('keeps phase and received_bytes when sent on download-progress and zeroes rec
   expect(snapshot.runtime.downloads?.[0]).not.toHaveProperty('received_bytes');
 });
 
+it('keeps phase preparing on download-progress and preserves named cold stages', () => {
+  let snapshot = demoSnapshot();
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'download-progress',
+    data: {
+      model_id: 'kandinsky_imagesr_2_q8',
+      downloaded_bytes: 1000,
+      total_bytes: 1000,
+      progress: 40,
+      phase: 'preparing',
+    },
+  });
+  expect(snapshot.runtime.downloads?.[0]).toMatchObject({
+    model_id: 'kandinsky_imagesr_2_q8',
+    phase: 'preparing',
+    progress: 40,
+  });
+
+  snapshot.runtime.active_job_id = 'cold-1';
+  for (const stage of ['Loading model', 'Preparing for this Mac (once)', 'Warming up']) {
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: { job_id: 'cold-1', message: stage },
+    });
+    expect(snapshot.runtime.status_detail).toBe(stage);
+  }
+});
+
+it('removes stale install-prepare rows on worker restart while keeping real downloads', () => {
+  let snapshot = demoSnapshot();
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'download-started',
+    data: { model_id: 'other_dl', total_bytes: 2000 },
+  });
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'model_prepare_progress',
+    data: {
+      model_id: 'hat_s_x4',
+      install_prepare: true,
+      phase: 'preparing',
+      progress: 55,
+      message: 'Preparing for this Mac (once)',
+    },
+  });
+  expect(snapshot.runtime.downloads?.map((d) => [d.model_id, d.phase])).toEqual([
+    ['other_dl', undefined],
+    ['hat_s_x4', 'preparing'],
+  ]);
+
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'engine_info',
+    data: {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.8.0',
+      features: [],
+      model_formats: [],
+      video_engines: [],
+    },
+  });
+  expect(snapshot.runtime.downloads?.map((d) => d.model_id)).toEqual(['other_dl']);
+
+  // When only a preparing row exists, engine_info leaves downloads and primary id empty.
+  let onlyPrepare = demoSnapshot();
+  onlyPrepare = applyWorkerEnvelope(onlyPrepare, {
+    type: 'model_prepare_progress',
+    data: {
+      model_id: 'hat_s_x4',
+      install_prepare: true,
+      phase: 'preparing',
+      progress: 60,
+    },
+  });
+  onlyPrepare = applyWorkerEnvelope(onlyPrepare, {
+    type: 'engine_info',
+    data: {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.8.0',
+      features: [],
+      model_formats: [],
+      video_engines: [],
+    },
+  });
+  expect(onlyPrepare.runtime.downloads).toEqual([]);
+  expect(onlyPrepare.runtime.download_model_id).toBe('');
+  expect(onlyPrepare.runtime.download_progress).toBe(0);
+});
+
 it('tracks the audio cleanup phase title, chunk progress and ETA', () => {
   let snapshot = demoSnapshot();
   snapshot.runtime.active_job_id = 'vid-audio';
@@ -1543,6 +1750,254 @@ describe('structural sharing', () => {
     expect(snapshot.runtime.job_steps).toEqual([]);
   });
 
+  it('maps stage_started, stage_result, and stage_completed over dispatched stages when Repair was skipped before start', () => {
+    let snapshot = demoSnapshot();
+    snapshot.settings = { ...snapshot.settings, task: 'upscale', output_scale: 4 };
+    snapshot.runtime.active_job_id = 'job-skip-repair';
+    snapshot.runtime.job_steps = [
+      {
+        kind: 'repair',
+        fix: '',
+        model_id: '',
+        state: 'skipped',
+        note: 'No marks painted on this photo.',
+        preview_url: '',
+        kept: false,
+        skipped_before_start: true,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ];
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-skip-repair',
+        stage_index: 0,
+        stage_count: 1,
+        stage_kind: 'upscale',
+        step: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0]).toMatchObject({
+      kind: 'repair',
+      state: 'skipped',
+      note: 'No marks painted on this photo.',
+      preview_url: '',
+      kept: false,
+      skipped_before_start: true,
+    });
+    expect(snapshot.runtime.job_steps?.[1].state).toBe('running');
+    expect(snapshot.runtime.status_title).toBe('Enhancing');
+    expect(snapshot.runtime.status_detail).toBe('Preparing SPAN ×4 NomosUni.');
+
+    const stepUrl = 'asset://localhost/%2Fcache%2Fpreviews%2Fupscale.jpg';
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_result',
+      data: {
+        job_id: 'job-skip-repair',
+        stage_index: 0,
+        stage_count: 1,
+        step: 'upscale',
+        fix: '',
+        skipped: false,
+        note: 'Upscaled cleanly.',
+        preview_url: stepUrl,
+        image_path: '/work/steps/job-skip-repair/0.png',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0]).toMatchObject({
+      kind: 'repair',
+      state: 'skipped',
+      note: 'No marks painted on this photo.',
+      preview_url: '',
+      kept: false,
+      skipped_before_start: true,
+    });
+    expect(snapshot.runtime.job_steps?.[1]).toMatchObject({
+      kind: 'upscale',
+      state: 'done',
+      note: 'Upscaled cleanly.',
+      preview_url: stepUrl,
+      kept: true,
+    });
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_completed',
+      data: {
+        job_id: 'job-skip-repair',
+        stage_index: 0,
+        stage_count: 1,
+        stage_kind: 'upscale',
+        step: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0]).toMatchObject({
+      kind: 'repair',
+      state: 'skipped',
+      note: 'No marks painted on this photo.',
+      preview_url: '',
+      kept: false,
+      skipped_before_start: true,
+    });
+    expect(snapshot.runtime.job_steps?.[1].state).toBe('done');
+    expect(snapshot.runtime.status_detail).toBe('Upscale 4× done.');
+  });
+
+  it('preserves worker ordinals across a multi-stage job with a skipped_before_start step and rejects invalid indices', () => {
+    let snapshot = demoSnapshot();
+    snapshot.settings = { ...snapshot.settings, task: 'upscale', output_scale: 4 };
+    snapshot.runtime.active_job_id = 'job-skip-multi';
+    snapshot.runtime.job_steps = [
+      {
+        kind: 'repair',
+        fix: '',
+        model_id: '',
+        state: 'skipped',
+        note: 'No marks painted on this photo.',
+        preview_url: '',
+        kept: false,
+        skipped_before_start: true,
+      },
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'denoise_realplksr_1x',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ];
+
+    const invalidPayloads: Array<{ type: string; data: Record<string, unknown> }> = [
+      {
+        type: 'stage_started',
+        data: { job_id: 'job-skip-multi', stage_index: -1, stage_count: 2, stage_kind: 'restore' },
+      },
+      {
+        type: 'stage_started',
+        data: { job_id: 'job-skip-multi', stage_index: 2, stage_count: 2, stage_kind: 'upscale' },
+      },
+      {
+        type: 'stage_started',
+        data: { job_id: 'job-skip-multi', stage_index: 0.5, stage_count: 2, stage_kind: 'restore' },
+      },
+      {
+        type: 'stage_started',
+        data: { job_id: 'job-skip-multi', stage_index: 0, stage_count: 3, stage_kind: 'restore' },
+      },
+      {
+        type: 'stage_started',
+        data: { stage_index: 0, stage_count: 2, stage_kind: 'restore' },
+      },
+      {
+        type: 'stage_completed',
+        data: { job_id: 'job-skip-multi', stage_index: 2, stage_count: 2, stage_kind: 'upscale' },
+      },
+      {
+        type: 'stage_result',
+        data: {
+          job_id: 'job-skip-multi',
+          stage_index: 0,
+          stage_count: 3,
+          skipped: false,
+          note: 'wrong count',
+          image_path: '/bad.png',
+        },
+      },
+      {
+        type: 'stage_result',
+        data: {
+          job_id: 'job-skip-multi',
+          stage_index: -1,
+          stage_count: 2,
+          skipped: false,
+          note: 'negative',
+          image_path: '/bad.png',
+        },
+      },
+    ];
+    for (const bad of invalidPayloads) {
+      const after = applyWorkerEnvelope(snapshot, bad);
+      expect(after.runtime.job_steps, JSON.stringify(bad)).toEqual(snapshot.runtime.job_steps);
+    }
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-skip-multi',
+        stage_index: 0,
+        stage_count: 2,
+        stage_kind: 'restore',
+        step: 'restore',
+        fix: 'noise',
+        model_id: 'denoise_realplksr_1x',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.map((s) => s.state)).toEqual([
+      'skipped',
+      'running',
+      'waiting',
+    ]);
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 2 · Noise');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'progress',
+      data: { job_id: 'job-skip-multi', percentage: 50, completed_tiles: 2, total_tiles: 4 },
+    });
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 2 · Noise');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_completed',
+      data: {
+        job_id: 'job-skip-multi',
+        stage_index: 0,
+        stage_count: 2,
+        stage_kind: 'restore',
+        step: 'restore',
+        fix: 'noise',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.map((s) => s.state)).toEqual(['skipped', 'done', 'waiting']);
+    expect(snapshot.runtime.status_detail).toBe('Noise done.');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-skip-multi',
+        stage_index: 1,
+        stage_count: 2,
+        stage_kind: 'upscale',
+        step: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.map((s) => s.state)).toEqual(['skipped', 'done', 'running']);
+    expect(snapshot.runtime.status_title).toBe('Step 2 of 2 · Upscale 4×');
+  });
+
   it('ignores late progress and terminal envelopes for a previous job_id while another job is active', () => {
     let snapshot = demoSnapshot();
     snapshot = applyWorkerEnvelope(snapshot, {
@@ -1881,5 +2336,74 @@ describe('F2 fast-job saving & silent idle reducer (F-2, F-4a)', () => {
     });
     expect(warmed.runtime.status_detail).toBe('');
     expect(warmed.runtime.hardware_note).toBe('');
+  });
+
+  it('no ETA while saving', () => {
+    let state = demoSnapshot();
+    state.runtime.active_job_id = 'vid-save';
+    state.runtime.estimated_remaining_seconds = 35;
+
+    state = applyWorkerEnvelope(state, {
+      type: 'video_stage_progress',
+      data: {
+        job_id: 'vid-save',
+        stage: 'saving',
+        estimated_remaining_seconds: 12,
+      },
+    });
+    expect(state.runtime.status_detail).toBe('Saving the result…');
+    expect(state.runtime.status_detail).not.toContain('ETA');
+    expect(state.runtime.estimated_remaining_seconds).toBe(0);
+
+    let photoState = applyWorkerEnvelope(demoSnapshot(), {
+      type: 'job_started',
+      data: { job_id: 'img-save' },
+    });
+    photoState = applyWorkerEnvelope(photoState, {
+      type: 'progress',
+      data: {
+        job_id: 'img-save',
+        percentage: 100,
+        detail: 'Saving the result',
+        estimated_remaining_seconds: 8,
+      },
+    });
+    expect(photoState.runtime.status_detail).toBe('Saving the result…');
+    expect(photoState.runtime.status_detail).not.toContain('ETA');
+    expect(photoState.runtime.estimated_remaining_seconds).toBe(0);
+  });
+
+  it('clears the matching job running status in the same revision as job_completed (R5-11)', () => {
+    const base = demoSnapshot();
+    const job = {
+      id: 'job-fast-1',
+      media_id: 'media-1',
+      media_name: 'photo.jpg',
+      media_kind: 'image' as const,
+      kind: 'upscale' as const,
+      status: 'running' as const,
+      progress: 50,
+      model_id: 'localsr_quick_x4_v1',
+      model_label: 'LocalSR Photo S',
+      scale: 4,
+      output_path: '',
+      error: '',
+      created_at: 0,
+      elapsed_seconds: 0,
+    };
+    const runningState = {
+      ...base,
+      jobs: [job],
+      runtime: { ...base.runtime, active_job_id: 'job-fast-1' },
+    };
+    const done = applyWorkerEnvelope(runningState, {
+      type: 'job_completed',
+      data: { job_id: 'job-fast-1', output_path: '/out/fast.png' },
+    });
+    expect(done.runtime.active_job_id).toBe('');
+    expect(done.runtime.status_title).toBe('Complete');
+    expect(done.jobs[0].status).toBe('completed');
+    // Original snapshot array was not mutated.
+    expect(runningState.jobs[0].status).toBe('running');
   });
 });

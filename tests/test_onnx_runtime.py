@@ -1493,9 +1493,10 @@ def test_a_session_that_never_opens_stops_the_job_with_a_sentence_and_stores_not
     import threading
     import time
 
-    from localsr.core import onnx_runtime, preparation
+    from localsr.core import gpu_guard, onnx_runtime, preparation
     from localsr.core.onnx_runtime import GpuRouteRejected
 
+    monkeypatch.setattr(gpu_guard, "COMPILE_TIMEOUTS", set())
     monkeypatch.setattr(onnx_runtime, "ONNX_PREPARE_SECONDS", 0.3)
     monkeypatch.setattr(preparation, "WAIT_SLICE_SECONDS", 0.02)
     monkeypatch.setattr(preparation, "STATUS_INTERVAL_SECONDS", 0.1)
@@ -1961,3 +1962,526 @@ def test_non_npu_routes_still_enable_profiling_and_use_the_profile(monkeypatch, 
     finally:
         if ov_trace is not None:
             ov_trace.cleanup()
+
+
+def test_cuda_allocation_failure_is_not_persisted_as_rejected_verdict(monkeypatch, tmp_path):
+    from onnxruntime.capi.onnxruntime_pybind11_state import RuntimeException
+
+    from localsr.core import onnx_runtime
+
+    error_text = "CUDA failure 2: cudaErrorMemoryAllocation"
+    assert onnx_runtime._is_memory_error(RuntimeException(error_text))
+    assert onnx_runtime._is_memory_error(RuntimeError(error_text))
+
+    converted, _ = gated(monkeypatch, tmp_path, ("a", "b"))
+
+    def cuda_oom(self, session, image):
+        raise RuntimeException(error_text)
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_run", cuda_oom)
+    with pytest.raises(RuntimeError, match="Out of memory in the ONNX"):
+        converted(torch.rand(1, 3, 8, 8))
+    assert not (tmp_path / "verdicts.json").exists()
+    assert not converted.model.sessions
+    assert not converted.execution_verified
+
+    def cuda_oom_open(self, graph, config, graph_hash=""):
+        raise RuntimeException(error_text)
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", cuda_oom_open)
+    with pytest.raises(RuntimeError, match="Out of memory in the ONNX"):
+        converted(torch.rand(1, 3, 8, 8))
+    assert not (tmp_path / "verdicts.json").exists()
+
+
+@pytest.mark.parametrize("provider", ["DmlExecutionProvider", "OpenVINOExecutionProvider"])
+@pytest.mark.parametrize(
+    "failure",
+    ["slow", "parity", "tile-parity", "fast", "preflight", "timeout", "engine", "tile-timeout"],
+)
+@pytest.mark.parametrize("media", ["image", "video"])
+def test_automatic_onnx_device_falls_back_and_explicit_device_keeps_the_gate(
+    monkeypatch, tmp_path, failure, media, provider
+):
+    """Run the real tile loops with a mocked accelerator session and the actual CPU reference."""
+    import threading
+
+    from localsr.core import gpu_guard, inference, onnx_runtime
+
+    directml = provider == "DmlExecutionProvider"
+    route = OnnxRoute(
+        provider=provider,
+        ep_device=None if directml else object(),
+        device="directml:0" if directml else "openvino:0",
+        identity="test-driver",
+        label=f"Intel UHD 620 ({'DirectML' if directml else 'OpenVINO'})",
+    )
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path / "gate"))
+    monkeypatch.setattr(
+        inference, "_onnx_route", lambda device: route if device == route.device else None
+    )
+    crash_reasons = {
+        "preflight": f"a test run on {route.label} crashed",
+        "timeout": f"{route.label} did not finish a test run within five minutes",
+        "engine": f"the engine crashed on {route.label} earlier",
+        "tile-timeout": f"{route.label} stopped responding during inference earlier",
+    }
+    preflights = []
+    if failure in crash_reasons:
+        monkeypatch.delenv(gpu_guard.CHILD_ENV, raising=False)
+        monkeypatch.setattr(gpu_guard, "_CRASHED", {})
+        monkeypatch.setattr(gpu_guard, "_PREFLIGHT_TRIED", set())
+        monkeypatch.setattr(gpu_guard, "_PREFLIGHT_TIMEOUTS", set())
+
+        def preflight(device, *_):
+            preflights.append(device)
+            return "crashed" if failure == "preflight" else "timeout"
+
+        monkeypatch.setattr(gpu_guard, "run", preflight)
+        if failure in {"engine", "tile-timeout"}:
+            # The earlier engine left a crash note, which a fresh worker reads from disk.
+            converted = OnnxImageDescriptor(descriptor(), route=route)
+            assert converted.model.crashes.mark(converted.model._crash_key(), failure)
+            gpu_guard._CRASHED.clear()
+    else:
+        monkeypatch.setattr(onnx_runtime._OnnxImage, "_preflight", lambda self: None)
+    opens = []
+
+    def create(self, *args):
+        opens.append(self.provider)
+        return object(), None
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", create)
+    monkeypatch.setattr(
+        onnx_runtime._OnnxImage, "_close_profile", lambda self, state: {route.provider}
+    )
+    # Each GPU call advances the mock clock by 10 ms. The CPU comparison reports 1 ms.
+    clock = iter(i / 100 for i in range(1000))
+    monkeypatch.setattr(onnx_runtime, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    compare = onnx_runtime._OnnxImage._compare
+    calls = []
+
+    def measured(self, state, sample, candidate):
+        result, reference = compare(self, state, sample, candidate)
+        return (result[0], result[1], 100.0 if failure == "fast" else 1.0), reference
+
+    def gpu_run(self, session, image):
+        calls.append(tuple(image.shape))
+        # Each rejected configuration sees the real tile, then the fixed pattern.
+        differs = failure == "parity" or (failure == "tile-parity" and len(calls) % 2 == 1)
+        return image.numpy() * 2 - 0.5 + (0.25 if differs else 0.0005)
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_compare", measured)
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_run", gpu_run)
+
+    class Adapter:
+        def load(self, path, device, precision, **kwargs):
+            model = descriptor()
+            if kwargs.get("onnx_route"):
+                model = OnnxImageDescriptor(model, route=kwargs["onnx_route"])
+            return model, None
+
+    info = SimpleNamespace(
+        half_supported=False,
+        safe_memory=True,
+        architecture="test",
+        scale=1,
+        out_channels=3,
+        size_requirements_min=8,
+        size_requirements_mult=8,
+    )
+    image = torch.linspace(0, 1, 3 * 16 * 24).reshape(3, 16, 24)
+    statuses = []
+
+    def render(engine, device):
+        if media == "image":
+            writer = engine.process_image(
+                {"tensor": image},
+                info,
+                "model",
+                device,
+                "fp32",
+                8,
+                0,
+                threading.Event(),
+                lambda *args: None,
+                temporary_directory=str(tmp_path),
+            )
+            try:
+                return writer.get_array().copy()
+            finally:
+                writer.close()
+        engine.load_model("model", device, "fp32", info)
+        # A second frame must use the same decision.
+        for _ in range(2):
+            output = engine.process_frame(
+                image,
+                info,
+                8,
+                0,
+                threading.Event(),
+                lambda *args: None,
+            )
+        return output
+
+    expected = render(InferenceEngine(Adapter()), "cpu")
+    engine = InferenceEngine(Adapter())
+    engine.status_callback = statuses.append
+    engine.automatic_device = True
+    if failure == "fast":
+        render(engine, route.device)
+        assert engine.backend_of("model") == (route.device, "float32")
+        assert engine.automatic_actual_devices == []
+        assert engine.active_model.execution_verified
+        assert not any("runs on the CPU because" in s for s in statuses)
+        return
+    np.testing.assert_array_equal(render(engine, route.device), expected)
+    assert engine.backend_of("model") == ("cpu", "float32")
+    assert engine.active_backend_id == "cpu"
+    assert engine.automatic_actual_devices == ["cpu"]
+    assert len([s for s in statuses if "runs on the CPU because" in s]) == 1
+    if failure in crash_reasons:
+        assert f"test runs on the CPU because {crash_reasons[failure]}." in statuses
+        assert not any("Select the CPU" in status for status in statuses)
+        assert calls == opens == []
+        assert not engine.active_model.model.sessions
+
+        # The recorded refusal also allows a new automatic job to run on the CPU.
+        # Crash notes survive an engine restart; preflight timeouts last for the process.
+        gpu_guard._CRASHED.clear()
+        gpu_guard._PREFLIGHT_TRIED.clear()
+        again = InferenceEngine(Adapter())
+        again.automatic_device = True
+        np.testing.assert_array_equal(render(again, route.device), expected)
+        assert again.automatic_actual_devices == ["cpu"]
+
+        # A deliberate choice still receives the full existing rejection, including retry advice.
+        retry = "after the next update of LocalSR or of the graphics driver."
+        explicit_messages = {
+            "preflight": f"A test run on {route.label} crashed, so LocalSR does not use that GPU. "
+            f"Select the CPU. LocalSR tries the GPU again {retry}",
+            "engine": f"The engine crashed on {route.label} earlier, so LocalSR does not use that GPU. "
+            f"Select the CPU. LocalSR tries the GPU again {retry}",
+            "timeout": f"{route.label} did not finish a test run within five minutes, so LocalSR "
+            "does not use that GPU for now. Select the CPU, or restart LocalSR to try again.",
+            "tile-timeout": f"{route.label} stopped responding during inference earlier, so LocalSR "
+            f"does not use that device. Select the CPU. LocalSR tries the device again {retry}",
+        }
+        engine.automatic_device = False
+        with pytest.raises(onnx_runtime.GpuRouteRejected) as rejected:
+            render(engine, route.device)
+        assert str(rejected.value) == explicit_messages[failure]
+        assert calls == opens == []
+        assert preflights == ([route.device] if failure in {"preflight", "timeout"} else [])
+        return
+    # The gate already ran these calls: two per rejected config or three for a passing one.
+    assert len(calls) == (
+        2 * len(onnx_runtime.ROUTE_CONFIGS[provider]) if "parity" in failure else 3
+    )
+    assert not engine.active_model.model.sessions
+
+    # With the same stored verdict a new auto job does not open a GPU session or run a tile.
+    calls.clear()
+    opens.clear()
+    # Verdicts written by the previous release contain the times but no explicit speed decision.
+    verdict_path = tmp_path / "gate" / "verdicts.json"
+    verdicts = json.loads(verdict_path.read_text())
+    for verdict in verdicts.values():
+        verdict.pop("slower_than_cpu", None)
+    verdict_path.write_text(json.dumps(verdicts))
+    again = InferenceEngine(Adapter())
+    again.automatic_device = True
+    np.testing.assert_array_equal(render(again, route.device), expected)
+    assert calls == []
+    assert opens == []
+    assert again.backend_of("model") == ("cpu", "float32")
+    assert again.automatic_actual_devices == ["cpu"]
+
+    # A deliberate selection must still use the GPU (or refuse the mismatching route).
+    engine.automatic_device = False
+    statuses.clear()
+    if "parity" in failure:
+        with pytest.raises(onnx_runtime.GpuRouteRejected, match="Select the CPU"):
+            render(engine, route.device)
+    else:
+        render(engine, route.device)
+        assert calls
+        assert engine.backend_of("model") == (route.device, "float32")
+        assert any("slower than on the CPU here" in s for s in statuses)
+        # An accepted session warmed by an explicit choice must also obey a later auto job.
+        warm = InferenceEngine(Adapter())
+        render(warm, route.device)
+        calls.clear()
+        opens.clear()
+        warm.automatic_device = True
+        np.testing.assert_array_equal(render(warm, route.device), expected)
+        assert calls == opens == []
+        assert warm.automatic_actual_devices == ["cpu"]
+
+
+@pytest.mark.parametrize("provider", ["DmlExecutionProvider", "OpenVINOExecutionProvider"])
+@pytest.mark.parametrize("cause", ["busy", "session-timeout", "export-timeout"])
+def test_automatic_onnx_preparation_busy_or_timeout_falls_back_and_explicit_rejects(
+    monkeypatch, tmp_path, provider, cause
+):
+    """Under Hardware = Automatic, a busy ONNX preparation slot or a preparation timeout
+    falls back to the CPU and records timeouts; explicit choices keep the rejection."""
+    import threading
+
+    from localsr.core import gpu_guard, inference, onnx_runtime, preparation
+
+    directml = provider == "DmlExecutionProvider"
+    route = OnnxRoute(
+        provider=provider,
+        ep_device=None if directml else object(),
+        device="directml:0" if directml else "openvino:0",
+        identity="test-driver",
+        label=f"Intel UHD 620 ({'DirectML' if directml else 'OpenVINO'})",
+    )
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path / "gate"))
+    monkeypatch.setattr(gpu_guard, "COMPILE_TIMEOUTS", set())
+    monkeypatch.setattr(onnx_runtime, "ONNX_PREPARE_SECONDS", 0.2)
+    monkeypatch.setattr(preparation, "WAIT_SLICE_SECONDS", 0.02)
+    monkeypatch.setattr(preparation, "STATUS_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(
+        inference, "_onnx_route", lambda device: route if device == route.device else None
+    )
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_preflight", lambda self: None)
+    preparation._abandoned.clear()
+
+    release = threading.Event()
+    stuck_stop = threading.Event()
+    opens = []
+    exports = []
+    real_export = onnx_runtime._OnnxImage._export
+
+    def tracked_export(self, image):
+        exports.append(tuple(image.shape))
+        if cause == "export-timeout":
+            release.wait(5)
+        return real_export(self, image)
+
+    def tracked_create(self, graph, config, graph_hash=""):
+        opens.append(self.provider)
+        if cause == "session-timeout":
+            release.wait(5)
+        return object(), None
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_export", tracked_export)
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", tracked_create)
+    monkeypatch.setattr(
+        onnx_runtime._OnnxImage, "_close_profile", lambda self, state: {route.provider}
+    )
+    monkeypatch.setattr(
+        onnx_runtime._OnnxImage,
+        "_run",
+        lambda self, session, image: image.numpy() * 2 - 0.5,
+    )
+    compare = onnx_runtime._OnnxImage._compare
+    monkeypatch.setattr(
+        onnx_runtime._OnnxImage,
+        "_compare",
+        lambda self, state, sample, candidate: (
+            (compare(self, state, sample, candidate)[0][0], 0.0, 100.0),
+            compare(self, state, sample, candidate)[1],
+        ),
+    )
+
+    class Adapter:
+        def load(self, path, device, precision, **kwargs):
+            model = descriptor()
+            if kwargs.get("onnx_route"):
+                model = OnnxImageDescriptor(model, route=kwargs["onnx_route"])
+            return model, None
+
+    info = SimpleNamespace(
+        half_supported=False,
+        safe_memory=True,
+        architecture="test",
+        scale=1,
+        out_channels=3,
+        size_requirements_min=8,
+        size_requirements_mult=8,
+    )
+    image = torch.linspace(0, 1, 3 * 16 * 16).reshape(3, 16, 16)
+
+    def render(engine, device):
+        writer = engine.process_image(
+            {"tensor": image},
+            info,
+            "model",
+            device,
+            "fp32",
+            8,
+            0,
+            threading.Event(),
+            lambda *args: None,
+            temporary_directory=str(tmp_path),
+        )
+        try:
+            return writer.get_array().copy()
+        finally:
+            writer.close()
+
+    def wait_slot_clear():
+        deadline = time.monotonic() + 2.0
+        while preparation.busy_slot(onnx_runtime.ONNX_SLOT) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    expected = render(InferenceEngine(Adapter()), "cpu")
+    stuck = None
+    try:
+        if cause == "busy":
+            stuck = threading.Thread(target=stuck_stop.wait, daemon=True)
+            stuck.start()
+            monkeypatch.setitem(preparation._abandoned, onnx_runtime.ONNX_SLOT, stuck)
+
+        statuses = []
+        engine = InferenceEngine(Adapter())
+        engine.status_callback = statuses.append
+        engine.automatic_device = True
+        np.testing.assert_array_equal(render(engine, route.device), expected)
+
+        assert engine.backend_of("model") == ("cpu", "float32")
+        assert engine.active_backend_id == "cpu"
+        assert engine.automatic_actual_devices == ["cpu"]
+        assert not engine.active_model.model.sessions
+        assert not any("Select the CPU" in status for status in statuses)
+        assert len([s for s in statuses if "runs on the CPU because" in s]) == 1
+
+        if cause == "busy":
+            assert (
+                f"test runs on the CPU because {route.label} is still preparing an earlier model."
+                in statuses
+            )
+            assert opens == [] and exports == []
+            assert gpu_guard.COMPILE_TIMEOUTS == set()
+
+            # Explicit choice still stops with the existing busy message.
+            engine.automatic_device = False
+            with pytest.raises(onnx_runtime.GpuRouteRejected) as rejected:
+                render(engine, route.device)
+            assert str(rejected.value) == (
+                f"{route.label} is still preparing an earlier model, so the job stopped. "
+                "Select the CPU for this model, or restart LocalSR to try again."
+            )
+
+            # Once the earlier thread finishes, the cached model can use the GPU again.
+            stuck_stop.set()
+            stuck.join(timeout=2.0)
+            wait_slot_clear()
+            engine.automatic_device = True
+            statuses.clear()
+            np.testing.assert_array_equal(render(engine, route.device), expected)
+            assert engine.backend_of("model") == (route.device, "float32")
+            assert opens
+            return
+
+        assert (
+            f"test runs on the CPU because {route.label} did not finish preparing it within "
+            "five minutes." in statuses
+        )
+        assert any("continues on the CPU in" in status for status in statuses)
+        assert engine.active_model.model.crash_cause == "compile-timeout"
+        assert len(gpu_guard.COMPILE_TIMEOUTS) == 1
+
+        release.set()
+        wait_slot_clear()
+        opens.clear()
+        exports.clear()
+
+        # A later Automatic job uses the CPU at once without retrying the slow preparation.
+        again_statuses = []
+        again = InferenceEngine(Adapter())
+        again.status_callback = again_statuses.append
+        again.automatic_device = True
+        np.testing.assert_array_equal(render(again, route.device), expected)
+        assert again.backend_of("model") == ("cpu", "float32")
+        assert again.automatic_actual_devices == ["cpu"]
+        assert (
+            f"test runs on the CPU because {route.label} did not finish preparing it earlier."
+            in again_statuses
+        )
+        assert opens == []
+        if cause == "export-timeout":
+            assert exports == []
+
+        # Explicit choice receives the recorded timeout rejection immediately.
+        engine.automatic_device = False
+        with pytest.raises(onnx_runtime.GpuRouteRejected) as rejected:
+            render(engine, route.device)
+        assert str(rejected.value) == (
+            f"{route.label} did not finish preparing test earlier, so the job stopped. "
+            "Select the CPU for this model, or restart LocalSR to try again."
+        )
+        assert opens == []
+
+        # A fresh explicit choice keeps today's first-timeout message verbatim.
+        gpu_guard.COMPILE_TIMEOUTS.clear()
+        release.clear()
+        explicit = InferenceEngine(Adapter())
+        explicit_statuses = []
+        explicit.status_callback = explicit_statuses.append
+        explicit.automatic_device = False
+        with pytest.raises(onnx_runtime.GpuRouteRejected) as first_rejected:
+            render(explicit, route.device)
+        assert str(first_rejected.value) == (
+            f"{route.label} did not finish preparing test within "
+            f"{onnx_runtime.ONNX_PREPARE_SECONDS / 60:.0f} minutes, so the job stopped. "
+            "Select the CPU for this model, or restart LocalSR to try again."
+        )
+        assert any("the job stops in" in status for status in explicit_statuses)
+    finally:
+        release.set()
+        stuck_stop.set()
+        if stuck is not None:
+            stuck.join(timeout=2.0)
+        wait_slot_clear()
+
+
+def test_automatic_npu_compile_timeout_falls_back_and_is_remembered(monkeypatch, tmp_path):
+    """An NPU child compile timeout under Automatic falls back to CPU and is remembered."""
+    from localsr.core import gpu_guard, onnx_runtime
+    from localsr.core.preparation import busy_slot
+
+    npu, children, sessions = npu_engine(monkeypatch, tmp_path, SLEEPING_CHILD)
+    monkeypatch.setattr(onnx_runtime, "ONNX_PREPARE_SECONDS", 0.5)
+    npu.set_automatic_device(True)
+    messages = []
+    npu.set_status_callback(messages.append)
+    image = torch.rand(1, 3, 8, 8)
+    expected = descriptor()(image).numpy()
+
+    actual = npu(image).numpy()
+    np.testing.assert_allclose(actual, expected, atol=1e-6)
+    assert children[0].poll() is not None
+    assert sessions == [] and not busy_slot("onnx")
+    assert len(gpu_guard.COMPILE_TIMEOUTS) == 1
+    assert any(
+        f"test runs on the CPU because {npu.model._label()} did not finish preparing it "
+        "within five minutes." == message
+        for message in messages
+    )
+
+    # Next Automatic job falls back immediately without starting a second compile child.
+    again = OnnxImageDescriptor(descriptor(), route=npu.model.route)
+    again.set_automatic_device(True)
+    again_messages = []
+    again.set_status_callback(again_messages.append)
+    np.testing.assert_allclose(again(image).numpy(), expected, atol=1e-6)
+    assert len(children) == 1
+    assert any(
+        f"test runs on the CPU because {again.model._label()} did not finish preparing it earlier."
+        == message
+        for message in again_messages
+    )
+
+    # Explicit choice still rejects with the recorded compile-timeout message.
+    again.set_automatic_device(False)
+    with pytest.raises(onnx_runtime.GpuRouteRejected) as rejected:
+        again(image)
+    assert str(rejected.value) == (
+        f"{again.model._label()} did not finish preparing test earlier, so the job stopped. "
+        "Select the CPU for this model, or restart LocalSR to try again."
+    )
+    assert len(children) == 1

@@ -47,6 +47,10 @@ pub struct WorkerControl {
     /// engine works, so its stopping later is not a failing start.
     pub finished_job: AtomicBool,
     pub shutting_down: AtomicBool,
+    /// True when application exit or an app update (not an engine switch) initiated shutdown.
+    pub(crate) app_shutting_down: AtomicBool,
+    /// True while an engine switch owns `shutting_down`.
+    pub(crate) switch_shutdown: AtomicBool,
     pub save_failures: AtomicU64,
     /// The engine run (its `generation`) LocalSR asked to exit: to quit, to switch
     /// engines, for a new model folder. 0 for none.
@@ -72,6 +76,11 @@ pub struct WorkerControl {
     /// The settings the last prepare_request was made for and when, so adding many photos
     /// asks once (`commands::prepare_next_photo_job`).
     pub last_prepare: Mutex<Option<(serde_json::Value, std::time::Instant)>>,
+    /// Models currently loaded/prepared in the running worker `(model_id, device, precision,
+    /// neural_engine)` so `estimate::for_jobs` omits cold-load overhead when already warm.
+    pub warm_models: Mutex<HashSet<(String, String, String, bool)>>,
+    /// Models currently running post-download one-time preparation (`model_id -> (progress, message)`).
+    pub preparing_models: Mutex<HashMap<String, (f64, String)>>,
 }
 
 impl Default for WorkerControl {
@@ -86,6 +95,8 @@ impl Default for WorkerControl {
             restart_count: AtomicU32::new(0),
             finished_job: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            app_shutting_down: AtomicBool::new(false),
+            switch_shutdown: AtomicBool::new(false),
             save_failures: AtomicU64::new(0),
             exit_requested: AtomicU64::new(0),
             crashed_engine: AtomicU32::new(0),
@@ -99,6 +110,8 @@ impl Default for WorkerControl {
             run_job_ids: Mutex::new(Vec::new()),
             timed_stages: Mutex::new(HashMap::new()),
             last_prepare: Mutex::new(None),
+            warm_models: Mutex::new(HashSet::new()),
+            preparing_models: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -153,6 +166,7 @@ pub struct AppState {
     /// Candidate photo lists from unsigned `.localsr-run` files waiting for explicit user approval
     /// before any filesystem metadata check, grant, or media probe occurs.
     pub pending_untrusted_requests: Mutex<HashMap<String, (Vec<String>, std::time::Instant)>>,
+    pub edit_previews: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
     /// Filesystem identities pinned when launch/unsigned-request photos were verified at admission,
     /// forwarded to media probing and jobs so an in-place swap before probing or starting is refused.
     pub verified_media_identities: Mutex<HashMap<String, crate::verified_dir::FileIdentity>>,
@@ -207,6 +221,11 @@ pub struct AppState {
     pub last_saved_copy: Mutex<Option<PathBuf>>,
     /// The recent revisions of the window's state (`get_snapshot_changes`).
     pub snapshot_ledger: Mutex<crate::snapshot_changes::SnapshotLedger>,
+    /// Localized labels pushed by the frontend for native menus, tray, dialogs, and notifications.
+    pub native_strings: Mutex<crate::native_strings::NativeStrings>,
+    /// Whether the View menu currently labels the comparison sides as Reference / Showing Result.
+    pub compare_reference_is_result: AtomicBool,
+    pub compare_mode_active: AtomicBool,
 }
 
 impl AppState {
@@ -237,11 +256,6 @@ impl AppState {
         // Step pictures belong to the run that made them; a crash may have left some.
         crate::step_results::empty_at_start(&paths.work_root);
         let (mut database, set_aside) = Database::open_or_set_aside(&paths.database)?;
-        if let Err(error) =
-            crate::preview_cache::sweep_unreferenced(&paths.preview_root, &database, None)
-        {
-            eprintln!("LocalSR could not clean unreferenced preview files: {error}");
-        }
         let worker = WorkerControl::default();
         for id in crate::cancellation::sweep_scratch(&database.take_interrupted_scratch(), &worker)
         {
@@ -270,6 +284,13 @@ impl AppState {
             &paths.default_output,
         );
         notices.extend(output_fallback.as_ref().map(|fallback| fallback.notice()));
+        if let Err(error) = crate::preview_cache::sweep_unreferenced_at_start(
+            &paths.preview_root,
+            &database,
+            &settings,
+        ) {
+            eprintln!("LocalSR could not clean unreferenced preview files: {error}");
+        }
         crate::checkpoint_approvals::prepare_at_start(&paths, &settings.trusted_checkpoint_sha256);
         let output_overlaps_managed_models = !settings.output_directory.trim().is_empty()
             && Path::new(&settings.output_directory).starts_with(&paths.model_root);
@@ -353,6 +374,7 @@ impl AppState {
             run_outputs: crate::run_report::RunOutputs::default(),
             run_jobs: crate::run_report::RunJobs::default(),
             pending_untrusted_requests: Mutex::new(HashMap::new()),
+            edit_previews: Mutex::default(),
             verified_media_identities: Mutex::new(HashMap::new()),
             choose_device: AtomicBool::new(first_run),
             startup_notices: Mutex::new(notices),
@@ -379,6 +401,9 @@ impl AppState {
             output_fallback,
             last_saved_copy: Mutex::new(None),
             snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
+            native_strings: Mutex::new(crate::native_strings::NativeStrings::default()),
+            compare_reference_is_result: AtomicBool::new(false),
+            compare_mode_active: AtomicBool::new(false),
         })
     }
 
@@ -394,6 +419,13 @@ impl AppState {
         self.startup_notices
             .lock()
             .map(|mut notices| std::mem::take(&mut *notices))
+            .unwrap_or_default()
+    }
+
+    pub fn native_strings_snapshot(&self) -> crate::native_strings::NativeStrings {
+        self.native_strings
+            .lock()
+            .map(|strings| strings.clone())
             .unwrap_or_default()
     }
 

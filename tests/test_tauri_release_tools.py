@@ -178,11 +178,11 @@ UPDATE_TARGETS = {
     "windows-x86_64-cuda": "windows-x86_64-cuda-native",
     "windows-x86_64-cpu": "windows-x86_64-cpu-native",
     "windows-x86_64-directml": "windows-x86_64-directml-native",
-    "windows-arm64-qnn": "windows-aarch64-qnn-native",
     "linux-x86_64-cpu": "linux-x86_64-cpu-native",
     "linux-x86_64-cpu-deb": "linux-x86_64-cpu-deb",
     "linux-x86_64-cuda": "linux-x86_64-cuda-native",
     "linux-x86_64-rocm": "linux-x86_64-rocm-native",
+    "linux-x86_64-xpu": "linux-x86_64-xpu-native",
 }
 
 
@@ -229,8 +229,13 @@ def test_ci_build_identity_uses_the_production_key_and_a_content_engine_id() -> 
     }
     with pytest.raises(ValueError, match="commit"):
         release_targets.update_environment("linux-x86_64-rocm", "HEAD")
+    xpu_env = release_targets.update_environment("linux-x86_64-xpu", COMMIT)
+    assert xpu_env["LOCALSR_UPDATE_BACKEND"] == "xpu"
+    assert xpu_env["LOCALSR_UPDATE_KIND"] == "native"
+    assert xpu_env["LOCALSR_BUILD_LABS"] == "1"
+    assert xpu_env["LOCALSR_ENGINE_ID"].startswith("linux-x86_64-xpu-")
     with pytest.raises(ValueError, match="unknown release target"):
-        release_targets.update_environment("linux-x86_64-xpu", COMMIT)
+        release_targets.update_environment("windows-arm64-qnn", COMMIT)
 
 
 def test_update_env_cli_writes_github_env_lines() -> None:
@@ -1169,7 +1174,7 @@ def test_feed_contract_enforces_every_edition(tmp_path: Path, failure: str) -> N
     if failure == "missing-target":
         del platforms["linux-x86_64-cuda-native"]
     elif failure == "unknown-target":
-        platforms["linux-x86_64-xpu-native"] = cpu
+        platforms["windows-aarch64-qnn-native"] = cpu
     elif failure == "backend":
         cpu["localsr"]["backend"] = "cuda"
     elif failure == "engine-id":
@@ -1238,7 +1243,10 @@ def test_feed_contract_cli(tmp_path: Path) -> None:
     ]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
-    assert "8 update targets and their signatures" in result.stdout
+    assert (
+        f"{len(release_targets.feed_targets())} update targets and their signatures"
+        in result.stdout
+    )
     for changed in (command[:-1] + ["1.2.4-beta"], command[:4] + command[-2:]):
         result = subprocess.run(changed, capture_output=True, text=True, check=False)
         assert result.returncode != 0
@@ -2469,33 +2477,43 @@ def test_app_archive_engine_rejects_excess_trailing_data(tmp_path: Path) -> None
 def test_platform_tool_signs_and_verifies_engine_chunk_stores(tmp_path: Path, monkeypatch) -> None:
     downloads = platform_downloads(tmp_path)
     feed_path = tmp_path / "beta.json"
-    mac, _ = mac_feed(tmp_path)
-    target = release_targets.target("linux-x86_64-cpu")
-    files = release_targets.update_files(target, "1.2.3-beta")
-    cpu_dir = downloads / "linux-x86_64-cpu"
+    mac, mac_only_feed = mac_feed(tmp_path)
     binary = verify_prepared._find_engine_chunks_binary()
-    if binary is not None:
-        stem = files["engine_chunks"].removesuffix(".engine-chunks.json.zst")
-        subprocess.run(
-            [
-                str(binary),
-                "build",
-                "--engine-dir",
-                str(tmp_path / "linux-x86_64-cpu" / "engine"),
-                "--engine-files",
-                str(cpu_dir / files["engine_files"]),
-                "--out-dir",
-                str(cpu_dir),
-                "--stem",
-                stem,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    else:
-        (cpu_dir / files["engine_chunks"]).write_bytes(b"synthetic-zstd-index")
-        (cpu_dir / f"{files['engine_chunks_pack_prefix']}0001").write_bytes(b"pack-bytes")
+
+    def write_chunk_store(target_dict: dict, out_dir: Path, engine_dir: Path) -> dict[str, str]:
+        target_files = release_targets.update_files(target_dict, "1.2.3-beta")
+        if binary is not None:
+            stem = target_files["engine_chunks"].removesuffix(".engine-chunks.json.zst")
+            subprocess.run(
+                [
+                    str(binary),
+                    "build",
+                    "--engine-dir",
+                    str(engine_dir),
+                    "--engine-files",
+                    str(out_dir / target_files["engine_files"]),
+                    "--out-dir",
+                    str(out_dir),
+                    "--stem",
+                    stem,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        else:
+            (out_dir / target_files["engine_chunks"]).write_bytes(b"synthetic-zstd-index")
+            (out_dir / f"{target_files['engine_chunks_pack_prefix']}0001").write_bytes(
+                b"pack-bytes"
+            )
+        return target_files
+
+    target = release_targets.target("linux-x86_64-cpu")
+    cpu_dir = downloads / "linux-x86_64-cpu"
+    files = write_chunk_store(target, cpu_dir, tmp_path / "linux-x86_64-cpu" / "engine")
+
+    # Legacy mode (LOCALSR_REQUIRE_ENGINE_CHUNKS unset): optional per-target chunk stores still pass.
+    monkeypatch.delenv("LOCALSR_REQUIRE_ENGINE_CHUNKS", raising=False)
     signatures = update_signing.add_platforms(
         downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
     )
@@ -2513,9 +2531,99 @@ def test_platform_tool_signs_and_verifies_engine_chunk_stores(tmp_path: Path, mo
     with pytest.raises(ValueError, match="appear together"):
         verify_feed(feed_path, [downloads, mac])
 
-    # Requiring the Rust verifier fails closed when the binary cannot be found.
+    # Strict mode: a feed missing both engine.chunks and engine.packs on any target must fail.
     feed_path.write_text(json.dumps(feed))
     monkeypatch.setenv("LOCALSR_REQUIRE_ENGINE_CHUNKS", "1")
+    with pytest.raises(ValueError, match="missing required engine.chunks/engine.packs"):
+        verify_feed(feed_path, [downloads, mac])
+
+    # Strict mode: signing fails before signing anything when any platform lacks its chunk index.
+    feed_path.write_text(json.dumps(mac_only_feed, indent=2) + "\n")
+    original_mac_feed = feed_path.read_text()
+    signed: list[str] = []
+
+    def recording_sign(path: Path) -> None:
+        signed.append(path.name)
+        fake_sign(path)
+
+    with pytest.raises(ValueError, match="missing required engine chunk index"):
+        update_signing.add_platforms(
+            downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=recording_sign
+        )
+    assert signed == []
+    assert feed_path.read_text() == original_mac_feed
+
+    # Populate complete engine chunk stores for every remaining production feed target.
+    for entry_target in release_targets.feed_targets():
+        if entry_target["platform"] == "macos" or entry_target["id"] == "linux-x86_64-cpu":
+            continue
+        write_chunk_store(
+            entry_target,
+            downloads / entry_target["id"],
+            tmp_path / entry_target["id"] / "engine",
+        )
+    mac_target = release_targets.target("macos-arm64-mps")
+    mac_files = write_chunk_store(mac_target, mac, tmp_path / "mac-engine" / "engine")
+    mac_chunks_path = mac / mac_files["engine_chunks"]
+    fake_sign(mac_chunks_path)
+    mac_with_chunks = json.loads(original_mac_feed)
+    mac_host = mac_with_chunks["platforms"]["darwin-aarch64-mps-native"]["url"].rsplit("/", 1)[0]
+    mac_engine = mac_with_chunks["platforms"]["darwin-aarch64-mps-native"]["localsr"]["engine"]
+    mac_engine["chunks"] = {
+        "name": mac_files["engine_chunks"],
+        "url": f"{mac_host}/{mac_files['engine_chunks']}",
+        "size": mac_chunks_path.stat().st_size,
+        "sha256": hashlib.sha256(mac_chunks_path.read_bytes()).hexdigest(),
+        "signature": mac_chunks_path.with_name(mac_chunks_path.name + ".sig").read_text(),
+    }
+    mac_pack_name = f"{mac_files['engine_chunks_pack_prefix']}0001"
+    mac_engine["packs"] = [{"name": mac_pack_name, "url": f"{mac_host}/{mac_pack_name}"}]
+    mac_with_chunks_text = json.dumps(mac_with_chunks, indent=2) + "\n"
+    feed_path.write_text(mac_with_chunks_text)
+
+    # Strict mode: signing fails before signing anything when the verifier binary is absent.
+    with monkeypatch.context() as ctx:
+        ctx.setattr(update_signing, "_find_engine_chunks_binary", lambda: None)
+        with pytest.raises(ValueError, match="engine-chunks binary is required"):
+            update_signing.add_platforms(
+                downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=recording_sign
+            )
+    assert signed == []
+    assert feed_path.read_text() == mac_with_chunks_text
+
+    # Strict mode: complete stores + verifier sign and verify every target cleanly.
+    if binary is None:
+        if os.name == "nt":
+            fake_verifier = tmp_path / "fake-engine-chunks.cmd"
+            fake_verifier.write_text("@exit /b 0\r\n", encoding="utf-8")
+        else:
+            fake_verifier = tmp_path / "fake-engine-chunks"
+            fake_verifier.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_verifier.chmod(0o755)
+        monkeypatch.setenv("LOCALSR_ENGINE_CHUNKS_BIN", str(fake_verifier))
+
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    complete_feed = json.loads(feed_path.read_text())
+    for key, entry in complete_feed["platforms"].items():
+        assert "chunks" in entry["localsr"]["engine"], f"{key} missing engine.chunks"
+        assert "packs" in entry["localsr"]["engine"], f"{key} missing engine.packs"
+    verify_feed(feed_path, [downloads, mac])
+
+    # Strict mode: dropping both engine delta fields on a single Windows target must fail.
+    missing_win = json.loads(feed_path.read_text())
+    del missing_win["platforms"]["windows-x86_64-cpu-native"]["localsr"]["engine"]["chunks"]
+    del missing_win["platforms"]["windows-x86_64-cpu-native"]["localsr"]["engine"]["packs"]
+    feed_path.write_text(json.dumps(missing_win))
+    with pytest.raises(
+        ValueError,
+        match=r"windows-x86_64-cpu-native.*missing required engine\.chunks/engine\.packs",
+    ):
+        verify_feed(feed_path, [downloads, mac])
+
+    # Requiring the Rust verifier fails closed when the binary cannot be found on a complete feed.
+    feed_path.write_text(json.dumps(complete_feed))
     monkeypatch.setattr(verify_prepared, "_find_engine_chunks_binary", lambda: None)
     with pytest.raises(ValueError, match="verifier binary is required"):
         verify_feed(feed_path, [downloads, mac])
@@ -2698,17 +2806,156 @@ def test_macos_base_config_sets_minimum_system_version_14() -> None:
     assert config["bundle"]["macOS"]["minimumSystemVersion"] == "14.0"
 
 
-def test_mac_release_script_preflight_snapshot_thinning_and_trap() -> None:
+@pytest.mark.parametrize(
+    ("url", "opt_out", "allowed"),
+    [
+        (None, None, False),
+        ("", "0", False),
+        ("", "1", True),
+        ("https://leaderboard.example/v1/leaderboard", None, True),
+    ],
+)
+def test_mac_release_requires_leaderboard_address_or_explicit_opt_out(
+    tmp_path: Path, monkeypatch, url: str | None, opt_out: str | None, allowed: bool
+) -> None:
+    # Run the actual script in an isolated folder, stopping at version lookup
+    # before it creates build outputs or invokes any real release tools.
+    script = tmp_path / "scripts/release_macos_beta.sh"
+    script.parent.mkdir()
+    shutil.copyfile(ROOT / "scripts/release_macos_beta.sh", script)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, content in {
+        "brew": 'echo "$HOME"',
+        "python3": 'echo "version lookup: ${LOCALSR_LEADERBOARD_URL:-}" >&2\nexit 42',
+    }.items():
+        command = bin_dir / name
+        command.write_text(f"#!/bin/bash\n{content}\n")
+        command.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DEVELOPER_DIR", str(tmp_path))
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    for name, value in (("LOCALSR_LEADERBOARD_URL", url), ("LOCALSR_NO_LEADERBOARD", opt_out)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False)
+    if allowed:
+        assert result.returncode == 42, result.stderr
+        assert result.stderr.strip() == f"version lookup: {url or ''}".strip()
+    else:
+        assert result.returncode == 1, result.stderr
+        assert "LOCALSR_LEADERBOARD_URL" in result.stderr
+        assert "LOCALSR_NO_LEADERBOARD=1" in result.stderr
+        assert len(result.stderr.splitlines()) == 1
+
+
+def test_mac_release_script_preflight_snapshot_thinning_and_trap(tmp_path: Path) -> None:
     script_path = ROOT / "scripts/release_macos_beta.sh"
     syntax = subprocess.run(
         ["bash", "-n", str(script_path)], capture_output=True, text=True, check=False
     )
     assert syntax.returncode == 0, syntax.stderr
     script = script_path.read_text(encoding="utf-8")
-    assert "trap " in script and "upgrade-check" in script
-    assert "tmutil thinlocalsnapshots" in script
-    assert "45" in script and "48" in script
-    assert "--from" in script and "thin_snapshots" in script
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert "trap cleanup EXIT" in code and "upgrade-check" in code
+    assert "tmutil thinlocalsnapshots" in code
+    assert "45" in code and "48" in code
+
+    # Upgrade-check section retains per-tag coverage, snapshot thinning, free-space guard,
+    # and bounds Cargo disk consumption via probe cache + pruning + debugless non-incremental probes.
+    upgrade_match = re.search(
+        r'(?ms)^step "updates from older releases.*?(?=^step ")',
+        code,
+    )
+    assert upgrade_match is not None
+    upgrade_block = upgrade_match.group(0)
+    assert "thin_snapshots" in upgrade_block
+    assert "require_free_gb 25" in upgrade_block
+    assert "upgrade_check.OLDER_RELEASES" in upgrade_block
+    assert "for tag in $UPGRADE_TAGS; do" in upgrade_block
+    assert '--from "$tag"' in upgrade_block
+    assert "--fetch-delta-seed" in upgrade_block
+    assert "--test-engine-delta" in upgrade_block
+    assert '--app-archive "$UPDATE"' in upgrade_block
+    assert "CARGO_INCREMENTAL=0" in upgrade_block
+    assert "CARGO_PROFILE_TEST_DEBUG=0" in upgrade_block
+    assert "CARGO_INCREMENTAL=0" not in code[: upgrade_match.start()]
+    assert "CARGO_PROFILE_TEST_DEBUG=0" not in code[: upgrade_match.start()]
+    assert "--prune-cargo-target" in upgrade_block
+    assert '--probe-cache "$UPGRADE_PROBE_CACHE"' in upgrade_block
+    assert '--cargo-target "$UPGRADE_CARGO_TARGET"' in upgrade_block
+    assert 'rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"' in upgrade_block
+    assert "desktop/src-tauri/target" not in upgrade_block
+
+    # Temporary notarization zip is deleted immediately after successful app notarization.
+    notarize_match = re.search(
+        r'(?ms)^step "notarize app".*?(?=^step "portable zip")',
+        code,
+    )
+    assert notarize_match is not None
+    notarize_block = notarize_match.group(0)
+    notarize_call = 'notarize "$OUT/notarize-app.zip" "$OUT/notary-app.json"'
+    notarize_pos = notarize_block.find(notarize_call)
+    assert notarize_pos != -1
+    after_notarize = notarize_block[notarize_pos + len(notarize_call) :]
+    assert 'rm -f "$OUT/notarize-app.zip"' in after_notarize
+    after_portable = code[notarize_match.end() :]
+    assert "notarize-app.zip" not in after_portable
+
+    # Exit cleanup removes only the upgrade work dir and dedicated old-host debug target,
+    # keeping the release target, probe cache, production Cargo target, and release inputs intact.
+    assign_lines = [
+        line
+        for line in code.splitlines()
+        if re.match(r"^(?:OUT|UPGRADE_CARGO_TARGET|UPGRADE_PROBE_CACHE)=", line)
+    ]
+    cleanup_match = re.search(r"(?ms)^cleanup\(\)\s*\{.*?^\}", code)
+    assert cleanup_match is not None
+
+    upgrade_work = tmp_path / "build/release-0.8.0-beta/upgrade-check/from-v0.7.4-beta"
+    old_host_debug = tmp_path / "build/upgrade-check-target/debug/deps/old.d"
+    old_host_release = tmp_path / "build/upgrade-check-target/release/engine-chunks"
+    probe_cache_bin = tmp_path / "build/upgrade-probe-cache/v0.7.4-beta-parts"
+    prod_target = tmp_path / "desktop/src-tauri/target/release/localsr-next"
+    media_source = tmp_path / "build/lgpl-media/dist/corresponding-source/marker"
+    extra_source = tmp_path / "build/extra-sources/rawpy-0.28.0.tar.gz"
+    release_dmg = tmp_path / "build/release-0.8.0-beta/LocalSR-v0.8.0-beta-macOS-arm64.dmg"
+    for path in (
+        upgrade_work,
+        old_host_debug,
+        old_host_release,
+        probe_cache_bin,
+        prod_target,
+        media_source,
+        extra_source,
+        release_dmg,
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"ok")
+
+    harness = "\n".join(
+        [
+            "set -euo pipefail",
+            'VERSION="0.8.0-beta"',
+            *assign_lines,
+            cleanup_match.group(0),
+            "cleanup",
+        ]
+    )
+    cleaned = subprocess.run(
+        ["bash", "-c", harness], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert not (tmp_path / "build/release-0.8.0-beta/upgrade-check").exists()
+    assert not (tmp_path / "build/upgrade-check-target/debug").exists()
+    assert old_host_release.is_file()
+    assert probe_cache_bin.is_file()
+    assert prod_target.is_file()
+    assert media_source.is_file()
+    assert extra_source.is_file()
+    assert release_dmg.is_file()
 
 
 def test_verify_prepared_release_rejects_missing_last_published_version(tmp_path: Path) -> None:
@@ -2796,3 +3043,468 @@ def test_upgrade_check_prune_removes_debug_and_keeps_release(tmp_path: Path) -> 
 
     assert not (tmp_path / "debug").exists()
     assert release_bin.is_file()
+
+
+def test_repository_previous_engine_files_covers_last_published_release() -> None:
+    current_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["version"]
+    verify_prepared.check_previous_engine_files(current_version)
+    prev_mod = load_script("previous_engine_files")
+    recorded = prev_mod.read_releases()
+    assert {"0.7.2-beta", "0.7.3-beta", "0.7.4-beta"}.issubset(recorded)
+
+
+def test_check_release_version_rejects_stale_previous_engine_files(tmp_path: Path) -> None:
+    current_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["version"]
+    metadata_files = [
+        "pyproject.toml",
+        "src/localsr/__init__.py",
+        "README.md",
+        "CHANGELOG.md",
+        "docs/releasing.md",
+        f"docs/releases/v{current_version}.md",
+        "desktop/package.json",
+        "desktop/package-lock.json",
+        "desktop/src-tauri/Cargo.toml",
+        "desktop/src-tauri/Cargo.lock",
+        "desktop/src-tauri/tauri.conf.json",
+        "desktop/src-tauri/resources/autopilot.json",
+        "ci/tauri-targets.json",
+        "ci/tauri-release-artifacts.json",
+        "ci/public-beta-release.json",
+        "ci/public-beta-readiness.json",
+        "packaging/updates/production.pub",
+        "packaging/windows/previous-engine-files.txt",
+    ]
+    for relative in metadata_files:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+
+    release_version = load_script("check_release_version")
+    stale_history = tmp_path / "packaging/windows/previous-engine-files.txt"
+    stale_history.write_text(
+        "# Files earlier Windows releases placed in the engine folder.\n"
+        "# Releases: 0.7.1-beta\n"
+        "localsr-engine-id.txt\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="previous-engine-files.txt"):
+        release_version.check(f"v{current_version}", tmp_path)
+
+    # Restoring the repository's history in the fixture makes the same check pass.
+    shutil.copyfile(ROOT / "packaging/windows/previous-engine-files.txt", stale_history)
+    assert release_version.check(f"v{current_version}", tmp_path) == current_version
+
+
+def test_windows_installers_workflow_smokes_074_update_and_keeps_regression_chains() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "windows-installers.yml").read_text(
+        encoding="utf-8"
+    )
+    for tag in ("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta", "v0.7.4-beta"):
+        assert f'"{tag}"' in workflow
+    assert '--update-from $installers["v0.6.4-beta"] --update-from $installers["v0.7.0-beta"]' in (
+        workflow
+    )
+    assert '--update-from $installers["v0.7.1-beta"]' in workflow
+    assert '--update-from $installers["v0.7.4-beta"]' in workflow
+
+
+def test_upgrade_check_cuda_targets_skip_pre_070_withdrawn_releases() -> None:
+    assert upgrade_check.CUDA_MIN_RELEASE == "v0.7.0-beta"
+    pre_07 = tuple(
+        tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.7.0-beta")
+    )
+    from_07 = tuple(
+        tag for tag in upgrade_check.OLDER_RELEASES if not upgrade_check._older(tag, "v0.7.0-beta")
+    )
+    assert pre_07, "expected pre-0.7 releases in OLDER_RELEASES"
+    assert "v0.6.4-beta" in pre_07
+    assert "v0.7.0-beta" in from_07
+    assert "v0.7.4-beta" in from_07
+
+    for entry in release_targets.targets():
+        target_id = entry["id"]
+        selected = upgrade_check.older_releases_for(target_id)
+        if entry["update"]["backend"] == "cuda":
+            assert selected == from_07, target_id
+            assert all(tag not in selected for tag in pre_07), target_id
+        else:
+            assert selected == upgrade_check.OLDER_RELEASES, target_id
+
+
+def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    pre_07 = [
+        tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.7.0-beta")
+    ]
+    from_07 = [
+        tag for tag in upgrade_check.OLDER_RELEASES if not upgrade_check._older(tag, "v0.7.0-beta")
+    ]
+
+    def run_main_for(
+        target_id: str,
+        host_os_arch: tuple[str, str],
+        worker_name: str,
+        extra_args: list[str] | None = None,
+    ) -> tuple[int, str, list[str], list[str]]:
+        checked: list[str] = []
+        fetched: list[str] = []
+        engine = fake_engine(tmp_path / f"engine-{target_id}-{len(extra_args or [])}", worker_name)
+        payload_dir = tmp_path / f"payload-{target_id}-{len(extra_args or [])}"
+        payload_dir.mkdir()
+        payload = engine_payload.prepare_for_target(
+            target_id,
+            payload_dir,
+            engine=engine,
+            release_version="0.8.0-beta",
+            commit=COMMIT,
+        )
+        work = tmp_path / f"work-{target_id}-{len(extra_args or [])}"
+        monkeypatch.setattr(upgrade_check, "_current_host_os_arch", lambda: host_os_arch)
+        monkeypatch.setattr(
+            upgrade_check,
+            "check_from",
+            lambda tag, *_a, **_kw: checked.append(tag) or [],
+        )
+        monkeypatch.setattr(
+            upgrade_check,
+            "fetch_release_seed",
+            lambda tag, *_a, **_kw: (fetched.append(tag) or engine, None, None),
+        )
+        monkeypatch.setattr(
+            upgrade_check,
+            "check_delta_from",
+            lambda *_a, **_kw: ([], None),
+        )
+        argv = [
+            "upgrade_check.py",
+            "--target",
+            target_id,
+            "--payload",
+            str(payload),
+            "--version",
+            "0.8.0-beta",
+            "--work",
+            str(work),
+            "--fetch-delta-seed",
+            *(extra_args or []),
+        ]
+        monkeypatch.setattr(sys, "argv", argv)
+        code = upgrade_check.main()
+        return code, capsys.readouterr().out, checked, fetched
+
+    # Windows CUDA skips pre-0.7 tags with an explicit line and tests v0.7.x tags.
+    code, out, checked, fetched = run_main_for(
+        "windows-x86_64-cuda", ("windows", "x86_64"), "localsr-worker.exe"
+    )
+    assert code == 0
+    assert checked == from_07
+    assert fetched == from_07
+    for tag in pre_07:
+        assert any(
+            tag in line and "skipped: CUDA assets withdrawn" in line for line in out.splitlines()
+        ), f"missing withdrawn skip line for {tag}:\n{out}"
+
+    # Explicit --from on Linux CUDA also skips withdrawn pre-0.7 tags cleanly.
+    code, out, checked, fetched = run_main_for(
+        "linux-x86_64-cuda",
+        ("linux", "x86_64"),
+        "localsr-worker",
+        extra_args=["--from", "v0.6.4-beta"],
+    )
+    assert code == 0
+    assert checked == []
+    assert fetched == []
+    assert "v0.6.4-beta" in out and "skipped: CUDA assets withdrawn" in out
+
+    # Non-CUDA target (Linux CPU) still checks every older release in OLDER_RELEASES.
+    code, out, checked, fetched = run_main_for(
+        "linux-x86_64-cpu", ("linux", "x86_64"), "localsr-worker"
+    )
+    assert code == 0
+    assert checked == list(upgrade_check.OLDER_RELEASES)
+    assert fetched == from_07
+    assert "skipped: CUDA assets withdrawn" not in out
+
+
+def test_upgrade_check_fetch_release_seed_refuses_withdrawn_cuda_releases(
+    tmp_path: Path, monkeypatch
+) -> None:
+    def fail_fetch(url: str, dest: Path) -> Path:
+        raise AssertionError(f"unexpected network fetch: {url}")
+
+    monkeypatch.setattr(upgrade_check, "_fetch_file", fail_fetch)
+    for target_id in ("windows-x86_64-cuda", "linux-x86_64-cuda"):
+        with pytest.raises(ValueError, match="CUDA assets withdrawn"):
+            upgrade_check.fetch_release_seed("v0.6.4-beta", target_id, tmp_path / target_id)
+
+
+def test_workflow_upgrade_probe_cache_keys_use_target_older_releases() -> None:
+    for rel in (
+        ".github/workflows/windows-installers.yml",
+        ".github/workflows/linux-appimages.yml",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "upgrade_check.older_releases_for" in text, rel
+
+
+def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
+    import release_targets as rt_mod
+
+    registry = json.loads((ROOT / "ci" / "tauri-targets.json").read_text(encoding="utf-8"))
+    registry["targets"].append(
+        {
+            "id": "windows-arm64-qnn",
+            "tier": "B",
+            "labs": True,
+            "portable_zip": True,
+            "platform": "windows",
+            "architecture": "arm64",
+            "backend": "QNN",
+            "index": "cpu",
+            "suffix": "Windows-QNN-arm64.exe",
+            "signing": "authenticode-valid",
+            "scratch_peak_gib": 20,
+            "update": {"backend": "qnn", "kind": "native"},
+        }
+    )
+    path = tmp_path / "btier-targets.json"
+    path.write_text(json.dumps(registry), encoding="utf-8")
+    monkeypatch.setattr(release_targets, "REGISTRY", path)
+    monkeypatch.setattr(rt_mod, "REGISTRY", path)
+    return path
+
+
+def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Default registry has Tier A targets plus linux-x86_64-xpu as Tier B (Labs).
+    assert [t["id"] for t in release_targets.optional_targets()] == ["linux-x86_64-xpu"]
+    assert "linux-x86_64-xpu" not in [t["id"] for t in release_targets.required_targets()]
+    assert [
+        t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="B")["include"]
+    ] == ["linux-x86_64-xpu"]
+    assert "linux-x86_64-xpu" not in [
+        t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="A")["include"]
+    ]
+    assert "XPU" in engine_payload.BACKENDS
+
+    path = _registry_with_btier_target(tmp_path, monkeypatch)
+    all_ids = [t["id"] for t in release_targets.targets()]
+    req_ids = [t["id"] for t in release_targets.required_targets()]
+    feed_ids = [t["id"] for t in release_targets.feed_targets()]
+    req_feed_ids = [t["id"] for t in release_targets.required_feed_targets()]
+    assert "windows-arm64-qnn" in all_ids
+    assert "windows-arm64-qnn" not in req_ids
+    assert "windows-arm64-qnn" in feed_ids
+    assert "windows-arm64-qnn" not in req_feed_ids
+
+    artifacts = {item["id"]: item for item in release_targets.artifact_entries("1.2.3-beta")}
+    assert artifacts["windows-arm64-qnn"]["optional"] is True
+    assert artifacts["windows-arm64-qnn"]["tier"] == "B"
+    assert "optional" not in artifacts["linux-x86_64-cpu"]
+
+    assert [
+        t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="B")["include"]
+    ] == ["windows-arm64-qnn"]
+    assert "windows-arm64-qnn" not in [
+        t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="A")["include"]
+    ]
+
+    bad = json.loads(path.read_text(encoding="utf-8"))
+    bad["targets"][-1]["tier"] = "C"
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="tier"):
+        release_targets.targets()
+
+
+def test_btier_verify_prepared_release_requires_all_a_and_allows_optional_b(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _registry_with_btier_target(tmp_path, monkeypatch)
+    manifest_data = {
+        "schema_version": 1,
+        "version": "1.2.3-beta",
+        "artifacts": release_targets.artifact_entries("1.2.3-beta"),
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
+    prev_list = tmp_path / "previous-engine-files.txt"
+    prev_list.write_text("# Releases: 0.7.4-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+
+    def write_prepared(folder: Path, installer_ids: list[str], source_ids: list[str]) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        payload = folder / "payload.bin"
+        payload.write_bytes(b"ok")
+        digest = hashlib.sha256(b"ok").hexdigest()
+        index = {
+            "repository_commit": COMMIT,
+            "version": "1.2.3-beta",
+            "installers": [{"id": tid} for tid in installer_ids],
+            "source_matrix": {tid: "source.tar.gz" for tid in source_ids},
+            "public_assets": [{"filename": "payload.bin", "sha256": digest, "size": 2}],
+        }
+        (folder / "release-index.json").write_text(json.dumps(index), encoding="utf-8")
+        (folder / "SHA256SUMS").write_text(f"{digest}  payload.bin\n", encoding="utf-8")
+        (folder / "release-files.txt").write_text(
+            "\n".join(str(folder / n) for n in ("payload.bin", "SHA256SUMS", "release-index.json"))
+            + "\n",
+            encoding="utf-8",
+        )
+
+    a_ids = [t["id"] for t in release_targets.required_targets()]
+    all_ids = [t["id"] for t in release_targets.targets()]
+
+    # All A without B passes.
+    a_only = tmp_path / "a-only"
+    write_prepared(a_only, a_ids, a_ids)
+    verify_prepared.verify(a_only, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # All A plus B (with source) passes.
+    with_b = tmp_path / "with-b"
+    write_prepared(with_b, all_ids, all_ids)
+    verify_prepared.verify(with_b, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # Missing an A target fails.
+    missing_a = tmp_path / "missing-a"
+    write_prepared(missing_a, a_ids[:-1], a_ids[:-1])
+    with pytest.raises(ValueError, match="missing targets"):
+        verify_prepared.verify(missing_a, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # B installer without matching B source fails (licence gates still apply).
+    b_no_source = tmp_path / "b-no-source"
+    write_prepared(b_no_source, all_ids, a_ids)
+    with pytest.raises(ValueError, match="missing targets"):
+        verify_prepared.verify(b_no_source, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # Unknown target fails.
+    unknown = tmp_path / "unknown"
+    write_prepared(unknown, [*a_ids, "linux-x86_64-bogus"], [*a_ids, "linux-x86_64-bogus"])
+    with pytest.raises(ValueError, match="missing targets"):
+        verify_prepared.verify(unknown, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+
+def test_btier_signing_skips_absent_b_verify_feed_allows_missing_b_and_late_b_publish_merges(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _registry_with_btier_target(tmp_path, monkeypatch)
+    all_downloads = platform_downloads(tmp_path)
+    # Move the B-tier download aside so the initial release only has A-tier targets.
+    late_downloads = tmp_path / "late-downloads"
+    late_downloads.mkdir()
+    shutil.move(str(all_downloads / "windows-arm64-qnn"), str(late_downloads / "windows-arm64-qnn"))
+
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path)
+    skipped: list[str] = []
+    update_signing.add_platforms(
+        all_downloads,
+        feed_path,
+        COMMIT,
+        release_version="1.2.3-beta",
+        sign=fake_sign,
+        skipped_optional=skipped,
+    )
+    assert skipped == ["windows-arm64-qnn"]
+    feed_a_only = json.loads(feed_path.read_text(encoding="utf-8"))
+    assert "windows-aarch64-qnn-native" not in feed_a_only["platforms"]
+
+    # Feed verification succeeds with all A targets and optional B absent.
+    verify_feed(feed_path, [all_downloads, mac])
+
+    # Missing an A target still fails feed verification.
+    broken = json.loads(json.dumps(feed_a_only))
+    del broken["platforms"]["linux-x86_64-cpu-native"]
+    broken_path = tmp_path / "broken-beta.json"
+    broken_path.write_text(json.dumps(broken), encoding="utf-8")
+    with pytest.raises(ValueError, match="linux-x86_64-cpu-native"):
+        verify_feed(broken_path, [all_downloads, mac])
+
+    # Present but tampered B-tier folder must fail signing (never silently skipped).
+    bad_b = tmp_path / "bad-b"
+    shutil.copytree(late_downloads, bad_b)
+    (bad_b / "windows-arm64-qnn" / "LocalSR-v1.2.3-beta-Windows-QNN-arm64.exe.sha256").write_text(
+        "0" * 64 + "  LocalSR-v1.2.3-beta-Windows-QNN-arm64.exe\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="checksum"):
+        update_signing.add_platforms(
+            bad_b, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+        )
+
+    # Late B-tier publishing merges into the existing A-only feed without touching A entries.
+    late_sigs = update_signing.add_platforms(
+        late_downloads,
+        feed_path,
+        COMMIT,
+        release_version="1.2.3-beta",
+        sign=fake_sign,
+    )
+    assert late_sigs
+    merged = json.loads(feed_path.read_text(encoding="utf-8"))
+    assert "windows-aarch64-qnn-native" in merged["platforms"]
+    for key, entry in feed_a_only["platforms"].items():
+        assert merged["platforms"][key] == entry
+    verify_feed(feed_path, [all_downloads, late_downloads, mac])
+
+
+def test_btier_previous_engine_files_and_upgrade_check_use_last_release_with_target(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _registry_with_btier_target(tmp_path, monkeypatch)
+    list_file = tmp_path / "previous-engine-files.txt"
+    list_file.write_text(
+        "# Releases: 0.7.3-beta\nlocalsr-engine-id.txt\n",
+        encoding="utf-8",
+    )
+    # 0.7.4-beta was a hotfix without windows-arm64-qnn; 0.7.3-beta was the last release with it.
+    verify_prepared.check_previous_engine_files(
+        "0.8.0-beta",
+        list_path=list_file,
+        older_releases=("v0.7.3-beta", "v0.7.4-beta"),
+        target_id="windows-arm64-qnn",
+        target_releases={"windows-arm64-qnn": ("v0.7.3-beta",)},
+    )
+    # If even 0.7.3-beta (the last release with that B target) is missing, it fails.
+    empty_list = tmp_path / "empty-previous-engine-files.txt"
+    empty_list.write_text("# Releases: 0.7.2-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="0.7.3-beta"):
+        verify_prepared.check_previous_engine_files(
+            "0.8.0-beta",
+            list_path=empty_list,
+            older_releases=("v0.7.3-beta", "v0.7.4-beta"),
+            target_id="windows-arm64-qnn",
+            target_releases={"windows-arm64-qnn": ("v0.7.3-beta",)},
+        )
+    # A B-tier target that never shipped before passes without requiring a previous release.
+    verify_prepared.check_previous_engine_files(
+        "0.8.0-beta",
+        list_path=empty_list,
+        older_releases=("v0.7.3-beta", "v0.7.4-beta"),
+        target_id="windows-arm64-qnn",
+        target_releases={"windows-arm64-qnn": ()},
+    )
+
+    # upgrade_check skips HTTP 404 delta seeds for B-tier targets, but fails for A-tier.
+    import urllib.error
+
+    upgrade = load_script("upgrade_check")
+
+    def raise_404(*_args, **_kwargs):
+        raise urllib.error.HTTPError("https://example.invalid/x", 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(upgrade, "fetch_release_seed", raise_404)
+    assert (
+        upgrade.fetch_release_seed_if_present(
+            "v0.7.4-beta", "windows-arm64-qnn", tmp_path / "seed-b"
+        )
+        is None
+    )
+    with pytest.raises(urllib.error.HTTPError):
+        upgrade.fetch_release_seed_if_present(
+            "v0.7.4-beta", "linux-x86_64-cpu", tmp_path / "seed-a"
+        )

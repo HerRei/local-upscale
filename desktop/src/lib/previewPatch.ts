@@ -1,4 +1,5 @@
 import { DEREFLECT_FAMILY } from './dereflect';
+import { formatNumber, translate, type Translator } from './i18n';
 import { displayName, type PlanStage } from './plan';
 import { planLine } from './planLine';
 import { panBounds, type Point, type Size } from './viewport';
@@ -224,6 +225,10 @@ const VIDEO_ONLY_KINDS: ReadonlySet<PlanStage['kind']> = new Set([
   'temporal_denoise',
 ]);
 
+export function isPatchPlanStage(stage: Pick<PlanStage, 'kind'>): boolean {
+  return !VIDEO_ONLY_KINDS.has(stage.kind);
+}
+
 /**
  * The plan line as the tab names it: the steps a photo goes through, the upscale named by its size.
  * Missing models and models only a panel step can fix are marked for the chips and the button.
@@ -235,7 +240,7 @@ export function patchPlanEntries(
     'task' | 'output_scale' | 'video_target_resolution' | 'video_interpolation'
   >,
 ): PatchPlanEntry[] {
-  const kept = stages.filter((stage) => !VIDEO_ONLY_KINDS.has(stage.kind));
+  const kept = stages.filter(isPatchPlanStage);
   const names = planLine(kept, settings, { kind: 'image' }, { amounts: false });
   return kept.map((stage, index) => ({
     name: names[index].replace(/^Upscale (?=\d)/, ''),
@@ -264,9 +269,18 @@ export function runningText(
   step: Pick<PatchStep, 'done' | 'total'> | null | undefined,
   name: string,
   elapsedSeconds: number,
+  tr: Translator = translate,
 ): string {
-  const count = step?.total && step.total > 1 ? ` ${step.done ?? 0}/${step.total}` : '';
-  return `${name}${count} · ${elapsedSeconds} s`;
+  const seconds = formatNumber(elapsedSeconds, { useGrouping: false });
+  if (step?.total && step.total > 1) {
+    return tr('viewer.patch.runningStepCount', {
+      name,
+      done: formatNumber(step.done ?? 0, { useGrouping: false }),
+      total: formatNumber(step.total, { useGrouping: false }),
+      seconds,
+    });
+  }
+  return tr('viewer.patch.runningStep', { name, seconds });
 }
 
 /**
@@ -352,18 +366,21 @@ export function sideMark(
   state: PatchState | null | undefined,
   pending: boolean,
   modelName: (modelId: string) => string = (id) => id,
+  tr: Translator = translate,
 ): string {
   if (!state || state.state === 'idle' || state.state === 'running' || state.state === 'busy') {
     return '';
   }
-  if (state.state === 'failed') return 'The preview failed.';
+  if (state.state === 'failed') return tr('viewer.patch.sideFailed');
   const missing = state.steps.find((step) => step.state === 'missing');
   if (missing) {
     const name = missing.model_id ? modelName(missing.model_id) : '';
-    return `${name || missing.fix || missing.kind || 'A model'} is not downloaded.`;
+    return tr('viewer.patch.sideNotDownloaded', {
+      name: name || missing.fix || missing.kind || tr('viewer.patch.sideModelFallback'),
+    });
   }
-  if (state.state === 'stale') return 'Waits for Update preview.';
-  if (pending) return 'Made with earlier settings.';
+  if (state.state === 'stale') return tr('viewer.patch.sideStale');
+  if (pending) return tr('viewer.patch.sideEarlierSettings');
   return '';
 }
 

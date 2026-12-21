@@ -1,8 +1,10 @@
 """Suite-wide test isolation checks."""
 
 import gc
+import json
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -51,6 +53,8 @@ def private_speed_table(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALSR_COREML_CACHE", str(tmp_path / "coreml-cache"))
     monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path / "gpu-checks"))
     monkeypatch.setenv("LOCALSR_WORK_DIR", str(tmp_path / "work"))
+    # And the benchmark's generated workload files.
+    monkeypatch.setenv("LOCALSR_BENCHMARK_CACHE", str(tmp_path / "benchmark-cache"))
 
 
 @pytest.fixture(autouse=True)
@@ -64,3 +68,17 @@ def mac_save_speed(monkeypatch):
 
     monkeypatch.setattr(job_progress, "_machine_factor", 1.0)
     monkeypatch.setattr(job_progress, "_measured_rates", {})
+
+
+@pytest.fixture(params=["development", "release"])
+def proxy_codec_inventory(request, monkeypatch):
+    """Exercise real encodes with the distributed runtime's codec inventory too."""
+    if request.param == "release":
+        import av
+
+        policy_path = Path(__file__).resolve().parents[1] / "packaging/ffmpeg/codec-policy.json"
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        names = set(policy["decoders"] + policy["encoders"])
+        names.update(policy["runtime_codec_names"].values())
+        monkeypatch.setattr(av, "codecs_available", names)
+    return request.param

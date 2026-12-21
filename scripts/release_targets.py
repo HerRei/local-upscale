@@ -20,6 +20,7 @@ PUBLIC_KEY = ROOT / "packaging" / "updates" / "production.pub"
 UPDATE_OS = {"macos": "darwin", "windows": "windows", "linux": "linux"}
 UPDATE_ARCH = {"arm64": "aarch64", "x86_64": "x86_64"}
 UPDATE_KINDS = {"native", "portable", "deb"}
+TIERS = {"A", "B"}
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 # Bump when this hashing recipe itself changes; release tooling edits are not engine inputs.
 ENGINE_ID_SCHEME = 1
@@ -85,6 +86,8 @@ def targets() -> list[dict]:
             raise ValueError(f"{entry['id']}: only a native edition has a portable zip (true)")
         if "labs" in entry and entry["labs"] is not True:
             raise ValueError(f"{entry['id']}: labs marker must be true when present")
+        if "tier" in entry and entry["tier"] not in TIERS:
+            raise ValueError(f"{entry['id']}: tier must be 'A' or 'B'")
     by_id = {entry["id"]: entry for entry in entries}
     for entry in entries:
         _check_system_package(entry, by_id)
@@ -94,9 +97,37 @@ def targets() -> list[dict]:
     return entries
 
 
+def target_tier(entry: dict) -> str:
+    """Release tier of a target: 'A' (required, default) or 'B' (Labs, optional)."""
+    tier = entry.get("tier", "A")
+    if tier not in TIERS:
+        raise ValueError(f"{entry.get('id', '<unknown>')}: tier must be 'A' or 'B'")
+    return tier
+
+
+def required_targets() -> list[dict]:
+    """Tier A targets: every release and hotfix must include them."""
+    return [entry for entry in targets() if target_tier(entry) == "A"]
+
+
+def optional_targets() -> list[dict]:
+    """Tier B (Labs) targets: best-effort availability, never blocking a release."""
+    return [entry for entry in targets() if target_tier(entry) == "B"]
+
+
 def feed_targets() -> list[dict]:
     """The targets with their own signed feed entry: every one but the .deb."""
     return [entry for entry in targets() if entry.get("feed", True)]
+
+
+def required_feed_targets() -> list[dict]:
+    """Tier A targets that must appear in every signed update feed."""
+    return [entry for entry in feed_targets() if target_tier(entry) == "A"]
+
+
+def optional_feed_targets() -> list[dict]:
+    """Tier B (Labs) targets allowed to appear optionally in a signed update feed."""
+    return [entry for entry in feed_targets() if target_tier(entry) == "B"]
 
 
 def target(target_id: str) -> dict:
@@ -226,7 +257,7 @@ def update_environment(target_id: str, commit: str, root: Path = ROOT) -> dict[s
         "LOCALSR_UPDATE_KIND": entry["update"]["kind"],
         "LOCALSR_ENGINE_ID": engine_id(entry, commit, root=root),
     }
-    if entry.get("labs"):
+    if entry.get("labs") or target_tier(entry) == "B":
         env["LOCALSR_BUILD_LABS"] = "1"
     return env
 
@@ -274,11 +305,12 @@ def download_table(release_version: str) -> str:
         return update_files(entries[target_id], release_version)["package"]
 
     # Releases from 0.7.0 publish each engine's signed file list; earlier ones have none.
-    # Releases from 0.8.0 include the Windows on ARM (Snapdragon QNN) Labs trial build.
+    # Windows on ARM (Snapdragon QNN) is included when registered in targets().
     core = re.match(r"(\d+)\.(\d+)\.(\d+)", release_version)
     version_tuple = tuple(map(int, core.groups())) if core is not None else (0, 0, 0)
     listed = version_tuple >= (0, 7, 0)
     has_win_arm64 = version_tuple >= (0, 8, 0) and "windows-arm64-qnn" in entries
+    has_linux_xpu = version_tuple >= (0, 8, 0) and "linux-x86_64-xpu" in entries
     main_rows = [
         ("Mac (M1 or newer)", f"`{package('macos-arm64-mps')}`"),
         ("Windows", f"`{package('windows-x86_64-cpu')}`"),
@@ -305,6 +337,16 @@ def download_table(release_version: str) -> str:
         ),
         ("Linux, AMD", f"all `{package('linux-x86_64-rocm')}.part-*` files, joined"),
         ("Linux, NVIDIA", f"all `{package('linux-x86_64-cuda')}.part-*` files, joined"),
+        *(
+            [
+                (
+                    "Linux, Intel Arc or Core Ultra (Labs)",
+                    f"`{package('linux-x86_64-xpu')}` (or all `.part-*` files, joined)",
+                )
+            ]
+            if has_linux_xpu
+            else []
+        ),
     ]
     file_list = "its `*.engine-files.json` file list, " if listed else ""
     engine_files = (
@@ -413,6 +455,7 @@ def artifact_entries(release_version: str) -> list[dict]:
             "backend": target["backend"],
             "signing": target["signing"],
             "update_target": platform_key(target),
+            **({"tier": "B", "optional": True} if target_tier(target) == "B" else {}),
             **({"labs": True} if target.get("labs") else {}),
             **({"external_engine": True} if target.get("external_engine") else {}),
             **(
@@ -434,12 +477,14 @@ def validate_manifest(manifest: dict) -> None:
         raise ValueError("release manifest must match every target in ci/tauri-targets.json")
 
 
-def matrix(platform: str, release_version: str) -> dict:
+def matrix(platform: str, release_version: str, *, tier: str | None = None) -> dict:
+    if tier is not None and tier not in TIERS:
+        raise ValueError(f"tier must be 'A' or 'B', not {tier!r}")
     return {
         "include": [
             target | {"pkg_name": f"LocalSR-v{release_version}-{target['suffix']}"}
             for target in targets()
-            if target["platform"] == platform
+            if target["platform"] == platform and (tier is None or target_tier(target) == tier)
         ]
     }
 
@@ -449,6 +494,7 @@ def main() -> None:
     parser.add_argument("--write-manifests", action="store_true")
     parser.add_argument("--github-output", type=Path)
     parser.add_argument("--platform", choices=("windows", "linux", "macos"))
+    parser.add_argument("--tier", choices=("A", "B"))
     parser.add_argument(
         "--update-env",
         metavar="TARGET",
@@ -478,7 +524,7 @@ def main() -> None:
                 stream.write(f"{platform}={json.dumps(matrix(platform, current))}\n")
             stream.write(f"version={current}\n")
     if args.platform:
-        print(json.dumps(matrix(args.platform, current)))
+        print(json.dumps(matrix(args.platform, current, tier=args.tier)))
 
 
 if __name__ == "__main__":

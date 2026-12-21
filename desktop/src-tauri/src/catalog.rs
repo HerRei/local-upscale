@@ -29,7 +29,14 @@ pub fn load_catalog(paths: &AppPaths) -> AppResult<CatalogManifest> {
 
 /// The catalog shipped with this build, without install state.
 pub fn bundled_catalog() -> AppResult<CatalogManifest> {
-    Ok(serde_json::from_str(CATALOG_JSON)?)
+    static BUNDLED: std::sync::LazyLock<Result<CatalogManifest, String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string())
+        });
+    BUNDLED
+        .as_ref()
+        .cloned()
+        .map_err(|message| AppError::Validation(format!("bundled catalog is invalid: {message}")))
 }
 
 pub struct RetiredCatalogModel {
@@ -791,5 +798,25 @@ mod tests {
         refresh_install_state(&mut catalog, &paths);
         assert_eq!(find(&catalog, "seedvr2_3b_q4").missing_size_bytes, Some(0));
         assert!(find(&catalog, "seedvr2_3b_q4").installed);
+    }
+
+    #[test]
+    fn bench_v4_catalog_model_preserves_bench_profile_fields_and_defaults() {
+        let mut manifest: serde_json::Value = serde_json::from_str(CATALOG_JSON).unwrap();
+        let digest = "a".repeat(64);
+        let models = manifest["models"].as_array_mut().unwrap();
+        models[0]["bench_profile"] = serde_json::json!("span_48x6_x4");
+        models[0]["bench_profile_digest"] = serde_json::json!(digest);
+        models[1].as_object_mut().unwrap().remove("bench_profile");
+        models[1]
+            .as_object_mut()
+            .unwrap()
+            .remove("bench_profile_digest");
+        let parsed: CatalogManifest = serde_json::from_value(manifest).unwrap();
+        let roundtrip = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(roundtrip["models"][0]["bench_profile"], "span_48x6_x4");
+        assert_eq!(roundtrip["models"][0]["bench_profile_digest"], digest);
+        assert_eq!(roundtrip["models"][1]["bench_profile"], "");
+        assert_eq!(roundtrip["models"][1]["bench_profile_digest"], "");
     }
 }

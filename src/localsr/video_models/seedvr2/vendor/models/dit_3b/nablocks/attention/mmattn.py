@@ -31,6 +31,10 @@ from ...rope import get_na_rope
 from ...window import get_window_op
 from itertools import chain
 
+# Modified for LocalSR: avoid per-block GPU->CPU .cpu().numpy() syncs when
+# repeating text Q/K across windows for single-clip batches.
+FAST_TEXT_REPEAT = True
+
 
 class NaMMAttention(nn.Module):
     def __init__(
@@ -220,20 +224,28 @@ class NaSwinAttention(NaMMAttention):
         if self.rope:
             if self.rope.mm:
                 # repeat text q and k for window mmrope
-                _, num_h, _ = txt_q.shape
-                txt_q_repeat = rearrange(txt_q, "l h d -> l (h d)")
-                txt_q_repeat = na.unflatten(txt_q_repeat, txt_shape)
-                txt_q_repeat = [[x] * n for x, n in zip(txt_q_repeat, window_count)]
-                txt_q_repeat = list(chain(*txt_q_repeat))
-                txt_q_repeat, txt_shape_repeat = na.flatten(txt_q_repeat)
-                txt_q_repeat = rearrange(txt_q_repeat, "l (h d) -> l h d", h=num_h)
+                if FAST_TEXT_REPEAT and txt_shape.shape[0] == 1:
+                    n_win = cache_win("window_count_int", lambda: int(window_count[0].item()))
+                    txt_shape_repeat = cache_win(
+                        "txt_shape_repeat", lambda: txt_shape.expand(n_win, -1)
+                    )
+                    txt_q_repeat = txt_q.repeat(n_win, 1, 1)
+                    txt_k_repeat = txt_k.repeat(n_win, 1, 1)
+                else:
+                    _, num_h, _ = txt_q.shape
+                    txt_q_repeat = rearrange(txt_q, "l h d -> l (h d)")
+                    txt_q_repeat = na.unflatten(txt_q_repeat, txt_shape)
+                    txt_q_repeat = [[x] * n for x, n in zip(txt_q_repeat, window_count)]
+                    txt_q_repeat = list(chain(*txt_q_repeat))
+                    txt_q_repeat, txt_shape_repeat = na.flatten(txt_q_repeat)
+                    txt_q_repeat = rearrange(txt_q_repeat, "l (h d) -> l h d", h=num_h)
 
-                txt_k_repeat = rearrange(txt_k, "l h d -> l (h d)")
-                txt_k_repeat = na.unflatten(txt_k_repeat, txt_shape)
-                txt_k_repeat = [[x] * n for x, n in zip(txt_k_repeat, window_count)]
-                txt_k_repeat = list(chain(*txt_k_repeat))
-                txt_k_repeat, _ = na.flatten(txt_k_repeat)
-                txt_k_repeat = rearrange(txt_k_repeat, "l (h d) -> l h d", h=num_h)
+                    txt_k_repeat = rearrange(txt_k, "l h d -> l (h d)")
+                    txt_k_repeat = na.unflatten(txt_k_repeat, txt_shape)
+                    txt_k_repeat = [[x] * n for x, n in zip(txt_k_repeat, window_count)]
+                    txt_k_repeat = list(chain(*txt_k_repeat))
+                    txt_k_repeat, _ = na.flatten(txt_k_repeat)
+                    txt_k_repeat = rearrange(txt_k_repeat, "l (h d) -> l h d", h=num_h)
 
                 vid_q, vid_k, txt_q, txt_k = self.rope(
                     vid_q, vid_k, window_shape, txt_q_repeat, txt_k_repeat, txt_shape_repeat, cache_win
@@ -247,13 +259,13 @@ class NaSwinAttention(NaMMAttention):
             k=concat_win(vid_k, txt_k),
             v=concat_win(vid_v, txt_v),
             cu_seqlens_q=cache_win(
-                "vid_seqlens_q", lambda: safe_pad_operation(all_len_win.cumsum(0), (1, 0)).int()
+                "vid_seqlens", lambda: safe_pad_operation(all_len_win.cumsum(0), (1, 0)).int()
             ),
             cu_seqlens_k=cache_win(
-                "vid_seqlens_k", lambda: safe_pad_operation(all_len_win.cumsum(0), (1, 0)).int()
+                "vid_seqlens", lambda: safe_pad_operation(all_len_win.cumsum(0), (1, 0)).int()
             ),
-            max_seqlen_q=cache_win("vid_max_seqlen_q", lambda: all_len_win.max()),
-            max_seqlen_k=cache_win("vid_max_seqlen_k", lambda: all_len_win.max()),
+            max_seqlen_q=cache_win("vid_max_seqlen", lambda: all_len_win.max()),
+            max_seqlen_k=cache_win("vid_max_seqlen", lambda: all_len_win.max()),
         ).type_as(vid_q)
 
         # text pooling

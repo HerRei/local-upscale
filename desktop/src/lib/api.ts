@@ -6,6 +6,7 @@ import { systemPlatform } from './platform';
 import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
   AddFolderAdded,
+  AddFolderQuestion,
   AddFolderResponse,
   AppSnapshot,
   AutopilotPlanCost,
@@ -40,12 +41,13 @@ import type {
   ImproveEstimateScope,
   ModelTimeAnswer,
   PhotoPlanPreview,
-  LeaderboardModelSpeed,
+  LeaderboardArchSpeed,
   BenchmarkPlanAnswer,
   BenchmarkSpeedRow,
   FolderScan,
   RetryJobOptions,
 } from './types';
+import { translate } from './i18n';
 import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
 import type { PlanStage } from './plan';
@@ -61,7 +63,7 @@ async function hostState(since: number): Promise<AppSnapshot> {
   const state =
     hostStates.accept(changes) ??
     hostStates.accept(await invoke<SnapshotChanges>('get_snapshot_changes', { since: 0 }));
-  if (!state) throw new Error('The host sent a state the window cannot read.');
+  if (!state) throw new Error(translate('api.unreadableState'));
   // A fresh top-level object: the caller may replace parts of it, never the kept state.
   return { ...state };
 }
@@ -95,22 +97,37 @@ export async function chooseMediaFiles(): Promise<string[]> {
   return invoke<string[]>('choose_media_files');
 }
 
-export async function chooseMediaFolder(): Promise<{
-  paths: string[];
+export interface ChosenMediaFolder {
+  paths?: string[];
+  mediaIds?: string[];
+  mode?: 'sequence' | 'photos' | string;
   outputDirectory?: string;
   resultsLeftOut?: number;
   queueRunning?: boolean;
-} | null> {
+  question?: AddFolderQuestion;
+}
+
+export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
   if (!isTauri()) return null;
   const selection = await invoke<string | null>('choose_media_folder');
   if (!selection) return null;
-  const result = await invoke<string[] | FolderScan>('scan_media_folder', {
-    path: selection,
-    withDetails: true,
+  const result = await invoke<AddFolderResponse | string[] | FolderScan>('add_folder', {
+    folder: selection,
   });
-  // Older hosts answer with the original array and have the original folder behaviour.
+  // Older hosts answer with the original array or FolderScan and have the original folder behaviour.
   if (Array.isArray(result))
     return { paths: result, outputDirectory: await join(selection, 'LocalSR Results') };
+  if ('question' in result) {
+    return { question: result };
+  }
+  if ('media_ids' in result) {
+    return {
+      mediaIds: result.media_ids,
+      mode: result.mode,
+      outputDirectory: result.output_directory,
+      resultsLeftOut: result.results_left_out,
+    };
+  }
   return {
     paths: result.paths,
     outputDirectory: result.output_directory,
@@ -295,8 +312,9 @@ export const hideResult = (jobId: string): Promise<void> => invoke('hide_result'
 /** Moves a single recorded output to the OS Trash by job id (C26). */
 export const trashResult = (jobId: string): Promise<TrashResult> =>
   invoke('trash_result', { jobId });
-/** Moves all eligible listed results to the OS Trash (C26). */
-export const trashAllResults = (): Promise<TrashAllResult> => invoke('trash_all_results');
+/** Moves the requested eligible listed results to the OS Trash (C26). */
+export const trashAllResults = (jobIds: string[]): Promise<TrashAllResult> =>
+  invoke('trash_all_results', { jobIds });
 let pendingSave: Promise<unknown> = Promise.resolve();
 
 export const saveSettings = (settings: UiSettings, onlyIfQueueIdle = false): Promise<void> => {
@@ -324,9 +342,11 @@ export type PreferenceName =
   | 'auto_cache_cleanup'
   | 'keep_awake'
   | 'stopped_job_result'
+  | 'confirm_trash_output'
   | 'appearance'
   | 'interface_font'
   | 'folder_frames'
+  | 'language'
   | 'interface_scale'
   | 'preview_patch'
   | 'preview_patch_shown'
@@ -351,8 +371,13 @@ export const setPreference = (
     | NonNullable<UiSettings['accent']>
     | NonNullable<UiSettings['stopped_job_result']>
     | NonNullable<UiSettings['interface_font']>
-    | NonNullable<UiSettings['folder_frames']>,
+    | NonNullable<UiSettings['folder_frames']>
+    | NonNullable<UiSettings['language']>,
 ): Promise<void> => invoke('set_preference', { name, value });
+
+/** Push localized labels for native menus, tray, dialogs, and notifications to the Rust host. */
+export const setNativeStrings = (strings: Record<string, string>): Promise<void> =>
+  isTauri() ? invoke('set_native_strings', { strings }) : Promise.resolve();
 
 /** Asks the engine to check the photo (`Check this photo`); the answer arrives in the snapshot. */
 export const requestDiagnosis = (mediaId: string): Promise<void> =>
@@ -433,6 +458,12 @@ export const startJobs = (input: StartBatchInput, pressedAt?: number): Promise<v
 export const reorderQueue = (jobIds: string[]): Promise<string[]> =>
   invoke('reorder_queue', { jobIds });
 export const removeQueued = (jobId: string): Promise<void> => invoke('remove_queued', { jobId });
+export const previewEditMemory = (
+  device: string,
+  candidates: import('./editing').EditPreviewCandidate[],
+  runtimePath: string,
+): Promise<import('./editing').EditMemoryPreviewReply> =>
+  invoke('preview_edit_memory', { device, candidates, runtimePath });
 export const startEdit = (input: StartEditInput): Promise<void> => invoke('start_edit', { input });
 export interface AddEditReferencesResult {
   added: number;
@@ -523,7 +554,7 @@ export const benchmarkLeaderboardConfigured = async (): Promise<boolean> =>
 /** Model speeds whose verified checkpoint matches this app's catalog. */
 export const benchmarkShareModelSpeeds = async (
   completedAtUnix: number,
-): Promise<LeaderboardModelSpeed[]> =>
+): Promise<LeaderboardArchSpeed[]> =>
   isTauri() ? invoke('benchmark_share_model_speeds', { completedAtUnix }) : [];
 
 /** Both calls fail with `{ code }` (C29), see `leaderboardFailure` in lib/leaderboardShare.ts. */
@@ -549,9 +580,9 @@ export async function openUserGuide(): Promise<void> {
   if (isTauri()) await invoke('open_user_guide');
 }
 
-/** LocalSR's download page, for the editions that use a GPU this one cannot (CUDA, DirectML, ROCm). */
-export async function openDownloadPage(): Promise<void> {
-  if (isTauri()) await invoke('open_download_page');
+/** LocalSR's download page, for the editions that use a GPU this one cannot (CUDA, DirectML, ROCm), or a C23 portable download URL. */
+export async function openDownloadPage(url?: string): Promise<void> {
+  if (isTauri()) await invoke('open_download_page', url ? { url } : undefined);
 }
 
 /** A portable copy's data folder in the system's file manager; the host knows the folder. */
@@ -722,8 +753,10 @@ export const requestImageComparison = (
     ? invoke('request_image_comparison', { mediaId, showing: pair.showing, against: pair.against })
     : invoke('request_image_comparison', { mediaId });
 export const listAllMediaResults = (): Promise<MediaResults[]> => invoke('list_all_media_results');
-export const requestCompare = (picks: ComparePick[]): Promise<void> =>
+export const requestCompare = (picks: ComparePick[]): Promise<number> =>
   invoke('request_compare', { picks });
+export const setCompareMenuMode = (active: boolean): Promise<void> =>
+  invoke('set_compare_menu_mode', { active });
 export const listMediaResults = (
   mediaId: string,
   limit = 50,
@@ -785,6 +818,18 @@ export const makeSequenceProxy = (mediaId: string): Promise<SequenceProxyStatus>
 /** Cancels an in-progress image sequence playback proxy build (C16). */
 export const cancelSequenceProxy = (mediaId: string): Promise<void> =>
   invoke('cancel_sequence_proxy', { mediaId });
+
+const PLAYBACK_URL_SCHEME = /^(?:https?:\/\/|asset:|blob:|data:)/i;
+
+/**
+ * Converts a local sequence-proxy filesystem path (used on Windows) into a Tauri
+ * asset-protocol URL while preserving existing HTTP, asset, blob, and data URLs.
+ */
+export function resolveSequenceProxyUrl(source: string): string {
+  if (!source || PLAYBACK_URL_SCHEME.test(source)) return source;
+  if (!isTauri()) return source;
+  return convertFileSrc(source);
+}
 export const openResult = (path: string): Promise<void> => invoke('open_result', { path });
 export const revealResult = (path: string): Promise<void> => invoke('reveal_result', { path });
 export const saveResultAs = (path: string): Promise<{ name: string } | null> =>

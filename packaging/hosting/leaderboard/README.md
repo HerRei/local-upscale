@@ -12,17 +12,25 @@ devices, scores that match the times, a workload behind every score), not proven
 send a made-up result that adds up. Hiding or deleting it is the remedy (see Owner commands).
 The service keeps no IP address, no hash of one, no cookie and no request log.
 
-Submissions use format 1 or 2. Format 2 additionally carries up to 40 model-speed
-measurements: the catalog model ID, device type, precision, unit, seconds and variation.
-The app includes only models whose measured checkpoint matches its catalog. Units distinguish
-seconds per output megapixel, per run and per 1024-pixel tile. A share can contain an empty list.
-The service stores these measurements with the submitted result; it does not publish a table
-of shared model-speed medians.
+Submissions use schema version 3 and Benchmark v4 (`localsr-benchmark-v4`, `suite_tier`
+`standard`) only; older schemas (1 and 2) and older benchmark versions (v3 and v3.1) are refused
+with HTTP 422. Each submission carries 1 to 32 workload rows with frozen model IDs per part
+(`quick`, `best`, `cleanup`), allowlisted device types (`cpu`; GPU `mps`/`cuda`/`rocm`/`xpu`/
+`directml`/`openvino`; NPU `coreml`/`npu`), per-bucket part rules (`cpu` runs all three, `gpu`
+runs `quick` and `best`, `npu` runs `quick`), unique `(preset, device_type, device_slot)`, PSNR
+floors (50 dB on GPU, 45 dB on NPU, `null` on CPU), robust CV at most 5%, an allowlisted `thermal_state`,
+`elapsed_seconds` between 10 and 86400, and `workload_check: "ok"`.
 
-Benchmark v3 and v3.1 have different reference times and are grouped and ranked separately.
-The page shows each version in its own section; the app compares a result only with the same
-version. A score of 1,000 is a fixed reference score; 2,000 means twice the speed on that test.
-Existing v3 results retain their original scoring constants and remain supported.
+The engine checks [v4 stability](../../../docs/benchmark.md#stability) before rounding.
+The server receives the percentages and the stable flag. Individual pass times stay local.
+
+The server recomputes every part score (`floor(1000 * ref / s + 0.5)`), `overall`, and each
+per-device bucket score (`cpu`, `gpu`, `npu`, without mixing rows across different devices) and
+refuses any claim off by more than 1 or with a mismatched `null`. A score of 1,000 is a fixed
+reference score; 2,000 means twice the speed on that test. Submissions also carry `sweep_revision`
+(0 to 999; at least 1 when `arch_speeds` is non-empty) and 0 to 64 unique `arch_speeds` rows
+(stored with the submission, not ranked and not shown on the page). Groups include the GPU backend
+so the same GPU through two backends (for example CUDA and DirectML) stays separate.
 
 ## Install (not run yet)
 
@@ -39,7 +47,7 @@ curl -s http://127.0.0.1:8794/healthz
 Caddy: `Caddyfile.leaderboard.snippet` is a site block for the mini's shared Caddy (the one
 that terminates TLS for the relay), not a Caddy of its own. Append it to that Caddyfile like the
 backend snippet, then `caddy validate` and `systemctl reload caddy`. It has no global options on
-purpose. It proxies to `127.0.0.1:8794`, caps bodies at 16 KB, reads each body completely before
+purpose. It proxies to `127.0.0.1:8794`, caps bodies at 16 KiB, reads each body completely before
 it opens the upstream request (`request_buffers`), and has no `log` directive, so there is no
 access log for this host.
 
@@ -106,22 +114,26 @@ sudo rm    /var/lib/localsr-leaderboard/READONLY     # back to normal
 
 ## Limits
 
-Body at most 16 KB (Caddy and the service), JSON only, 5 submissions per client and hour, 300
+Body at most 16 KiB (JSON only; a schema 3 run with 64 model type rows is at most about 14 KiB),
+5 submissions per client and hour (capped at 4× that — 20/hour by default — per IPv6 /48 so one
+/48 allocation rotating across /64 subnets stays well below the global cap and cannot lock out
+other users), 60
 accepted submissions per clock hour overall, identical results are stored once for 7 days. Tune
 with `--per-client` and `--per-hour`. A client is an IPv4 address or an IPv6 /64 (one home gets
-a whole /64); the service keeps only that key and the times of its last hits, in memory, for at
-most 20000 clients, lost on restart and never written down.
+a whole /64); the service keeps only those prefix keys and the times of their last hits, in memory,
+for at most 20000 clients, lost on restart and never written down.
 
 At most 32 connections are handled at once (`--max-handlers`); more get a quick 503. A request
 must arrive in full within 15 seconds. Caddy reads the whole body before it passes a request on.
 
 At most 5000 stored runs, hidden ones included (`--max-rows`). Past that, new runs get 503 "full"
 and the board stays as it is. Memory grows with the number of distinct machines: 5000 of them
-peaked at about 100 MB (a submission, then 32 reads at once; Python 3.15 on macOS), under the
-unit's `MemoryMax=128M`. To make room, delete runs (hiding does not free a place):
+peaked at about 100 MB with typical runs (a submission, then 32 reads at once; Python 3.15 on
+macOS) and at about 290 MB when every run is close to the 16 KiB limit (the board rebuild,
+measured 12-18), under the unit's `MemoryMax=512M`. To make room, delete runs (hiding does not free a place):
 `list --oldest ""` shows the oldest ids, `delete` removes them. Raise `--max-rows` only together
 with `MemoryMax`.
 
 ## Tests
 
-From the repository root: `.venv/bin/python -m pytest tests/test_localsr_leaderboard.py`.
+From the repository root: `.venv/bin/python -m pytest tests/test_localsr_leaderboard.py tests/test_leaderboard_v4_local_e2e.py`.

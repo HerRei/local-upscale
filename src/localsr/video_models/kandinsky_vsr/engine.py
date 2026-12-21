@@ -10,20 +10,24 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
 from PIL import Image
 
 from localsr.core.memory_errors import is_out_of_memory
+from localsr.core.rocm_env import is_rocm_gfx906
 from localsr.core.video_engines import TemporalEngineUnavailable
 from localsr.video_models.flashvsr.engine import _to_output
 
 from .pipeline import (
     KVSRCancelled,
     KVSRModels,
+    _available_host_ram_bytes,
     load_gguf_transformer,
     load_vae,
     output_geometry,
@@ -43,10 +47,13 @@ from .plans import (
     UPSCALER_BYTES,
     KVSRPlan,
     choose_plan,
+    host_refusal,
     next_smaller_plan,
     oom_exhausted,
+    plan_host_need_bytes,
     plan_need_bytes,
     refusal,
+    smallest_host_plan,
 )
 from .windows import crossfade_context, plan_windows
 
@@ -107,14 +114,31 @@ def resolve_device(device: str) -> torch.device:
     )
 
 
-def compute_dtype(device: torch.device, precision: str) -> torch.dtype:
-    """BF16 where the device has it, else FP16."""
+KANDINSKY_VSR_CUDA_DTYPE_ENV = "LOCALSR_KANDINSKY_VSR_CUDA_DTYPE"
+
+
+def compute_dtype(
+    device: torch.device,
+    precision: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    torch_module: Any = None,
+) -> torch.dtype:
+    """Native BF16 where the device has it, else FP16 (verified 44.93 dB on L4 and finite on T4)."""
     if precision == "fp16":
         return torch.float16
+    if precision == "fp32":
+        return torch.float32
     if device.type == "cuda":
-        with torch.cuda.device(device):
-            if not torch.cuda.is_bf16_supported(including_emulation=False):
-                return torch.float16
+        from localsr.core.cuda_precision import choose_cuda_bf16_dtype
+
+        return choose_cuda_bf16_dtype(
+            device,
+            fp16_safe=True,
+            env_var=KANDINSKY_VSR_CUDA_DTYPE_ENV,
+            env=env,
+            torch_module=torch_module,
+        )
     if device.type == "mps" and not torch.backends.mps.is_macos_or_newer(14, 0):
         return torch.float16
     return torch.bfloat16
@@ -153,6 +177,11 @@ def free_memory(device: torch.device) -> tuple[int, str]:
     return free, where
 
 
+def host_free_memory() -> int:
+    """Available system RAM on discrete-GPU hosts (respecting any Linux cgroup limit)."""
+    return _available_host_ram_bytes()
+
+
 def device_bytes(models: KVSRModels) -> int:
     """Bytes of the loaded models' tensors on their device (a staged plan holds none
     between calls)."""
@@ -183,30 +212,61 @@ class KandinskyVSREngine:
         plan: KVSRPlan | None = None,
         model_scale: float = 2,
         free_bytes: int | None = None,
+        host_free_bytes: int | None = None,
         cancel_event: threading.Event | None = None,
         log_callback: Callable[[str], None] | None = None,
     ) -> None:
         self.device = resolve_device(device)
         self.dtype = compute_dtype(self.device, precision)
         self.kind = "mps" if self.device.type == "mps" else "cuda"
+        self._native_conv3d_decode = is_rocm_gfx906(
+            self.device.type, self.device.index, torch_module=torch
+        )
+        self._element_bytes = self.dtype.itemsize
         if self.kind == "mps" and model_scale == 4:
             raise TemporalEngineUnavailable(MAC_SCALE_ERROR)
         self.paths = files or bundle_paths(Path(bundle_dir), model_id)
         # A fixed reading (tests, benchmarks) stands for the memory a plan may use;
         # otherwise every admission measures it.
         self._free_bytes = free_bytes
+        self._host_free_bytes = host_free_bytes
         self._cancel_event = cancel_event
         self.log_callback = log_callback
         self.step_downs: list[dict[str, object]] = []
         self._previous_cap: float | None = None
         self.models = None
         free, where = self._free()
+        host_free = self._host_free()
+        plan_opts = {
+            "native_conv3d_decode": self._native_conv3d_decode,
+            "element_bytes": self._element_bytes,
+        }
         if plan is None:
-            plan, need = choose_plan(free, self.kind, model_scale)
+            plan, need = choose_plan(
+                free, self.kind, model_scale, host_free_bytes=host_free, **plan_opts
+            )
             if plan is None:
-                raise TemporalEngineUnavailable(refusal(free, need, self.kind, where, model_scale))
-        elif (need := plan_need_bytes(plan, self.kind, model_scale)) > free:
-            raise TemporalEngineUnavailable(refusal(free, need, self.kind, where, model_scale))
+                if host_free is not None and self.kind != "mps":
+                    host_fit = smallest_host_plan(free, self.kind, model_scale, **plan_opts)
+                    if host_fit is not None:
+                        raise TemporalEngineUnavailable(
+                            host_refusal(host_free, host_fit[1], model_scale, plan=host_fit[0])
+                        )
+                raise TemporalEngineUnavailable(
+                    refusal(free, need, self.kind, where, model_scale, **plan_opts)
+                )
+        elif (need := plan_need_bytes(plan, self.kind, model_scale, **plan_opts)) > free:
+            raise TemporalEngineUnavailable(
+                refusal(free, need, self.kind, where, model_scale, plan=plan, **plan_opts)
+            )
+        elif (
+            host_free is not None
+            and self.kind != "mps"
+            and (host_need := plan_host_need_bytes(plan, self.kind, model_scale)) > host_free
+        ):
+            raise TemporalEngineUnavailable(
+                host_refusal(host_free, host_need, model_scale, plan=plan)
+            )
         if self.kind == "mps":
             if plan.window > MAC_MAX_WINDOW:
                 raise TemporalEngineUnavailable(MAC_WINDOW_ERROR)
@@ -224,8 +284,13 @@ class KandinskyVSREngine:
         engine = cls.__new__(cls)
         engine.device, engine.dtype = models.device, models.dtype
         engine.kind = "mps" if models.device.type == "mps" else "cuda"
+        engine._native_conv3d_decode = is_rocm_gfx906(
+            models.device.type, models.device.index, torch_module=torch
+        )
+        engine._element_bytes = models.dtype.itemsize
         engine.paths = None
         engine._free_bytes = None
+        engine._host_free_bytes = None
         engine._cancel_event = models.cancel_event
         engine.log_callback = None
         engine.step_downs = []
@@ -240,6 +305,13 @@ class KandinskyVSREngine:
             return self._free_bytes, "as given"
         return free_memory(self.device)
 
+    def _host_free(self) -> int | None:
+        if self.kind == "mps":
+            return None
+        if self._host_free_bytes is not None:
+            return self._host_free_bytes
+        return host_free_memory()
+
     def _load(self, plan: KVSRPlan) -> KVSRModels:
         """The bundle for ``plan``: nothing read yet for a staged plan, else the transformer
         and the KVAE on the device (or in host memory for an offload plan)."""
@@ -250,10 +322,12 @@ class KandinskyVSREngine:
             "vae_path": paths["vae"],
         }
         if plan.staged:
+            # Streamed plans read weights through memory-mapped views and release each stage
+            # immediately to keep host RAM bounded on 16 GB PCs.
             return KVSRModels(
                 transformer=None, vae=None, device=self.device, dtype=self.dtype,
                 cancel_event=self._cancel_event, staged=True,
-                host_cache=(self.device.type == "cuda"), **files,
+                host_cache=(self.device.type == "cuda" and not plan.stream_blocks), **files,
             )  # fmt: skip
         host = torch.device("cpu") if plan.offload else self.device
         transformer = load_gguf_transformer(
@@ -269,9 +343,15 @@ class KandinskyVSREngine:
         models.offload = plan.offload
         models.vae_segment = plan.vae_segment
         models.attention_chunk = plan.attention_chunk
-        models.decode_tile = plan.decode_tile
+        models.decode_tile = plan.decode_piece
+        models.stream_blocks = plan.stream_blocks
+        models.stream_upscaler = plan.stream_upscaler
+        models.host_decode_cache = plan.host_decode_cache
+        models.tiled_encode = plan.tiled_encode
         if models.transformer is not None:
             use_sdpa_attention(models.transformer, plan.attention_chunk)
+        if plan.stream_blocks and plan != getattr(self, "plan", None):
+            logger.info("Kandinsky VSR 2.0 uses %s.", plan.describe())
         self.models = models
         self.plan = plan
         self.temporal_window = plan.window
@@ -305,7 +385,12 @@ class KandinskyVSREngine:
             min(2.0, limit / int(torch.mps.recommended_max_memory()))
         )
 
-    def _admit(self, scale: float, host_extra: int = 0, encode_extra: int = 0) -> None:
+    def _admit(
+        self,
+        scale: float,
+        host_extra: int | Callable[[KVSRPlan], int] = 0,
+        encode_extra: int = 0,
+    ) -> None:
         """Before each call: measure the free memory again and keep the plan only if its
         need for ``scale`` fits; otherwise step down the ladder (reloading the bundle when
         where the weights wait changes), or refuse. No plan runs above what is free. Models
@@ -317,29 +402,65 @@ class KandinskyVSREngine:
         if self.paths is None:
             return
         free, where = self._free()
+        host_free = self._host_free()
         # The bundle's own tensors on the device are what the plan decides about.
         available = free if self._free_bytes is not None else free + device_bytes(self.models)
+        host_extra_for_plan = host_extra if callable(host_extra) else lambda _plan: host_extra
+        current_extra = 0
         if self.kind == "mps":
-            available = max(0, min(available, MAC_BUDGET_BYTES) - host_extra)
-        current_need = plan_need_bytes(self.plan, self.kind, scale)
-        if not self.plan.staged:
-            current_need += encode_extra
-        if current_need <= available:
-            self._cap_mps(available, host_extra)
+            available = min(available, MAC_BUDGET_BYTES)
+            current_extra = host_extra_for_plan(self.plan)
+        plan_opts = {
+            "native_conv3d_decode": self._native_conv3d_decode,
+            "element_bytes": self._element_bytes,
+        }
+        current_need = plan_need_bytes(
+            self.plan, self.kind, scale, encode_extra=encode_extra, **plan_opts
+        )
+        current_host_need = plan_host_need_bytes(self.plan, self.kind, scale)
+        if current_need + current_extra <= available and (
+            host_free is None or self.kind == "mps" or current_host_need <= host_free
+        ):
+            self._cap_mps(available - current_extra, current_extra)
             return
         ladder = LADDERS[self.kind]
-        below = ladder[ladder.index(self.plan) :] if self.plan in ladder else ladder
-        if encode_extra:
+        names = [step.name for step in ladder]
+        below = ladder[names.index(self.plan.name) :] if self.plan.name in names else ladder
+        if encode_extra and not self.plan.staged:
             below = tuple(plan for plan in below if plan.staged)
-        plan, need = choose_plan(available, self.kind, scale, below)
+        plan, need = choose_plan(
+            available,
+            self.kind,
+            scale,
+            below,
+            encode_extra=encode_extra,
+            host_extra=host_extra_for_plan,
+            host_free_bytes=host_free,
+            **plan_opts,
+        )
         if plan is None:
-            raise TemporalEngineUnavailable(refusal(available, need, self.kind, where, scale))
+            if host_free is not None and self.kind != "mps":
+                host_fit = smallest_host_plan(
+                    available, self.kind, scale, below, encode_extra=encode_extra, **plan_opts
+                )
+                if host_fit is not None:
+                    raise TemporalEngineUnavailable(
+                        host_refusal(host_free, host_fit[1], scale, plan=host_fit[0])
+                    )
+            raise TemporalEngineUnavailable(
+                refusal(available, need, self.kind, where, scale, **plan_opts)
+            )
         models = self.models
-        if (plan.staged, plan.offload) != (self.plan.staged, self.plan.offload):
+        if (plan.staged, plan.offload, plan.stream_blocks) != (
+            self.plan.staged,
+            self.plan.offload,
+            self.plan.stream_blocks,
+        ):
             models.release()
             models = self._load(plan)
         self._attach(models, plan)
-        self._cap_mps(available, host_extra)
+        selected_extra = host_extra_for_plan(plan) if self.kind == "mps" else 0
+        self._cap_mps(available - selected_extra, selected_extra)
 
     @staticmethod
     def prepare_frame(frame: np.ndarray, resolution: int) -> np.ndarray:
@@ -353,15 +474,21 @@ class KandinskyVSREngine:
         return np.array(Image.fromarray(frame).resize(size, Image.Resampling.LANCZOS))
 
     def step_down_note(self) -> str:
-        """User-facing summary of any OOM memory-plan step-downs during this job."""
-        if not self.step_downs:
+        """Report memory-plan changes and the use of streamed spatial pieces."""
+        if self.step_downs:
+            chain = [str(self.step_downs[0]["from_plan"])]
+            chain.extend(str(entry["to_plan"]) for entry in self.step_downs)
+            message = (
+                f"Kandinsky VSR 2.0 stepped down its memory plan ({' -> '.join(chain)}) "
+                "to fit available graphics memory."
+            )
+        elif self.plan.stream_blocks:
+            message = f"Kandinsky VSR 2.0 used the {self.plan.name} memory plan."
+        else:
             return ""
-        chain = [str(self.step_downs[0]["from_plan"])]
-        chain.extend(str(entry["to_plan"]) for entry in self.step_downs)
-        return (
-            f"Kandinsky VSR 2.0 stepped down its memory plan ({' -> '.join(chain)}) "
-            "to fit available graphics memory."
-        )
+        if self.plan.stream_blocks and self.plan.decode_tile:
+            message += " Blending smaller decoder pieces can change detail near their boundaries."
+        return message
 
     def _step_down(self, scale: float, *, frame_start: int, error: BaseException) -> bool:
         """Free cached device memory and move to the next smaller plan after an OOM."""
@@ -372,12 +499,19 @@ class KandinskyVSREngine:
             scale,
             allow_storage_change=self.paths is not None,
             ladder=LADDERS[self.kind],
+            host_free_bytes=self._host_free(),
+            native_conv3d_decode=self._native_conv3d_decode,
+            element_bytes=self._element_bytes,
         )
         if next_plan is None:
             return False
         previous = self.plan
         models = self.models
-        if (next_plan.staged, next_plan.offload) != (previous.staged, previous.offload):
+        if (next_plan.staged, next_plan.offload, next_plan.stream_blocks) != (
+            previous.staged,
+            previous.offload,
+            previous.stream_blocks,
+        ):
             models.release()
             models = self._load(next_plan)
         self._attach(models, next_plan)
@@ -385,8 +519,8 @@ class KandinskyVSREngine:
             {
                 "from_plan": previous.name,
                 "to_plan": next_plan.name,
-                "from_decode_tile": previous.decode_tile,
-                "to_decode_tile": next_plan.decode_tile,
+                "from_decode_tile": previous.decode_piece,
+                "to_decode_tile": next_plan.decode_piece,
                 "frame_start": frame_start,
                 "reason": "out_of_memory",
             }
@@ -441,13 +575,15 @@ class KandinskyVSREngine:
         if not frames:
             return []
         self.models.cancel_event = cancel_event
-        handle = torch.nn.modules.module.register_module_forward_pre_hook(check)
-        try:
+        hook = (
+            torch.nn.modules.module.register_module_forward_pre_hook(check)
+            if cancel_event is not None
+            else nullcontext()
+        )
+        with hook:
             return self._process(
                 frames, resolution, seed, temporal_overlap, check, progress_callback, tile_callback
             )
-        finally:
-            handle.remove()
 
     def _process(
         self, frames, resolution, seed, context_frames, check, progress_callback, tile_callback
@@ -464,18 +600,22 @@ class KandinskyVSREngine:
         # The caller retains RGB outputs. The largest transient host buffers are the
         # prepared float32 clips, the decoder row band and its blend workspace.
         count = len(frames)
-        prepared_pixels = min(
-            count + self.plan.overlap * self.plan.chunk_windows,
-            self.plan.window * self.plan.chunk_windows,
-        )
-        host_bytes = (
-            12 * prepared_pixels * grid.padded_height * grid.padded_width
-            + 36 * min(count, self.plan.window) * grid.base_height * grid.padded_width * grid.scale
-            + 3 * count * (final_width * final_height + in_width * in_height)
-        )
+
+        def host_extra(plan: KVSRPlan) -> int:
+            prepared_pixels = min(
+                count + plan.overlap * plan.chunk_windows,
+                plan.window * plan.chunk_windows,
+            )
+            host_bytes = (
+                12 * prepared_pixels * grid.padded_height * grid.padded_width
+                + 36 * min(count, plan.window) * grid.base_height * grid.padded_width * grid.scale
+                + 3 * count * (final_width * final_height + in_width * in_height)
+            )
+            return max(0, host_bytes - MAC_HOST_BYTES)
+
         extra_pixels = grid.padded_height * grid.padded_width - grid.tile_height * grid.tile_width
         encode_extra = max(0, extra_pixels) * min(self.plan.vae_segment + 1, count) * 768
-        self._admit(scale, max(0, host_bytes - MAC_HOST_BYTES), encode_extra)
+        self._admit(scale, host_extra, encode_extra)
         ratio_x, ratio_y = final_width / model_width, final_height / model_height
 
         def report(stage: str, done: int, total: int) -> None:
@@ -558,6 +698,8 @@ class KandinskyVSREngine:
             except (RuntimeError, MemoryError) as error:
                 if not is_out_of_memory(error):
                     raise
+                # Failed operators otherwise leave tensors in the traceback during the retry.
+                error = error.with_traceback(None)
                 if not self._step_down(scale, frame_start=pos, error=error):
                     raise TemporalEngineUnavailable(oom_exhausted(self.plan, self.kind)) from error
         if context_frames:

@@ -4,7 +4,9 @@
  * written by macOS's own encoders, so they appear only when the engine announces them. So
  * does DNG, a Linear DNG for camera RAW photos (the engine announces it when it can write one).
  */
+import { translate, type Translator } from './i18n';
 import { activeStepStages, outputFormatKeepingAlpha } from './plan';
+import type { FfmpegPlatform } from './platform';
 import type { StepDefinition } from './steps';
 import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './types';
 
@@ -111,6 +113,7 @@ export function imageFormatChoices(
   rawQueued = false,
   fitsQueued = false,
   features: readonly string[] = [],
+  tr: Translator = translate,
 ): ImageFormatChoice[] {
   const announced = (capabilities?.media?.image_output ?? []).filter(
     (name): name is ImageFormat => name === 'heic' || name === 'dng',
@@ -128,11 +131,11 @@ export function imageFormatChoices(
       const writable = announced.includes('dng');
       return {
         value,
-        label: rawQueued ? IMAGE_LABELS.dng : `${IMAGE_LABELS.dng} · RAW photos only`,
+        label: rawQueued ? IMAGE_LABELS.dng : tr('output.format.dngRawOnly'),
         ...(!rawQueued && !stored ? { disabled: true as const } : {}),
         ...(!writable
           ? {
-              title: 'This engine cannot save DNG files. Update LocalSR or choose another format.',
+              title: tr('output.format.dngUnsupported'),
             }
           : {}),
       };
@@ -141,14 +144,14 @@ export function imageFormatChoices(
       const stored = current === 'fits';
       return {
         value,
-        label: fitsQueued ? IMAGE_LABELS.fits : `${IMAGE_LABELS.fits} · FITS photos only`,
+        label: fitsQueued ? IMAGE_LABELS.fits : tr('output.format.fitsOnly'),
         ...(!fitsQueued && !stored ? { disabled: true as const } : {}),
         ...(!fitsWritable
           ? {
-              title: 'This engine cannot save FITS files. Update LocalSR or choose another format.',
+              title: tr('output.format.fitsUnsupported'),
             }
           : !fitsQueued && !stored
-            ? { title: 'Only available when a FITS photo is in the list.' }
+            ? { title: tr('output.format.fitsNeedsFile') }
             : {}),
       };
     }
@@ -257,8 +260,12 @@ function ffmpegWritesProres(capabilities?: CapabilityInfo | null): boolean {
 export const SEQUENCE_OUTPUT_FEATURE = 'video_sequence_output';
 
 /** A container as the Output line writes it: `MP4`, `Image sequence`. */
-export function containerLabel(container: VideoContainer | undefined): string {
-  return CONTAINER_LABELS[container ?? 'mp4'];
+export function containerLabel(
+  container: VideoContainer | undefined,
+  tr: Translator = translate,
+): string {
+  const key = container ?? 'mp4';
+  return key === 'sequence' ? tr('output.container.imageSequence') : CONTAINER_LABELS[key];
 }
 
 /** Whether a name or path is an image sequence result: a `.frames` folder. */
@@ -274,9 +281,20 @@ export function isSequenceName(name: string): boolean {
 export function resultActionLabels(
   path: string,
   fileManager: string,
+  tr: Translator = translate,
 ): { open: string; reveal: string } {
-  const reveal = fileManager === 'Finder' ? 'Show in Finder' : 'Show in folder';
-  return isSequenceName(path) ? { open: 'Open folder', reveal } : { open: 'Open', reveal };
+  const reveal =
+    fileManager === 'Finder' ? tr('outputs.row.showInFinder') : tr('outputs.row.showInFolder');
+  return isSequenceName(path)
+    ? { open: tr('outputs.row.openFolder'), reveal }
+    : { open: tr('outputs.row.open'), reveal };
+}
+
+/** What the system calls its Trash: `Recycle Bin` on Windows, `Trash` on macOS and Linux. */
+export function trashName(platform: FfmpegPlatform, tr: Translator = translate): string {
+  return platform === 'windows'
+    ? tr('outputs.trash.nameWindows')
+    : tr('outputs.trash.nameMacLinux');
 }
 
 /**
@@ -287,13 +305,17 @@ export function containerChoices(
   capabilities?: CapabilityInfo | null,
   current?: VideoContainer,
   features: readonly string[] = [],
+  tr: Translator = translate,
 ): { value: VideoContainer; label: string }[] {
   const values: VideoContainer[] = [
     ...EVERYWHERE_CONTAINERS,
     ...(movAvailable(capabilities) || ffmpegWritesProres(capabilities) ? (['mov'] as const) : []),
     ...(features.includes(SEQUENCE_OUTPUT_FEATURE) ? (['sequence'] as const) : []),
   ];
-  return withCurrent(values, current).map((value) => ({ value, label: CONTAINER_LABELS[value] }));
+  return withCurrent(values, current).map((value) => ({
+    value,
+    label: containerLabel(value, tr),
+  }));
 }
 
 /**
@@ -418,13 +440,18 @@ export function av1FilmGrainOffered(
 /** The things that work on 8-bit pictures and so cannot be on with 10-bit output. */
 export function highDepthBlocks(
   settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages' | 'step_stages'>,
+  tr: Translator = translate,
 ): string[] {
   return [
-    ...(settings.deflicker ? ['De-flicker'] : []),
-    ...((settings.video_interpolation ?? 'off') !== 'off' ? ['added frames'] : []),
-    ...(settings.fix_stages.some((stage) => stage.fix === 'colour') ? ['Colour'] : []),
+    ...(settings.deflicker ? [tr('modelCatalog.step.deflicker')] : []),
+    ...((settings.video_interpolation ?? 'off') !== 'off'
+      ? [tr('output.bitDepth.addedFrames')]
+      : []),
+    ...(settings.fix_stages.some((stage) => stage.fix === 'colour')
+      ? [tr('benchmark.role.colour')]
+      : []),
     ...((settings.step_stages ?? []).some((stage) => stage.step === 'temporal_denoise')
-      ? ['Temporal denoise']
+      ? [tr('modelCatalog.step.temporalDenoise')]
       : []),
   ];
 }
@@ -447,11 +474,15 @@ export interface BitDepthState {
   disabled: { segment: 8 | 10; reason: string } | null;
 }
 
-function turnOffReason(blocks: readonly string[]): string {
+function turnOffReason(
+  blocks: readonly string[],
+  hasInterpolation: boolean,
+  tr: Translator,
+): string {
   const list =
     blocks.length > 1 ? `${blocks.slice(0, -1).join(', ')} and ${blocks.at(-1)}` : blocks[0];
-  const plural = blocks.length > 1 || blocks[0] === 'added frames';
-  return `Turn off ${list} first: ${plural ? 'they work' : 'it works'} on 8-bit pictures.`;
+  const plural = blocks.length > 1 || (blocks.length === 1 && hasInterpolation);
+  return tr(plural ? 'output.bitDepth.turnOffPlural' : 'output.bitDepth.turnOffSingular', { list });
 }
 
 /** Whether the selected video output is a 16-bit image sequence (PNG16 or TIFF16). */
@@ -465,26 +496,33 @@ function isSequenceOutput(settings: Pick<UiSettings, 'video_container' | 'video_
 
 /** Short reason why a high-bit-depth output cannot run while 8-bit options are active, or null. */
 export function highDepthBlockReason(
-  settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages'>,
+  settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages' | 'step_stages'>,
+  tr: Translator = translate,
 ): string | null {
-  const blocks = highDepthBlocks(settings);
-  return blocks.length > 0 ? turnOffReason(blocks) : null;
+  const blocks = highDepthBlocks(settings, tr);
+  const hasInterpolation = (settings.video_interpolation ?? 'off') !== 'off';
+  return blocks.length > 0 ? turnOffReason(blocks, hasInterpolation, tr) : null;
 }
 
 /** Short reason shown on 8-bit controls locked by the selected high-bit-depth output. */
 export function highDepthLockReason(
   settings: Pick<UiSettings, 'video_container' | 'video_codec'>,
+  tr: Translator = translate,
 ): string {
   return isSequenceOutput(settings)
-    ? 'Not available with 16-bit image sequence.'
-    : 'Not available with 10-bit output.';
+    ? tr('output.bitDepth.notAvailableSequence')
+    : tr('output.bitDepth.notAvailable10Bit');
 }
 
 /**
  * The Bit depth row of the Output sheet: whether it is offered, which segment is pressed and
  * which cannot be, with the reason (docs/design/gui-wave2.md, Bit depth states).
  */
-export function bitDepthState(settings: UiSettings, context: BitDepthContext): BitDepthState {
+export function bitDepthState(
+  settings: UiSettings,
+  context: BitDepthContext,
+  tr: Translator = translate,
+): BitDepthState {
   const hidden: BitDepthState = { shown: false, value: 8, disabled: null };
   if (
     settings.task !== 'video' ||
@@ -503,14 +541,14 @@ export function bitDepthState(settings: UiSettings, context: BitDepthContext): B
     return {
       shown: true,
       value: 10,
-      disabled: { segment: 8, reason: 'HDR video is always 10-bit.' },
+      disabled: { segment: 8, reason: tr('output.bitDepth.hdrAlways10Bit') },
     };
   }
   if (codec === 'prores_hq') {
     return {
       shown: true,
       value: 10,
-      disabled: { segment: 8, reason: 'ProRes 422 HQ is always 10-bit.' },
+      disabled: { segment: 8, reason: tr('output.bitDepth.proresHqAlways10Bit') },
     };
   }
   if (codec === 'h264') {
@@ -519,7 +557,7 @@ export function bitDepthState(settings: UiSettings, context: BitDepthContext): B
       value: 8,
       disabled: {
         segment: 10,
-        reason: 'H.264 is written in 8-bit here. Choose HEVC, AV1, VP9 or FFV1.',
+        reason: tr('output.bitDepth.h2648Bit'),
       },
     };
   }
@@ -529,18 +567,21 @@ export function bitDepthState(settings: UiSettings, context: BitDepthContext): B
       value: 8,
       disabled: {
         segment: 10,
-        reason: 'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+        reason: tr('output.bitDepth.prores8Bit'),
       },
     };
   }
   const value = settings.video_bit_depth === 10 ? 10 : 8;
-  const blocks = highDepthBlocks(settings);
+  const blocks = highDepthBlocks(settings, tr);
+  const hasInterpolation = (settings.video_interpolation ?? 'off') !== 'off';
   // A stored 10-bit with one of them on stays pressed: 8-bit is the way back.
   return {
     shown: true,
     value,
     disabled:
-      value === 8 && blocks.length > 0 ? { segment: 10, reason: turnOffReason(blocks) } : null,
+      value === 8 && blocks.length > 0
+        ? { segment: 10, reason: turnOffReason(blocks, hasInterpolation, tr) }
+        : null,
   };
 }
 
@@ -565,11 +606,13 @@ export const HDR_STRENGTH_DEFAULT = 0.5;
 export type ColourOutputChoice = 'sdr' | 'pq' | 'hlg';
 
 /** The Colour output list of an SDR video: it stays SDR, or is written as HDR. */
-export function colourOutputChoices(): { value: ColourOutputChoice; label: string }[] {
+export function colourOutputChoices(
+  tr: Translator = translate,
+): { value: ColourOutputChoice; label: string }[] {
   return [
     { value: 'sdr', label: 'SDR' },
-    { value: 'pq', label: 'HDR10 (PQ) · 10-bit · Labs' },
-    { value: 'hlg', label: 'HLG · 10-bit · Labs' },
+    { value: 'pq', label: tr('output.colourOutput.hdr10') },
+    { value: 'hlg', label: tr('output.colourOutput.hlg') },
   ];
 }
 

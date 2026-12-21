@@ -74,6 +74,23 @@ describe('autoStartVerdict', () => {
     expect(autoStartVerdict(input)).toEqual({ verdict: 'wait' });
   });
 
+  it('waits for hardware detection even when the saved Automatic device is CPU', () => {
+    const input = makeInput();
+    input.snapshot = {
+      ...input.snapshot,
+      capabilities: {
+        ...input.snapshot.capabilities,
+        system_ram_total: 0,
+        devices: [{ ...input.snapshot.capabilities.devices[0], name: 'CPU · detecting hardware' }],
+      },
+      settings: { ...input.snapshot.settings, device_id: 'cpu', automatic_device: true },
+    };
+    expect(autoStartVerdict(input)).toEqual({ verdict: 'wait' });
+    input.snapshot.capabilities.system_ram_total = 16_000_000_000;
+    input.snapshot.capabilities.devices[0].name = 'CPU';
+    expect(autoStartVerdict(input)).toEqual({ verdict: 'ready' });
+  });
+
   it('returns missing when not every requested id is in the media list', () => {
     expect(autoStartVerdict(makeInput({ ids: ['m1', 'm2'] }))).toEqual({ verdict: 'missing' });
   });
@@ -194,6 +211,7 @@ function createHarness(overrides: Partial<LaunchIntentsContext> = {}) {
   let handlingLaunchIntents = false;
   let startingRequest = false;
   const modals: Array<{ title: string; message: string }> = [];
+  const errors: Array<{ title: string; message: string }> = [];
 
   const ctxState: LaunchIntentsContext = {
     snapshot,
@@ -280,6 +298,10 @@ function createHarness(overrides: Partial<LaunchIntentsContext> = {}) {
     modalDetails = [];
     modalConfirm = null;
   });
+  const reportError = vi.fn((title: string, raw: unknown, options?: { message?: string }) => {
+    const msg = options?.message ?? (raw instanceof Error ? raw.message : String(raw));
+    errors.push({ title, message: msg });
+  });
   const start = vi.fn(async () => true);
 
   const controller = createLaunchIntentsController({
@@ -287,6 +309,7 @@ function createHarness(overrides: Partial<LaunchIntentsContext> = {}) {
     tick: async () => {},
     getContext: () => ({ ...ctxState }),
     showModal,
+    reportError,
     setModalDetails: (details) => {
       modalDetails = details;
     },
@@ -321,12 +344,14 @@ function createHarness(overrides: Partial<LaunchIntentsContext> = {}) {
     host,
     ctxState,
     modals,
+    errors,
     refresh,
     ensureTaskMatchesSelection,
     applyPreset,
     applyRecipe,
     updateSettings,
     showModal,
+    reportError,
     start,
     getMainTab: () => mainTab,
     getPage: () => page,
@@ -343,7 +368,7 @@ describe('createLaunchIntentsController', () => {
     vi.useRealTimers();
   });
 
-  it('refused intent shows Request not taken modal and adds or starts nothing', async () => {
+  it('refused intent reports Request not taken inline and adds or starts nothing', async () => {
     const h = createHarness();
     await h.controller.applyLaunchIntent({
       files: ['/tmp/photo.png'],
@@ -353,7 +378,8 @@ describe('createLaunchIntentsController', () => {
       refused: 'Output folder /etc is a system folder.',
     });
 
-    expect(h.modals).toEqual([
+    expect(h.modals).toEqual([]);
+    expect(h.errors).toEqual([
       { title: 'Request not taken', message: 'Output folder /etc is a system folder.' },
     ]);
     expect(h.host.addMedia).not.toHaveBeenCalled();
@@ -373,7 +399,8 @@ describe('createLaunchIntentsController', () => {
       from_request_file: true,
     });
 
-    expect(h.modals).toEqual([
+    expect(h.modals).toEqual([]);
+    expect(h.errors).toEqual([
       {
         title: 'Request file opened',
         message:
@@ -438,16 +465,16 @@ describe('createLaunchIntentsController', () => {
 
     h.host.approveUntrustedLaunchRequest.mockResolvedValueOnce([]);
     await confirm?.run();
-    expect(h.modals.at(-1)).toEqual({
+    expect(h.errors.at(-1)).toEqual({
       title: 'No photos were added',
       message: 'None of the paths in this request file were eligible local photo files.',
     });
 
     h.host.approveUntrustedLaunchRequest.mockRejectedValueOnce(new Error('disk full'));
     await confirm?.run();
-    expect(h.modals.at(-1)).toEqual({
+    expect(h.errors.at(-1)).toEqual({
       title: 'Could not add photos from request file',
-      message: 'Error: disk full',
+      message: 'disk full',
     });
   });
 
@@ -547,7 +574,7 @@ describe('createLaunchIntentsController', () => {
       auto_start: true,
     });
 
-    expect(h.modals.at(-1)).toEqual({
+    expect(h.errors.at(-1)).toEqual({
       title: 'Recipe not found',
       message: 'No saved recipe named “Nonexistent” exists.',
     });
@@ -606,7 +633,7 @@ describe('createLaunchIntentsController', () => {
       recipe: null,
       auto_start: true,
     });
-    expect(h.modals.at(-1)).toEqual({
+    expect(h.errors.at(-1)).toEqual({
       title: 'Nothing to start',
       message: 'The launch request did not contain compatible media.',
     });
@@ -618,7 +645,7 @@ describe('createLaunchIntentsController', () => {
       recipe: null,
       auto_start: true,
     });
-    expect(h.modals.at(-1)?.title).toBe('Mixed media needs two runs');
+    expect(h.errors.at(-1)?.title).toBe('Mixed media needs two runs');
 
     // Dispose cancels a pending timer before it fires.
     h.start.mockClear();
@@ -649,7 +676,7 @@ describe('createLaunchIntentsController', () => {
       .mockResolvedValueOnce([]);
 
     await h.controller.consumeLaunchIntents();
-    expect(h.modals[0]).toEqual({
+    expect(h.errors[0]).toEqual({
       title: 'Could not open requested media',
       message: 'unsupported file',
     });

@@ -1,7 +1,13 @@
 import { get, writable, type Readable } from 'svelte/store';
 import * as defaultApi from './api';
-import { plainEngineError } from './engines';
-import type { AppSnapshot, EngineCatalogEntry, EngineDownloadStatus } from './types';
+import { extractFeedUnreachableError, plainEngineError } from './engines';
+import { translate } from './i18n';
+import type {
+  AppSnapshot,
+  EngineCatalogEntry,
+  EngineDownloadStatus,
+  FeedUnreachableError,
+} from './types';
 
 type EngineErrorAction = 'download' | 'use' | 'remove' | 'verify' | '';
 
@@ -9,6 +15,7 @@ interface EngineErrorState {
   message: string;
   backend: string;
   action: EngineErrorAction;
+  unreachable?: FeedUnreachableError;
 }
 
 const EMPTY_ENGINE_ERROR: EngineErrorState = {
@@ -16,6 +23,19 @@ const EMPTY_ENGINE_ERROR: EngineErrorState = {
   backend: '',
   action: '',
 };
+
+function makeEngineError(
+  raw: unknown,
+  backend: string,
+  action: EngineErrorAction,
+  fallbackMessage?: string,
+): EngineErrorState {
+  const unreachable = raw ? extractFeedUnreachableError(raw) : null;
+  const message = raw
+    ? plainEngineError(raw)
+    : (fallbackMessage ?? translate('engine.error.installFailed'));
+  return unreachable ? { message, backend, action, unreachable } : { message, backend, action };
+}
 
 export interface EngineManagerApi {
   refreshEngineCatalog: (channel?: string | null) => Promise<EngineCatalogEntry[]>;
@@ -50,6 +70,7 @@ export function createEngineManager({
   refreshEngineCatalogList: () => Promise<void>;
   openEngineManager: () => Promise<void>;
   closeEngineManager: () => void;
+  clearEngineError: () => void;
   downloadEngine: (backend: string) => Promise<void>;
   cancelEngineDownload: () => Promise<void>;
   activateEngine: (backend: string) => Promise<void>;
@@ -74,11 +95,14 @@ export function createEngineManager({
       },
     });
     if (status.stage === 'error') {
-      errorStore.set({
-        message: status.error ? plainEngineError(status.error) : 'Engine installation failed.',
-        backend: status.backend,
-        action: 'download',
-      });
+      errorStore.set(
+        makeEngineError(
+          status.error,
+          status.backend,
+          'download',
+          translate('engine.error.installFailed'),
+        ),
+      );
     } else if (status.stage === 'cancelled' || status.stage === 'downloading') {
       errorStore.set(EMPTY_ENGINE_ERROR);
     } else if (status.stage === 'installed') {
@@ -106,7 +130,12 @@ export function createEngineManager({
       }
       await refresh();
     } catch (error) {
-      errorStore.update((prev) => ({ ...prev, message: plainEngineError(error) }));
+      const unreachable = extractFeedUnreachableError(error);
+      errorStore.update((prev) => ({
+        ...prev,
+        message: plainEngineError(error),
+        ...(unreachable ? { unreachable } : {}),
+      }));
     } finally {
       refreshingCatalogStore.set(false);
     }
@@ -128,6 +157,24 @@ export function createEngineManager({
     verifiedBackendStore.set('');
   }
 
+  function clearEngineError(): void {
+    errorStore.set(EMPTY_ENGINE_ERROR);
+    const current = getSnapshot();
+    if (current.engines && current.engines.download.stage === 'error') {
+      onSnapshot({
+        ...current,
+        engines: {
+          ...current.engines,
+          download: {
+            ...current.engines.download,
+            stage: 'idle',
+            error: null,
+          },
+        },
+      });
+    }
+  }
+
   async function downloadEngine(backend: string): Promise<void> {
     errorStore.set(EMPTY_ENGINE_ERROR);
     try {
@@ -138,11 +185,7 @@ export function createEngineManager({
         getSnapshot().engines?.download.stage !== 'cancelled' &&
         !/cancelled/i.test(String(error))
       ) {
-        errorStore.set({
-          message: plainEngineError(error),
-          backend,
-          action: 'download',
-        });
+        errorStore.set(makeEngineError(error, backend, 'download'));
       }
       await refresh().catch(() => undefined);
     }
@@ -235,7 +278,12 @@ export function createEngineManager({
       await api.importEngine(path);
       await refresh();
     } catch (error) {
-      errorStore.update((prev) => ({ ...prev, message: plainEngineError(error) }));
+      const unreachable = extractFeedUnreachableError(error);
+      errorStore.update((prev) => ({
+        ...prev,
+        message: plainEngineError(error),
+        ...(unreachable ? { unreachable } : {}),
+      }));
     } finally {
       actionBusyStore.set(false);
     }
@@ -251,6 +299,7 @@ export function createEngineManager({
     refreshEngineCatalogList,
     openEngineManager,
     closeEngineManager,
+    clearEngineError,
     downloadEngine,
     cancelEngineDownload,
     activateEngine,

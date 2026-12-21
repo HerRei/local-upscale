@@ -2105,7 +2105,10 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         description=(
             "Experimental one-step diffusion video upscaling (Tiny pipeline) for Apple silicon "
             "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
-            "hours. Needs 16 GB unified or 12 GB GPU memory. SDR output only."
+            "hours. Needs 8 GB unified or 12 GB GPU memory. "
+            "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p "
+            "and 720p inputs up to 2160p but is much slower than on 16 GB: about two to three "
+            "minutes per 2160p frame on an M1 Pro. SDR output only."
         ),
         summary="Video upscaling in one diffusion step",
         family="flashvsr_v11",
@@ -2139,7 +2142,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="Junhao Zhuang et al. · OpenImagingLab",
         source_url="https://github.com/OpenImagingLab/FlashVSR",
-        min_unified_memory_gb=16,
+        min_unified_memory_gb=8,
         min_vram_gb=12,
         # 37 frames + 4 repeated = 41 = 8*5 + 1: the stream yields exactly 37 frames.
         temporal_window=37,
@@ -2631,8 +2634,10 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
             "Intel or OpenVINO devices, and not for video. "
             "Q8 weights, 4.4 GB: it needs a Mac with 16 GB of memory or a graphics card with "
-            "4 GB. Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, so about "
-            "1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 minutes at 4×."
+            "4 GB (6 GB on older NVIDIA cards without native BF16, such as GTX 16xx and "
+            "RTX 20xx). Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, "
+            "so about 1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 "
+            "minutes at 4×."
         ),
         summary="One-step diffusion for photos, Q8",
         family="kandinsky_imagesr_2",
@@ -2653,6 +2658,8 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         author="Kandinsky Lab",
         source_url="https://github.com/kandinskylab/kandinsky-image-sr",
         min_unified_memory_gb=16,
+        # 4 GB fits native-BF16 CUDA (sm_80+) and ROCm; non-native-BF16 CUDA runs FP32
+        # (smallest plan 4.40 GiB, needing a 6 GB card) and is enforced in kandinsky_sr.
         min_vram_gb=4,
         temporal_window=0,
         temporal_overlap=0,

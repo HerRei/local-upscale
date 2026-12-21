@@ -69,10 +69,10 @@ test('the panel of a batch is the panel of one photo, but for the count on the c
   const lone = await context.newPage();
   for (const on of [page, lone]) await on.setViewportSize({ width: 1440, height: 900 });
   await ready(lone, { ...editBatch, photos: 1 });
-  await expect(lone.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
+  await expect(lone.locator('.foot-cost-time [aria-hidden]')).toHaveText('2 min measured');
   await ready(page);
   await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText(
-    'about 28 min for 12 edits',
+    '28 min for 12 edits measured',
   );
   const one = await tops(lone);
   const twelve = await tops(page);
@@ -199,4 +199,78 @@ test('Tab reaches Only this one, then Edit all 12, each with a focus ring', asyn
   await page.keyboard.press(tabKey(browserName));
   await expect(all).toBeFocused();
   expect(await ringed(all)).toBe(true);
+});
+
+test('edit all three, one painted, then upscale each', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const painted = {
+    ...editBatchRunning,
+    photos: 3,
+    features: ['image_edit', 'edit_lightning', 'edit_mask', 'step_areas'],
+    rows: {
+      1: { status: 'running' as const, progress: 38 },
+    },
+  };
+  await ready(page, painted);
+
+  // Paint an edit mask on photo 1 only via the host contract (set_step_strokes).
+  await page.evaluate(async () => {
+    const invoke = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__.invoke;
+    await invoke('set_step_strokes', {
+      mediaId: 'photo-1',
+      step: 'edit',
+      strokes: [{ mode: 'paint', size: 60, points: [100, 100, 200, 100] }],
+    });
+  });
+
+  const paintedTool = page.getByRole('button', { name: 'Painted area' });
+  await expect(paintedTool).toHaveAttribute(
+    'title',
+    'Painted on 1 of 3 photos. Each of those changes only inside its paint; the others are edited whole.',
+  );
+
+  const editAll = page.getByRole('button', { name: 'Edit all 3' });
+  await expect(editAll).toHaveAttribute(
+    'title',
+    'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them have a painted area and change only there.',
+  );
+
+  await page.getByRole('checkbox', { name: 'Upscale the result' }).check();
+  await editAll.click();
+
+  await expect
+    .poll(() =>
+      hostCalls(page, 'start_edit').then((calls) =>
+        calls.map((call) => call.args as { input: Record<string, unknown> }),
+      ),
+    )
+    .toEqual([
+      {
+        input: expect.objectContaining({
+          media_ids: ['photo-1', 'photo-2', 'photo-3'],
+          then_upscale: true,
+          then_scale: 2,
+        }),
+      },
+    ]);
+
+  // Six jobs queued in order: each photo's edit followed by its chained 2× upscale.
+  await expect(rows(page).nth(0).locator('.queue-state')).toHaveText([
+    'Edit · 38% · "Add natural colour to this black-and-whi…"',
+    'Waiting · 1 of 5 · Upscale 2× · after the edit',
+  ]);
+  await expect(rows(page).nth(1).locator('.queue-state')).toHaveText([
+    'Waiting · 2 of 5 · Edit "Add natural colour to this black-and-whi…"',
+    'Waiting · 3 of 5 · Upscale 2× · after the edit',
+  ]);
+  await expect(rows(page).nth(2).locator('.queue-state')).toHaveText([
+    'Waiting · 4 of 5 · Edit "Add natural colour to this black-and-whi…"',
+    'Waiting · 5 of 5 · Upscale 2× · after the edit',
+  ]);
 });

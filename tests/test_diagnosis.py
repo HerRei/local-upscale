@@ -374,6 +374,50 @@ def test_regions_are_in_the_photo_as_shown(tmp_path):
             assert region["noise"] < 0.45
 
 
+@pytest.mark.parametrize("orientation", [3, 6, 8])
+def test_tiff_orientation_matches_shown_image(tmp_path, orientation):
+    """8-bit TIFF with EXIF orientation 3, 6 or 8 must not be double-rotated by diagnosis."""
+    import tifffile
+
+    from localsr.core.image_io_16bit import apply_exif_orientation
+
+    shown = scene(600, 400)
+    shown = np.concatenate([noisy(shown[:, :200], 25), shown[:, 200:]], axis=1)
+    inverse = {
+        3: Image.Transpose.ROTATE_180,
+        6: Image.Transpose.ROTATE_90,
+        8: Image.Transpose.ROTATE_270,
+    }[orientation]
+    stored = np.asarray(Image.fromarray(shown).transpose(inverse))
+    assert np.array_equal(apply_exif_orientation(stored, orientation), shown)
+
+    tiff_path = tmp_path / f"oriented_{orientation}.tif"
+    tifffile.imwrite(
+        tiff_path,
+        stored,
+        photometric="rgb",
+        extratags=[(274, "H", 1, orientation, False)],
+    )
+    png_path = save(tmp_path / f"upright_{orientation}.png", shown)
+
+    photo = diagnosis._open(str(tiff_path), lambda: None)
+    assert (photo.width, photo.height) == (600, 400)
+    assert np.array_equal(diagnosis._view_rgb(photo), shown)
+    crop = diagnosis._cut(photo, [measures.Crop(12, 24, 64)])[0]
+    assert np.array_equal(crop, shown[24:88, 12:76])
+
+    tiff_result = diagnosis.check_photo(tiff_path)
+    png_result = diagnosis.check_photo(png_path)
+    assert tiff_result["regions"] == png_result["regions"]
+    assert tiff_result["defects"]["noise"] == png_result["defects"]["noise"]
+    for region in tiff_result["regions"]:
+        assert region["x"] + region["size"] <= 600 and region["y"] + region["size"] <= 400
+        if region["x"] + region["size"] <= 200:
+            assert region["noise"] >= 0.7
+        if region["x"] >= 200:
+            assert region["noise"] < 0.45
+
+
 def test_an_embedded_profile_is_applied_to_the_crops(tmp_path, monkeypatch):
     from PIL import ImageCms
 

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { contentButton, openApp, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 import { ready } from './fixtures';
 
@@ -24,12 +24,14 @@ test.describe('Size decides', () => {
     await fix(page, 'Blur').click();
     await page.getByRole('radio', { name: 'Same size' }).click();
 
-    const content = page.getByRole('combobox', { name: 'Content' });
+    const content = contentButton(page);
     await expect(content).toBeVisible();
     await expect(content).toBeDisabled();
-    for (const label of ['Photo', 'Illustration']) {
-      await expect(content.getByRole('option', { name: new RegExp(`^${label}`) })).toHaveCount(1);
-    }
+    await expect(content).toHaveAccessibleName(/^Content, Photo/);
+    await expect(content).toHaveAttribute(
+      'title',
+      'Content chooses the upscaler. Nothing is enlarged at Same size.',
+    );
     await expect(page.locator('.field-value')).toHaveText('1600 × 1067');
     await page.locator('.foot-plan').click();
     const stages = page.getByRole('list', { name: 'Stages' });
@@ -69,9 +71,15 @@ test.describe('Size decides', () => {
     await page.getByRole('radio', { name: '4×' }).click();
     await expect(content).toBeVisible();
     await expect(content).toBeEnabled();
+    await content.click();
+    const contentMenu = page.getByRole('menu', { name: 'Content' });
     for (const label of ['Photo', 'Illustration']) {
-      await expect(content.getByRole('option', { name: new RegExp(`^${label}`) })).toHaveCount(1);
+      await expect(
+        contentMenu.getByRole('menuitemradio', { name: new RegExp(`^${label}`) }),
+      ).toHaveCount(1);
     }
+    await page.keyboard.press('Escape');
+    await expect(contentMenu).toHaveCount(0);
     await expect(page.locator('.field-value')).toHaveText('1600×1067 → 6400 × 4268');
     await expect(fix(page, 'Noise')).toBeChecked();
     await expect(fix(page, 'Blur')).toBeChecked();

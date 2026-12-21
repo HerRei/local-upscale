@@ -770,14 +770,19 @@ def test_committed_table_is_keyed_by_backend_and_apple_decisions_are_unchanged()
     from localsr.core.inference import load_fp16_gate, resolve_precision
 
     table = load_fp16_gate()
-    assert set(table) == {"mps-apple"}  # no ROCm or CUDA entry without a real gate run
+    assert set(table) == {"mps-apple"}  # no ROCm or CUDA entry without a torch-2.15 win
     for arch, fp16 in APPLE_DECISIONS.items():
         expected = (torch.float16, True) if fp16 else (torch.float32, False)
         assert resolve_precision("auto", "mps", arch, True) == expected, arch
         assert resolve_precision("auto", "mps", arch, False) == (torch.float32, False), arch
-    # No other backend gets anything from the Apple entries.
+    # No other backend gets anything from the Apple entries, and FBCNN stays FP32 on CUDA.
     for device in ("cuda", "xpu", "cpu"):
         assert resolve_precision("auto", device, "SPAN", True) == (torch.float32, False)
+    for backend in ("cuda-sm75", "cuda-sm89"):
+        assert resolve_precision("auto", "cuda", "FBCNN", True, backend=backend) == (
+            torch.float32,
+            False,
+        )
 
 
 def _entry(**overrides):
@@ -1028,3 +1033,187 @@ def test_realplksr_disables_mkldnn_only_on_x86_cpu(monkeypatch):
 
     assert run_launch("SPAN", "x86_64", "cpu") == []
     assert run_launch("NAFNet", "x86_64", "cpu") == []
+
+
+@pytest.mark.parametrize("shape,expected_whole", [((3, 256, 512), 512), ((3, 32, 48), 48)])
+def test_coreml_whole_frame_oom_retries_tiled_with_frame_none(shape, expected_whole):
+    calls = []
+
+    class WholeFrameModel(DummyModel):
+        def whole_frame_shape(self, height, width, halo):
+            return (height + 2 * halo, width + 2 * halo)
+
+        def prepare_tiles(self, tile_size, halo, frame=None):
+            calls.append((tile_size, halo, frame))
+            if frame is not None:
+                raise RuntimeError("Out of memory while preparing whole frame")
+
+    class WholeFrameAdapter(DummyAdapter):
+        def load(self, path, device, precision):
+            return WholeFrameModel(self.scale).to(device).to(precision), None
+
+    adapter = WholeFrameAdapter(2)
+    engine = InferenceEngine(adapter)
+    engine.load_model("dummy-whole", "cpu", "fp32", adapter.model_info)
+    frame = torch.rand(shape)
+    result = engine.process_frame(
+        frame,
+        adapter.model_info,
+        128,
+        8,
+        threading.Event(),
+        lambda *_: None,
+        safe_memory=True,
+        whole_frame=True,
+    )
+    h, w = shape[1], shape[2]
+    assert calls == [(expected_whole, 8, (h, w)), (128, 8, None)]
+    assert result.shape == (3, h * 2, w * 2)
+    assert not any("Tile size reduced" in n for n in engine.notes)
+
+
+def test_coreml_small_whole_frame_runs_initial_attempt():
+    calls = []
+
+    class WholeFrameModel(DummyModel):
+        def whole_frame_shape(self, height, width, halo):
+            return (height + 2 * halo, width + 2 * halo)
+
+        def prepare_tiles(self, tile_size, halo, frame=None):
+            calls.append((tile_size, halo, frame))
+
+    class WholeFrameAdapter(DummyAdapter):
+        def load(self, path, device, precision):
+            return WholeFrameModel(self.scale).to(device).to(precision), None
+
+    adapter = WholeFrameAdapter(2)
+    engine = InferenceEngine(adapter)
+    engine.load_model("dummy-whole-small", "cpu", "fp32", adapter.model_info)
+    result = engine.process_frame(
+        torch.rand((3, 32, 48)),
+        adapter.model_info,
+        128,
+        8,
+        threading.Event(),
+        lambda *_: None,
+        safe_memory=True,
+        whole_frame=True,
+    )
+    assert calls == [(48, 8, (32, 48))]
+    assert result.shape == (3, 64, 96)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("unexpected coreml failure"),
+        RuntimeError(
+            "[metal] command buffer execution failed (kIOGPUCommandBufferCallbackErrorTimeout)"
+        ),
+    ],
+)
+def test_coreml_whole_frame_non_oom_is_not_retried(error):
+    calls = []
+
+    class WholeFrameModel(DummyModel):
+        def whole_frame_shape(self, height, width, halo):
+            return (height + 2 * halo, width + 2 * halo)
+
+        def prepare_tiles(self, tile_size, halo, frame=None):
+            calls.append((tile_size, halo, frame))
+            raise error
+
+    class WholeFrameAdapter(DummyAdapter):
+        def load(self, path, device, precision):
+            return WholeFrameModel(self.scale).to(device).to(precision), None
+
+    adapter = WholeFrameAdapter(2)
+    engine = InferenceEngine(adapter)
+    engine.load_model("dummy-whole-err", "cpu", "fp32", adapter.model_info)
+    with pytest.raises(RuntimeError) as exc_info:
+        engine.process_frame(
+            torch.rand((3, 128, 128)),
+            adapter.model_info,
+            128,
+            8,
+            threading.Event(),
+            lambda *_: None,
+            safe_memory=True,
+            whole_frame=True,
+        )
+    assert exc_info.value is error
+    assert calls == [(128, 8, (128, 128))]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MemoryError("host memory exhausted"),
+        RuntimeError(
+            "[metal] command buffer execution failed (kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+        ),
+    ],
+)
+@pytest.mark.parametrize("frame_mode", [True, False])
+def test_inference_recovers_from_memory_error_and_metal_oom(error, frame_mode, tmp_path):
+    from localsr.core.inference import _out_of_memory
+
+    assert _out_of_memory(error)
+    assert _out_of_memory(RuntimeError("Out of memory"))
+    assert _out_of_memory(RuntimeError("not enough memory"))
+    assert _out_of_memory(RuntimeError("unable to allocate"))
+    assert not _out_of_memory(
+        RuntimeError(
+            "[metal] command buffer execution failed (kIOGPUCommandBufferCallbackErrorTimeout)"
+        )
+    )
+    assert not _out_of_memory(RuntimeError("unrelated shape mismatch"))
+
+    seen_tiles = []
+
+    class FailOnceLargeTileModel(DummyModel):
+        def forward(self, x):
+            seen_tiles.append((x.shape[-2], x.shape[-1]))
+            if max(x.shape[-2], x.shape[-1]) >= 128:
+                raise error
+            return super().forward(x)
+
+    class FailOnceAdapter(DummyAdapter):
+        def load(self, path, device, precision):
+            return FailOnceLargeTileModel(self.scale).to(device).to(precision), None
+
+    adapter = FailOnceAdapter(2)
+    engine = InferenceEngine(adapter)
+    tensor = torch.rand((3, 128, 128))
+    if frame_mode:
+        engine.load_model("dummy-oom", "cpu", "fp32", adapter.model_info)
+        result = engine.process_frame(
+            tensor,
+            adapter.model_info,
+            128,
+            0,
+            threading.Event(),
+            lambda *_: None,
+            safe_memory=True,
+        )
+        assert result.shape == (3, 256, 256)
+    else:
+        writer = engine.process_image(
+            {"tensor": tensor},
+            adapter.model_info,
+            "dummy-oom",
+            "cpu",
+            "fp32",
+            128,
+            0,
+            threading.Event(),
+            lambda *_: None,
+            safe_memory=True,
+            temporary_directory=str(tmp_path),
+        )
+        try:
+            assert writer.get_array().shape == (3, 256, 256)
+        finally:
+            writer.cleanup()
+    assert seen_tiles[0] == (128, 128)
+    assert any(max(h, w) == 64 for h, w in seen_tiles)

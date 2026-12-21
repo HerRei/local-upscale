@@ -62,15 +62,17 @@
           class="button"
           disabled={action.disabled}
           title={action.title || undefined}
-          onclick={action.onClick}>{action.label}</button
+          onclick={action.onClick}
         >
+          {action.label}
+        </button>
       {/each}
     </div>
   {/if}
   {#if quietAction}
-    <button type="button" class="link-button empty-state-quiet" onclick={quietAction.onClick}
-      >{quietAction.label}</button
-    >
+    <button type="button" class="link-button empty-state-quiet" onclick={quietAction.onClick}>
+      {quietAction.label}
+    </button>
   {/if}
 </div>
 

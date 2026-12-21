@@ -33,7 +33,8 @@
   } from './lib/finishRows';
   import type { MediaFacts } from './lib/fixRows';
   import { formatBytes } from './lib/format';
-  import { NO_AREAS, PAINT_CLOSED, takesArea, type AreaFacts } from './lib/maskPaint';
+  import { formatNumber, t, type Translator } from './lib/i18n';
+  import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
   import { displayName } from './lib/plan';
   import { stepFeature } from './lib/steps';
   import { recalledStepParams, rememberStepParams, withStepStage } from './lib/stepRows';
@@ -72,7 +73,7 @@
   export let paintText: EnhancePanelActions['paintText'] = () => {};
   export let moreOpen = false;
   /** Section heading shown above the rows; set `hideHead` when folded into another section. */
-  export let heading = 'Finish';
+  export let heading = '';
   export let hideHead = false;
   /** Show every row directly instead of collapsing behind `More`. */
   export let showAll = false;
@@ -93,11 +94,13 @@
 
   $: areasShown = areas.offered && mediaKind === 'image';
   $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
+  $: areaInverted = (step: string): boolean => areasShown && Boolean(areas.inverted?.[step]);
   $: stages = settings.step_stages ?? [];
   $: storedIds = stages.map((selection) => selection.step);
   $: facesModel = faceModel(models);
+  $: resolvedHeading = heading || $t('enhance.finish.heading');
   $: facesFit = faceFit(facesModel, activeDevice);
-  $: facesNeed = faceNeed(facesModel, activeDevice);
+  $: facesNeed = faceNeed(facesModel, activeDevice, $t);
   $: facesMissing = Boolean(
     facesModel && !facesModel.installed && !downloadMap.has(facesModel.model_id),
   );
@@ -114,56 +117,67 @@
         ? facesDetectors.reduce((total, file) => total + file.size_bytes, 0)
         : 0;
   $: facesBytes = (facesMissing && facesModel ? facesModel.size_bytes : 0) + facesDetectorMissing;
-  $: rows = finishRows(mediaKind, features, storedIds, facesModel ? [FACES_STEP] : []).filter(
-    (row) => BUILT.includes(row.id),
-  );
+  $: rows = finishRows(
+    mediaKind,
+    features,
+    storedIds,
+    facesModel ? [FACES_STEP] : [],
+    undefined,
+    undefined,
+    $t,
+  ).filter((row) => BUILT.includes(row.id));
   $: textMaskOffered =
     mediaKind === 'image' &&
     features.includes(TEXT_MASK_FEATURE) &&
     features.includes(TEXT_DETECT_FEATURE);
-  $: tip = finishTip(
-    mediaKind,
-    rows.map((row) => row.id),
-    textMaskOffered,
-  );
+  $: tip = finishTip(mediaKind, $t);
 
-  function textButtonTitle(facts: MediaFacts, locked: boolean, why: string): string {
-    if (locked) return 'Available when the job finishes.';
+  function textButtonTitle(
+    facts: MediaFacts,
+    locked: boolean,
+    why: string,
+    tr: Translator,
+  ): string {
+    if (locked) return tr('modelPicker.availableWhenFinished');
     if (why) return why;
-    if (!facts.open) return 'Open a photo first.';
-    return textValueTitle(facts);
+    if (!facts.open) return tr('modelLibrary.tryOn.openPhotoFirst');
+    return textValueTitle(facts, tr);
   }
 
   function entryOf(row: FinishRow): StepStageSelection | undefined {
     return stages.find((selection) => selection.step === row.id);
   }
 
-  function reason(row: FinishRow): string {
-    return finishBlock(row, {
-      media: mediaKind,
-      preservingHdr,
-      enlarges,
-      hdrSource,
-      listed: features.includes(stepFeature(row.id)),
-      faceHeavy:
-        facesFit === 'too_heavy'
-          ? `Not available on ${facesNeed.where}: Faces needs ${facesNeed.need}.`
-          : '',
-    });
+  function reason(row: FinishRow, tr: Translator): string {
+    return finishBlock(
+      row,
+      {
+        media: mediaKind,
+        preservingHdr,
+        enlarges,
+        hdrSource,
+        listed: features.includes(stepFeature(row.id)),
+        faceHeavy:
+          facesFit === 'too_heavy'
+            ? tr('enhance.finish.faceHeavy', { where: facesNeed.where, need: facesNeed.need })
+            : '',
+      },
+      tr,
+    );
   }
 
   /** The row's `title`: why it is off, or what it does and, while it is missing, what it downloads. */
-  function titleOf(row: FinishRow, why: string, ticked: boolean): string {
+  function titleOf(row: FinishRow, why: string, ticked: boolean, tr: Translator): string {
     if (why) return why;
     if (row.id === FACES_STEP && ticked && facesBytes > 0) {
-      return `${row.title.replace(/\.$/, '')} · ${formatBytes(facesBytes)} download`;
+      return `${row.title.replace(/\.$/, '')} · ${tr('enhance.fix.downloadSize', { size: formatBytes(facesBytes) })}`;
     }
     return row.title;
   }
 
   /** The value button: the amount, and for Faces ` · 72 MB` while its files are still to download. */
-  function valueOf(row: FinishRow, entry: StepStageSelection | undefined): string {
-    const value = finishValue(row, entry);
+  function valueOf(row: FinishRow, entry: StepStageSelection | undefined, tr: Translator): string {
+    const value = finishValue(row, entry, tr);
     return row.id === FACES_STEP && facesBytes > 0
       ? `${value} · ${formatBytes(facesBytes)}`
       : value;
@@ -303,7 +317,7 @@
 {#if rows.length > 0}
   {#if !hideHead}
     <div class="panel-head finish-head" bind:this={headEl}>
-      <span class="panel-head-title" id="finish-label">{heading}</span>
+      <span class="panel-head-title" id="finish-label">{resolvedHeading}</span>
       <span class="finish-head-end">
         {#if hiddenCount > 0}
           <button
@@ -312,27 +326,31 @@
             aria-expanded={moreOpen}
             on:click={toggleMore}
           >
-            {moreOpen ? 'Fewer' : `More (${hiddenCount})`}
+            {moreOpen
+              ? $t('enhance.finish.fewer')
+              : $t('enhance.finish.moreCount', {
+                  count: formatNumber(hiddenCount, { useGrouping: false }),
+                })}
           </button>
         {/if}
-        <HelpTip label={heading} text={tip} />
+        <HelpTip label={resolvedHeading} text={tip} />
       </span>
     </div>
   {/if}
   {#if shown.length > 0}
-    <div class="fix-list" role="group" aria-label={heading} bind:this={listEl}>
+    <div class="fix-list" role="group" aria-label={resolvedHeading} bind:this={listEl}>
       {#each shown as row (row.id)}
         {@const ticked = isTicked(row, stages, mediaKind, preservingHdr)}
         {@const entry = entryOf(row)}
-        {@const why = reason(row)}
+        {@const why = reason(row, $t)}
         {@const rowDisabled = why !== '' && !ticked}
-        {@const value = valueOf(row, entry)}
+        {@const value = valueOf(row, entry, $t)}
         <div class="fix-item">
           <div
             class="fix-row"
             class:disabled={rowDisabled && !settingsLocked}
             data-step={row.id}
-            title={titleOf(row, why, ticked)}
+            title={titleOf(row, why, ticked, $t)}
           >
             <label class="fix-check" class:disabled={rowDisabled && !settingsLocked}>
               <input
@@ -344,7 +362,7 @@
               <span class="fix-name">{row.label}</span>
             </label>
             {#if row.tag}
-              <span class="fix-tag">{row.tag}</span>
+              <span class="fix-tag">{$t('common.labs')}</span>
             {/if}
             {#if row.tip || row.title}
               <HelpTip label={row.label} text={row.tip || row.title} />
@@ -355,18 +373,30 @@
                 class="fix-value"
                 data-paints={TEXT_STEP}
                 disabled={settingsLocked || why !== '' || !textFacts.open}
-                title={textButtonTitle(textFacts, settingsLocked, why)}
+                title={textButtonTitle(textFacts, settingsLocked, why, $t)}
                 on:click={paintText}
-                ><span class="fix-value-text"
-                  >{textFacts.open ? textValue(textFacts.marks) : 'Check…'}</span
-                ></button
               >
+                <span class="fix-value-text">
+                  {textFacts.open
+                    ? textValue(textFacts.marks, $t)
+                    : $t('enhance.finish.checkEllipsis')}
+                </span>
+              </button>
             {/if}
             {#if ticked && row.choice}
               {@const current = finishStrength(row.id, entry)}
+              {@const areaSuffix = areaPainted(row.id)
+                ? areaInverted(row.id)
+                  ? $t('enhance.fix.areaInvertedSuffix')
+                  : $t('enhance.fix.areaPaintedSuffix')
+                : ''}
               <Popover
-                label={`${row.label} options`}
-                triggerLabel={`${row.label} options, ${value}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+                label={$t('enhance.fix.optionsAria', { row: row.label })}
+                triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+                  row: row.label,
+                  value,
+                  area: areaSuffix,
+                })}
                 triggerClass="fix-value"
                 triggerTitle={value}
                 disabled={settingsLocked}
@@ -385,8 +415,10 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
                 </svelte:fragment>
                 <div class="fix-pop-head">{row.label}</div>
                 <div
@@ -405,13 +437,16 @@
                       data-autofocus={active ? '' : undefined}
                       title={option.title}
                       on:keydown={radioGroupKeydown}
-                      on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                      on:click={() => setStrength(row, Number(option.value))}
                     >
+                      {option.label}
+                    </button>
                   {/each}
                 </div>
                 {#if areasShown && takesArea(row.id)}
                   <StepArea
                     painted={areaPainted(row.id)}
+                    inverted={areaInverted(row.id)}
                     photoOpen={areas.open}
                     {paintClosed}
                     paint={() => {
@@ -429,16 +464,24 @@
                       on:click={() => {
                         close(true);
                         seeFixOnPhoto(row.id);
-                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                      }}
                     >
+                      {$t(
+                        mediaKind === 'video' ? 'enhance.fix.seeOnFrame' : 'enhance.fix.seeOnPhoto',
+                      )}
+                    </button>
                   </div>
                 {/if}
               </Popover>
             {/if}
             {#if ticked && row.id === FACES_STEP && row.amount}
               <Popover
-                label={`${row.label} options`}
-                triggerLabel={`${row.label} options, ${value}`}
+                label={$t('enhance.fix.optionsAria', { row: row.label })}
+                triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+                  row: row.label,
+                  value,
+                  area: '',
+                })}
                 triggerClass="fix-value"
                 triggerTitle={`${value}${facesModel ? ` · ${displayName(facesModel)}` : ''}`}
                 disabled={settingsLocked}
@@ -457,8 +500,10 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
                 </svelte:fragment>
                 <div class="fix-pop-head">{row.label}</div>
                 <AmountSlider
@@ -475,12 +520,15 @@
                   end={endFacesDraft}
                 />
                 <div class="fix-pop-model">
-                  <span>Model</span><strong>{facesModel ? displayName(facesModel) : ''}</strong>
+                  <span>{$t('benchmark.task.defaultModel')}</span><strong>
+                    {facesModel ? displayName(facesModel) : ''}
+                  </strong>
                 </div>
-                {#if facesModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
+                {#if facesModel?.support_tier === 'labs'}<p class="fix-pop-note">
+                    {$t('common.labs')}
+                  </p>{/if}
                 <p class="fix-pop-note">
-                  At 100 % you see everything the model does; lower it to keep more of the original.
-                  A restored face can look different from the person: check it at 100 %.
+                  {$t('enhance.finish.faces.note')}
                 </p>
                 {#if patchLink === 'photo'}
                   <div class="fix-pop-change">
@@ -490,8 +538,12 @@
                       on:click={() => {
                         close(true);
                         seeFixOnPhoto(row.id);
-                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                      }}
                     >
+                      {$t(
+                        mediaKind === 'video' ? 'enhance.fix.seeOnFrame' : 'enhance.fix.seeOnPhoto',
+                      )}
+                    </button>
                   </div>
                 {/if}
               </Popover>
@@ -499,9 +551,18 @@
             {#if ticked && row.amount && row.size}
               {@const grainValue = `${grainAmountShown}%`}
               {@const grainSummary = `${grainAmountShown}% · ${grainSizeLabel(grainSizeShown)}`}
+              {@const grainAreaSuffix = areaPainted(row.id)
+                ? areaInverted(row.id)
+                  ? $t('enhance.fix.areaInvertedSuffix')
+                  : $t('enhance.fix.areaPaintedSuffix')
+                : ''}
               <Popover
-                label={`${row.label} options`}
-                triggerLabel={`${row.label} options, ${grainSummary}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+                label={$t('enhance.fix.optionsAria', { row: row.label })}
+                triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+                  row: row.label,
+                  value: grainSummary,
+                  area: grainAreaSuffix,
+                })}
                 triggerClass="fix-value"
                 triggerTitle={grainSummary}
                 disabled={settingsLocked}
@@ -521,8 +582,10 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
                 </svelte:fragment>
                 <div class="fix-pop-head">{row.label}</div>
                 <AmountSlider
@@ -550,17 +613,18 @@
                   commit={(value) => setGrain({ size: value })}
                   end={endGrainDraft}
                 />
-                <label class="check-row" title="Grain in each colour channel instead of grey grain">
+                <label class="check-row" title={$t('enhance.finish.grain.colourTitle')}>
                   <input
                     type="checkbox"
                     checked={grainColour(grainEntry)}
                     on:change={(event) => setGrain({ colour: event.currentTarget.checked })}
                   />
-                  Colour
+                  {$t('benchmark.role.colour')}
                 </label>
                 {#if areasShown && takesArea(row.id)}
                   <StepArea
                     painted={areaPainted(row.id)}
+                    inverted={areaInverted(row.id)}
                     photoOpen={areas.open}
                     {paintClosed}
                     paint={() => {
@@ -578,8 +642,12 @@
                       on:click={() => {
                         close(true);
                         seeFixOnPhoto(row.id);
-                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                      }}
                     >
+                      {$t(
+                        mediaKind === 'video' ? 'enhance.fix.seeOnFrame' : 'enhance.fix.seeOnPhoto',
+                      )}
+                    </button>
                   </div>
                 {/if}
               </Popover>

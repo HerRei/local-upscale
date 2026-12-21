@@ -104,4 +104,51 @@ describe('appearance', () => {
     );
     expect(forcedColors.removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
   });
+
+  it('legible sets data-font on the root, plex removes it', () => {
+    const media = mockQuery(false);
+    const theme = createThemeController(media);
+    theme.apply({
+      appearance: 'dark',
+      colour_blind_palette: false,
+      interface_font: 'legible',
+    });
+    expect(document.documentElement.dataset.font).toBe('legible');
+
+    theme.apply({
+      appearance: 'dark',
+      colour_blind_palette: false,
+      interface_font: 'plex',
+    });
+    expect(document.documentElement.dataset.font).toBeUndefined();
+    expect(document.documentElement.hasAttribute('data-font')).toBe(false);
+    theme.dispose();
+  });
+
+  it('applies black appearance with dark polarity and 150% interface scale', () => {
+    const media = mockQuery(false);
+    const native = vi.fn();
+    const theme = createThemeController(media, native);
+    theme.apply({
+      appearance: 'black',
+      colour_blind_palette: false,
+      interface_scale: 150,
+    });
+    expect(document.documentElement.dataset).toMatchObject({
+      theme: 'black',
+      polarity: 'dark',
+      palette: 'default',
+    });
+    expect(document.documentElement.style.colorScheme).toBe('dark');
+    expect(document.documentElement.style.getPropertyValue('--ui-scale')).toBe('1.5');
+    expect(native).toHaveBeenLastCalledWith('dark');
+
+    theme.apply({
+      appearance: 'dark',
+      colour_blind_palette: false,
+      interface_scale: 100,
+    });
+    expect(document.documentElement.style.getPropertyValue('--ui-scale')).toBe('1');
+    theme.dispose();
+  });
 });

@@ -12,6 +12,8 @@
 # // See the License for the specific language governing permissions and
 # // limitations under the License.
 
+import os
+
 import torch
 import torch.nn.functional as F
 
@@ -23,17 +25,76 @@ from ...optimization.compatibility import (
 
 from torch import nn
 
+# Cache CPU split metadata and optionally batch equal-length attention windows.
+# Keep batched dispatch opt-in until benchmarked with the target CUDA kernels.
+FAST_BATCHED_VARLEN_SDPA = os.getenv("LSR_SEEDVR2_BATCHED_SDPA") == "1"
+
+
+def _get_varlen_plan(cu_seqlens: torch.Tensor):
+    plan = getattr(cu_seqlens, "_localsr_varlen_plan", None)
+    if plan is not None:
+        return plan
+    seqlens_cpu = cu_seqlens.long().cpu().tolist()
+    lengths = [seqlens_cpu[i + 1] - seqlens_cpu[i] for i in range(len(seqlens_cpu) - 1)]
+    uniform = len(lengths) > 0 and all(length == lengths[0] for length in lengths)
+    groups: dict[int, list[int]] = {}
+    for idx, length in enumerate(lengths):
+        groups.setdefault(length, []).append(idx)
+    plan = (lengths, uniform, list(groups.items()))
+    try:
+        cu_seqlens._localsr_varlen_plan = plan
+    except (AttributeError, RuntimeError):
+        pass
+    return plan
+
 
 def pytorch_varlen_attention(q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q=None, max_seqlen_k=None, dropout_p=0.0, softmax_scale=None, causal=False, deterministic=False):
     """
     A PyTorch-based implementation of variable-length attention to replace flash_attn_varlen_func.
-    It processes each sequence in the batch individually.
-    
-    NOTE: max_seqlen_q and max_seqlen_k are accepted for API compatibility but not used.
-    PyTorch's scaled_dot_product_attention automatically handles variable sequence lengths.
-    
-    COMPILE OPTIMIZATION: Uses torch.tensor_split to avoid .item() graph breaks
+    It processes each sequence in the batch individually, or batches equal-length
+    windows together when FAST_BATCHED_VARLEN_SDPA is enabled.
     """
+    eff_dropout = dropout_p if not deterministic else 0.0
+    if FAST_BATCHED_VARLEN_SDPA and cu_seqlens_q is cu_seqlens_k and not torch.compiler.is_compiling():
+        lengths, uniform, grouped = _get_varlen_plan(cu_seqlens_q)
+        if uniform and len(lengths) > 0:
+            n_win = len(lengths)
+            seq_len = lengths[0]
+            _, heads, head_dim = q.shape
+            qb = q.view(n_win, seq_len, heads, head_dim).permute(0, 2, 1, 3)
+            kb = k.view(n_win, seq_len, heads, head_dim).permute(0, 2, 1, 3)
+            vb = v.view(n_win, seq_len, heads, head_dim).permute(0, 2, 1, 3)
+            out = F.scaled_dot_product_attention(
+                qb, kb, vb, dropout_p=eff_dropout, is_causal=causal, scale=softmax_scale
+            )
+            return out.permute(0, 2, 1, 3).reshape(n_win * seq_len, heads, head_dim)
+        q_splits = torch.split(q, lengths, dim=0)
+        k_splits = torch.split(k, lengths, dim=0)
+        v_splits = torch.split(v, lengths, dim=0)
+        outputs = [None] * len(lengths)
+        for _length, idxs in grouped:
+            if len(idxs) == 1:
+                i = idxs[0]
+                oi = F.scaled_dot_product_attention(
+                    q_splits[i].permute(1, 0, 2).unsqueeze(0),
+                    k_splits[i].permute(1, 0, 2).unsqueeze(0),
+                    v_splits[i].permute(1, 0, 2).unsqueeze(0),
+                    dropout_p=eff_dropout,
+                    is_causal=causal,
+                    scale=softmax_scale,
+                )
+                outputs[i] = oi.squeeze(0).permute(1, 0, 2)
+            else:
+                qb = torch.stack([q_splits[i] for i in idxs], dim=0).permute(0, 2, 1, 3)
+                kb = torch.stack([k_splits[i] for i in idxs], dim=0).permute(0, 2, 1, 3)
+                vb = torch.stack([v_splits[i] for i in idxs], dim=0).permute(0, 2, 1, 3)
+                ob = F.scaled_dot_product_attention(
+                    qb, kb, vb, dropout_p=eff_dropout, is_causal=causal, scale=softmax_scale
+                ).permute(0, 2, 1, 3)
+                for local_i, orig_i in enumerate(idxs):
+                    outputs[orig_i] = ob[local_i]
+        return torch.cat(outputs, dim=0)
+
     # Split q, k, v using cumulative sequence lengths
     # NOTE: torch.tensor_split requires int64 dtype and CPU device (PyTorch requirements)
     q_splits = list(torch.tensor_split(q, cu_seqlens_q[1:-1].long().cpu(), dim=0))
@@ -52,8 +113,9 @@ def pytorch_varlen_attention(q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q=N
         # Use PyTorch's built-in scaled dot-product attention.
         output_i = F.scaled_dot_product_attention(
             q_i, k_i, v_i, 
-            dropout_p=dropout_p if not deterministic else 0.0,
-            is_causal=causal
+            dropout_p=eff_dropout,
+            is_causal=causal,
+            scale=softmax_scale,
         )
 
         # Reshape the output back to the original format (seq_len, heads, head_dim)

@@ -1,0 +1,13 @@
+# Optional ONNX Runtime + TensorRT pass dependencies for scripts/cuda_kit.
+# Install in a dedicated notebook pass (never added to LocalSR's app lockfiles).
+#
+# - --extra-index-url https://pypi.nvidia.com provides real tensorrt-cu13-libs wheels
+#   so PyPI's wheel_stub placeholder does not fail resolution or build.
+# - Use the ONNX 1.18 export stack for the optional pass. LocalSR locks NumPy 1.x
+#   on Python 3.11 and NumPy 2.x on Python 3.13.
+# - tensorrt-cu13==10.16.1.11 pins TensorRT 10.x (libnvinfer.so.10) required by
+#   onnxruntime-gpu 1.32; tensorrt-cu13==11.x ships libnvinfer.so.11 and breaks TRT EP.
+--extra-index-url https://pypi.nvidia.com
+onnx==1.18.0
+onnxruntime-gpu>=1.22,<=1.32.99
+tensorrt-cu13==10.16.1.11

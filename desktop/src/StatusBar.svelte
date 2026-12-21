@@ -3,10 +3,23 @@
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
+  import { formatActionErrorLine, type ActionError } from './lib/actionError';
+  import { outputFallbackText } from './lib/backendText';
   import { formatBytes } from './lib/format';
+  import { formatNumber, t } from './lib/i18n';
+  import { resultActionLabels, trashName } from './lib/outputFormats';
+  import { plainError } from './lib/plainError';
   import { fileManagerName, systemPlatform } from './lib/platform';
-  import type { StatusBarActions, StatusBarView } from './lib/statusBar';
+  import {
+    footPreviewButtonFor,
+    sectionActionFor,
+    squareMenuItemFor,
+    type StatusBarActions,
+    type StatusBarView,
+  } from './lib/statusBar';
+  import { isCouldNotFinishTitle, isReadyTitle, translateRuntimeTitle } from './lib/statusText';
   import { timeText } from './lib/timeText';
+  import { trashErrorMessage, type TrashErrorState } from './lib/trashOutputs';
 
   export let view: StatusBarView;
   export let actions: StatusBarActions;
@@ -15,12 +28,31 @@
   export let previewMenuOpen: boolean;
 
   $: actionVerb =
-    view.settings.task === 'denoise' || view.startVerb === 'restore'
+    view.settings.task === 'denoise' ||
+    view.startVerb === 'restore' ||
+    view.startVerb === $t('startReasons.verbRestore')
       ? 'restore'
       : view.settings.task === 'edit'
         ? 'edit'
         : 'upscale';
-  $: actionVerbTitle = actionVerb.charAt(0).toUpperCase() + actionVerb.slice(1);
+  $: actionVerbTitle =
+    actionVerb === 'restore'
+      ? $t('statusBar.action.restore')
+      : actionVerb === 'edit'
+        ? $t('statusBar.action.edit')
+        : $t('statusBar.action.upscale');
+  $: actionThisOne =
+    actionVerb === 'restore'
+      ? $t('statusBar.action.restoreThisOne')
+      : actionVerb === 'edit'
+        ? $t('statusBar.action.editThisOne')
+        : $t('statusBar.action.upscaleThisOne');
+  $: downloadThenAction =
+    actionVerb === 'restore'
+      ? $t('statusBar.action.downloadThenRestore', { size: formatBytes(view.downloads.bytes) })
+      : actionVerb === 'edit'
+        ? $t('statusBar.action.downloadThenEdit', { size: formatBytes(view.downloads.bytes) })
+        : $t('statusBar.action.downloadThenUpscale', { size: formatBytes(view.downloads.bytes) });
   $: askEllipsis = view.settings.output_location === 'ask' ? '…' : '';
 
   $: isRunning = Boolean(
@@ -31,6 +63,10 @@
     view.optimisticRun ? view.optimisticRunCount : 0,
   );
   $: hasPreview = Boolean(view.squareOffered || view.sectionOffer || view.anyPreviewOn);
+  $: sectionAction = sectionActionFor(view.sectionState, $t);
+  $: sectionRunning = view.sectionOn && view.sectionState.kind === 'running';
+  $: footPreview = footPreviewButtonFor(view, $t);
+  $: squareMenuItem = squareMenuItemFor(view, $t);
 
   let pressedButton: string | null = null;
   function pressStart(id: string): void {
@@ -40,41 +76,59 @@
     pressedButton = null;
   }
 
+  $: showingQueueSummary = Boolean(
+    view.queueEndSummary &&
+    !view.booting &&
+    !view.startingEngine &&
+    !view.savingShown &&
+    !view.runtime.active_job_id &&
+    !view.optimisticRun &&
+    !view.downloadStatus &&
+    !(!view.preparing && view.downloadFailureLine),
+  );
+
   // Line 1: single-line state summary; while running, route note and hardware hint live in its title (D78).
   $: line1Text = view.booting
     ? ''
     : view.startingEngine
-      ? 'Starting engine…'
+      ? $t('statusBar.startingEngine')
       : view.savingShown
-        ? 'Saving…'
+        ? $t('common.savingEllipsis')
         : view.cancelling && view.runtime.active_job_id
-          ? 'Stopping…'
+          ? $t('statusBar.stopping')
           : view.runtime.active_job_id || view.optimisticRun
             ? [
                 view.activeStepTitle ||
-                  (view.runtime.active_job_id ? view.runtime.status_title : 'Processing'),
+                  (view.runtime.active_job_id
+                    ? translateRuntimeTitle(view.runtime.status_title, $t)
+                    : $t('statusBar.processing')),
                 view.showProgressNumbers && !view.saving && view.runtime.progress > 0
-                  ? `${Math.round(view.runtime.progress)}%`
+                  ? formatNumber(view.runtime.progress / 100, {
+                      style: 'percent',
+                      maximumFractionDigits: 0,
+                    })
                   : '',
-                view.queuedCount ? `${view.queuedCount} waiting` : '',
+                view.queuedCount ? $t('statusBar.queuedWaiting', { count: view.queuedCount }) : '',
                 view.showProgressNumbers && !view.saving && view.queueEta && view.shownEta.queue
-                  ? `about ${view.shownEta.queue} left`
+                  ? $t('statusBar.eta.aboutLeft', { time: view.shownEta.queue })
                   : '',
               ]
                 .filter(Boolean)
                 .join(' · ')
             : view.downloadStatus
-              ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`}`
+              ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? $t('common.resumingEllipsis') : `${Math.round(view.downloadStatus.percent)}%`}`
               : !view.preparing && view.downloadFailureLine
                 ? view.downloadFailureLine.title
-                : view.effectiveStatusTitle;
+                : showingQueueSummary
+                  ? (view.queueEndSummary ?? '')
+                  : view.effectiveStatusTitle;
 
   $: runningRouteTitle = view.runtime.active_job_id
     ? [
         line1Text,
         view.hardwareNote || (view.runtime.hardware_note ? view.runningStatusDetail : ''),
         view.hardwareHint?.text ?? '',
-        view.nextQueueEstimate ? timeText(view.nextQueueEstimate, { form: 'line' }).title : '',
+        view.nextQueueEstimate ? timeText(view.nextQueueEstimate, { form: 'line' }, $t).title : '',
       ]
         .filter(Boolean)
         .join(' · ')
@@ -85,39 +139,132 @@
     text: string;
     title?: string;
     role?: 'status' | 'alert';
+    isError?: boolean;
     action?: { label: string; title?: string; onClick: () => void };
   };
 
+  function actionErrorLine2(err: ActionError): Line2 {
+    const text = formatActionErrorLine(err);
+    const hasDetails = Boolean(err.details || err.context);
+    return {
+      text,
+      title: text,
+      role: 'alert',
+      isError: true,
+      action:
+        hasDetails && actions.showActionErrorDetails
+          ? {
+              label: $t('common.details'),
+              onClick: () => actions.showActionErrorDetails?.(),
+            }
+          : undefined,
+    };
+  }
+
+  function trashErrorLine2(err: TrashErrorState): Line2 {
+    const platform = systemPlatform();
+    const trash = view.trashName ?? trashName(platform, $t);
+    const text = trashErrorMessage(err, trash, $t);
+    if (err.kind === 'no_trash') {
+      return {
+        text,
+        title: text,
+        role: 'alert',
+        isError: true,
+        action: {
+          label: resultActionLabels(err.path, fileManagerName(platform), $t).reveal,
+          onClick: () => void actions.revealTrashError?.(),
+        },
+      };
+    }
+    if (err.kind === 'in_use') {
+      return {
+        text,
+        title: text,
+        role: 'alert',
+        isError: true,
+        action: {
+          label: $t('common.tryAgain'),
+          onClick: () => void actions.retryTrashError?.(),
+        },
+      };
+    }
+    return {
+      text,
+      title: text,
+      role: 'alert',
+      isError: true,
+      action: {
+        label: $t('common.details'),
+        onClick: () => actions.showTrashErrorDetails?.(),
+      },
+    };
+  }
+
   $: line2 = ((): Line2 => {
     if (view.booting || view.startingEngine) return { text: '' };
+    if (view.actionError) {
+      return actionErrorLine2(view.actionError);
+    }
     if (view.livePreviewWarning) {
-      const text = `Preview warning: ${view.livePreviewWarning} Processing continues normally.`;
+      const text = $t('statusBar.previewWarning', { warning: view.livePreviewWarning });
       return { text, title: text, role: 'status' };
     }
     if (view.runtime.active_job_id) {
+      if (view.trashError?.source === 'statusbar') {
+        return trashErrorLine2(view.trashError);
+      }
+      if (view.trashNote) {
+        return { text: view.trashNote, title: view.trashNote, role: 'status' };
+      }
       if (view.savedCopyNote) {
-        const text = `Saved a copy as ${view.savedCopyNote}`;
+        const text = $t('statusBar.savedCopy', { name: view.savedCopyNote });
         return {
           text,
           title: text,
           role: 'status',
           action: {
-            label: 'Show',
-            title: `Show it in ${fileManagerName(systemPlatform())}`,
+            label: $t('outputs.row.showPrefix'),
+            title: $t('statusBar.action.showSavedCopyTitle', {
+              fileManager: fileManagerName(systemPlatform()),
+            }),
             onClick: () => void actions.revealSavedCopy(),
           },
         };
+      }
+      if (view.skippedStartNote) {
+        return { text: view.skippedStartNote, title: view.skippedStartNote, role: 'status' };
       }
       if (view.addNote) return { text: view.addNote, title: view.addNote, role: 'status' };
       if (view.resumedQueueNote) {
         return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
       }
+      const dlTemplateKey = view.downloadStatus?.preparingOnly
+        ? 'download.summary.preparingOne'
+        : 'download.summary.downloadingOne';
+      const dlParts = $t(dlTemplateKey, { model: '\u0000' }).split('\u0000');
+      const dlPrefix = dlParts[0] ?? '';
+      const dlSuffix = dlParts[1] ?? '';
+      const dlModelName = (title: string): string => {
+        if (dlPrefix && title.startsWith(dlPrefix) && (!dlSuffix || title.endsWith(dlSuffix))) {
+          return title.slice(dlPrefix.length, dlSuffix ? -dlSuffix.length : undefined);
+        }
+        return title.startsWith('Downloading ') ? title.slice('Downloading '.length) : title;
+      };
       const alsoDl = view.downloadStatus
         ? `${
-            view.downloadStatus.count === 1
-              ? `Also downloading ${view.downloadStatus.title.slice('Downloading '.length)}`
-              : `Also downloading ${view.downloadStatus.count} models`
-          } · ${view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`}`
+            view.downloadStatus.preparingOnly
+              ? view.downloadStatus.count === 1
+                ? $t('download.summary.alsoPreparingModel', {
+                    model: dlModelName(view.downloadStatus.title),
+                  })
+                : $t('download.summary.alsoPreparingMany', { count: view.downloadStatus.count })
+              : view.downloadStatus.count === 1
+                ? $t('download.summary.alsoDownloadingModel', {
+                    model: dlModelName(view.downloadStatus.title),
+                  })
+                : $t('download.summary.alsoDownloadingMany', { count: view.downloadStatus.count })
+          } · ${view.downloadStatus.resuming ? $t('common.resumingEllipsis') : `${Math.round(view.downloadStatus.percent)}%`}`
         : '';
       const base =
         view.activityDetail ||
@@ -131,15 +278,29 @@
         !view.cancelling &&
         view.shownEta.current &&
         !base.includes('ETA')
-          ? `about ${view.shownEta.current} left`
+          ? $t('statusBar.eta.aboutLeft', { time: view.shownEta.current })
           : '';
-      const text = [base, currentEta, alsoDl, view.settings.low_priority ? 'Low priority' : '']
+      const text = [
+        base,
+        currentEta,
+        alsoDl,
+        view.settings.low_priority ? $t('statusBar.lowPriority') : '',
+      ]
         .filter(Boolean)
         .join(' · ');
       const titleParts = [
         base,
         view.showProgressNumbers && view.queueEta && !view.saving && !view.cancelling
-          ? `Current item: ${view.shownEta.current === null ? 'measuring…' : `≈ ${view.shownEta.current}`} · Whole queue: ${view.shownEta.queue === null ? `measuring ${view.queueEta.unknownItems} item${view.queueEta.unknownItems === 1 ? '' : 's'}…` : `≈ ${view.shownEta.queue}`}`
+          ? $t('statusBar.eta.tooltip', {
+              current:
+                view.shownEta.current === null
+                  ? $t('statusBar.eta.measuringEllipsis')
+                  : `≈ ${view.shownEta.current}`,
+              queue:
+                view.shownEta.queue === null
+                  ? $t('statusBar.measuringUnknown', { count: view.queueEta.unknownItems })
+                  : `≈ ${view.shownEta.queue}`,
+            })
           : '',
         alsoDl,
         view.downloadStatus?.detail ?? '',
@@ -165,32 +326,46 @@
         role: 'alert',
         action: !view.downloadFailureLine.inPlan
           ? {
-              label: 'Open library',
+              label: $t('statusBar.action.openLibrary'),
               onClick: () => actions.openDownloadLibrary(view.downloadFailureLine!.modelId),
             }
           : undefined,
       };
     }
+    if (view.trashError?.source === 'statusbar') {
+      return trashErrorLine2(view.trashError);
+    }
+    if (view.trashNote) {
+      return { text: view.trashNote, title: view.trashNote, role: 'status' };
+    }
     if (view.savedCopyNote) {
-      const text = `Saved a copy as ${view.savedCopyNote}`;
+      const text = $t('statusBar.savedCopy', { name: view.savedCopyNote });
       return {
         text,
         title: text,
         role: 'status',
         action: {
-          label: 'Show',
-          title: `Show it in ${fileManagerName(systemPlatform())}`,
+          label: $t('outputs.row.showPrefix'),
+          title: $t('statusBar.action.showSavedCopyTitle', {
+            fileManager: fileManagerName(systemPlatform()),
+          }),
           onClick: () => void actions.revealSavedCopy(),
         },
       };
     }
+    if (view.skippedStartNote) {
+      return { text: view.skippedStartNote, title: view.skippedStartNote, role: 'status' };
+    }
     if (view.addNote) return { text: view.addNote, title: view.addNote, role: 'status' };
+    if (view.panelNote) return { text: view.panelNote, title: view.panelNote, role: 'status' };
     if (view.resumedQueueNote)
       return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
     if (view.folderScanNote)
       return { text: view.folderScanNote, title: view.folderScanNote, role: 'status' };
-    const fallbackNote = view.runtime.output_fallbacks?.[0]?.message ?? '';
+    const fallback = view.runtime.output_fallbacks?.[0];
+    const fallbackNote = fallback ? outputFallbackText(fallback, $t) : '';
     if (fallbackNote) return { text: fallbackNote, title: fallbackNote, role: 'status' };
+    if (showingQueueSummary) return { text: '' };
     if (view.downloadedNote)
       return { text: view.downloadedNote, title: view.downloadedNote, role: 'status' };
     if (view.visibleStoppedNote)
@@ -199,7 +374,7 @@
       view.selectedMedia &&
       (view.selectedMedia.probe_status === 'failed' || view.selectedMedia.error),
     );
-    if (view.allBlockedNote && view.effectiveStatusTitle === 'Ready') {
+    if (view.allBlockedNote && isReadyTitle(view.effectiveStatusTitle, $t)) {
       const text = [view.allBlockedNote, !selectedUnreadable ? view.skippedUnreadableNote : '']
         .filter(Boolean)
         .join(' · ');
@@ -207,7 +382,10 @@
       return { text, title, role: 'status' };
     }
     if (view.hardwareNote) {
-      const text = [view.hardwareNote, view.settings.low_priority ? 'Low priority' : '']
+      const text = [
+        view.hardwareNote,
+        view.settings.low_priority ? $t('statusBar.lowPriority') : '',
+      ]
         .filter(Boolean)
         .join(' · ');
       return { text, title: text };
@@ -217,48 +395,73 @@
         text: view.hardwareHint.text,
         title: view.hardwareHint.text,
         action: view.hardwareHint.downloads
-          ? { label: 'Download page', onClick: () => void actions.openDownloadPage() }
+          ? {
+              label: $t('statusBar.action.downloadPage'),
+              onClick: () => void actions.openDownloadPage(),
+            }
           : undefined,
       };
     }
-    const base = view.idleSummary || view.effectiveStatusDetail;
+    const isFailureLine = Boolean(
+      view.runtime.engine_retry ||
+      view.runtime.worker === 'failed' ||
+      isCouldNotFinishTitle(view.effectiveStatusTitle, $t),
+    );
+    const rawBase = view.idleSummary || view.effectiveStatusDetail;
+    const base = isFailureLine && rawBase ? plainError(rawBase, '', $t).message : rawBase;
     const includeSkipped = Boolean(
-      view.skippedUnreadableNote && view.effectiveStatusTitle === 'Ready' && !selectedUnreadable,
+      view.skippedUnreadableNote &&
+      isReadyTitle(view.effectiveStatusTitle, $t) &&
+      !selectedUnreadable,
     );
     const text = [
       base,
       includeSkipped ? view.skippedUnreadableNote : '',
-      view.settings.low_priority ? 'Low priority' : '',
+      view.settings.low_priority ? $t('statusBar.lowPriority') : '',
     ]
       .filter(Boolean)
       .join(' · ');
     const fullTitle = [
       base,
       view.skippedUnreadableNote,
-      view.settings.low_priority ? 'Low priority' : '',
+      view.settings.low_priority ? $t('statusBar.lowPriority') : '',
     ]
       .filter(Boolean)
       .join(' · ');
-    return { text, title: fullTitle || undefined };
+    return {
+      text,
+      title: fullTitle || undefined,
+      role: isFailureLine && text ? 'alert' : undefined,
+    };
   })();
 
   // Bar action budget (B-6 / D71 / FINAL U25): at most 1 primary + 3 labelled default/danger + 1 More.
-  // While a result is shown, Save as…, Use as input, and Preview move into More.
+  // While a result is shown, Save as…, Use as input, and the preview toggle move into More.
   // If extra controls (running, Edit rest, download cancel, engine retry) would push non-primary
   // buttons over 3, secondary items overflow cleanly into More.
-  $: nonPrimaryBeforeResult = isRunning
-    ? (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
-    : view.preparing
-      ? 1
-      : (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
-        (hasPreview && !view.resultActionsVisible ? 1 : 0);
+  $: nonPrimaryBeforeResult = sectionRunning
+    ? 1
+    : isRunning && !view.sectionOn
+      ? (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
+      : view.preparing
+        ? 1 + (view.sectionOn ? 1 : 0)
+        : (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
+          (view.sectionOn || (hasPreview && !view.resultActionsVisible) ? 1 : 0);
 
   $: showEngineRetryDirect = Boolean(view.runtime.engine_retry && nonPrimaryBeforeResult < 3);
   $: usedAfterRetry = nonPrimaryBeforeResult + (showEngineRetryDirect ? 1 : 0);
 
-  $: showDownloadCancelDirect = Boolean(
-    !isRunning && !view.preparing && view.downloadStatus && usedAfterRetry < 3,
-  );
+  $: cancellableDownloadCount = view.activeDownloads.filter(
+    (item) => item.phase !== 'preparing',
+  ).length;
+  $: canCancelDownloads =
+    !isRunning &&
+    !view.preparing &&
+    Boolean(view.downloadStatus) &&
+    !view.downloadStatus?.preparingOnly &&
+    cancellableDownloadCount > 0;
+
+  $: showDownloadCancelDirect = Boolean(canCancelDownloads && usedAfterRetry < 3);
   $: usedAfterDl = usedAfterRetry + (showDownloadCancelDirect ? 1 : 0);
 
   $: showRevealDirect = Boolean(view.resultActionsVisible && usedAfterDl < 3);
@@ -271,9 +474,9 @@
     if (view.runtime.engine_retry && !showEngineRetryDirect) {
       items.push({
         id: 'retry-engine',
-        label: 'Try again',
+        label: $t('common.tryAgain'),
         disabled: view.retryingEngine,
-        title: 'Start the inference engine again',
+        title: $t('statusBar.retryEngineTitle'),
         onSelect: () => void actions.retryEngine(),
       });
     }
@@ -282,7 +485,7 @@
         items.push({
           id: 'reveal',
           label: view.resultActions.reveal,
-          title: `Show ${view.selectedOutputName} in its folder`,
+          title: $t('statusBar.action.showInFolderTitle', { name: view.selectedOutputName }),
           onSelect: () => void actions.revealResult(),
         });
       }
@@ -290,39 +493,39 @@
         items.push({
           id: 'open',
           label: view.resultActions.open,
-          title: `Open ${view.selectedOutputName}`,
+          title: $t('statusBar.action.openTitle', { name: view.selectedOutputName }),
           onSelect: () => void actions.openResult(),
         });
       }
       if (view.canSaveResultAs) {
         items.push({
           id: 'save-as',
-          label: view.savingResultCopy ? 'Saving…' : 'Save as…',
+          label: view.savingResultCopy ? $t('common.savingEllipsis') : $t('statusBar.saveAs'),
           disabled: view.savingResultCopy,
           busy: view.savingResultCopy,
-          title: `Save a copy of ${view.selectedOutputName} under another name or in another folder`,
+          title: $t('statusBar.action.saveAsTitle', { name: view.selectedOutputName }),
           onSelect: () => void actions.saveResultAs(),
         });
       }
       items.push({
         id: 'use-as-input',
-        label: 'Use as input',
-        title: 'Add this result to Inputs so it can be processed again',
+        label: $t('statusBar.useAsInput'),
+        title: $t('statusBar.useAsInputTitle'),
         onSelect: () => void actions.useResultAsInput(),
       });
-      if (!isRunning && !view.preparing && hasPreview) {
+      if (!view.sectionOn && !isRunning && !view.preparing && hasPreview) {
         if (view.bothPreviewsOffered && !view.anyPreviewOn) {
           items.push({
             id: 'preview-square',
-            label: 'Square on this frame',
+            label: squareMenuItem.label,
             shortcut: 'P',
-            disabled: view.squareDisabled,
-            title: view.squareDisabledReason || undefined,
+            disabled: squareMenuItem.disabled,
+            title: squareMenuItem.title,
             onSelect: () => void actions.openSquarePreview(),
           });
           items.push({
             id: 'preview-section',
-            label: 'A few seconds of video',
+            label: $t('statusBar.previewSection'),
             shortcut: '⇧P',
             disabled: view.sectionDisabled,
             title: view.sectionDisabledReason || undefined,
@@ -331,49 +534,78 @@
         } else {
           items.push({
             id: 'preview-toggle',
-            label: view.anyPreviewOn ? 'Preview on' : 'Preview',
+            label: footPreview.label,
             shortcut: 'P',
-            disabled: view.footPreviewDisabled,
-            title: view.footPreviewTitle || undefined,
+            disabled: footPreview.disabled,
+            title: footPreview.title || undefined,
             onSelect: () => void actions.clickFootPreview(),
           });
         }
       }
     }
-    if (!isRunning && !view.preparing && view.downloadStatus && !showDownloadCancelDirect) {
+    if (canCancelDownloads && !showDownloadCancelDirect) {
       items.push({
         id: 'cancel-download',
         label: view.cancellingDownloads
-          ? 'Cancelling…'
-          : view.activeDownloads.length > 1
-            ? 'Cancel downloads'
-            : 'Cancel download',
-        title:
-          'Stops the download. What is already downloaded is kept, and the next download continues from there.',
+          ? $t('statusBar.action.cancelling')
+          : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount }),
+        title: $t('statusBar.action.cancelDownloadTitle'),
         onSelect: () => void actions.cancelAllDownloads(),
+      });
+    }
+    if (view.resultActionsVisible && view.canTrashResult) {
+      const trash = view.trashName ?? trashName(systemPlatform(), $t);
+      items.push({
+        id: 'trash-result',
+        label: $t('statusBar.action.moveToTrash', { trash }),
+        danger: true,
+        separatorBefore: true,
+        disabled: Boolean(view.trashResultDisabledReason) || Boolean(view.trashingResult),
+        title:
+          view.trashResultDisabledReason ||
+          $t('outputs.row.moveToTrash', { name: view.selectedOutputName, trash }),
+        onSelect: () => void actions.trashResult?.(),
       });
     }
     return items;
   })();
 </script>
 
-<footer class="status-bar">
+<div
+  class="status-bar"
+  data-section-open={view.sectionOn ? 'true' : undefined}
+  role="region"
+  aria-label={$t('shell.actions.paneAria')}
+>
   <div class="status-copy">
-    <i
-      class:working={Boolean(view.runtime.active_job_id && view.showJobProgress) ||
-        view.startingEngine}
-    ></i>
+    {#if showingQueueSummary}
+      <b class="status-check" aria-hidden="true"><Icon name="check" size={12} /></b>
+    {:else}
+      <i
+        class:working={Boolean(view.runtime.active_job_id && view.showJobProgress) ||
+          view.startingEngine}
+      ></i>
+    {/if}
     <div>
       <strong title={runningRouteTitle || undefined}>{line1Text}</strong>
-      <div class="status-line-2">
-        <span class="status-detail" role={line2.role} title={line2.title}
-          >{line2.text}{#if line2.action}{' '}<button
-              class="link-button"
-              type="button"
-              title={line2.action.title}
-              on:click={line2.action.onClick}>{line2.action.label}</button
-            >{/if}</span
+      <div class="status-line-2" role={line2.action ? line2.role : undefined}>
+        {#if line2.isError}<span class="status-alert-icon" aria-hidden="true">
+            <Icon name="alert" size={12} />
+          </span>{/if}<span
+          class="status-detail"
+          class:is-error={line2.isError}
+          role={line2.action ? undefined : line2.role}
+          title={line2.title}
         >
+          {line2.text}
+        </span>{#if line2.action}<button
+            class="link-button status-detail-action"
+            type="button"
+            title={line2.action.title}
+            on:click={line2.action.onClick}
+          >
+            {line2.action.label}
+          </button>{/if}
       </div>
     </div>
   </div>
@@ -381,15 +613,17 @@
       class="progress"
       edge="top"
       sheen
-      label="Job progress"
+      label={$t('statusBar.jobProgressAria')}
       value={view.runtime.progress / 100}
     />{:else if view.downloadStatus}<Progress
       class="progress"
       edge="top"
-      label="Download progress"
+      label={$t('statusBar.downloadProgressAria')}
       value={view.downloadStatus.percent / 100}
       valueText={[
-        view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`,
+        view.downloadStatus.resuming
+          ? $t('common.resumingEllipsis')
+          : `${Math.round(view.downloadStatus.percent)}%`,
         view.downloadStatus.detail.replace(/ · /g, ', '),
       ]
         .filter(Boolean)
@@ -400,65 +634,149 @@
         type="button"
         class="button"
         disabled={view.retryingEngine}
-        title="Start the inference engine again"
-        on:click={() => void actions.retryEngine()}>Try again</button
-      >{/if}
+        title={$t('statusBar.retryEngineTitle')}
+        on:click={() => void actions.retryEngine()}
+      >
+        {$t('common.tryAgain')}
+      </button>{/if}
     {#if view.resultOpenerError}
       <OpenerFeedback error={view.resultOpenerError} kind="file" />
     {:else}
       {#if showRevealDirect}<button
           type="button"
           class="button"
-          title={`Show ${view.selectedOutputName} in its folder`}
-          on:click={actions.revealResult}>{view.resultActions.reveal}</button
-        >{/if}
+          title={$t('statusBar.action.showInFolderTitle', { name: view.selectedOutputName })}
+          on:click={actions.revealResult}
+        >
+          {view.resultActions.reveal}
+        </button>{/if}
       {#if showOpenDirect}<button
           type="button"
           class="button"
-          title={`Open ${view.selectedOutputName}`}
-          on:click={actions.openResult}>{view.resultActions.open}</button
-        >{/if}
+          title={$t('statusBar.action.openTitle', { name: view.selectedOutputName })}
+          on:click={actions.openResult}
+        >
+          {view.resultActions.open}
+        </button>{/if}
     {/if}
     {#if moreItems.length > 0}
       <MoreMenu
-        label="More actions"
+        label={$t('statusBar.moreActionsAria')}
         items={moreItems}
         triggerClass={view.resultActionsVisible ? 'result-last' : ''}
       />
     {/if}
-    {#if isRunning}
+    {#if showDownloadCancelDirect}<button
+        type="button"
+        class="button"
+        title={$t('statusBar.action.cancelDownloadTitle')}
+        on:click={() => void actions.cancelAllDownloads()}
+      >
+        {view.cancellingDownloads
+          ? $t('statusBar.action.cancelling')
+          : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount })}
+      </button>{/if}
+    {#if view.sectionOn || (!isRunning && !view.preparing && hasPreview && !view.resultActionsVisible)}
+      <span class="pop-anchor" bind:this={anchor}>
+        <button
+          bind:this={button}
+          type="button"
+          class="button foot-preview-btn"
+          class:active={footPreview.active}
+          aria-pressed={footPreview.ariaPressed}
+          aria-haspopup={footPreview.isMenu ? 'menu' : undefined}
+          aria-expanded={footPreview.isMenu ? previewMenuOpen : undefined}
+          disabled={footPreview.disabled}
+          title={footPreview.title}
+          on:click={() => {
+            if (footPreview.action === 'startSection') void actions.startSection();
+            else if (footPreview.action === 'stopSection') void actions.stopSection();
+            else void actions.clickFootPreview();
+          }}
+        >
+          <span>{footPreview.label}</span>{#if footPreview.isMenu}<Icon
+              name="chevron-up"
+              size={12}
+              class="pop-chevron"
+            />{/if}
+        </button>
+        {#if previewMenuOpen && footPreview.isMenu}
+          <div
+            class="pop above preview-menu"
+            role="menu"
+            aria-label={$t('statusBar.previewOptionsAria')}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={squareMenuItem.disabled}
+              title={squareMenuItem.title}
+              on:click={() => {
+                previewMenuOpen = false;
+                void actions.openSquarePreview();
+              }}
+            >
+              <span>{squareMenuItem.label}</span>
+              <kbd>P</kbd>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={view.sectionDisabled}
+              title={view.sectionDisabledReason || undefined}
+              on:click={() => {
+                previewMenuOpen = false;
+                void actions.openSectionPreview();
+              }}
+            >
+              <span>{$t('statusBar.previewSection')}</span>
+              <kbd>⇧P</kbd>
+            </button>
+          </div>
+        {/if}
+      </span>
+    {/if}
+    {#if isRunning && !view.sectionOn}
       <!-- The button stays for the whole run, so the bar keeps its width (EQ-2). -->
       {#if view.addLabel.pair}<button
           type="button"
           class="button queue-more"
           disabled={view.addSingleDisabled}
           title={view.addSingleTitle}
-          on:click={() => void actions.addToQueue(false)}>Add this one</button
-        ><button
+          on:click={() => void actions.addToQueue(false)}
+        >
+          {$t('statusBar.action.addThisOne')}
+        </button><button
           type="button"
           class="button primary queue-more"
           disabled={!view.canAddMore}
           title={view.addMoreTitle}
-          on:click={() => void actions.addToQueue(true)}>{view.addLabel.rest}</button
-        >{:else}<button
+          on:click={() => void actions.addToQueue(true)}
+        >
+          {view.addLabel.rest}
+        </button>{:else}<button
           type="button"
           class="button primary queue-more"
           disabled={view.addSingleDisabled}
           title={view.addSingleTitle}
-          on:click={() => void actions.addToQueue(false)}>Add to queue</button
-        >{/if}
+          on:click={() => void actions.addToQueue(false)}
+        >
+          {$t('statusBar.action.addToQueue')}
+        </button>{/if}
       {#if view.canCancelSelectedImage}
         <button
           type="button"
           class="button"
           disabled={view.cancelling || view.cancellingImage || view.selectedIsSaving}
           title={view.selectedIsSaving
-            ? 'The photo is finished and is being saved.'
+            ? $t('statusBar.action.cancelSelectedSavingTitle')
             : view.selectedIsRunning
-              ? "Cancel this file's waiting runs and stop its running one. Other files stay waiting; finished results stay."
-              : 'Remove the waiting runs of the selected file from the queue. The running file and the rest of the queue go on.'}
-          on:click={() => void actions.cancelSelectedImage()}>Remove from queue</button
+              ? $t('statusBar.action.cancelSelectedRunningTitle')
+              : $t('statusBar.action.cancelSelectedWaitingTitle')}
+          on:click={() => void actions.cancelSelectedImage()}
         >
+          {$t('statusBar.action.removeFromQueue')}
+        </button>
       {/if}
       {#key 'cancel-action'}
         <button
@@ -467,96 +785,32 @@
           disabled={view.cancelling || (view.savingShown && effectiveInflightCount <= 1)}
           title={view.savingShown
             ? effectiveInflightCount > 1
-              ? 'Cancels the waiting files. The photo being saved is kept.'
-              : 'The photo is finished and is being saved.'
+              ? $t('statusBar.action.cancelAllSavingTitle')
+              : $t('statusBar.action.cancelSelectedSavingTitle')
             : undefined}
           on:click={actions.cancelWork}
-          >{view.cancelling && !view.savingShown
-            ? 'Stopping…'
-            : effectiveInflightCount > 1
-              ? 'Cancel all'
-              : 'Cancel'}</button
         >
+          {view.cancelling && !view.savingShown
+            ? $t('statusBar.stopping')
+            : effectiveInflightCount > 1
+              ? $t('statusBar.action.cancelAll')
+              : $t('statusBar.action.cancel')}
+        </button>
       {/key}
     {:else if view.preparing}
       <button
         type="button"
         class="button danger start"
-        title="Stops the download. What is already downloaded is kept, and the next download continues from there."
+        title={$t('statusBar.action.cancelDownloadTitle')}
         on:click={() => void actions.cancelPreparation()}
-        >{view.preparingCancelled
-          ? 'Cancelling…'
-          : Math.max(view.activeDownloads.length, view.preparingPendingIds.length) > 1
-            ? 'Cancel downloads'
-            : 'Cancel download'}</button
       >
-    {:else}
-      {#if showDownloadCancelDirect}<button
-          type="button"
-          class="button"
-          title="Stops the download. What is already downloaded is kept, and the next download continues from there."
-          on:click={() => void actions.cancelAllDownloads()}
-          >{view.cancellingDownloads
-            ? 'Cancelling…'
-            : view.activeDownloads.length > 1
-              ? 'Cancel downloads'
-              : 'Cancel download'}</button
-        >{/if}
-      {#if hasPreview && !view.resultActionsVisible}
-        <span class="pop-anchor" bind:this={anchor}>
-          <button
-            bind:this={button}
-            type="button"
-            class="button foot-preview-btn"
-            class:active={view.anyPreviewOn}
-            aria-pressed={view.bothPreviewsOffered && !view.anyPreviewOn
-              ? undefined
-              : view.anyPreviewOn}
-            aria-haspopup={view.bothPreviewsOffered && !view.anyPreviewOn ? 'menu' : undefined}
-            aria-expanded={view.bothPreviewsOffered && !view.anyPreviewOn
-              ? previewMenuOpen
-              : undefined}
-            disabled={view.footPreviewDisabled}
-            title={view.footPreviewTitle}
-            on:click={() => void actions.clickFootPreview()}
-          >
-            <span>{view.anyPreviewOn ? 'Preview on' : 'Preview'}</span>
-            {#if view.bothPreviewsOffered && !view.anyPreviewOn}
-              <Icon name="chevron-up" size={12} class="pop-chevron" />
-            {/if}
-          </button>
-          {#if previewMenuOpen && view.bothPreviewsOffered && !view.anyPreviewOn}
-            <div class="pop above preview-menu" role="menu" aria-label="Preview options">
-              <button
-                type="button"
-                role="menuitem"
-                disabled={view.squareDisabled}
-                title={view.squareDisabledReason || undefined}
-                on:click={() => {
-                  previewMenuOpen = false;
-                  void actions.openSquarePreview();
-                }}
-              >
-                <span>Square on this frame</span>
-                <kbd>P</kbd>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={view.sectionDisabled}
-                title={view.sectionDisabledReason || undefined}
-                on:click={() => {
-                  previewMenuOpen = false;
-                  void actions.openSectionPreview();
-                }}
-              >
-                <span>A few seconds of video</span>
-                <kbd>⇧P</kbd>
-              </button>
-            </div>
-          {/if}
-        </span>
-      {/if}
+        {view.preparingCancelled
+          ? $t('statusBar.action.cancelling')
+          : $t('statusBar.action.cancelDownload', {
+              count: Math.max(view.activeDownloads.length, view.preparingPendingIds.length),
+            })}
+      </button>
+    {:else if !sectionRunning}
       {#if view.scopeChoice}
         <button
           type="button"
@@ -574,9 +828,12 @@
           on:click={() => {
             clearPress();
             void actions.startScope(false);
-          }}>{actionVerbTitle} this one{askEllipsis}</button
+          }}
         >
+          {actionThisOne}{askEllipsis}
+        </button>
         <button
+          id={view.offerEditRest ? undefined : 'action-start'}
           type="button"
           class="button start"
           class:primary={!view.offerEditRest}
@@ -594,18 +851,26 @@
             clearPress();
             void actions.startScope(true);
           }}
-          >{view.canPrepareAll
-            ? `Download ${formatBytes(view.downloads.bytes)}, then ${view.allPhrase}`
-            : view.allPhrase.charAt(0).toUpperCase() + view.allPhrase.slice(1)}{askEllipsis}</button
         >
+          {view.canPrepareAll
+            ? $t('statusBar.action.downloadThenAll', {
+                size: formatBytes((view.allDownloads ?? view.downloads).bytes),
+                phrase: view.allPhrase,
+              })
+            : view.allPhrase.charAt(0).toUpperCase() + view.allPhrase.slice(1)}{askEllipsis}
+        </button>
         {#if view.offerEditRest}
           <button
+            id="action-start"
             type="button"
             class="button primary start"
             class:pressed={pressedButton === 'edit-rest'}
             disabled={!view.canStartRest}
             title={view.canStartRest
-              ? `Edits the ${view.editBatchLeft.length === 1 ? 'photo' : `${view.editBatchLeft.length} photos`} of the last batch that ${view.editBatchLeft.length === 1 ? 'has' : 'have'} no result yet, with this instruction and seed ${view.settings.edit_seed}.`
+              ? $t('statusBar.action.editOtherTitle', {
+                  count: view.editBatchLeft.length,
+                  seed: view.settings.edit_seed,
+                })
               : view.startBlockReason}
             on:pointerdown={() => pressStart('edit-rest')}
             on:pointerup={clearPress}
@@ -615,11 +880,16 @@
             on:click={() => {
               clearPress();
               void actions.startEditRest();
-            }}>Edit the other {view.editBatchLeft.length}{askEllipsis}</button
+            }}
           >
+            {$t('statusBar.action.editOther', {
+              count: view.editBatchLeft.length,
+            })}{askEllipsis}
+          </button>
         {/if}
       {:else if view.canPrepare}
         <button
+          id="action-start"
           type="button"
           class="button primary start"
           class:pressed={pressedButton === 'prepare'}
@@ -633,23 +903,27 @@
             clearPress();
             void actions.prepareAndStart();
           }}
-          >{`Download ${formatBytes(view.downloads.bytes)}, then ${actionVerb}`}{askEllipsis}</button
         >
+          {downloadThenAction}{askEllipsis}
+        </button>
       {:else if view.startAfterOffer && (!view.batchLabel || view.queueSelection.length)}
         <button
+          id="action-start"
           type="button"
           class="button primary start"
           aria-pressed={Boolean(view.startAfterDownload)}
           title={view.startAfterDownload
-            ? 'Starts by itself when the download is done. Press again to not start.'
-            : 'The model is downloading. Press to start by itself when it is done.'}
+            ? $t('statusBar.action.startAfterArmedTitle')
+            : $t('statusBar.action.startAfterTitle')}
           on:click={actions.armStartAfterDownload}
-          >{view.startAfterDownload
-            ? 'Starts when downloaded'
-            : `${actionVerbTitle} when downloaded${askEllipsis}`}</button
         >
+          {view.startAfterDownload
+            ? $t('statusBar.action.startsWhenDownloaded')
+            : `${$t('statusBar.action.whenDownloaded', { action: actionVerbTitle })}${askEllipsis}`}
+        </button>
       {:else if !view.batchLabel || view.queueSelection.length}
         <button
+          id="action-start"
           type="button"
           class="button primary start"
           class:pressed={pressedButton === 'start'}
@@ -663,9 +937,11 @@
           on:click={() => {
             clearPress();
             void actions.start();
-          }}>{actionVerbTitle}{askEllipsis}</button
+          }}
         >
+          {actionVerbTitle}{askEllipsis}
+        </button>
       {/if}
     {/if}
   </div>
-</footer>
+</div>

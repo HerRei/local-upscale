@@ -20,12 +20,13 @@ import numpy as np
 import torch
 from PIL import Image, ImageCms, ImageOps, TiffImagePlugin, UnidentifiedImageError
 
-from localsr.core import png_writer
+from localsr.core import macos_imageio, png_writer
 from localsr.core import raw_denoise as raw_denoise_module
 from localsr.core.disk_space import available_bytes
 from localsr.core.dng_output import write_raw_dng
 from localsr.core.fits_io import (
     auto_stretch,
+    filter_fits_header_cards,
     fits_display_rgb,
     fits_probe_metadata,
     read_fits,
@@ -37,15 +38,22 @@ from localsr.core.image_formats import (
     is_fits_input,
     is_raw_input,
     is_system_decoded,
+    needs_raw_grey_tiff_decode,
     require_dng_source,
     require_ordinary_source,
+)
+from localsr.core.image_formats import (
+    oriented_pillow_size as _oriented_pillow_size,
 )
 from localsr.core.image_io_16bit import (
     apply_exif_orientation,
     read_png_16,
     read_tiff_16,
+    tiff_requires_bigtiff,
     write_png_16,
+    write_png_16_strips,
     write_tiff_16,
+    write_tiff_strips,
 )
 from localsr.core.output_publish import (
     file_identity_of_open_file,
@@ -265,20 +273,84 @@ def _float_grey_to_16_bit(
     return wide, scale
 
 
-def _is_float_tiff(source: str | Path | bytes) -> bool:
-    """Whether a file Pillow cannot identify is a TIFF with floating-point samples."""
+def _sample_format_values(raw_format: Any) -> tuple[int, ...]:
+    if raw_format is None:
+        return ()
+    if isinstance(raw_format, tuple):
+        return tuple(int(v) for v in raw_format if isinstance(v, int))
+    if isinstance(raw_format, int):
+        return (raw_format,)
+    return ()
+
+
+def _tiff_sample_formats(source: str | Path | bytes) -> tuple[int, ...]:
+    """SampleFormat (tag 339) values from the first IFD of a classic TIFF, or empty."""
     try:
         cm = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
         with cm as file:
             header = file.read(8)
             if header[:4] not in (b"II*\x00", b"MM\x00*"):
-                return False
+                return ()
             directory = TiffImagePlugin.ImageFileDirectory_v2(header)
             file.seek(directory.next)
             directory.load(file)
-        return 3 in tuple(directory.get(339) or ())  # SampleFormat: IEEE floating point
+        return _sample_format_values(directory.get(339))
     except (OSError, SyntaxError, ValueError, TypeError, EOFError):
+        return ()
+
+
+def _is_float_tiff(source: str | Path | bytes) -> bool:
+    """Whether a file Pillow cannot identify is a TIFF with floating-point samples."""
+    return 3 in _tiff_sample_formats(source)  # SampleFormat: IEEE floating point
+
+
+def _is_signed_tiff(source: str | Path | bytes) -> bool:
+    """Whether a file Pillow cannot identify is a TIFF with signed integer samples."""
+    return 2 in _tiff_sample_formats(source)  # SampleFormat: signed integer
+
+
+def _needs_tifffile_8bit_decode(
+    metadata_img: Image.Image,
+    *,
+    path: str,
+    orientation: int,
+    raw_bits: Any,
+    sample_bits: int,
+) -> bool:
+    """Whether an 8-bit/preview TIFF load must bypass Pillow's pixel decoder."""
+    if metadata_img.format != "TIFF" or metadata_img.mode == "F" or is_system_decoded(path):
         return False
+    tags = getattr(metadata_img, "tag_v2", {})
+    photometric = tags.get(262)
+    if metadata_img.mode == "CMYK" or photometric not in (None, 0, 1, 2):
+        return False
+    if needs_raw_grey_tiff_decode(metadata_img, orientation):
+        return True
+    has_wide_samples = (isinstance(raw_bits, int) and raw_bits > 8) or (
+        isinstance(raw_bits, tuple) and any(b > 8 for b in raw_bits)
+    )
+    if not has_wide_samples:
+        return False
+    if metadata_img.mode.startswith("I;16") and orientation in (5, 6, 7, 8):
+        return True
+    if tags.get(284) == 2:
+        # Pillow misreads wide planar-separate TIFFs (garbling RGB bytes or failing on alpha).
+        return True
+    if sample_bits > 16:
+        # Pillow opens unsigned 32-bit grayscale TIFFs as signed int32 ("I"), wrapping >= 2^31.
+        return True
+    return False
+
+
+def _uint16_array_to_pillow(arr: np.ndarray) -> Image.Image:
+    """Convert a uint16 array from read_tiff_16 into a Pillow image for the 8-bit path."""
+    if arr.ndim == 2:
+        return Image.fromarray(arr)
+    narrowed = np.clip(np.rint(arr.astype(np.float64) * (255.0 / 65535.0)), 0, 255).astype(np.uint8)
+    mode = {2: "LA", 3: "RGB", 4: "RGBA"}.get(arr.shape[2])
+    if mode is None:
+        raise OSError("Unsupported TIFF channel layout.")
+    return Image.fromarray(narrowed, mode=mode)
 
 
 @lru_cache(maxsize=1)
@@ -339,6 +411,12 @@ def _to_srgb(
     return converted
 
 
+def _has_wide_tiff_bits(raw_bits: Any) -> bool:
+    return (isinstance(raw_bits, int) and raw_bits > 8) or (
+        isinstance(raw_bits, tuple) and any(isinstance(b, int) and b > 8 for b in raw_bits)
+    )
+
+
 def _decode_with_macos(
     path: str, *, bit_depth: int = 8, source_bytes: bytes | None = None
 ) -> Image.Image:
@@ -395,16 +473,18 @@ def _decode_with_macos(
             image = Image.open(io.BytesIO(target.read_bytes()), formats=("TIFF",))
             raw_orientation = int(image.getexif().get(274, 1) or 1)
             image.load()
-            if bit_depth == 16:
-                bits = getattr(image, "tag_v2", {}).get(258)
-                if (
-                    isinstance(bits, int)
-                    and bits > 8
-                    or (isinstance(bits, tuple) and any(b > 8 for b in bits))
-                ):
-                    image.info["_decoded_tiff16"] = apply_exif_orientation(
-                        read_tiff_16(target), raw_orientation
-                    )
+            raw_bits = getattr(image, "tag_v2", {}).get(258)
+            has_wide = _has_wide_tiff_bits(raw_bits) or image.mode in (
+                "I;16",
+                "I;16L",
+                "I;16B",
+                "I;16N",
+            )
+            image.info["_decoded_tiff_bits"] = 16 if has_wide else 8
+            if bit_depth == 16 and has_wide:
+                image.info["_decoded_tiff16"] = apply_exif_orientation(
+                    read_tiff_16(target), raw_orientation
+                )
         except (OSError, SyntaxError, EOFError, ValueError) as error:
             # sips reports success for some truncated files and writes a broken TIFF.
             raise UnreadableImageError(
@@ -414,11 +494,16 @@ def _decode_with_macos(
         # sips always writes an alpha channel; an opaque one is not transparency.
         icc, exif = image.info.get("icc_profile"), image.getexif()
         raw16 = image.info.pop("_decoded_tiff16", None)
+        decoded_bits = image.info.get("_decoded_tiff_bits")
         image = image.convert("RGB")
         if icc:
             image.info["icc_profile"] = icc
+        if decoded_bits is not None:
+            image.info["_decoded_tiff_bits"] = decoded_bits
         if raw16 is not None and raw16.ndim == 3 and raw16.shape[2] == 4:
             image.info["_decoded_tiff16"] = np.ascontiguousarray(raw16[:, :, :3])
+        elif raw16 is not None:
+            image.info["_decoded_tiff16"] = raw16
         image.getexif().update(exif)
     return image
 
@@ -473,9 +558,12 @@ def _detect_source_format_and_bits(
         return "raw", 16
     if is_system_decoded(path):
         fmt = "jxl" if Path(path).suffix.lower() == ".jxl" else "heic"
-        has_wide = (isinstance(raw_bits, int) and raw_bits > 8) or (
-            isinstance(raw_bits, tuple) and any(b > 8 for b in raw_bits)
+        decoded_bits = (
+            metadata_img.info.get("_decoded_tiff_bits") if metadata_img is not None else None
         )
+        if isinstance(decoded_bits, int):
+            return fmt, 16 if decoded_bits > 8 else 8
+        has_wide = _has_wide_tiff_bits(raw_bits)
         return fmt, 16 if has_wide else 8
     if metadata_img is None:
         return Path(path).suffix.lstrip(".").lower() or "image", 8
@@ -505,7 +593,7 @@ def probe_source_bits(
     *,
     expected_source_file_identity: dict[str, int] | None = None,
 ) -> int:
-    """Header-only sample bit depth (8, 16, or 32) for resolving ``photo_bit_depth='auto'``."""
+    """Source sample bit depth (8, 16, or 32) for resolving ``photo_bit_depth='auto'``."""
     if is_raw_input(path):
         return 16
     verified_bytes = (
@@ -517,7 +605,25 @@ def probe_source_bits(
         source: str | Path | bytes = verified_bytes if verified_bytes is not None else path
         return read_fits_header(source, name=Path(path).name).bits
     if is_system_decoded(path):
-        return 8
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                if verified_bytes is not None:
+                    img = _decode_with_macos(str(path), source_bytes=verified_bytes)
+                else:
+                    require_ordinary_source(path)
+                    img = open_image(path)
+                with img:
+                    raw_bits = getattr(img, "tag_v2", {}).get(258)
+                    return _detect_source_format_and_bits(
+                        path,
+                        img,
+                        is_raw=False,
+                        raw_bits=raw_bits,
+                        verified_bytes=verified_bytes,
+                    )[1]
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+            return 8
     source_obj: str | Path | bytes = verified_bytes if verified_bytes is not None else path
     if Path(path).suffix.lower() == ".png":
         return _png_header_bits(source_obj)
@@ -660,25 +766,6 @@ def load_preview_probe(
     )
 
 
-def _oriented_pillow_size(image: Image.Image, orientation: int) -> tuple[int, int]:
-    """Oriented ``(width, height)`` of an opened Pillow image without double-swapping TIFFs.
-
-    Pillow's ``TiffImageFile._setup`` already swaps ``image.size`` when TIFF IFD0 tag 274
-    is in ``(5, 6, 7, 8)``; other formats keep stored dimensions until ``exif_transpose``.
-    """
-    width, height = image.size
-    if orientation in (5, 6, 7, 8):
-        already_swapped = image.format == "TIFF" and getattr(image, "tag_v2", {}).get(274) in (
-            5,
-            6,
-            7,
-            8,
-        )
-        if not already_swapped:
-            width, height = height, width
-    return width, height
-
-
 def source_size(path: str) -> tuple[int, int]:
     """The oriented pixel size of a photo, from its header where the format allows."""
     if is_fits_input(path):
@@ -745,14 +832,25 @@ def require_output_format(format: str, output_bit_depth: int = 8) -> None:
 def _encode_with_macos(
     image: Image.Image, destination: Path | BinaryIO, quality: int, **kwargs: Any
 ) -> None:
-    """Write HEIC with macOS (ImageIO, through /usr/bin/sips), the mirror of the decoder.
+    """Write HEIC with macOS ImageIO (in-process when available, else through /usr/bin/sips).
 
     LocalSR ships no HEVC encoder: Apple licenses its own for apps that use the system
-    API. Pillow writes a lossless TIFF inside a private temporary directory, sips turns it
-    into HEIC there, and the encoded bytes are streamed straight into ``destination`` so
-    sips never writes through a replaceable scratch pathname.
+    API. When the fast export path is enabled, CoreGraphics/ImageIO encodes directly from
+    memory without writing an intermediate uncompressed TIFF or spawning ``sips``; otherwise
+    (or if ImageIO declines the image) Pillow writes a lossless TIFF inside a private
+    temporary directory and ``sips`` turns it into HEIC there.
     """
     require_output_format("heic")
+    if png_writer.fast_export_enabled("LOCALSR_HEIC_IMAGEIO"):
+        if macos_imageio.encode_heic(
+            image,
+            destination,
+            quality,
+            icc_profile=kwargs.get("icc_profile"),
+            exif=kwargs.get("exif"),
+            dpi=kwargs.get("dpi"),
+        ):
+            return
     with tempfile.TemporaryDirectory(prefix="localsr-encode-") as work:
         source = Path(work) / "source.tiff"
         streaming = hasattr(destination, "write")
@@ -960,20 +1058,167 @@ def _dng_pixel_count(path: str | Path) -> int | None:
         return None
 
 
+def _webp_method() -> int:
+    """libwebp compression effort (0-6). Defaults to 4 (libwebp's default, ~2.4x faster than 6)."""
+    override = os.environ.get("LOCALSR_WEBP_METHOD")
+    if override is not None and override.strip() != "":
+        try:
+            return max(0, min(6, int(override.strip())))
+        except ValueError:
+            pass
+    return 4 if png_writer.fast_export_enabled() else 6
+
+
 def _save_png(picture: Any, target: BinaryIO | Path, options: dict, cancel_event) -> None:
-    """Write a PNG to an open file or a path: a PlanesPicture with the strip writer, any
-    other picture with Pillow."""
-    if not isinstance(picture, png_writer.PlanesPicture):
-        picture.save(target, format="PNG", **options)
-        return
+    """Write a PNG to an open file or a path: a PlanesPicture (or large RGB/RGBA picture when
+    fast PNG export is enabled) with the strip writer, any other picture with Pillow."""
     cancelled = (lambda: cancel_event.is_set()) if cancel_event is not None else None
-    if isinstance(target, Path):
-        with open(target, "wb") as handle:
-            png_writer.write_png(
-                handle, picture.size, picture.rows, options=options, cancelled=cancelled
-            )
+    fast_png = png_writer.fast_export_enabled("LOCALSR_PNG_FAST")
+    filter_mode = "average" if fast_png else "adaptive"
+
+    if isinstance(picture, png_writer.PlanesPicture):
+        if isinstance(target, Path):
+            with open(target, "wb") as handle:
+                png_writer.write_png(
+                    handle,
+                    picture.size,
+                    picture.rows,
+                    options=options,
+                    filter_mode=filter_mode,
+                    cancelled=cancelled,
+                )
+            return
+        png_writer.write_png(
+            target,
+            picture.size,
+            picture.rows,
+            options=options,
+            filter_mode=filter_mode,
+            cancelled=cancelled,
+        )
         return
-    png_writer.write_png(target, picture.size, picture.rows, options=options, cancelled=cancelled)
+
+    if (
+        fast_png
+        and isinstance(picture, Image.Image)
+        and picture.mode in ("RGB", "RGBA")
+        and picture.width * picture.height >= png_writer.effective_min_pixels()
+    ):
+        arr = np.ascontiguousarray(picture, dtype=np.uint8)
+        color_type = 6 if picture.mode == "RGBA" else 2
+        if isinstance(target, Path):
+            with open(target, "wb") as handle:
+                png_writer.write_png(
+                    handle,
+                    picture.size,
+                    lambda top, bottom: arr[top:bottom],
+                    options=options,
+                    color_type=color_type,
+                    filter_mode=filter_mode,
+                    cancelled=cancelled,
+                )
+            return
+        png_writer.write_png(
+            target,
+            picture.size,
+            lambda top, bottom: arr[top:bottom],
+            options=options,
+            color_type=color_type,
+            filter_mode=filter_mode,
+            cancelled=cancelled,
+        )
+        return
+
+    picture.save(target, format="PNG", **options)
+
+
+def _require_pillow_classic_tiff(
+    width: int, height: int, channels: int, options: dict[str, Any], ppi: int | None
+) -> None:
+    """Reject deflated TIFFs requiring BigTIFF on Pillow's libtiff path (no BigTIFF output)."""
+    exif = options.get("exif")
+    exif_dict = dict(exif) if exif else None
+    rowsperstrip = max(1, 65_536 // max(1, width * channels))
+    if tiff_requires_bigtiff(
+        width,
+        height,
+        channels,
+        np.uint8,
+        rowsperstrip=rowsperstrip,
+        icc_profile=options.get("icc_profile"),
+        exif_dict=exif_dict,
+        ppi=ppi,
+    ):
+        raise ValueError(
+            f"A {width} \N{MULTIPLICATION SIGN} {height} px TIFF needs BigTIFF, "
+            "which the fallback TIFF writer cannot produce. Choose a smaller size "
+            "or enable the fast TIFF writer."
+        )
+
+
+def _save_tiff_8bit(
+    picture: Any,
+    target: BinaryIO | Path,
+    options: dict[str, Any],
+    ppi: int | None,
+    cancel_event: threading.Event | None,
+) -> None:
+    """Write an 8-bit deflated TIFF using multi-threaded zlib-ng strips (or Pillow if disabled)."""
+    if not png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
+        if isinstance(picture, png_writer.PlanesPicture):
+            _require_pillow_classic_tiff(picture.size[0], picture.size[1], 3, options, ppi)
+            picture = _picture_of_planes(picture.planes)
+        else:
+            _require_pillow_classic_tiff(
+                picture.width, picture.height, len(picture.getbands()), options, ppi
+            )
+        picture.save(target, format="TIFF", compression="tiff_deflate", **options)
+        return
+
+    cancelled = (lambda: cancel_event.is_set()) if cancel_event is not None else None
+    icc_profile = options.get("icc_profile")
+    exif = options.get("exif")
+    exif_dict = dict(exif) if exif else None
+    if isinstance(picture, png_writer.PlanesPicture):
+        write_tiff_strips(
+            target,
+            picture.size,
+            3,
+            np.uint8,
+            picture.rows,
+            icc_profile=icc_profile,
+            exif_dict=exif_dict,
+            ppi=ppi,
+            level=3,
+            predictor=2,
+            rowsperstrip=64,
+            cancelled=cancelled,
+        )
+        return
+
+    if isinstance(picture, Image.Image) and picture.mode in ("RGB", "RGBA"):
+        arr = np.ascontiguousarray(picture, dtype=np.uint8)
+        channels = 4 if picture.mode == "RGBA" else 3
+        write_tiff_strips(
+            target,
+            picture.size,
+            channels,
+            np.uint8,
+            lambda top, bottom: arr[top:bottom],
+            icc_profile=icc_profile,
+            exif_dict=exif_dict,
+            ppi=ppi,
+            level=3,
+            predictor=2,
+            rowsperstrip=64,
+            cancelled=cancelled,
+        )
+        return
+
+    _require_pillow_classic_tiff(
+        picture.width, picture.height, len(picture.getbands()), options, ppi
+    )
+    picture.save(target, format="TIFF", compression="tiff_deflate", **options)
 
 
 # The formats whose 8-bit picture ImageManager.save_from_writer hands to on_picture.
@@ -1205,12 +1450,18 @@ class ImageManager:
             raise ValueError(TOO_LARGE_MESSAGE) from error
         except (OSError, SyntaxError, ValueError) as error:
             if not is_raw:
-                float_source: str | bytes = verified_bytes if verified_bytes is not None else path
-                if isinstance(error, UnidentifiedImageError) and _is_float_tiff(float_source):
-                    raise UnreadableImageError(
-                        f"{Path(path).name} is a floating-point colour TIFF, which LocalSR cannot "
-                        "read. Save an 8-bit or 16-bit copy and add that instead."
-                    ) from error
+                tiff_source: str | bytes = verified_bytes if verified_bytes is not None else path
+                if isinstance(error, UnidentifiedImageError):
+                    if _is_float_tiff(tiff_source):
+                        raise UnreadableImageError(
+                            f"{Path(path).name} is a floating-point colour TIFF, which LocalSR cannot "
+                            "read. Save an 8-bit or 16-bit copy and add that instead."
+                        ) from error
+                    if _is_signed_tiff(tiff_source):
+                        raise UnreadableImageError(
+                            f"{Path(path).name} uses signed integer TIFF samples, which LocalSR cannot "
+                            "read. Save an unsigned 8-bit or 16-bit copy and add that instead."
+                        ) from error
                 raise
             # Pillow reads DNG's TIFF structure but not most other RAW containers;
             # their pixels still come from LibRaw below.
@@ -1281,13 +1532,26 @@ class ImageManager:
                 else:
                     safe_exif.pop(tag, None)
 
+        if (
+            not is_raw
+            and metadata_img is not None
+            and metadata_img.format == "TIFF"
+            and 2 in _sample_format_values(getattr(metadata_img, "tag_v2", {}).get(339))
+        ):
+            raise UnreadableImageError(
+                f"{Path(path).name} uses signed integer TIFF samples, which LocalSR cannot "
+                "read. Save an unsigned 8-bit or 16-bit copy and add that instead."
+            )
+
         sample_bits = 16
         raw_bits = (
             getattr(metadata_img, "tag_v2", {}).get(258) if metadata_img is not None else None
         )
+        if raw_bits is None and metadata_img is not None:
+            raw_bits = metadata_img.info.get("_decoded_tiff_bits")
         if raw_bits is not None:
             bits = raw_bits[0] if isinstance(raw_bits, tuple) and len(raw_bits) >= 1 else raw_bits
-            if isinstance(bits, int) and 8 < bits <= 16:
+            if isinstance(bits, int) and 8 < bits <= 32:
                 sample_bits = bits
 
         if bit_depth == 16:
@@ -1331,18 +1595,21 @@ class ImageManager:
                     max(1, round(metadata_img.height * scale)),
                 )
                 metadata_img.draft("RGB", target)
-            if (
-                metadata_img.format == "TIFF"
-                and metadata_img.mode.startswith("I;16")
-                and orientation in (5, 6, 7, 8)
-                and not is_system_decoded(path)
+            if _needs_tifffile_8bit_decode(
+                metadata_img,
+                path=path,
+                orientation=orientation,
+                raw_bits=raw_bits,
+                sample_bits=sample_bits,
             ):
-                # Pillow's wide TIFF transpose swaps the already-swapped axes
-                # again; use the stored samples and apply the tag once.
-                wide = read_tiff_16(
-                    verified_bytes if verified_bytes is not None else path, sample_bits=sample_bits
-                )
-                img = Image.fromarray(apply_exif_orientation(wide, orientation))
+                # Bypass Pillow for rotated grey TIFFs, wide planar-separate TIFFs,
+                # and unsigned >16-bit TIFFs (which Pillow misinterprets as signed int32).
+                wide = read_tiff_16(verified_bytes if verified_bytes is not None else path)
+                oriented = apply_exif_orientation(wide, orientation)
+                if needs_raw_grey_tiff_decode(metadata_img, orientation):
+                    img = Image.fromarray((oriented >> 8).astype(np.uint8))
+                else:
+                    img = _uint16_array_to_pillow(oriented)
                 img.info.update(metadata_img.info)
                 sample_bits = 16
                 is_miniswhite_tiff = False  # read_tiff_16 has already inverted it
@@ -1363,6 +1630,13 @@ class ImageManager:
                 img, float_range = _float_grey_to_16_bit(
                     img, in_strips=preview_dimension is not None or as_pixels
                 )
+                sample_bits = 16
+                if is_miniswhite_tiff:
+                    inverted = np.uint16(65535) - np.asarray(img, dtype=np.uint16)
+                    inv_img = Image.fromarray(inverted)
+                    inv_img.info.update(img.info)
+                    img = inv_img
+                    is_miniswhite_tiff = False
                 if float_range is not None:
                     self.notes.append(
                         f"{Path(path).name} holds floating-point values up to "
@@ -1626,6 +1900,7 @@ class ImageManager:
                     read_tiff_16(
                         verified_bytes if verified_bytes is not None else path,
                         sample_bits=sample_bits,
+                        note=self.notes.append,
                     ),
                     orientation,
                 )
@@ -1642,6 +1917,9 @@ class ImageManager:
             transposed = ImageOps.exif_transpose(metadata_img)
             self.original_mode = transposed.mode
             grey_source = True
+            is_miniswhite_tiff = (
+                metadata_img.format == "TIFF" and getattr(metadata_img, "tag_v2", {}).get(262) == 0
+            )
             if transposed.mode == "F":
                 wide, float_range = _float_grey_to_16_bit(transposed)
                 if float_range is not None:
@@ -1649,7 +1927,10 @@ class ImageManager:
                         f"{Path(path).name} holds floating-point values up to "
                         f"{float_range}; they were read as a range from 0 to {float_range}."
                     )
-                arr_float = np.asarray(wide, dtype=np.float32) / 65535.0
+                wide_arr = np.asarray(wide, dtype=np.uint16)
+                if is_miniswhite_tiff:
+                    wide_arr = np.uint16(65535) - wide_arr
+                arr_float = wide_arr.astype(np.float32) / 65535.0
             else:
                 values = np.asarray(transposed).astype(np.float64)
                 maximum = (1 << sample_bits) - 1
@@ -1848,6 +2129,7 @@ class ImageManager:
             self._save_fits_from_writer(
                 writer_mmap=writer_mmap,
                 destination_path=destination_path,
+                preserve_metadata=preserve_metadata,
                 scale=scale,
                 final_scale=final_scale,
                 temporary_directory=temporary_directory,
@@ -1882,19 +2164,30 @@ class ImageManager:
             return
 
         planes_size = (int(writer_mmap.shape[2]), int(writer_mmap.shape[1]))
-        if (
-            format.lower() == "png"
+        fmt_lower = format.lower()
+        use_planes_png = (
+            fmt_lower == "png"
             and self.alpha_channel is None
             and writer_mmap.dtype == np.uint8
             and writer_mmap.shape[0] == 3
             and final_scale == scale
             and (target_pixels is None or tuple(target_pixels) == planes_size)
-            and planes_size[0] * planes_size[1] >= png_writer.MIN_PIXELS
-        ):
-            # A large PNG is written from the planes in strips on several cores, without a
-            # full-size copy (png_writer); the pixels are the ones Pillow would write.
+            and planes_size[0] * planes_size[1] >= png_writer.effective_min_pixels()
+        )
+        use_planes_tiff = (
+            fmt_lower in ("tif", "tiff")
+            and png_writer.fast_export_enabled("LOCALSR_TIFF_FAST")
+            and self.alpha_channel is None
+            and writer_mmap.dtype == np.uint8
+            and writer_mmap.shape[0] == 3
+            and final_scale == scale
+            and (target_pixels is None or tuple(target_pixels) == planes_size)
+        )
+        if use_planes_png or use_planes_tiff:
+            # Written from the planes in strips on several cores, without a full-size copy;
+            # the pixels are the ones Pillow would write.
             out_img: Any = png_writer.PlanesPicture(writer_mmap, grayscale=self.grayscale)
-            self.wrote_in_strips = True
+            self.wrote_in_strips = use_planes_png
         else:
             resize_target: tuple[int, int] | None = None
             if target_pixels is not None:
@@ -2016,11 +2309,15 @@ class ImageManager:
                     elif fmt == "png":
                         _save_png(out_img, tmp_handle, kwargs, cancel_event)
                     elif fmt in ["tif", "tiff"]:
-                        out_img.save(
-                            tmp_handle, format="TIFF", compression="tiff_deflate", **kwargs
-                        )
+                        _save_tiff_8bit(out_img, tmp_handle, kwargs, ppi, cancel_event)
                     elif fmt == "webp":
-                        out_img.save(tmp_handle, format="WEBP", quality=quality, method=6, **kwargs)
+                        out_img.save(
+                            tmp_handle,
+                            format="WEBP",
+                            quality=quality,
+                            method=_webp_method(),
+                            **kwargs,
+                        )
                     elif fmt == "heic":
                         _encode_with_macos(out_img, tmp_handle, quality, **kwargs)
                     else:
@@ -2036,9 +2333,11 @@ class ImageManager:
                 elif fmt == "png":
                     _save_png(out_img, tmp_path, kwargs, cancel_event)
                 elif fmt in ["tif", "tiff"]:
-                    out_img.save(tmp_path, format="TIFF", compression="tiff_deflate", **kwargs)
+                    _save_tiff_8bit(out_img, tmp_path, kwargs, ppi, cancel_event)
                 elif fmt == "webp":
-                    out_img.save(tmp_path, format="WEBP", quality=quality, method=6, **kwargs)
+                    out_img.save(
+                        tmp_path, format="WEBP", quality=quality, method=_webp_method(), **kwargs
+                    )
                 elif fmt == "heic":
                     _encode_with_macos(out_img, tmp_path, quality, **kwargs)
                 else:
@@ -2130,47 +2429,98 @@ class ImageManager:
             if final_scale != scale
             else (width, height)
         )
-        rgb16 = np.empty((target_h, target_w, 3), dtype=np.uint16)
-        for ch in range(3):
-            plane = np.asarray(writer_mmap[ch])
-            if plane.dtype != np.uint16:
-                plane = plane.astype(np.uint16) * 257
-            if (target_w, target_h) != (width, height):
-                plane = _resize_uint16_plane(plane, (target_w, target_h))
-            rgb16[:, :, ch] = plane
-
-        if self.grayscale:
-            luma = (
-                np.rint(
-                    0.299 * rgb16[:, :, 0].astype(np.float64)
-                    + 0.587 * rgb16[:, :, 1].astype(np.float64)
-                    + 0.114 * rgb16[:, :, 2].astype(np.float64)
-                )
-                .clip(0, 65535)
-                .astype(np.uint16)
-            )
-            rgb16[:, :, 0] = luma
-            rgb16[:, :, 1] = luma
-            rgb16[:, :, 2] = luma
-
+        fmt = format.lower()
+        stream_16bit = (target_w, target_h) == (width, height) and (
+            (fmt == "png" and png_writer.fast_export_enabled("LOCALSR_PNG16_FAST"))
+            or (fmt in ("tif", "tiff") and png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"))
+        )
+        gray_lut: np.ndarray | None = None
         if icc_profile:
             try:
                 profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile))
                 if str(profile.profile.xcolor_space).strip() == "GRAY":
-                    lut = _gray_icc_to_srgb_lut(profile)
-                    rgb16 = lut[rgb16]
+                    gray_lut = _gray_icc_to_srgb_lut(profile)
                     icc_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             except (ImageCms.PyCMSError, OSError, ValueError):
                 pass
 
-        out_pixels: np.ndarray = rgb16
-        if self.alpha_channel is not None:
-            alpha_arr = np.asarray(self.alpha_channel)
-            if alpha_arr.dtype != np.uint16:
-                alpha_arr = alpha_arr.astype(np.uint16) * 257
-            if self.alpha_channel.size != (target_w, target_h):
-                alpha_arr = _resize_uint16_plane(alpha_arr, (target_w, target_h))
-            out_pixels = np.dstack((rgb16, alpha_arr))
+        out_pixels: np.ndarray | None = None
+        stream_rows: Callable[[int, int], np.ndarray] | None = None
+        stream_channels = 3
+        if stream_16bit:
+            alpha16_plane: np.ndarray | None = None
+            if self.alpha_channel is not None:
+                alpha_arr = np.asarray(self.alpha_channel)
+                if alpha_arr.dtype != np.uint16:
+                    alpha_arr = alpha_arr.astype(np.uint16) * 257
+                if self.alpha_channel.size != (target_w, target_h):
+                    alpha_arr = _resize_uint16_plane(alpha_arr, (target_w, target_h))
+                alpha16_plane = np.ascontiguousarray(alpha_arr, dtype=np.uint16)
+                stream_channels = 4
+            is_u16 = writer_mmap.dtype == np.uint16
+            grayscale = self.grayscale
+
+            def _rows16(top: int, bottom: int) -> np.ndarray:
+                n = bottom - top
+                strip = np.empty((n, target_w, stream_channels), dtype=np.uint16)
+                for ch in range(3):
+                    plane = np.asarray(writer_mmap[ch, top:bottom, :])
+                    strip[:, :, ch] = plane if is_u16 else plane.astype(np.uint16) * 257
+                if grayscale:
+                    luma = (
+                        np.rint(
+                            0.299 * strip[:, :, 0].astype(np.float64)
+                            + 0.587 * strip[:, :, 1].astype(np.float64)
+                            + 0.114 * strip[:, :, 2].astype(np.float64)
+                        )
+                        .clip(0, 65535)
+                        .astype(np.uint16)
+                    )
+                    strip[:, :, 0] = luma
+                    strip[:, :, 1] = luma
+                    strip[:, :, 2] = luma
+                if gray_lut is not None:
+                    strip[:, :, :3] = gray_lut[strip[:, :, :3]]
+                if alpha16_plane is not None:
+                    strip[:, :, 3] = alpha16_plane[top:bottom, :]
+                return strip
+
+            stream_rows = _rows16
+        else:
+            rgb16 = np.empty((target_h, target_w, 3), dtype=np.uint16)
+            for ch in range(3):
+                plane = np.asarray(writer_mmap[ch])
+                if plane.dtype != np.uint16:
+                    plane = plane.astype(np.uint16) * 257
+                if (target_w, target_h) != (width, height):
+                    plane = _resize_uint16_plane(plane, (target_w, target_h))
+                rgb16[:, :, ch] = plane
+
+            if self.grayscale:
+                luma = (
+                    np.rint(
+                        0.299 * rgb16[:, :, 0].astype(np.float64)
+                        + 0.587 * rgb16[:, :, 1].astype(np.float64)
+                        + 0.114 * rgb16[:, :, 2].astype(np.float64)
+                    )
+                    .clip(0, 65535)
+                    .astype(np.uint16)
+                )
+                rgb16[:, :, 0] = luma
+                rgb16[:, :, 1] = luma
+                rgb16[:, :, 2] = luma
+
+            if gray_lut is not None:
+                rgb16 = gray_lut[rgb16]
+
+            out_pixels = rgb16
+            if self.alpha_channel is not None:
+                alpha_arr = np.asarray(self.alpha_channel)
+                if alpha_arr.dtype != np.uint16:
+                    alpha_arr = alpha_arr.astype(np.uint16) * 257
+                if self.alpha_channel.size != (target_w, target_h):
+                    alpha_arr = _resize_uint16_plane(alpha_arr, (target_w, target_h))
+                out_pixels = np.dstack((rgb16, alpha_arr))
 
         exif_dict: dict[int, Any] | None = None
         exif_bytes: bytes | None = None
@@ -2188,10 +2538,10 @@ class ImageManager:
                 exif[k] = v
             exif_bytes = exif.tobytes()
 
-        fmt = format.lower()
         destination = Path(destination_path)
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Cancelled before image export.")
+        cancelled = (lambda: cancel_event.is_set()) if cancel_event is not None else None
         stage_dir = temporary_directory or destination.parent
         stage_identity = (
             expected_scratch_dir_identity
@@ -2214,61 +2564,79 @@ class ImageManager:
         else:
             tmp_path = owned_temporary(stage_dir, "image")
             tmp_handle = None
+
+        def _write_16bit_target(target_obj: Path | BinaryIO) -> None:
+            if fmt == "png":
+                if stream_rows is not None:
+                    write_png_16_strips(
+                        target_obj,
+                        (target_w, target_h),
+                        stream_rows,
+                        color_type=6 if stream_channels == 4 else 2,
+                        icc_profile=icc,
+                        exif_bytes=exif_bytes,
+                        ppi=ppi,
+                        cancelled=cancelled,
+                    )
+                else:
+                    assert out_pixels is not None
+                    write_png_16(
+                        target_obj,
+                        out_pixels,
+                        icc_profile=icc,
+                        exif_bytes=exif_bytes,
+                        ppi=ppi,
+                        cancelled=cancelled,
+                    )
+            elif fmt == "dng":
+                assert raw_source is not None  # checked before the pixels were converted
+                assert out_pixels is not None
+                write_raw_dng(
+                    target_obj,
+                    out_pixels,
+                    raw_source,
+                    safe_exif=safe_exif,
+                    preserve_metadata=preserve_metadata,
+                    cancel_event=cancel_event,
+                    ppi=ppi,
+                )
+            elif stream_rows is not None:
+                write_tiff_strips(
+                    target_obj,
+                    (target_w, target_h),
+                    stream_channels,
+                    np.uint16,
+                    stream_rows,
+                    icc_profile=icc,
+                    exif_dict=exif_dict,
+                    ppi=ppi,
+                    level=2,
+                    predictor=2,
+                    rowsperstrip=64,
+                    cancelled=cancelled,
+                )
+            else:
+                assert out_pixels is not None
+                write_tiff_16(
+                    target_obj,
+                    out_pixels,
+                    icc_profile=icc,
+                    exif_dict=exif_dict,
+                    ppi=ppi,
+                    cancelled=cancelled,
+                )
+
         try:
             if tmp_handle is not None:
                 with tmp_handle:
-                    if fmt == "png":
-                        write_png_16(
-                            tmp_handle,
-                            out_pixels,
-                            icc_profile=icc,
-                            exif_bytes=exif_bytes,
-                            ppi=ppi,
-                        )
-                    elif fmt == "dng":
-                        assert raw_source is not None  # checked before the pixels were converted
-                        write_raw_dng(
-                            tmp_handle,
-                            out_pixels,
-                            raw_source,
-                            safe_exif=safe_exif,
-                            preserve_metadata=preserve_metadata,
-                            cancel_event=cancel_event,
-                            ppi=ppi,
-                        )
-                    else:
-                        write_tiff_16(
-                            tmp_handle,
-                            out_pixels,
-                            icc_profile=icc,
-                            exif_dict=exif_dict,
-                            ppi=ppi,
-                        )
+                    _write_16bit_target(tmp_handle)
                     tmp_handle.flush()
                     # FAT32 and exFAT number a file by its first cluster: pin it as written.
                     staged_identity = file_identity_of_open_file(tmp_handle)
                     if staged_identity is not None:
                         publish_kw["expected_staged_file_identity"] = staged_identity
             else:
-                if fmt == "png":
-                    write_png_16(
-                        tmp_path, out_pixels, icc_profile=icc, exif_bytes=exif_bytes, ppi=ppi
-                    )
-                elif fmt == "dng":
-                    assert raw_source is not None  # checked before the pixels were converted
-                    write_raw_dng(
-                        tmp_path,
-                        out_pixels,
-                        raw_source,
-                        safe_exif=safe_exif,
-                        preserve_metadata=preserve_metadata,
-                        cancel_event=cancel_event,
-                        ppi=ppi,
-                    )
-                else:
-                    write_tiff_16(
-                        tmp_path, out_pixels, icc_profile=icc, exif_dict=exif_dict, ppi=ppi
-                    )
+                _write_16bit_target(tmp_path)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
@@ -2287,6 +2655,7 @@ class ImageManager:
         *,
         writer_mmap: np.ndarray,
         destination_path: str,
+        preserve_metadata: bool = True,
         scale: int,
         final_scale: int,
         temporary_directory: str | os.PathLike | None,
@@ -2323,11 +2692,7 @@ class ImageManager:
                 fplane = _resize_float32_plane(fplane, (target_w, target_h))
             rgb[:, :, ch] = fplane
 
-        if (
-            fits_value_range is not None
-            and fits_header is not None
-            and fits_header.bitpix in (-32, -64)
-        ):
+        if fits_value_range is not None:
             offset, span = fits_value_range
             if offset != 0.0 or span != 1.0:
                 rgb = rgb * np.float32(span) + np.float32(offset)
@@ -2337,7 +2702,18 @@ class ImageManager:
             if fits_mono is not None
             else (bool(fits_header.mono) if fits_header is not None else self.grayscale)
         )
-        header_cards = fits_header.cards if fits_header is not None else None
+        resized = fits_header is not None and (target_w, target_h) != (
+            fits_header.width,
+            fits_header.height,
+        )
+        layout_changed = fits_header is not None and bool(fits_header.interleaved)
+        strip_wcs = resized or layout_changed
+        raw_cards = fits_header.cards if (preserve_metadata and fits_header is not None) else None
+        header_cards, stripped_wcs = filter_fits_header_cards(
+            raw_cards,
+            preserve_metadata=preserve_metadata,
+            strip_wcs=strip_wcs,
+        )
         row_order = fits_header.row_order if fits_header is not None else ""
 
         destination = Path(destination_path)
@@ -2374,6 +2750,8 @@ class ImageManager:
                         header_cards=header_cards,
                         mono=is_mono,
                         row_order=row_order,
+                        preserve_metadata=preserve_metadata,
+                        strip_wcs=strip_wcs,
                     )
                     tmp_handle.flush()
                     staged_identity = file_identity_of_open_file(tmp_handle)
@@ -2386,11 +2764,26 @@ class ImageManager:
                     header_cards=header_cards,
                     mono=is_mono,
                     row_order=row_order,
+                    preserve_metadata=preserve_metadata,
+                    strip_wcs=strip_wcs,
                 )
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
             self.last_published_sha256 = publish_output(tmp_path, destination, **publish_kw)
+            if stripped_wcs:
+                if resized:
+                    self.notes.append(
+                        "FITS WCS coordinates were omitted because the image size changed."
+                    )
+                elif layout_changed:
+                    self.notes.append(
+                        "FITS WCS coordinates were omitted because the image axis layout changed."
+                    )
+                else:
+                    self.notes.append(
+                        "FITS WCS coordinates were omitted because distortion lookup tables cannot be saved."
+                    )
         except Exception:
             unlink_verified_child(
                 stage_dir,

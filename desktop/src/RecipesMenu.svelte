@@ -1,8 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { t } from './lib/i18n';
   import { fitsMediaKind, menuRows, nextRecipeName, recipePlanLine } from './lib/recipeList';
   import type { AppSnapshot, MediaItem, Recipe } from './lib/types';
-  import type { Workflow } from './lib/workflows';
+  import { workflowName, type Workflow } from './lib/workflows';
 
   export let recipes: Recipe[];
   export let catalog: AppSnapshot['catalog'];
@@ -26,6 +27,8 @@
   export let addRecipe: () => Promise<void>;
   export let updatableRecipe: Recipe | undefined = undefined;
   export let updateRecipe: () => Promise<void> = async () => {};
+  /** Quiet scope head (`For this photo`) when the open item has its own settings (W-25). */
+  export let scopeHead = '';
   export let onClose: () => void;
 
   let nameInput: HTMLInputElement | undefined;
@@ -44,7 +47,7 @@
   });
 
   async function startEditor(): Promise<void> {
-    recipeName = nextRecipeName(recipes);
+    recipeName = nextRecipeName(recipes, $t);
     recipeEditorOpen = true;
     await openRecipeEditor();
     await tick();
@@ -54,8 +57,11 @@
 </script>
 
 <div class="recipes-menu">
+  {#if scopeHead}
+    <p class="recipes-scope">{scopeHead}</p>
+  {/if}
   {#if rows.length === 0 && recipes.length === 0}
-    <p class="recipes-empty">No recipes yet.</p>
+    <p class="recipes-empty">{$t('recipes.menu.empty')}</p>
   {:else if rows.length > 0}
     <div class="recipes-list">
       {#each rows as row (row.id)}
@@ -85,19 +91,21 @@
                     stroke="currentColor"
                     stroke-width="2.5"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m5 12 5 5L20 7" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m5 12 5 5L20 7" />
+                  </svg>
                 {/if}
               </span>
               <span class="recipe-copy">
                 <b>{row.recipe.name}</b>
-                <span class:recipe-line-cut={row.recipe.task === 'edit'}
-                  >{recipePlanLine(row.recipe, catalog)}</span
-                >
+                <span class:recipe-line-cut={row.recipe.task === 'edit'}>
+                  {recipePlanLine(row.recipe, catalog, $t)}
+                </span>
               </span>
               {#if row.pinned}
-                <span class="recipe-pin" aria-hidden="true"
-                  ><svg
+                <span class="recipe-pin" aria-hidden="true">
+                  <svg
                     xmlns="http://www.w3.org/2000/svg"
                     width="12"
                     height="12"
@@ -107,11 +115,12 @@
                     stroke-width="2.25"
                     stroke-linecap="round"
                     stroke-linejoin="round"
-                    ><path
+                  >
+                    <path
                       d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                    /></svg
-                  ></span
-                >
+                    />
+                  </svg>
+                </span>
               {/if}
             </button>
           </div>
@@ -139,17 +148,19 @@
                     stroke="currentColor"
                     stroke-width="2.5"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m5 12 5 5L20 7" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m5 12 5 5L20 7" />
+                  </svg>
                 {/if}
               </span>
               <span class="recipe-copy">
-                <b>{row.workflow.name}</b>
+                <b>{workflowName(row.workflow, $t)}</b>
                 <span>{workflowLine(row.workflow as Workflow)}</span>
               </span>
               {#if row.pinned}
-                <span class="recipe-pin" aria-hidden="true"
-                  ><svg
+                <span class="recipe-pin" aria-hidden="true">
+                  <svg
                     xmlns="http://www.w3.org/2000/svg"
                     width="12"
                     height="12"
@@ -159,11 +170,12 @@
                     stroke-width="2.25"
                     stroke-linecap="round"
                     stroke-linejoin="round"
-                    ><path
+                  >
+                    <path
                       d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                    /></svg
-                  ></span
-                >
+                    />
+                  </svg>
+                </span>
               {/if}
             </button>
           </div>
@@ -178,8 +190,10 @@
     on:click={() => {
       onClose();
       openRecipesLibrary();
-    }}>Browse recipes…</button
+    }}
   >
+    {$t('recipes.menu.browse')}
+  </button>
   <hr class="pop-sep" />
   {#if updatableRecipe && !recipeEditorOpen}
     <button
@@ -188,21 +202,23 @@
       disabled={!canSave || !updateFits}
       title={!updateFits
         ? updatableRecipe.task === 'video'
-          ? 'Select a video first.'
-          : 'Select a photo first.'
+          ? $t('recipes.hint.selectVideoFirst')
+          : $t('recipes.hint.selectPhotoFirst')
         : (!canSave && saveHint) || undefined}
       on:click={() => {
         void updateRecipe();
         onClose();
-      }}>Update “{updatableRecipe.name}”</button
+      }}
     >
+      {$t('recipes.menu.update', { name: updatableRecipe.name })}
+    </button>
   {/if}
   {#if recipeEditorOpen}
     <div class="recipe-input">
       <input
         bind:this={nameInput}
-        aria-label="Recipe name"
-        placeholder="Name this setup"
+        aria-label={$t('recipes.nameAria')}
+        placeholder={$t('recipes.menu.namePlaceholder')}
         bind:value={recipeName}
         on:keydown={(event) => {
           if (event.key === 'Enter') {
@@ -219,9 +235,11 @@
       /><button
         type="button"
         disabled={nameEmpty}
-        title={nameEmpty ? 'Give the recipe a name.' : undefined}
-        on:click={() => void addRecipe()}>Save</button
+        title={nameEmpty ? $t('recipes.menu.nameRequiredTitle') : undefined}
+        on:click={() => void addRecipe()}
       >
+        {$t('recipes.menu.save')}
+      </button>
     </div>
   {:else}
     <button
@@ -229,10 +247,10 @@
       class="link-button recipes-save"
       type="button"
       disabled={!canSave || atLimit}
-      title={atLimit
-        ? '100 recipes is the limit. Delete one in Browse recipes… first.'
-        : (!canSave && saveHint) || undefined}
-      on:click={() => void startEditor()}>Save current as recipe…</button
+      title={atLimit ? $t('recipes.menu.recipeLimit') : (!canSave && saveHint) || undefined}
+      on:click={() => void startEditor()}
     >
+      {$t('recipes.menu.saveCurrent')}
+    </button>
   {/if}
 </div>

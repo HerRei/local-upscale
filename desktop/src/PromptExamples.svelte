@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { t } from './lib/i18n';
   import { detectPlatform } from './lib/platform';
   import {
-    PROMPT_CATEGORIES,
     insertPrompt,
     isExampleText,
     keepForUndo,
+    promptCategories,
     type PromptCategory,
     type PromptExample,
   } from './lib/promptExamples';
@@ -18,12 +19,13 @@
   const undoKey = detectPlatform() === 'macos' ? '⌘Z' : 'Ctrl+Z';
   let activeCategory: 'all' | PromptCategory = 'all';
 
+  $: categories = promptCategories($t);
   $: orderedCategories = referenceFirst
     ? [
-        ...PROMPT_CATEGORIES.filter((cat) => cat.id === 'reference'),
-        ...PROMPT_CATEGORIES.filter((cat) => cat.id !== 'reference'),
+        ...categories.filter((cat) => cat.id === 'reference'),
+        ...categories.filter((cat) => cat.id !== 'reference'),
       ]
-    : PROMPT_CATEGORIES;
+    : categories;
   $: availableCategories = orderedCategories.filter((cat) =>
     examples.some((ex) => ex.category === cat.id),
   );
@@ -43,7 +45,7 @@
     activeCategory === 'all'
       ? orderedExamples
       : orderedExamples.filter((ex) => ex.category === activeCategory);
-  $: replacesText = value.trim() !== '' && !isExampleText(value);
+  $: replacesText = value.trim() !== '' && !isExampleText(value, $t);
 
   function promptParts(raw: string): { text: string; slot: boolean }[] {
     const parts: { text: string; slot: boolean }[] = [];
@@ -72,15 +74,17 @@
 
 <div class="prompt-examples">
   {#if availableCategories.length > 1}
-    <div class="prompt-cat-bar" role="tablist" aria-label="Prompt categories">
+    <div class="prompt-cat-bar" role="tablist" aria-label={$t('edit.prompts.categoriesAria')}>
       <button
         type="button"
         role="tab"
         aria-selected={activeCategory === 'all'}
         class="prompt-cat-pill"
         class:active={activeCategory === 'all'}
-        on:click={() => (activeCategory = 'all')}>All</button
+        on:click={() => (activeCategory = 'all')}
       >
+        {$t('benchmark.leaderboard.osAll')}
+      </button>
       {#each availableCategories as cat (cat.id)}
         <button
           type="button"
@@ -88,8 +92,10 @@
           aria-selected={activeCategory === cat.id}
           class="prompt-cat-pill"
           class:active={activeCategory === cat.id}
-          on:click={() => (activeCategory = cat.id)}>{cat.label}</button
+          on:click={() => (activeCategory = cat.id)}
         >
+          {cat.label}
+        </button>
       {/each}
     </div>
   {/if}
@@ -102,21 +108,21 @@
         on:click={() => choose(example)}
       >
         <b>{example.title}</b>
-        <span class="prompt-example-text"
-          >{#each promptParts(example.prompt) as part}{#if part.slot}<mark class="prompt-slot"
-                >{part.text}</mark
-              >{:else}{part.text}{/if}{/each}</span
-        >
+        <span class="prompt-example-text">
+          {#each promptParts(example.prompt) as part}{#if part.slot}<mark class="prompt-slot">
+                {part.text}
+              </mark>{:else}{part.text}{/if}{/each}
+        </span>
         {#if example.note}<span class="prompt-example-note">{example.note}</span>{/if}
       </button>
     {/each}
   </div>
   <div class="prompt-examples-foot">
     <p class="prompt-examples-warning">
-      Edit redraws the picture and can change small faces or text. Compare before keeping.
+      {$t('edit.prompts.warning')}
     </p>
     {#if replacesText}
-      <p class="prompt-examples-warning">Replaces your text. {undoKey} brings it back.</p>
+      <p class="prompt-examples-warning">{$t('edit.prompts.replacesText', { undoKey })}</p>
     {/if}
   </div>
 </div>

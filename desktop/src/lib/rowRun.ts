@@ -1,19 +1,72 @@
+import { backendDetail, backendTitle } from './backendText';
 import { paintedSteps } from './fixRows';
+import { formatNumber, translate, type Translator } from './i18n';
+import { effectiveSettings } from './ownSettings';
 import { activeStepStages } from './plan';
 import { plainError } from './plainError';
 import { stepLabel, type StepNameSettings } from './jobSteps';
 import { queueModelState } from './queue-timing';
+import { deriveStartFlags } from './startInput';
+import type { StepDefinition } from './steps';
 import { timeText } from './timeText';
-import type { JobRecord, JobStep, MediaItem, UiSettings } from './types';
+import type { CatalogVideoModel, JobRecord, JobStep, MediaItem, UiSettings } from './types';
+import { hidesVideoSteps } from './videoEngines';
 
 export const photoRuns = (
   media: MediaItem,
   paintOnly: boolean,
   currentSettings: Pick<UiSettings, 'task' | 'step_stages'>,
   temporalVideo: boolean,
+  steps?: readonly StepDefinition[],
 ): boolean =>
   !paintOnly ||
-  activeStepStages(currentSettings, temporalVideo, undefined, paintedSteps(media)).length > 0;
+  activeStepStages(currentSettings, temporalVideo, steps, paintedSteps(media)).length > 0;
+
+export interface MediaRunOptions {
+  /** Whether frame interpolation is supported by the active engine. */
+  interpolationSupported?: boolean;
+  /** Available catalog video models, used to resolve `keeps_steps` on temporal engines. */
+  videoModels?: readonly Pick<CatalogVideoModel, 'model_id' | 'keeps_steps'>[];
+  /** Custom step registry (tests). */
+  steps?: readonly StepDefinition[];
+}
+
+/**
+ * Whether `media` is eligible to run under its own effective settings (`effectiveSettings(shared, media)`),
+ * evaluating paint-only and temporal-video exclusions per row rather than from the selected item.
+ */
+export function mediaRuns(
+  media: MediaItem,
+  sharedSettings: UiSettings,
+  options?: MediaRunOptions,
+): boolean {
+  const itemSettings = effectiveSettings(sharedSettings, media);
+  const { usingTemporalVideo, noRestoreModel, audioDisabled } = deriveStartFlags(
+    itemSettings,
+    media.has_audio !== false,
+  );
+  const videoModel = options?.videoModels?.find(
+    (model) => model.model_id === itemSettings.selected_video_model_id,
+  );
+  const temporalHidesSteps = hidesVideoSteps(usingTemporalVideo, videoModel);
+  const preservingHdr =
+    itemSettings.task === 'video' &&
+    itemSettings.video_hdr_mode === 'preserve' &&
+    !temporalHidesSteps &&
+    Boolean(media.hdr_format);
+  const hasVideoOnlyWork =
+    itemSettings.task === 'video' &&
+    ((Boolean(itemSettings.deflicker) && !preservingHdr) ||
+      ((itemSettings.video_interpolation ?? 'off') !== 'off' &&
+        (options?.interpolationSupported ?? true)) ||
+      (Boolean(itemSettings.video_clean_audio) && !audioDisabled));
+  const paintOnly =
+    noRestoreModel &&
+    !hasVideoOnlyWork &&
+    activeStepStages(itemSettings, temporalHidesSteps, options?.steps, []).length === 0 &&
+    activeStepStages(itemSettings, temporalHidesSteps, options?.steps).length > 0;
+  return photoRuns(media, paintOnly, itemSettings, temporalHidesSteps, options?.steps);
+}
 
 /** How long after the user last used the list it keeps its scroll position. */
 export const FOLLOW_IDLE_MS = 10_000;
@@ -32,6 +85,7 @@ export const isSaving = (progress: number): boolean => progress >= SAVING_FROM;
 export interface RowLine {
   text: string;
   title: string;
+  waiting?: boolean;
 }
 
 /** A file shows at most this many lines; the jobs beyond them fold into one (EQ-3). */
@@ -52,37 +106,75 @@ export interface RowRun {
 
 const idle: RowRun = { kind: 'idle', lines: [], progress: null, text: '', title: '' };
 
-/** The place of each waiting job among all waiting jobs, in queue order. The host lists the newest
- *  job first, so of two jobs made at the same time the one further down the list runs first. */
+/** The place of each waiting job among all waiting jobs, in queue order. Uses the host's
+ *  `queue_position` when present; otherwise falls back to creation time and reverse snapshot
+ *  order (the host lists the newest job first). */
 export function waitingOrder(jobs: JobRecord[]): Map<string, { i: number; n: number }> {
   const waiting = jobs
     .map((job, index) => ({ job, index }))
     .filter(({ job }) => job.status === 'queued')
-    .sort((a, b) => a.job.created_at - b.job.created_at || b.index - a.index);
+    .sort((a, b) => {
+      if (a.job.queue_position !== undefined && b.job.queue_position !== undefined) {
+        return a.job.queue_position - b.job.queue_position || b.index - a.index;
+      }
+      return a.job.created_at - b.job.created_at || b.index - a.index;
+    });
   return new Map(waiting.map(({ job }, k) => [job.id, { i: k + 1, n: waiting.length }]));
 }
 
-/** What a job is called inside a row: `Edit "label"` always for an edit; an upscale or a restore
- *  only when its file has another job, so a plain queue reads as it always did. */
-function kindMarker(job: JobRecord, several: boolean): string {
-  if (job.kind === 'edit') return job.label ? `Edit "${job.label}"` : 'Edit';
+/** Host failure text for a chained upscale skipped because its edit failed (C10 / W-13). */
+export const CHAINED_EDIT_FAILED = 'Not started: the edit failed.';
+
+const RETRYABLE_QUEUE_ERROR_CODES = new Set(['source_changed', 'path_not_allowed', 'cannot_run']);
+
+/** Whether a failed queue row offers an inline `Try again` action (R2-7: only the three retryable codes). */
+export function isRetryableQueueFailure(
+  job: Pick<JobRecord, 'error_code' | 'chained_from' | 'error'> | undefined,
+): boolean {
+  if (!job?.error_code) return false;
+  if (job.chained_from && job.error === CHAINED_EDIT_FAILED) return false;
+  return RETRYABLE_QUEUE_ERROR_CODES.has(job.error_code);
+}
+
+/** Short row label for a chained upscale job (`Upscale 2× · after the edit`). */
+export function chainedUpscaleLabel(job: JobRecord, tr: Translator = translate): string {
+  return tr('queue.row.chainedUpscale', {
+    label: job.label || tr('statusBar.action.upscale'),
+  });
+}
+
+/** What a job is called inside a row: `Edit "label"` always for an edit; a chained upscale always
+ *  names its edit; an upscale or a restore only when its file has another job, so a plain queue
+ *  reads as it always did. */
+function kindMarker(job: JobRecord, several: boolean, tr: Translator): string {
+  if (job.kind === 'edit')
+    return job.label
+      ? tr('queue.row.editQuoted', { label: job.label })
+      : tr('statusBar.action.edit');
+  if (job.chained_from) return chainedUpscaleLabel(job, tr);
   if (!several) return '';
-  if (job.kind === 'restore') return job.label || 'Restore';
-  if (job.kind === 'upscale') return job.label || 'Upscale';
+  if (job.kind === 'restore') return job.label || tr('statusBar.action.restore');
+  if (job.kind === 'upscale') return job.label || tr('statusBar.action.upscale');
   return '';
 }
 
-export function formatTook(seconds: number | undefined): string {
+export function formatTook(seconds: number | undefined, tr: Translator = translate): string {
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
   const total = Math.max(1, Math.round(seconds));
-  return total >= 60 ? `${Math.floor(total / 60)} min ${total % 60} s` : `${total} s`;
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  return total >= 60
+    ? tr('benchmark.share.durationMinutesSeconds', {
+        minutes: fmtInt(Math.floor(total / 60)),
+        seconds: fmtInt(total % 60),
+      })
+    : tr('benchmark.share.durationSeconds', { seconds: fmtInt(total) });
 }
 
 /** Extract the short "Stopped, kept …" summary stored on a kept-partial job, or empty. */
-export function keptPartialLabel(error: string | undefined): string {
+export function keptPartialLabel(error: string | undefined, tr: Translator = translate): string {
   if (!error || !error.startsWith('Stopped, kept ')) return '';
   const dot = error.indexOf('. ');
-  return dot >= 0 ? error.slice(0, dot) : error;
+  return backendTitle(dot >= 0 ? error.slice(0, dot) : error, tr);
 }
 
 export interface ActiveJobLive {
@@ -130,6 +222,7 @@ export function rowRun(
   mediaId: string,
   activeJobId: string,
   live?: ActiveJobLive,
+  tr: Translator = translate,
 ): RowRun {
   const own = jobs.filter((job) => job.media_id === mediaId);
   return rowRunFor(
@@ -144,7 +237,23 @@ export function rowRun(
       ),
     live,
     isMultiJobRun(jobs, activeJobId),
+    tr,
   );
+}
+
+function localizedJobStatus(status: string, tr: Translator): string {
+  switch (status) {
+    case 'queued':
+      return tr('queue.timing.status.queued');
+    case 'starting':
+      return tr('queue.timing.status.starting');
+    case 'running':
+      return tr('queue.row.running');
+    case 'cancelling':
+      return tr('native.tray.action.cancelling');
+    default:
+      return status.charAt(0).toUpperCase() + status.slice(1);
+  }
 }
 
 function rowRunFor(
@@ -155,15 +264,22 @@ function rowRunFor(
   hasRecentWork: (createdAt: number) => boolean,
   live?: ActiveJobLive,
   showRowPercent = true,
+  tr: Translator = translate,
 ): RowRun {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const inflight = own.filter((job) => INFLIGHT.includes(job.status));
   if (inflight.length) {
     const first = own[0];
     const isVideo = first?.media_kind === 'video';
-    const detail = isVideo
-      ? (inflight.find((job) => job.id === activeJobId) ?? inflight[0]).status
-      : queueModelState(own, mediaId, activeJobId);
-    const baseTitle = detail.charAt(0).toUpperCase() + detail.slice(1);
+    const baseTitle = isVideo
+      ? localizedJobStatus(
+          (inflight.find((job) => job.id === activeJobId) ?? inflight[0]).status,
+          tr,
+        )
+      : (() => {
+          const detail = queueModelState(own, mediaId, activeJobId, tr);
+          return detail === tr('queue.timing.queued') ? tr('queue.timing.status.queued') : detail;
+        })();
     const running =
       inflight.find((job) => job.id === activeJobId) ??
       inflight.find((job) => job.status !== 'queued');
@@ -174,33 +290,43 @@ function rowRunFor(
       .sort((a, b) => (order.get(a.id)?.i ?? 0) - (order.get(b.id)?.i ?? 0));
     const waitingLine = (job: JobRecord): RowLine => {
       const place = order.get(job.id);
-      const marker = kindMarker(job, several);
-      const head = place ? `Waiting · ${place.i} of ${place.n}` : 'Waiting';
+      const marker = kindMarker(job, several, tr);
+      const head = place
+        ? tr('queue.row.waitingOf', { index: fmtInt(place.i), total: fmtInt(place.n) })
+        : tr('modelLibrary.download.waiting');
       return {
         text: marker ? `${head} · ${marker}` : head,
         title: [
-          job.kind === 'edit' ? `${head} · Edit: ${job.label ?? ''}` : baseTitle,
+          job.kind === 'edit'
+            ? tr('queue.row.waitingEditTitle', { head, label: job.label ?? '' })
+            : job.chained_from
+              ? `${head} · ${chainedUpscaleLabel(job, tr)}`
+              : baseTitle,
           job.estimate ? timeText(job.estimate, { form: 'line' }).title : '',
         ]
           .filter(Boolean)
           .join(' · '),
+        waiting: true,
       };
     };
     const withLines = (row: Omit<RowRun, 'lines'>): RowRun => {
-      const all = [...(row.kind === 'queued' ? [] : [{ text: row.text, title: row.title }])];
+      const all: RowLine[] = [
+        ...(row.kind === 'queued' ? [] : [{ text: row.text, title: row.title }]),
+      ];
       for (const job of waiting) all.push(waitingLine(job));
       if (all.length <= MAX_ROW_LINES) return { ...row, lines: all };
       const folded = all.slice(0, MAX_ROW_LINES);
       const rest = waiting.slice(folded.length - (row.kind === 'queued' ? 0 : 1));
       folded.push({
-        text: `and ${rest.length} more waiting`,
+        text: tr('queue.row.moreWaiting', { count: fmtInt(rest.length) }),
         title: rest.map((job) => job.label || job.media_name).join(', '),
+        waiting: true,
       });
       return { ...row, lines: folded };
     };
     if (!running) {
       const row = withLines({ kind: 'queued', progress: null, text: '', title: baseTitle });
-      return { ...row, text: row.lines[0]?.text ?? 'Waiting' };
+      return { ...row, text: row.lines[0]?.text ?? tr('modelLibrary.download.waiting') };
     }
     const isActive = Boolean(activeJobId && running.id === activeJobId);
     const steps = isActive ? (live?.steps ?? []) : [];
@@ -210,20 +336,39 @@ function rowRunFor(
     const jobSaving =
       live?.savingJobIds !== undefined ? live.savingJobIds.has(running.id) : undefined;
     if (jobSaving === true)
-      return withLines({ kind: 'running', progress: 100, text: 'Saving…', title });
+      return withLines({
+        kind: 'running',
+        progress: 100,
+        text: tr('common.savingEllipsis'),
+        title,
+      });
     if (running.status === 'cancelling')
-      return withLines({ kind: 'running', progress: null, text: 'Stopping…', title });
+      return withLines({
+        kind: 'running',
+        progress: null,
+        text: tr('statusBar.stopping'),
+        title,
+      });
     const rawProgress = isActive && live?.progress !== undefined ? live.progress : running.progress;
     const known =
       (running.status === 'running' || (isActive && live?.progress !== undefined)) &&
       rawProgress > 0;
     const progress = known ? Math.min(100, Math.max(0, rawProgress)) : null;
     if (jobSaving === undefined && progress !== null && isSaving(progress))
-      return withLines({ kind: 'running', progress: 100, text: 'Saving…', title });
+      return withLines({
+        kind: 'running',
+        progress: 100,
+        text: tr('common.savingEllipsis'),
+        title,
+      });
     const allowPercent = showRowPercent && (live?.showProgressNumbers ?? true);
-    const pctText = allowPercent && progress !== null ? `${Math.round(progress)}%` : '';
+    const pctNum = allowPercent && progress !== null ? fmtInt(Math.round(progress)) : '';
+    const pctText = pctNum ? `${pctNum}%` : '';
     if (stepIndex >= 0) {
-      const prefix = `Step ${stepIndex + 1} of ${steps.length}`;
+      const prefix = tr('queue.row.stepOf', {
+        step: fmtInt(stepIndex + 1),
+        total: fmtInt(steps.length),
+      });
       return withLines({
         kind: 'running',
         progress,
@@ -233,13 +378,17 @@ function rowRunFor(
     }
     if (running.kind === 'edit') {
       const words = running.label ? `"${running.label}"` : '';
-      const text = ['Edit', pctText, words].filter(Boolean).join(' · ');
+      const text = [tr('statusBar.action.edit'), pctText, words].filter(Boolean).join(' · ');
+      return withLines({ kind: 'running', progress, text, title });
+    }
+    if (running.chained_from) {
+      const text = [chainedUpscaleLabel(running, tr), pctText].filter(Boolean).join(' · ');
       return withLines({ kind: 'running', progress, text, title });
     }
     return withLines({
       kind: 'running',
       progress,
-      text: pctText ? `Running · ${pctText}` : 'Running',
+      text: pctNum ? tr('queue.row.runningPercent', { percent: pctNum }) : tr('queue.row.running'),
       title,
     });
   }
@@ -248,8 +397,8 @@ function rowRunFor(
   if (latest?.status !== 'completed') return idle;
   const batchActive = hasRecentWork(latest.created_at);
   if (!batchActive) return idle;
-  const took = formatTook(latest.elapsed_seconds);
-  const kept = keptPartialLabel(latest.error);
+  const took = formatTook(latest.elapsed_seconds, tr);
+  const kept = keptPartialLabel(latest.error, tr);
   if (kept) {
     return {
       kind: 'done',
@@ -263,7 +412,7 @@ function rowRunFor(
     kind: 'done',
     lines: [],
     progress: null,
-    text: took ? `Done · ${took}` : 'Done',
+    text: took ? tr('queue.row.doneTook', { duration: took }) : tr('settings.footer.done'),
     title: '',
   };
 }
@@ -272,6 +421,7 @@ export interface QueueRowState {
   run: RowRun;
   worked: boolean;
   failed: JobRecord | undefined;
+  chainedFailed?: JobRecord | undefined;
   interrupted: JobRecord | undefined;
   cancelled: JobRecord | undefined;
 }
@@ -280,13 +430,14 @@ export const EMPTY_QUEUE_ROW: QueueRowState = {
   run: idle,
   worked: false,
   failed: undefined,
+  chainedFailed: undefined,
   interrupted: undefined,
   cancelled: undefined,
 };
 
-export function interruptedReason(error?: string): string {
+export function interruptedReason(error?: string, tr: Translator = translate): string {
   if (!error || error === 'The desktop host stopped before the job finished.') {
-    return 'LocalSR closed before this job finished.';
+    return tr('queue.row.interruptedClosed');
   }
   return error;
 }
@@ -306,6 +457,7 @@ export function queueRowStates(
   activeJobId: string,
   engineJobIds: string[],
   live?: ActiveJobLive,
+  tr: Translator = translate,
 ): Map<string, QueueRowState> {
   const groups = new Map<string, JobRecord[]>();
   const times: number[] = [];
@@ -338,14 +490,26 @@ export function queueRowStates(
   for (const [id, own] of groups) {
     let latest: JobRecord | undefined;
     for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
+    let failed = latest?.status === 'failed' ? latest : undefined;
+    let chainedFailed: JobRecord | undefined;
+    if (failed?.chained_from) {
+      const parent = own.find((job) => job.id === failed!.chained_from && job.status === 'failed');
+      if (parent) {
+        chainedFailed = failed;
+        failed = parent;
+      }
+    } else if (failed) {
+      chainedFailed = own.find((job) => job.chained_from === failed!.id && job.status === 'failed');
+    }
     rows.set(id, {
-      run: rowRunFor(own, id, activeJobId, order, hasRecentWork, live, multiJob),
+      run: rowRunFor(own, id, activeJobId, order, hasRecentWork, live, multiJob, tr),
       worked: own.some(
         (job) =>
           ['starting', 'running', 'cancelling'].includes(job.status) ||
           (engineIds.has(job.id) && INFLIGHT.includes(job.status)),
       ),
-      failed: latest?.status === 'failed' ? latest : undefined,
+      failed,
+      chainedFailed,
       interrupted: latest?.status === 'interrupted' ? latest : undefined,
       cancelled: latest?.status === 'cancelled' ? latest : undefined,
     });
@@ -363,12 +527,13 @@ export function liveQueueRow(
   rows: Map<string, QueueRowState>,
   activeJobId: string,
   live: ActiveJobLive,
+  tr: Translator = translate,
 ): { mediaId: string; state: QueueRowState } | undefined {
   if (!activeJobId) return undefined;
   const mediaId = jobs.find((job) => job.id === activeJobId)?.media_id;
   if (mediaId === undefined) return undefined;
   const base = rows.get(mediaId) ?? EMPTY_QUEUE_ROW;
-  return { mediaId, state: { ...base, run: rowRun(jobs, mediaId, activeJobId, live) } };
+  return { mediaId, state: { ...base, run: rowRun(jobs, mediaId, activeJobId, live, tr) } };
 }
 
 const sameRun = (left: RowRun, right: RowRun): boolean =>
@@ -397,6 +562,7 @@ export function keepSameRows(
       before &&
       before.worked === row.worked &&
       before.failed === row.failed &&
+      before.chainedFailed === row.chainedFailed &&
       before.interrupted === row.interrupted &&
       before.cancelled === row.cancelled &&
       sameRun(before.run, row.run)
@@ -410,8 +576,6 @@ export function keepSameRows(
 /** The list follows the work only while the user has left it alone. */
 export const followAllowed = (lastUserAt: number, now: number): boolean =>
   now - lastUserAt >= FOLLOW_IDLE_MS;
-
-export const CANNOT_REMOVE = 'Cannot remove while it is running. Cancel the run instead.';
 
 /** The engine has started processing this picture or already holds it in a batch. */
 export function beingWorkedOn(jobs: JobRecord[], mediaId: string, engineJobIds: string[]): boolean {

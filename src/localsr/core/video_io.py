@@ -447,12 +447,20 @@ def no_video_stream_message(path: str | Path, container: av.container.InputConta
     return f"{name} has no video."
 
 
+# 5% tolerance keeps SAR-corrected and cropped 4K/1080p outputs (e.g. 3838x2160, 1918x1080)
+# in their memory tier without pulling lower tiers (1440p, 900p, 720p) down.
+_4K_THREAD_CAP_PIXELS = int(3840 * 2160 * 0.95)
+_1080P_THREAD_CAP_PIXELS = int(1920 * 1080 * 0.95)
+
+
 def _effective_codec_threads(requested: int, width: int, height: int) -> int:
     """Cap FFmpeg frame-threading so 4K codecs do not spawn 10-16+ full-frame thread buffers."""
     if requested > 0:
         return min(8, int(requested))
     pixels = max(0, int(width)) * max(0, int(height))
-    limit = 4 if pixels >= 3840 * 2160 else (6 if pixels >= 1920 * 1080 else 8)
+    limit = (
+        4 if pixels >= _4K_THREAD_CAP_PIXELS else (6 if pixels >= _1080P_THREAD_CAP_PIXELS else 8)
+    )
     return max(1, min(limit, os.cpu_count() or limit))
 
 
@@ -797,16 +805,16 @@ def _sequence_probe(sequence: ImageSequence, rgb: np.ndarray) -> VideoProbe:
     )
 
 
-def _sequence_frames(sequence, start, end, cancel_event, high_depth):
+def _sequence_frames(sequence, start, end, cancel_event, high_depth, note_callback):
     step = 1 / sequence.rate
     timestamp = sum(sequence.intervals[:start], Fraction(0)) if sequence.intervals else start * step
-    first = read_frame(sequence.files[0])
+    first = read_frame(sequence.files[0], note=note_callback)
     stop = len(sequence.files) if end is None else min(end + 1, len(sequence.files))
     for index in range(start, stop):
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("video job cancelled")
         file = sequence.files[index]
-        rgb = read_frame(file) if index else first
+        rgb = read_frame(file, note=note_callback) if index else first
         if rgb.shape != first.shape:
             raise ValueError(
                 f"Sequence frame {file.name} has different dimensions from the first frame."
@@ -923,6 +931,7 @@ def decode_timed_frames(
     high_depth: bool = False,
     image_sequence: bool = False,
     sequence_fps: float | None = None,
+    note_callback: Callable[[str], None] | None = None,
 ):
     """Decode oriented SDR frames with exact source times and one-frame lookahead.
 
@@ -965,7 +974,9 @@ def decode_timed_frames(
         return
     if isinstance(path, ImageSequence) or image_sequence or Path(path).is_dir():
         sequence = path if isinstance(path, ImageSequence) else open_sequence(path, sequence_fps)
-        yield from _sequence_frames(sequence, start, end_frame, cancel_event, high_depth)
+        yield from _sequence_frames(
+            sequence, start, end_frame, cancel_event, high_depth, note_callback
+        )
         return
     with _video_decoder(path, frame_threads=True, thread_count=decoder_threads) as (
         container,
@@ -1202,6 +1213,15 @@ def _should_keep_partial(keep_partial: bool | Callable[[], bool]) -> bool:
     return bool(keep_partial()) if callable(keep_partial) else bool(keep_partial)
 
 
+def _has_subtitle_streams(path: Path) -> bool:
+    """Whether ``path`` carries at least one subtitle stream."""
+    try:
+        with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
+            return any(stream.type == "subtitle" for stream in container.streams)
+    except (av.FFmpegError, OSError):
+        return False
+
+
 def _system_stream_export(
     frames,
     destination: Path,
@@ -1251,6 +1271,13 @@ def _system_stream_export(
             if stage_callback is not None:
                 stage_callback("partial_finalizing")
 
+    def tracked_frames():
+        nonlocal origin
+        for frame in frames:
+            if origin is None and hasattr(frame, "timestamp"):
+                origin = frame.timestamp
+            yield frame
+
     if audio_source and not can_keep_partial:
         # The helper takes the soundtrack as PCM: a track without a decoder is left out.
         with av.open(str(audio_source), options={"protocol_whitelist": "file"}) as source:
@@ -1277,7 +1304,7 @@ def _system_stream_export(
                 else {}
             )
             system.encode_frames(
-                available_frames() if can_keep_partial else frames,
+                available_frames() if can_keep_partial else tracked_frames(),
                 final,
                 video_codec=video_codec,
                 container=container_format,
@@ -1296,26 +1323,46 @@ def _system_stream_export(
         )
         source = Path(audio_source) if audio_source else None
         subtitles = Path(subtitle_source) if subtitle_source else None
-        if can_keep_partial and (
-            (source is not None and source.is_file())
-            or (subtitles is not None and subtitles.is_file())
-        ):
-            copied = _remux_source_streams(
-                final,
-                source if source is not None and source.is_file() else subtitles,
-                muxed,
-                container_format=container_format,
-                subtitle_source=subtitles if subtitles != source else None,
-                reencode_audio=reencode_audio,
-                warning_callback=warning_callback,
-                note_callback=note_callback,
-                source_start_seconds=float(origin or 0),
-                force_audio_transcode=stopped,
-                cut_packet_durations=stopped,
-                cancel_event=final_cancel_event,
+        if can_keep_partial:
+            if (source is not None and source.is_file()) or (
+                subtitles is not None and subtitles.is_file()
+            ):
+                copied = _remux_source_streams(
+                    final,
+                    source if source is not None and source.is_file() else subtitles,
+                    muxed,
+                    container_format=container_format,
+                    subtitle_source=subtitles if subtitles != source else None,
+                    reencode_audio=reencode_audio,
+                    warning_callback=warning_callback,
+                    note_callback=note_callback,
+                    source_start_seconds=float(origin or 0),
+                    force_audio_transcode=stopped,
+                    cut_packet_durations=stopped,
+                    cancel_event=final_cancel_event,
+                )
+                if copied:
+                    final, muxed = muxed, final
+        else:
+            subtitle_origin = (
+                subtitles
+                if subtitles is not None and subtitles.is_file()
+                else (source if source is not None and source.is_file() else None)
             )
-            if copied:
-                final, muxed = muxed, final
+            if subtitle_origin is not None and _has_subtitle_streams(subtitle_origin):
+                copied = _remux_source_streams(
+                    final,
+                    subtitle_origin,
+                    muxed,
+                    container_format=container_format,
+                    include_source_audio=False,
+                    warning_callback=warning_callback,
+                    note_callback=note_callback,
+                    source_start_seconds=float(origin or 0),
+                    cancel_event=final_cancel_event,
+                )
+                if copied:
+                    final, muxed = muxed, final
         publish_output(final, destination, final_cancel_event)
         return str(destination)
     finally:
@@ -1384,7 +1431,7 @@ def _external_export(
         height,
         stream_to_system,
     )
-    audio_source = master_options.pop("audio_source", None)
+    original_audio_source = master_options.pop("audio_source", None)
     # Where this route copies the source's audio unchanged; None where it decodes it.
     if streamed:
         # A kept part's soundtrack is remuxed afterwards; otherwise the helper takes PCM.
@@ -1393,7 +1440,7 @@ def _external_export(
         # The user's FFmpeg reads the master's audio as it is; the system encoder, as PCM.
         copy_container = (
             "mkv"
-            if not audio_source
+            if not original_audio_source
             or _master_audio_copied(
                 external_ffmpeg,
                 video_codec,
@@ -1406,12 +1453,20 @@ def _external_export(
             else None
         )
     with _audio_for_route(
-        audio_source,
+        original_audio_source,
         copy_container,
         external_ffmpeg,
         temporary_directory=temporary_directory,
         cancel_event=cancel_event,
     ) as audio_source:
+        subtitle_source = master_options.get("subtitle_source")
+        if (
+            subtitle_source is None
+            and original_audio_source is not None
+            and audio_source != original_audio_source
+        ):
+            subtitle_source = original_audio_source
+            master_options["subtitle_source"] = subtitle_source
         if streamed:
             return _system_stream_export(
                 frames,
@@ -1426,7 +1481,7 @@ def _external_export(
                 temporary_directory=temporary_directory,
                 keep_partial=keep_partial,
                 stage_callback=stage_callback,
-                subtitle_source=master_options.get("subtitle_source"),
+                subtitle_source=subtitle_source,
                 reencode_audio=master_options.get("reencode_audio", False),
                 warning_callback=master_options.get("warning_callback"),
                 note_callback=master_options.get("note_callback"),
@@ -1821,6 +1876,7 @@ def _encode_video(
             temporary_directory=temporary_directory,
             audio_source=audio_source,
             subtitle_source=subtitle_source,
+            reencode_audio=reencode_audio,
             source_start_seconds=source_start_seconds,
             preserve_timing=preserve_timing,
             warning_callback=warning_callback,
@@ -1835,7 +1891,9 @@ def _encode_video(
         )
     effective_threads = _effective_codec_threads(encoder_threads, int(width), int(height))
     svt_threads = (
-        effective_threads if (encoder_threads > 0 or int(width) * int(height) >= 1920 * 1080) else 0
+        effective_threads
+        if (encoder_threads > 0 or int(width) * int(height) >= _1080P_THREAD_CAP_PIXELS)
+        else 0
     )
     if video_codec == "av1":
         spec = resolve_av1_encode_spec(
@@ -2171,11 +2229,15 @@ def _remux_source_streams(
     warning_callback=None,
     note_callback=None,
     copy_audio: bool = True,
+    include_source_audio: bool = True,
 ) -> bool:
     """Interleave encoded video and compatible source audio/subtitles.
 
     ``copy_audio`` false: the next step decodes the audio, so a track without a decoder
-    is left out (with a warning) instead of copied."""
+    is left out (with a warning) instead of copied.
+    ``include_source_audio`` false: ``video_path`` already carries the output audio (for
+    example from the system encoder), so its audio tracks are preserved and only subtitle
+    streams are remuxed from the source."""
     video_container = None
     source_container = None
     subtitle_container = None
@@ -2183,7 +2245,11 @@ def _remux_source_streams(
     try:
         video_container = av.open(str(video_path), options={"protocol_whitelist": "file"})
         source_container = av.open(str(source_path), options={"protocol_whitelist": "file"})
-        if subtitle_source is not None and subtitle_source.is_file():
+        if (
+            subtitle_source is not None
+            and subtitle_source != source_path
+            and subtitle_source.is_file()
+        ):
             subtitle_container = av.open(
                 str(subtitle_source), options={"protocol_whitelist": "file"}
             )
@@ -2193,13 +2259,22 @@ def _remux_source_streams(
         if video_in is None:
             raise VideoStageError("remux", "the enhanced temporary file has no video stream")
 
-        audio_inputs = [stream for stream in source_container.streams if stream.type == "audio"]
+        video_audio_inputs = (
+            []
+            if include_source_audio
+            else [stream for stream in video_container.streams if stream.type == "audio"]
+        )
+        audio_inputs = (
+            [stream for stream in source_container.streams if stream.type == "audio"]
+            if include_source_audio
+            else []
+        )
         subtitle_inputs = [
             stream
             for stream in (subtitle_container or source_container).streams
             if stream.type == "subtitle"
         ]
-        if not reencode_audio:
+        if include_source_audio and not reencode_audio:
             audio_warning = _audio_compatibility_warning(
                 source_container, container_format, copy_audio=copy_audio
             )
@@ -2222,10 +2297,14 @@ def _remux_source_streams(
         # The system encoder's H.264, HEVC and ProRes have no decoder in LocalSR's runtime.
         # This video is always LocalSR's own encode in this container, so its tag fits.
         video_out = add_parameter_copy(output_container, video_in)
+        video_audio_outputs: dict[int, object] = {}
+        for stream in video_audio_inputs:
+            video_audio_outputs[stream.index] = add_copied_stream(output_container, stream)
         auxiliary_outputs: dict[int, object] = {}
         subtitle_outputs: dict[int, object] = {}
         converted_subtitles: dict[int, tuple[object, object]] = {}
         converted_audio: dict[int, object] = {}
+        audio_notes: list[str] = []
         for stream in audio_inputs:
             # A track without a decoder is copied; a stop cuts it in the packet the video
             # ends in instead of at the exact sample.
@@ -2235,7 +2314,10 @@ def _remux_source_streams(
                 or (reencode_audio and normalize_container(container_format) != "mkv")
             ):
                 converted_audio[stream.index] = add_converted_audio_stream(
-                    output_container, stream, container_format
+                    output_container,
+                    stream,
+                    container_format,
+                    note_callback=audio_notes.append,
                 )
                 continue
             try:
@@ -2245,6 +2327,14 @@ def _remux_source_streams(
                     "audio remux",
                     f"{getattr(stream.codec_context, 'name', 'audio')} is incompatible with {container_format}: {error}",
                 ) from error
+
+        for message in dict.fromkeys(audio_notes):
+            if note_callback:
+                note_callback(message)
+            if warning_callback:
+                warning_callback(message)
+            elif not note_callback:
+                warnings.warn(message, stacklevel=2)
 
         quicktime = normalize_container(container_format) in {"mp4", "mov"}
         omitted_bitmap = False
@@ -2293,18 +2383,21 @@ def _remux_source_streams(
             elif not note_callback:
                 warnings.warn(message, stacklevel=2)
 
+        source_converted_subtitles = {} if subtitle_container is not None else converted_subtitles
+        separate_converted_subtitles = converted_subtitles if subtitle_container is not None else {}
+
         selected_aux = [
             stream
             for stream in (
                 audio_inputs + ([] if subtitle_container is not None else subtitle_inputs)
             )
-            if stream.index in auxiliary_outputs or stream.index in converted_subtitles
+            if stream.index in auxiliary_outputs or stream.index in source_converted_subtitles
         ]
         selected_subs = (
             [
                 stream
                 for stream in subtitle_inputs
-                if stream.index in subtitle_outputs or stream.index in converted_subtitles
+                if stream.index in subtitle_outputs or stream.index in separate_converted_subtitles
             ]
             if subtitle_container is not None
             else []
@@ -2330,8 +2423,10 @@ def _remux_source_streams(
         video_end = (video_in.start_time or 0) + video_in.duration if video_in.duration else None
 
         def video_packets():
-            for packet in video_container.demux(video_in):
-                if packet.dts is not None or packet.pts is not None:
+            for packet in video_container.demux(video_in, *video_audio_inputs):
+                if packet.dts is None and packet.pts is None:
+                    continue
+                if packet.stream.index == video_in.index:
                     if (
                         video_end is not None
                         and packet.pts is not None
@@ -2342,9 +2437,11 @@ def _remux_source_streams(
                         # edit list, which copied packets leave behind.
                         packet.duration = video_end - packet.pts
                     packet.stream = video_out
-                    yield packet
+                else:
+                    packet.stream = video_audio_outputs[packet.stream.index]
+                yield packet
 
-        def copied_packets(container, streams, outputs):
+        def copied_packets(container, streams, outputs, sub_converters):
             if not streams:
                 return
             iterator = container.demux(*streams)
@@ -2357,8 +2454,8 @@ def _remux_source_streams(
                     cut_packet_durations,
                 )
             ) is not None:
-                if packet.stream.index in converted_subtitles:
-                    in_stream, out_stream = converted_subtitles[packet.stream.index]
+                if packet.stream.index in sub_converters:
+                    in_stream, out_stream = sub_converters[packet.stream.index]
                     sub_set = in_stream.codec_context.decode2(packet)
                     if sub_set is None:
                         continue
@@ -2375,8 +2472,12 @@ def _remux_source_streams(
 
         iterators = [
             video_packets(),
-            copied_packets(source_container, selected_aux, auxiliary_outputs),
-            copied_packets(subtitle_container, selected_subs, subtitle_outputs),
+            copied_packets(
+                source_container, selected_aux, auxiliary_outputs, source_converted_subtitles
+            ),
+            copied_packets(
+                subtitle_container, selected_subs, subtitle_outputs, separate_converted_subtitles
+            ),
         ]
         iterators.extend(
             opus_packets(

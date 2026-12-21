@@ -15,7 +15,7 @@ import threading
 import time
 import warnings
 from collections import deque
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +25,13 @@ from PIL import Image, ImageCms, ImageOps
 from localsr.core.child_processes import native_environment, stop_process_tree, track
 from localsr.core.disk_space import edit_bytes, encoded_bound, format_size, require_room
 from localsr.core.edit_memory import (
+    ALLOWED_EDIT_DIMENSIONS,
     GIB,
     PLACEMENT_CHOICES,
+    EditAdmissionError,
     EditMemory,
     EditPlan,
+    edit_ceiling,
     is_kandinsky_i2i,
     mapped_size,
     minimum_unified_memory_gb,
@@ -39,7 +42,11 @@ from localsr.core.edit_memory import (
     with_addon,
 )
 from localsr.core.face_compositing import load_mask
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
+from localsr.core.image_formats import (
+    PILLOW_INPUT_FORMATS,
+    is_system_decoded,
+    needs_raw_grey_tiff_decode,
+)
 from localsr.core.memory_errors import (
     EDIT_OUT_OF_MEMORY_MESSAGE,
     DeviceOutOfMemoryError,
@@ -275,6 +282,170 @@ def lighter_alternative(model: dict) -> dict | None:
     )
 
 
+def _edit_plan_options(data: dict) -> dict:
+    return {
+        "text_encoder": str(data.get("edit_text_encoder", "auto")),
+        "vae": str(data.get("edit_vae", "auto")),
+        "vram_limit_mb": int(data.get("edit_vram_limit_mb", 0)),
+        "exact_size": bool(data.get("edit_exact_size", False)),
+        "allow_any_size": bool(data.get("edit_allow_any_size", False)),
+        "allow_over_minimum": bool(data.get("edit_allow_over_minimum", False)),
+    }
+
+
+def edit_device_supports(device: str, model: dict) -> bool:
+    return (
+        device in {"mps", "cuda"}
+        or re.fullmatch(r"cuda:[0-9]+", device) is not None
+        or (device == "cpu" and runs_on_cpu(model))
+    )
+
+
+def _preview_preference(model: dict, addon: dict | None, memory: EditMemory) -> tuple:
+    family = model["family"]
+    qwen = family == "qwen-image-edit-2511"
+    flux = family == "flux2-klein-4b"
+    if memory.unified:
+        peak = model.get("peak_unified_quick_bytes") if addon else None
+        comfortable = (
+            model.get("quantization") != "Q2_K"
+            and (peak or model.get("peak_unified_bytes", float("inf"))) <= memory.total_ram * 0.35
+        )
+        return (not comfortable, not qwen, not flux, -mapped_size(model))
+    discrete = not runs_on_cpu(model)
+    qwen_first = memory.gpu_total + 256 * 1024**2 >= 10 * GIB
+    return (not discrete, not (qwen if qwen_first else flux), not qwen, -mapped_size(model))
+
+
+def preview_edits(
+    device: str,
+    candidates: list[dict],
+    *,
+    sampler=read_edit_memory,
+    runtime_path: str | None = None,
+) -> list[dict]:
+    """Describe live plans using catalog and file metadata, before opening any weights."""
+    catalog = {model["model_id"]: model for model in edit_catalog()}
+    readings: dict[str, EditMemory | None] = {}
+    runtime = None
+    if runtime_path:
+        try:
+            runtime = check_runtime(runtime_path)
+        except (ValueError, OSError, RuntimeError):
+            pass
+    lightning_available = False
+    if runtime is not None:
+        try:
+            require_lora_support(runtime)
+        except (ValueError, OSError):
+            pass
+        else:
+            lightning_available = True
+    results = []
+    for candidate in candidates:
+        model_id = candidate["model_id"]
+        model = (
+            custom_edit_model(candidate)
+            if model_id == CUSTOM_EDIT_MODEL_ID
+            else catalog.get(model_id)
+        )
+        if model is None:
+            continue
+        route = "cpu" if runs_on_cpu(model) else device
+        result = {
+            "model_id": model_id,
+            "device": route,
+            "plan": None,
+            "smaller_size": None,
+            "ceiling": 512,
+            "sizes": [],
+            "reason": "",
+            "message": "",
+            "required_bytes": 0,
+            "available_ram": 0,
+            "available_gpu": 0,
+            "missing_bytes": candidate.get("missing_bytes", 0),
+        }
+        preference = (True, True, True, 0)
+        needs_native = not is_kandinsky_i2i(model)
+        lightning = candidate.get("speed") == "lightning"
+        if (
+            runtime_path is not None
+            and needs_native
+            and (runtime is None or (lightning and not lightning_available))
+        ):
+            result.update(
+                reason="runtime",
+                message=(
+                    "Quick editing isn’t available with this runtime. Choose Best."
+                    if runtime is not None and lightning
+                    else "Editing isn’t available in this build. Use Fix."
+                ),
+            )
+        elif not edit_device_supports(route, model):
+            result.update(
+                reason="unsupported_device", message="This model needs an Apple or NVIDIA/AMD GPU."
+            )
+        else:
+            if route not in readings:
+                try:
+                    readings[route] = sampler(route)
+                except (OSError, RuntimeError, ValueError):
+                    readings[route] = None
+            memory = readings[route]
+            if memory is None:
+                result.update(reason="unknown_memory", message="Can’t check memory. Use Fix.")
+            else:
+                addon = speed_addon(model["family"], "lightning") if lightning else None
+                planned = with_addon(model, addon) if addon else model
+                options = _edit_plan_options(candidate)
+                preference = _preview_preference(model, addon, readings.get(device) or memory)
+                ceiling = edit_ceiling(planned, memory)
+                explicit = candidate.get("max_dimension") or 0
+                result.update(
+                    ceiling=ceiling, available_ram=memory.free_ram, available_gpu=memory.gpu_free
+                )
+                try:
+                    plan = plan_edit(
+                        planned,
+                        memory,
+                        explicit or ceiling,
+                        **{**options, "exact_size": bool(explicit)},
+                    )
+                except (MemoryError, ValueError) as error:
+                    result.update(message=str(error), reason="placement")
+                    if isinstance(error, EditAdmissionError):
+                        result.update(reason=error.reason, required_bytes=error.required_bytes)
+                else:
+                    result.update(
+                        plan=asdict(plan), required_bytes=plan.required_ram + plan.reserve_ram
+                    )
+                for size in ALLOWED_EDIT_DIMENSIONS:
+                    try:
+                        plan_edit(planned, memory, size, **{**options, "exact_size": True})
+                    except (MemoryError, ValueError):
+                        continue
+                    result["sizes"].append(size)
+                if explicit and result["plan"] is None:
+                    smaller = next((size for size in result["sizes"] if size < explicit), None)
+                    if smaller is not None:
+                        result.update(smaller_size=smaller)
+                        advice = f"{explicit} px needs more free memory. Use {smaller} px."
+                        result["message"] = f"{advice} {result['message']}"
+        if (
+            model.get("alternative_to")
+            or model.get("terms_acceptance_required")
+            or model.get("support_tier") == "labs"
+            or model_id == CUSTOM_EDIT_MODEL_ID
+        ):
+            preference = (True, True, True, float("inf"))
+            result["automatic"] = False
+        else:
+            result["automatic"] = True
+        results.append((preference, result))
+    return [result for _, result in sorted(results, key=lambda item: item[0])]
+
+
 def plan_or_suggest_alternative(
     model: dict,
     addon: dict | None,
@@ -288,13 +459,7 @@ def plan_or_suggest_alternative(
     now, with the same speed add-on, placement and size, the refusal says so and whether that
     size is already downloaded; the model library's other sizes are not suggested. Nothing
     changes for a model without an alternative or when the alternative would fail as well."""
-    settings = {
-        "text_encoder": str(data.get("edit_text_encoder", "auto")),
-        "vae": str(data.get("edit_vae", "auto")),
-        "vram_limit_mb": int(data.get("edit_vram_limit_mb", 0)),
-        "allow_any_size": bool(data.get("edit_allow_any_size", False)),
-        "allow_over_minimum": bool(data.get("edit_allow_over_minimum", False)),
-    }
+    settings = _edit_plan_options(data)
     dimension = data.get("max_dimension", 512)
     try:
         return plan_edit(
@@ -394,6 +559,10 @@ def validate_request(data: dict) -> dict:
         model = next((m for m in edit_catalog() if m["model_id"] == data.get("model_id")), None)
     if model is None:
         raise ValueError("Unknown editing model.")
+    if not edit_device_supports(str(data.get("device", "mps")), model):
+        raise ValueError(
+            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix."
+        )
     prompt = data.get("prompt", "")
     if (
         not isinstance(prompt, str)
@@ -433,6 +602,8 @@ def validate_request(data: dict) -> dict:
         or 0 < vram_limit < 1024
     ):
         raise ValueError("edit_vram_limit_mb must be 0 or at least 1024 MiB.")
+    if not isinstance(data.get("edit_exact_size", False), bool):
+        raise ValueError("edit_exact_size must be true or false.")
     if not isinstance(data.get("edit_allow_any_size", False), bool):
         raise ValueError("edit_allow_any_size must be true or false.")
     if not isinstance(data.get("edit_allow_over_minimum", False), bool):
@@ -460,13 +631,13 @@ class EditProgress:
     """
 
     PHASES = (
-        ("Checking the model files", 0.04),
-        ("Loading the model", 0.03),
-        ("Reading the photo", 0.14),
-        ("Reading your instruction", 0.14),
-        ("Editing", 0.38),
-        ("Finishing the image", 0.24),
-        ("Saving", 0.03),
+        ("checking_files", "Checking the model files", 0.04),
+        ("loading_model", "Loading the model", 0.03),
+        ("reading_photo", "Reading the photo", 0.14),
+        ("reading_instruction", "Reading your instruction", 0.14),
+        ("editing", "Editing", 0.38),
+        ("finishing_image", "Finishing the image", 0.24),
+        ("saving", "Saving", 0.03),
     )
     # Log markers that start each phase after the first two.
     MARKERS = (
@@ -516,7 +687,7 @@ class EditProgress:
 
     def snapshot(self) -> tuple[float, str]:
         """(percentage, label) for the current moment."""
-        label, share = self.PHASES[self.phase]
+        _, label, share = self.PHASES[self.phase]
         done, total = self.count
         if self.phase == 0:
             within = self.fraction
@@ -525,7 +696,7 @@ class EditProgress:
         else:
             # About two thirds of the phase after 15 s, never quite all of it.
             within = 0.9 * (1 - math.exp(-(self.clock() - self.since) / 15))
-        before = sum(weight for _, weight in self.PHASES[: self.phase])
+        before = sum(weight for _, _, weight in self.PHASES[: self.phase])
         # Never move the bar backwards.
         self.shown = max(self.shown, min(99.0, 100 * (before + share * within)))
         percentage = self.shown
@@ -661,10 +832,52 @@ def edit_dimensions(width: int, height: int, limit: int) -> tuple[int, int]:
 
 
 # A masked edit crops a window around the paint, padded by this share of the mask's own
-# span (and at least a quarter of the Edit size) on each side. Masks wider than
+# span (and at least MASK_WINDOW_MIN_CONTEXT px) on each side, with a minimum window side
+# of min(max_dimension, MASK_WINDOW_MIN_SIDE) so small masks on 1024 px GPUs avoid running
+# full 1024 px token grids while preserving surrounding scene context. Masks wider than
 # MASK_SOFTER_RATIO * edit_size show the softer-output note in the desktop panel.
 MASK_WINDOW_MARGIN = 0.25
 MASK_SOFTER_RATIO = 1.5
+MASK_WINDOW_MIN_CONTEXT = 96
+MASK_WINDOW_MIN_SIDE = 512
+TIGHT_MASK_WINDOW_ENV = "LOCALSR_EDIT_TIGHT_MASK_WINDOW"
+VAE_TILE_OVERLAP_ENV = "LOCALSR_EDIT_VAE_TILE_OVERLAP"
+DEFAULT_VAE_TILE_OVERLAP = "0.25"
+CPU_EDIT_THREADS_ENV = "LOCALSR_EDIT_CPU_THREADS"
+
+
+def vae_tile_overlap() -> str:
+    """Fraction of VAE tile size overlapped between adjacent 256 px tiles (default 0.25)."""
+    raw = os.environ.get(VAE_TILE_OVERLAP_ENV, "").strip()
+    if not raw:
+        return DEFAULT_VAE_TILE_OVERLAP
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_VAE_TILE_OVERLAP
+    if not (0.0 < value <= 0.5):
+        return DEFAULT_VAE_TILE_OVERLAP
+    return f"{value:g}"
+
+
+def cpu_edit_threads() -> int | None:
+    """Thread count for CPU-only native edits (pins to Performance cores on Apple Silicon)."""
+    raw = os.environ.get(CPU_EDIT_THREADS_ENV, "").strip().lower()
+    if raw in {"0", "off", "false", "auto"}:
+        return None
+    if raw:
+        try:
+            parsed = int(raw)
+        except ValueError:
+            parsed = 0
+        return parsed if parsed > 0 else None
+    if sys.platform == "darwin":
+        from localsr.core import edit_memory
+
+        perf_cores = edit_memory._sysctl_int("hw.perflevel0.physicalcpu")
+        if perf_cores is not None and perf_cores > 0:
+            return perf_cores
+    return None
 
 
 def mask_window(mask: np.ndarray, max_dimension: int) -> tuple[int, int, int, int] | None:
@@ -677,10 +890,22 @@ def mask_window(mask: np.ndarray, max_dimension: int) -> tuple[int, int, int, in
     height, width = mask.shape
     x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
     box_w, box_h = x1 - x0, y1 - y0
-    pad_x = max(max_dimension // 4, int(math.ceil(box_w * MASK_WINDOW_MARGIN)))
-    pad_y = max(max_dimension // 4, int(math.ceil(box_h * MASK_WINDOW_MARGIN)))
-    win_w = min(width, max(max_dimension, box_w + 2 * pad_x))
-    win_h = min(height, max(max_dimension, box_h + 2 * pad_y))
+    tight = os.environ.get(TIGHT_MASK_WINDOW_ENV, "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    if tight:
+        min_pad = min(max_dimension // 4, MASK_WINDOW_MIN_CONTEXT)
+        min_side = min(max_dimension, MASK_WINDOW_MIN_SIDE)
+    else:
+        min_pad = max_dimension // 4
+        min_side = max_dimension
+    pad_x = max(min_pad, int(math.ceil(box_w * MASK_WINDOW_MARGIN)))
+    pad_y = max(min_pad, int(math.ceil(box_h * MASK_WINDOW_MARGIN)))
+    win_w = min(width, max(min_side, box_w + 2 * pad_x))
+    win_h = min(height, max(min_side, box_h + 2 * pad_y))
     cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
     left = max(0, min(width - win_w, cx - win_w // 2))
     top = max(0, min(height - win_h, cy - win_h // 2))
@@ -804,6 +1029,8 @@ def build_edit_command(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        vae_tile_overlap(),
         "--conditioning-cache-size",
         "0",
         "--backend",
@@ -813,6 +1040,10 @@ def build_edit_command(
         "--cfg-scale",
         f"{guidance:g}",
     ]
+    if use_cpu:
+        threads = cpu_edit_threads()
+        if threads is not None:
+            args += ["--threads", str(threads)]
     if lora is not None:
         # "auto" applies the LoRA at run time to quantized weights instead of merging it.
         args += ["--lora-model-dir", str(Path(lora).parent), "--lora-apply-mode", "auto"]
@@ -989,17 +1220,19 @@ def _open_oriented_srgb(
         bits = bits if isinstance(bits, int) and 8 < bits <= 16 else 16
         orientation = int(source.getexif().get(274, 1) or 1)
         if (
-            source.format == "TIFF"
-            and source.mode.startswith("I;16")
-            and orientation in (5, 6, 7, 8)
-            and not is_system_decoded(path)
-        ):
+            needs_raw_grey_tiff_decode(source, orientation)
+            or (
+                source.format == "TIFF"
+                and source.mode.startswith("I;16")
+                and orientation in (5, 6, 7, 8)
+            )
+        ) and not is_system_decoded(path):
             verified = (
                 open_verified_source_bytes(path, expected_source_file_identity)
                 if expected_source_file_identity is not None
                 else path
             )
-            pixels = apply_exif_orientation(read_tiff_16(verified, sample_bits=bits), orientation)
+            pixels = apply_exif_orientation(read_tiff_16(verified), orientation)
             image = Image.fromarray(pixels)
             image.info.update(source.info)
             bits = 16
@@ -1021,6 +1254,82 @@ def _open_oriented_srgb(
         if image.mode in WIDE_GREY_MODES:
             image = _narrow_wide_grey(image, bits, in_strips=True)
         return image
+
+
+class EditPlanChanged(MemoryError):
+    """An agreed edit cannot load with the memory now available."""
+
+
+def _admit_edit_load(model: dict, addon: dict | None, memory: EditMemory, data: dict) -> EditPlan:
+    try:
+        if not data.get("edit_exact_size"):
+            return plan_or_suggest_alternative(
+                model, addon, memory, data, bundle_dir=data.get("bundle_dir")
+            )
+        return plan_edit(
+            with_addon(model, addon) if addon else model,
+            memory,
+            data.get("max_dimension", 512),
+            **_edit_plan_options(data),
+        )
+    except MemoryError as error:
+        if not data.get("edit_exact_size"):
+            raise
+        message = str(error)
+        if not message.endswith("Use Fix."):
+            message = f"{message} {_edit_load_alternative(model, addon, memory, data)}"
+        raise EditPlanChanged(message) from error
+
+
+def _edit_load_alternative(model: dict, addon: dict | None, memory: EditMemory, data: dict) -> str:
+    dimension = data.get("max_dimension", 512)
+    planned = with_addon(model, addon) if addon else model
+    options = _edit_plan_options(data)
+    for limit in ALLOWED_EDIT_DIMENSIONS:
+        if limit < dimension:
+            try:
+                plan_edit(planned, memory, limit, **options)
+            except (MemoryError, ValueError):
+                continue
+            return f"{dimension} px needs more free memory. Use {limit} px."
+    # Review a replacement before attempting any new bundle. Match the saved size, references
+    # and speed preference. A CPU choice has its own free-memory pool and no GPU placement.
+    listed = [
+        item
+        for item in edit_catalog()
+        if item["model_id"] != model["model_id"]
+        and model_max_references(item) >= len(data.get("reference_paths") or [])
+        and is_kandinsky_i2i(item) == is_kandinsky_i2i(model)
+    ]
+    device = str(data.get("device", "mps"))
+    results = preview_edits(
+        device,
+        [
+            {
+                "model_id": item["model_id"],
+                "max_dimension": dimension,
+                "speed": "lightning" if addon and item["family"] == model["family"] else "full",
+            }
+            for item in listed
+        ],
+        sampler=lambda route: (
+            memory if route == device else replace(memory, gpu_total=0, gpu_free=0)
+        ),
+    )
+    lighter = lighter_alternative(model)
+    suggestion = next(
+        (
+            result
+            for result in results
+            if result["plan"]
+            and (result["automatic"] or (lighter and result["model_id"] == lighter["model_id"]))
+        ),
+        None,
+    )
+    if suggestion is not None:
+        alternative = next(item for item in listed if item["model_id"] == suggestion["model_id"])
+        return f"Use {alternative['name']} at {suggestion['plan']['max_dimension']} px."
+    return "Close other apps and check again, or use Fix."
 
 
 def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit_memory):
@@ -1061,9 +1370,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 message=f"Ignoring edit_vram_limit_mb={edit_vram_limit_mb} MiB on unified memory.",
             )
         )
-    plan = plan_or_suggest_alternative(
-        model, addon, initial, data, bundle_dir=data.get("bundle_dir")
-    )
+    plan = _admit_edit_load(model, addon, initial, data)
     if cancel.is_set():
         raise InterruptedError("Editing cancelled.")
     require_output_name(data["output_path"])
@@ -1096,6 +1403,9 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 system_ram_available=sampler(device).available_ram,
                 unit="steps",
                 detail=label,
+                detail_phase=tracker.PHASES[tracker.phase][0],
+                detail_completed=tracker.count[0],
+                detail_total=tracker.count[1],
             )
         )
 
@@ -1124,9 +1434,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     tracker.enter(1)
     # Re-admit after the potentially long checksum pass, without trusting stale free RAM.
     initial = sampler(device)
-    plan = plan_or_suggest_alternative(
-        model, addon, initial, data, bundle_dir=data.get("bundle_dir")
-    )
+    plan = _admit_edit_load(model, addon, initial, data)
     output = Path(data["output_path"])
     if output.exists():
         raise FileExistsError("The edit result already exists; choose a new output filename.")
@@ -1212,6 +1520,9 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                             "width": int(dimensions[0]),
                             "height": int(dimensions[1]),
                             "quantize_dit_int8": True,
+                            "memory_plan": "auto" if plan.kandinsky_memory_plan else None,
+                            "allocator_budget_bytes": edit_vram_limit_mb * 1024**2,
+                            "scratch_dir": str(stage_parent),
                             "stream_text_encoder": bool(plan.stream_text_encoder),
                             "stream_dit_blocks": bool(plan.stream_dit_blocks),
                             "vae_tiling": bool(plan.vae_tiling),
@@ -1250,17 +1561,32 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                     extra_references=extra_references,
                 )
 
+            kandinsky_step_downs: list[dict[str, Any]] = []
+
             def _on_runtime_line(line: str) -> None:
                 tracker.feed(line)
                 if kandinsky_i2i and line.startswith(
                     (
+                        "Kandinsky I2I memory plan:",
+                        "Kandinsky I2I compute dtype:",
                         "Kandinsky I2I attention kernel:",
+                        "Kandinsky I2I ran out of graphics memory",
                         "ROCm flash attention kernel failed",
+                        "CUDA flash attention kernel failed",
                         "Enabling VAE tiling",
                         "kandinsky_i2i_result:",
                     )
                 ):
                     emit(LogMessage(level="info", message=line))
+                    if line.startswith("kandinsky_i2i_result:"):
+                        try:
+                            payload = json.loads(line.split(":", 1)[1].strip())
+                        except (ValueError, TypeError):
+                            payload = None
+                        if isinstance(payload, dict) and isinstance(
+                            payload.get("step_downs"), list
+                        ):
+                            kandinsky_step_downs[:] = payload["step_downs"]
 
             run_guarded(
                 command,
@@ -1342,13 +1668,22 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 except OSError:
                     pass
                 raise
+        step_down_suffix = ""
+        if kandinsky_step_downs:
+            chain = [str(kandinsky_step_downs[0].get("from_plan", ""))]
+            chain.extend(str(entry.get("to_plan", "")) for entry in kandinsky_step_downs)
+            step_down_suffix = (
+                f" Kandinsky I2I stepped down its memory plan ({' -> '.join(chain)}) "
+                "to fit available graphics memory."
+            )
         emit(
             JobCompleted(
                 job_id,
                 elapsed_seconds=time.monotonic() - started,
                 output_path=str(output),
                 notes=placement_note(model, plan, device)
-                + (f" Lightning: {steps} steps." if addon else ""),
+                + (f" Lightning: {steps} steps." if addon else "")
+                + step_down_suffix,
                 # Where it ran is a fact, not a fix that was left out.
                 notes_are_info=True,
                 output_sha256=published_sha256 or "",

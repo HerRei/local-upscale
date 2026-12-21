@@ -21,6 +21,25 @@ from torch import nn
 
 from ...common.cache import Cache
 
+# Modified for LocalSR: cache fp32 (cos, sin) per window layout and apply RoPE
+# directly in [L, H, D] layout without repeated transposes.
+FAST_ROPE_CACHE = True
+
+
+def _apply_cached_rope_lhd(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    orig_dtype = x.dtype
+    rot_dim = cos.shape[-1]
+    if rot_dim < x.shape[-1]:
+        xf = x[..., :rot_dim].float()
+        x_pairs = xf.unflatten(-1, (-1, 2))
+        x_rot = torch.stack((-x_pairs[..., 1], x_pairs[..., 0]), dim=-1).flatten(-2)
+        out = (xf * cos + x_rot * sin).to(orig_dtype)
+        return torch.cat((out, x[..., rot_dim:]), dim=-1)
+    xf = x.float()
+    x_pairs = xf.unflatten(-1, (-1, 2))
+    x_rot = torch.stack((-x_pairs[..., 1], x_pairs[..., 0]), dim=-1).flatten(-2)
+    return (xf * cos + x_rot * sin).to(orig_dtype)
+
 
 class RotaryEmbeddingBase(nn.Module):
     def __init__(self, dim: int, rope_dim: int):
@@ -82,6 +101,16 @@ class NaRotaryEmbedding3d(RotaryEmbedding3d):
         torch.FloatTensor,
     ]:
         freqs = cache("rope_freqs_3d", lambda: self.get_freqs(shape))
+        if FAST_ROPE_CACHE:
+            target_device = q.device
+            target_dtype = q.dtype
+
+            def _make_cos_sin():
+                f_cast = freqs.to(device=target_device, dtype=target_dtype)
+                return f_cast.cos().float().unsqueeze(1), f_cast.sin().float().unsqueeze(1)
+
+            cos, sin = cache(f"rope_cs_{target_device}_{target_dtype}", _make_cos_sin)
+            return _apply_cached_rope_lhd(q, cos, sin), _apply_cached_rope_lhd(k, cos, sin)
         freqs = freqs.to(device=q.device, dtype=q.dtype)
         q = rearrange(q, "L h d -> h L d")
         k = rearrange(k, "L h d -> h L d")

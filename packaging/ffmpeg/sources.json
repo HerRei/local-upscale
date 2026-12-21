@@ -49,11 +49,11 @@
     },
     {
       "name": "pyav",
-      "version": "18.1.0",
-      "filename": "av-18.1.0.tar.gz",
-      "url": "https://files.pythonhosted.org/packages/8d/f4/f22114d30d3435e38c6af2b4870f37b864403dca6ae7af747a289ce0a18e/av-18.1.0.tar.gz",
+      "version": "18.1.1",
+      "filename": "av-18.1.1.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/d8/d0/879cbd987c085e3c0d45e1bb2e30445f8f5d9265603e3580c71c28687002/av-18.1.1.tar.gz",
       "mirrors": [],
-      "sha256": "47bfc286e1bc9de7ab4681fc2b575cd2460a66919d31ffe1bd5aa54fae531a28",
+      "sha256": "2e364c39521e10a1599c3cffad3f1039999fe727f56bd8545746beb311a060a2",
       "license": "BSD-3-Clause"
     }
   ]

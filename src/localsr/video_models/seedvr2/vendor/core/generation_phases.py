@@ -168,6 +168,17 @@ def _reconstruct_and_transform_batch(
     return transformed_video
 
 
+def _place_vae_for_phase(runner, ctx, debug):
+    # Modified for LocalSR: leave the PyTorch checkpoint on CPU while the
+    # optional MLX tile implementation holds the phase's converted weights.
+    prepare_tiles = ctx.get("prepare_mlx_vae_tiles")
+    if prepare_tiles is None or not prepare_tiles(runner.vae):
+        manage_model_device(
+            model=runner.vae, target_device=ctx["vae_device"],
+            model_name="VAE", debug=debug, runner=runner,
+        )
+
+
 def encode_all_batches(
     runner: 'VideoDiffusionInfer',
     ctx: Dict[str, Any],
@@ -330,10 +341,8 @@ def encode_all_batches(
         set_seed(seed_vae)
         debug.log(f"Using seed: {seed_vae} (VAE uses seed+1000000 for deterministic sampling)", category="vae")
         
-        # Move VAE to GPU for encoding (no-op if already there)
-        manage_model_device(model=runner.vae, target_device=ctx['vae_device'], 
-                          model_name="VAE", debug=debug, runner=runner)
-        
+        _place_vae_for_phase(runner, ctx, debug)
+
         debug.log_memory_state("After VAE loading for encoding", detailed_tensors=False)
 
         # Initialize tile_boundaries for encoding debug
@@ -594,6 +603,10 @@ def upscale_all_batches(
         ctx['text_embeds'] = load_text_embeddings(script_directory, ctx['dit_device'], ctx['compute_dtype'], debug)
         debug.log("Loaded text embeddings for DiT", category="dit")
     
+    from ..optimization.compatibility import validate_dit_compute_dtype
+
+    validate_dit_compute_dtype(ctx['compute_dtype'])
+
     # Configure diffusion parameters
     # Force cfg_scale = 1.0 for one-step distilled models (CFG is incompatible with distillation)
     runner.config.diffusion.cfg.scale = 1.0
@@ -617,7 +630,7 @@ def upscale_all_batches(
     
     try:
         # Materialize DiT if still on meta device
-        if runner.dit and next(runner.dit.parameters()).device.type == 'meta':
+        if runner.dit is not None and next(runner.dit.parameters()).device.type == 'meta':
             materialize_model(runner, "dit", ctx['dit_device'], runner.config, debug)
         else:
             # Model already materialized (cached) - apply any pending configs if needed
@@ -627,6 +640,13 @@ def upscale_all_batches(
     
         # Initialize precision after DiT is materialized with actual weights
         ensure_precision_initialized(ctx, runner, debug)
+
+        # Modified for LocalSR: run DiT on native Apple Silicon MLX when enabled
+        # and compatible (lossless Q4_K quantized_matmul + faster bf16 GEMM).
+        if ctx.get("use_mlx_dit") and getattr(ctx.get("dit_device"), "type", None) == "mps":
+            from ...mlx_dit import convert_runner_dit_to_mlx
+
+            convert_runner_dit_to_mlx(runner, ctx, debug=debug)
 
         # Cache DiT now that it's fully configured and ready for inference
         if ctx['cache_context']['dit_cache'] and not ctx['cache_context']['cached_dit']:
@@ -715,7 +735,7 @@ def upscale_all_batches(
             # Skip autocast on MPS (CompatibleDiT already handles dtype conversion)
             debug.start_timer(f"dit_inference_{upscale_idx+1}")
             with torch.no_grad():
-                if dit_dtype != ctx['compute_dtype'] and ctx['dit_device'].type != 'mps':
+                if dit_dtype != ctx['compute_dtype'] and ctx['compute_dtype'] == torch.bfloat16 and ctx['dit_device'].type != 'mps':
                     with torch.autocast(ctx['dit_device'].type, ctx['compute_dtype'], enabled=True):
                         upscaled_latents = runner.inference(
                             noises=noises,
@@ -899,10 +919,8 @@ def decode_all_batches(
         # Precision should already be initialized from encoding phase
         ensure_precision_initialized(ctx, runner, debug)
 
-        # Move VAE to GPU for decoding (no-op if already there)
-        manage_model_device(model=runner.vae, target_device=ctx['vae_device'], 
-                          model_name="VAE", debug=debug, runner=runner)
-        
+        _place_vae_for_phase(runner, ctx, debug)
+
         debug.log_memory_state("After VAE loading for decoding", detailed_tensors=False)
 
         # Initialize tile_boundaries for decoding debug

@@ -315,7 +315,7 @@ def test_worker_startup_sets_rocm_env_before_torch_import_for_gfx1200_and_gfx906
     assert res_vii == {
         "aotriton": None,
         "find_mode": "FAST",
-        "gemm": "0",
+        "gemm": None,
         "torch_loaded": False,
     }
 
@@ -630,11 +630,21 @@ def test_pread_reader_peak_rss_stays_far_below_1gb_synthetic_file(tmp_path):
     file_size = path.stat().st_size
     assert file_size >= 1024 * 1024 * 1024
 
+    # Linux getrusage can carry the pytest parent's high-water mark across exec, so read
+    # /proc/self/status VmHWM on Linux; Windows has no resource module and uses peak_wset.
     code = (
-        "import json, resource, sys\n"
+        "import json, sys\n"
         "from localsr.image_models.kandinsky_sr.safetensors_pread import iter_safetensors_pread\n"
         f"path = {str(path)!r}\n"
         "def rss_bytes():\n"
+        "    if sys.platform == 'linux':\n"
+        "        with open('/proc/self/status', encoding='utf-8') as status:\n"
+        "            high_water_mark = next(line for line in status if line.startswith('VmHWM:'))\n"
+        "        return int(high_water_mark.split()[1]) * 1024\n"
+        "    if sys.platform == 'win32':\n"
+        "        import psutil\n"
+        "        return psutil.Process().memory_info().peak_wset\n"
+        "    import resource\n"
         "    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
         "    return rss if sys.platform == 'darwin' else rss * 1024\n"
         "before = rss_bytes()\n"
@@ -648,6 +658,7 @@ def test_pread_reader_peak_rss_stays_far_below_1gb_synthetic_file(tmp_path):
         "print(json.dumps({'count': count, 'total_bytes': total_bytes, 'before_rss_bytes': before, 'peak_rss_bytes': after, 'delta_rss_bytes': after - before}))\n"
     )
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONUTF8="1")
+    env.pop("LOCALSR_SAFETENSORS_COALESCE_MB", None)
     completed = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,

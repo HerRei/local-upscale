@@ -2,7 +2,7 @@
 // so the designers can cross-reference; 16+ are new.
 import type { Page } from '@playwright/test';
 import type { Scenario } from '../../e2e/fake-host';
-import { dropFiles, emit, failDownload, progressDownload } from '../../e2e/fake-host';
+import { dropFiles, emit, failDownload, hostCalls, progressDownload } from '../../e2e/fake-host';
 import {
   empty,
   firstRun,
@@ -85,7 +85,7 @@ export const STATES: StateSpec[] = [
       await showPane(page, 'preview');
       await page.getByTestId('patch-frame').waitFor({ state: 'visible' });
       await page.waitForFunction(() => {
-        const el = document.querySelector<HTMLButtonElement>('.patch-toggle-btn');
+        const el = document.querySelector<HTMLButtonElement>('.patch-view-btn');
         return Boolean(el && !el.disabled);
       });
     },
@@ -273,18 +273,34 @@ export const STATES: StateSpec[] = [
   { id: '21-huge-webp', scenario: webpTooBig, pane: 'enhance', setup: async () => {} },
   {
     id: '22-job-failed',
-    scenario: { ...ready, photos: 3, running: true },
-    pane: 'media',
-    setup: async (page) => {
-      await emit(page, 'worker-message', {
-        type: 'job_failed',
-        data: {
-          job_id: 'job-photo-1',
-          error_message:
+    scenario: {
+      ...ready,
+      photos: 3,
+      settings: {
+        ...ready.settings,
+        task: 'upscale' as const,
+        output_scale: 4,
+        safe_memory: false,
+      },
+      failedJobs: [
+        {
+          media: 1,
+          id: 'job-photo-1',
+          kind: 'upscale' as const,
+          scale: 4,
+          error:
             'The engine ran out of memory while upscaling tile 14 of 48. Try a smaller tile size or Safe memory mode.',
         },
-      });
-      await page.waitForTimeout(400);
+      ],
+    },
+    pane: 'media',
+    setup: async (page) => {
+      const alert = page.getByRole('alert', { name: 'Last error' });
+      await alert.waitFor({ state: 'visible' });
+      await alert.scrollIntoViewIfNeeded();
+      await page
+        .getByRole('button', { name: 'Try again with Safe memory' })
+        .waitFor({ state: 'visible' });
     },
   },
   {
@@ -295,9 +311,27 @@ export const STATES: StateSpec[] = [
       await showPane(page, 'enhance');
       await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
       await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
-      await progressDownload(page, 'localsr_quick_x4_v1', 24);
-      await failDownload(page, 'localsr_quick_x4_v1', 'network timeout', { reason: 'offline' });
-      await page.waitForTimeout(300);
+      await page.waitForFunction(async () => {
+        const calls = (
+          window as unknown as {
+            __fakeHost?: { calls: Array<{ command: string; args: { modelId?: string } }> };
+          }
+        ).__fakeHost?.calls;
+        return Boolean(calls?.some((c) => c.command === 'download_model'));
+      });
+      const downloads = await hostCalls(page, 'download_model');
+      const activeIds = [
+        ...new Set(
+          downloads
+            .map((call) => String((call.args as { modelId?: string } | undefined)?.modelId ?? ''))
+            .filter(Boolean),
+        ),
+      ];
+      for (const activeId of activeIds) {
+        await progressDownload(page, activeId, 24);
+        await failDownload(page, activeId, 'network timeout', { reason: 'offline' });
+      }
+      await page.getByText('Download interrupted').first().waitFor({ state: 'visible' });
     },
   },
   {

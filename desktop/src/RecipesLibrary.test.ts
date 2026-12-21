@@ -201,9 +201,9 @@ describe('Recipes library', () => {
     const row = screen.getByRole('button', { name: /^Clips for family/ });
     expect(row.textContent).toContain('Video');
 
-    const applyBtn = screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement;
-    expect(applyBtn.disabled).toBe(true);
-    expect(applyBtn.getAttribute('title')).toBe('Select a video first.');
+    const useBtn = screen.getByRole('button', { name: 'Use' }) as HTMLButtonElement;
+    expect(useBtn.disabled).toBe(true);
+    expect(useBtn.getAttribute('title')).toBe('Select a video first.');
 
     await user.dblClick(row);
     expect(applyRecipe).not.toHaveBeenCalled();
@@ -447,14 +447,14 @@ describe('Recipes library, Edit recipes', () => {
     ).toEqual(['My recipes2', 'Recommended0', 'Photo2', 'Video0']);
   });
 
-  it('finds it by the words of its instruction and disables Apply on a video', async () => {
+  it('finds it by the words of its instruction and disables Use on a video', async () => {
     const user = userEvent.setup();
     mountLibrary(withEdit, { selectedMediaKind: 'video' });
     await user.type(screen.getByRole('searchbox', { name: 'Search recipes' }), 'lighting qwen');
     expect(screen.getAllByRole('button', { name: /^Colourise prints/ })).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /^Phone photos/ })).toBeNull();
-    const apply = screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement;
-    expect(apply.disabled).toBe(true);
-    expect(apply.getAttribute('title')).toBe('Select a photo first.');
+    const use = screen.getByRole('button', { name: 'Use' }) as HTMLButtonElement;
+    expect(use.disabled).toBe(true);
+    expect(use.getAttribute('title')).toBe('Select a photo first.');
   });
 });

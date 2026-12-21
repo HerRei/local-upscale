@@ -284,6 +284,8 @@ pub struct ImageJobRequest {
     )]
     pub fits_stretch: String,
     pub device: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_device: bool,
     #[serde(default = "default_tile_size")]
     pub tile_size: u32,
     #[serde(default = "default_halo")]
@@ -363,6 +365,8 @@ pub struct VideoJobRequest {
     #[serde(default)]
     pub fps: Option<f64>,
     pub device: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_device: bool,
     #[serde(default = "default_tile_size")]
     pub tile_size: u32,
     #[serde(default = "default_halo")]
@@ -543,6 +547,8 @@ pub struct EditJobRequest {
     pub edit_allow_any_size: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub edit_allow_over_minimum: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edit_exact_size: bool,
     /// Left out when full, so engines without the `edit_lightning` feature take the request.
     #[serde(default, skip_serializing_if = "EditSpeed::is_full")]
     pub speed: EditSpeed,

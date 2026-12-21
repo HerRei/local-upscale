@@ -25,6 +25,7 @@ import {
   stepStagesReady,
   skipsUpscaleModel,
   supportsHdrPreservation,
+  withKeptBytes,
 } from './plan';
 import { recipeFixStages, recipeMatches } from './recipes';
 import { buildStartInput } from './startInput';
@@ -637,7 +638,7 @@ describe('model library resolution', () => {
       type: 'job_completed',
       data: { job_id: 'job', output_path: '/out.png' },
     });
-    expect(snapshot.runtime.status_detail).toBe('The output was written successfully.');
+    expect(snapshot.runtime.status_detail).toBe('Saved.');
   });
 
   it('never picks a fix model that is kept out of the presets', () => {
@@ -1363,5 +1364,51 @@ describe('the Quick add-on stage of an Edit', () => {
       },
     );
     expect(partialPlan[0].sizeBytes).toBe(1_995_344_224);
+  });
+
+  it('subtracts only partial kept bytes when missing_size_bytes already excludes completed bundle files', () => {
+    const snapshot = demoSnapshot();
+    const flash = snapshot.catalog.video_models.find((m) => m.model_id === 'flashvsr_v11')!;
+    expect(flash).toBeTruthy();
+    const [dit, lq, tcd] = flash.files;
+    const partialOfLq = 300_000_000;
+    const keptAfterCancel = withKeptBytes({}, flash.model_id, dit.size_bytes + partialOfLq);
+    const reallyLeft = lq.size_bytes - partialOfLq + tcd.size_bytes;
+
+    // After snapshot refresh: missing_size_bytes already excludes the finished DiT file.
+    const refreshedPlan = resolvePlan(
+      snapshot,
+      { ...snapshot.settings, task: 'video', selected_video_model_id: flash.model_id },
+      {
+        usingTemporalVideo: true,
+        selectedVideoModel: {
+          ...flash,
+          installed: false,
+          missing_size_bytes: lq.size_bytes + tcd.size_bytes,
+        },
+      },
+    );
+    expect(pendingDownloads(refreshedPlan, keptAfterCancel).bytes).toBe(reallyLeft);
+
+    // Before snapshot refresh: missing_size_bytes is still the full bundle size.
+    const stalePlan = resolvePlan(
+      snapshot,
+      { ...snapshot.settings, task: 'video', selected_video_model_id: flash.model_id },
+      {
+        usingTemporalVideo: true,
+        selectedVideoModel: {
+          ...flash,
+          installed: false,
+          missing_size_bytes: flash.total_size_bytes,
+        },
+      },
+    );
+    expect(pendingDownloads(stalePlan, keptAfterCancel).bytes).toBe(reallyLeft);
+
+    // Cancelled right after DiT finished (no partial of LQ yet): quotes LQ + TCDecoder.
+    const keptCompleteOnly = withKeptBytes({}, flash.model_id, dit.size_bytes);
+    expect(pendingDownloads(refreshedPlan, keptCompleteOnly).bytes).toBe(
+      lq.size_bytes + tcd.size_bytes,
+    );
   });
 });

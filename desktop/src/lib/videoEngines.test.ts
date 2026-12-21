@@ -245,9 +245,12 @@ describe('per-model availability and library helpers', () => {
       'SeedVR2 needs 8 GB of GPU memory. This GPU has 4 GB.',
     );
     const onMac8 = videoAvailability(shipped, macEngine, mac(8), 'mps');
-    expect(ids(onMac8)).toHaveLength(shipped.length);
-    expect(videoUnavailableSummary(shipped, onMac8, 'mps')).toBe(
-      'SeedVR2 needs 16 GB of memory. This Mac has 8 GB.',
+    expect(ids(onMac8)).toHaveLength(shipped.length - 1);
+    expect(onMac8.flashvsr_v11).toBeUndefined();
+    const onMac4 = videoAvailability(shipped, macEngine, mac(4), 'mps');
+    expect(ids(onMac4)).toHaveLength(shipped.length);
+    expect(videoUnavailableSummary(shipped, onMac4, 'mps')).toBe(
+      'FlashVSR needs 8 GB of memory. This Mac has 4 GB.',
     );
 
     const byId = Object.fromEntries(shipped.map((model) => [model.model_id, model]));
@@ -300,6 +303,27 @@ describe('per-model availability and library helpers', () => {
     expect(videoModelsForJob(catalog, 'denoise')).toEqual([]);
     expect(videoModelsForJob(catalog, 'edit')).toEqual([]);
     expect(videoModelsForJob(catalog, '')).toEqual([]);
+  });
+
+  it('the upscale list with stand-ins leaves out same-size stand-ins (GUI round 2, #6)', () => {
+    const catalog = rawCatalog as unknown as CatalogManifest;
+    const listed = videoModelsForJob(catalog, 'video', 'upscale', true);
+    const ids = listed.map((model) => model.model_id);
+    expect(listed).toHaveLength(9);
+    for (const sameSize of [
+      'localsr_video_denoise',
+      'localsr_deint_clean',
+      'localsr_analog_vhs_dvd',
+      'localsr_video_flicker',
+    ]) {
+      expect(ids).not.toContain(sameSize);
+    }
+    expect(ids).toEqual(expect.arrayContaining(['localsr_vsr_x2', 'localsr_vsr_x4']));
+    expect(comingSoon(listed).map((model) => model.model_id)).toEqual([
+      'localsr_vsr_x2',
+      'localsr_vsr_x4',
+    ]);
+    expect(available(listed)).toEqual(videoModelsForJob(catalog, 'video', 'upscale'));
   });
 
   it('derives short names and row summaries for catalog video models', () => {

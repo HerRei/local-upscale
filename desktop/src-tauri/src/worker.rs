@@ -566,12 +566,30 @@ fn activate_bundled_fallback(state: &AppState, failed_id: &str) -> AppResult<()>
     Ok(())
 }
 
-pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
-    let engine_files = lock(&state.worker.engine_files)?;
-    if state.worker.shutting_down.load(Ordering::SeqCst) {
-        return Ok(());
+/// Guard worker launch under `engine_files`: returns `Ok(true)` when a new child may be
+/// spawned, `Ok(false)` when the app is shutting down or a worker is already active, and
+/// `Err` if a previous worker's channel closed while its OS process is still exiting.
+fn preflight_start_worker(state: &AppState) -> AppResult<bool> {
+    if state.worker.shutting_down.load(Ordering::SeqCst)
+        || state.worker.app_shutting_down.load(Ordering::SeqCst)
+        || crate::quit_in_progress(state)
+    {
+        return Ok(false);
     }
     if lock(&state.worker.sender)?.is_some() {
+        return Ok(false);
+    }
+    if state.worker.pid.load(Ordering::SeqCst) != 0 {
+        return Err(AppError::Worker(
+            "The previous inference worker is still stopping.".into(),
+        ));
+    }
+    Ok(true)
+}
+
+pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
+    let engine_files = lock(&state.worker.engine_files)?;
+    if !preflight_start_worker(&state)? {
         return Ok(());
     }
 
@@ -933,10 +951,19 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         record_engine_exit_report(&state, &status, stopped_by_app, &stderr_text);
         clear_pending_on_engine_exit(&state);
         if supervisor_should_return(&state.worker, generation) {
-            state.worker.pid.store(0, Ordering::SeqCst);
+            let _ = state.worker.pid.compare_exchange(
+                engine_pid,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
             return;
         }
-        state.worker.pid.store(0, Ordering::SeqCst);
+        let _ =
+            state
+                .worker
+                .pid
+                .compare_exchange(engine_pid, 0, Ordering::SeqCst, Ordering::SeqCst);
         state.worker.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut sender) = state.worker.sender.lock() {
             *sender = None;
@@ -955,7 +982,11 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         // order could deadlock.
         let mut to_settle = None;
         let mut stale_steps = Vec::new();
+        if let Ok(mut preparing) = state.worker.preparing_models.lock() {
+            preparing.clear();
+        }
         if let Ok(mut runtime) = state.runtime.lock() {
+            clear_preparing_downloads(&mut runtime);
             // The killed or crashed engine's job ends here, its route note with it.
             let active = runtime.take_active_job();
             stale_steps = runtime.take_job_steps();
@@ -1126,9 +1157,12 @@ pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
     let encoded = serde_json::to_string(message)?;
     {
         let guard = lock(&state.worker.sender)?;
-        let sender = guard
-            .as_ref()
-            .ok_or_else(|| AppError::Worker("the inference engine is not ready".into()))?;
+        let sender = guard.as_ref().ok_or_else(|| {
+            AppError::coded(
+                "errors.host.engineNotReady",
+                "the inference engine is not ready",
+            )
+        })?;
         sender
             .send(encoded)
             .map_err(|_| AppError::Worker("the inference engine connection closed".into()))?;
@@ -1471,7 +1505,15 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let Some((ids, mut message)) = dispatch else {
         return Ok(Dispatch::Idle);
     };
+    let automatic_device_supported = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == "automatic_device"));
     let pin_paths = |data: &mut Value, (output, source)| -> AppResult<()> {
+        if !automatic_device_supported {
+            if let Some(data) = data.as_object_mut() {
+                data.remove("automatic_device");
+            }
+        }
         data["expected_output_dir_identity"] = serde_json::to_value(output)?;
         if let Some(source) = source {
             data["expected_source_file_identity"] = serde_json::to_value(source)?;
@@ -1812,11 +1854,21 @@ fn short_of_disk(state: &AppState, job: &crate::database::PendingJob) -> AppResu
         .unwrap_or_default();
     let media = {
         let db = lock(&state.database)?;
-        if job.chained_from.is_some() {
-            db.job_media_id(&job.id)?
+        if let Some(parent_id) = job.chained_from.as_deref() {
+            let mut item = db
+                .job_media_id(&job.id)?
                 .map(|id| db.get_media(&id))
                 .transpose()?
-                .flatten()
+                .flatten();
+            if let Some(item) = item.as_mut() {
+                if let Some(edit_request) = db.job_request(parent_id)? {
+                    let (width, height) =
+                        crate::disk_room::edit_request_output_dimensions(&edit_request, item);
+                    item.width = width;
+                    item.height = height;
+                }
+            }
+            item
         } else {
             db.get_media_by_path(source)?
         }
@@ -1967,15 +2019,64 @@ fn supervisor_should_return(worker: &crate::state::WorkerControl, generation: u6
     false
 }
 
-pub fn shutdown(state: &AppState) {
+const ENGINE_SWITCH_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn signal_worker_shutdown(state: &AppState) {
     state.video_preview.shutdown();
-    state.worker.shutting_down.store(true, Ordering::SeqCst);
     state.stay_awake.release();
     request_engine_exit(&state.worker);
     let _ = send(state, &json!({"type": "shutdown_request", "data": {}}));
     if let Ok(mut sender) = state.worker.sender.lock() {
         *sender = None;
     }
+}
+
+pub fn shutdown(state: &AppState) {
+    state.worker.app_shutting_down.store(true, Ordering::SeqCst);
+    state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+    state.worker.shutting_down.store(true, Ordering::SeqCst);
+    signal_worker_shutdown(state);
+}
+
+fn app_shutdown_active(state: &AppState) -> bool {
+    state.worker.app_shutting_down.load(Ordering::SeqCst) || crate::quit_in_progress(state)
+}
+
+fn claim_switch_shutdown(state: &AppState) -> bool {
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if state.worker.shutting_down.swap(true, Ordering::SeqCst) {
+        if !state.worker.switch_shutdown.load(Ordering::SeqCst) || app_shutdown_active(state) {
+            return false;
+        }
+        return true;
+    }
+    state.worker.switch_shutdown.store(true, Ordering::SeqCst);
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+/// Release `shutting_down` only when an engine switch owns it and no real application
+/// shutdown has started. Returns `true` when switch-owned shutdown was cleared.
+pub(crate) fn clear_switch_shutdown(state: &AppState) -> bool {
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if state.worker.switch_shutdown.swap(false, Ordering::SeqCst) {
+        state.worker.shutting_down.store(false, Ordering::SeqCst);
+        if app_shutdown_active(state) {
+            state.worker.shutting_down.store(true, Ordering::SeqCst);
+            return false;
+        }
+        return true;
+    }
+    false
 }
 
 /// The installed engine the last worker was started from, running or not.
@@ -1992,25 +2093,58 @@ pub(crate) fn last_run_engine_id(state: &AppState) -> Option<String> {
 }
 
 /// Stop the running worker and wait until it has exited. `shutting_down` stays
-/// set, so nothing restarts it until the caller does.
+/// set while switch-owned so nothing restarts it until the caller does; on timeout,
+/// switch-owned shutdown state is recovered so the worker is not locked out.
 pub(crate) fn stop_for_engine_switch(state: &AppState) -> AppResult<()> {
-    shutdown(state);
+    stop_for_engine_switch_with_timeout(state, ENGINE_SWITCH_STOP_TIMEOUT)
+}
+
+fn stop_for_engine_switch_with_timeout(state: &AppState, timeout: Duration) -> AppResult<()> {
+    if !claim_switch_shutdown(state) {
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
+    }
+    signal_worker_shutdown(state);
     let start = Instant::now();
     while state.worker.pid.load(Ordering::SeqCst) != 0 {
-        if start.elapsed() > Duration::from_secs(10) {
+        if app_shutdown_active(state) {
+            state.worker.switch_shutdown.store(false, Ordering::SeqCst);
             return Err(AppError::Worker(
-                "The inference worker did not stop in time to switch engines.".into(),
+                "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
             ));
         }
+        if start.elapsed() > timeout {
+            let error = AppError::Worker(
+                "The inference worker did not stop in time to switch engines.".into(),
+            );
+            if clear_switch_shutdown(state) {
+                mark_engine_unavailable(state, error.to_string());
+            }
+            return Err(error);
+        }
         thread::sleep(Duration::from_millis(50));
+    }
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
     }
     Ok(())
 }
 
-/// Stop the running worker and start a new one after switching engines.
-pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
-    stop_for_engine_switch(state)?;
-    state.worker.shutting_down.store(false, Ordering::SeqCst);
+fn restart_for_engine_switch_with(
+    state: &Arc<AppState>,
+    timeout: Duration,
+    start: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    stop_for_engine_switch_with_timeout(state, timeout)?;
+    if !clear_switch_shutdown(state) {
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
+    }
     state.worker.restart_count.store(0, Ordering::SeqCst);
     state
         .worker
@@ -2018,7 +2152,18 @@ pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppR
         .store(false, Ordering::SeqCst);
     *lock(&state.engine)? = None;
     *lock(&state.capabilities)? = CapabilityInfo::detecting();
-    start_worker(state.clone(), app.clone())
+    start()
+}
+
+/// Stop the running worker and start a new one after switching engines.
+pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
+    let result = restart_for_engine_switch_with(state, ENGINE_SWITCH_STOP_TIMEOUT, || {
+        start_worker(state.clone(), app.clone())
+    });
+    if result.is_err() {
+        emit_state_changed(app);
+    }
+    result
 }
 
 /// Ask a running worker to exit and respawn so it picks up the new `LOCALSR_MODEL_DIR`.
@@ -2176,21 +2321,24 @@ fn handle_worker_envelope(
     match envelope.message_type.as_str() {
         "job_completed" | "video_job_completed" => {
             if let Some(body) = finished_notice(state, &envelope.data) {
-                let builder = app
-                    .notification()
-                    .builder()
-                    .title("LocalSR finished")
-                    .body(body);
+                let strings = state.native_strings_snapshot();
+                let title = strings.get("native.notification.finishedTitle", "LocalSR finished");
+                let builder = app.notification().builder().title(title).body(body);
                 let builder = with_completion_sound(state, builder);
                 let _ = builder.show();
             }
         }
         "job_failed" => {
-            let builder = app
-                .notification()
-                .builder()
-                .title("LocalSR could not finish")
-                .body("Open LocalSR to review the error and diagnostics.");
+            let strings = state.native_strings_snapshot();
+            let title = strings.get(
+                "native.notification.failedTitle",
+                "LocalSR could not finish",
+            );
+            let body = strings.get(
+                "native.notification.failedBody",
+                "Open LocalSR to review the error and diagnostics.",
+            );
+            let builder = app.notification().builder().title(title).body(body);
             let builder = with_completion_sound(state, builder);
             let _ = builder.show();
         }
@@ -2759,6 +2907,13 @@ fn finalize_run_status(state: &AppState, message_type: &str) -> AppResult<()> {
 }
 
 fn apply_worker_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+    if envelope.message_type == "edit_memory_preview" {
+        let request = string(&envelope.data, "request_id");
+        if let Some(sender) = lock(&state.edit_previews)?.remove(&request) {
+            let _ = sender.send(envelope.data.clone());
+        }
+        return Ok(());
+    }
     if track_saving(state, envelope)? {
         return Ok(());
     }
@@ -3090,11 +3245,14 @@ pub(crate) fn apply_job_envelope(
             state.worker.engine_ready_seen.store(true, Ordering::SeqCst);
             // A new engine has no model loaded yet.
             *lock(&state.worker.last_prepare)? = None;
+            lock(&state.worker.warm_models)?.clear();
+            lock(&state.worker.preparing_models)?.clear();
             crate::autopilot::engine_ready(state, &info);
             let compare_shortfall = crate::compare::engine_shortfall(&info.features);
             *lock(&state.engine)? = Some(info);
             {
                 let mut runtime = lock(&state.runtime)?;
+                clear_preparing_downloads(&mut runtime);
                 runtime.worker = "ready".into();
                 runtime.status_title = "Ready".into();
                 runtime.status_detail = "The isolated inference engine is ready.".into();
@@ -3111,7 +3269,7 @@ pub(crate) fn apply_job_envelope(
                         crate::compare::fail_loading(&mut runtime.compare, reason);
                         Vec::new()
                     }
-                    None => crate::compare::pending_preview_requests(&runtime.compare),
+                    None => crate::compare::pending_preview_requests(&mut runtime.compare),
                 };
                 (pair, compare_requests)
             };
@@ -3149,23 +3307,8 @@ pub(crate) fn apply_job_envelope(
         }
         "capabilities_info" => {
             let capabilities = serde_json::from_value::<CapabilityInfo>(data.clone())?;
-            // Only a first installation picks the device. A saved device the engine does not
-            // report this time stays saved: an engine start can miss the GPU for a moment (a
-            // full disk, a driver reset), and saving the CPU then kept every later run on
-            // the CPU after the GPU was back. Until it is back, `resolve_device` runs each
-            // job on the CPU and the interface shows the CPU.
-            if state.choose_device.swap(false, Ordering::SeqCst) {
-                if let Some(replacement) = first_run_device_for(&capabilities) {
-                    let mut settings = lock(&state.settings)?;
-                    if settings.device_id == "cpu" {
-                        settings.device_id = replacement;
-                        drop(settings);
-                        if let Err(error) = state.persist_settings() {
-                            eprintln!("Could not save the selected device: {error}");
-                        }
-                    }
-                }
-            }
+            let _io = lock(&state.settings_io)?;
+            adopt_automatic_hardware(state, &capabilities)?;
             state.programs.grant_reported(&capabilities.media);
             *lock(&state.capabilities)? = capabilities;
         }
@@ -3477,6 +3620,59 @@ pub(crate) fn apply_job_envelope(
             {
                 runtime.status_detail = string(data, "message");
                 runtime.hardware_note = runtime.status_detail.clone();
+            }
+        }
+        "model_prepare_progress" => {
+            let model_id = string(data, "model_id");
+            let phase = string(data, "phase");
+            let progress = data["progress"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0);
+            let message = string(data, "message");
+            let install_prepare = data["install_prepare"].as_bool().unwrap_or(false);
+            if message == "released" {
+                lock(&state.worker.warm_models)?.clear();
+            } else if phase == "ready" && !install_prepare && !model_id.is_empty() {
+                let device = string(data, "device");
+                let precision = string(data, "precision");
+                let neural_engine = data["neural_engine"].as_bool().unwrap_or(true);
+                lock(&state.worker.warm_models)?.insert((
+                    model_id.clone(),
+                    device,
+                    precision,
+                    neural_engine,
+                ));
+            }
+            if install_prepare && !model_id.is_empty() {
+                if phase == "preparing" {
+                    lock(&state.worker.preparing_models)?
+                        .insert(model_id.clone(), (progress, message));
+                    let mut runtime = lock(&state.runtime)?;
+                    if let Some(existing) = runtime
+                        .downloads
+                        .iter_mut()
+                        .find(|item| item.model_id == model_id)
+                    {
+                        existing.progress = progress;
+                        existing.phase = "preparing".into();
+                    } else {
+                        runtime.downloads.push(crate::types::ModelDownloadStatus {
+                            model_id,
+                            status: "downloading".into(),
+                            progress,
+                            downloaded_bytes: 0,
+                            total_bytes: 0,
+                            phase: "preparing".into(),
+                            received_bytes: 0,
+                        });
+                    }
+                    sync_primary_download_fields(&mut runtime);
+                } else {
+                    lock(&state.worker.preparing_models)?.remove(&model_id);
+                    let mut runtime = lock(&state.runtime)?;
+                    runtime
+                        .downloads
+                        .retain(|item| !(item.model_id == model_id && item.phase == "preparing"));
+                    sync_primary_download_fields(&mut runtime);
+                }
             }
         }
         "stage_started" => {
@@ -3921,7 +4117,8 @@ pub(crate) fn apply_job_envelope(
             runtime.begin_active_job(string(data, "job_id"));
             let version = string(data, "workload_version");
             let is_multi_stage = version.starts_with("localsr-benchmark-v2")
-                || version.starts_with("localsr-benchmark-v3");
+                || version.starts_with("localsr-benchmark-v3")
+                || version.starts_with("localsr-benchmark-v4");
             runtime.status_title = "Benchmark running".into();
             runtime.status_detail = if is_multi_stage {
                 format!(
@@ -4018,7 +4215,7 @@ pub(crate) fn apply_job_envelope(
             runtime.take_active_job();
             runtime.progress = 100.0;
             runtime.status_title = "Benchmark complete".into();
-            runtime.status_detail = if result.is_v3() {
+            runtime.status_detail = if result.is_v3() || result.is_v4() {
                 if let (Some(name), Some(sec)) = (
                     result.recommended_device_name.as_deref(),
                     result.recommended_device_seconds_per_input_mp,
@@ -4058,7 +4255,7 @@ pub(crate) fn apply_job_envelope(
                 )
             };
             runtime.elapsed_seconds = result.total_elapsed_seconds;
-            if result.is_v3() {
+            if result.is_v3() || result.is_v4() {
                 runtime.throughput = result
                     .recommended_device_seconds_per_input_mp
                     .unwrap_or_default();
@@ -4124,14 +4321,27 @@ pub(crate) fn apply_job_envelope(
                     database.record_job_skipped(&id, &skipped_steps)?;
                 }
                 database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
-                if partial {
-                    database.record_partial(&id, &partial_record(data))?;
+                let mut completion = if partial {
+                    partial_record(data)
                 } else if let Some(duration) = data["output_duration_seconds"]
                     .as_f64()
                     .filter(|s| s.is_finite() && *s > 0.0)
                 {
-                    database
-                        .record_partial(&id, &json!({ "output_duration_seconds": duration }))?;
+                    json!({ "output_duration_seconds": duration })
+                } else {
+                    json!({})
+                };
+                if data["actual_devices"]
+                    .as_array()
+                    .is_some_and(|devices| !devices.is_empty())
+                {
+                    completion["actual_devices"] = data["actual_devices"].clone();
+                }
+                if completion
+                    .as_object()
+                    .is_some_and(|fields| !fields.is_empty())
+                {
+                    database.record_partial(&id, &completion)?;
                 }
             }
             let (stale, unkept) = {
@@ -4189,6 +4399,9 @@ pub(crate) fn apply_job_envelope(
         "job_failed" => {
             let id = string(data, "job_id");
             let error = string(data, "error_message");
+            if data["edit_plan_changed"] == true {
+                set_queue_paused_locked(state, true);
+            }
             lock(&state.database)?.finish_job(&id, "failed", "", &error)?;
             let stale = {
                 let mut runtime = lock(&state.runtime)?;
@@ -4465,7 +4678,10 @@ pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::V
 /// restoring a backup or marking an engine is left to the next worker start.
 fn codec_helper_specification(state: &AppState) -> AppResult<WorkerCommand> {
     let run = lock(&state.worker.verified_run)?.clone().ok_or_else(|| {
-        AppError::Worker("The inference engine has not started yet. Try again shortly.".into())
+        AppError::coded(
+            "errors.host.engineNotStarted",
+            "The inference engine has not started yet. Try again shortly.",
+        )
     })?;
     if let Some(id) = &run.command.installed_engine_id {
         let next_root = &state.paths.next_root;
@@ -5224,7 +5440,7 @@ fn plan_step_name(
                 label => label,
             },
         },
-        "audio_denoise" => "Clean audio",
+        "audio_denoise" => "Audio noise",
         "face_restore" => "Faces",
         _ => stage.label,
     }
@@ -5513,28 +5729,68 @@ pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> 
         .get("notes_are_info")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let strings = state.native_strings_snapshot();
     if !notes_are_info && !skipped.is_empty() {
-        let subject = file_name.as_deref().unwrap_or("Your enhanced media");
+        let default_subject =
+            strings.get("native.notification.defaultSubject", "Your enhanced media");
+        let subject = file_name.as_deref().unwrap_or(default_subject);
         return Some(if skipped.len() == 1 {
-            format!(
-                "{subject}: done. {} was skipped: {}",
-                skipped[0].step, skipped[0].reason
+            strings.format(
+                "native.notification.doneSkippedOne",
+                "{{subject}}: done. {{step}} was skipped: {{reason}}",
+                &[
+                    ("subject", subject),
+                    (
+                        "step",
+                        crate::tray::localized_action_label(&skipped[0].step, &strings),
+                    ),
+                    (
+                        "reason",
+                        match skipped[0].reason.as_str() {
+                            "No faces were found." => {
+                                strings.get("backend.detail.noFaces", &skipped[0].reason)
+                            }
+                            "No marks painted on this photo." => {
+                                strings.get("backend.detail.noMarks", &skipped[0].reason)
+                            }
+                            "could not run" => {
+                                strings.get("backend.detail.couldNotRun", &skipped[0].reason)
+                            }
+                            _ => skipped[0].reason.as_str(),
+                        },
+                    ),
+                ],
             )
         } else {
-            format!(
-                "{subject}: done. {} fixes were skipped; the Outputs card lists them.",
-                skipped.len()
+            let count = skipped.len().to_string();
+            strings.format(
+                "native.notification.doneSkippedMany",
+                "{{subject}}: done. {{count}} fixes were skipped; the Outputs card lists them.",
+                &[("subject", subject), ("count", count.as_str())],
             )
         });
     }
     let base = match file_name {
-        Some(name) => format!("{name} is ready."),
-        None => "Your enhanced media is ready.".to_owned(),
+        Some(name) => strings.format(
+            "native.notification.fileReady",
+            "{{name}} is ready.",
+            &[("name", name.as_str())],
+        ),
+        None => strings
+            .get(
+                "native.notification.mediaReady",
+                "Your enhanced media is ready.",
+            )
+            .to_owned(),
     };
     Some(if string(data, "notes").is_empty() || notes_are_info {
         base
     } else {
-        format!("{base} A fix was skipped; open LocalSR for details.")
+        strings.format(
+            "native.notification.skippedSuffix",
+            "{{base}} A fix was skipped; open LocalSR for details.",
+            &[("base", base.as_str())],
+        )
     })
 }
 
@@ -5680,6 +5936,63 @@ fn looks_like_video_container(path: &Path) -> bool {
     false
 }
 
+/// Follow the engine's device choice in Automatic and adopt a pre-Automatic saved default
+/// once. An explicitly selected GPU stays saved if it is temporarily missing.
+/// The caller holds settings_io through publishing the capability report.
+fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> AppResult<()> {
+    let supported = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == "automatic_device"));
+    let choose_device = state.choose_device.swap(false, Ordering::SeqCst);
+    let mut settings = lock(&state.settings)?;
+    let previous = (
+        settings.device_id.clone(),
+        settings.automatic_device,
+        settings.automatic_device_migrated,
+    );
+    resolve_automatic_hardware(&mut settings, capabilities, supported, choose_device);
+    let changed = previous.0 != settings.device_id
+        || previous.1 != settings.automatic_device
+        || previous.2 != settings.automatic_device_migrated;
+    drop(settings);
+    if changed {
+        if let Err(error) = state.write_settings() {
+            let mut settings = lock(&state.settings)?;
+            (
+                settings.device_id,
+                settings.automatic_device,
+                settings.automatic_device_migrated,
+            ) = previous;
+            eprintln!("Could not save the selected device: {error}");
+        }
+    }
+    Ok(())
+}
+
+/// Also used when a settings recovery restores factory defaults with known hardware.
+pub(crate) fn resolve_automatic_hardware(
+    settings: &mut crate::types::UiSettings,
+    capabilities: &CapabilityInfo,
+    supported: bool,
+    choose_device: bool,
+) {
+    let default_device = first_run_device_for(capabilities).unwrap_or_else(|| "cpu".into());
+    // CPU is the placeholder in fresh factory defaults, including defaults saved before
+    // hardware detection. The legacy engine-install flow also selected an available GPU.
+    let legacy_engine_switch = choose_device && !supported && !settings.automatic_device_migrated;
+    if settings.automatic_device || settings.device_id == "cpu" && legacy_engine_switch {
+        settings.device_id.clone_from(&default_device);
+    }
+    if !settings.automatic_device_migrated {
+        if supported {
+            settings.automatic_device |= settings.device_id == default_device;
+            settings.automatic_device_migrated = true;
+        } else {
+            settings.automatic_device = false;
+        }
+    }
+}
+
 /// Choose the first-run device, honouring C24 `device_choice` when the engine reports it.
 fn first_run_device_for(capabilities: &CapabilityInfo) -> Option<String> {
     if let Some(choice) = &capabilities.device_choice {
@@ -5725,3 +6038,23 @@ fn first_run_device(devices: &[DeviceInfo]) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+fn sync_primary_download_fields(runtime: &mut crate::types::RuntimeStatus) {
+    let primary = runtime
+        .downloads
+        .iter()
+        .find(|item| item.status == "downloading")
+        .or_else(|| runtime.downloads.first());
+    runtime.download_model_id = primary
+        .map(|item| item.model_id.clone())
+        .unwrap_or_default();
+    runtime.download_progress = primary.map(|item| item.progress).unwrap_or(0.0);
+}
+
+fn clear_preparing_downloads(runtime: &mut crate::types::RuntimeStatus) {
+    let before = runtime.downloads.len();
+    runtime.downloads.retain(|item| item.phase != "preparing");
+    if runtime.downloads.len() != before {
+        sync_primary_download_fields(runtime);
+    }
+}

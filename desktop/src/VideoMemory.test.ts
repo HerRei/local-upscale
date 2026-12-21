@@ -2,8 +2,12 @@
 import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, expect, it } from 'vitest';
 import VideoMemory from './VideoMemory.svelte';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import type { VideoMemoryStatus } from './lib/types';
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetLocaleForTests();
+});
 
 it('shows the failed stage and captured GPU evidence independently of changed settings', () => {
   const memory: VideoMemoryStatus = {
@@ -126,4 +130,181 @@ it('keeps the SeedVR2 panel as it was', () => {
   expect(text).toMatch(/Up to 5 frames per clip · 128 px VAE tiles\./);
   expect(text).toMatch(/Requested output: 720 × 1280\. Memory saving keeps\s+this size\./);
   expect(text).toMatch(/10\.00 GiB\s+shared memory\./);
+});
+
+it.each(['flashvsr', 'kandinsky_vsr', 'other_vsr'])(
+  'never advises Reduce GPU memory on %s OOM where that setting is not shown',
+  (engineKind) => {
+    render(VideoMemory, {
+      model: { engine_kind: engineKind, temporal_window: 37, temporal_overlap: 8 },
+      device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+      lowMemory: false,
+      memory: reading({
+        device: 'cuda:0',
+        shared_memory: false,
+        low_memory: false,
+        blocks_to_swap: 0,
+        offload_tensors: false,
+        oom: true,
+      }),
+    });
+    const recovery = document.querySelector('.recovery')?.textContent ?? '';
+    expect(recovery).not.toMatch(/Reduce GPU memory|Memory saving/i);
+    expect(recovery).toMatch(/Close other programs that use the GPU/i);
+    expect(recovery).toMatch(/smaller Output resolution/i);
+    expect(recovery).toMatch(/another video model|tiled HAT-S/i);
+  },
+);
+
+it('never advises Reduce GPU memory for a FlashVSR OOM reading even when SeedVR2 is selected', () => {
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    memoryEngine: 'flashvsr',
+    device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+    lowMemory: false,
+    memory: reading({
+      device: 'cuda:0',
+      shared_memory: false,
+      low_memory: false,
+      blocks_to_swap: 0,
+      offload_tensors: false,
+      oom: true,
+    }),
+  });
+  const recovery = document.querySelector('.recovery')?.textContent ?? '';
+  expect(recovery).not.toMatch(/Reduce GPU memory|Memory saving/i);
+  expect(recovery).toMatch(/Close other programs that use the GPU/i);
+});
+
+it.each([true, false])(
+  'describes CUDA/ROCm SeedVR2 with 128 px VAE tiles and free-VRAM planning (lowMemory=%s)',
+  (lowMemory) => {
+    render(VideoMemory, {
+      model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+      device: { id: 'cuda:0', total_memory: 24 * 1024 ** 3 } as never,
+      lowMemory,
+      outputDimensions: '1920 × 1080',
+    });
+    const text = screen.getByLabelText('SeedVR2 memory').textContent ?? '';
+    expect(text).toMatch(/128 px VAE tiles/);
+    expect(text).toMatch(/free GPU memory/i);
+    expect(text).not.toMatch(/512 px|Up to 9 frames per clip|CPU block and tensor offload is off/);
+  },
+);
+
+it('describes the actual SeedVR2 plan in readings and never advises Reduce GPU memory when already on or chosen from VRAM', () => {
+  const residentOom = reading({
+    device: 'cuda:0',
+    shared_memory: false,
+    low_memory: false,
+    clip_frames: 21,
+    vae_tile_size: 128,
+    blocks_to_swap: 0,
+    offload_tensors: false,
+    gpu_sample_available: true,
+    oom: true,
+  });
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    device: { id: 'cuda:0', total_memory: 24 * 1024 ** 3 } as never,
+    lowMemory: true,
+    memory: residentOom,
+  });
+  const text = screen.getByLabelText('SeedVR2 memory').textContent ?? '';
+  expect(text).toMatch(
+    /1920 × 1080 · up to 21 frames\/clip · standard · 128 px VAE tiles · CPU block swap and tensor offload off/,
+  );
+  const recovery = document.querySelector('.recovery')?.textContent ?? '';
+  expect(recovery).not.toMatch(/Enable Reduce GPU memory/i);
+  expect(recovery).toMatch(/free GPU memory/i);
+  expect(recovery).toMatch(/Close other programs that use the GPU/i);
+});
+
+it('describes an offloaded CUDA SeedVR2 plan and marks offload as already active on OOM', () => {
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    device: { id: 'cuda:0', total_memory: 8 * 1024 ** 3 } as never,
+    lowMemory: false,
+    memory: reading({
+      device: 'cuda:0',
+      shared_memory: false,
+      low_memory: true,
+      clip_frames: 5,
+      vae_tile_size: 128,
+      blocks_to_swap: 32,
+      offload_tensors: true,
+      gpu_sample_available: true,
+      oom: true,
+    }),
+  });
+  const text = screen.getByLabelText('SeedVR2 memory').textContent ?? '';
+  expect(text).toMatch(
+    /1920 × 1080 · up to 5 frames\/clip · memory saving · 128 px VAE tiles · CPU block swap \(32 blocks\) and tensor offload on/,
+  );
+  const recovery = document.querySelector('.recovery')?.textContent ?? '';
+  expect(recovery).not.toMatch(/Enable Reduce GPU memory/i);
+  expect(recovery).toMatch(/CPU block swap and tensor offload were already active/i);
+});
+
+it('only advises enabling Reduce GPU memory on CUDA when free VRAM was unavailable and the box is off', () => {
+  const unsampled = reading({
+    device: 'cuda:0',
+    shared_memory: false,
+    low_memory: false,
+    clip_frames: 5,
+    vae_tile_size: 128,
+    blocks_to_swap: 0,
+    offload_tensors: false,
+    gpu_sample_available: false,
+    oom: true,
+  });
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+    lowMemory: false,
+    memory: unsampled,
+  });
+  expect(document.querySelector('.recovery')?.textContent ?? '').toMatch(
+    /Enable Reduce GPU memory\./,
+  );
+  cleanup();
+
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+    lowMemory: true,
+    memory: unsampled,
+  });
+  expect(document.querySelector('.recovery')?.textContent ?? '').not.toMatch(
+    /Enable Reduce GPU memory/i,
+  );
+});
+
+it('renders accurate German SeedVR2 CUDA plan and OOM recovery text (ß, du)', () => {
+  setLocalePreference('de');
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    device: { id: 'cuda:0', total_memory: 24 * 1024 ** 3 } as never,
+    lowMemory: true,
+    memory: reading({
+      device: 'cuda:0',
+      shared_memory: false,
+      low_memory: false,
+      clip_frames: 21,
+      vae_tile_size: 128,
+      blocks_to_swap: 0,
+      offload_tensors: false,
+      gpu_sample_available: true,
+      oom: true,
+    }),
+  });
+  const text = screen.getByLabelText('SeedVR2-Speicher').textContent ?? '';
+  expect(text).toMatch(/128\s*px/);
+  expect(text).toMatch(/bis zu 21 Frames\/Clip/);
+  expect(text).toMatch(/CPU-Block-Swap und Tensor-Offload aus/);
+  expect(text).not.toMatch(/512\s*px|Bis zu 9 Frames pro Clip/);
+  const recovery = document.querySelector('.recovery')?.textContent ?? '';
+  expect(recovery).toMatch(/Schließe andere Programme/);
+  expect(recovery).toMatch(/Wähle eine kleinere Ausgabeauflösung/);
+  expect(recovery).not.toMatch(/GPU-Speicher reduzieren.*aktivier/i);
 });

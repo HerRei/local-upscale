@@ -31,6 +31,8 @@ export function createStartEstimate<Input = StartBatchInput>(
 ): {
   seconds: Readable<number | null>;
   estimate: Readable<Estimate | null>;
+  /** True from a new request until its answer (or failure) arrives; false for `want(null)`. */
+  pending: Readable<boolean>;
   want(wanted: StartWanted<Input> | null): void;
   /** Ends the pending request and ignores any answer still on its way. */
   dispose(): void;
@@ -38,13 +40,17 @@ export function createStartEstimate<Input = StartBatchInput>(
   const store = writable<number | null>(null);
   const estimateStore = writable<Estimate | null>(null);
   const seconds: Readable<number | null> = { subscribe: store.subscribe };
+  const pendingStore = writable(false);
   let current: number | null = null;
   const publish = (value: Estimate | null) => {
     estimateStore.set(value);
     const next = value?.seconds ?? null;
-    if (next === current) return;
-    current = next;
-    store.set(next);
+    if (next !== current) {
+      current = next;
+      store.set(next);
+    }
+    // After the answer, so a reader never sees "no longer waiting" with the old answer.
+    pendingStore.set(false);
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastKey: string | null = null;
@@ -63,6 +69,7 @@ export function createStartEstimate<Input = StartBatchInput>(
     lastKey = key;
     generation += 1;
     const mine = generation;
+    pendingStore.set(true);
     clearTimeout(timer);
     timer = setTimeout(() => {
       fetchSeconds(wanted.mediaIds, wanted.input).then(
@@ -83,9 +90,16 @@ export function createStartEstimate<Input = StartBatchInput>(
     clearTimeout(timer);
     timer = undefined;
     lastKey = null;
+    pendingStore.set(false);
   }
 
-  return { seconds, estimate: { subscribe: estimateStore.subscribe }, want, dispose };
+  return {
+    seconds,
+    estimate: { subscribe: estimateStore.subscribe },
+    pending: { subscribe: pendingStore.subscribe },
+    want,
+    dispose,
+  };
 }
 
 /** The estimate of the edits Start would queue, one per photo, answered by the host. */

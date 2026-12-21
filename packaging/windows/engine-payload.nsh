@@ -36,6 +36,8 @@ Var LocalSREngineManaged
       SetErrorLevel 1
       MessageBox MB_OK|MB_ICONSTOP "The CUDA engine could not be installed: $1$\r$\n$\r$\nPut all engine parts beside this installer and retry. Download them at https://localsr.com/download/" /SD IDOK
       Abort
+    ${ElseIf} $1 != ""
+      DetailPrint "$1"
     ${EndIf}
   ${EndIf}
 !macroend

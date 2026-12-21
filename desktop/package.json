@@ -10,6 +10,8 @@
     "build:frontend": "vite build",
     "build": "svelte-check --tsconfig ./tsconfig.json && npm run build:frontend",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "i18n:check": "node scripts/i18n-check.mjs",
+    "i18n:translate-page": "node scripts/make-translate-page.mjs",
     "depsets": "node scripts/depsets.cjs src/App.svelte",
     "knip": "knip --no-progress",
     "test": "vitest run --testTimeout=20000",
@@ -21,7 +23,8 @@
     "u1:audit": "playwright test --config perf/u1/u1.config.ts audit.u1.ts",
     "u1:contrast": "playwright test --config perf/u1/u1.config.ts contrast.u1.ts",
     "u1:keyboard": "playwright test --config perf/u1/u1.config.ts keyboard.u1.ts",
-    "u1:minwin": "playwright test --config perf/u1/u1.config.ts minwin.u1.ts"
+    "u1:minwin": "playwright test --config perf/u1/u1.config.ts minwin.u1.ts",
+    "u1:widths": "playwright test --config perf/u1/u1.config.ts widths.u1.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
@@ -41,7 +44,7 @@
     "jsdom": "^30.1.3",
     "knip": "6.48.0",
     "prettier": "3.10.1",
-    "prettier-plugin-svelte": "4.1.1",
+    "prettier-plugin-svelte": "4.2.0",
     "svelte-check": "4.7.8",
     "typescript": "6.0.3",
     "vite": "8.4.1",

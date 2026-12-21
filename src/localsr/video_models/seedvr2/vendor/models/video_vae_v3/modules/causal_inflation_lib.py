@@ -13,6 +13,7 @@
 # // limitations under the License.
 
 import math
+import os
 from contextlib import contextmanager
 from typing import List, Optional, Union
 import torch
@@ -57,6 +58,83 @@ def ignore_padding(model):
         yield
     finally:
         model.padding = orig_padding
+
+
+# Modified for LocalSR: PyTorch MPS F.conv3d falls back to an unoptimized kernel
+# (~10x slower than F.conv2d and leaks Metal buffers per pytorch/pytorch#155060).
+# Decomposing 3D convolution into kT contiguous 2D convolutions is mathematically
+# equivalent and uses accelerated MPS 2D convolution kernels.
+def _torch_minor_below_214() -> bool:
+    parts = torch.__version__.split("+", 1)[0].split(".")
+    try:
+        return (int(parts[0]), int(parts[1])) < (2, 14)
+    except (IndexError, ValueError):
+        return True
+
+
+MPS_CONV3D_AS_CONV2D = (
+    os.getenv("LSR_SEEDVR2_MPS_CONV2D", "1" if _torch_minor_below_214() else "0") == "1"
+)
+# Optional benchmark override to evaluate Conv3d-as-Conv2d on CUDA/ROCm (e.g. MIOpen Conv3d).
+CONV3D_AS_CONV2D_FORCE = False
+
+
+def mps_conv3d_as_conv2d(
+    input: Tensor,
+    weight: Tensor,
+    bias: Optional[Tensor],
+    stride: tuple[int, int, int],
+    padding: tuple[int, int, int],
+) -> Tensor:
+    """Compute Conv3d as a sum of kT contiguous Conv2d calls."""
+    b, cin, t_in, h_in, w_in = input.shape
+    cout, _, kt, _, _ = weight.shape
+    st, sh, sw = stride
+    pt, ph, pw = padding
+    if pt > 0:
+        input = F.pad(input, (0, 0, 0, 0, pt, pt))
+        t_in = input.shape[2]
+    t_out = (t_in - kt) // st + 1
+
+    if kt == 1 and st == 1:
+        x2d = (
+            input.squeeze(2)
+            if t_in == 1
+            else input.permute(0, 2, 1, 3, 4).reshape(b * t_in, cin, h_in, w_in)
+        )
+        y2d = F.conv2d(x2d, weight[:, :, 0, :, :].contiguous(), bias, stride=(sh, sw), padding=(ph, pw))
+        if t_in == 1:
+            return y2d.unsqueeze(2)
+        h_out, w_out = y2d.shape[-2:]
+        return y2d.reshape(b, t_in, cout, h_out, w_out).permute(0, 2, 1, 3, 4)
+
+    if t_out <= 0:
+        return F.conv3d(input, weight, bias, stride=stride, padding=(0, ph, pw))
+
+    h_out = (h_in + 2 * ph - weight.shape[-2]) // sh + 1
+    w_out = (w_in + 2 * pw - weight.shape[-1]) // sw + 1
+    # A complete Conv2d result per tap (plus its packed input and Metal
+    # workspace) can outlive subsequent dispatches. Keep only one small
+    # temporal slice per tap, and accumulate directly into the final output.
+    out = input.new_empty((b, cout, t_out, h_out, w_out))
+    filters = weight.unbind(dim=2)
+    for start in range(0, t_out, 2):
+        count = min(2, t_out - start)
+        target = out[:, :, start : start + count]
+        for dt, kernel in enumerate(filters):
+            first = start * st + dt
+            xs = input[:, :, first : first + count * st : st]
+            x2d = xs.transpose(1, 2).reshape(b * count, cin, h_in, w_in)
+            tap = F.conv2d(
+                x2d, kernel.contiguous(), bias if dt == 0 else None,
+                stride=(sh, sw), padding=(ph, pw),
+            ).reshape(b, count, cout, h_out, w_out).transpose(1, 2)
+            if dt == 0:
+                target.copy_(tap)
+            else:
+                target.add_(tap)
+            del tap, x2d
+    return out
 
 
 class InflatedCausalConv3d(Conv3d):
@@ -109,6 +187,16 @@ class InflatedCausalConv3d(Conv3d):
                 # Fallback if direct cuDNN call fails (dev builds, edge cases)
                 pass
         
+        # Modified for LocalSR: decompose Conv3d to Conv2d on MPS (~10x faster),
+        # or when explicitly requested by the ROCm/CUDA kernel benchmark.
+        if (
+            ((MPS_CONV3D_AS_CONV2D and input.device.type == "mps") or CONV3D_AS_CONV2D_FORCE)
+            and self.groups == 1
+            and self.dilation == (1, 1, 1)
+            and self.padding_mode == "zeros"
+        ):
+            return mps_conv3d_as_conv2d(input, weight, bias, self.stride, self.padding)
+
         # Use standard path for unaffected configurations or if workaround failed
         return super()._conv_forward(input, weight, bias, *args, **kwargs)
 
@@ -349,6 +437,40 @@ def init_causal_conv3d(
             - tail / replicate: Refer to the definition of `InflatedCausalConv3d`.
     """
     return InflatedCausalConv3d(*args, inflation_mode=inflation_mode, **kwargs)
+
+
+def causal_norm_silu_wrapper(
+    norm_layer: nn.Module, nonlinearity: nn.Module, x: torch.Tensor
+) -> torch.Tensor:
+    """Fused per-frame GroupNorm + SiLU for 4D/5D VAE tensors on MPS/Triton, with fallback."""
+    if (
+        isinstance(norm_layer, nn.GroupNorm)
+        and isinstance(nonlinearity, nn.SiLU)
+        and x.ndim in (4, 5)
+        and not torch.is_grad_enabled()
+    ):
+        memory_occupy = x.numel() * x.element_size() / 1024**3
+        if memory_occupy <= get_norm_limit():
+            if x.device.type == "mps":
+                # Opt-in on MPS: isolated 5D kernel won 2.3-3.7x, but E2E SeedVR2 VAE
+                # gain (-1.24%) did not exclude zero in 5-repeat 95% CI on M1 Pro.
+                if os.getenv("LOCALSR_ENABLE_SEEDVR2_METAL_GROUP") == "1":
+                    from localsr.core.metal_kernels import metal_group_silu
+
+                    out = metal_group_silu(
+                        x, norm_layer.weight, norm_layer.bias, norm_layer.num_groups, norm_layer.eps
+                    )
+                    if out is not None:
+                        return out
+            elif x.device.type == "cuda":
+                from localsr.core.triton_kernels import triton_group_silu
+
+                out = triton_group_silu(
+                    x, norm_layer.weight, norm_layer.bias, norm_layer.num_groups, norm_layer.eps
+                )
+                if out is not None:
+                    return out
+    return nonlinearity(causal_norm_wrapper(norm_layer, x))
 
 
 def causal_norm_wrapper(norm_layer: nn.Module, x: torch.Tensor) -> torch.Tensor:

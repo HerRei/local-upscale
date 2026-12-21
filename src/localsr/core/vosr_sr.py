@@ -22,13 +22,18 @@ MODEL_ID = "vosr_2"
 GIB = 1024**3
 OFFLOAD_RAM = 8 * GIB
 MPS_OFFLOAD_RAM = 6 * GIB
+# Measured on M1 Pro under a 5.3 GiB Metal cap (full 5.58 GB DiT + DINOv2 + VAE):
+# disk-staged mapped (512 px VAE tiles) peaked at 2.05 GiB (1 MP) and 2.11 GiB (4 MP);
+# mapped_compact (256 px VAE tiles) peaked at 1.86 GiB (1 MP) and 1.99 GiB (4 MP).
+MPS_MAPPED_RAM = int(3.2 * GIB)
+MPS_MAPPED_COMPACT_RAM = int(2.75 * GIB)
 MIN_UNIFIED_MEMORY_GB = 16
 VAE_TILE = 512
 DEFAULT_VAE_TILE = VAE_TILE
 COMPACT_VAE_TILE = 256
 MAX_UNTILED_EDGE = 1024
 ACCOUNTED_PIXELS = 4096**2
-PLAN_NAMES = ("resident", "staged", "streamed", "compact")
+PLAN_NAMES = ("resident", "staged", "streamed", "compact", "mapped", "mapped_compact")
 # Per-backend free-VRAM budgets (GiB) through 4096^2 with 512 px VAE tiles:
 # - CUDA: Tesla T4 (sm_75, torch 2.13.0+cu130, real weights) 4096^2 reserved peaks
 #   (4.256, 3.137, 1.133, 0.873 GiB; allocated 3.782, 2.934, 0.870, 0.850 GiB) plus
@@ -62,17 +67,22 @@ class Plan:
 
     @property
     def stream_blocks(self) -> bool:
-        return self.name in ("streamed", "compact")
+        return self.name in ("streamed", "compact", "mapped", "mapped_compact")
+
+    @property
+    def stage_from_disk(self) -> bool:
+        return self.name in ("mapped", "mapped_compact")
 
     @property
     def lossless(self) -> bool:
-        return self.name != "compact"
+        return self.name not in ("compact", "mapped_compact")
 
     def sentence(self) -> str:
         vae = f"{self.vae_tile}-pixel VAE tiles" if self.vae_tile else "whole-image VAE"
+        pool = "unified memory" if self.stage_from_disk else "graphics memory"
         return (
             f"VOSR 2.0 uses the {self.name} plan with {vae} "
-            f"(about {self.need_bytes / GIB:.2f} GiB of graphics memory)."
+            f"(about {self.need_bytes / GIB:.2f} GiB of {pool})."
         )
 
 
@@ -98,15 +108,18 @@ def plan_ladder(
 
     Through 4096², estimates come from per-backend measurements plus allocator/workspace
     margin. Larger outputs pay for enlarged image or latent buffers on the GPU.
+    On Apple Silicon unified memory, disk-staged + file-streamed DiT plans follow
+    the RAM-resident offload plans so 8 GB and busy Macs stay under 5 GiB.
     """
     if backend not in BACKEND_BUDGETS_GIB:
         raise ValueError(f"Unknown VOSR memory-budget backend {backend!r}.")
     height, width = (-(-edge // 16) * 16 for edge in output_shape)
-    extra_pixels = max(0, height * width - ACCOUNTED_PIXELS)
+    pixels = height * width
+    extra_pixels = max(0, pixels - ACCOUNTED_PIXELS)
     if not vae_tile:
         return (Plan("resident", 0, 6 * GIB),)
     budgets = BACKEND_BUDGETS_GIB[backend]
-    resident, staged, streamed, compact = PLAN_NAMES
+    resident, staged, streamed, compact, mapped, mapped_compact = PLAN_NAMES
     ladder = (
         Plan(resident, vae_tile, int(budgets[resident] * GIB) + 64 * extra_pixels),
         Plan(staged, vae_tile, int(budgets[staged] * GIB) + 4 * extra_pixels),
@@ -114,7 +127,22 @@ def plan_ladder(
     )
     if vae_tile > COMPACT_VAE_TILE:
         ladder += (Plan(compact, COMPACT_VAE_TILE, int(budgets[compact] * GIB) + 4 * extra_pixels),)
+    if backend == "mps":
+        ladder += (Plan(mapped, vae_tile, MPS_MAPPED_RAM + 80 * pixels),)
+        if vae_tile > COMPACT_VAE_TILE:
+            ladder += (
+                Plan(mapped_compact, COMPACT_VAE_TILE, MPS_MAPPED_COMPACT_RAM + 80 * pixels),
+            )
     return ladder
+
+
+def minimum_unified_need(ladder: tuple[Plan, ...], host_need: int) -> int:
+    return min(
+        max(plan.need_bytes, host_need)
+        if plan.offload and not plan.stage_from_disk
+        else plan.need_bytes
+        for plan in ladder
+    )
 
 
 def runtime_issue() -> str | None:
@@ -134,6 +162,7 @@ def choose_plan(
     *,
     vae_tile: int = DEFAULT_VAE_TILE,
     total_ram: int | None = None,
+    min_unified_memory_gb: int | None = None,
     output_shape: tuple[int, int] = (4096, 4096),
     backend: str | None = None,
 ) -> Plan:
@@ -144,9 +173,19 @@ def choose_plan(
         )
     if kind not in ("cuda", "mps"):
         raise VosrRefused("VOSR 2.0 runs on Apple, NVIDIA and AMD graphics.")
-    if kind == "mps" and total_ram is not None and total_ram < MIN_UNIFIED_MEMORY_GB * GIB:
+    catalog_model = PHOTO_CATALOG_BY_ID.get(MODEL_ID)
+    min_mac_gb = (
+        (
+            catalog_model.min_unified_memory_gb
+            if catalog_model is not None
+            else MIN_UNIFIED_MEMORY_GB
+        )
+        if min_unified_memory_gb is None
+        else min_unified_memory_gb
+    )
+    if kind == "mps" and total_ram is not None and total_ram < min_mac_gb * GIB:
         raise VosrRefused(
-            f"VOSR 2.0 needs a Mac with at least {MIN_UNIFIED_MEMORY_GB} GB of memory. "
+            f"VOSR 2.0 needs a Mac with at least {min_mac_gb} GB of memory. "
             f"This one has {total_ram / GIB:.0f} GB."
         )
     if gpu_free is None:
@@ -155,19 +194,29 @@ def choose_plan(
     ladder = plan_ladder(vae_tile=vae_tile, output_shape=output_shape, backend=resolved)
     pixels = output_shape[0] * output_shape[1]
     # Metal and host weights share the same physical memory. The measured
-    # small-output process footprint fits within 6 GiB, before full-image buffers.
+    # small-output process footprint for host-resident offload fits within 6 GiB,
+    # before full-image buffers. Disk-staged plans (mapped / mapped_compact) only
+    # load one component at a time and check both pools against plan.need_bytes.
     host_need = (
         MPS_OFFLOAD_RAM + 80 * pixels
         if kind == "mps"
         else OFFLOAD_RAM + 80 * max(0, pixels - ACCOUNTED_PIXELS)
     )
+    effective_gpu = min(gpu_free, ram_free) if kind == "mps" else gpu_free
     fitting = [
         plan
         for plan in ladder
-        if plan.need_bytes <= gpu_free and (not plan.offload or ram_free >= host_need)
+        if plan.need_bytes <= effective_gpu
+        and (not plan.offload or plan.stage_from_disk or ram_free >= host_need)
     ]
     if fitting:
         return next((plan for plan in fitting if plan.lossless), fitting[0])
+    if kind == "mps":
+        need = minimum_unified_need(ladder, host_need)
+        raise VosrRefused(
+            f"VOSR 2.0 needs {kandinsky_sr._ceil_tenths_gb(need)} GB of free memory on this Mac. "
+            f"{kandinsky_sr._floor_tenths_gb(effective_gpu)} GB is free now. Use Faithful."
+        )
     minimum = min(plan.need_bytes for plan in ladder)
     if gpu_free < minimum:
         raise VosrRefused(
@@ -201,10 +250,14 @@ def _mps_supports_bf16(device: Any) -> bool:
     return True
 
 
+VOSR_CUDA_DTYPE_ENV = "LOCALSR_VOSR_CUDA_DTYPE"
+
+
 def configure_device(device: Any) -> tuple[Any, bool]:
     """Apply lane 56's ROCm defaults and choose compute dtype and kernel policy."""
     import torch
 
+    from localsr.core.cuda_precision import choose_cuda_bf16_dtype
     from localsr.core.rocm_env import (
         GFX906_ARCH,
         configure_rocm_env_for_device,
@@ -220,12 +273,16 @@ def configure_device(device: Any) -> tuple[Any, bool]:
             arch = rocm_gfx_arch(device.index, torch_module=torch)
             if arch == GFX906_ARCH:
                 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
-                dtype = torch.float16
             math = rocm_sdpa_kernel_name(device.type, device.index, torch_module=torch).startswith(
                 "rocm-math"
             )
-        if dtype == torch.bfloat16 and not kandinsky_sr._cuda_supports_bf16(str(device)):
-            dtype = torch.float16
+        # VOSR keeps QwenVAE in FP32 and was verified in FP16 on Radeon VII (gfx906).
+        dtype = choose_cuda_bf16_dtype(
+            device,
+            fp16_safe=True,
+            env_var=VOSR_CUDA_DTYPE_ENV,
+            torch_module=torch,
+        )
     elif device.type == "mps" and not _mps_supports_bf16(device):
         dtype = torch.float16
     return dtype, math
@@ -268,6 +325,8 @@ def load(
         cached = None
         engine.release_model(key)
     held = kandinsky_sr.held_device_bytes(cached[0], target) if cached is not None else 0
+    if cached is not None and target.type == "mps":
+        held += getattr(cached[0], "mlx_bytes", 0)
     budget, reason = kandinsky_sr.memory_reading(device, held_bytes=held)
     vm = psutil.virtual_memory()
     host_budget = vm.available
@@ -280,6 +339,7 @@ def load(
         host_budget,
         vae_tile=vae_tile,
         total_ram=vm.total,
+        min_unified_memory_gb=model.min_unified_memory_gb,
         output_shape=(output_height, output_width),
     )
     if log:
@@ -288,10 +348,16 @@ def load(
     backend = f"vosr-{target.type}"
     if cached is not None:
         pipeline = cached[0]
-        if (pipeline.offload, pipeline.stream_blocks, pipeline.vae_tile) == (
+        if (
+            pipeline.offload,
+            pipeline.stream_blocks,
+            pipeline.vae_tile,
+            getattr(pipeline, "stage_from_disk", False),
+        ) == (
             plan.offload,
             plan.stream_blocks,
             plan.vae_tile,
+            plan.stage_from_disk,
         ):
             engine.keep_loaded(key, pipeline, target, dtype, backend)
             return pipeline
@@ -309,6 +375,7 @@ def load(
             vae_tile=plan.vae_tile,
             offload=plan.offload,
             stream_blocks=plan.stream_blocks,
+            stage_from_disk=plan.stage_from_disk,
             math_sdpa=math,
             cancel_event=cancel_event,
         ),

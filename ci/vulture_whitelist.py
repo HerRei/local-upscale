@@ -14,11 +14,15 @@ completed_frames
 completed_tiles
 cpu_score
 cv_percent
+detail_completed  # ProgressUpdate field serialized by asdict() and read by the desktop frontend
+detail_total  # ProgressUpdate field serialized by asdict() and read by the desktop frontend
 end_to_end_fps
 engine_kind
 engine_version
 # Kandinsky VSR's tiny-model parity and window-blend tests use these public helpers.
 from_models
+from_torch_transformer
+from_vosr
 run_window
 blend_windows
 estimated_remaining_seconds
@@ -107,6 +111,7 @@ target_height
 png_base64
 
 # Framework callbacks and third-party object attributes.
+_.__torch_dispatch__  # PyTorch calls the profiling mode from its dispatcher
 _.MAX_IMAGE_PIXELS  # Pillow reads this only in the isolated export-preview child
 _.do_GET  # http.server handler
 _.log_message  # http.server handler
@@ -114,6 +119,7 @@ exc_type  # __exit__ protocol
 exc_val  # __exit__ protocol
 exc_tb  # __exit__ protocol
 _.bit_rate  # PyAV stream
+_.max_b_frames  # PyAV codec context
 _.thread_type  # PyAV codec context
 _.execution_mode  # onnxruntime.SessionOptions
 _.enable_mem_pattern  # onnxruntime.SessionOptions
@@ -304,6 +310,13 @@ FindStampsRequest
 SequenceProxyRequest
 media_id
 
+# Invoked from src/localsr/video_models/seedvr2/vendor/core/generation_phases.py (excluded by vulture).
+convert_runner_dit_to_mlx
+# Invoked by the vendored SeedVR2 DiT compatibility wrapper.
+configure_fp16_linear_gemm
+fp32_gemm_accumulation
+# Read by the vendored SeedVR2 VAE tile methods (excluded by vulture).
+_localsr_mlx_vae_tile
 # On-demand MLX component runtime inspection helper (localsr.core.mlx_runtime, FIX-PLAN P6).
 describe_mlx_runtime
 
@@ -319,3 +332,25 @@ bundle_missing_bytes
 IGPU_SMALL
 recommended_quick_id
 recommended_best_id
+
+# Post-download / prepare-on-select progress field serialized via asdict (protocol/messages.py).
+install_prepare
+
+# Benchmark v4: fields serialized via asdict (the device row's slot, the run request's sweep
+# switch); the precision-state helper the v4 tests use to prove the score restores it; the
+# spec digest tests/test_benchmark_v4_frozen.py pins.
+device_slot
+estimate_all
+pinned_precision_state
+spec_digest
+
+# Called by packaging/tauri_worker.spec (not parsed by vulture) and tested in test_media_licensing_tools.py.
+flatten_dist_info_license_entries
+
+# Called from .github/workflows/{windows-installers,linux-appimages}.yml inline Python and tested in test_tauri_release_tools.py.
+older_releases_for
+
+# Public B-tier release target helpers in scripts/release_targets.py (tested in test_tauri_release_tools.py).
+required_targets
+optional_targets
+optional_feed_targets

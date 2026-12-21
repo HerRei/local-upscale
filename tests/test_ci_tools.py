@@ -137,6 +137,21 @@ def test_public_beta_rejects_wrong_tag_missing_backend_and_stale_lock(tmp_path):
         public_beta.check(root=tmp_path)
 
 
+@pytest.mark.parametrize(
+    "placeholder",
+    [
+        "Work in progress.",
+        "- **Work in progress.** These notes grow as features land.",
+    ],
+)
+def test_public_beta_rejects_placeholder_release_notes(tmp_path, placeholder):
+    copy_release_metadata(tmp_path)
+    notes = tmp_path / f"docs/releases/v{VERSION}.md"
+    notes.write_text(f"# LocalSR v{VERSION}\n\n## What changed\n\n{placeholder}\n")
+    with pytest.raises(ValueError, match="Work in progress"):
+        public_beta.check(root=tmp_path)
+
+
 def test_beta_readiness_register_is_valid_and_honest():
     data = beta_readiness.validate(ROOT / "ci" / "public-beta-readiness.json", ROOT)
     assert data["release"] == VERSION
@@ -312,11 +327,11 @@ def test_beta_contract_requires_the_update_target_of_every_edition(tmp_path):
         "windows-x86_64-cuda": "windows-x86_64-cuda-native",
         "windows-x86_64-cpu": "windows-x86_64-cpu-native",
         "windows-x86_64-directml": "windows-x86_64-directml-native",
-        "windows-arm64-qnn": "windows-aarch64-qnn-native",
         "linux-x86_64-cpu": "linux-x86_64-cpu-native",
         "linux-x86_64-cpu-deb": "linux-x86_64-cpu-deb",
         "linux-x86_64-cuda": "linux-x86_64-cuda-native",
         "linux-x86_64-rocm": "linux-x86_64-rocm-native",
+        "linux-x86_64-xpu": "linux-x86_64-xpu-native",
     }
     del manifest["artifacts"][3]["update_target"]
     path.write_text(json.dumps(manifest))

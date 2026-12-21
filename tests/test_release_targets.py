@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,34 +38,51 @@ def _load_script(name: str):
 
 
 def test_windows_arm64_qnn_target_metadata_and_labs_marker(tmp_path: Path, monkeypatch) -> None:
-    entry = release_targets.target("windows-arm64-qnn")
-    assert entry["platform"] == "windows"
-    assert entry["architecture"] == "arm64"
-    assert entry["backend"] == "QNN"
-    assert entry["labs"] is True
-    assert entry["portable_zip"] is True
-    assert entry["update"] == {"backend": "qnn", "kind": "native"}
-    assert release_targets.platform_key(entry) == "windows-aarch64-qnn-native"
+    registry = json.loads(release_targets.REGISTRY.read_text(encoding="utf-8"))
+    withheld = {item["id"]: item for item in registry["withheld_targets"]}
+    assert "windows-arm64-qnn" in withheld
+    assert withheld["windows-arm64-qnn"]["backend"] == "QNN"
+    assert "QTI AI Stack License" in withheld["windows-arm64-qnn"]["reason"]
+    assert "armpl_lp64.dll" in withheld["windows-arm64-qnn"]["reason"]
 
-    env = release_targets.update_environment("windows-arm64-qnn", COMMIT)
-    assert env["LOCALSR_UPDATE_BACKEND"] == "qnn"
-    assert env["LOCALSR_UPDATE_KIND"] == "native"
-    assert env["LOCALSR_BUILD_LABS"] == "1"
-    assert env["LOCALSR_ENGINE_ID"].startswith("windows-arm64-qnn-")
+    with pytest.raises(ValueError, match="unknown release target"):
+        release_targets.target("windows-arm64-qnn")
+    with pytest.raises(ValueError, match="unknown release target"):
+        release_targets.update_environment("windows-arm64-qnn", COMMIT)
 
     artifacts = {item["id"]: item for item in release_targets.artifact_entries("0.8.0-beta")}
-    assert artifacts["windows-arm64-qnn"]["update_target"] == "windows-aarch64-qnn-native"
-    assert artifacts["windows-arm64-qnn"]["labs"] is True
-    assert artifacts["windows-arm64-qnn"]["portable_zip"].endswith("-portable.zip")
+    assert "windows-arm64-qnn" not in artifacts
     assert "labs" not in artifacts["windows-x86_64-cpu"]
 
-    # Non-boolean-true labs markers must be rejected by the registry validator.
-    registry = json.loads(release_targets.REGISTRY.read_text(encoding="utf-8"))
-    for item in registry["targets"]:
-        if item["id"] == "windows-arm64-qnn":
-            item["labs"] = False
+    # labs: true still sets LOCALSR_BUILD_LABS=1 and carries through to artifact_entries;
+    # non-boolean-true labs markers must be rejected by the registry validator.
+    labs_registry = json.loads(json.dumps(registry))
+    labs_registry["targets"].append(
+        {
+            "id": "windows-arm64-qnn",
+            "portable_zip": True,
+            "labs": True,
+            "platform": "windows",
+            "architecture": "arm64",
+            "backend": "QNN",
+            "index": "cpu",
+            "suffix": "Windows-QNN-arm64.exe",
+            "signing": "authenticode-valid",
+            "scratch_peak_gib": 20,
+            "update": {"backend": "qnn", "kind": "native"},
+        }
+    )
+    labs_path = tmp_path / "labs-targets.json"
+    labs_path.write_text(json.dumps(labs_registry), encoding="utf-8")
+    monkeypatch.setattr(release_targets, "REGISTRY", labs_path)
+    env = release_targets.update_environment("windows-arm64-qnn", COMMIT)
+    assert env["LOCALSR_BUILD_LABS"] == "1"
+    assert env["LOCALSR_UPDATE_BACKEND"] == "qnn"
+    assert env["LOCALSR_ENGINE_ID"].startswith("windows-arm64-qnn-")
+
+    labs_registry["targets"][-1]["labs"] = False
     bad_registry = tmp_path / "targets.json"
-    bad_registry.write_text(json.dumps(registry), encoding="utf-8")
+    bad_registry.write_text(json.dumps(labs_registry), encoding="utf-8")
     monkeypatch.setattr(release_targets, "REGISTRY", bad_registry)
     with pytest.raises(ValueError, match="labs"):
         release_targets.targets()
@@ -246,6 +264,8 @@ def test_windows_installers_workflow_yaml_and_arm64_labs_job() -> None:
     jobs = parsed["jobs"]
     assert "installer-arm64" in jobs
     arm_job = jobs["installer-arm64"]
+    # Withheld in 0.8.0: the job stays dormant in the workflow and is excluded from attach.
+    assert arm_job.get("if") is False
     assert arm_job["runs-on"] == "windows-11-arm"
     assert arm_job["env"]["TARGET_ID"] == "windows-arm64-qnn"
 
@@ -260,7 +280,7 @@ def test_windows_installers_workflow_yaml_and_arm64_labs_job() -> None:
     attach = jobs["attach"]
     needs = attach["needs"] if isinstance(attach["needs"], list) else [attach["needs"]]
     assert "installer" in needs
-    assert "installer-arm64" in needs
+    assert "installer-arm64" not in needs
 
     violations = check_desktop_architecture.release_package_violations(
         "windows-installers.yml",
@@ -280,17 +300,490 @@ def test_release_notes_template_directml_wording_and_arm64_row() -> None:
         f"| {expected_directml} | `LocalSR-v0.8.0-beta-Windows-DirectML-x86_64-portable.zip` |"
         in table_080
     )
-    assert "LocalSR-v0.8.0-beta-Windows-QNN-arm64.exe" in table_080
-    assert "LocalSR-v0.8.0-beta-Windows-QNN-arm64-portable.zip" in table_080
+    # Withheld in 0.8.0: neither the generated table nor the checked-in notes offer Windows ARM64 QNN.
+    assert "Windows-QNN-arm64" not in table_080
 
     # Pre-0.8.0 tables keep the updated DirectML wording without fabricating an ARM64 build.
     table_074 = release_targets.download_table("0.7.4-beta")
     assert expected_directml in table_074
     assert "Windows-QNN-arm64" not in table_074
 
-    # Checked-in 0.8.0 release notes and download docs carry the updated DirectML wording.
+    # Checked-in 0.8.0 release notes and download docs carry the updated DirectML wording
+    # and omit the withheld Windows ARM64 QNN package.
     notes_080 = (ROOT / "docs" / "releases" / "v0.8.0-beta.md").read_text(encoding="utf-8")
     assert expected_directml in notes_080
-    assert "LocalSR-v0.8.0-beta-Windows-QNN-arm64.exe" in notes_080
+    assert "Windows-QNN-arm64" not in notes_080
     download_doc = (ROOT / "docs" / "download.md").read_text(encoding="utf-8")
     assert expected_directml in download_doc
+
+
+def _step_index(steps: list[dict], predicate, description: str) -> int:
+    matches = [idx for idx, step in enumerate(steps) if predicate(step)]
+    assert len(matches) == 1, f"expected 1 step matching {description}, found {matches}"
+    return matches[0]
+
+
+def test_release_workflows_upload_only_after_all_gates_and_prune_linux_upgrade_probe() -> None:
+    windows_raw = (ROOT / ".github" / "workflows" / "windows-installers.yml").read_text(
+        encoding="utf-8"
+    )
+    windows = yaml.safe_load(windows_raw)
+    win_steps = windows["jobs"]["installer"]["steps"]
+
+    win_pkg_upload = _step_index(
+        win_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "${{ matrix.id }}"
+        ),
+        "windows package upload",
+    )
+    win_report_upload = _step_index(
+        win_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "reports-${{ matrix.id }}"
+        ),
+        "windows report upload",
+    )
+    win_log_upload = _step_index(
+        win_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "logs-${{ matrix.id }}"
+        ),
+        "windows failure log upload",
+    )
+    win_build_gate = _step_index(
+        win_steps,
+        lambda s: (
+            "smoke_tauri_installer.py" in str(s.get("run", ""))
+            and "build_source_bundle.py" in str(s.get("run", ""))
+        ),
+        "windows build/smoke gate",
+    )
+    win_upgrade_gate = _step_index(
+        win_steps,
+        lambda s: (
+            "upgrade_check.py" in str(s.get("run", "")) and "--update-from" in str(s.get("run", ""))
+        ),
+        "windows upgrade/uninstall gate",
+    )
+    win_standard_user_gate = _step_index(
+        win_steps,
+        lambda s: "New-LocalUser" in str(s.get("run", "")),
+        "windows standard-user gate",
+    )
+
+    for gate_idx in (win_build_gate, win_upgrade_gate, win_standard_user_gate):
+        assert win_pkg_upload > gate_idx
+        assert win_report_upload > gate_idx
+    assert win_steps[win_log_upload].get("if") == "failure()"
+    assert win_steps[win_pkg_upload].get("if") is None
+    assert win_steps[win_report_upload].get("if") is None
+
+    linux_raw = (ROOT / ".github" / "workflows" / "linux-appimages.yml").read_text(encoding="utf-8")
+    linux = yaml.safe_load(linux_raw)
+    linux_steps = linux["jobs"]["appimage"]["steps"]
+
+    linux_pkg_upload = _step_index(
+        linux_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "${{ matrix.id }}"
+        ),
+        "linux package upload",
+    )
+    linux_report_upload = _step_index(
+        linux_steps,
+        lambda s: (
+            str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and (s.get("with") or {}).get("name") == "reports-${{ matrix.id }}"
+        ),
+        "linux report upload",
+    )
+    linux_appimage_gate = _step_index(
+        linux_steps,
+        lambda s: "verify_appimage_window.py" in str(s.get("run", "")),
+        "linux AppImage gate",
+    )
+    linux_deb_gate = _step_index(
+        linux_steps,
+        lambda s: "verify_deb_dependencies.py" in str(s.get("run", "")),
+        "linux deb gate",
+    )
+    linux_upgrade_gate = _step_index(
+        linux_steps,
+        lambda s: "upgrade_check.py" in str(s.get("run", "")),
+        "linux CPU upgrade probe gate",
+    )
+
+    for gate_idx in (linux_appimage_gate, linux_deb_gate, linux_upgrade_gate):
+        assert linux_pkg_upload > gate_idx
+        assert linux_report_upload > gate_idx
+    assert linux_steps[linux_pkg_upload].get("if") is None
+    assert linux_steps[linux_report_upload].get("if") is None
+
+    # Linux CPU upgrade probe prunes old cargo targets alongside its probe cache.
+    linux_upgrade_run = str(linux_steps[linux_upgrade_gate]["run"])
+    assert "--probe-cache /mnt/lsr/upgrade-probe-cache" in linux_upgrade_run
+    assert "--prune-cargo-target" in linux_upgrade_run
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "expected_pattern"),
+    [
+        ("windows-installers.yml", "windows-*"),
+        ("linux-appimages.yml", "linux-*"),
+    ],
+)
+def test_release_attach_jobs_require_success_stage_on_mnt_and_retry_uploads(
+    workflow_name: str, expected_pattern: str
+) -> None:
+    parsed = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    )
+    attach = parsed["jobs"]["attach"]
+    condition = str(attach.get("if", ""))
+    assert "success()" in condition
+    assert "inputs.release_tag != ''" in condition
+    assert "cancelled()" not in condition
+    assert "always()" not in condition
+    assert "failure()" not in condition
+
+    steps = attach["steps"]
+    checkout_idx = _step_index(
+        steps,
+        lambda s: str(s.get("uses", "")).startswith("actions/checkout@"),
+        f"{workflow_name} attach checkout",
+    )
+    assert (steps[checkout_idx].get("with") or {}).get("persist-credentials") is False
+
+    stage_idx = _step_index(
+        steps,
+        lambda s: (
+            "/mnt/assets" in str(s.get("run", ""))
+            and "ln -s /mnt/assets assets" in str(s.get("run", ""))
+        ),
+        f"{workflow_name} large-disk staging",
+    )
+    download_idx = _step_index(
+        steps,
+        lambda s: str(s.get("uses", "")).startswith("actions/download-artifact@"),
+        f"{workflow_name} download-artifact",
+    )
+    upload_idx = _step_index(
+        steps,
+        lambda s: "upload_release_assets.py" in str(s.get("run", "")),
+        f"{workflow_name} retried release upload",
+    )
+
+    assert checkout_idx < stage_idx < download_idx < upload_idx
+    download_with = steps[download_idx].get("with") or {}
+    assert download_with.get("path") == "assets"
+    assert download_with.get("pattern") == expected_pattern
+    assert download_with.get("merge-multiple") is True
+
+    upload_run = str(steps[upload_idx]["run"])
+    assert "gh release upload" not in upload_run
+    if workflow_name == "windows-installers.yml":
+        assert '[ -f "$installer.sha256" ]' in upload_run
+        assert '[ -f "$installer.smoke.json" ]' in upload_run
+
+    # Preserve the single-artifact recovery workflow.
+    recovery = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "attach-release-assets.yml").read_text(encoding="utf-8")
+    )
+    assert "attach" in recovery["jobs"]
+    assert "artifact" in recovery[True]["workflow_dispatch"]["inputs"]
+
+
+def test_upload_release_assets_retries_missing_and_verifies_after_last_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    first = tmp_path / "pkg-a.bin"
+    second = tmp_path / "pkg-b.bin"
+    first.write_bytes(b"alpha-payload")
+    second.write_bytes(b"beta-payload")
+    digest_a = uploader.sha256_digest(first)
+    digest_b = uploader.sha256_digest(second)
+
+    published: list[dict[str, str]] = []
+    upload_calls: list[list[str]] = []
+
+    def fake_release_assets(repo: str, tag: str) -> list[dict[str, str]]:
+        assert repo == "owner/repo"
+        assert tag == "v0.8.0-beta"
+        return list(published)
+
+    def fake_run(command: list[str], *, check: bool = False):
+        assert check is False
+        upload_calls.append(list(command))
+        if len(upload_calls) == 1:
+            # First attempt partially succeeds (only pkg-a lands with matching digest).
+            published.append({"name": first.name, "digest": digest_a, "state": "uploaded"})
+            return SimpleNamespace(returncode=1)
+        # Final attempt lands pkg-b; a final digest check must observe it and succeed.
+        published.append({"name": second.name, "digest": digest_b, "state": "uploaded"})
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(uploader.release_asset_lookup, "release_assets", fake_release_assets)
+    monkeypatch.setattr(uploader.subprocess, "run", fake_run)
+    monkeypatch.setattr(uploader.time, "sleep", lambda _: None)
+
+    missing = uploader.upload_assets(
+        "owner/repo", "v0.8.0-beta", [first, second], max_attempts=2, retry_delay=0.0
+    )
+    assert missing == []
+    assert len(upload_calls) == 2
+    assert str(first) in upload_calls[0] and str(second) in upload_calls[0]
+    assert str(first) not in upload_calls[1] and str(second) in upload_calls[1]
+
+
+def test_upload_release_assets_fails_when_digest_missing_after_last_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    asset = tmp_path / "pkg.bin"
+    asset.write_bytes(b"expected-bytes")
+
+    upload_calls: list[list[str]] = []
+    lookup_count = 0
+
+    def fake_release_assets(_repo: str, _tag: str) -> list[dict[str, str]]:
+        nonlocal lookup_count
+        lookup_count += 1
+        # Wrong digest / non-uploaded state must never be accepted.
+        return [
+            {"name": asset.name, "digest": "sha256:" + "0" * 64, "state": "uploaded"},
+            {"name": asset.name, "digest": uploader.sha256_digest(asset), "state": "starter"},
+        ]
+
+    def fake_run(command: list[str], *, check: bool = False):
+        upload_calls.append(list(command))
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(uploader.release_asset_lookup, "release_assets", fake_release_assets)
+    monkeypatch.setattr(uploader.subprocess, "run", fake_run)
+    monkeypatch.setattr(uploader.time, "sleep", lambda _: None)
+
+    exit_code = uploader.main(
+        ["owner/repo", "v0.8.0-beta", str(asset), "--max-attempts", "3", "--retry-delay", "0"]
+    )
+    assert exit_code == 1
+    assert len(upload_calls) == 3
+    # Initial check + one digest verification after each of the 3 attempts.
+    assert lookup_count == 4
+
+
+@pytest.mark.parametrize("failed_lookup", ["initial", "verification"])
+def test_upload_release_assets_retries_transient_listing_failure(
+    tmp_path: Path, monkeypatch, failed_lookup: str
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    asset = tmp_path / "pkg.bin"
+    asset.write_bytes(b"expected-bytes")
+    published = [{"name": asset.name, "digest": uploader.sha256_digest(asset), "state": "uploaded"}]
+    lookup_error = subprocess.CalledProcessError(1, ["gh", "api"])
+    listings = iter(
+        [lookup_error, [], published]
+        if failed_lookup == "initial"
+        else [[], lookup_error, published]
+    )
+    upload_calls: list[list[str]] = []
+
+    def fake_release_assets(_repo: str, _tag: str) -> list[dict[str, str]]:
+        listing = next(listings)
+        if isinstance(listing, subprocess.CalledProcessError):
+            raise listing
+        return listing
+
+    def fake_run(command: list[str], *, check: bool = False):
+        upload_calls.append(list(command))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(uploader.release_asset_lookup, "release_assets", fake_release_assets)
+    monkeypatch.setattr(uploader.subprocess, "run", fake_run)
+    assert uploader.upload_assets("owner/repo", "v1", [asset], retry_delay=0) == []
+    assert len(upload_calls) == 1
+
+
+@pytest.mark.parametrize("failed_lookup", ["initial", "verification"])
+def test_upload_release_assets_bounds_listing_retries(
+    tmp_path: Path, monkeypatch, failed_lookup: str
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    asset = tmp_path / "pkg.bin"
+    asset.write_bytes(b"expected-bytes")
+    lookup_count = 0
+    upload_calls: list[list[str]] = []
+
+    def fake_release_assets(_repo: str, _tag: str) -> list[dict[str, str]]:
+        nonlocal lookup_count
+        lookup_count += 1
+        if failed_lookup == "verification" and lookup_count == 1:
+            return []
+        raise subprocess.CalledProcessError(1, ["gh", "api"])
+
+    def fake_run(command: list[str], *, check: bool = False):
+        upload_calls.append(list(command))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(uploader.release_asset_lookup, "release_assets", fake_release_assets)
+    monkeypatch.setattr(uploader.subprocess, "run", fake_run)
+    with pytest.raises(subprocess.CalledProcessError):
+        uploader.upload_assets("owner/repo", "v1", [asset], max_attempts=3, retry_delay=0)
+    assert lookup_count == (3 if failed_lookup == "initial" else 4)
+    assert len(upload_calls) == (0 if failed_lookup == "initial" else 1)
+
+
+def test_upload_release_assets_skips_already_uploaded_and_rejects_duplicate_names(
+    tmp_path: Path, monkeypatch
+) -> None:
+    uploader = _load_script("upload_release_assets")
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    file_a = dir_a / "same.bin"
+    file_b = dir_b / "same.bin"
+    file_a.write_bytes(b"one")
+    file_b.write_bytes(b"two")
+
+    with pytest.raises(ValueError, match="duplicate"):
+        uploader.upload_assets("owner/repo", "v0.8.0-beta", [file_a, file_b])
+
+    upload_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        uploader.release_asset_lookup,
+        "release_assets",
+        lambda _r, _t: [
+            {"name": file_a.name, "digest": uploader.sha256_digest(file_a), "state": "uploaded"}
+        ],
+    )
+    monkeypatch.setattr(
+        uploader.subprocess,
+        "run",
+        lambda cmd, **kwargs: upload_calls.append(list(cmd)) or SimpleNamespace(returncode=0),
+    )
+
+    assert uploader.upload_assets("owner/repo", "v0.8.0-beta", [file_a]) == []
+    assert upload_calls == []
+
+
+def test_linux_engine_chunks_gets_the_engine_folder_without_the_build_symlink() -> None:
+    # CI links build/ to /mnt/lsr/build, and engine-chunks opens every path component
+    # without following links, so a path through build/ fails with "not a plain directory".
+    raw = (ROOT / ".github" / "workflows" / "linux-appimages.yml").read_text(encoding="utf-8")
+    assert "ln -s /mnt/lsr/build build" in raw
+    block = raw.split('"$CARGO_TARGET_DIR/release/engine-chunks" build', 1)[1].split("verify", 1)[0]
+    engine_dir = block.split("--engine-dir", 1)[1].split("\\", 1)[0].strip()
+    assert "$GITHUB_WORKSPACE/build/" not in engine_dir
+    assert engine_dir.strip('"').startswith("/mnt/lsr/build/")
+
+
+@pytest.mark.parametrize("name", ["linux-appimages.yml", "windows-installers.yml"])
+def test_release_builds_take_the_leaderboard_address_from_a_repository_variable(name: str) -> None:
+    # The leaderboard is a compile-time switch (LOCALSR_LEADERBOARD_URL). Reading it from a
+    # repository variable lets the release turn the board on without a code change; unset, the
+    # value is empty and the app has no board (commands.rs leaderboard_endpoint).
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    builds = {
+        job_id: job
+        for job_id, job in workflow["jobs"].items()
+        if any("build_tauri_preview.py" in str(step.get("run", "")) for step in job["steps"])
+    }
+    assert builds
+    for job_id, job in builds.items():
+        assert job.get("env", {}).get("LOCALSR_LEADERBOARD_URL") == (
+            "${{ vars.LOCALSR_LEADERBOARD_URL }}"
+        ), job_id
+
+
+@pytest.mark.parametrize("name", ["linux-appimages.yml", "windows-installers.yml"])
+def test_attached_release_builds_require_leaderboard_address_before_building(name: str) -> None:
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    for job_id, job in workflow["jobs"].items():
+        if not any("build_tauri_preview.py" in str(step.get("run", "")) for step in job["steps"]):
+            continue
+        # The guard must precede checkout, dependencies and build steps, and
+        # must be skipped for artifact-only runs or when the address is set.
+        guard = job["steps"][0]
+        assert guard.get("if") == (
+            "${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}"
+        ), job_id
+        assert "LOCALSR_LEADERBOARD_URL" in guard["run"]
+        assert guard["run"].splitlines()[-1] == "exit 1"
+
+
+@pytest.mark.parametrize(
+    "step_name",
+    ["Build, verify and smoke-test the AppImage", "Build, verify and smoke-test the CPU .deb"],
+)
+def test_linux_nvidia_redistribution_checks_fail_the_step(step_name: str) -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/linux-appimages.yml").read_text(encoding="utf-8")
+    )
+    step = next(
+        step for step in workflow["jobs"]["appimage"]["steps"] if step.get("name") == step_name
+    )
+    code = step["run"]
+    check = code.index("python scripts/verify_nvidia_redistributables.py")
+    assert "set -o pipefail" in code[:check].splitlines() or step.get("shell") == "bash"
+
+
+def test_btier_workflow_jobs_hotfix_skip_and_isolation() -> None:
+    linux_raw = (ROOT / ".github/workflows/linux-appimages.yml").read_text(encoding="utf-8")
+    linux = yaml.safe_load(linux_raw)
+    linux_inputs = linux[True]["workflow_dispatch"]["inputs"]
+    assert "labs" in linux_inputs
+    assert linux_inputs["labs"]["type"] == "boolean"
+    assert linux_inputs["labs"]["default"] is True
+
+    linux_jobs = linux["jobs"]
+    assert "appimage-labs" in linux_jobs
+    assert "attach-labs" in linux_jobs
+    assert linux_jobs["appimage-labs"].get("continue-on-error") is True
+    assert "inputs.labs" in str(linux_jobs["appimage-labs"].get("if", ""))
+    assert linux_jobs["attach-labs"].get("continue-on-error") is True
+    assert linux_jobs["attach-labs"].get("permissions") == {"contents": "write"}
+
+    linux_attach = linux_jobs["attach"]
+    linux_attach_needs = (
+        linux_attach["needs"]
+        if isinstance(linux_attach["needs"], list)
+        else [linux_attach["needs"]]
+    )
+    assert linux_attach_needs == ["appimage"]
+    linux_attach_run = "\n".join(str(s.get("run", "")) for s in linux_attach["steps"])
+    assert ".smoke.json" in linux_attach_run and ".sha256" in linux_attach_run
+
+    win_raw = (ROOT / ".github/workflows/windows-installers.yml").read_text(encoding="utf-8")
+    win = yaml.safe_load(win_raw)
+    win_inputs = win[True]["workflow_dispatch"]["inputs"]
+    assert "labs" in win_inputs
+    assert win_inputs["labs"]["type"] == "boolean"
+    assert win_inputs["labs"]["default"] is True
+
+    win_jobs = win["jobs"]
+    assert "installer-labs" in win_jobs
+    assert "attach-labs" in win_jobs
+    assert win_jobs["installer-labs"].get("continue-on-error") is True
+    assert "inputs.labs" in str(win_jobs["installer-labs"].get("if", ""))
+    assert win_jobs["attach-labs"].get("continue-on-error") is True
+    assert win_jobs["attach-labs"].get("permissions") == {"contents": "write"}
+
+    win_attach = win_jobs["attach"]
+    win_attach_needs = (
+        win_attach["needs"] if isinstance(win_attach["needs"], list) else [win_attach["needs"]]
+    )
+    assert win_attach_needs == ["installer"]
+
+    mac_script = (ROOT / "scripts/release_macos_beta.sh").read_text(encoding="utf-8")
+    assert "LOCALSR_SKIP_LABS" in mac_script
+    assert "--platform macos --tier B" in mac_script
+
+    docs = (ROOT / "docs/releasing.md").read_text(encoding="utf-8")
+    assert "Tier A" in docs and "Tier B" in docs
+    assert "labs=false" in docs or "labs: false" in docs

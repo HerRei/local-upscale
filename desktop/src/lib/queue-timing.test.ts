@@ -192,6 +192,29 @@ describe('whole queue timing', () => {
     s.jobs = [job('other', 'queued', 4), trial('first', 'running', 'SwinIR')];
     expect(queueTiming(s)?.nextName).toBe('other.png');
   });
+
+  it('names a chained upscale after its edit in nextName', () => {
+    const s = demoSnapshot();
+    s.jobs = [
+      {
+        ...job('u1', 'queued', 4),
+        media_id: 'photo',
+        media_name: 'photo.png',
+        kind: 'upscale',
+        label: 'Upscale 2×',
+        chained_from: 'e1',
+      },
+      {
+        ...job('e1', 'running', 4),
+        media_id: 'photo',
+        media_name: 'photo.png',
+        kind: 'edit',
+        label: 'Remove cable',
+      },
+    ];
+    s.runtime.active_job_id = 'e1';
+    expect(queueTiming(s)?.nextName).toBe('photo.png · Upscale 2× · after the edit');
+  });
 });
 
 describe('the queue and Try others', () => {

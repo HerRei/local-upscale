@@ -1,3 +1,4 @@
+import { formatList, translate, type Translator } from './i18n';
 import type { AppSnapshot, CapabilityInfo, DeviceInfo } from './types';
 import type { FfmpegPlatform } from './platform';
 
@@ -53,7 +54,7 @@ export interface HardwareGroup {
  * are paired only when each route sees exactly one GPU of that name. Otherwise every route of
  * every card is its own entry, named with its route and numbered within it.
  */
-export function groupedHardware(devices: DeviceInfo[]): HardwareGroup[] {
+export function groupedHardware(devices: DeviceInfo[], automaticLabel?: string): HardwareGroup[] {
   const entries = devices.map((device) => ({
     id: device.id,
     route: routeOf(device),
@@ -89,7 +90,17 @@ export function groupedHardware(devices: DeviceInfo[]): HardwareGroup[] {
     }
     groups.push({ name: label, options: [{ id: entry.id, label }] });
   }
-  return groups;
+  return automaticLabel
+    ? [{ name: automaticLabel, options: [{ id: 'auto', label: automaticLabel }] }, ...groups]
+    : groups;
+}
+
+/** The default that can use the per-model ONNX checks when the user leaves hardware automatic. */
+export function automaticHardwareDevice(capabilities: CapabilityInfo): string | undefined {
+  if (!capabilities.devices.some((device) => /^(directml|openvino|qnn|cuda)(:|$)/.test(device.id)))
+    return undefined;
+  const id = capabilities.device_choice?.device_id;
+  return capabilities.devices.some((device) => device.id === id) ? id : undefined;
 }
 
 /** The label of the option with this id, for the closed menu's tooltip. */
@@ -106,12 +117,6 @@ export interface HardwareHint {
   /** The fix is another download of LocalSR, so the hint links to the download page. */
   downloads: boolean;
 }
-
-const BASE_HARDWARE_TIP =
-  'Processor that runs the model, where GPUs are much faster than the CPU. On a Mac, Neural Engine runs supported models like Quick, and your pick returns on the next model that supports it.';
-
-const DEFAULT_NPU_NOTE =
-  "The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks once that its result matches the CPU's.";
 
 const NPU_ARCH_DISPLAY_NAMES: Record<string, string> = {
   ESRGAN: 'Real-ESRGAN',
@@ -136,27 +141,28 @@ export function hardwareHelpText(
   capabilities: Pick<CapabilityInfo, 'devices'>,
   platform: FfmpegPlatform,
   build?: AppSnapshot['build'],
+  tr: Translator = translate,
 ): string {
   return isWindowsArm(capabilities, platform, build)
-    ? `${BASE_HARDWARE_TIP} On a Snapdragon PC the NPU runs supported models like Quick.`
-    : BASE_HARDWARE_TIP;
+    ? tr('settings.performance.hardware.tipArm')
+    : tr('settings.performance.hardware.tip');
 }
 
 /** Settings > Performance note under Hardware when an NPU is selected. */
-export function npuNote(capabilities: Pick<CapabilityInfo, 'npu_architectures'>): string {
+export function npuNote(
+  capabilities: Pick<CapabilityInfo, 'npu_architectures'>,
+  tr: Translator = translate,
+): string {
   const raw = capabilities.npu_architectures;
-  if (!raw || raw.length === 0) return DEFAULT_NPU_NOTE;
+  if (!raw || raw.length === 0) return tr('settings.performance.hardware.npuDefaultNote');
   const names: string[] = [];
   for (const arch of raw) {
     const label = NPU_ARCH_DISPLAY_NAMES[arch] ?? arch;
     if (label && !names.includes(label)) names.push(label);
   }
-  if (names.length === 0) return DEFAULT_NPU_NOTE;
-  const list =
-    names.length === 1
-      ? names[0]
-      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  return `The NPU runs ${list} models; others run on the CPU. LocalSR prepares a model once for the NPU, which can take a few minutes, and checks once that its result matches the CPU's.`;
+  if (names.length === 0) return tr('settings.performance.hardware.npuDefaultNote');
+  const models = formatList(names);
+  return tr('settings.performance.hardware.npuDynamicNote', { models });
 }
 
 /**
@@ -166,6 +172,7 @@ export function npuNote(capabilities: Pick<CapabilityInfo, 'npu_architectures'>)
 export function cpuFasterNote(
   capabilities: Pick<CapabilityInfo, 'device_choice'>,
   deviceId: string,
+  tr: Translator = translate,
 ): string {
   const choice = capabilities.device_choice;
   if (
@@ -175,7 +182,9 @@ export function cpuFasterNote(
   ) {
     return '';
   }
-  return `LocalSR uses the CPU: it was faster than the ${cleanDeviceName(choice.slower_name)} in the speed check.`;
+  return tr('settings.performance.hardware.cpuFasterNote', {
+    device: cleanDeviceName(choice.slower_name),
+  });
 }
 
 /**
@@ -187,35 +196,37 @@ export function cpuHint(
   capabilities: CapabilityInfo,
   platform: FfmpegPlatform,
   build?: AppSnapshot['build'],
+  tr: Translator = translate,
 ): HardwareHint | null {
   if (isWindowsArm(capabilities, platform, build)) return null;
   const gpu = capabilities.gpu_suggestion;
-  if (gpu?.download === 'intel-driver')
-    return {
-      text: `Runs on the CPU. ${cleanDeviceName(gpu.name)} can run models once Intel's compute driver, the intel-opencl-icd package, is installed.`,
-      downloads: false,
-    };
-  if (gpu)
-    return {
-      text: `Runs on the CPU. This computer has ${cleanDeviceName(gpu.name)}, which the ${gpu.download} download of LocalSR can use.`,
-      downloads: true,
-    };
+  if (gpu) {
+    const name = cleanDeviceName(gpu.name);
+    const device =
+      name === 'an AMD GPU'
+        ? tr('hardware.cpuHint.amdGpu')
+        : name === 'an NVIDIA GPU'
+          ? tr('hardware.cpuHint.nvidiaGpu')
+          : name === 'Intel graphics'
+            ? tr('hardware.cpuHint.intelGraphics')
+            : name;
+    return gpu.download === 'intel-driver'
+      ? { text: tr('hardware.cpuHint.intelDriver', { device }), downloads: false }
+      : {
+          text: tr('hardware.cpuHint.download', { device, download: gpu.download }),
+          downloads: true,
+        };
+  }
   const npu = capabilities.npu_hint;
   if (npu) {
-    if (platform === 'linux' && npu.distro?.toLowerCase() === 'fedora') {
-      return {
-        text: `Runs on the CPU. The NPU (${cleanDeviceName(npu.name)}) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.`,
-        downloads: false,
-      };
-    }
-    return {
-      text: `Runs on the CPU. The NPU (${cleanDeviceName(npu.name)}) can run models once ${
-        platform === 'windows'
-          ? 'the current Intel NPU driver'
-          : "the intel-driver-compiler-npu package from Intel's NPU driver"
-      } is installed.`,
-      downloads: false,
-    };
+    const device = cleanDeviceName(npu.name);
+    const key =
+      platform === 'linux' && npu.distro?.toLowerCase() === 'fedora'
+        ? 'hardware.cpuHint.fedoraNpu'
+        : platform === 'windows'
+          ? 'hardware.cpuHint.windowsNpu'
+          : 'hardware.cpuHint.linuxNpu';
+    return { text: tr(key, { device }), downloads: false };
   }
   return null;
 }

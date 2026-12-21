@@ -25,9 +25,12 @@ from typing import Any
 from localsr.core.batch_scheduler import max_open_photos
 from localsr.core.target_size import require_format_edges
 
-# The system volume keeps this much free, other volumes less. It is what swap can grow by while the engine works: a 12 MP photo at 4x peaks near
+# Keep the measured swap headroom on non-Windows systems: a 12 MP photo at 4x peaks near
 # 5.8 GB of memory, the desktop app about 1 GB more, and macOS pages memory out to this volume.
 SYSTEM_RESERVE = 8_000_000_000
+# On Windows, leave 1 GB for the OS plus 2 GB for page-file growth (RAM / 8 on a 16 GB PC).
+# https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/how-to-determine-the-appropriate-page-file-size-for-64-bit-versions-of-windows#system-managed-page-files
+WINDOWS_SYSTEM_RESERVE = 3_000_000_000
 OTHER_RESERVE = 1_000_000_000
 # Headers, an ICC profile and EXIF around the pixels.
 _SLACK = 1 << 20
@@ -206,7 +209,9 @@ def volume_of(folder: str | os.PathLike) -> Volume:
 
 
 def reserve_for(volume: Volume) -> int:
-    """What must stay free: the system volume keeps 8 GB, any other 1 GB.
+    """What must stay free: the system volume keeps 3 GB on Windows, otherwise 8 GB.
+
+    Any other volume keeps 1 GB.
 
     ``LOCALSR_DISK_RESERVE_BYTES`` replaces the rule; the test suite sets it to 0, so that
     its small jobs do not depend on the free space of the machine that runs them.
@@ -216,6 +221,8 @@ def reserve_for(volume: Volume) -> int:
         return int(override)
     if not volume.system:
         return OTHER_RESERVE
+    if sys.platform == "win32":
+        return WINDOWS_SYSTEM_RESERVE
     return SYSTEM_RESERVE
 
 
@@ -365,6 +372,11 @@ _SAVE_NATIVE = {8: 5, 16: 15}  # the picture at the model's size
 _SAVE_RESIZED = {8: 7, 16: 40}  # the copies of a resize and the encoder, per output pixel
 _SAVE_WEBP = 6
 _SAVE_ALPHA = {8: 1, 16: 8}
+# FITS saves convert source planes to float32 (up to 8 B/px for conversion/resize per native
+# pixel) and simultaneously hold the float32 RGB array (12 B/px), contiguous big-endian >f4
+# buffer (12 B/px) and serialized bytes (12 B/px) per output pixel.
+_SAVE_FITS_NATIVE = 8
+_SAVE_FITS_SERIALIZE = 36
 # A save may hold this share of the computer's memory; beyond it the computer swaps for
 # minutes or runs out after the whole model run.
 _SAVE_MEMORY_SHARE = 0.7
@@ -376,6 +388,8 @@ def save_memory_bytes(
     """The memory one photo's save holds at its peak (an estimate that errs high).
 
     ``native_pixels`` is the picture the model made, ``out_pixels`` the file's."""
+    if fmt.lower() == "fits":
+        return _SAVE_FITS_NATIVE * native_pixels + _SAVE_FITS_SERIALIZE * out_pixels
     depth = 16 if bit_depth == 16 else 8
     total = _SAVE_NATIVE[depth] * native_pixels
     if out_pixels != native_pixels:
@@ -404,7 +418,9 @@ def require_save_memory(
     need = save_memory_bytes(native_pixels, out_width * out_height, fmt, alpha, bit_depth)
     if need > _SAVE_MEMORY_SHARE * total_memory:
         gib = 1024**3
-        advice = " or save it as 8-bit" if bit_depth == 16 else ""
+        advice = (
+            " or save it as 8-bit" if bit_depth == 16 and fmt.lower() not in ("fits", "dng") else ""
+        )
         raise ValueError(
             f"Saving a {out_width} \N{MULTIPLICATION SIGN} {out_height} px picture "
             f"({bit_depth}-bit {fmt.upper()}) needs about {need / gib:.0f} GB of memory, and "
@@ -424,13 +440,31 @@ def require_image_room(
         if out_width * out_height > MAX_PIXELS:
             raise ValueError(TOO_LARGE_MESSAGE)
     require_format_edges(data["output_format"], out_width, out_height)
+    fmt = str(data["output_format"]).lower()
+    bit_depth = int(data.get("output_bit_depth") or 8)
+    if fmt in ("tif", "tiff") and bit_depth == 8:
+        from localsr.core import png_writer
+
+        if not png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
+            from localsr.core.image_io_16bit import tiff_requires_bigtiff
+
+            channels = 4 if alpha else 3
+            rowsperstrip = max(1, 65_536 // max(1, out_width * channels))
+            if tiff_requires_bigtiff(
+                out_width, out_height, channels, "uint8", rowsperstrip=rowsperstrip
+            ):
+                raise ValueError(
+                    f"A {out_width} \N{MULTIPLICATION SIGN} {out_height} px TIFF needs BigTIFF, "
+                    "which the fallback TIFF writer cannot produce. Choose a smaller size "
+                    "or enable the fast TIFF writer."
+                )
     require_save_memory(
-        str(data["output_format"]),
+        fmt,
         width * scale * height * scale,
         out_width,
         out_height,
         alpha,
-        int(data.get("output_bit_depth") or 8),
+        bit_depth,
     )
     need = image_need(
         width,

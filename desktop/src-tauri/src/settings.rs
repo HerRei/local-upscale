@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::Write,
     path::{Component, Path, PathBuf},
 };
 
@@ -80,6 +81,7 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
     };
     if paths.legacy_settings.exists() || effective_document_path(paths).is_some() {
         settings.privacy_choice_made = true;
+        settings.automatic_device = false;
     }
     if !is_future_schema(paths) {
         if let Ok(contents) = fs::read_to_string(&paths.legacy_settings) {
@@ -384,6 +386,7 @@ const VIDEO_CONTAINER_070: &str = "video_container_070";
 const VIDEO_CODEC_070: &str = "video_codec_070";
 const CUSTOM_EDIT_FAMILY_070: &str = "family_070";
 const INTERFACE_SCALE_080: &str = "interface_scale_080";
+const EDIT_MAX_DIMENSION_080: &str = "edit_max_dimension_080";
 
 fn v064_accepts_video_pair(container: &str, codec: &str) -> bool {
     let mac = cfg!(target_os = "macos");
@@ -433,6 +436,10 @@ fn write_v070_format_and_edit_shims(value: &mut Value) {
         if ui.get("interface_scale").and_then(Value::as_u64) == Some(150) {
             ui.insert(INTERFACE_SCALE_080.into(), 150u64.into());
             ui.insert("interface_scale".into(), 125u64.into());
+        }
+        if ui.get("edit_max_dimension").and_then(Value::as_u64) == Some(0) {
+            ui.insert(EDIT_MAX_DIMENSION_080.into(), 0u64.into());
+            ui.insert("edit_max_dimension".into(), 512u64.into());
         }
     }
     if let Some(custom) = value
@@ -495,6 +502,9 @@ fn read_v070_format_and_edit_shims(value: &mut Value) {
     if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
         if ui.remove(INTERFACE_SCALE_080).and_then(|v| v.as_u64()) == Some(150) {
             ui.insert("interface_scale".into(), 150u64.into());
+        }
+        if ui.remove(EDIT_MAX_DIMENSION_080).and_then(|v| v.as_u64()) == Some(0) {
+            ui.insert("edit_max_dimension".into(), 0u64.into());
         }
     }
     if let Some(custom) = value
@@ -843,8 +853,7 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     write_v070_format_and_edit_shims(&mut value);
     let bytes = serde_json::to_vec_pretty(&value)?;
     let temporary = paths.settings.with_extension("json.tmp");
-    fs::write(&temporary, bytes)?;
-    replace_settings_file(&temporary, &paths.settings)?;
+    write_and_replace_settings_file(&temporary, &paths.settings, &bytes)?;
     Ok(())
 }
 
@@ -900,8 +909,26 @@ pub fn load_benchmark(paths: &AppPaths) -> Option<BenchmarkResult> {
 pub fn save_benchmark(paths: &AppPaths, result: &BenchmarkResult) -> AppResult<()> {
     fs::create_dir_all(&paths.next_root)?;
     let temporary = paths.benchmark.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_vec_pretty(result)?)?;
-    replace_settings_file(&temporary, &paths.benchmark)?;
+    let bytes = serde_json::to_vec_pretty(result)?;
+    write_and_replace_settings_file(&temporary, &paths.benchmark, &bytes)?;
+    Ok(())
+}
+
+fn write_and_replace_settings_file(
+    temporary: &Path,
+    destination: &Path,
+    bytes: &[u8],
+) -> AppResult<()> {
+    {
+        let mut file = fs::File::create(temporary)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+    }
+    crate::update_storage::sync_file(temporary)?;
+    replace_settings_file(temporary, destination)?;
+    if let Some(parent) = destination.parent() {
+        crate::update_storage::sync_dir(parent)?;
+    }
     Ok(())
 }
 
@@ -1087,6 +1114,21 @@ mod tests {
             serde_json::from_str(r#"{"contrast":"max","viewer_background":"pink"}"#).unwrap();
         assert_eq!(unknown.contrast, "system");
         assert_eq!(unknown.viewer_background, "checker");
+    }
+
+    #[test]
+    fn language_defaults_round_trips_and_rejects_unknown_values() {
+        let defaults: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.language, "system");
+        let settings = UiSettings {
+            language: "de".into(),
+            ..defaults
+        };
+        let restored: UiSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.language, "de");
+        let unknown: UiSettings = serde_json::from_str(r#"{"language":"klingon"}"#).unwrap();
+        assert_eq!(unknown.language, "system");
     }
 
     #[test]
@@ -1665,6 +1707,31 @@ mod recovery_tests {
             assert_eq!(fs::read(copies[0].path()).unwrap(), original);
         }
     }
+
+    #[test]
+    fn save_syncs_temp_file_and_parent_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, recipes) = load(&paths);
+
+        crate::update_storage::fault::arm(None);
+        save(&paths, &settings, &recipes).unwrap();
+
+        let synced: Vec<PathBuf> = crate::update_storage::fault::synced()
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
+        assert_eq!(
+            synced,
+            vec![
+                paths.settings.with_extension("json.tmp"),
+                paths.next_root.clone(),
+            ]
+        );
+        assert!(paths.settings.is_file());
+        assert!(!paths.settings.with_extension("json.tmp").exists());
+        assert!(!needs_recovery(&paths));
+    }
 }
 
 #[cfg(test)]
@@ -1950,6 +2017,51 @@ mod precision_tests {
         assert_eq!(reloaded.output_format, "webp");
         assert_eq!(reloaded.video_container, "mp4");
         assert_eq!(reloaded.video_codec, "auto");
+    }
+
+    #[test]
+    fn automatic_edit_size_passes_older_settings_rules_on_disk_and_round_trips() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, _) = load(&paths);
+        assert_eq!(settings.edit_max_dimension, 0);
+        save(&paths, &settings, &[]).unwrap();
+
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(refused_by_v064(&written["ui"]), Vec::<String>::new());
+        assert_eq!(written["ui"]["edit_max_dimension"], 512);
+        assert_eq!(written["ui"][EDIT_MAX_DIMENSION_080], 0);
+
+        // Round trip in 0.8.0 keeps Automatic (0).
+        let (loaded, _) = load(&paths);
+        assert_eq!(loaded.edit_max_dimension, 0);
+
+        // If 0.7.4 / 0.6.x re-saves without the unknown 080 key, 0.8.0 keeps what it saved.
+        let mut resaved = written;
+        resaved["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove(EDIT_MAX_DIMENSION_080);
+        resaved["ui"]["edit_max_dimension"] = 512.into();
+        fs::write(&paths.settings, resaved.to_string()).unwrap();
+        assert_eq!(load(&paths).0.edit_max_dimension, 512);
+
+        // An explicit 768 stays 768 on disk, writes no 080 key, and round-trips as 768.
+        let explicit = UiSettings {
+            edit_max_dimension: 768,
+            ..UiSettings::default()
+        };
+        save(&paths, &explicit, &[]).unwrap();
+        let written_explicit: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(
+            refused_by_v064(&written_explicit["ui"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(written_explicit["ui"]["edit_max_dimension"], 768);
+        assert!(written_explicit["ui"].get(EDIT_MAX_DIMENSION_080).is_none());
+        assert_eq!(load(&paths).0.edit_max_dimension, 768);
     }
 }
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { referenceNote, referenceToolTip } from './lib/editReferences';
-  import { PAINT_CLOSED } from './lib/maskPaint';
+  import { t } from './lib/i18n';
   import type { EditModel, EditReference, MediaItem } from './lib/types';
 
   export let value: string;
@@ -12,6 +12,8 @@
   export let limit = 0;
   export let photo: MediaItem | undefined = undefined;
   export let several = false;
+  export let batchCount = 0;
+  export let paintedCount = 0;
   export let masked = false;
   export let painting = false;
   export let locked = false;
@@ -33,16 +35,18 @@
   $: hasFoot = hasMask || hasReferences;
   $: hasRoom = limit > 0 && references.length < limit;
   $: shelfOpen = hasReferences && (references.length > 0 || (dropCount > 0 && hasRoom));
-  $: note = hasReferences ? referenceNote(references, limit) : null;
+  $: note = hasReferences ? referenceNote(references, limit, $t) : null;
   $: refDisabled = locked || limit <= 0 || references.length >= limit;
-  $: refTitle = referenceToolTip(model, references, limit);
+  $: refTitle = referenceToolTip(model, references, limit, $t);
   $: maskTitle = painting
-    ? 'Finish painting · Esc'
+    ? $t('edit.composer.mask.finishTitle')
     : !photo
-      ? 'Open a photo first.'
-      : masked
-        ? 'Change the mask'
-        : 'Paint where the edit applies';
+      ? $t('modelLibrary.tryOn.openPhotoFirst')
+      : batchCount > 1 && paintedCount > 0
+        ? $t('edit.composer.mask.batchPaintedTitle', { painted: paintedCount, batch: batchCount })
+        : masked
+          ? $t('edit.composer.mask.changeTitle')
+          : $t('edit.composer.mask.paintTitle');
 
   function syncPromptHeight(): void {
     const el = field;
@@ -92,20 +96,20 @@
   <textarea
     bind:this={field}
     class="edit-prompt"
-    aria-label="What to change"
+    aria-label={$t('enhance.panel.edit.whatToChange')}
     rows="4"
     maxlength="4000"
-    placeholder="Replace the background with a sunset beach. Keep the person and their clothing unchanged."
+    placeholder={$t('edit.composer.placeholder')}
     bind:value
     on:input={syncPromptHeight}></textarea>
   {#if shelfOpen}
-    <ul bind:this={shelfEl} class="composer-shelf" aria-label="Images for this edit">
+    <ul bind:this={shelfEl} class="composer-shelf" aria-label={$t('edit.composer.shelfAria')}>
       <li
         class="ref-tile"
         class:stack={several}
         title={several
-          ? 'image 1 · each selected photo in turn'
-          : 'image 1 · the photo being edited'}
+          ? $t('edit.composer.sourceBatchTitle')
+          : $t('edit.composer.sourceSingleTitle')}
       >
         <span class="slot-number" aria-hidden="true">1</span>
         {#if photo?.preview_data_url}
@@ -126,8 +130,13 @@
           title={isFailed
             ? ref.error
             : ref.width && ref.height
-              ? `image ${number} · ${ref.name} · ${ref.width} × ${ref.height}`
-              : `image ${number} · ${ref.name}`}
+              ? $t('edit.composer.imageSlotTitleDims', {
+                  number,
+                  name: ref.name,
+                  width: ref.width,
+                  height: ref.height,
+                })
+              : $t('edit.composer.imageSlotTitle', { number, name: ref.name })}
         >
           <span class="slot-number" aria-hidden="true">{number}</span>
           {#if isFailed}
@@ -141,22 +150,27 @@
               stroke-linecap="round"
               stroke-linejoin="round"
               aria-hidden="true"
-              ><path
-                d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"
-              /><path d="M12 9v4" /><path d="M12 17h.01" /></svg
             >
+              <path
+                d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"
+              /><path d="M12 9v4" /><path d="M12 17h.01" />
+            </svg>
           {:else if ref.status === 'ready' && ref.preview_data_url}
-            <img src={ref.preview_data_url} alt={`image ${number}, ${ref.name}`} />
+            <img
+              src={ref.preview_data_url}
+              alt={$t('edit.composer.imageSlotAlt', { number, name: ref.name })}
+            />
           {/if}
           {#if !locked}
             <button
               type="button"
               class="ref-remove"
-              aria-label={`Remove image ${number}, ${ref.name}`}
-              title="Remove"
+              aria-label={$t('edit.composer.removeImageAria', { number, name: ref.name })}
+              title={$t('settings.general.linuxMenu.remove')}
               on:click={() => void removeOne(index, ref.id)}
               on:keydown={(event) => onRemoveKey(event, index, ref.id)}
-              ><svg
+            >
+              <svg
                 width="10"
                 height="10"
                 viewBox="0 0 24 24"
@@ -165,9 +179,11 @@
                 stroke-width="2.4"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg
-              ></button
-            >
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
           {/if}
         </li>
       {/each}
@@ -178,9 +194,10 @@
             class="ref-slot"
             aria-hidden="true"
             tabindex="-1"
-            title={`Add image ${references.length + 2}`}
+            title={$t('edit.composer.addImageTitle', { number: references.length + 2 })}
             on:click={addReferences}
-            ><svg
+          >
+            <svg
               width="16"
               height="16"
               viewBox="0 0 24 24"
@@ -189,16 +206,18 @@
               stroke-width="2"
               stroke-linecap="round"
               stroke-linejoin="round"
-              aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg
-            ></button
-          >
+              aria-hidden="true"
+            >
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
         </li>
       {/if}
       {#if dropCount > 0 && hasRoom}
         <li class="shelf-hint" aria-hidden="true">
           {dropCount > 1
-            ? `Drop to add ${dropCount} references`
-            : `Drop to add as image ${references.length + 2}`}
+            ? $t('edit.composer.dropMultiple', { count: dropCount })
+            : $t('edit.composer.dropSingle', { number: references.length + 2 })}
         </li>
       {/if}
     </ul>
@@ -210,8 +229,10 @@
         type="button"
         class="link-button"
         disabled={locked}
-        on:click={() => removeReferences(note.ids)}>{note.action}</button
+        on:click={() => removeReferences(note.ids)}
       >
+        {note.action}
+      </button>
     </p>
   {/if}
   {#if hasFoot}
@@ -224,7 +245,7 @@
             data-paints="edit"
             aria-pressed={painting}
             disabled={locked || paintClosed || !photo}
-            title={paintClosed ? PAINT_CLOSED : maskTitle}
+            title={paintClosed ? $t('paint.closed') : maskTitle}
             on:click={paintMask}
             on:pointerenter={() => showMask(true)}
             on:pointerleave={() => showMask(false)}
@@ -232,17 +253,21 @@
               if (event.currentTarget.matches(':focus-visible')) showMask(true);
             }}
             on:focusout={() => showMask(false)}
-            ><span class="area-mark" aria-hidden="true"></span><span>Painted area</span></button
           >
+            <span class="area-mark" aria-hidden="true"></span><span>
+              {$t('edit.composer.mask.paintedArea')}
+            </span>
+          </button>
           {#if !locked}
             <button
               type="button"
               class="composer-tool icon"
-              aria-label="Clear the mask"
-              title="Clear the mask: the edit covers the whole photo again"
+              aria-label={$t('edit.composer.clearMaskAria')}
+              title={$t('edit.composer.clearMaskTitle')}
               disabled={!photo}
               on:click={clearMask}
-              ><svg
+            >
+              <svg
                 width="12"
                 height="12"
                 viewBox="0 0 24 24"
@@ -251,9 +276,11 @@
                 stroke-width="2.2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg
-              ></button
-            >
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
           {/if}
         {:else}
           <button
@@ -262,9 +289,10 @@
             data-paints="edit"
             aria-pressed={painting}
             disabled={locked || paintClosed || !photo}
-            title={paintClosed ? PAINT_CLOSED : maskTitle}
+            title={paintClosed ? $t('paint.closed') : maskTitle}
             on:click={paintMask}
-            ><svg
+          >
+            <svg
               width="13"
               height="13"
               viewBox="0 0 24 24"
@@ -274,11 +302,12 @@
               stroke-linecap="round"
               stroke-linejoin="round"
               aria-hidden="true"
-              ><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08" /><path
+            >
+              <path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08" /><path
                 d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"
-              /></svg
-            ><span>Paint mask…</span></button
-          >
+              />
+            </svg><span>{$t('edit.composer.mask.paintLabel')}</span>
+          </button>
         {/if}
       {/if}
       <span class="gap" aria-hidden="true"></span>
@@ -287,11 +316,12 @@
           bind:this={referenceButton}
           type="button"
           class="composer-tool"
-          aria-label="Add reference image"
+          aria-label={$t('edit.composer.addReferenceAria')}
           title={refTitle}
           disabled={refDisabled}
           on:click={addReferences}
-          ><svg
+        >
+          <svg
             width="12"
             height="12"
             viewBox="0 0 24 24"
@@ -300,9 +330,11 @@
             stroke-width="2.2"
             stroke-linecap="round"
             stroke-linejoin="round"
-            aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg
-          ><span>Reference</span></button
-        >
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg><span>{$t('benchmark.tasks.reference')}</span>
+        </button>
       {/if}
     </div>
   {/if}

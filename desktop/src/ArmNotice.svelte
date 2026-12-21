@@ -2,10 +2,13 @@
   import BrandMark from './BrandMark.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import { cleanDeviceName } from './lib/hardwareRoutes';
+  import { t } from './lib/i18n';
   import type { AppSnapshot, CapabilityInfo } from './lib/types';
 
   const ARM_LABS_SEEN_KEY = 'localsr.arm-labs-notice.seen';
   const ARM_EMULATED_DISMISSED_KEY = 'localsr.arm-emulated-dismissed-version';
+  // Flip to true once windows-arm64-qnn leaves withheld_targets in ci/tauri-targets.json.
+  const ARM_BUILD_PUBLISHED: boolean = false;
 
   export let build: AppSnapshot['build'] = undefined;
   export let capabilities: CapabilityInfo;
@@ -34,7 +37,7 @@
   let linkError: unknown = null;
 
   $: isArmLabs = Boolean(build?.labs && build?.arch === 'arm64');
-  $: isEmulated = Boolean(build?.emulated && !isArmLabs);
+  $: isEmulated = Boolean(ARM_BUILD_PUBLISHED && build?.emulated && !isArmLabs);
   $: showLabs = isArmLabs && !labsDismissed;
   $: showEmulated = isEmulated && !(appVersion && emulatedDismissedVersion === appVersion);
 
@@ -73,11 +76,15 @@
       <BrandMark size={18} />
     </div>
     <div class="text">
-      <span>LocalSR for Snapdragon PCs is a Labs build. It runs on the {chosenDevice} here.</span>
+      <span>{$t('armNotice.labsMessage', { device: chosenDevice })}</span>
     </div>
     <div class="buttons">
-      <button class="button compact" type="button" on:click={onOpenHardware}>Hardware…</button>
-      <button class="button primary compact" type="button" on:click={dismissLabs}>OK</button>
+      <button class="button compact" type="button" on:click={onOpenHardware}>
+        {$t('armNotice.hardwareButton')}
+      </button>
+      <button class="button primary compact" type="button" on:click={dismissLabs}>
+        {$t('common.ok')}
+      </button>
     </div>
   </div>
 {:else if showEmulated}
@@ -89,19 +96,18 @@
       </svg>
     </div>
     <div class="text">
-      <span
-        >This is the Intel/AMD build, running in emulation. The Snapdragon build is faster and can
-        use the NPU.</span
-      >
+      <span>{$t('armNotice.emulatedMessage')}</span>
       {#if linkError}
         <OpenerFeedback error={linkError} kind="link" />
       {/if}
     </div>
     <div class="buttons">
-      <button class="button primary compact" type="button" on:click={() => void openDownload()}
-        >Open download page</button
-      >
-      <button class="button compact" type="button" on:click={dismissEmulated}>Not now</button>
+      <button class="button primary compact" type="button" on:click={() => void openDownload()}>
+        {$t('common.openDownloadPage')}
+      </button>
+      <button class="button compact" type="button" on:click={dismissEmulated}>
+        {$t('common.notNow')}
+      </button>
     </div>
   </div>
 {/if}
@@ -116,10 +122,8 @@
     border-bottom: 1px solid var(--border);
     background: var(--panel);
   }
-  @media (min-width: 1280px) {
-    :global(.app-shell.mac) .arm-notice {
-      padding-left: calc(var(--space-7) + var(--space-7) + var(--space-7) + var(--space-5));
-    }
+  :global([data-layout='wide'] .app-shell.mac) .arm-notice {
+    padding-left: calc(var(--space-7) + var(--space-7) + var(--space-7) + var(--space-5));
   }
   .glyph {
     display: grid;

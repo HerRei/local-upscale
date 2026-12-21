@@ -53,6 +53,17 @@ from localsr.video_models.kandinsky_vsr.windows import model_frame_count, plan_w
 GIB = 2**30
 
 
+def benchmark_bundle_paths(bundle: Path) -> dict[str, Path]:
+    """Find weight files in the LocalSR bundle or in the publisher's snapshot layout."""
+    if (bundle / "vae").is_dir():
+        return {
+            "transformer": bundle / "Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf",
+            "vae": bundle / "vae/diffusion_pytorch_model.safetensors",
+            "latent_upscaler": bundle / "latent_upscaler/diffusion_pytorch_model.safetensors",
+        }
+    return bundle_paths(bundle, "kandinsky_vsr_2_q8")
+
+
 def read_frames(path: Path, count: int, start: int, size: tuple[int, int] | None) -> list:
     """``count`` RGB frames from a video file or a folder of pictures, optionally resized."""
     frames = []
@@ -282,17 +293,7 @@ def main() -> int:
     source = Path(localsr.__file__).resolve()
     assert source.is_relative_to(ROOT / "src"), source
     print(f"localsr {source}", file=sys.stderr, flush=True)
-    files = {}
-    if args.bundle:
-        if (args.bundle / "vae").is_dir():
-            files = {
-                "transformer": args.bundle / "Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf",
-                "vae": args.bundle / "vae/diffusion_pytorch_model.safetensors",
-                "latent_upscaler": args.bundle
-                / "latent_upscaler/diffusion_pytorch_model.safetensors",
-            }
-        else:
-            files = bundle_paths(args.bundle, "kandinsky_vsr_2_q8")
+    files = benchmark_bundle_paths(args.bundle) if args.bundle else {}
     for role, value in (
         ("transformer", args.transformer),
         ("vae", args.vae),

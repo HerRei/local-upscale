@@ -1,9 +1,23 @@
 import * as api from './api';
 import { suggestedEntries } from './autopilot';
+import { backendDetail } from './backendText';
 import { formatBytes } from './format';
+import { translate, type MessageKey, type Translator } from './i18n';
 import { findDownloadModel, modelDisplayName } from './modelNames';
-import { displayName, FIX_LABELS, type PlanStage } from './plan';
-import { patchRequestKey, patchStepDone, type PatchPlanEntry } from './previewPatch';
+import { plainError } from './plainError';
+import {
+  displayName,
+  FIX_LABELS,
+  stagePrimaryTarget,
+  type PlanStage,
+  type StageTarget,
+} from './plan';
+import {
+  isPatchPlanStage,
+  patchRequestKey,
+  patchStepDone,
+  type PatchPlanEntry,
+} from './previewPatch';
 import { buildStartInput } from './startInput';
 import { preparingNote } from './startReasons';
 import type {
@@ -22,6 +36,8 @@ import type {
   TaskKind,
   UiSettings,
 } from './types';
+
+import type { SectionPhase } from './videoSection';
 
 export type PatchSlot = 'a' | 'b';
 export type SuggestionPick = {
@@ -124,6 +140,144 @@ export function patchMissingTargetFor(
     missingStage?.photoModel ??
     missingStage?.editModel
   );
+}
+
+export interface PatchPendingDownloads {
+  targets: StageTarget[];
+  bytes: number;
+  unknownSize: boolean;
+  sizeLabel: string;
+  hasManualOrTermsMissing: boolean;
+}
+
+function downloadFileKey(file: {
+  sha256?: string;
+  filename?: string;
+  download_url?: string;
+}): string {
+  return file.sha256 || file.filename || file.download_url || '';
+}
+
+/**
+ * Combined remaining download targets and bytes for a square preview:
+ * covers slot A's non-video-only stages (primary + step downloads), slot B (`patchBPick` or
+ * `suggestionPick`), and any host-reported missing step models; deduplicates models and shared
+ * bundle files; subtracts resumable partial bytes already kept on disk.
+ */
+export function patchPendingDownloads(input: {
+  plan: readonly PlanStage[];
+  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'> | null | undefined;
+  patchBPick?: PatchReplace | null;
+  suggestionPick?: SuggestionPick | null;
+  patchAnswerA?: PatchState | null;
+  patchAnswerB?: PatchState | null;
+  kept?: Readonly<Record<string, number>>;
+  termsAccepted?: Readonly<Record<string, boolean>>;
+}): PatchPendingDownloads {
+  const kept = input.kept ?? {};
+  const termsAccepted = input.termsAccepted ?? {};
+  const seenIds = new Set<string>();
+  const candidates: StageTarget[] = [];
+  let hasManualOrTermsMissing = false;
+
+  const consider = (target: StageTarget | undefined): void => {
+    if (!target || target.installed) return;
+    if (seenIds.has(target.model_id)) return;
+    seenIds.add(target.model_id);
+    if (
+      !target.automated_download_allowed ||
+      (target.terms_acceptance_required && !termsAccepted[target.model_id])
+    ) {
+      hasManualOrTermsMissing = true;
+      return;
+    }
+    candidates.push(target);
+  };
+
+  for (const stage of input.plan) {
+    if (!isPatchPlanStage(stage)) continue;
+    if (stage.needsFile) hasManualOrTermsMissing = true;
+    consider(stagePrimaryTarget(stage));
+    for (const file of stage.downloads ?? []) consider(file);
+  }
+
+  if (input.snapshot) {
+    if (input.patchBPick?.model_id) {
+      consider(findDownloadModel(input.snapshot, input.patchBPick.model_id));
+    }
+    if (input.suggestionPick) {
+      const change = input.suggestionPick.change;
+      const ids = [
+        change.model_id,
+        change.upscaler_model_id,
+        ...(change.fixes ?? []).map((entry) => entry.model_id),
+        ...(change.steps ?? []).map((entry) => entry.model_id ?? ''),
+      ];
+      for (const id of ids) {
+        if (id) consider(findDownloadModel(input.snapshot, id));
+      }
+    }
+    for (const answer of [input.patchAnswerA, input.patchAnswerB]) {
+      for (const step of answer?.steps ?? []) {
+        if (step.state === 'missing' && step.model_id) {
+          consider(findDownloadModel(input.snapshot, step.model_id));
+        }
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { targets: [], bytes: 0, unknownSize: false, sizeLabel: '', hasManualOrTermsMissing };
+  }
+
+  const seenMissingFiles = new Set<string>();
+  let bytes = 0;
+  let unknownSize = false;
+
+  for (const target of candidates) {
+    if ('total_size_bytes' in target) {
+      const total = target.total_size_bytes || 0;
+      const baseMissing = target.missing_size_bytes ?? total;
+      if (total <= 0) {
+        unknownSize = true;
+        continue;
+      }
+      const alreadyInstalled = Math.max(0, total - baseMissing);
+      let overlap = 0;
+      for (const file of target.files ?? []) {
+        const key = downloadFileKey(file);
+        if (!key) continue;
+        if (seenMissingFiles.has(key)) {
+          overlap += file.size_bytes || 0;
+        } else if (alreadyInstalled === 0 || (file.size_bytes || 0) > alreadyInstalled) {
+          seenMissingFiles.add(key);
+        }
+      }
+      const marginal = Math.max(0, baseMissing - overlap);
+      const partialKept = Math.max(0, Math.max(0, kept[target.model_id] ?? 0) - alreadyInstalled);
+      bytes += Math.max(0, marginal - partialKept);
+    } else {
+      const size = target.size_bytes || 0;
+      if (size <= 0) {
+        unknownSize = true;
+        continue;
+      }
+      const key = downloadFileKey(target);
+      if (key && seenMissingFiles.has(key)) continue;
+      if (key) seenMissingFiles.add(key);
+      const partialKept = Math.max(0, kept[target.model_id] ?? 0);
+      bytes += Math.max(0, size - partialKept);
+    }
+  }
+
+  const isUnknown = unknownSize || bytes <= 0;
+  return {
+    targets: candidates,
+    bytes,
+    unknownSize: isUnknown,
+    sizeLabel: isUnknown ? '' : formatBytes(bytes),
+    hasManualOrTermsMissing,
+  };
 }
 
 export function patchDownloadSizeFor(
@@ -276,24 +430,34 @@ export function patchSyncPlanFor(input: {
       ? `alt:${input.suggestionPick.planId}${input.suggestionPick.offers?.length ? `:${input.suggestionPick.offers.join(',')}` : ''}`
       : '';
   const renewed = Boolean(pickKey) && pickKey !== input.seenPick;
-  const bInstalled = input.suggestionPick
-    ? [
-        input.suggestionPick.change.model_id,
-        input.suggestionPick.change.upscaler_model_id,
-        ...(input.suggestionPick.change.fixes ?? []).map((entry) => entry.model_id),
-        ...(input.suggestionPick.change.steps ?? []).map((entry) => entry.model_id ?? ''),
-      ]
-        .filter(Boolean)
-        .every(
-          (id) =>
-            input.catalog.models.some((model) => model.model_id === id && model.installed) ||
-            (input.catalog.photo_models ?? []).some(
-              (model) => model.model_id === id && model.installed,
-            ),
-        )
+  const bInstalled = input.patchBPick
+    ? input.catalog.models.some(
+        (model) => model.model_id === input.patchBPick!.model_id && model.installed,
+      ) ||
+      (input.patchBPick.fix === 'upscale' &&
+        (input.catalog.photo_models ?? []).some(
+          (model) => model.model_id === input.patchBPick!.model_id && model.installed,
+        ))
       ? '1'
       : '0'
-    : '';
+    : input.suggestionPick
+      ? [
+          input.suggestionPick.change.model_id,
+          input.suggestionPick.change.upscaler_model_id,
+          ...(input.suggestionPick.change.fixes ?? []).map((entry) => entry.model_id),
+          ...(input.suggestionPick.change.steps ?? []).map((entry) => entry.model_id ?? ''),
+        ]
+          .filter(Boolean)
+          .every(
+            (id) =>
+              input.catalog.models.some((model) => model.model_id === id && model.installed) ||
+              (input.catalog.photo_models ?? []).some(
+                (model) => model.model_id === id && model.installed,
+              ),
+          )
+        ? '1'
+        : '0'
+      : '';
   const aRequest: PatchWanted | null =
     input.patchInput && input.patchMedia && input.patchRegion && input.patchPlan.length > 0
       ? {
@@ -414,31 +578,36 @@ export function suggestionModelNameFor(
   return name === 'a model' ? id : name;
 }
 
-export function patchCompareFor(input: {
-  patchBPick: PatchReplace | null;
-  patchBModel: CatalogModel | undefined;
-  patchBBundle: CatalogVideoModel | undefined;
-  patchBName: string;
-  getSlotStage: (fix: string) => PlanStage | undefined;
-  suggestionPick: SuggestionPick | null;
-  patchPlan: PatchPlanEntry[];
-  patchAnswerB: PatchState | null;
-  suggestionModelName: string;
-  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>;
-}): PatchCompare | null {
+export function patchCompareFor(
+  input: {
+    patchBPick: PatchReplace | null;
+    patchBModel: CatalogModel | undefined;
+    patchBBundle: CatalogVideoModel | undefined;
+    patchBName: string;
+    getSlotStage: (fix: string) => PlanStage | undefined;
+    suggestionPick: SuggestionPick | null;
+    patchPlan: PatchPlanEntry[];
+    patchAnswerB: PatchState | null;
+    suggestionModelName: string;
+    snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>;
+  },
+  tr: Translator = translate,
+): PatchCompare | null {
   if (input.patchBPick && (input.patchBModel || input.patchBBundle)) {
     const stage = input.getSlotStage(input.patchBPick.fix);
+    const fixLabel =
+      patchRowLabel(input.patchBPick.fix, tr) || FIX_LABELS[input.patchBPick.fix as FixKind];
     return {
       kind: 'model',
       label:
         input.patchBPick.fix === 'upscale'
-          ? 'Upscaler'
-          : `${FIX_LABELS[input.patchBPick.fix as FixKind]} model`,
+          ? tr('viewer.patch.upscaler')
+          : tr('viewer.patch.fixModel', { fix: fixLabel }),
       aName: stage?.model
         ? displayName(stage.model)
         : stage?.photoModel
           ? stage.photoModel.name.split(' — ')[0]
-          : 'Current',
+          : tr('viewer.patch.current'),
       bName: input.patchBName,
       fix: input.patchBPick.fix,
       modelId: input.patchBPick.model_id,
@@ -447,10 +616,10 @@ export function patchCompareFor(input: {
   if (input.suggestionPick) {
     return {
       kind: 'plan',
-      label: 'Plan',
-      groupLabel: 'Compare plans',
-      aName: 'As set',
-      bName: 'Suggested',
+      label: tr('viewer.patch.plan'),
+      groupLabel: tr('viewer.patch.comparePlansAria'),
+      aName: tr('viewer.patch.asSet'),
+      bName: tr('viewer.patch.suggested'),
       bEntries: suggestedEntries(
         input.patchPlan,
         input.patchAnswerB?.steps,
@@ -466,19 +635,25 @@ export function patchCompareFor(input: {
   return null;
 }
 
-const PATCH_ROW_LABELS: Record<string, string> = {
-  lowlight: 'Low light',
-  dereflect: 'Reflections',
-  upscale: 'Upscaler',
-  dehalo: 'Dehalo',
-  sharpen: 'Natural sharpen',
-  grain: 'Film grain',
-  faces: 'Faces',
-  text: 'Text',
+const PATCH_ROW_KEYS: Record<string, MessageKey> = {
+  lowlight: 'modelCatalog.step.lowlight',
+  dereflect: 'modelCatalog.step.dereflect',
+  upscale: 'viewer.patch.upscaler',
+  dehalo: 'modelCatalog.step.dehalo',
+  sharpen: 'modelCatalog.step.sharpen',
+  grain: 'modelCatalog.step.grain',
+  faces: 'benchmark.role.faces',
+  text: 'modelCatalog.step.text',
+  noise: 'benchmark.role.noise',
+  blur: 'benchmark.role.blur',
+  jpeg: 'modelCatalog.fix.jpeg',
+  colour: 'benchmark.role.colour',
 };
 
-export function patchRowLabel(key: string): string {
-  return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
+export function patchRowLabel(key: string, tr: Translator = translate): string {
+  const msgKey = PATCH_ROW_KEYS[key];
+  if (msgKey) return tr(msgKey);
+  return FIX_LABELS[key as FixKind] ?? '';
 }
 
 export function previewMediaReasonFor(
@@ -533,27 +708,48 @@ export function isSquareDisabled(input: {
   );
 }
 
-export function squareDisabledReasonFor(input: {
-  patchJobBusy: boolean;
-  previewMediaReason: string;
-  patchSequence: boolean;
-  patchPlan: readonly PatchPlanEntry[];
-  suggestionPick: SuggestionPick | null;
-}): string {
+export function squareDisabledReasonFor(
+  input: {
+    patchJobBusy: boolean;
+    previewMediaReason: string;
+    patchSequence: boolean;
+    patchPlan: readonly PatchPlanEntry[];
+    suggestionPick: SuggestionPick | null;
+  },
+  tr: Translator = translate,
+): string {
   return input.patchJobBusy
-    ? 'Available when the job finishes.'
+    ? tr('modelPicker.availableWhenFinished')
     : input.previewMediaReason
       ? input.previewMediaReason
       : input.patchSequence
-        ? 'Not available for an image sequence.'
+        ? tr('viewer.patch.playbackCopyReady')
         : input.patchPlan.length === 0 && !input.suggestionPick
-          ? 'Tick a tool or choose a larger size first.'
+          ? tr('viewer.patch.tickToolOrSize')
           : '';
 }
 
-// A section is chosen in the player, and a folder of frames does not play (yet).
+/** Playable image sequence: at least 2 frames (under 2 shows as a photo with no copy). */
+export function isPlayableSequence(
+  media: Pick<MediaItem, 'kind' | 'image_sequence' | 'frame_count'> | undefined,
+): boolean {
+  return Boolean(media?.kind === 'video' && media.image_sequence && (media.frame_count ?? 0) >= 2);
+}
+
+/** True when a playable image sequence already has a ready playback copy URL. */
+export function isSequenceProxyReady(
+  media: Pick<MediaItem, 'kind' | 'image_sequence' | 'frame_count' | 'proxy'> | undefined,
+): boolean {
+  return Boolean(isPlayableSequence(media) && media?.proxy?.state === 'ready' && media.proxy.url);
+}
+
+// A section is chosen in the player; an image sequence waits until its playback copy is ready.
 export function isSectionSequence(selectedMedia: MediaItem | undefined): boolean {
-  return Boolean(selectedMedia?.kind === 'video' && selectedMedia.image_sequence);
+  return Boolean(
+    selectedMedia?.kind === 'video' &&
+    selectedMedia.image_sequence &&
+    !isSequenceProxyReady(selectedMedia),
+  );
 }
 
 export function isSectionDisabled(input: {
@@ -574,29 +770,33 @@ export function isSectionDisabled(input: {
   );
 }
 
-export function sectionDisabledReasonFor(input: {
-  otherJobBusy: boolean;
-  previewMediaReason: string;
-  sectionSequence: boolean;
-  previewVideoWaiting: boolean;
-  previewVideoReady: boolean;
-  hasNothingToRun: boolean;
-}): string {
+export function sectionDisabledReasonFor(
+  input: {
+    otherJobBusy: boolean;
+    previewMediaReason: string;
+    sectionSequence: boolean;
+    previewVideoWaiting: boolean;
+    previewVideoReady: boolean;
+    hasNothingToRun: boolean;
+  },
+  tr: Translator = translate,
+): string {
   return input.otherJobBusy || input.previewVideoWaiting
-    ? 'Available when the job finishes.'
+    ? tr('modelPicker.availableWhenFinished')
     : input.previewMediaReason
       ? input.previewMediaReason
       : input.sectionSequence
-        ? 'Not available for an image sequence.'
+        ? tr('viewer.patch.playbackCopyReady')
         : !input.previewVideoReady
-          ? 'Available once video playback loads.'
+          ? tr('viewer.patch.videoPlaybackLoads')
           : input.hasNothingToRun
-            ? 'Tick a fix or choose a larger size first.'
+            ? tr('viewer.patch.tickFixOrSize')
             : '';
 }
 
 export function isFootPreviewDisabled(input: {
   anyPreviewOn: boolean;
+  patchOn?: boolean;
   bothPreviewsOffered: boolean;
   patchJobBusy: boolean;
   otherJobBusy: boolean;
@@ -604,56 +804,88 @@ export function isFootPreviewDisabled(input: {
   squareOffered: boolean;
   squareDisabled: boolean;
   sectionDisabled: boolean;
+  patchNeedsDownload?: boolean;
+  offline?: boolean;
 }): boolean {
   return input.anyPreviewOn
-    ? false
+    ? Boolean(input.patchOn && input.patchNeedsDownload && input.offline)
     : input.bothPreviewsOffered
       ? (input.patchJobBusy && input.otherJobBusy) || Boolean(input.previewMediaReason)
       : input.squareOffered
-        ? input.squareDisabled
+        ? input.squareDisabled || Boolean(input.patchNeedsDownload && input.offline)
         : input.sectionDisabled;
 }
 
-export function footPreviewTitleFor(input: {
-  anyPreviewOn: boolean;
-  patchOn: boolean;
-  bothPreviewsOffered: boolean;
-  patchJobBusy: boolean;
-  otherJobBusy: boolean;
-  previewMediaReason: string;
-  squareOffered: boolean;
-  squareDisabled: boolean;
-  patchSequence: boolean;
-  selectedMediaKind: MediaItem['kind'] | undefined;
-  sectionOffer: boolean;
-  sectionDisabled: boolean;
-  sectionDisabledReason: string;
-}): string {
-  return input.anyPreviewOn
-    ? input.patchOn
-      ? 'Close the one-square preview (P or Esc)'
-      : 'Close the preview (P or Esc)'
-    : input.bothPreviewsOffered
-      ? input.patchJobBusy && input.otherJobBusy
-        ? 'Available when the job finishes.'
-        : input.previewMediaReason || 'Preview a square or a few seconds (P, ⇧P)'
-      : input.squareOffered
-        ? input.squareDisabled
-          ? input.patchJobBusy
-            ? 'Available when the job finishes.'
-            : input.previewMediaReason
-              ? input.previewMediaReason
-              : input.patchSequence
-                ? 'Not available for an image sequence.'
-                : 'Choose a larger size or tick a tool first.'
+export function footPreviewTitleFor(
+  input: {
+    anyPreviewOn: boolean;
+    patchOn: boolean;
+    sectionOn: boolean;
+    sectionState: SectionPhase;
+    bothPreviewsOffered: boolean;
+    patchJobBusy: boolean;
+    otherJobBusy: boolean;
+    previewMediaReason: string;
+    squareOffered: boolean;
+    squareDisabled: boolean;
+    patchSequence: boolean;
+    selectedMediaKind: MediaItem['kind'] | undefined;
+    sectionOffer: boolean;
+    sectionDisabled: boolean;
+    sectionDisabledReason: string;
+    patchNeedsDownload?: boolean;
+    patchDownloadSize?: string;
+    offline?: boolean;
+  },
+  tr: Translator = translate,
+): string {
+  const downloadTitle = () =>
+    input.offline
+      ? tr('viewer.patch.offline')
+      : input.patchDownloadSize
+        ? tr('viewer.patch.downloadThenPreviewTitle', { size: input.patchDownloadSize })
+        : tr('viewer.patch.downloadThenPreviewUnknownTitle');
+  if (input.sectionOn) {
+    if (input.sectionState.kind === 'empty') return backendDetail(input.sectionState.reason, tr);
+    if (input.sectionState.kind === 'done' && !input.sectionState.stale)
+      return tr('viewer.section.closeTitle');
+    const secNeedsDl =
+      (input.sectionState.kind === 'ready' ||
+        (input.sectionState.kind === 'done' && input.sectionState.stale) ||
+        input.sectionState.kind === 'failed') &&
+      Boolean(input.sectionState.download || input.sectionState.downloadNeeded);
+    if (input.offline && secNeedsDl) return tr('viewer.patch.offline');
+    return '';
+  }
+  if (input.anyPreviewOn) {
+    if (input.patchOn && input.patchNeedsDownload) return downloadTitle();
+    return input.patchOn
+      ? tr('viewer.patch.closeSquareTitle')
+      : tr('viewer.patch.closePreviewTitle');
+  }
+  return input.bothPreviewsOffered
+    ? input.patchJobBusy && input.otherJobBusy
+      ? tr('modelPicker.availableWhenFinished')
+      : input.previewMediaReason || tr('viewer.patch.bothTitle')
+    : input.squareOffered
+      ? input.squareDisabled
+        ? input.patchJobBusy
+          ? tr('modelPicker.availableWhenFinished')
+          : input.previewMediaReason
+            ? input.previewMediaReason
+            : input.patchSequence
+              ? tr('viewer.patch.playbackCopyReady')
+              : tr('viewer.patch.chooseSizeOrTool')
+        : input.patchNeedsDownload
+          ? downloadTitle()
           : input.selectedMediaKind === 'video'
-            ? 'Drag or place one square on this video frame to preview the final output (P)'
-            : 'Drag or place one square on this photo to preview the final output (P)'
-        : input.sectionOffer
-          ? input.sectionDisabled
-            ? input.sectionDisabledReason
-            : 'Runs the plan on a few seconds of this video (P)'
-          : '';
+            ? tr('viewer.patch.dragSquareVideo')
+            : tr('viewer.patch.dragSquarePhoto')
+      : input.sectionOffer
+        ? input.sectionDisabled
+          ? input.sectionDisabledReason
+          : tr('viewer.patch.runsSectionTitle')
+        : '';
 }
 
 interface PreviewSquareBindings {
@@ -802,7 +1034,7 @@ export class PreviewSquare {
         // Only the newest request of a slot says what is on screen.
         if (sentAt === this.patchSentCount[slot]) this.patchInFlight[slot] = null;
         if (this.bindings.isOpen() && sentAt === this.patchSentCount[slot]) {
-          this.setPatchError(slot, String(error));
+          this.setPatchError(slot, plainError(error).message);
         }
       });
   }

@@ -1,12 +1,9 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
-  import { modal } from './lib/modal';
+  import { t } from './lib/i18n';
+  import Dialog from './Dialog.svelte';
   import type { AppSnapshot, PortableInfo } from './lib/types';
-
-  const DEFAULT_LICENCE_LINE =
-    'This software uses libraries from the FFmpeg project under the LGPLv2.1. LocalSR does not own FFmpeg. LocalSR is free software under the GNU AGPL v3 with the additional terms in LICENSE-EXCEPTIONS, and comes with no warranty. Corresponding source and third-party notices are published with each download.';
-  const LABS_BUILD_TITLE = 'A trial build. Tested on few devices so far.';
 
   export let about: AppSnapshot['about'] = undefined;
   export let version = '';
@@ -19,10 +16,12 @@
   let linkError: unknown = null;
 
   $: displayVersion = about?.version || version;
-  $: licenceLine = about?.licence_line || DEFAULT_LICENCE_LINE;
+  $: licenceLine = about?.licence_line || $t('about.defaultLicenceLine');
   $: portableLine =
     about?.portable_line ||
-    (portable?.data_directory ? `This copy keeps its data in ${portable.data_directory}.` : '');
+    (portable?.data_directory
+      ? $t('about.portableDataDir', { path: portable.data_directory })
+      : '');
   $: armLabs = Boolean(build?.labs && build?.arch === 'arm64');
 
   async function openLink(run: () => Promise<void> | void): Promise<void> {
@@ -33,67 +32,58 @@
       linkError = error;
     }
   }
-
-  function handleBackdrop(event: MouseEvent): void {
-    if (event.target === event.currentTarget) onClose();
-  }
 </script>
 
-<div class="modal-backdrop" role="presentation" on:click={handleBackdrop}>
-  <div
-    class="modal about-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="about-title"
-    tabindex="-1"
-    use:modal={onClose}
-  >
-    <h2 id="about-title">About LocalSR</h2>
+<Dialog dialogClass="about-modal" titleId="about-title" closeOnScrim {onClose}>
+  <h2 id="about-title">{$t('about.title')}</h2>
 
-    <div class="about-identity">
-      <div class="about-mark" aria-hidden="true">
-        <BrandMark size={24} />
-      </div>
-      <div class="about-copy">
-        <div class="about-version-line">
-          <strong
-            >LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· Windows on ARM{/if}</strong
-          >
-          {#if armLabs}
-            <span class="pill labs" title={LABS_BUILD_TITLE}>Labs</span>
-          {/if}
-        </div>
-        <p class="about-tagline">Free, offline upscaling and restoring.</p>
-      </div>
+  <div class="about-identity">
+    <div class="about-mark" aria-hidden="true">
+      <BrandMark size={24} />
     </div>
-
-    <div class="about-credits">
-      <p>{licenceLine}</p>
-      {#if portableLine}
-        <p>{portableLine}</p>
-      {/if}
-    </div>
-
-    <div class="about-links">
-      <button type="button" class="link-button" on:click={() => void openLink(onOpenLicences)}
-        >Licences of models and libraries</button
-      >
-      <button type="button" class="link-button" on:click={() => void openLink(onOpenSource)}
-        >Source code</button
-      >
-    </div>
-
-    {#if linkError}
-      <div class="about-link-error">
-        <OpenerFeedback error={linkError} kind="link" />
+    <div class="about-copy">
+      <div class="about-version-line">
+        <strong>
+          LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· {$t(
+              'settings.privacy.version.windowsArm',
+            )}{/if}
+        </strong>
+        {#if armLabs}
+          <span class="pill labs" title={$t('common.labsBuildTitle')}>{$t('common.labs')}</span>
+        {/if}
       </div>
-    {/if}
-
-    <div class="modal-actions">
-      <button type="button" class="button" data-autofocus on:click={onClose}>Close</button>
+      <p class="about-tagline">{$t('about.tagline')}</p>
     </div>
   </div>
-</div>
+
+  <div class="about-credits">
+    <p>{licenceLine}</p>
+    {#if portableLine}
+      <p>{portableLine}</p>
+    {/if}
+  </div>
+
+  <div class="about-links">
+    <button type="button" class="link-button" on:click={() => void openLink(onOpenLicences)}>
+      {$t('about.licencesLink')}
+    </button>
+    <button type="button" class="link-button" on:click={() => void openLink(onOpenSource)}>
+      {$t('about.sourceCodeLink')}
+    </button>
+  </div>
+
+  {#if linkError}
+    <div class="about-link-error">
+      <OpenerFeedback error={linkError} kind="link" />
+    </div>
+  {/if}
+
+  <div class="modal-actions">
+    <button type="button" class="button" data-autofocus on:click={onClose}>
+      {$t('common.close')}
+    </button>
+  </div>
+</Dialog>
 
 <style>
   .about-identity {
@@ -127,20 +117,26 @@
   }
   .about-tagline {
     margin: 0;
+    min-width: 0;
     color: var(--secondary);
     font-size: var(--text-md);
+    overflow-wrap: anywhere;
   }
   .about-credits {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
     gap: var(--space-4);
     margin: var(--space-5) 0;
     padding-left: calc(var(--space-7) + var(--space-5));
   }
   .about-credits p {
     margin: 0;
+    min-width: 0;
     color: var(--secondary);
     font-size: var(--text-md);
     line-height: var(--leading-text);
+    overflow-wrap: anywhere;
   }
   .about-links {
     display: flex;

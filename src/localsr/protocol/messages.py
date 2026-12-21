@@ -99,6 +99,7 @@ class JobRequest:
     stages: list[dict[str, object]] | None = None
     # Apple silicon: run supported models through Core ML on the Neural Engine.
     neural_engine: bool = True
+    automatic_device: bool = False
     output_bit_depth: int = 8
     # Each step before the main model sends its picture at this size (stage_results).
     stage_picture_max_dimension: int | None = None
@@ -112,6 +113,8 @@ class JobRequest:
         data = asdict(self)
         if data["photo_bit_depth"] is None:
             del data["photo_bit_depth"]
+        if not data["automatic_device"]:
+            del data["automatic_device"]
         return json.dumps({"type": "job_request", "data": data})
 
 
@@ -151,6 +154,7 @@ class EditJobRequest:
     edit_vram_limit_mb: int = 0
     edit_allow_any_size: bool = False
     edit_allow_over_minimum: bool = False
+    edit_exact_size: bool | None = None
     # "lightning" applies the family's 4-step LoRA at lightning_lora_path, a file the host
     # resolves from the installed catalog item when it sends the job.
     speed: str = "full"
@@ -164,6 +168,8 @@ class EditJobRequest:
         # An optional field left at None is left out: the schema takes its absence, and
         # lightning_lora_path is never null.
         data = {key: value for key, value in asdict(self).items() if value is not None}
+        if not self.edit_exact_size:
+            data.pop("edit_exact_size", None)
         return json.dumps({"type": "edit_job_request", "data": data})
 
 
@@ -239,6 +245,7 @@ class VideoJobRequest:
 
     hdr_mode: str = "reject"
     neural_engine: bool = True
+    automatic_device: bool = False
     stages: list[dict[str, object]] | None = None
     video_bit_depth: int = 8
     av1_film_grain: bool = False
@@ -246,7 +253,10 @@ class VideoJobRequest:
     sequence_fps: float | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "video_job_request", "data": asdict(self)})
+        data = asdict(self)
+        if not data["automatic_device"]:
+            del data["automatic_device"]
+        return json.dumps({"type": "video_job_request", "data": data})
 
 
 @dataclass
@@ -264,10 +274,19 @@ class BenchmarkRequest:
     include_kandinsky: bool | None = None
     precision: str | None = None
     tile: int | None = None
+    # v4: the unscored architecture sweep after the score.
+    estimate_all: bool | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
-        for key in ("models", "skip_model_speeds", "include_kandinsky", "precision", "tile"):
+        for key in (
+            "models",
+            "skip_model_speeds",
+            "include_kandinsky",
+            "precision",
+            "tile",
+            "estimate_all",
+        ):
             if data[key] is None:
                 del data[key]
         return json.dumps({"type": "benchmark_request", "data": data})
@@ -437,9 +456,17 @@ class ProgressUpdate:
     unit: str = "tiles"
     # A short phase label for jobs whose units say little on their own (editing).
     detail: str = ""
+    # Stable edit phase and its own counter, independent of the job's sampling steps.
+    detail_phase: str = ""
+    detail_completed: int = 0
+    detail_total: int = 0
 
     def to_json(self) -> str:
-        return json.dumps({"type": "progress", "data": asdict(self)})
+        data = asdict(self)
+        if not self.detail_phase:
+            for key in ("detail_phase", "detail_completed", "detail_total"):
+                del data[key]
+        return json.dumps({"type": "progress", "data": data})
 
 
 @dataclass
@@ -468,9 +495,16 @@ class PreviewFailed:
     generation: int = 0
     target_id: str = ""
     job_id: str = ""
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "preview_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
+        return json.dumps({"type": "preview_failed", "data": data})
 
 
 @dataclass
@@ -535,11 +569,17 @@ class MediaProbeFailed:
     error_message: str
     # "external_ffmpeg_required" when a user-installed FFmpeg would open the file.
     reason: str = ""
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
         data = asdict(self)
         if not data["reason"]:
             del data["reason"]  # Keep the wire format unchanged for ordinary failures.
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
         return json.dumps({"type": "media_probe_failed", "data": data})
 
 
@@ -652,6 +692,23 @@ class EngineStatus:
 
 
 @dataclass
+class ModelPrepareProgress:
+    """Progress and readiness of background model preparation (post-download or prepare-on-select)."""
+
+    model_id: str
+    phase: str  # "preparing" | "ready" | "skipped" | "failed"
+    progress: float = 0.0
+    message: str = ""
+    device: str = ""
+    precision: str = ""
+    neural_engine: bool = True
+    install_prepare: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "model_prepare_progress", "data": asdict(self)})
+
+
+@dataclass
 class JobCompleted:
     job_id: str
     elapsed_seconds: float = 0.0
@@ -668,6 +725,7 @@ class JobCompleted:
     total_tiles: int = 0
     output_sha256: str = ""
     timing_ns: int | None = None
+    actual_devices: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
         data = asdict(self)
@@ -675,6 +733,8 @@ class JobCompleted:
             del data["output_sha256"]
         if self.timing_ns is None:
             del data["timing_ns"]
+        if not self.actual_devices:
+            del data["actual_devices"]
         return json.dumps({"type": "job_completed", "data": data})
 
 
@@ -695,9 +755,19 @@ class JobFailed:
     restart_required: bool = False
     # The job failed for lack of disk space: the app stops the rest of the queue.
     disk_full: bool = False
+    edit_plan_changed: bool = False
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "job_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.edit_plan_changed:
+            data.pop("edit_plan_changed")
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
+        return json.dumps({"type": "job_failed", "data": data})
 
 
 @dataclass
@@ -802,9 +872,16 @@ class BenchmarkFailed:
     # The GPU device was lost: the worker exits after this message and the app must
     # not hand it another job.
     restart_required: bool = False
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "benchmark_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
+        return json.dumps({"type": "benchmark_failed", "data": data})
 
 
 @dataclass
@@ -911,9 +988,13 @@ class VideoJobCompleted:
     kept_seconds: float = 0.0
     kept_frames: int = 0
     output_duration_seconds: float = 0.0
+    actual_devices: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "video_job_completed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.actual_devices:
+            del data["actual_devices"]
+        return json.dumps({"type": "video_job_completed", "data": data})
 
 
 @dataclass
@@ -928,6 +1009,17 @@ class ModelSpeedsRequest:
 
     def to_json(self) -> str:
         return json.dumps({"type": "model_speeds_request", "data": asdict(self)})
+
+
+@dataclass
+class EditMemoryPreview:
+    request_id: str
+    device: str
+    results: list[dict]
+    busy: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "edit_memory_preview", "data": asdict(self)})
 
 
 @dataclass
@@ -1169,8 +1261,9 @@ class FindStampsFailed:
 
 @dataclass
 class SequenceProxyRequest:
-    """Asks the engine to build a low-res MP4 playback proxy for an image sequence (Contract C16,
-    engine feature sequence_proxy)."""
+    """Asks the engine to build a low-res playback proxy for an image sequence (Contract C16,
+    engine feature sequence_proxy). The ready message may report a WebM sibling of output_path.
+    """
 
     request_id: int
     media_path: str
@@ -1359,9 +1452,16 @@ class PatchCompleted:
 class PatchFailed:
     patch_id: str
     error_message: str
+    error_code: str = ""
+    error_params: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "patch_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.error_code:
+            data.pop("error_code")
+        if not self.error_params:
+            data.pop("error_params")
+        return json.dumps({"type": "patch_failed", "data": data})
 
 
 @dataclass

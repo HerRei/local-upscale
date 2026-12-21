@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from './lib/i18n';
+
   export let busy = false;
   export let onAdd: () => void;
   export let onDismiss: () => void;
@@ -19,15 +21,15 @@
     </svg>
   </div>
   <div class="text">
-    <span>Add LocalSR to your applications menu?</span>
+    <span>{$t('linuxMenuNotice.prompt')}</span>
   </div>
   <div class="buttons">
-    <button class="button primary compact" type="button" disabled={busy} on:click={onAdd}
-      >Add to menu</button
-    >
-    <button class="button compact" type="button" disabled={busy} on:click={onDismiss}
-      >Not now</button
-    >
+    <button class="button primary compact" type="button" disabled={busy} on:click={onAdd}>
+      {$t('linuxMenuNotice.add')}
+    </button>
+    <button class="button compact" type="button" disabled={busy} on:click={onDismiss}>
+      {$t('common.notNow')}
+    </button>
   </div>
 </div>
 
@@ -86,13 +88,11 @@
     background: var(--accent);
     color: var(--on-accent);
   }
-  @media (max-width: 1279px) {
-    .gpu-download-notice {
-      grid-template-columns: auto minmax(0, 1fr);
-    }
-    .buttons {
-      grid-column: 1 / -1;
-      justify-content: flex-end;
-    }
+  :global(:root:not([data-layout='wide'])) .gpu-download-notice {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  :global(:root:not([data-layout='wide'])) .buttons {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
   }
 </style>

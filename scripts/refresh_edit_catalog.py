@@ -25,6 +25,7 @@ from localsr.core.edit_memory import (  # noqa: E402
     KANDINSKY_I2I_INT8_RESIDENT_BYTES,
     KANDINSKY_I2I_MIN_VRAM_GB,
     MAC_TIERS,
+    MEASURED_UNIFIED_8GB_NEED,
     MEASURED_UNIFIED_PEAKS,
     activation_memory,
     estimate_edit_memory,
@@ -65,6 +66,9 @@ def unified_tier(model: dict, addon: dict | None = None) -> int:
             if needed + reserve <= 0.70 * tier * GIB and sampling <= 0.60 * tier * GIB:
                 return tier
         raise ValueError(f"no Mac tier holds {model['model_id']}")
+    need_8gb = MEASURED_UNIFIED_8GB_NEED.get(model["model_id"])
+    if need_8gb is not None and need_8gb + reserve_for(8 * GIB, unified=True) <= 0.70 * 8 * GIB:
+        return 8
     diffusion = next(f["size_bytes"] for f in model["files"] if f["role"] == "diffusion")
     vae = next((f["size_bytes"] for f in model["files"] if f["role"] == "vae"), 0)
     measured = model["model_id"] in MEASURED_UNIFIED_PEAKS
@@ -254,7 +258,7 @@ WINDOWSEAT_SIZES = (("q4", "Q4_K_M mix", 16), ("q3", "Q3_K mix", 12), ("q2", "Q2
 # Face repository, as one file (Hugging Face has no per-file limit), at the revision of the
 # commit that added it. Until that is set the catalog's URL names UNSET_REVISION and
 # scripts/check_beta_readiness.py reports a BLOCKING item.
-QWEN_SMALL_REVISION = "655d5bbe0447ea272052ae5405c39d14b025ee93"
+QWEN_SMALL_REVISION = "ca81970eeeff526414a127e1c9be4668ee9c9237"
 QWEN_SMALL_FOLDER = "qwen-image-edit-2511"
 QWEN_SMALL_FILE = (
     "qwen16-M-imat.gguf",
@@ -385,6 +389,136 @@ def write_catalog(entries: list[dict]) -> None:
     FIXTURE_PATH.write_text(fixture_text(memory_cases(entries)), encoding="utf-8")
 
 
+def live_edit_cases(models: list[dict]) -> list[dict]:
+    from localsr.core.edit_memory import EditMemory, plan_edit
+    from localsr.core.image_edit import preview_edits
+
+    def case(
+        name,
+        device,
+        host,
+        free,
+        gpu=0,
+        *,
+        free_bytes=None,
+        target="",
+        size=0,
+        quick=True,
+        pressure="low",
+        include_all=False,
+    ):
+        free_ram = int(free * GIB) if free_bytes is None else free_bytes
+        memory = EditMemory(
+            host * GIB,
+            free_ram,
+            gpu_total=gpu * GIB,
+            gpu_free=int(min(gpu - 0.5, gpu * 0.90) * GIB) if gpu else 0,
+            unified=device == "mps",
+            pressure=pressure,
+            obtainable_ram=free_ram if device == "mps" else None,
+        )
+        candidates = [
+            {
+                "model_id": model["model_id"],
+                "max_dimension": size,
+                "speed": "lightning"
+                if quick and model["family"] == "qwen-image-edit-2511"
+                else "full",
+            }
+            for model in models
+            if include_all or not target or model["model_id"] == target
+        ]
+        results = preview_edits(device, candidates, sampler=lambda _: memory)
+        selected = next(
+            (
+                row
+                for row in results
+                if row["plan"] and (row["model_id"] == target if target else row["automatic"])
+            ),
+            None,
+        )
+        details = [
+            row
+            for row in results
+            if include_all
+            or row["model_id"]
+            in {
+                target,
+                (selected or {}).get("model_id"),
+                "mage_flow_edit_turbo_q6_k" if not selected and device != "mps" else None,
+                "flux2_klein_4b_q4_0"
+                if not selected and (device.startswith("cuda") or device == "mps")
+                else None,
+            }
+        ]
+        return {
+            "name": name,
+            "device": device,
+            "preferred": target,
+            "results": details,
+            "selected": selected["model_id"] if selected else None,
+        }
+
+    cases = [
+        case(f"GPU {gpu}", "cuda:0", 16, 11.2, gpu)
+        for gpu in (2, 3, 4, 6, 8, 10, 11, 12, 16, 20, 22, 24)
+    ]
+    cases += [case(f"Mac {host}", "mps", host, host * 0.70) for host in (8, 16, 24, 32, 36, 48, 64)]
+    cases += [case(f"CPU {host}", "cpu", host, host * 0.70) for host in (8, 16, 32)]
+    cases += [
+        case(device, device, 16, 11.2) for device in ("dml:0", "xpu:0", "openvino:0", "qnn:0")
+    ]
+    flux = next(model for model in models if model["model_id"] == "flux2_klein_4b_q4_0")
+    ample = EditMemory(8 * GIB, 8 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
+    plan = plan_edit(flux, ample)
+    exact = (plan.required_ram + plan.reserve_ram) / GIB
+    mac8_boundary = MEASURED_UNIFIED_8GB_NEED[flux["model_id"]] + reserve_for(8 * GIB, unified=True)
+    cases.extend(
+        [
+            case("Mac 8 exact boundary", "mps", 8, 0, free_bytes=mac8_boundary),
+            case("Mac 8 one byte short", "mps", 8, 0, free_bytes=mac8_boundary - 1),
+            case("PC 8 at 70 percent", "cuda:0", 8, 5.6, 4),
+            case("PC 8 one byte short", "cuda:0", 8, exact - 1 / GIB, 4, target=flux["model_id"]),
+            case("PC 8 exact reserve", "cuda:0", 8, exact, 4, target=flux["model_id"]),
+            case("Mac 16 Qwen Quick", "mps", 16, 11.2, target="qwen_edit_2511_q2_k"),
+            case(
+                "Mac 36 Qwen Balanced busy",
+                "mps",
+                36,
+                21,
+                target="qwen_edit_2511_q4_k_m",
+                size=768,
+                include_all=True,
+            ),
+            case("Mac 36 automatic", "mps", 36, 24, target="qwen_edit_2511_q6_k", quick=False),
+            case(
+                "Mac 36 explicit",
+                "mps",
+                36,
+                24,
+                target="qwen_edit_2511_q6_k",
+                quick=False,
+                size=768,
+            ),
+            case("Mac 48 step to 768", "mps", 48, 20, target="qwen_edit_2511_q3_k_s", quick=False),
+            case("Mac 48 step to 512", "mps", 48, 17, target="qwen_edit_2511_q3_k_s", quick=False),
+            case("CPU Qwen refusal", "cpu", 32, 22.4, target="qwen_edit_2511_q6_k"),
+            case(
+                "CPU pressure", "cpu", 32, 22.4, target="mage_flow_edit_turbo_q6_k", pressure="high"
+            ),
+            case("CPU readings missing", "cpu", 32, 0, target="mage_flow_edit_turbo_q6_k"),
+            case(
+                "Kandinsky stream 4 GB", "cuda:0", 16, 11.2, 4, target="kandinsky_5_i2i_lite_int8"
+            ),
+            case(
+                "Kandinsky stream 8 GB", "cuda:0", 16, 11.2, 8, target="kandinsky_5_i2i_lite_int8"
+            ),
+            case("Kandinsky unified descent", "mps", 48, 18, target="kandinsky_5_i2i_lite_int8"),
+        ]
+    )
+    return cases
+
+
 def memory_cases(entries: list[dict]) -> dict:
     """What the host and the window recompute from the catalog, worked out by the engine."""
     models = [entry for entry in entries if "kind" not in entry]
@@ -504,6 +638,7 @@ def memory_cases(entries: list[dict]) -> dict:
         "fits": fits,
         "host_needs_gb": host_needs_gb,
         "host_fits": host_fits,
+        "live": live_edit_cases(models),
     }
 
 
@@ -620,25 +755,26 @@ def main():
                 "split_files/vae/flux2-vae.safetensors",
             ),
         ]
-        models.append(
-            {
-                "model_id": f"flux2_klein_4b_{quant.lower()}",
-                "name": f"FLUX.2 klein 4B · {quant}",
-                "family": "flux2-klein-4b",
-                "quantization": quant,
-                "files": files,
-                "default_steps": 4,
-                "cfg_scale": 1.0,
-                "author": "Black Forest Labs",
-                "license_name": "Apache-2.0",
-                "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",
-                "source_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
-                "commercial_use_allowed": True,
-                "attribution_required": True,
-                "terms_acceptance_required": False,
-                "automated_download_allowed": True,
-            }
-        )
+        entry = {
+            "model_id": f"flux2_klein_4b_{quant.lower()}",
+            "name": f"FLUX.2 klein 4B · {quant}",
+            "family": "flux2-klein-4b",
+            "quantization": quant,
+            "files": files,
+            "default_steps": 4,
+            "cfg_scale": 1.0,
+            "author": "Black Forest Labs",
+            "license_name": "Apache-2.0",
+            "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",
+            "source_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+            "commercial_use_allowed": True,
+            "attribution_required": True,
+            "terms_acceptance_required": False,
+            "automated_download_allowed": True,
+        }
+        if quant == "Q4_0":
+            entry["description"] = "8 GB Mac: 512 px when about 5.5 GB is free."
+        models.append(entry)
     # Mage-Flow-Edit-Turbo: 4B, 4-step editor (MIT via Comfy-Org repack and community
     # Q6_K GGUF; Q5_K and lower produce lattice artifacts). Uses Qwen3-VL-4B-Instruct
     # (Apache-2.0) for text and reference image conditioning.

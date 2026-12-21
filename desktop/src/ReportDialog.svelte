@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { StoredCrashReport } from './lib/api';
-  import { modal } from './lib/modal';
+  import { t } from './lib/i18n';
+  import Dialog from './Dialog.svelte';
 
   export let reportDiagnostics: string;
   export let reportLoading: boolean;
@@ -12,34 +13,36 @@
   export let onOpenReport: () => Promise<void> | void;
 </script>
 
-<div class="modal-backdrop" role="presentation">
-  <div
-    class="modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="report-title"
-    tabindex="-1"
-    use:modal={onClose}
-  >
-    <h2 id="report-title">Report a problem</h2>
-    <p>This opens a new GitHub issue in your browser. Nothing is sent until you submit it there.</p>
-    <label>What happened?<textarea maxlength="400" bind:value={reportHappened}></textarea></label>
-    <p>
-      <label
-        ><input type="checkbox" bind:checked={reportIncludeDiagnostics} /> Include diagnostics</label
-      >
-    </p>
-    {#if reportIncludeDiagnostics}<details open={!!reviewedCrash}>
-        <summary>Preview diagnostics</summary><textarea readonly value={reportDiagnostics}
-        ></textarea>
-      </details>{/if}
-    {#if reportMessage}<p role="status">{reportMessage}</p>{/if}
-    <div class="modal-actions">
-      <button class="button" on:click={onClose}>Cancel</button><button
-        class="button"
-        disabled={reportLoading}
-        on:click={onOpenReport}>Open GitHub Issue</button
-      >
-    </div>
+<Dialog titleId="report-title" {onClose}>
+  <h2 id="report-title">{$t('report.title')}</h2>
+  <p>{$t('report.intro')}</p>
+  <label>
+    {$t('report.whatHappened')}<textarea maxlength="400" bind:value={reportHappened}></textarea>
+  </label>
+  <p>
+    <label>
+      <input type="checkbox" bind:checked={reportIncludeDiagnostics} />
+      {$t('report.includeDiagnostics')}
+    </label>
+  </p>
+  {#if reportIncludeDiagnostics}<details open={!!reviewedCrash}>
+      <summary id="report-diagnostics-summary">{$t('report.previewDiagnostics')}</summary><textarea
+        readonly
+        aria-labelledby="report-diagnostics-summary"
+        value={reportDiagnostics}></textarea>
+    </details>{/if}
+  {#if reportMessage}<p role="status">{reportMessage}</p>{/if}
+  <div class="modal-actions">
+    <button class="button" type="button" on:click={onClose}>
+      {$t('statusBar.action.cancel')}
+    </button><button
+      class="button"
+      type="button"
+      disabled={reportLoading}
+      title={reportLoading ? $t('report.preparingDiagnostics') : undefined}
+      on:click={onOpenReport}
+    >
+      {$t('report.openGitHubIssue')}
+    </button>
   </div>
-</div>
+</Dialog>

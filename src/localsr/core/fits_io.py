@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +54,134 @@ _STRUCTURAL_KEYWORDS = frozenset(
 
 _INTERLEAVED_LAYOUT_KEYWORDS = frozenset(
     {"INTERLEV", "PLANAR", "BANDORDR", "INTERLEAVE", "AXISORDR"}
+)
+
+_SAFE_OBSERVATIONAL_KEYWORDS = frozenset(
+    {
+        # Target and observer-independent celestial frame
+        "OBJECT",
+        "RA",
+        "DEC",
+        "OBJCTRA",
+        "OBJCTDEC",
+        "EQUINOX",
+        "EPOCH",
+        "RADESYS",
+        "RADECSYS",
+        "IMAGETYP",
+        "FRAME",
+        # Observation timestamps
+        "DATE",
+        "DATE-OBS",
+        "DATE-BEG",
+        "DATE-END",
+        "DATE-AVG",
+        "TIME-OBS",
+        "UT",
+        "UTC",
+        "TIMESYS",
+        "MJD-OBS",
+        "MJD-BEG",
+        "MJD-END",
+        "MJD-AVG",
+        "JD",
+        "JD-OBS",
+        "HJD",
+        "BJD",
+        # Exposure and stacking
+        "EXPTIME",
+        "EXPOSURE",
+        "EXP",
+        "EXPTIME0",
+        "DARKTIME",
+        "LIVETIME",
+        "ONTIME",
+        "TOTALEXP",
+        "STACKCNT",
+        "NCOMBINE",
+        "NSUBEXP",
+        # Optics, filter, and instrument model (never serial numbers or locations)
+        "TELESCOP",
+        "INSTRUME",
+        "DETECTOR",
+        "CAMERA",
+        "FILTER",
+        "FILTER1",
+        "FILTER2",
+        "INSFILT",
+        "FWHEEL",
+        "FOCALLEN",
+        "APTDIA",
+        "APTAREA",
+        "FOCRATIO",
+        "FRATIO",
+        "FLENGTH",
+        # Sensor readout and photometry
+        "GAIN",
+        "EGAIN",
+        "OFFSET",
+        "BLKLEVEL",
+        "PEDESTAL",
+        "RDNOISE",
+        "READOUTM",
+        "ISO",
+        "ISOSPEED",
+        "CCD-TEMP",
+        "SET-TEMP",
+        "TEMPERAT",
+        "SENSORTP",
+        "XBINNING",
+        "YBINNING",
+        "BUNIT",
+        "COLORSPC",
+        "SATURATE",
+        "PIERSIDE",
+    }
+)
+
+_WCS_EXACT_KEYWORDS = frozenset(
+    {
+        "WCSDIM",
+        "PLTSOLVD",
+        "PLTSCALE",
+        "PIXSCALE",
+        "SECPIX",
+        "SCALE",
+        "XPIXSZ",
+        "YPIXSZ",
+        "PIXSIZE1",
+        "PIXSIZE2",
+        "XPIXELSZ",
+        "YPIXELSZ",
+        "ASTROMET",
+    }
+)
+
+_WCS_KEYWORD_RE = re.compile(
+    r"^(?:"
+    r"(?:WCSAXES|WCSNAME|LONPOLE|LATPOLE)[A-Z]?"
+    r"|(?:CTYPE|CUNIT|CRPIX|CRVAL|CDELT|CNAME|CRDER|CSYER)[1-9][A-Z]?"
+    r"|(?:PC|CD)[1-9]_[1-9][A-Z]?"
+    r"|(?:PC|CD)00[1-9]00[1-9]"
+    r"|CROTA[1-9]"
+    r"|(?:PV|PS)[1-9]_[0-9]+[A-Z]?"
+    r"|PROJP[0-9]+"
+    r"|(?:EQUINOX|RADESYS)[A-Z]"
+    r"|(?:MJDREF|JDREF|RESTFRQ|RESTWAV|SPECSYS|SSYSOBS|VELOSYS|ZSOURCE|VELANGL)[A-Z]?"
+    r"|(?:A|B|AP|BP)_(?:ORDER|DMAX|[0-9]+_[0-9]+)"
+    r"|(?:CPDIS|CQDIS|CPERR|CQERR|DP|DQ)[1-9][A-Z]?"
+    r"|D2IM(?:DIS[1-9]|ERR[1-9]|[1-9]|EXT|VER)"
+    r"|LTV[1-9]"
+    r"|LTM[1-9]_[1-9]"
+    r"|CNPIX[1-9]"
+    r"|PPO[1-6]"
+    r"|AMD[XY][0-9]{1,2}"
+    r"|TR[1-9]_[0-9]{1,2}"
+    r")$"
+)
+
+_LOOKUP_DISTORTION_KEYWORD_RE = re.compile(
+    r"^(?:(?:CPDIS|CQDIS)[1-9][A-Z]?|D2IM(?:DIS[1-9]|[1-9]|EXT|VER))$"
 )
 
 _TABLE_XTENSIONS = frozenset({"TABLE", "BINTABLE", "A3DTABLE"})
@@ -412,8 +541,11 @@ def _normalize_physical(
     else:
         lo = float(physical.min())
         hi = float(physical.max())
-        if lo >= -0.05 and hi <= 1.05:
+        if lo >= 0.0 and hi <= 1.0:
             offset, scale = 0.0, 1.0
+        elif lo >= -0.05 and hi <= 1.05:
+            offset = min(lo, 0.0)
+            scale = max(hi, 1.0) - offset
         elif lo >= 0.0 and hi <= 65535.0:
             offset, scale = 0.0, 65535.0
         elif hi > lo:
@@ -601,13 +733,17 @@ def fits_probe_metadata(image: FitsImage) -> dict[str, Any]:
     }
 
 
-def _format_card(keyword: str, value: bool | int, comment: str = "") -> bytes:
+def _format_card(keyword: str, value: bool | int | str, comment: str = "") -> bytes:
     key = keyword.ljust(8)[:8]
     if isinstance(value, bool):
         val = "T" if value else "F"
         body = f"{key}= {val:>20s}"
-    else:
+    elif isinstance(value, int):
         body = f"{key}= {value:>20d}"
+    else:
+        escaped = value.replace("'", "''")
+        quoted = f"'{escaped:<8s}'" if len(escaped) < 8 else f"'{escaped}'"
+        body = f"{key}= {quoted:<20s}"
     if comment:
         body = f"{body} / {comment}"
     return body.encode("ascii").ljust(FITS_CARD_SIZE, b" ")[:FITS_CARD_SIZE]
@@ -620,6 +756,82 @@ def _clean_card(card: bytes) -> bytes:
     return raw
 
 
+def _without_card_comment(card: bytes) -> bytes:
+    """Keep the original value bytes, removing only the unquoted comment delimiter and text."""
+    quoted = False
+    for index, byte in enumerate(card[10:], start=10):
+        if byte == ord("'"):
+            # Doubled quotes inside FITS strings toggle twice, leaving the string open.
+            quoted = not quoted
+        elif byte == ord("/") and not quoted:
+            return card[:index].ljust(FITS_CARD_SIZE, b" ")
+    return card
+
+
+def is_wcs_keyword(keyword: str) -> bool:
+    """Whether ``keyword`` belongs to a FITS WCS, distortion, or pixel-scale solution."""
+    return keyword in _WCS_EXACT_KEYWORDS or _WCS_KEYWORD_RE.match(keyword) is not None
+
+
+def _references_distortion_table(card: bytes) -> bool:
+    parsed = _parse_card_value(card)
+    if parsed is None:
+        return False
+    key, value = parsed
+    return _LOOKUP_DISTORTION_KEYWORD_RE.fullmatch(key) is not None and (
+        key.startswith("D2IM") or str(value).strip().upper() == "LOOKUP"
+    )
+
+
+def _is_interleaved_ctype1_card(card: bytes) -> bool:
+    parsed = _parse_card_value(card)
+    if parsed is None:
+        return False
+    key, val = parsed
+    if key != "CTYPE1" or not isinstance(val, str):
+        return False
+    upper = val.strip().upper()
+    return any(token in upper for token in ("RGB", "COLOR", "COLOUR", "BAND", "CHANNEL"))
+
+
+def filter_fits_header_cards(
+    header_cards: Sequence[bytes] | None,
+    *,
+    preserve_metadata: bool = True,
+    strip_wcs: bool = False,
+) -> tuple[list[bytes], bool]:
+    """Filter source FITS header cards through the privacy allowlist.
+
+    Returns ``(kept_cards, stripped_wcs)`` where ``stripped_wcs`` is True when WCS or
+    spatial-calibration cards were dropped due to ``strip_wcs`` or lookup distortions
+    that require additional HDUs. Only the values of retained cards are copied.
+    """
+    if not preserve_metadata or not header_cards:
+        return [], False
+
+    # The writer emits one image HDU. A lookup-backed solution would be incomplete.
+    strip_wcs = strip_wcs or any(_references_distortion_table(card) for card in header_cards)
+    skip = _STRUCTURAL_KEYWORDS | _INTERLEAVED_LAYOUT_KEYWORDS | {"ROWORDER"}
+    kept: list[bytes] = []
+    stripped_wcs = False
+    for raw_card in header_cards:
+        card = _clean_card(raw_card)
+        if card[8:10] != b"= ":
+            continue
+        key = card[:8].decode("ascii", errors="replace").strip()
+        if not key or key in skip:
+            continue
+        if is_wcs_keyword(key):
+            if strip_wcs:
+                stripped_wcs = True
+                continue
+            kept.append(_without_card_comment(card))
+            continue
+        if key in _SAFE_OBSERVATIONAL_KEYWORDS:
+            kept.append(_without_card_comment(card))
+    return kept, stripped_wcs
+
+
 def write_fits(
     destination: str | Path | BinaryIO,
     pixels: np.ndarray,
@@ -627,8 +839,10 @@ def write_fits(
     header_cards: Sequence[bytes] | None = None,
     mono: bool = False,
     row_order: str = "",
+    preserve_metadata: bool = True,
+    strip_wcs: bool = False,
 ) -> None:
-    """Write a 32-bit IEEE float FITS image (``BITPIX = -32``), preserving non-structural cards."""
+    """Write a 32-bit IEEE float FITS image (``BITPIX = -32``), keeping only safe cards."""
     arr = np.asarray(pixels, dtype=np.float32)
     if mono and arr.ndim == 3 and arr.shape[2] == 3:
         arr = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]).astype(np.float32)
@@ -641,7 +855,8 @@ def write_fits(
     else:
         raise ValueError(f"Unsupported FITS output array shape: {arr.shape}")
 
-    if row_order.strip().upper() == "BOTTOM-UP":
+    row_order_norm = row_order.strip().upper()
+    if row_order_norm == "BOTTOM-UP":
         arr = arr[::-1]
 
     cards: list[bytes] = [
@@ -654,15 +869,17 @@ def write_fits(
     if not is_mono:
         cards.append(_format_card("NAXIS3", 3))
     cards.append(_format_card("EXTEND", True))
+    if row_order_norm in ("BOTTOM-UP", "TOP-DOWN"):
+        cards.append(_format_card("ROWORDER", row_order_norm))
 
-    if header_cards:
-        skip = _STRUCTURAL_KEYWORDS | (set() if is_mono else _INTERLEAVED_LAYOUT_KEYWORDS)
-        for raw_card in header_cards:
-            card = _clean_card(raw_card)
-            key = card[:8].decode("ascii", errors="replace").strip()
-            if key in skip:
-                continue
-            cards.append(card)
+    kept_cards, _ = filter_fits_header_cards(
+        header_cards,
+        preserve_metadata=preserve_metadata,
+        strip_wcs=strip_wcs,
+    )
+    if not is_mono:
+        kept_cards = [card for card in kept_cards if not _is_interleaved_ctype1_card(card)]
+    cards.extend(kept_cards)
 
     cards.append(b"END".ljust(FITS_CARD_SIZE, b" "))
     header_bytes = b"".join(cards)

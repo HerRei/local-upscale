@@ -187,6 +187,17 @@ describe('modelTime', () => {
     // A fix runs at the photo's own size.
     expect(referenceFor({ native_scale: 1 }, { width: 4000, height: 3000 }).megapixels).toBe(12);
   });
+
+  it('a video job is timed for this frame (GUI round 2, #17)', () => {
+    const reference = referenceFor(model('light'), { width: 768, height: 576 }, undefined, 'frame');
+    expect(reference.job).toBe('this frame, 768 × 576');
+    expect(reference.spoken).toBe('this frame');
+    expect(reference.megapixels).toBeCloseTo((768 * 576 * 16) / 1e6);
+    // A photo keeps its words.
+    expect(referenceFor(model('light'), { width: 768, height: 576 }).job).toBe(
+      'this photo, 768 × 576',
+    );
+  });
 });
 
 describe('the words of a time', () => {
@@ -310,13 +321,13 @@ describe('the words of a time', () => {
     expect(ddcolorEst?.perRun).toBe(true);
 
     const videoEst = hardwareBundleEstimate('video', 'seedvr2_3b_q4', 'mps', 'Apple M1 Pro', m1Pro);
-    expect(videoEst?.cell.basis).toBe('per frame · rough estimate');
+    expect(videoEst?.cell.basis).toBe('per frame · estimate');
     expect(
       hardwareBundleEstimate('video', 'kandinsky_vsr_2_q8', 'mps', 'Apple M1 Pro', m1Pro),
     ).toBeUndefined();
 
     const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
-    expect(videoClassicCell?.basis).toBe('per frame · rough estimate');
+    expect(videoClassicCell?.basis).toBe('per frame · estimate');
   });
 
   it('matches Apple M1 Pro from device.chip when device.name is generic Apple GPU (Metal)', async () => {

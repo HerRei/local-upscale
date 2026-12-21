@@ -15,7 +15,8 @@ fetched on demand.
 | Linux · x86-64 | AMD ROCm | Published (v0.7.4-beta) | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
 | Linux · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) | GeForce RTX 5080 (#185) |
 | Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux download (CPU, CUDA and ROCm from v0.7.0-beta; CPU only before) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
-| Linux · x86-64 | Intel XPU | Withheld | — |
+| Linux · x86-64 | Intel XPU (Intel Arc and Core Ultra GPUs, Labs) | Labs (Tier B, untested) | — |
+| Windows · ARM64 | Qualcomm QNN (Snapdragon NPU, Labs) | Withheld | — |
 
 The issue numbers are reports on [GitHub Issues](https://github.com/HerRei/local-upscale/issues)
 from people running LocalSR on that hardware. Our own machines ran the recorded checks in
@@ -46,9 +47,10 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   every file name they appear as (every library that uses them is link-checked with
   `ldd -r`), and its source bundle carries their Ubuntu sources. AMD's aqlprofile is MIT-licensed in
   [ROCm/rocm-systems](https://github.com/ROCm/rocm-systems).
-- **DirectML** moved from `torch-directml` (Torch 2.4.1) to ONNX Runtime
-  DirectML 1.24.4 on Torch 2.13. The worker passed its source-level checks on the UHD 620
-  PC, and a user confirmed it on an RTX 5070 (#150). On the UHD 620, NAFNet SIDD photo
+- **DirectML** executes graphs through ONNX Runtime DirectML 1.24.4. CPU Torch 2.15
+  loads checkpoints and exports the graphs. The ONNX Runtime route passed its earlier
+  source-level checks on the UHD 620 PC, and a user confirmed it on an RTX 5070 (#150).
+  On the UHD 620, NAFNet SIDD photo
   comparisons stayed outside the fixed GPU tolerance; the GPU check below catches such a
   model and stops with a message to use the CPU. A working start does not prove that a
   card runs every model: some operators run on the CPU (for example `aten::roll` on
@@ -60,8 +62,21 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
   source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
   runtime archives, so their engine does not list the step and the row does not show.
-- **Intel XPU on Linux** is withheld because Intel's oneAPI runtime licence asks
-  the distributor to indemnify Intel. The source keeps XPU support.
+- **Intel XPU on Linux** ships as a Tier B (Labs, untested) AppImage edition for Intel
+  Arc and Core Ultra GPUs (`linux-x86_64-xpu`), built and attached independently so Labs
+  failures never block Tier A releases or hotfixes (Labs builds may lag Tier A). It
+  bundles an explicit runtime allowlist of Intel oneAPI libraries (`scripts/collect_xpu_runtime.py`)
+  verified byte-identical against their wheel `RECORD` SHA-256 hashes, and excludes Intel's
+  CPU OpenCL runtime (`intel-opencl-rt`). Running on the Intel GPU requires the user's
+  Linux Intel graphics compute driver and Level Zero loader (`libze_loader.so.1`); without
+  them LocalSR falls back to CPU or OpenVINO. It has not been tested on physical Intel GPU
+  hardware yet. LocalSR is not certified, guaranteed or endorsed by Intel.
+- **Windows ARM64 (Qualcomm QNN, Labs)** is withheld because Qualcomm's QTI AI Stack
+  License (in `onnxruntime-qnn`) can be terminated at will, asks the distributor to
+  indemnify Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU
+  wheel bundles Arm Performance Libraries (`armpl_lp64.dll`) without a licence file.
+  The source and lock file keep QNN support. On Windows on ARM PCs, use the Windows
+  x86-64 build under emulation (without the NPU).
 - **Linux GTK advisory.** Tauri's GTK3 stack pulls in `glib` 0.18, which has the
   unsoundness advisory [GHSA-wrw7-89jp-8q8g](https://rustsec.org/advisories/RUSTSEC-2024-0429.html).
   It is fixed only by the upstream move to GTK4, so it stays open in the published
@@ -209,9 +224,15 @@ the usual engine selection applies. The last check that worked is kept in
 `gpu-verdict.json` (next to `settings.json`), keyed by the NVIDIA cards Windows or
 `lspci` lists, and answers when `nvidia-smi` is too slow or fails at a later start; it
 is never used for a different set of cards, and only the verdict about the cards is
-kept, not one about the driver. A driver older than 580 (CUDA 13's minimum, from the
-CUDA 13.0 release notes) gets an "update your NVIDIA driver" message and the same
-fallback engine. With an AMD card beside only older NVIDIA cards, Linux recommends ROCm.
+kept, not one about the driver. The PyTorch 2.15 CUDA 13.2 engine requires driver branch
+580 or newer under CUDA 13.x minor version compatibility. Older drivers get an "update
+your NVIDIA driver" message and the same fallback engine. With an AMD card beside only
+older NVIDIA cards, Linux recommends ROCm. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
+
+The Linux ROCm engine uses the ROCm 7.2 wheels. PyTorch 2.15 targets ROCm 7.14, which
+puts architecture-specific libraries in separate distributions. The withheld Windows
+ARM64 QNN engine (kept in source) uses Torch 2.13 and TorchVision 0.28 because the
+TorchVision 0.29.2 CPU index has no native Windows ARM64 wheel. [PyTorch release matrix](https://github.com/pytorch/pytorch/blob/v2.15.0/RELEASE.md) [TorchVision CPU wheel index](https://download.pytorch.org/whl/cpu/torchvision/)
 
 A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
 keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the

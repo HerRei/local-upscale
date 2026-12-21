@@ -655,23 +655,26 @@ def _colour_window(
     top: int,
     left: int,
     device: torch.device,
+    *,
+    colour_maps: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """The colour result of ``rows`` of a CxRxC window of the photo whose first pixel is at
     (``top``, ``left``) of the whole photo; 1x3xrowsxC, 0..1."""
+    from localsr.core.restore_kernels import colour_affine_apply
+
     halo = 2 * GUIDE_RADIUS
     part, offset = _rows(picture[:3], rows[0], rows[1], halo, device)
     guide = _self_guided(part, GUIDE_RADIUS, _guide_eps(analysis.sigma))
     guide = guide[:, :, offset : offset + rows[1] - rows[0]]
     width = int(picture.shape[-1])
     maps = _upsample(
-        analysis.colour.to(device),
+        analysis.colour.to(device) if colour_maps is None else colour_maps,
         analysis.height,
         analysis.width,
         (top + rows[0], top + rows[1]),
         (left, left + width),
     )
-    channels = [(maps[:, 3 * k : 3 * k + 3] * guide).sum(1, keepdim=True) for k in range(3)]
-    return (torch.cat(channels, 1) + maps[:, 9:12]).clamp(0, 1)
+    return colour_affine_apply(maps, guide)
 
 
 def _gain_window(
@@ -681,6 +684,8 @@ def _gain_window(
     top: int,
     left: int,
     device: torch.device,
+    *,
+    gain_maps: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """The gain G at ``rows`` of the window (as `_colour_window`); 1x3xrowsxC."""
     assert analysis.gain is not None
@@ -689,7 +694,7 @@ def _gain_window(
     guide = torch.log(_luma(mean) + _LOG_FLOOR)
     width = int(picture.shape[-1])
     maps = _upsample(
-        analysis.gain.to(device),
+        analysis.gain.to(device) if gain_maps is None else gain_maps,
         analysis.height,
         analysis.width,
         (top + rows[0], top + rows[1]),
@@ -763,9 +768,10 @@ def render(
             )
 
     with torch.inference_mode():
+        colour_dev = analysis.colour.to(device)
         for index, rows in enumerate(parts):
             outline(index)
-            result = _colour_window(picture, analysis, rows, 0, 0, device)
+            result = _colour_window(picture, analysis, rows, 0, 0, device, colour_maps=colour_dev)
             output[:, rows[0] : rows[1]] = result[0].cpu()
             if not blend:
                 finished(index)
@@ -778,6 +784,7 @@ def render(
                     srgb_to_linear(result), rows[1] - rows[0], grid[1]
                 ).cpu()
             step()
+        del colour_dev
         if across_photo is None or across_result is None:
             return output, analysis
         if analysis.gain is None:
@@ -786,13 +793,16 @@ def render(
             analysis = replace(analysis, gain=_fit_gain(photo_small, result_small))
         del across_photo, across_result
         step()
+        assert analysis.gain is not None
+        gain_dev = analysis.gain.to(device)
         for index, rows in enumerate(parts):
             outline(index)
             result = output[:, rows[0] : rows[1]].to(device)[None]
-            gain = _gain_window(picture, analysis, rows, 0, 0, device)
+            gain = _gain_window(picture, analysis, rows, 0, 0, device, gain_maps=gain_dev)
             output[:, rows[0] : rows[1]] = _with_strength(result, gain, strength)[0].cpu()
             finished(index)
             step()
+        del gain_dev
     return output, analysis
 
 

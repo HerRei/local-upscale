@@ -1,11 +1,16 @@
 import { formatRoughDuration } from './format';
+import { translate, type Translator } from './i18n';
+import { formatDayMonth } from './i18n/format';
 import type { Estimate } from './types';
 
 export interface TimeText {
   text: string;
+  bareText?: string;
   label: string;
+  action?: 'benchmark';
   title: string;
   spoken: string;
+  plainSpoken?: string;
   improve: Estimate['improve'];
 }
 
@@ -27,17 +32,75 @@ export function asEstimate(value: Estimate | number | null | undefined): Estimat
   return value && Number.isFinite(value.seconds) && value.seconds >= 0 ? value : null;
 }
 
-function dateText(seconds: number | null | undefined, spoken = false): string {
-  if (!seconds || !Number.isFinite(seconds)) return '';
+/** True when timeText labels this estimate as an old measurement: the part it rests on is
+ * stale (old, or from another LocalSR version) and the estimate has a date. Callers test this,
+ * not the label's wording, which changes with the language. */
+export function isOldMeasurement(estimate: Estimate): boolean {
+  const weakest = (estimate.parts ?? []).find((part) => part.source === estimate.source);
+  return Boolean(weakest?.stale) && dateText(estimate.measured_at).text !== '';
+}
+
+const ESTIMATE_SOURCE_RANK: Record<Estimate['source'], number> = {
+  job: 0,
+  probe: 1,
+  benchmark: 1,
+  // A speed test of a similar model on this computer: weaker than a measured model, stronger
+  // than an anchor scaled from another model's speed.
+  arch: 1.5,
+  anchor: 2,
+  shared: 3,
+  catalog: 4,
+};
+
+/** Combine two sequential estimates (e.g. an edit and its chained upscale) into one total. */
+export function combineEstimates(
+  first: Estimate | null | undefined,
+  second: Estimate | null | undefined,
+): Estimate | null {
+  if (!first) return null;
+  if (!second) return first;
+  const source =
+    ESTIMATE_SOURCE_RANK[second.source] > ESTIMATE_SOURCE_RANK[first.source]
+      ? second.source
+      : first.source;
+  const measuredAt =
+    first.measured_at != null && second.measured_at != null
+      ? Math.min(first.measured_at, second.measured_at)
+      : (first.measured_at ?? second.measured_at ?? null);
+  return {
+    seconds: first.seconds + second.seconds,
+    low: first.low + second.low,
+    high: first.high + second.high,
+    source,
+    measured_at: measuredAt,
+    parts: [...(first.parts ?? []), ...(second.parts ?? [])],
+    whole_job: Boolean(first.whole_job && second.whole_job),
+    device_name: first.device_name || second.device_name,
+    class_name: first.class_name || second.class_name,
+    shared_count: first.shared_count ?? second.shared_count,
+    improve: first.improve ?? second.improve,
+  };
+}
+
+function dateText(
+  seconds: number | null | undefined,
+  spoken = false,
+  tr: Translator = translate,
+): { text: string; isToday: boolean } {
+  if (!seconds || !Number.isFinite(seconds)) return { text: '', isToday: false };
   const date = new Date(seconds * 1000);
-  if (Number.isNaN(date.getTime())) return '';
+  if (Number.isNaN(date.getTime())) return { text: '', isToday: false };
   const now = new Date();
-  if (date.toDateString() === now.toDateString()) return 'today';
-  return new Intl.DateTimeFormat('en-GB', {
-    day: 'numeric',
-    month: spoken ? 'long' : 'short',
-    ...(date.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
-  }).format(date);
+  if (date.toDateString() === now.toDateString()) {
+    return { text: tr('benchmark.speeds.today'), isToday: true };
+  }
+  return {
+    text: formatDayMonth(date, {
+      longMonth: spoken,
+      includeYear: date.getFullYear() !== now.getFullYear(),
+    }),
+    isToday: false,
+  };
 }
 
 function roundedBound(value: number, direction: 'down' | 'up', frames: boolean): number {
@@ -49,13 +112,19 @@ function roundedBound(value: number, direction: 'down' | 'up', frames: boolean):
     Math[direction === 'down' ? 'floor' : 'ceil'](value / step) * step,
   );
 }
-function duration(seconds: number, frames: boolean): string {
-  return formatRoughDuration(seconds, frames).replace(/^≈ /, '');
+function duration(seconds: number, frames: boolean, tr: Translator): string {
+  return formatRoughDuration(seconds, frames, tr).replace(/^≈ /, '');
 }
-function spokenDuration(text: string): string {
+function spokenDuration(text: string, underOneShort: string, tr: Translator): string {
+  if (text === underOneShort) return tr('modelLibrary.duration.underOneSecondSpoken');
   return text.replace(/\b(\d+(?:\.\d+)?) (s|min|h)\b/g, (_, n: string, unit: string) => {
-    const word = unit === 's' ? 'second' : unit === 'min' ? 'minute' : 'hour';
-    return `${n} ${word}${n === '1' ? '' : 's'}`;
+    const key =
+      unit === 's'
+        ? 'estimate.time.spokenSecond'
+        : unit === 'min'
+          ? 'estimate.time.spokenMinute'
+          : 'estimate.time.spokenHour';
+    return tr(key, { count: Number(n), value: n });
   });
 }
 
@@ -63,28 +132,53 @@ function spokenDuration(text: string): string {
 export function timeText(
   value: Estimate | number | null | undefined,
   options: {
-    form: 'line' | 'cell';
+    form: 'line' | 'cell' | 'foot';
     frames?: boolean;
     count?: number;
     kind?: string;
     modelName?: (id: string) => string;
     deviceName?: string;
+    benchmarkRunning?: boolean;
   } = {
     form: 'line',
   },
+  tr: Translator = translate,
 ): TimeText {
   const estimate = asEstimate(value);
-  if (!estimate)
+  if (!estimate) {
+    const noTime = tr('benchmark.speeds.noTimeYet');
+    const baseTitle = tr('estimate.time.notTimedTitle', {
+      device: options.deviceName || tr('estimate.time.thisDevice'),
+    });
+    if (options.form === 'foot') {
+      const running = Boolean(options.benchmarkRunning);
+      const label = running ? tr('estimate.time.measuring') : tr('estimate.improve.measureIt');
+      return {
+        text: noTime,
+        bareText: noTime,
+        label,
+        action: running ? undefined : 'benchmark',
+        title: running ? baseTitle : `${baseTitle} ${tr('estimate.time.opensBenchmarkSuffix')}`,
+        spoken: running ? `${noTime}, ${label}` : noTime,
+        plainSpoken: noTime,
+        improve: undefined,
+      };
+    }
     return {
-      text: 'No time yet',
+      text: noTime,
+      bareText: noTime,
       label: '',
-      title: `LocalSR has not timed this on ${options.deviceName || 'this device'} yet.`,
-      spoken: 'No time yet',
+      title: baseTitle,
+      spoken: noTime,
+      plainSpoken: noTime,
       improve: undefined,
     };
+  }
   const frames = Boolean(options.frames);
   const rough = estimate.source === 'catalog';
-  let figure = duration(Math.max(estimate.seconds, 0.1), frames);
+  const underOneShort = tr('modelLibrary.duration.underOneSecondShort');
+  let figure = duration(Math.max(estimate.seconds, 0.1), frames, tr);
+  let isUpperBound = false;
   if (
     rough &&
     Number.isFinite(estimate.low) &&
@@ -92,80 +186,144 @@ export function timeText(
     estimate.low > 0 &&
     estimate.high > 0
   ) {
-    const low = duration(roundedBound(estimate.low, 'down', frames), frames);
-    const high = duration(roundedBound(estimate.high, 'up', frames), frames);
+    const low = duration(roundedBound(estimate.low, 'down', frames), frames, tr);
+    const high = duration(roundedBound(estimate.high, 'up', frames), frames, tr);
     if (low === high) figure = low;
-    else {
+    else if (low === underOneShort) {
+      figure = tr('estimate.time.upTo', { duration: high });
+      isUpperBound = true;
+    } else {
       const lowMatch = /^(\d+(?:\.\d+)?) (s|min|h)$/.exec(low);
       const highMatch = /^(\d+(?:\.\d+)?) (s|min|h)$/.exec(high);
       figure =
         lowMatch && highMatch && lowMatch[2] === highMatch[2]
-          ? `${lowMatch[1]} to ${high}`
-          : `${low} to ${high}`;
+          ? tr('estimate.time.range', { low: lowMatch[1], high })
+          : tr('estimate.time.range', { low, high });
     }
   }
-  const prefix = figure.startsWith('under ') ? '' : options.form === 'line' ? 'about ' : '≈ ';
-  const count =
-    options.count && options.count > 1 ? ` for ${options.count} ${options.kind ?? 'photos'}` : '';
-  const text = `${prefix}${figure}${count}`;
-  const date = dateText(estimate.measured_at);
+  const hasQualifier = isUpperBound || figure === underOneShort;
+  const baseText =
+    hasQualifier || options.form === 'foot'
+      ? figure
+      : options.form === 'line'
+        ? tr('estimate.time.about', { duration: figure })
+        : `≈ ${figure}`;
+  const hasCount = Boolean(options.count && options.count > 1);
+  const countKind = options.kind ?? tr('estimate.time.kindPhotos');
+  const text = hasCount
+    ? tr('estimate.time.forCount', { duration: baseText, count: options.count!, kind: countKind })
+    : baseText;
+  const bareText = hasCount
+    ? tr('estimate.time.forCount', { duration: figure, count: options.count!, kind: countKind })
+    : figure;
+  const dateInfo = dateText(estimate.measured_at, false, tr);
+  const date = dateInfo.text;
   const weakest = (estimate.parts ?? []).find((part) => part.source === estimate.source);
   const stale = weakest?.stale;
-  const device = estimate.device_name || 'this device';
+  const device = estimate.device_name || tr('estimate.time.thisDevice');
+  const computer = estimate.class_name || tr('estimate.time.thisComputer');
   const modelName = options.modelName ?? ((id: string) => id);
   let label = '';
   let title = '';
+  // Labels carry no date (GUI check 18 Dec): the title keeps when it was measured.
   if (stale && date) {
-    label = `last measured ${date}`;
+    label = tr('estimate.time.oldMeasurement');
     title =
       stale === 'version'
-        ? `Measured on ${date}, before an update. Improve estimate measures it again.`
-        : `Last measured on ${date}. Improve estimate measures it again.`;
+        ? tr('estimate.time.staleVersionTitle', { date })
+        : tr('estimate.time.staleAgeTitle', { date });
   } else if (rough) {
-    label = 'rough estimate';
-    title = `A rough estimate for ${estimate.class_name || 'this computer'}.`;
-    if (estimate.improve?.seconds)
-      title += ` Improve estimate measures it in ${formatRoughDuration(estimate.improve.seconds).replace('≈ ', 'about ')}.`;
+    label = tr('modelLibrary.time.cell.roughEstimate');
+    title = tr('estimate.time.roughTitle', { computer });
+    if (estimate.improve?.seconds && options.form !== 'foot') {
+      title += ` ${tr('estimate.time.roughImproveSuffix')}`;
+    }
+  } else if (estimate.source === 'arch') {
+    label = tr('modelLibrary.time.cell.estimate');
+    title = tr('estimate.time.archTitle');
   } else if (estimate.source === 'anchor') {
-    label = 'estimate';
-    title = `Estimated from how fast ${weakest?.anchor_model_id ? modelName(weakest.anchor_model_id) : 'another model'} ran here${date ? ` on ${date}` : ''}.`;
+    label = tr('modelLibrary.time.cell.estimate');
+    const anchorModel = weakest?.anchor_model_id
+      ? modelName(weakest.anchor_model_id)
+      : tr('estimate.time.anotherModel');
+    title = date
+      ? tr('estimate.time.anchorTitleDate', { model: anchorModel, date })
+      : tr('estimate.time.anchorTitle', { model: anchorModel });
   } else if (estimate.source === 'shared') {
-    label = 'estimate';
-    title = `Estimated from ${estimate.shared_count === undefined ? '' : `${estimate.shared_count} `}shared results for ${estimate.class_name || 'this computer'}.`;
-  } else if (estimate.source === 'job' && (estimate.whole_job || (weakest?.samples ?? 1) >= 2)) {
-    title = `From your own jobs on ${device}${date ? `, last on ${date}` : ''}.`;
-  } else {
-    label = date ? `measured ${date}` : 'measured';
+    label = tr('modelLibrary.time.cell.estimate');
     title =
-      estimate.source === 'job'
-        ? `Measured in one of your jobs on ${device}${date ? (date === 'today' ? ' today' : ` on ${date}`) : ''}.`
-        : `Measured on ${device}${date ? (date === 'today' ? ' today' : ` on ${date}`) : ''}.`;
+      estimate.shared_count === undefined
+        ? tr('estimate.time.sharedTitle', { computer })
+        : tr('estimate.time.sharedTitleCount', { count: estimate.shared_count, computer });
+  } else if (estimate.source === 'job' && (estimate.whole_job || (weakest?.samples ?? 1) >= 2)) {
+    title = date
+      ? tr('estimate.time.jobsTitleDate', { device, date })
+      : tr('estimate.time.jobsTitle', { device });
+  } else {
+    label = tr('modelLibrary.time.cell.measured');
+    if (estimate.source === 'job') {
+      title = !date
+        ? tr('estimate.time.measuredJobTitle', { device })
+        : dateInfo.isToday
+          ? tr('estimate.time.measuredJobTodayTitle', { device })
+          : tr('estimate.time.measuredJobDateTitle', { device, date });
+    } else {
+      title = !date
+        ? tr('estimate.time.measuredTitle', { device })
+        : dateInfo.isToday
+          ? tr('estimate.time.measuredTodayTitle', { device })
+          : tr('estimate.time.measuredDateTitle', { device, date });
+    }
   }
   const parts = (estimate.parts ?? []).filter((part) => part.model_id);
   if (new Set(parts.map((part) => part.source)).size > 1) {
     const details = parts.slice(0, 4).map((part) => {
-      const day = dateText(part.measured_at);
+      const day = dateText(part.measured_at, false, tr).text;
       const basis =
         part.source === 'catalog'
-          ? 'rough estimate'
-          : part.source === 'anchor' || part.source === 'shared'
-            ? 'estimate'
+          ? tr('modelLibrary.time.cell.roughEstimate')
+          : part.source === 'anchor' || part.source === 'shared' || part.source === 'arch'
+            ? tr('modelLibrary.time.cell.estimate')
             : day
-              ? `measured ${day}`
-              : 'measured';
+              ? tr('estimate.time.measuredDate', { date: day })
+              : tr('modelLibrary.time.cell.measured');
       return `${modelName(part.model_id)} ${basis}`;
     });
     title += ` ${details.join('; ')}.`;
   }
-  const spokenDate = dateText(estimate.measured_at, true);
-  const spokenLabel =
-    (label && date && spokenDate ? label.replace(date, spokenDate) : label) ||
-    (estimate.source === 'job' ? 'from your jobs' : '');
+  let action: TimeText['action'];
+  if (options.form === 'foot') {
+    const needsBenchmark = Boolean((stale && date) || rough || estimate.source === 'shared');
+    if (options.benchmarkRunning) {
+      label = tr('estimate.time.measuring');
+    } else if (needsBenchmark) {
+      label = tr('modelLibrary.time.cell.estimate');
+      action = 'benchmark';
+      title += ` ${tr('estimate.time.opensBenchmarkSuffix')}`;
+    } else {
+      label = tr('modelLibrary.time.cell.measured');
+    }
+  }
+  const spokenLabel = label || (estimate.source === 'job' ? tr('estimate.time.fromYourJobs') : '');
+  const spokenFigure = spokenDuration(figure, underOneShort, tr);
+  const spokenCore = hasQualifier
+    ? spokenFigure
+    : tr('estimate.time.about', { duration: spokenFigure });
+  const plainSpoken = hasCount
+    ? tr('estimate.time.forCount', {
+        duration: spokenCore,
+        count: options.count!,
+        kind: countKind,
+      })
+    : spokenCore;
   return {
     text,
+    bareText,
     label,
+    action,
     title,
-    spoken: `${figure.startsWith('under ') ? '' : 'about '}${spokenDuration(figure)}${count}${spokenLabel ? `, ${spokenLabel}` : ''}`,
+    spoken: `${plainSpoken}${spokenLabel ? `, ${spokenLabel}` : ''}`,
+    plainSpoken,
     improve: estimate.improve,
   };
 }

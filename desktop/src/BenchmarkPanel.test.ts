@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import BenchmarkPanel from './BenchmarkPanel.svelte';
 import { demoSnapshot } from './lib/demo';
 import serverAnswer from './lib/leaderboard-server-answer.json';
 import { forgetBenchmarkAsks } from './lib/leaderboardShare';
 import { choosePresetModel } from './lib/plan';
-import type { AppSnapshot, BenchmarkResult } from './lib/types';
+import { setLocalePreference, t } from './lib/i18n';
+import { timeText } from './lib/timeText';
+import type { AppSnapshot, BenchmarkResult, Estimate } from './lib/types';
 
 function makeSnapshot(withBenchmark = false): AppSnapshot {
   const snap = demoSnapshot();
@@ -36,8 +39,45 @@ function makeSnapshot(withBenchmark = false): AppSnapshot {
   ];
   snap.capabilities.system_ram_total = 16 * 1024 ** 3;
   if (withBenchmark) {
+    const row = (
+      preset: string,
+      device: string,
+      deviceType: string,
+      deviceName: string,
+      seconds: number,
+      partScore: number,
+      psnr: number | null,
+      recommended = false,
+    ) => ({
+      device,
+      device_type: deviceType,
+      device_name: deviceName,
+      device_slot: 0,
+      preset,
+      model_id: {
+        quick: 'bench_v4_pulse_64x8',
+        best: 'bench_v4_realplksr_64x28',
+        cleanup: 'bench_v4_cleanup',
+      }[preset],
+      model_name: { quick: 'LocalSR Quick ×4', best: 'RealPLKSR ×4', cleanup: 'Clean-up' }[preset],
+      thermal_state: 'nominal',
+      warmup_iterations: 2,
+      stable: true,
+      cv_percent: 1.4,
+      score: 1,
+      seconds_per_input_mp: seconds,
+      part_score: partScore,
+      matched_cpu: true,
+      psnr_db: psnr,
+      status: 'ok',
+      status_note: null,
+      recommended,
+      scenes: [],
+    });
     snap.latest_benchmark = {
-      workload_version: 'localsr-benchmark-v3',
+      workload_version: 'localsr-benchmark-v4',
+      workload_check: 'ok',
+      spec_digest: '2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13',
       completed_at_unix: 1796430000,
       stable: true,
       cv_percent: 1.5,
@@ -45,76 +85,25 @@ function makeSnapshot(withBenchmark = false): AppSnapshot {
       total_elapsed_seconds: 62.4,
       cpu_threads: { physical_cores: 10, logical_cores: 10, recommended_threads: 8, tested: false },
       device_results: [
-        {
-          device: 'cpu',
-          device_type: 'cpu',
-          device_name: 'Apple M1 Pro',
-          preset: 'quick',
-          model_id: 'localsr_quick_x4_v1',
-          model_name: 'LocalSR Quick ×4',
-          thermal_state: 'nominal',
-          warmup_iterations: 2,
-          stable: true,
-          cv_percent: 1.1,
-          score: 16.5,
-          seconds_per_input_mp: 0.96,
-          matched_cpu: true,
-          psnr_db: null,
-          status: 'ok',
-          status_note: null,
-          recommended: false,
-          scenes: [],
-        },
-        {
-          device: 'mps',
-          device_type: 'mps',
-          device_name: 'Apple M1 Pro',
-          preset: 'quick',
-          model_id: 'localsr_quick_x4_v1',
-          model_name: 'LocalSR Quick ×4',
-          thermal_state: 'nominal',
-          warmup_iterations: 2,
-          stable: true,
-          cv_percent: 1.4,
-          score: 33.3,
-          seconds_per_input_mp: 0.48,
-          matched_cpu: true,
-          psnr_db: 58.1,
-          status: 'ok',
-          status_note: null,
-          recommended: true,
-          scenes: [],
-        },
-        {
-          device: 'neural-engine',
-          device_type: 'coreml',
-          device_name: 'Apple Neural Engine',
-          preset: 'quick',
-          model_id: 'localsr_quick_x4_v1',
-          model_name: 'LocalSR Quick ×4',
-          thermal_state: 'nominal',
-          warmup_iterations: 2,
-          stable: true,
-          cv_percent: 1.5,
-          score: 36.2,
-          seconds_per_input_mp: 0.44,
-          matched_cpu: true,
-          psnr_db: 53.2,
-          status: 'ok',
-          status_note: null,
-          recommended: false,
-          scenes: [],
-        },
+        row('quick', 'cpu', 'cpu', 'Apple M1 Pro', 0.7182, 500, null),
+        row('quick', 'mps', 'mps', 'Apple M1 Pro', 0.3591, 1000, 58.1, true),
+        row('quick', 'neural-engine', 'coreml', 'Apple Neural Engine', 0.3291, 1091, 53.2),
+        row('best', 'cpu', 'cpu', 'Apple M1 Pro', 15.41, 500, null),
+        row('best', 'mps', 'mps', 'Apple M1 Pro', 7.063, 1091, 99.1, true),
+        row('cleanup', 'cpu', 'cpu', 'Apple M1 Pro', 0.04376, 1091, null),
       ],
     } as unknown as BenchmarkResult;
   }
   return snap;
 }
 
+/** The server's rows as a v4 board lists them (the board takes v4 results only). */
+const v4 = <T extends object>(entries: T[]) =>
+  entries.map((entry) => ({ ...entry, benchmark_version: 'localsr-benchmark-v4' }));
 const board = () => ({
   status: 'ok' as const,
   message: '',
-  entries: serverAnswer.board.entries,
+  entries: v4(serverAnswer.board.entries),
   total_runs: serverAnswer.board.total_runs,
   updated_at: '2026-12-12T14:00:00Z',
   leaderboard_url: 'https://leaderboard.localsr.com/',
@@ -122,9 +111,10 @@ const board = () => ({
 /** The board's row of this computer, as the server lists the hardware after the result is shared. */
 const ownEntry = () => ({
   id: 'comm-own',
+  benchmark_version: 'localsr-benchmark-v4',
   hardware_combo:
     'Apple M1 Pro · Apple M1 Pro (Metal) · Apple Neural Engine · 16 GB Unified · Linux',
-  suite_tier: 'quick',
+  suite_tier: 'standard',
   hardware: {
     cpu: { name: 'Apple M1 Pro' },
     gpu: { name: 'Apple M1 Pro', backend: 'Metal', vram_gb: null, unified_memory: true },
@@ -133,7 +123,7 @@ const ownEntry = () => ({
     unified_memory: true,
     os: 'Linux',
   },
-  scores: { overall: 1091, cpu: 500, gpu: 1000, npu: 1091 },
+  scores: { overall: 1091, cpu: 562, gpu: 1045, npu: 1091 },
   runs: 1,
   min_overall: 1091,
   max_overall: 1091,
@@ -162,6 +152,186 @@ async function finishedRun(props: Record<string, unknown> = {}) {
 beforeEach(() => {
   localStorage.clear();
   forgetBenchmarkAsks();
+});
+
+describe('benchmark v4 in the window', () => {
+  const estimate = (seconds: number, source: Estimate['source']) => ({
+    seconds,
+    low: seconds,
+    high: seconds,
+    source,
+    measured_at: 1797040000,
+    parts: [],
+  });
+  const v4Snapshot = (withBenchmark = false) => {
+    const snap = makeSnapshot(withBenchmark);
+    snap.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'fixture',
+      engine_version: '0',
+      features: [...(snap.engine?.features ?? []), 'benchmark_v4'],
+      model_formats: [],
+      video_engines: [],
+    } as unknown as AppSnapshot['engine'];
+    return snap;
+  };
+  const plan = {
+    score: estimate(180, 'catalog'),
+    model_speeds: { models: 12, estimate: estimate(120, 'catalog') },
+    kandinsky: { installed: true, estimate: estimate(60, 'catalog') },
+  };
+  const rows = [
+    {
+      model_id: 'one',
+      name: 'One',
+      group: 'upscale' as const,
+      role: 'Quick',
+      device_id: 'mps',
+      device_name: 'Apple GPU',
+      estimate: estimate(10, 'benchmark'),
+      state: 'measured' as const,
+    },
+    {
+      model_id: 'two',
+      name: 'Two',
+      group: 'upscale' as const,
+      role: 'Best',
+      device_id: 'mps',
+      device_name: 'Apple GPU',
+      estimate: estimate(40, 'arch'),
+      state: 'idle' as const,
+      installed: false,
+    },
+    {
+      model_id: 'three',
+      name: 'Three',
+      group: 'fix' as const,
+      role: 'Noise',
+      device_id: 'mps',
+      device_name: 'Apple GPU',
+      estimate: estimate(90, 'catalog'),
+      state: 'idle' as const,
+      installed: false,
+    },
+  ];
+
+  // The plan as the host sends it before a first run: rough estimates, half to twice the figure.
+  const roughPlan = {
+    score: { ...estimate(180, 'catalog'), low: 90, high: 360 },
+    model_speeds: { models: 12, estimate: { ...estimate(120, 'catalog'), low: 60, high: 240 } },
+    kandinsky: null,
+  };
+
+  it('has no tick: every run also times each kind of model, explained in one tip', async () => {
+    render(BenchmarkPanel, { snapshot: v4Snapshot(), onPlan: async () => plan });
+    expect(await screen.findByText(/Takes about 5 min/)).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText('Estimate speeds for all models')).toBeNull();
+    expect(screen.queryByText(/min more/)).toBeNull();
+    expect(screen.queryByLabelText('Include Kandinsky')).toBeNull();
+    expect(screen.queryByText('Time each installed model')).toBeNull();
+    const note = screen.getByText(/Takes about 5 min/).closest('.benchmark-hw-note');
+    const tips = note?.querySelectorAll('.help-tip-text') ?? [];
+    expect(tips).toHaveLength(1);
+    expect(tips[0].textContent).toMatch(/each kind of model/);
+    expect(tips[0].textContent).toMatch(/does not change the score/);
+  });
+
+  it('gives a first run one figure from this computer, not a range', async () => {
+    render(BenchmarkPanel, { snapshot: v4Snapshot(), onPlan: async () => roughPlan });
+    const line = await screen.findByText(/Takes about/);
+    expect(line.textContent).toMatch(/Takes about 5 min\./);
+    expect(line.textContent).not.toMatch(/ to |–/);
+  });
+
+  it.each([
+    [412.3, 7],
+    [25, 1],
+    [3750, 63],
+  ])("uses the last run's measured time (%s s) for the whole run", async (seconds, minutes) => {
+    const snap = v4Snapshot(true);
+    snap.latest_benchmark!.total_elapsed_seconds = seconds;
+    snap.latest_benchmark!.sweep_revision = 1;
+    render(BenchmarkPanel, { snapshot: snap, onPlan: async () => roughPlan });
+    const line = await screen.findByText(/Takes about/);
+    expect(line.textContent).toContain(`Takes about ${minutes} min.`);
+  });
+
+  it('adds the model-type estimate to a last run that did not time model types', async () => {
+    // A run from before every run timed model types: its 62 s were the score alone.
+    render(BenchmarkPanel, { snapshot: v4Snapshot(true), onPlan: async () => roughPlan });
+    const line = await screen.findByText(/Takes about/);
+    expect(line.textContent).toMatch(/Takes about 3 min\./);
+  });
+
+  it('shows model types as waiting during a run, also after the old tick was cleared', async () => {
+    localStorage.setItem('localsr.benchmark.model-speeds', 'false');
+    const snap = v4Snapshot();
+    snap.runtime.active_job_id = 'benchmark-1';
+    snap.runtime.benchmark = {
+      phase: 'quick',
+      phases: [
+        { id: 'quick', state: 'running' },
+        { id: 'best', state: 'waiting' },
+        { id: 'cleanup', state: 'waiting' },
+        { id: 'model_speeds', state: 'waiting' },
+      ],
+    };
+    render(BenchmarkPanel, {
+      snapshot: snap,
+      running: true,
+      onPlan: async () => plan,
+      onRows: async () => rows.map((row) => ({ ...row, state: 'idle' as const })),
+    });
+    const table = await screen.findByRole('table', {
+      name: 'How long models take on this computer',
+    });
+    await waitFor(() => expect(within(table).getAllByText('waiting').length).toBeGreaterThan(0));
+  });
+
+  it('lists models that are not downloaded and names the source of each time', async () => {
+    render(BenchmarkPanel, { snapshot: v4Snapshot(true), onRows: async () => rows });
+    const table = await screen.findByRole('table', {
+      name: 'How long models take on this computer',
+    });
+    expect(within(table).getByRole('columnheader', { name: 'Source' })).toBeTruthy();
+    expect(within(table).getByRole('rowheader', { name: /Two/ }).textContent).toContain(
+      'Not downloaded',
+    );
+    expect(within(table).getByRole('rowheader', { name: 'One' }).textContent).not.toContain(
+      'Not downloaded',
+    );
+    const archCell = within(table).getByTitle(
+      'Estimated from speed tests of similar models on this computer.',
+    );
+    expect(archCell.textContent).toContain('estimate');
+    // After a run: what was measured and what is an estimate; rough estimates are not counted.
+    expect(screen.getByText(/1 measured · 1 estimated · shorter is faster/)).toBeTruthy();
+  });
+
+  it('keeps estimated ranges in the non-wrapping time column', async () => {
+    render(BenchmarkPanel, {
+      snapshot: v4Snapshot(),
+      onRows: async () => [
+        { ...rows[1], estimate: { ...estimate(100, 'catalog'), low: 40, high: 180 } },
+      ],
+    });
+    const time = await screen.findByRole('cell', { name: '≈ 40 s to 3 min' });
+    expect(time.classList.contains('speed-time')).toBe(true);
+  });
+
+  it('says which model type it is testing while the phase runs', async () => {
+    const snap = v4Snapshot();
+    snap.runtime.benchmark = {
+      phase: 'model_speeds',
+      phases: [{ id: 'model_speeds', state: 'running' }],
+      model_index: 4,
+      model_total: 12,
+    } as never;
+    render(BenchmarkPanel, { snapshot: snap, running: true, onRows: async () => rows });
+    expect(await screen.findByText('Testing model types · 4 of 12')).toBeTruthy();
+  });
 });
 
 describe('benchmark model timing controls', () => {
@@ -202,7 +372,9 @@ describe('benchmark model timing controls', () => {
     });
     expect(within(table).getByRole('rowheader', { name: 'One' })).toBeTruthy();
     expect(within(table).getByText(/measured/)).toBeTruthy();
-    expect(within(table).getByText('rough estimate')).toBeTruthy();
+    expect(within(table).getByText('estimate')).toBeTruthy();
+    // The column says where each time comes from: measured, or a rough estimate (GUI check 18 Dec).
+    expect(within(table).getByRole('columnheader', { name: 'Source' })).toBeTruthy();
   });
 
   it('marks Kandinsky skipped when it was not opted in', async () => {
@@ -425,6 +597,59 @@ describe('benchmark model timing controls', () => {
     expect(await screen.findByText(/in your jobs, /)).toBeTruthy();
   });
 
+  it('keeps the old-measurement label of a stale job speed, whatever its wording', async () => {
+    // The label's text changes with the language and with copy edits; the cell must follow the
+    // estimate's own stale flag, not match the English words.
+    const measuredAt = Math.floor(Date.now() / 1000) - 400 * 86400;
+    const estimate: Estimate = {
+      seconds: 5,
+      low: 5,
+      high: 5,
+      source: 'job',
+      measured_at: measuredAt,
+      parts: [
+        {
+          model_id: 'one',
+          stage: 'upscale',
+          seconds: 5,
+          source: 'job',
+          measured_at: measuredAt,
+          samples: 1,
+          stale: 'age',
+        },
+      ],
+    };
+    const jobRow = {
+      model_id: 'one',
+      name: 'One',
+      group: 'upscale' as const,
+      role: '',
+      device_id: 'mps',
+      device_name: 'GPU',
+      estimate,
+      state: 'measured' as const,
+    };
+    for (const locale of ['en', 'pseudo'] as const) {
+      if (locale === 'pseudo') localStorage.setItem('localsr.i18n.pseudo', '1');
+      setLocalePreference(locale);
+      const tr = get(t);
+      const view = render(BenchmarkPanel, {
+        snapshot: makeSnapshot(),
+        onRows: async () => [jobRow],
+      });
+      const label = timeText(estimate, { form: 'cell' }, tr).label;
+      expect(label).not.toBe('');
+      const table = await screen.findByRole('table', { name: tr('benchmark.speeds.heading') });
+      const cells = within(table)
+        .getAllByRole('cell')
+        .map((cell) => cell.textContent?.trim());
+      expect(cells).toContain(label);
+      expect(cells.join(' ')).not.toContain(tr('benchmark.speeds.inYourJobs'));
+      view.unmount();
+    }
+    setLocalePreference('en');
+  });
+
   it('uses equal logarithmic steps and keeps progress out of the live phase line', async () => {
     const snap = makeSnapshot();
     snap.runtime.progress = 42;
@@ -509,6 +734,18 @@ describe('benchmark model timing controls', () => {
 });
 
 describe('BenchmarkPanel', () => {
+  it('the task table tells the CPU row from the GPU row', () => {
+    render(BenchmarkPanel, { snapshot: makeSnapshot(true), running: false });
+    const table = screen.getByRole('region', { name: 'Task breakdown' });
+    const cells = within(table)
+      .getAllByRole('cell')
+      .map((cell) => cell.textContent?.replace(/\s+/g, ' ').trim());
+    expect(cells).toContain('Apple M1 Pro · CPU');
+    expect(cells).toContain('Apple M1 Pro · Metal');
+    expect(cells).toContain('Apple Neural Engine · Core ML');
+    expect(cells).not.toContain('Apple M1 Pro');
+  });
+
   it('shows the hardware, Run benchmark and an empty board that has asked for nothing', () => {
     const onFetchLeaderboard = vi.fn(async () => board());
     render(BenchmarkPanel, { snapshot: makeSnapshot(false), onFetchLeaderboard });
@@ -754,6 +991,36 @@ describe('sharing a result', () => {
     ).toBeTruthy();
   });
 
+  it('a build without a leaderboard address does not ask when a run finishes', async () => {
+    const onSubmitLeaderboard = vi.fn(async () => {
+      throw { code: 'not_configured' };
+    });
+    const view = render(BenchmarkPanel, {
+      snapshot: makeSnapshot(false),
+      running: true,
+      onCheckConfigured: async () => false,
+      onSubmitLeaderboard,
+    });
+    expect(await screen.findByText('This build has no leaderboard.')).toBeTruthy();
+    await view.rerender({ snapshot: makeSnapshot(true), running: false });
+    expect(screen.queryByRole('button', { name: /Share this result/ })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onSubmitLeaderboard).not.toHaveBeenCalled();
+  });
+
+  it('a build without a leaderboard address does not ask when the panel opens after a run', async () => {
+    const { trackBenchmarkRun } = await import('./lib/leaderboardShare');
+    trackBenchmarkRun(false, 0);
+    trackBenchmarkRun(true, 0);
+    trackBenchmarkRun(false, makeSnapshot(true).latest_benchmark?.completed_at_unix ?? 0);
+    render(BenchmarkPanel, {
+      snapshot: makeSnapshot(true),
+      onCheckConfigured: async () => false,
+    });
+    expect(await screen.findByText('This build has no leaderboard.')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('does not share if the result changes while model speeds are loading', async () => {
     let resolveRows!: (value: []) => void;
     const onShareSpeeds = () =>
@@ -794,10 +1061,14 @@ describe('sharing a result', () => {
     ]) {
       expect(within(dialog).getByText(label)).toBeTruthy();
     }
-    await fireEvent.click(within(dialog).getByRole('button', { name: /Show the exact data/ }));
+    const toggle = within(dialog).getByRole('button', { name: /Show the exact data/ });
+    expect(toggle.textContent?.trim()).toBe('Show the exact data');
+    expect(toggle.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+    await fireEvent.click(toggle);
+    expect(toggle.textContent?.trim()).toBe('Show the exact data');
     const shown = dialog.querySelector('pre')!.textContent!;
-    expect(JSON.parse(shown).schema_version).toBe(2);
-    expect(JSON.parse(shown).model_speeds).toEqual([]);
+    expect(JSON.parse(shown).schema_version).toBe(3);
+    expect(JSON.parse(shown).arch_speeds).toEqual([]);
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Share' }));
     expect(onSubmitLeaderboard).toHaveBeenCalledTimes(1);
     expect(onSubmitLeaderboard.mock.calls[0][0]).toBe(shown);
@@ -805,7 +1076,7 @@ describe('sharing a result', () => {
 
   it('after Share the dialog closes, the card says Shared with the rank and the board link', async () => {
     const onSubmitLeaderboard = vi.fn(async () =>
-      uploaded({ entries: [...serverAnswer.post.entries, ownEntry()] }),
+      uploaded({ entries: [...v4(serverAnswer.post.entries), ownEntry()] }),
     );
     const { container } = await finishedRun({ onSubmitLeaderboard });
     await fireEvent.click(screen.getByRole('button', { name: 'Share' }));
@@ -821,6 +1092,34 @@ describe('sharing a result', () => {
     expect(container.querySelector('.benchmark-board-row.current')).toBeTruthy();
     // the record stays for the next start
     expect(JSON.parse(localStorage.getItem('localsr.benchmark.uploaded.v1')!).rank).toBe(9);
+  });
+
+  it('after sharing run A, a new run B in the same panel is not shown as shared and has no rank from A', async () => {
+    const onSubmitLeaderboard = vi.fn(async (_body: string) =>
+      uploaded({ entries: [...v4(serverAnswer.post.entries), ownEntry()] }),
+    );
+    const view = await finishedRun({ onSubmitLeaderboard });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Share' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    await waitFor(() => expect(onSubmitLeaderboard).toHaveBeenCalledTimes(1));
+    await screen.findByRole('button', { name: 'Shared' });
+
+    await view.rerender({ snapshot: makeSnapshot(true), running: true, onSubmitLeaderboard });
+    const runB = makeSnapshot(true);
+    runB.latest_benchmark!.completed_at_unix = 1796440000;
+    await view.rerender({ snapshot: runB, running: false, onSubmitLeaderboard });
+
+    expect(screen.queryByRole('button', { name: 'Shared' })).toBeNull();
+    expect(
+      screen.getByRole('dialog', { name: 'Share this result on the public leaderboard?' }),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: "Don't share" }));
+    expect(screen.getByRole('button', { name: 'Share this result…' })).toBeTruthy();
+    expect(view.container.querySelector('.benchmark-rank-box')?.textContent).toMatch(/would be/);
   });
 
   it('a failed send stays in the dialog with the spec sentences', async () => {

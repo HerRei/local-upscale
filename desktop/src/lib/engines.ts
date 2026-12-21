@@ -1,8 +1,11 @@
-import { plainError } from './plainError';
+import { backendDetail } from './backendText';
 import { formatBytes } from './format';
+import { formatList, translate, type Translator } from './i18n';
+import { plainError } from './plainError';
 import type {
   EngineCatalogEntry,
   EngineManagerSnapshot,
+  FeedUnreachableError,
   InstalledEngine,
   UiSettings,
 } from './types';
@@ -93,6 +96,7 @@ export function isGpuBackend(backend: string): boolean {
 export function recommendedEngineOffer(
   engines: EngineManagerSnapshot | undefined,
   settings: UiSettings,
+  tr: Translator = translate,
 ): EngineOffer | null {
   if (!engines || !engines.supported || engines.managed_by_store) return null;
   if (settings.privacy_choice_made === false) return null;
@@ -114,8 +118,11 @@ export function recommendedEngineOffer(
     return engineOffer(
       engines,
       moved,
-      ({ shortName, sizeSuffix }) =>
-        `Your ${shortName} engine came with an earlier version of LocalSR. Download the one for this version${sizeSuffix}.`,
+      ({ shortName, sizeText }) =>
+        sizeText
+          ? tr('engine.offer.afterMoveWithSize', { engine: shortName, size: sizeText })
+          : tr('engine.offer.afterMove', { engine: shortName }),
+      tr,
     );
   }
   if (settings.gpu_download_notice_dismissed) return null;
@@ -124,7 +131,9 @@ export function recommendedEngineOffer(
     const installed = engines.installed.some(
       (item) => item.backend === backend && (engineUsable(item) || item.awaiting_file_list),
     );
-    return installed ? null : engineOffer(engines, backend, () => unavailableReason);
+    return installed
+      ? null
+      : engineOffer(engines, backend, () => backendDetail(unavailableReason, tr), tr);
   }
   // An engine that waits for its file list has its own row, with Check again and Download.
   if (
@@ -134,8 +143,11 @@ export function recommendedEngineOffer(
     return engineOffer(
       engines,
       engines.bundled_backend,
-      ({ shortName, sizeSuffix }) =>
-        `This copy has no engine yet. Download the ${shortName} engine${sizeSuffix}, or import its files under Settings › Performance › Engine.`,
+      ({ shortName, sizeText }) =>
+        sizeText
+          ? tr('engine.offer.missingWithSize', { engine: shortName, size: sizeText })
+          : tr('engine.offer.missing', { engine: shortName }),
+      tr,
     );
   }
   const backend = engines.recommendation.backend;
@@ -144,30 +156,37 @@ export function recommendedEngineOffer(
   return engineOffer(
     engines,
     backend,
-    ({ adapterName, shortName, sizeSuffix }) =>
-      `Your ${adapterName} can run LocalSR much faster with the ${shortName} engine${sizeSuffix}.`,
+    ({ adapterName, shortName, sizeText }) =>
+      sizeText
+        ? tr('engine.offer.fasterWithSize', {
+            adapter: adapterName,
+            engine: shortName,
+            size: sizeText,
+          })
+        : tr('engine.offer.faster', { adapter: adapterName, engine: shortName }),
+    tr,
   );
 }
 
 function engineOffer(
   engines: EngineManagerSnapshot,
   backend: string,
-  message: (names: { adapterName: string; shortName: string; sizeSuffix: string }) => string,
+  message: (names: { adapterName: string; shortName: string; sizeText: string }) => string,
+  tr: Translator = translate,
 ): EngineOffer | null {
   const catalogEntry = engines.catalog.find((entry) => entry.backend === backend);
   if (!engines.configured && !catalogEntry) return null;
   const adapterName =
     (engines.recommendation.backend === backend && engines.recommendation.adapter_name?.trim()) ||
-    'graphics card';
+    tr('engine.offer.defaultAdapter');
   const shortName = engineShortName(backend);
   const sizeText = catalogEntry && catalogEntry.size > 0 ? formatBytes(catalogEntry.size) : '';
-  const sizeSuffix = sizeText ? ` (${sizeText})` : '';
   return {
     backend,
     adapterName,
     shortName,
     sizeText,
-    message: message({ adapterName, shortName, sizeSuffix }),
+    message: message({ adapterName, shortName, sizeText }),
   };
 }
 
@@ -235,6 +254,76 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
   });
 }
 
-export function plainEngineError(raw: unknown): string {
-  return plainError(raw, 'The engine operation failed.').message;
+export interface EngineErrorActions {
+  unreachable: true;
+  headline: string;
+  detail: string;
+  hosts: string[];
+  portableUrl: string;
+  portableTitle: string;
+}
+
+function parseCodedJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  if (raw instanceof Error) {
+    return parseCodedJsonObject(raw.message);
+  }
+  if (raw && typeof raw === 'object') {
+    return raw as Record<string, unknown>;
+  }
+  return null;
+}
+
+/** Recognise a coded `{ code: 'unreachable', hosts, portable_url }` feed error (C23). */
+export function extractFeedUnreachableError(raw: unknown): FeedUnreachableError | null {
+  const candidate = parseCodedJsonObject(raw);
+  if (!candidate || candidate.code !== 'unreachable' || !Array.isArray(candidate.hosts)) {
+    return null;
+  }
+  const hosts: string[] = [];
+  for (const host of candidate.hosts) {
+    if (typeof host !== 'string') continue;
+    const trimmed = host.trim();
+    if (trimmed && !hosts.includes(trimmed)) hosts.push(trimmed);
+  }
+  if (!hosts.length) return null;
+  const portable_url =
+    typeof candidate.portable_url === 'string' ? candidate.portable_url.trim() : '';
+  return { code: 'unreachable', hosts, portable_url };
+}
+
+export function engineErrorActions(
+  raw: unknown,
+  tr: Translator = translate,
+): EngineErrorActions | null {
+  const coded = extractFeedUnreachableError(raw);
+  if (!coded) return null;
+  const hosts = formatList(coded.hosts, { style: 'long', type: 'disjunction' });
+  const headline = tr('engine.error.couldNotReach', { hosts });
+  const detail = tr('engine.error.checkConnection', { count: coded.hosts.length });
+  return {
+    unreachable: true,
+    headline,
+    detail,
+    hosts: coded.hosts,
+    portableUrl: coded.portable_url,
+    portableTitle: tr('engine.error.portableDownloadTitle'),
+  };
+}
+
+export function plainEngineError(raw: unknown, tr: Translator = translate): string {
+  const actions = engineErrorActions(raw, tr);
+  if (actions) return `${actions.headline} ${actions.detail}`;
+  const candidate = parseCodedJsonObject(raw);
+  if (candidate?.code === 'unreachable') return tr('engine.error.unreachableFallback');
+  return plainError(raw, tr('engine.error.operationFailed')).message;
 }

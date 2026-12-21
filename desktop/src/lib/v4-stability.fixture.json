@@ -1,0 +1,20 @@
+{
+  "_comment": "Timed passes in seconds, reported robust CV in percent, and eligibility at the v4 stability limit.",
+  "cases": [
+    {
+      "seconds": [0.0235076, 0.0235076, 0.0252042, 0.0252042, 0.0252042],
+      "cv_percent": 4.99,
+      "stable": true
+    },
+    {
+      "seconds": [0.0235042, 0.0235042, 0.0252042, 0.0252042, 0.0252042],
+      "cv_percent": 5,
+      "stable": true
+    },
+    {
+      "seconds": [0.0235008, 0.0235008, 0.0252042, 0.0252042, 0.0252042],
+      "cv_percent": 5.01,
+      "stable": false
+    }
+  ]
+}

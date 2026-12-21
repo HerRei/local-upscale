@@ -138,8 +138,9 @@ def check_free_disk_gb(path: Path, min_gb: float = 6.0) -> float:
 
 
 def peak_host_rss_mb() -> float | None:
-    """Peak resident memory of this process in MiB: ``ru_maxrss`` on macOS and Linux, the
-    peak working set on Windows (which has no ``resource`` module), else None."""
+    """Peak resident memory of this process in MiB: ``VmHWM`` on Linux (post-exec, independent of
+    parent ``ru_maxrss``), ``ru_maxrss`` on macOS/other POSIX, the peak working set on Windows
+    (which has no ``resource`` module), else None."""
     try:
         import resource
     except ImportError:
@@ -150,6 +151,14 @@ def peak_host_rss_mb() -> float | None:
         except Exception:  # noqa: BLE001 - psutil missing or refused: no number, no guess
             return None
         return None if peak is None else round(peak / (1024 * 1024), 1)
+    if sys.platform == "linux":
+        try:
+            with open("/proc/self/status", encoding="utf-8") as status:
+                for line in status:
+                    if line.startswith("VmHWM:"):
+                        return round(int(line.split()[1]) / 1024, 1)
+        except (OSError, ValueError, IndexError):
+            pass
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     # ru_maxrss is in bytes on macOS and in KiB on Linux.
     return round(peak / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)

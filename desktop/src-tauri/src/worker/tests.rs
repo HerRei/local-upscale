@@ -101,30 +101,303 @@ fn a_new_installation_starts_on_the_gpu_and_ranks_directml_adapters() {
 }
 
 #[test]
+fn automatic_hardware_starts_as_the_default_and_survives_an_early_settings_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let first = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    assert!(lock(&first.settings).unwrap().automatic_device);
+    // Setup or another settings write may run before the first hardware report.
+    first.persist_settings().unwrap();
+    let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let mut early_settings = lock(&restarted.settings).unwrap().clone();
+    report_automatic_hardware(&restarted, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+
+    // A save from a window that still has the pre-detection settings preserves the migration.
+    early_settings.jpeg_quality = 92;
+    crate::commands::save_settings_checked(&restarted, early_settings).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+    assert_eq!(saved.jpeg_quality, 92);
+}
+
+fn report_automatic_hardware(state: &Arc<AppState>, choice: &str, supported: bool) {
+    report_hardware(
+        state,
+        &["cpu", "directml:0", "directml:1"],
+        choice,
+        supported,
+    );
+}
+
+fn report_hardware(state: &Arc<AppState>, ids: &[&str], choice: &str, supported: bool) {
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: PROTOCOL_VERSION,
+        minimum_protocol_version: PROTOCOL_VERSION,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: if supported {
+            vec!["automatic_device".into()]
+        } else {
+            vec![]
+        },
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    let capabilities = CapabilityInfo {
+        system_ram_total: 16 * 1024 * 1024 * 1024,
+        devices: ids
+            .iter()
+            .map(|id| DeviceInfo {
+                id: (*id).into(),
+                ..DeviceInfo::default()
+            })
+            .collect(),
+        device_choice: Some(crate::types::DeviceChoice {
+            device_id: choice.into(),
+            code: if choice == "cpu" && ids.len() == 1 {
+                "only_device"
+            } else if choice == "cpu" {
+                "cpu_faster"
+            } else {
+                "picked"
+            }
+            .into(),
+            slower_name: None,
+        }),
+        ..CapabilityInfo::default()
+    };
+    apply_worker_envelope(state, &envelope("capabilities_info", json!(capabilities))).unwrap();
+}
+
+#[test]
+fn automatic_hardware_follows_engine_switch() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:0");
+
+    state.choose_device.store(true, Ordering::SeqCst);
+    report_hardware(&state, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    let job_device = crate::commands::resolve_device(&state, &saved.device_id).unwrap();
+    assert_eq!(
+        (saved.device_id.as_str(), job_device.as_str()),
+        ("cuda:0", "cuda:0")
+    );
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+}
+
+#[test]
+fn automatic_hardware_follows_adapter_reorder() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:1", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:1");
+
+    report_automatic_hardware(&state, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_survives_a_stale_settings_save_after_reorder() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:1", true);
+    let mut stale = lock(&state.settings).unwrap().clone();
+    report_automatic_hardware(&state, "directml:0", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:0");
+
+    // A full settings save (e.g. choosing the Start scope) can have been captured
+    // before the window received the capability event and refreshed the settings.
+    stale.jpeg_quality = 92;
+    crate::commands::save_settings_checked(&state, stale).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert_eq!(saved.jpeg_quality, 92);
+
+    let mut explicit = saved;
+    explicit.device_id = "directml:1".into();
+    explicit.automatic_device = false;
+    crate::commands::save_settings_checked(&state, explicit).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:1");
+    assert!(!saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_follows_gpu_after_gpu_less_first_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_hardware(&state, &["cpu"], "cpu", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cpu");
+    assert!(saved.automatic_device && saved.automatic_device_migrated);
+
+    let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_hardware(&restarted, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cuda:0");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_follows_cpu_choice() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    report_automatic_hardware(&state, "cpu", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cpu");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_keeps_explicit_device_on_engine_switch() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    let mut explicit = lock(&state.settings).unwrap().clone();
+    explicit.automatic_device = false;
+    crate::commands::save_settings_checked(&state, explicit).unwrap();
+
+    state.choose_device.store(true, Ordering::SeqCst);
+    report_hardware(&state, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(!saved.automatic_device);
+    assert_eq!(
+        crate::commands::resolve_device(&state, &saved.device_id).unwrap(),
+        "cpu"
+    );
+}
+
+#[test]
+fn automatic_hardware_migrates_only_the_saved_default_once() {
+    for (choice, saved_device) in [
+        ("directml:0", "directml:0"),
+        ("directml:0", "cpu"),
+        ("directml:0", "directml:1"),
+        ("cpu", "cpu"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(directory.path());
+        let initial = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        {
+            let mut settings = lock(&initial.settings).unwrap();
+            settings.device_id = saved_device.into();
+            settings.automatic_device = false;
+        }
+        initial.persist_settings().unwrap();
+        // Settings from the previous release contain neither automatic field.
+        let mut legacy: Value =
+            serde_json::from_slice(&std::fs::read(&paths.settings).unwrap()).unwrap();
+        legacy["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("automatic_device_migrated");
+        std::fs::write(&paths.settings, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        report_automatic_hardware(&state, choice, false);
+        assert!(!lock(&state.settings).unwrap().automatic_device);
+        assert!(!lock(&state.settings).unwrap().automatic_device_migrated);
+        report_automatic_hardware(&state, choice, true);
+        let saved = crate::settings::load(&paths).0;
+        assert_eq!(saved.device_id, saved_device);
+        assert_eq!(saved.automatic_device, saved_device == choice);
+        assert!(saved.automatic_device_migrated);
+
+        // Choosing even the GPU that Automatic picked must stay explicit. For the
+        // other-device cases the marker must also survive the first normal save.
+        let mut explicit = lock(&state.settings).unwrap().clone();
+        explicit.device_id = "directml:0".into();
+        explicit.automatic_device = false;
+        crate::commands::save_settings_checked(&state, explicit).unwrap();
+        let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        report_automatic_hardware(&restarted, "directml:0", true);
+        assert_eq!(lock(&restarted.settings).unwrap().device_id, "directml:0");
+        assert!(!lock(&restarted.settings).unwrap().automatic_device);
+        assert!(!crate::settings::load(&paths).0.automatic_device);
+        assert!(crate::settings::load(&paths).0.automatic_device_migrated);
+    }
+}
+
+#[test]
+fn automatic_hardware_returns_when_settings_are_reset() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "directml:1".into();
+        settings.automatic_device = false;
+    }
+    state.persist_settings().unwrap();
+    // Reset the persisted settings to their factory defaults.
+    crate::settings::save(&paths, &crate::types::UiSettings::default(), &[]).unwrap();
+    let reset = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&reset, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert!(saved.automatic_device);
+    assert_eq!(saved.device_id, "directml:0");
+
+    // The application's Recover settings action also resets to factory defaults, with
+    // capabilities already available. Its newly written settings must resolve immediately.
+    std::fs::write(&paths.settings, b"{broken settings").unwrap();
+    crate::updates::recover_update_settings_checked(&reset).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+    assert_eq!(saved.device_id, "directml:0");
+}
+
+#[test]
+fn automatic_hardware_requires_engine_support_on_first_installation() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", false);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(!saved.automatic_device);
+}
+
+#[test]
 fn directml_is_selected_only_on_the_first_installation() {
     let directory = tempfile::tempdir().unwrap();
     let paths = crate::paths::AppPaths::under(directory.path());
     let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
-    let capabilities = CapabilityInfo {
-        devices: vec![DeviceInfo {
-            id: "directml:1".into(),
-            ..DeviceInfo::default()
-        }],
-        ..CapabilityInfo::default()
-    };
-    let report = envelope(
-        "capabilities_info",
-        serde_json::to_value(capabilities).unwrap(),
-    );
-    apply_worker_envelope(&state, &report).unwrap();
+    report_automatic_hardware(&state, "directml:1", true);
     assert_eq!(lock(&state.settings).unwrap().device_id, "directml:1");
     assert_eq!(crate::settings::load(&paths).0.device_id, "directml:1");
+    assert!(crate::settings::load(&paths).0.automatic_device);
 
-    lock(&state.settings).unwrap().device_id = "cpu".into();
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "cpu".into();
+        settings.automatic_device = false;
+    }
     state.persist_settings().unwrap();
     let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
-    apply_worker_envelope(&restarted, &report).unwrap();
+    report_automatic_hardware(&restarted, "directml:1", true);
     assert_eq!(lock(&restarted.settings).unwrap().device_id, "cpu");
+    assert!(!lock(&restarted.settings).unwrap().automatic_device);
 
     // A Windows save interrupted between renames leaves the previous copy only.
     std::fs::rename(
@@ -133,7 +406,7 @@ fn directml_is_selected_only_on_the_first_installation() {
     )
     .unwrap();
     let recovered = Arc::new(AppState::from_paths(paths).unwrap());
-    apply_worker_envelope(&recovered, &report).unwrap();
+    report_automatic_hardware(&recovered, "directml:1", true);
     assert_eq!(lock(&recovered.settings).unwrap().device_id, "cpu");
 }
 
@@ -145,7 +418,11 @@ fn an_engine_start_without_the_saved_gpu_keeps_it_saved() {
     let paths = crate::paths::AppPaths::under(directory.path());
     let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
     state.choose_device.store(false, Ordering::SeqCst);
-    lock(&state.settings).unwrap().device_id = "mps".into();
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "mps".into();
+        settings.automatic_device = false;
+    }
     state.persist_settings().unwrap();
     let report = |ids: &[&str]| {
         envelope(
@@ -2139,6 +2416,9 @@ fn granted_request(kind: &str, root: &Path) -> Value {
     for (key, value) in common.as_object().unwrap() {
         request["data"][key] = value.clone();
     }
+    if kind == "edit_job_request" {
+        request["data"]["device"] = json!("mps");
+    }
     request
 }
 
@@ -2892,6 +3172,65 @@ fn finished_notice_names_the_completed_file_and_respects_the_notification_settin
     assert_eq!(finished_notice(&state, &done), None);
 }
 
+#[test]
+fn finished_notice_uses_localized_native_strings_when_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    lock(&state.native_strings)
+        .unwrap()
+        .update(std::collections::HashMap::from([
+            (
+                "native.notification.fileReady".into(),
+                "{{name}} ist fertig.".into(),
+            ),
+            (
+                "native.notification.skippedSuffix".into(),
+                "{{base}} Eine Korrektur wurde übersprungen.".into(),
+            ),
+            (
+                "native.notification.doneSkippedOne".into(),
+                "{{subject}}: fertig. {{step}} übersprungen: {{reason}}".into(),
+            ),
+        ]));
+    assert_eq!(
+        finished_notice(&state, &json!({"job_id": "a"})).as_deref(),
+        Some("a ist fertig.")
+    );
+    assert_eq!(
+        finished_notice(&state, &json!({"job_id": "a", "notes": "Blur skipped"})).as_deref(),
+        Some("a ist fertig. Eine Korrektur wurde übersprungen.")
+    );
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "skipped": [{"step": "Blur", "reason": "no faces"}]})
+        )
+        .as_deref(),
+        Some("a: fertig. Blur übersprungen: no faces")
+    );
+    lock(&state.native_strings)
+        .unwrap()
+        .update(std::collections::HashMap::from([
+            (
+                "native.notification.doneSkippedOne".into(),
+                "{{subject}}: fertig. {{step}} übersprungen: {{reason}}".into(),
+            ),
+            ("benchmark.role.blur".into(), "Unschärfe".into()),
+            (
+                "backend.detail.noFaces".into(),
+                "Es wurden keine Gesichter gefunden.".into(),
+            ),
+        ]));
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "skipped": [{"step": "Blur", "reason": "No faces were found."}]})
+        )
+        .as_deref(),
+        Some("a: fertig. Unschärfe übersprungen: Es wurden keine Gesichter gefunden.")
+    );
+}
+
 fn ready_for_batches(state: &AppState) {
     *lock(&state.engine).unwrap() = Some(
         serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
@@ -3639,9 +3978,13 @@ fn a_retry_is_refused_in_every_other_state_and_changes_nothing() {
 }
 
 fn short_volume() -> crate::disk_room::Volume {
-    // 4.7 GB free on a 500 GB system volume, as on the incident's Mac.
+    // Less free space than the platform's system reserve.
     crate::disk_room::Volume {
-        free: 4_700_000_000,
+        free: if cfg!(windows) {
+            2_700_000_000
+        } else {
+            4_700_000_000
+        },
         total: 500_000_000_000,
         system: true,
     }
@@ -3707,6 +4050,140 @@ fn space_is_checked_again_before_every_job_of_a_queue() {
     assert_eq!(status(&state, "a"), "completed");
     assert_eq!(status(&state, "b"), "failed");
     assert_eq!(status(&state, "c"), "failed");
+}
+
+#[test]
+fn chained_upscale_dispatch_disk_check_uses_the_edit_output_dimensions() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    let output = directory.path().join("out");
+    std::fs::create_dir_all(&output).unwrap();
+    let source = directory.path().join("a.png");
+    let edit_out = output.join("a_localsr_edit_11111111.png");
+    let edit_out_masked = output.join("a_localsr_edit_22222222.png");
+    let upscale_out = output.join("a_localsr_edit_11111111_upscaled_2x.png");
+    let upscale_out_masked = output.join("a_localsr_edit_22222222_upscaled_2x.png");
+    std::fs::write(&source, b"source").unwrap();
+    std::fs::write(&edit_out, b"edited").unwrap();
+    std::fs::write(&edit_out_masked, b"edited").unwrap();
+
+    let edit_req = json!({
+        "type": "edit_job_request",
+        "data": {
+            "job_id": "edit-1",
+            "image_path": source,
+            "output_path": edit_out,
+            "max_dimension": 512,
+        }
+    });
+    let masked_edit_req = json!({
+        "type": "edit_job_request",
+        "data": {
+            "job_id": "edit-masked",
+            "image_path": source,
+            "output_path": edit_out_masked,
+            "max_dimension": 512,
+            "mask_path": directory.path().join("mask.png"),
+        }
+    });
+    let child_req = |job_id: &str, image_path: &std::path::Path, output_path: &std::path::Path| {
+        json!({
+            "type": "job_request",
+            "data": {
+                "job_id": job_id,
+                "image_path": image_path,
+                "output_path": output_path,
+                "output_format": "png",
+                "output_scale": 2,
+                "stages": [{
+                    "role": "primary",
+                    "kind": "upscale",
+                    "model_id": "hat_s_x4",
+                    "model_path": "/models/hat.pth",
+                }],
+            }
+        })
+    };
+
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("a", source.to_str().unwrap(), "a.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            source.to_str().unwrap(),
+            "image",
+            6000,
+            4000,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+        db.insert_job("edit-1", "a", &edit_req.to_string()).unwrap();
+        db.finish_job("edit-1", "completed", edit_out.to_str().unwrap(), "")
+            .unwrap();
+        db.insert_job("edit-masked", "a", &masked_edit_req.to_string())
+            .unwrap();
+        db.finish_job(
+            "edit-masked",
+            "completed",
+            edit_out_masked.to_str().unwrap(),
+            "",
+        )
+        .unwrap();
+        db.admit_jobs(|_| {
+            Ok(vec![
+                crate::database::NewJob {
+                    id: "up-1".into(),
+                    media_id: "a".into(),
+                    request_json: child_req("up-1", &edit_out, &upscale_out).to_string(),
+                    ui_json: String::new(),
+                    chained_from: Some("edit-1".into()),
+                },
+                crate::database::NewJob {
+                    id: "up-masked".into(),
+                    media_id: "a".into(),
+                    request_json: child_req("up-masked", &edit_out_masked, &upscale_out_masked)
+                        .to_string(),
+                    ui_json: String::new(),
+                    chained_from: Some("edit-masked".into()),
+                },
+            ])
+        })
+        .unwrap();
+    }
+    let waiting = lock(&state.database).unwrap().queued_job_window(4).unwrap();
+    let unmasked_child = waiting.iter().find(|job| job.id == "up-1").unwrap();
+    let masked_child = waiting.iter().find(|job| job.id == "up-masked").unwrap();
+
+    let probe = crate::disk_room::Volume {
+        free: 0,
+        total: 500_000_000_000,
+        system: true,
+    };
+    let reserve = crate::disk_room::reserve(&probe);
+    crate::disk_room::set_test_volume(Some(crate::disk_room::Volume {
+        free: reserve + 500_000_000,
+        ..probe
+    }));
+    let unmasked_refusal = short_of_disk(&state, unmasked_child).unwrap();
+    let masked_refusal = short_of_disk(&state, masked_child).unwrap();
+    crate::disk_room::set_test_volume(None);
+
+    assert!(
+        unmasked_refusal.is_none(),
+        "unmasked chained upscale should fit on 500 MB free above reserve, got: {unmasked_refusal:?}"
+    );
+    assert!(
+        masked_refusal.is_some(),
+        "masked chained upscale keeps original 6000x4000 size and must still be refused"
+    );
 }
 
 #[test]
@@ -5250,8 +5727,9 @@ fn preview_files_are_cleaned_on_remove_clear_results_clear_media_and_startup_swe
     assert!(shared_file.is_file());
 
     // Write an unreferenced orphan file and an old legacy data: URL row, then restart AppState.
-    let orphan = paths.preview_root.join("orphan-preview.jpg");
-    std::fs::write(&orphan, b"orphan").unwrap();
+    let orphan_url = crate::preview_cache::save_jpeg_bytes(&paths.preview_root, b"orphan").unwrap();
+    let orphan =
+        crate::preview_cache::confined_preview_path(&paths.preview_root, &orphan_url).unwrap();
     {
         let db = lock(&state.database).unwrap();
         db.insert_media("m4", "/photos/4.jpg", "4.jpg", "image")
@@ -8072,6 +8550,81 @@ fn hipc_give_up_on_engine_fails_loading_compare_and_pair_slots() {
 }
 
 #[test]
+fn engine_ready_retries_errored_compare_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let photo = directory.path().join("photo.png");
+    std::fs::write(&photo, b"pixels").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+    }
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "e".into(),
+        engine_version: "1".into(),
+        features: vec!["compare_regions".into()],
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    });
+    let (old_sender, _old_rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(old_sender);
+
+    crate::commands::request_compare_checked(
+        &state,
+        &[crate::compare::ComparePick::Original {
+            media_id: "m1".into(),
+        }],
+    )
+    .unwrap();
+    mark_engine_unavailable(&state, "The engine stopped repeatedly.".into());
+    assert_eq!(
+        lock(&state.runtime).unwrap().compare.slots[0].status,
+        crate::compare::CompareStatus::Error
+    );
+
+    let (new_sender, new_rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(new_sender);
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "engine_info",
+            json!({
+                "protocol_version": 1,
+                "minimum_protocol_version": 1,
+                "engine_id": "e",
+                "engine_version": "1",
+                "features": ["compare_regions"],
+                "model_formats": [],
+                "video_engines": []
+            }),
+        ),
+    )
+    .unwrap();
+    let messages: Vec<Value> = new_rx
+        .try_iter()
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+        .collect();
+    let resent = messages
+        .iter()
+        .find(|msg| msg["type"] == "preview_request" && msg["data"]["slot"] == "slot1");
+    assert!(
+        resent.is_some(),
+        "replacement engine must re-request Error Compare slots; got {messages:?}"
+    );
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(
+        runtime.compare.slots[0].status,
+        crate::compare::CompareStatus::Loading
+    );
+    assert!(runtime.compare.slots[0].error.is_empty());
+}
+
+#[test]
 fn hipc_engine_exit_wakes_scan_check_and_model_speeds_and_clears_patch() {
     let directory = tempfile::tempdir().unwrap();
     let state =
@@ -9393,4 +9946,283 @@ fn lifecycle_gpu_crash_notice_is_kept_for_one_subsequent_launch() {
     take_previous_gpu_crash(&next);
     assert!(next.take_startup_notices().is_empty());
     assert!(!paths.next_root.join(GPU_CRASH_MARKER).exists());
+}
+
+#[test]
+fn bench_v4_worker_started_and_completed_status_follow_multi_stage_v3_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap());
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("bench-v4".into());
+    let started = envelope(
+        "benchmark_started",
+        json!({
+            "job_id": "bench-v4",
+            "workload_version": "localsr-benchmark-v4",
+            "warmup_count": 0,
+            "measured_frame_count": 15
+        }),
+    );
+    assert!(accept_envelope(&state, &started).unwrap());
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert!(
+            runtime.status_detail.contains("15 stages"),
+            "got: {}",
+            runtime.status_detail
+        );
+    }
+    let completed = envelope(
+        "benchmark_completed",
+        json!({
+            "job_id": "bench-v4",
+            "result": {
+                "workload_version": "localsr-benchmark-v4",
+                "workload_check": "ok",
+                "scores": {"overall": 1003, "cpu": 153, "gpu": 779, "npu": null},
+                "backend": "mps",
+                "device": "mps",
+                "model_id": "bench_v4_pulse_64x8",
+                "model_name": "Light upscaler (PULSE)",
+                "scale": 4,
+                "input_width": 256,
+                "input_height": 256,
+                "warmup_count": 2,
+                "measured_frame_count": 15,
+                "median_inference_ms": 50.0,
+                "p95_inference_ms": 55.0,
+                "end_to_end_fps": 20.0,
+                "processed_megapixels_per_second": 1.3,
+                "total_elapsed_seconds": 120.0,
+                "peak_memory_bytes": null,
+                "score": 1003.0,
+                "recommended_device": "mps",
+                "recommended_device_name": "Apple M1 Pro GPU",
+                "recommended_device_seconds_per_input_mp": 2.1,
+                "thermal_state": "nominal"
+            }
+        }),
+    );
+    assert!(accept_envelope(&state, &completed).unwrap());
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(
+        runtime.status_detail,
+        "Recommended: Apple M1 Pro GPU (2.1 s / input MP)."
+    );
+    assert_eq!(runtime.throughput_unit, "s / input MP");
+    assert_eq!(runtime.throughput, 2.1);
+}
+
+#[test]
+fn engine_switch_stop_timeout_surfaces_error_and_recovers_worker_state() {
+    let state = Arc::new(idle_state());
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    state.worker.generation.store(7, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+
+    let result = stop_for_engine_switch(&state);
+    let err = result.expect_err("stuck worker must fail with a stop-timeout error");
+    assert!(
+        err.to_string().contains("did not stop in time"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        receiver
+            .try_recv()
+            .is_ok_and(|msg| msg.contains("shutdown_request")),
+        "worker must have been asked to shut down"
+    );
+    assert!(
+        !state.worker.shutting_down.load(Ordering::SeqCst),
+        "switch-owned shutting_down must be cleared on timeout so the worker is not locked out"
+    );
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.worker, "failed");
+    assert!(runtime.engine_retry);
+    assert!(
+        runtime.status_detail.contains("did not stop in time"),
+        "visible runtime error expected, got: {}",
+        runtime.status_detail
+    );
+}
+
+#[test]
+fn restart_for_engine_switch_timeout_prevents_duplicate_and_recovers_after_exit() {
+    let state = Arc::new(idle_state());
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    state.worker.generation.store(9, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+
+    let starts = std::cell::Cell::new(0usize);
+    let err = restart_for_engine_switch_with(&state, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .expect_err("stuck worker must time out");
+    assert!(err.to_string().contains("did not stop in time"));
+    assert_eq!(starts.get(), 0, "must not spawn a duplicate process");
+    assert!(receiver
+        .try_recv()
+        .is_ok_and(|msg| msg.contains("shutdown_request")));
+    assert!(!state.worker.shutting_down.load(Ordering::SeqCst));
+    assert!(!state.worker.switch_shutdown.load(Ordering::SeqCst));
+    assert!(
+        !supervisor_should_return(&state.worker, 9),
+        "supervisor must remain able to recover once the stuck worker exits"
+    );
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.worker, "failed");
+        assert!(runtime.engine_retry);
+        assert!(runtime.status_detail.contains("did not stop in time"));
+    }
+
+    // While the old process is still alive (pid != 0), launch preflight must refuse a duplicate.
+    let duplicate_err =
+        preflight_start_worker(&state).expect_err("must refuse duplicate launch while pid != 0");
+    assert!(duplicate_err.to_string().contains("still stopping"));
+
+    // Once the stuck worker finally exits, retry and engine-switch restart recover cleanly.
+    state.worker.pid.store(0, Ordering::SeqCst);
+    begin_engine_retry(&state).unwrap();
+    assert!(preflight_start_worker(&state).unwrap());
+    restart_for_engine_switch_with(&state, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(starts.get(), 1);
+    assert!(!state.worker.shutting_down.load(Ordering::SeqCst));
+}
+
+#[test]
+fn engine_switch_stop_preserves_real_application_shutdown() {
+    // 1. Real shutdown already active before switch starts.
+    let already_quitting = Arc::new(idle_state());
+    already_quitting.worker.pid.store(4242, Ordering::SeqCst);
+    shutdown(&already_quitting);
+    let starts = std::cell::Cell::new(0usize);
+    let err = restart_for_engine_switch_with(&already_quitting, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .expect_err("engine switch must not restart during real shutdown");
+    assert!(err.to_string().contains("shutting down"));
+    assert_eq!(starts.get(), 0);
+    assert!(already_quitting.worker.shutting_down.load(Ordering::SeqCst));
+    assert!(!preflight_start_worker(&already_quitting).unwrap());
+
+    // 2. Real shutdown arrives while stop_for_engine_switch is waiting on a stuck worker.
+    let state = Arc::new(idle_state());
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    let quitter = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !state.worker.switch_shutdown.load(Ordering::SeqCst) {
+                if std::time::Instant::now() > deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            shutdown(&state);
+        })
+    };
+    let err = stop_for_engine_switch_with_timeout(&state, Duration::from_millis(400))
+        .expect_err("concurrent real shutdown must abort engine switch");
+    quitter.join().unwrap();
+    assert!(err.to_string().contains("shutting down"));
+    assert!(
+        state.worker.shutting_down.load(Ordering::SeqCst),
+        "real application shutdown must remain set"
+    );
+    assert!(!state.worker.switch_shutdown.load(Ordering::SeqCst));
+    assert!(!preflight_start_worker(&state).unwrap());
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.worker, "ready");
+    assert!(!runtime.engine_retry);
+}
+
+#[test]
+fn engine_info_clears_stale_install_prepare_rows_from_runtime_downloads() {
+    let state = Arc::new(idle_state());
+    // Seed one real active download alongside an install-prepare row.
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.downloads.push(crate::types::ModelDownloadStatus {
+            model_id: "other_dl".into(),
+            status: "downloading".into(),
+            progress: 25.0,
+            downloaded_bytes: 500,
+            total_bytes: 2000,
+            phase: "downloading".into(),
+            received_bytes: 500,
+        });
+    }
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "model_prepare_progress",
+            json!({
+                "model_id": "hat_s_x4",
+                "install_prepare": true,
+                "phase": "preparing",
+                "progress": 60.0,
+                "message": "Preparing for this Mac (once)",
+            }),
+        ),
+    )
+    .unwrap();
+    assert!(lock(&state.worker.preparing_models)
+        .unwrap()
+        .contains_key("hat_s_x4"));
+    assert_eq!(lock(&state.runtime).unwrap().downloads.len(), 2);
+
+    // Worker restarts and sends engine_info: preparing_models AND preparing rows are cleared,
+    // while the real download stays.
+    let info = EngineInfo {
+        protocol_version: PROTOCOL_VERSION,
+        minimum_protocol_version: PROTOCOL_VERSION,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: Vec::new(),
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    };
+    let _ = apply_worker_envelope(&state, &envelope("engine_info", json!(info)));
+    assert!(lock(&state.worker.preparing_models).unwrap().is_empty());
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.downloads.len(), 1);
+        assert_eq!(runtime.downloads[0].model_id, "other_dl");
+        assert_eq!(runtime.download_model_id, "other_dl");
+    }
+
+    // When only a preparing row exists, engine_info clears downloads and primary download fields.
+    let only_prepare = Arc::new(idle_state());
+    apply_worker_envelope(
+        &only_prepare,
+        &envelope(
+            "model_prepare_progress",
+            json!({
+                "model_id": "hat_s_x4",
+                "install_prepare": true,
+                "phase": "preparing",
+                "progress": 60.0,
+                "message": "Preparing for this Mac (once)",
+            }),
+        ),
+    )
+    .unwrap();
+    let _ = apply_worker_envelope(&only_prepare, &envelope("engine_info", json!(info)));
+    let runtime = lock(&only_prepare.runtime).unwrap();
+    assert!(runtime.downloads.is_empty());
+    assert!(runtime.download_model_id.is_empty());
+    assert_eq!(runtime.download_progress, 0.0);
 }

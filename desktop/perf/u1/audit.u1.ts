@@ -23,8 +23,10 @@ const RUNS: {
 // that goes missing or a run that stops being generated changes these numbers and fails here.
 const EXPECTED_STATES = 29;
 const EXPECTED_AXE_CASES = 58;
+const BLOCKING_IMPACTS = new Set(['critical', 'serious']);
 const ZERO_VIOLATION_RULES = new Set([
   'aria-allowed-attr',
+  'aria-allowed-role',
   'label-content-name-mismatch',
   'aria-required-children',
   'aria-prohibited-attr',
@@ -38,6 +40,7 @@ test('the audit covers every state and runs 58 axe cases', () => {
   expect(new Set(ids).size).toBe(ids.length);
   expect(ids).toHaveLength(EXPECTED_STATES);
   expect(STATES.length * RUNS.filter((r) => r.axe).length).toBe(EXPECTED_AXE_CASES);
+  if (process.env.CI) expect(only, 'U1_ONLY must not filter CI audit runs').toBeNull();
 });
 
 const only = process.env.U1_ONLY ? new RegExp(process.env.U1_ONLY) : null;
@@ -89,14 +92,65 @@ for (const spec of STATES) {
       if (run.axe) {
         const axe = record.axe as {
           passes: number;
-          violations: Array<{ id: string; count: number; nodes: Array<{ target: string }> }>;
+          violations: Array<{
+            id: string;
+            impact: string | null;
+            count: number;
+            nodes: Array<{ target: string }>;
+          }>;
         };
         expect(axe.passes, 'axe ran').toBeGreaterThan(0);
-        const failures = axe.violations.filter((v) => ZERO_VIOLATION_RULES.has(v.id));
+        const failures = axe.violations.filter(
+          (v) => BLOCKING_IMPACTS.has(v.impact ?? '') || ZERO_VIOLATION_RULES.has(v.id),
+        );
         expect(
-          failures.map((v) => `${v.id} (${v.count}): ${v.nodes.map((n) => n.target).join(', ')}`),
+          failures.map(
+            (v) =>
+              `${v.impact ?? 'unknown'}:${v.id} (${v.count}): ${v.nodes.map((n) => n.target).join(', ')}`,
+          ),
           `axe violations in ${spec.id} (${run.theme})`,
         ).toEqual([]);
+        const regionCheck = await page.evaluate(() => {
+          const nameOf = (el: Element): string => {
+            const direct = el.getAttribute('aria-label')?.trim();
+            if (direct) return direct;
+            const labelledBy = el.getAttribute('aria-labelledby');
+            if (labelledBy) {
+              return labelledBy
+                .split(/\s+/)
+                .map((id) => document.getElementById(id)?.textContent?.trim() ?? '')
+                .filter(Boolean)
+                .join(' ');
+            }
+            return '';
+          };
+          const unnamed = Array.from(document.querySelectorAll('[role="region"]'))
+            .filter((el) => !nameOf(el))
+            .map((el) => `${el.tagName.toLowerCase()}.${el.className}`);
+          const panes = [
+            ['.media-pane', 'Media'],
+            ['.main-area', 'Viewer'],
+            ['.enhance-pane', 'Enhance'],
+            ['.status-bar', 'Actions'],
+          ].map(([selector, expected]) => {
+            const el = document.querySelector(selector);
+            return {
+              selector,
+              expected,
+              role: el?.getAttribute('role') ?? null,
+              name: el ? nameOf(el) : null,
+            };
+          });
+          return { unnamed, panes };
+        });
+        expect(
+          regionCheck.unnamed,
+          `unnamed role="region" elements in ${spec.id} (${run.theme})`,
+        ).toEqual([]);
+        for (const pane of regionCheck.panes) {
+          expect(pane.role, `${pane.selector} role in ${spec.id}`).toBe('region');
+          expect(pane.name, `${pane.selector} accessible name in ${spec.id}`).toBe(pane.expected);
+        }
       }
     });
   }

@@ -15,6 +15,7 @@ for each CPU's worth of other work, never fewer than a quarter of the default. W
 nothing else running it keeps the default. A thread count chosen elsewhere is left
 alone: one the user set (``OMP_NUM_THREADS``, ``MKL_NUM_THREADS``), and any count other
 code set that is neither the default nor one this chose (the CPU benchmark's sweep).
+Benchmark v4 switches it off for its scored part, whose thread count is frozen.
 """
 
 from __future__ import annotations

@@ -30,6 +30,11 @@ on:
         description: Existing GitHub release to attach the AppImages to (empty keeps them as artifacts)
         required: false
         default: ""
+      labs:
+        description: Build optional B-tier (Labs) targets (set false for hotfixes)
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -42,7 +47,7 @@ jobs:
   appimage:
     name: Build Linux x86_64 ${{ matrix.backend }} AppImage
     runs-on: ubuntu-22.04
-    timeout-minutes: 330
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +66,16 @@ jobs:
             source: Linux-ROCm-source-and-notices.tar.gz
     env:
       PIP_VERSION: "26.2.1"
+      # The public benchmark leaderboard is compiled in only when this repository variable
+      # holds its https address (docs/releasing.md); unset, the app has no board.
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
     steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -177,6 +191,7 @@ jobs:
 
       - name: Build, verify and smoke-test the AppImage
         run: |
+          set -o pipefail
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
           if [ "${{ matrix.backend }}" = CUDA ]; then
             build/tauri-preview/worker-dist/engine/localsr-worker --check-cuda-arch
@@ -189,6 +204,18 @@ jobs:
           ARTIFACT="/mnt/lsr/out/$NAME"
           mv "$SOURCE" "$ARTIFACT"
           chmod +x "$ARTIFACT"
+          python - "$ARTIFACT" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+
+          pin = json.loads(Path("packaging/linux/appimage-runtime.json").read_text(encoding="utf-8"))
+          marker = pin["binaries"]["x86_64"]["version_marker"]
+          out = subprocess.run(
+              [sys.argv[1], "--appimage-version"], capture_output=True, text=True, check=True
+          )
+          combined = out.stdout + out.stderr
+          assert marker in combined, f"AppImage runtime version mismatch: {combined!r} (expected {marker!r})"
+          PY
           python scripts/verify_codec_allowlist.py --tree "$BUNDLE" --output "/mnt/lsr/out/$NAME.codec-policy.json"
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
@@ -239,8 +266,12 @@ jobs:
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
           sudo apt-get update
-          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root \
-            | tee "/mnt/lsr/out/$NAME.nvidia.json"
+          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
+          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            SHIPPED_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform linux-x86_64 \
             --destination /mnt/lsr/extra-sources)
           SOURCE_NAME="LocalSR-v${VERSION}-${{ matrix.source }}"
@@ -269,11 +300,12 @@ jobs:
           # with it.
           python "$GITHUB_WORKSPACE/scripts/prepare_engine_payload.py" --target "${{ matrix.id }}" \
             --output /mnt/lsr/out --engine "$GITHUB_WORKSPACE/build/tauri-preview/worker-dist/engine"
-          # Content-defined engine chunk store (step 1 of docs/design/delta-updates.md).
+          # Content-defined engine chunk store (step 1 of docs/design/delta-updates.md). The engine
+          # folder is given by its real path: engine-chunks refuses the build/ link to /mnt/lsr/build.
           STEM="${NAME%.AppImage}"
           cargo build --manifest-path "$GITHUB_WORKSPACE/desktop/src-tauri/Cargo.toml" --release --features release-tools --bin engine-chunks
           "$CARGO_TARGET_DIR/release/engine-chunks" build \
-            --engine-dir "$GITHUB_WORKSPACE/build/tauri-preview/worker-dist/engine" \
+            --engine-dir /mnt/lsr/build/tauri-preview/worker-dist/engine \
             --engine-files "/mnt/lsr/out/$STEM.engine-files.json" \
             --out-dir /mnt/lsr/out --stem "$STEM" > "/mnt/lsr/out/$STEM.engine-chunks.report.json"
           "$CARGO_TARGET_DIR/release/engine-chunks" verify \
@@ -294,6 +326,7 @@ jobs:
       - name: Build, verify and smoke-test the CPU .deb
         if: matrix.backend == 'CPU'
         run: |
+          set -o pipefail
           # Reuses the worker built above; Tauri's deb bundler adds the host compiled with
           # the .deb's identity. WebKitGTK, GTK and GStreamer come from the system.
           python scripts/build_tauri_preview.py --skip-worker --skip-checks --bundles deb
@@ -323,7 +356,12 @@ jobs:
           dpkg-deb -x "$ARTIFACT" "$EXTRACT"
           # The AppImage's checks, on what the .deb installs.
           python scripts/verify_codec_allowlist.py --tree "$EXTRACT" --output "/mnt/lsr/out/$NAME.codec-policy.json"
-          python scripts/verify_nvidia_redistributables.py "$EXTRACT" | tee "/mnt/lsr/out/$NAME.nvidia.json"
+          python scripts/verify_nvidia_redistributables.py "$EXTRACT" --output "/mnt/lsr/out/$NAME.nvidia.json"
+          DEB_BINARIES_ARGS=("$EXTRACT" --platform linux --verify-dpkg --check-notices)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            DEB_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${DEB_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           python scripts/verify_appimage_libc.py "$EXTRACT" --report "/mnt/lsr/out/$NAME.libc.json"
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture x86_64 --deb-tree "$EXTRACT" \
@@ -351,6 +389,65 @@ jobs:
           ls -la /mnt/lsr/out
           df -h / /mnt
 
+      # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
+      # of older releases, built from their tags, must accept this release's engine package,
+      # and this host must record and start the engine they install.
+      - name: Compute older-release upgrade probe cache key
+        if: matrix.backend == 'CPU'
+        id: upgrade-cache-key
+        run: |
+          python - << 'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, pathlib, sys
+          sys.path.insert(0, "scripts")
+          import upgrade_check
+          rels = upgrade_check.older_releases_for("${{ matrix.id }}")
+          tags = ",".join(rels)
+          tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]
+          probe_bytes = (
+              pathlib.Path("scripts/upgrade_check/old_release_probe.rs").read_bytes()
+              + pathlib.Path("scripts/upgrade_check/delta_release_probe.rs").read_bytes()
+          )
+          probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]
+          last_tag = rels[-1]
+          print(f"key=upgrade-probes-ubuntu-22.04-x64-{last_tag}-{tag_hash}-{probe_hash}")
+          print("restore=upgrade-probes-ubuntu-22.04-x64-")
+          PY
+
+      # Restore and save are separate steps so the probes survive a failed or timed-out check
+      # (as in windows-installers.yml): with a single cache step nothing was saved when the job
+      # ran out of time. A partial set is saved under <key>-partial-<run>.
+      - name: Restore compiled older-release upgrade probes
+        if: matrix.backend == 'CPU'
+        id: upgrade-probe-restore
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/upgrade-probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.upgrade-cache-key.outputs.key }}-partial-
+            ${{ steps.upgrade-cache-key.outputs.restore }}
+
+      - name: Update from older releases with their own update code
+        if: matrix.backend == 'CPU'
+        id: upgrade-check
+        # Leaves time for the probe cache save and the uploads within the job's limit.
+        timeout-minutes: 240
+        run: |
+          python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
+            --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
+            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target
+
+      - name: Save compiled older-release upgrade probes
+        if: >-
+          always() && matrix.backend == 'CPU'
+          && steps.upgrade-cache-key.outputs.key != ''
+          && steps.upgrade-probe-restore.outputs.cache-hit != 'true'
+          && (steps.upgrade-check.outcome == 'success' || steps.upgrade-check.outcome == 'failure')
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/upgrade-probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}${{ steps.upgrade-check.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.id }}
@@ -370,56 +467,28 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
-      # of older releases, built from their tags, must accept this release's engine package,
-      # and this host must record and start the engine they install.
-      - name: Compute older-release upgrade probe cache key
-        if: matrix.backend == 'CPU'
-        id: upgrade-cache-key
-        run: |
-          python - << 'PY' >> "$GITHUB_OUTPUT"
-          import hashlib, pathlib, sys
-          sys.path.insert(0, "scripts")
-          import upgrade_check
-          tags = ",".join(upgrade_check.OLDER_RELEASES)
-          tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]
-          probe_bytes = (
-              pathlib.Path("scripts/upgrade_check/old_release_probe.rs").read_bytes()
-              + pathlib.Path("scripts/upgrade_check/delta_release_probe.rs").read_bytes()
-          )
-          probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]
-          last_tag = upgrade_check.OLDER_RELEASES[-1]
-          print(f"key=upgrade-probes-ubuntu-22.04-x64-{last_tag}-{tag_hash}-{probe_hash}")
-          print("restore=upgrade-probes-ubuntu-22.04-x64-")
-          PY
-
-      - name: Cache compiled older-release upgrade probes
-        if: matrix.backend == 'CPU'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: /mnt/lsr/upgrade-probe-cache
-          key: ${{ steps.upgrade-cache-key.outputs.key }}
-          restore-keys: |
-            ${{ steps.upgrade-cache-key.outputs.restore }}
-
-      - name: Update from older releases with their own update code
-        if: matrix.backend == 'CPU'
-        run: |
-          python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
-            --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
-            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed
-
   attach:
     name: Attach verified AppImages and the .deb to the release
     needs: appimage
-    if: ${{ !cancelled() && inputs.release_tag != '' }}
+    if: ${{ success() && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # A ROCm artifact alone exceeds the runner's spare root-disk space.
+      - name: Keep the download on the large disk
+        run: |
+          sudo mkdir -p /mnt/assets
+          sudo chown "$(id -u):$(id -g)" /mnt/assets
+          ln -s /mnt/assets assets
+          df -h / /mnt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: assets
+          pattern: linux-*
           merge-multiple: true
       - name: Upload the AppImages, the .deb and their checksums
         env:
@@ -427,12 +496,301 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           shopt -s nullglob
-          files=(assets/*.AppImage assets/*.AppImage.part-* assets/*.AppImage.sha256 \
-            assets/*.AppImage.zsync \
-            assets/*-portable.zip assets/*-portable.zip.sha256 \
-            assets/*.deb assets/*.deb.sha256 \
-            assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
+          files=()
+          for checksum in assets/*.AppImage.sha256 assets/*.deb.sha256 assets/*-portable.zip.sha256; do
+            pkg="${checksum%.sha256}"
+            # Attach only packages whose own checksum and smoke report exist.
+            if [ -f "$pkg.smoke.json" ]; then
+              if [ -f "$pkg" ]; then
+                files+=("$pkg" "$checksum")
+              else
+                parts=("$pkg".part-*)
+                if [ "${#parts[@]}" -gt 0 ]; then
+                  files+=("${parts[@]}" "$checksum")
+                fi
+              fi
+              if [ -f "$pkg.zsync" ]; then
+                files+=("$pkg.zsync")
+              fi
+            fi
+          done
+          files+=(assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
             assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
             assets/*-source-and-notices.tar.gz)
           test "${#files[@]}" -gt 0
-          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"
+
+  # B-tier (Labs) Linux targets: built and attached independently so a Labs failure never
+  # blocks Tier A releases or hotfixes (set labs=false for hotfixes). Licence, codec, smoke
+  # and source-bundle gates still apply; a failed gate fails the leg so nothing is uploaded.
+  plan-labs:
+    name: Plan Linux B-tier (Labs) targets
+    if: ${{ inputs.labs != false }}
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_targets: ${{ steps.plan.outputs.has_targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read Linux B-tier targets from registry
+        id: plan
+        run: |
+          MATRIX=$(python3 scripts/release_targets.py --platform linux --tier B)
+          HAS=$(python3 -c 'import json, sys; print("true" if json.loads(sys.argv[1]).get("include") else "false")' "$MATRIX")
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "has_targets=$HAS" >> "$GITHUB_OUTPUT"
+
+  appimage-labs:
+    name: Build Linux x86_64 ${{ matrix.backend }} (Labs) AppImage
+    needs: plan-labs
+    if: ${{ inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' }}
+    continue-on-error: true
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan-labs.outputs.matrix) }}
+    env:
+      PIP_VERSION: "26.2.1"
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
+    steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Free disk space and keep build trees on the large disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null || true
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          mkdir -p /mnt/lsr/tmp /mnt/lsr/pip /mnt/lsr/cargo-target /mnt/lsr/build /mnt/lsr/out
+          ln -s /mnt/lsr/build build
+          {
+            echo "TMPDIR=/mnt/lsr/tmp"
+            echo "PIP_CACHE_DIR=/mnt/lsr/pip"
+            echo "CARGO_TARGET_DIR=/mnt/lsr/cargo-target"
+          } >> "$GITHUB_ENV"
+          df -h / /mnt
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+
+      - name: Create the build environment
+        run: |
+          python -m venv /mnt/lsr/venv
+          echo "/mnt/lsr/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Validate release identity
+        run: |
+          python scripts/check_release_version.py
+          python scripts/check_desktop_architecture.py
+          python scripts/export_desktop_catalog.py --check
+
+      - name: Give the build its update and Labs identity
+        run: |
+          python scripts/release_targets.py --update-env "${{ matrix.id }}" --commit "$GITHUB_SHA" \
+            >> "$GITHUB_ENV"
+
+      - name: Install native packaging dependencies and the locked backend
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            xdg-utils xvfb dbus-x11 xdotool imagemagick librdmacm1 libibverbs1 squashfs-tools \
+            nasm meson ninja-build cmake autoconf automake libtool zlib1g-dev patch \
+            libnuma1 libelf1 libdw1 ocl-icd-libopencl1 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl \
+            gstreamer1.0-alsa gstreamer1.0-pulseaudio zsync
+          python -m pip install --disable-pip-version-check "pip==${PIP_VERSION}"
+          python scripts/backend_wheelhouse.py --target "${{ matrix.id }}" \
+            --cache-root /mnt/lsr/wheelhouses --report /mnt/lsr/out/dependency-wheelhouse.json
+          python -m pip check
+          npm ci --prefix desktop
+
+      - name: Replace PyPI media wheels with the licensing-clean runtime
+        run: |
+          python packaging/ffmpeg/install_media_runtime.py \
+            --work-dir /mnt/lsr/lgpl-media/linux-x86_64 --source-cache /mnt/lsr/lgpl-media/sources --jobs 4
+          python scripts/verify_opencv_api.py \
+            --python-env /mnt/lsr/venv/bin/python --output /mnt/lsr/out/opencv-api.json
+
+      - name: Compute Ubuntu source package cache key
+        id: apt-source-key
+        run: |
+          HASH=$(dpkg-query -W -f='${Package}=${Version} (${Source})\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Ubuntu source packages
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/apt-source-cache
+          key: ubuntu-sources-22.04-${{ matrix.id }}-${{ steps.apt-source-key.outputs.hash }}
+          restore-keys: |
+            ubuntu-sources-22.04-${{ matrix.id }}-
+            ubuntu-sources-22.04-
+
+      - name: Build, verify and smoke-test the Labs AppImage
+        run: |
+          set -o pipefail
+          python scripts/build_tauri_preview.py --skip-checks --bundles appimage
+          BUNDLE="$CARGO_TARGET_DIR/release/bundle/appimage"
+          SOURCE=$(find "$BUNDLE" -maxdepth 1 -type f -name '*.AppImage')
+          test "$(printf '%s\n' "$SOURCE" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
+          VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          NAME="LocalSR-v${VERSION}-${{ matrix.suffix }}"
+          ARTIFACT="/mnt/lsr/out/$NAME"
+          mv "$SOURCE" "$ARTIFACT"
+          chmod +x "$ARTIFACT"
+          python - "$ARTIFACT" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+
+          pin = json.loads(Path("packaging/linux/appimage-runtime.json").read_text(encoding="utf-8"))
+          marker = pin["binaries"]["x86_64"]["version_marker"]
+          out = subprocess.run(
+              [sys.argv[1], "--appimage-version"], capture_output=True, text=True, check=True
+          )
+          combined = out.stdout + out.stderr
+          assert marker in combined, f"AppImage runtime version mismatch: {combined!r} (expected {marker!r})"
+          PY
+          python scripts/verify_codec_allowlist.py --tree "$BUNDLE" --output "/mnt/lsr/out/$NAME.codec-policy.json"
+          python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 900 \
+            --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
+            --update-target "${{ matrix.id }}" --commit "$GITHUB_SHA"
+          python scripts/verify_tauri_release_package.py "$ARTIFACT" \
+            --platform linux --architecture "${{ matrix.architecture }}" --report "/mnt/lsr/out/$NAME.architecture.json"
+          mkdir -p /mnt/lsr/extract
+          (cd /mnt/lsr/extract && "$ARTIFACT" --appimage-extract > /dev/null)
+          python scripts/verify_appimage_libc.py /mnt/lsr/extract/squashfs-root --appimage "$ARTIFACT" \
+            --report "/mnt/lsr/out/$NAME.libc.json"
+          python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
+          python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
+            --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
+            --report "/mnt/lsr/out/$NAME.offline-window.json"
+          sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
+          test -s /etc/apt/sources.list.d/deb-src.list
+          sudo apt-get update
+          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
+          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            SHIPPED_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
+          mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform "linux-${{ matrix.architecture }}" \
+            --destination /mnt/lsr/extra-sources)
+          STEM="${NAME%.AppImage}"
+          SOURCE_NAME="${STEM}-source-and-notices.tar.gz"
+          python scripts/build_source_bundle.py --inventory /mnt/lsr/extract/squashfs-root \
+            --output /mnt/lsr/source --commit "$GITHUB_SHA" \
+            --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
+            --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
+            "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+          tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
+          rm -rf /mnt/lsr/extract /mnt/lsr/source
+          cd /mnt/lsr/out
+          sha256sum "$NAME" > "$NAME.sha256"
+          if [ "$(stat -c %s "$NAME")" -gt 2000000000 ]; then
+            split --bytes=1900M --numeric-suffixes=1 --suffix-length=4 "$NAME" "$NAME.part-"
+            rm "$NAME"
+          fi
+          python "$GITHUB_WORKSPACE/scripts/prepare_engine_payload.py" --target "${{ matrix.id }}" \
+            --output /mnt/lsr/out --engine "$GITHUB_WORKSPACE/build/tauri-preview/worker-dist/engine"
+          cargo build --manifest-path "$GITHUB_WORKSPACE/desktop/src-tauri/Cargo.toml" --release --features release-tools --bin engine-chunks
+          "$CARGO_TARGET_DIR/release/engine-chunks" build \
+            --engine-dir /mnt/lsr/build/tauri-preview/worker-dist/engine \
+            --engine-files "/mnt/lsr/out/$STEM.engine-files.json" \
+            --out-dir /mnt/lsr/out --stem "$STEM" > "/mnt/lsr/out/$STEM.engine-chunks.report.json"
+          "$CARGO_TARGET_DIR/release/engine-chunks" verify \
+            --index "/mnt/lsr/out/$STEM.engine-chunks.json.zst" \
+            --engine-files "/mnt/lsr/out/$STEM.engine-files.json" \
+            --packs-dir /mnt/lsr/out
+          ls -la /mnt/lsr/out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: labs-${{ matrix.id }}
+          path: /mnt/lsr/out/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reports-${{ matrix.id }}
+          path: |
+            /mnt/lsr/out/*.json
+            /mnt/lsr/out/*.png
+            /mnt/lsr/out/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  attach-labs:
+    name: Attach verified Labs AppImages to the release
+    needs: [plan-labs, appimage-labs]
+    if: ${{ success() && inputs.release_tag != '' && inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the download on the large disk
+        run: |
+          sudo mkdir -p /mnt/assets
+          sudo chown "$(id -u):$(id -g)" /mnt/assets
+          ln -s /mnt/assets assets
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: assets
+          pattern: labs-linux-*
+          merge-multiple: true
+      - name: Upload verified Labs AppImages and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          shopt -s nullglob
+          files=()
+          for checksum in assets/*.AppImage.sha256 assets/*-portable.zip.sha256; do
+            pkg="${checksum%.sha256}"
+            if [ -f "$pkg.smoke.json" ]; then
+              if [ -f "$pkg" ]; then
+                files+=("$pkg" "$checksum")
+              else
+                parts=("$pkg".part-*)
+                if [ "${#parts[@]}" -gt 0 ]; then
+                  files+=("${parts[@]}" "$checksum")
+                fi
+              fi
+            fi
+          done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No verified B-tier (Labs) AppImage artifacts to attach."
+            exit 0
+          fi
+          files+=(assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
+            assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
+            assets/*-source-and-notices.tar.gz)
+          python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"

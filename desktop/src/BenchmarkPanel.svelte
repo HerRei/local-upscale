@@ -1,15 +1,28 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import * as api from './lib/api';
   import { formatBytes, formatRoughDuration } from './lib/format';
-  import { timeText } from './lib/timeText';
+  import {
+    activeLocale,
+    formatDate,
+    formatDayMonth,
+    formatNumber,
+    formatTime,
+    t,
+    type Translator,
+  } from './lib/i18n';
+  import { isOldMeasurement, timeText } from './lib/timeText';
   import { choosePresetModel, fixesOf } from './lib/plan';
   import BenchmarkStudio from './BenchmarkStudio.svelte';
+  import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
+  import { translateRuntimeTitle } from './lib/statusText';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { readBenchmarkRunPrefs, writeBenchmarkRunPrefs } from './lib/benchmarkPrefs';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import {
+    backendDisplay,
     boardVersionFor,
     buildLeaderboardSubmission,
     comparableBoardEntries,
@@ -40,7 +53,7 @@
     AppSnapshot,
     BenchmarkPlanAnswer,
     BenchmarkSpeedRow,
-    LeaderboardModelSpeed,
+    LeaderboardArchSpeed,
     WorkerEnvelope,
     BenchmarkRender,
     BenchmarkModelSpeedEvent,
@@ -50,8 +63,6 @@
   const LIVE_BOARD_OPT_IN_KEY = 'localsr.benchmark.live_board.v1';
   const DEFAULT_VISIBLE_LIMIT = 12;
   const PRIVACY_URL = 'https://localsr.com/privacy/';
-  const SCORE_HELP =
-    "The score says how fast this computer upscales and cleans up LocalSR's test photos. 1,000 is a fixed reference score. A score of 2,000 means twice the speed on this test. It is built from seconds per megapixel, and a test counts only when its picture matches the expected one.";
 
   interface PersistedUploadRecord {
     completedAtUnix: number;
@@ -73,7 +84,7 @@
   export let onPlan: () => Promise<BenchmarkPlanAnswer | null> = api.benchmarkPlan;
   export let onRows: () => Promise<BenchmarkSpeedRow[]> = api.benchmarkSpeedRows;
   export let onForget: () => Promise<void> = api.forgetSpeeds;
-  export let onShareSpeeds: (completedAt: number) => Promise<LeaderboardModelSpeed[]> =
+  export let onShareSpeeds: (completedAt: number) => Promise<LeaderboardArchSpeed[]> =
     api.benchmarkShareModelSpeeds;
   export let initialCommunityEntries: unknown = undefined;
   export let onRun: () => Promise<void> | void = () => {};
@@ -96,13 +107,13 @@
   $: if (running || speedRows.some((row) => row.estimate)) hasShownSpeeds = true;
   let modelSpeeds = true;
   let kandinsky = false;
-  let shareSpeeds: LeaderboardModelSpeed[] | undefined;
+  let shareSpeeds: LeaderboardArchSpeed[] | undefined;
   let shareLoading = false;
   let shareRequest = 0;
   let sharePreparedAt: number | null = null;
   let shareError = false;
   let confirmForget = false;
-  let forgetMessage = '';
+  let forgetStatus: '' | 'done' | 'error' = '';
   let rowRequest = 0;
   let lastSpeedRevision: number | undefined;
   let lastRunning = false;
@@ -110,7 +121,10 @@
   let finishedRows = new Set<string>();
   let failedRows = new Set<string>();
   let runStartCompletedAt = 0;
-  let liveAnnouncement = '';
+  let liveAnnouncementState:
+    | { kind: 'finished'; score: number | null; count: number }
+    | { kind: 'cancelled'; count: number }
+    | null = null;
   let frozenOrder: string[] = [];
   function saveTicks(): void {
     writeBenchmarkRunPrefs({ modelSpeeds, kandinsky });
@@ -143,49 +157,53 @@
       await onForget();
       await refreshRows();
       confirmForget = false;
-      forgetMessage = 'Measured speeds forgotten.';
+      forgetStatus = 'done';
     } catch {
-      forgetMessage = 'Could not forget measured speeds.';
+      forgetStatus = 'error';
     }
   }
-  function speedLabel(row: BenchmarkSpeedRow, label: string): string {
-    if (row.estimate?.source !== 'job' || label.startsWith('last measured'))
-      return label || 'not measured';
+  function speedLabel(row: BenchmarkSpeedRow, label: string, tr: Translator): string {
+    if (row.estimate?.source !== 'job' || isOldMeasurement(row.estimate))
+      return label || tr('benchmark.speeds.notMeasured');
     const seconds = row.estimate.measured_at;
-    if (!seconds) return 'in your jobs';
+    if (!seconds) return tr('benchmark.speeds.inYourJobs');
     const date = new Date(seconds * 1000);
-    if (Number.isNaN(date.getTime())) return 'in your jobs';
+    if (Number.isNaN(date.getTime())) return tr('benchmark.speeds.inYourJobs');
     const day =
       date.toDateString() === new Date().toDateString()
-        ? 'today'
-        : new Intl.DateTimeFormat('en-GB', {
-            day: 'numeric',
-            month: 'short',
-            ...(date.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}),
-          }).format(date);
-    return `in your jobs, ${day}`;
+        ? tr('benchmark.speeds.today')
+        : formatDayMonth(date, {
+            includeYear: date.getFullYear() !== new Date().getFullYear(),
+          });
+    return tr('benchmark.speeds.inYourJobsDate', { day });
   }
-  function speedRole(current: AppSnapshot, row: BenchmarkSpeedRow): string {
+  function speedRole(current: AppSnapshot, row: BenchmarkSpeedRow, tr: Translator): string {
     if (row.group === 'upscale') {
       const quick = choosePresetModel(current, 'upscale', 'quick', 'photo', {});
       const best = choosePresetModel(current, 'upscale', 'best', 'photo', {});
-      if (quick?.model_id === row.model_id) return 'Quick';
-      if (best?.model_id === row.model_id) return 'Best';
+      if (quick?.model_id === row.model_id) return tr('benchmark.role.quick');
+      if (best?.model_id === row.model_id) return tr('benchmark.role.best');
       return '';
     }
     if (row.group === 'fix') {
       const model = current.catalog.models.find((item) => item.model_id === row.model_id);
       const fix = model ? fixesOf(model)[0] : undefined;
       const labels = {
-        noise: 'Noise',
+        noise: tr('benchmark.role.noise'),
         jpeg: 'JPEG',
-        blur: 'Blur',
-        colour: 'Colour',
-        faces: 'Faces',
+        blur: tr('benchmark.role.blur'),
+        colour: tr('benchmark.role.colour'),
+        faces: tr('benchmark.role.faces'),
       };
       return fix ? labels[fix] : '';
     }
     return '';
+  }
+  /** The backend after a device name ("Apple M3 Pro · Metal"), so the CPU row and the GPU row
+   * of one chip read differently; empty when the name already says it. */
+  function deviceBackendSuffix(name: string, deviceType: string): string {
+    const backend = backendDisplay(deviceType);
+    return name.toLowerCase().includes(backend.toLowerCase()) ? '' : backend;
   }
   function rowKey(row: BenchmarkSpeedRow): string {
     return `${row.model_id}/${row.device_id}`;
@@ -229,17 +247,16 @@
       frozenOrder = [...rowGroups].sort(modelOrder).map((rows) => modelKey(rows[0]));
       finishedRows = new Set();
       failedRows = new Set();
-      liveAnnouncement = '';
-      forgetMessage = '';
+      liveAnnouncementState = null;
+      forgetStatus = '';
       runStartCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
     } else if (!running && lastRunning) {
       const result = snapshot.latest_benchmark;
       const count = finishedRows.size;
-      const countText = `${count} ${count === 1 ? 'model was' : 'models were'} timed.`;
       if ((result?.completed_at_unix ?? 0) !== runStartCompletedAt && result) {
-        const score = summarizeBenchmark(result, snapshot.capabilities)?.overallScore;
-        liveAnnouncement = `Benchmark finished.${score ? ` Score ${score.toLocaleString()}.` : ''} ${countText}`;
-      } else liveAnnouncement = `Benchmark cancelled. ${countText}`;
+        const score = summarizeBenchmark(result, snapshot.capabilities)?.overallScore ?? null;
+        liveAnnouncementState = { kind: 'finished', score, count };
+      } else liveAnnouncementState = { kind: 'cancelled', count };
     }
     lastRunning = running;
     void refreshRows();
@@ -286,17 +303,57 @@
             : 0),
       }
     : null;
-  $: totalTime = totalEstimate
-    ? timeText(totalEstimate, { form: 'line' }).text.replace(/^about /, '')
-    : '';
+  // Benchmark v4: the score needs no download, and the unscored phase that every run adds tests
+  // each kind of model so every catalog model gets a time, downloaded or not.
+  $: v4 = snapshot.engine?.features.includes('benchmark_v4') === true;
+  $: timesModels = v4 || modelSpeeds;
+  // v4: the whole last run as this computer measured it (a run from before every run timed model
+  // types gets the estimate for them added), else the plan's estimate; one figure, no range.
+  $: lastV4Run =
+    snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v4' &&
+    snapshot.latest_benchmark.total_elapsed_seconds > 0
+      ? snapshot.latest_benchmark
+      : null;
+  $: v4Seconds = plan
+    ? lastV4Run
+      ? lastV4Run.total_elapsed_seconds +
+        (lastV4Run.sweep_revision ? 0 : plan.model_speeds.estimate.seconds)
+      : plan.score.seconds + plan.model_speeds.estimate.seconds
+    : 0;
+  $: totalTime = v4
+    ? $t('benchmark.speeds.axisMinutes', {
+        minutes: fmtInt(Math.max(1, Math.round(v4Seconds / 60))),
+      })
+    : totalEstimate
+      ? (timeText(totalEstimate, { form: 'line' }, $t).bareText ??
+        timeText(totalEstimate, { form: 'line' }, $t).text)
+      : '';
+  $: sourceCounts = sortedRows.reduce(
+    (counts, row) => {
+      // As the Source column reads: measured, or an estimate from this computer's tests
+      // (model types, another model's speed, shared results); rough estimates are not counted.
+      if (!row.estimate || row.device_id === 'neural-engine') return counts;
+      if (['job', 'benchmark', 'probe'].includes(row.estimate.source)) counts.measured += 1;
+      else if (row.estimate.source !== 'catalog') counts.estimated += 1;
+      return counts;
+    },
+    { measured: 0, estimated: 0 },
+  );
   $: phases = snapshot.runtime.benchmark?.phases ?? [];
   $: phase = snapshot.runtime.benchmark?.phase ?? 'quick';
-  const phaseNames: Record<string, string> = {
-    quick: 'Quick',
-    best: 'Best',
-    cleanup: 'Clean-up',
-    model_speeds: 'Model speeds',
-  };
+  $: phaseNames = {
+    quick: $t('benchmark.role.quick'),
+    best: $t('benchmark.role.best'),
+    cleanup: $t('benchmark.phase.cleanup'),
+    model_speeds: $t('benchmark.share.field.modelSpeeds'),
+  } as Record<string, string>;
+  function phaseStateLabel(state: string, tr: Translator): string {
+    if (state === 'running') return tr('benchmark.phase.stateRunning');
+    if (state === 'done') return tr('benchmark.phase.stateDone');
+    if (state === 'waiting') return tr('benchmark.speeds.waiting');
+    if (state === 'skipped') return tr('benchmark.speeds.skipped');
+    return state;
+  }
   $: axisMax = Math.max(
     10,
     10 **
@@ -304,10 +361,10 @@
         1),
   );
   $: axisMarks = [
-    { seconds: 1, label: '1 s' },
-    { seconds: 10, label: '10 s' },
-    { seconds: 60, label: '1 min' },
-    { seconds: 600, label: '10 min' },
+    { seconds: 1, label: $t('benchmark.share.durationSeconds', { seconds: fmtInt(1) }) },
+    { seconds: 10, label: $t('benchmark.share.durationSeconds', { seconds: fmtInt(10) }) },
+    { seconds: 60, label: $t('benchmark.speeds.axisMinutes', { minutes: fmtInt(1) }) },
+    { seconds: 600, label: $t('benchmark.speeds.axisMinutes', { minutes: fmtInt(10) }) },
   ].filter((mark) => mark.seconds <= axisMax);
   function barWidth(seconds: number): number {
     return Math.max(
@@ -325,6 +382,7 @@
   // The board is on screen once one load of this session has answered.
   let boardLoaded = initialCommunityEntries !== undefined;
   let loadingBoard = false;
+  let leaderboardConfigured: boolean | null = null;
   let boardFailure: LeaderboardFailure | null = null;
   let boardLoadedAt: Date | null = initialCommunityEntries !== undefined ? new Date() : null;
   let boardUpdatedAt: Date | null = null;
@@ -337,7 +395,7 @@
   let submitFailure: LeaderboardFailure | null = null;
   let showFailureDetails = false;
   let persistedUpload: PersistedUploadRecord | null = null;
-  let copiedFeedback = '';
+  let copiedState: '' | 'summary' | 'copied' | 'failed' = '';
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let linkProblem: { where: 'dialog' | 'board'; url: string } | null = null;
   let linkCopied = false;
@@ -416,9 +474,13 @@
     // A build without an address has no board and no share button; asking sends nothing.
     void onCheckConfigured().then(
       (configured) => {
+        if (disposed) return;
+        leaderboardConfigured = configured;
         if (!configured) boardFailure = { code: 'not_configured' };
       },
-      () => {},
+      () => {
+        if (!disposed) leaderboardConfigured = true;
+      },
     );
     // Only a board that was asked for once before loads by itself; nothing else is fetched.
     try {
@@ -439,7 +501,13 @@
     boardLoaded = true;
   }
 
+  let lastCompletedAt = 0;
   $: currentCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+  $: if (currentCompletedAt !== lastCompletedAt) {
+    lastCompletedAt = currentCompletedAt;
+    submitResult = null;
+    submitFailure = null;
+  }
   $: isCurrentRunShared = Boolean(
     submitResult?.status === 'uploaded' ||
     (persistedUpload &&
@@ -462,17 +530,17 @@
     submitResult?.leaderboard_url || persistedUpload?.leaderboardUrl || boardLeaderboardUrl;
 
   $: hardware = extractHardwareCombo(snapshot.capabilities, snapshot.latest_benchmark);
-  $: summary = summarizeBenchmark(snapshot.latest_benchmark, snapshot.capabilities);
+  $: summary = summarizeBenchmark(snapshot.latest_benchmark, snapshot.capabilities, $t);
   $: legacyBenchmarkVersion =
     snapshot.latest_benchmark && !summary
-      ? snapshot.latest_benchmark.workload_version || 'previous format'
+      ? snapshot.latest_benchmark.workload_version || $t('benchmark.legacy.previousFormat')
       : '';
   $: suiteLabel =
     summary?.suiteTier === 'standard'
-      ? 'Standard suite'
+      ? $t('benchmark.suite.standard')
       : summary?.suiteTier === 'quick'
-        ? 'Quick suite'
-        : 'CPU suite';
+        ? $t('benchmark.suite.quick')
+        : $t('benchmark.suite.cpu');
   $: appVersion = snapshot.app_version || '0.7.0';
   $: submission = summary
     ? buildLeaderboardSubmission(
@@ -484,7 +552,7 @@
     : null;
   // The text that is sent and the text under "Show the exact data" are this one string.
   $: submissionJson = submission ? JSON.stringify(submission, null, 2) : '';
-  $: shareLines = submission ? submissionLines(submission, communityEntries) : [];
+  $: shareLines = submission ? submissionLines(submission, communityEntries, $t) : [];
   $: if (
     showUploadPrompt &&
     !shareLoading &&
@@ -495,20 +563,25 @@
     shareSpeeds = undefined;
     sharePreparedAt = null;
   }
-  $: placement = computePlacement(summary, activeBucket, {
-    communityEntries,
-    osFilter,
-    isShared: isCurrentRunShared,
-    serverRank: activeServerRank,
-    serverTotal: activeServerTotal,
-  });
+  $: placement = computePlacement(
+    summary,
+    activeBucket,
+    {
+      communityEntries,
+      osFilter,
+      isShared: isCurrentRunShared,
+      serverRank: activeServerRank,
+      serverTotal: activeServerTotal,
+    },
+    $t,
+  );
   $: boardVersion = boardVersionFor(summary, communityEntries);
   $: comparableEntries = comparableBoardEntries(communityEntries, boardVersion);
   $: totalCommunityRuns = comparableEntries.reduce(
     (sum, entry) => sum + Math.max(1, entry.runs ?? 1),
     0,
   );
-  $: windowed = windowLeaderboardEntries(placement.entries, searchQuery, visibleLimit);
+  $: windowed = windowLeaderboardEntries(placement.entries, searchQuery, visibleLimit, $t);
   $: maxAccelScore = Math.max(1, ...(summary?.accelerators.map((a) => a.score ?? 0) ?? [1]));
   $: maxLeaderboardScore = placement.entries.reduce(
     (most, entry) => Math.max(most, entryScore(entry)),
@@ -516,9 +589,9 @@
   );
   $: progressPercent = Math.max(0, Math.min(100, Math.round(snapshot.runtime.progress ?? 0)));
   $: stageLabel =
-    snapshot.runtime.status_detail ||
-    snapshot.runtime.status_title ||
-    'Preparing benchmark workloads…';
+    benchmarkRuntimeDetail(snapshot.runtime, $t) ||
+    translateRuntimeTitle(snapshot.runtime.status_title, $t) ||
+    $t('benchmark.running.preparing');
 
   // Reset pagination when switching category, system filter or search text.
   $: {
@@ -533,29 +606,31 @@
   $: trackBenchmarkRun(running, currentCompletedAt);
   $: if (
     !running &&
+    leaderboardConfigured !== null &&
     $finishedBenchmarkRun !== null &&
     $finishedBenchmarkRun === currentCompletedAt &&
     !wasBenchmarkAsked(currentCompletedAt)
   ) {
     markBenchmarkAsked(currentCompletedAt);
-    if (summary?.overallScore && summary.uploadEligible && !isCurrentRunShared) openShareDialog();
+    if (leaderboardConfigured && canShare && summary?.uploadEligible && !isCurrentRunShared)
+      openShareDialog();
   }
 
-  function flashCopied(label: string): void {
-    copiedFeedback = label;
+  function flashCopied(kind: 'summary' | 'copied' | 'failed'): void {
+    copiedState = kind;
     clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => {
-      copiedFeedback = '';
+      copiedState = '';
     }, 2000);
   }
 
   async function copySummary(): Promise<void> {
     if (!summary) return;
     try {
-      await navigator.clipboard.writeText(formatPlainBenchmarkSummary(summary, appVersion));
-      flashCopied('Summary copied');
+      await navigator.clipboard.writeText(formatPlainBenchmarkSummary(summary, appVersion, $t));
+      flashCopied('summary');
     } catch {
-      flashCopied('Copy failed');
+      flashCopied('failed');
     }
   }
 
@@ -563,9 +638,9 @@
     if (!submissionJson) return;
     try {
       await navigator.clipboard.writeText(submissionJson);
-      flashCopied('Copied');
+      flashCopied('copied');
     } catch {
-      flashCopied('Copy failed');
+      flashCopied('failed');
     }
   }
 
@@ -730,30 +805,113 @@
     return entry.overall;
   }
 
-  function formatPeerComparison(deltaPercent: number, runs: number): string {
-    const noun = runs === 1 ? 'other result' : 'other results';
+  function formatPeerComparison(deltaPercent: number, runs: number, tr: Translator): string {
+    const formatted = fmtNumber(runs);
     if (Math.abs(deltaPercent) <= 3) {
-      return `Same as ${runs} ${noun} for this hardware`;
+      return tr('benchmark.peer.same', { count: runs, formatted });
     }
-    const sign = deltaPercent > 0 ? '+' : '';
-    return `${sign}${deltaPercent}% against ${runs} ${noun} for this hardware`;
+    const delta = `${deltaPercent > 0 ? '+' : ''}${fmtInt(deltaPercent)}`;
+    return tr('benchmark.peer.delta', { delta, count: runs, formatted });
   }
 
-  function when(date: Date): string {
-    const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  function when(date: Date, tr: Translator, loc?: string): string {
+    const time = formatTime(date, { hour: 'numeric', minute: '2-digit' }, loc);
     return date.toDateString() === new Date().toDateString()
-      ? `today ${time}`
-      : `${date.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`;
+      ? tr('benchmark.leaderboard.updatedToday', { time })
+      : tr('benchmark.leaderboard.updatedDate', {
+          date: formatDate(date, { day: 'numeric', month: 'short' }, loc),
+          time,
+        });
   }
 
-  $: boardStats =
-    comparableEntries.length > 0
-      ? `${totalCommunityRuns.toLocaleString()} ${totalCommunityRuns === 1 ? 'result' : 'results'} from ${comparableEntries.length.toLocaleString()} ${comparableEntries.length === 1 ? 'computer' : 'computers'}${boardUpdatedAt ? ` · updated ${when(boardUpdatedAt)}` : ''}`
-      : '';
-  $: boardFailureText = boardFailure ? fetchFailureText(boardFailure.code) : '';
+  function formatVersionLabel(version: string, tr: Translator): string {
+    return version.startsWith('localsr-benchmark-')
+      ? tr('benchmark.versionLabel', { version: version.slice('localsr-benchmark-'.length) })
+      : version;
+  }
+
+  function remainingLabel(seconds: number, tr: Translator): string {
+    const raw = formatRoughDuration(seconds);
+    return raw.startsWith('≈ ')
+      ? tr('benchmark.running.remainingAbout', { time: raw.slice(2) })
+      : tr('benchmark.running.remaining', { time: raw });
+  }
+
+  $: fmtNumber = (value: number) => {
+    void $activeLocale;
+    return formatNumber(value);
+  };
+  $: fmtInt = (value: number) => {
+    void $activeLocale;
+    return formatNumber(value, { useGrouping: false });
+  };
+  $: fmtFixed = (value: number, digits: number) => {
+    void $activeLocale;
+    return formatNumber(value, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+      useGrouping: false,
+    });
+  };
+  $: fmtBytes = (bytes: number) => {
+    void $activeLocale;
+    return formatBytes(bytes);
+  };
+  $: scoreHelp = $t('benchmark.scoreHelp', { ref: fmtNumber(1000), double: fmtNumber(2000) });
+  $: forgetMessage =
+    forgetStatus === 'done'
+      ? $t('benchmark.speeds.forgotten')
+      : forgetStatus === 'error'
+        ? $t('benchmark.speeds.forgetFailed')
+        : '';
+  $: copiedFeedback =
+    copiedState === 'summary'
+      ? $t('benchmark.feedback.summaryCopied')
+      : copiedState === 'copied'
+        ? $t('benchmark.feedback.copied')
+        : copiedState === 'failed'
+          ? $t('benchmark.feedback.copyFailed')
+          : '';
+  $: liveAnnouncement = (() => {
+    if (!liveAnnouncementState) return '';
+    const timed = $t('benchmark.announcement.modelsTimed', {
+      count: liveAnnouncementState.count,
+      formatted: fmtInt(liveAnnouncementState.count),
+    });
+    if (liveAnnouncementState.kind === 'cancelled') {
+      return $t('benchmark.announcement.cancelled', { timed });
+    }
+    return liveAnnouncementState.score
+      ? $t('benchmark.announcement.finishedWithScore', {
+          score: fmtNumber(liveAnnouncementState.score),
+          timed,
+        })
+      : $t('benchmark.announcement.finished', { timed });
+  })();
+
+  $: boardStats = (() => {
+    if (comparableEntries.length === 0) return '';
+    const results = $t('benchmark.leaderboard.resultCount', {
+      count: totalCommunityRuns,
+      formatted: fmtNumber(totalCommunityRuns),
+    });
+    const computers = $t('benchmark.leaderboard.computerCount', {
+      count: comparableEntries.length,
+      formatted: fmtNumber(comparableEntries.length),
+    });
+    return boardUpdatedAt
+      ? $t('benchmark.leaderboard.statsUpdated', {
+          results,
+          computers,
+          when: when(boardUpdatedAt, $t),
+        })
+      : $t('benchmark.leaderboard.stats', { results, computers });
+  })();
+  $: boardFailureText = boardFailure ? fetchFailureText(boardFailure.code, $t) : '';
   $: noLeaderboard = boardFailure?.code === 'not_configured';
   $: canShare = Boolean(summary?.overallScore) && !noLeaderboard;
-  $: categoryLabel = activeBucket === 'overall' ? 'Overall' : activeBucket.toUpperCase();
+  $: categoryLabel =
+    activeBucket === 'overall' ? $t('benchmark.bucket.overall') : activeBucket.toUpperCase();
 </script>
 
 <div class="benchmark-panel">
@@ -761,18 +919,18 @@
     <div class="benchmark-hw-top">
       <div>
         <div class="setting-label">
-          This computer<HelpTip
-            label="This computer"
-            text="Results stay on this computer unless you share them."
+          {$t('benchmark.thisComputer')}<HelpTip
+            label={$t('benchmark.thisComputer')}
+            text={$t('benchmark.thisComputerTip')}
           />
         </div>
         <p class="setting-desc benchmark-hw-combo">{hardware.display}</p>
       </div>
       <div class="benchmark-hw-actions">
         {#if running}
-          <button type="button" class="button danger compact" on:click={() => void onCancel()}
-            >Cancel</button
-          >
+          <button type="button" class="button danger compact" on:click={() => void onCancel()}>
+            {$t('statusBar.action.cancel')}
+          </button>
         {:else}
           <button
             type="button"
@@ -780,17 +938,24 @@
             disabled={busy || Boolean(blockReason)}
             title={blockReason ||
               (downloadView?.missing.length
-                ? `Downloads ${downloadView.missing.map((model) => model.name).join(', ')} for the test.`
+                ? $t('benchmark.download.downloadsForTest', {
+                    models: downloadView.missing.map((model) => model.name).join(', '),
+                  })
                 : undefined)}
             on:click={() => void onRun()}
-            >{error && downloadView?.missing.length
-              ? 'Try again'
-              : downloadView?.missing.length
-                ? `Download ${formatBytes(downloadView.missing.reduce((sum, model) => sum + model.size_bytes, 0))}, then run`
-                : summary
-                  ? 'Run again'
-                  : 'Run benchmark'}</button
           >
+            {error && downloadView?.missing.length
+              ? $t('common.tryAgain')
+              : downloadView?.missing.length
+                ? $t('benchmark.download.downloadThenRun', {
+                    size: fmtBytes(
+                      downloadView.missing.reduce((sum, model) => sum + model.size_bytes, 0),
+                    ),
+                  })
+                : summary
+                  ? $t('benchmark.action.runAgain')
+                  : $t('benchmark.action.run')}
+          </button>
         {/if}
       </div>
     </div>
@@ -799,66 +964,85 @@
         type="button"
         class="link-button"
         disabled={busy || Boolean(blockReason)}
-        title={`Runs the short test with ${downloadView.installed.map((model) => model.name).join(', ')}.`}
-        on:click={downloadView.onShortRun}>Run with what is installed</button
+        title={$t('benchmark.download.shortRunTitle', {
+          models: downloadView.installed.map((model) => model.name).join(', '),
+        })}
+        on:click={downloadView.onShortRun}
       >
+        {$t('benchmark.download.runInstalled')}
+      </button>
     {/if}
     {#if downloadView?.downloading}
       <p role="status">
-        Downloading {downloadView.missing.find(
-          (model) => model.model_id === downloadView?.downloading,
-        )?.name ?? downloadView.downloading}… {Math.round(downloadView.progress)}%
+        {$t('benchmark.download.downloading', {
+          name:
+            downloadView.missing.find((model) => model.model_id === downloadView?.downloading)
+              ?.name ?? downloadView.downloading,
+          percent: fmtInt(Math.round(downloadView.progress)),
+        })}
       </p>
-      <button type="button" class="button compact" on:click={downloadView.onCancelDownload}
-        >Cancel download</button
-      >
+      <button type="button" class="button compact" on:click={downloadView.onCancelDownload}>
+        {$t('statusBar.action.cancelDownload', { count: 1 })}
+      </button>
     {/if}
-    {#if plan}
+    {#if plan && v4}
       <p class="setting-desc benchmark-hw-note">
-        Takes about {totalTime}. Keep other apps quiet while it runs.
+        {$t('benchmark.plan.takesAbout', { time: totalTime })}<HelpTip
+          label={$t('benchmark.share.field.modelSpeeds')}
+          text={$t('benchmark.plan.estimateAllTip')}
+        />
+      </p>
+    {:else if plan}
+      <p class="setting-desc benchmark-hw-note">
+        {$t('benchmark.plan.takesAbout', { time: totalTime })}
       </p>
       <div class="benchmark-tick">
-        <label
-          ><input
+        <label>
+          <input
             type="checkbox"
             bind:checked={modelSpeeds}
             aria-describedby="model-speeds-time"
             disabled={running || plan.model_speeds.models === 0 || noOtherModels}
             title={plan.model_speeds.models === 0 || noOtherModels
-              ? 'No other models are downloaded.'
+              ? $t('benchmark.plan.noOtherModels')
               : undefined}
             on:change={saveTicks}
-          /> Time each installed model</label
-        >
-        <span id="model-speeds-time"
-          >{plan.model_speeds.models} models, about {formatRoughDuration(
-            plan.model_speeds.estimate.seconds,
-          ).replace(/^≈ /, '')}</span
-        >
+          />
+          {$t('benchmark.plan.timeEachModel')}
+        </label>
+        <span id="model-speeds-time">
+          {$t('benchmark.plan.modelSpeedsEstimate', {
+            count: plan.model_speeds.models,
+            formatted: fmtInt(plan.model_speeds.models),
+            time: formatRoughDuration(plan.model_speeds.estimate.seconds).replace(/^≈ /, ''),
+          })}
+        </span>
         <HelpTip
-          label="Time each installed model"
-          text="Also measures how long each of your downloaded models takes, so LocalSR can tell you before you start. This does not change the score."
+          label={$t('benchmark.plan.timeEachModel')}
+          text={$t('benchmark.plan.timeEachModelTip')}
         />
       </div>
       {#if modelSpeeds && plan.kandinsky?.installed}<div class="benchmark-tick">
-          <label
-            ><input
+          <label>
+            <input
               type="checkbox"
               bind:checked={kandinsky}
               aria-describedby="kandinsky-time"
               disabled={running}
               on:change={saveTicks}
-            /> Include Kandinsky</label
-          >
-          <span id="kandinsky-time"
-            >about {formatRoughDuration(plan.kandinsky.estimate.seconds).replace(/^≈ /, '')} more</span
-          >
+            />
+            {$t('benchmark.plan.includeKandinsky')}
+          </label>
+          <span id="kandinsky-time">
+            {$t('benchmark.plan.kandinskyMore', {
+              time: formatRoughDuration(plan.kandinsky.estimate.seconds).replace(/^≈ /, ''),
+            })}
+          </span>
         </div>{/if}
     {/if}
     {#if legacyBenchmarkVersion && !running && !error}
       <p class="benchmark-upload-notice" role="status">
-        Saved benchmark is from an earlier format ({legacyBenchmarkVersion}). Run benchmark to
-        measure CPU, GPU, and NPU scores.
+        {$t('benchmark.legacy.notice', { version: legacyBenchmarkVersion })}
       </p>
     {/if}
     {#if blockReason && !running}
@@ -880,17 +1064,28 @@
   {#if running}
     <div class="setting-block benchmark-live-card">
       <div class="benchmark-live-head">
-        <span class="setting-label"
-          >Running · {phaseNames[phase]}{phase === 'model_speeds' &&
-          snapshot.runtime.benchmark?.model_total
-            ? ` · ${snapshot.runtime.benchmark.model_index ?? 0} of ${snapshot.runtime.benchmark.model_total}`
-            : ` · ${progressPercent} %`}</span
-        >
+        <span class="setting-label">
+          {v4 && phase === 'model_speeds' && snapshot.runtime.benchmark?.model_total
+            ? $t('benchmark.running.testingTypes', {
+                index: fmtInt(snapshot.runtime.benchmark.model_index ?? 0),
+                total: fmtInt(snapshot.runtime.benchmark.model_total),
+              })
+            : phase === 'model_speeds' && snapshot.runtime.benchmark?.model_total
+              ? $t('benchmark.running.headingModels', {
+                  phase: phaseNames[phase],
+                  index: fmtInt(snapshot.runtime.benchmark.model_index ?? 0),
+                  total: fmtInt(snapshot.runtime.benchmark.model_total),
+                })
+              : $t('benchmark.running.headingPercent', {
+                  phase: phaseNames[phase],
+                  percent: fmtInt(progressPercent),
+                })}
+        </span>
       </div>
       <div
         class="benchmark-progress-track"
         role="progressbar"
-        aria-label="Benchmark progress"
+        aria-label={$t('benchmark.running.progressAria')}
         aria-valuemin="0"
         aria-valuemax="100"
         aria-valuenow={progressPercent}
@@ -898,13 +1093,23 @@
         <div class="benchmark-progress-fill" style={`width:${progressPercent}%`}></div>
       </div>
       <p class="setting-desc" role="status" aria-live="polite">
-        {phases.map((item) => `${phaseNames[item.id]} ${item.state}`).join(' · ')}
+        {phases
+          .map((item) =>
+            $t('benchmark.running.phaseState', {
+              phase: phaseNames[item.id],
+              state: phaseStateLabel(item.state, $t),
+            }),
+          )
+          .join(' · ')}
       </p>
       <BenchmarkStudio {tileMessage} {renders} {running} />
       <p class="setting-desc">
-        {stageLabel}{snapshot.runtime.estimated_remaining_seconds > 0
-          ? ` · ${formatRoughDuration(snapshot.runtime.estimated_remaining_seconds).replace(/^≈ /, 'About ')} left`
-          : ''}
+        {snapshot.runtime.estimated_remaining_seconds > 0
+          ? $t('benchmark.running.stageWithRemaining', {
+              stage: stageLabel,
+              remaining: remainingLabel(snapshot.runtime.estimated_remaining_seconds, $t),
+            })
+          : stageLabel}
       </p>
     </div>
   {/if}
@@ -913,15 +1118,22 @@
     <div class="setting-block benchmark-hero-card">
       <div class="benchmark-hero-top">
         <div class="benchmark-hero-score-wrap">
-          <div class="benchmark-hero-score">{summary.overallScore?.toLocaleString() ?? '—'}</div>
+          <div class="benchmark-hero-score">
+            {summary.overallScore !== null && summary.overallScore !== undefined
+              ? fmtNumber(summary.overallScore)
+              : '—'}
+          </div>
           <div class="benchmark-hero-meta">
-            <span class="benchmark-hero-caption"
-              >Overall score<HelpTip label="Overall score" text={SCORE_HELP} /></span
-            >
+            <span class="benchmark-hero-caption">
+              {$t('benchmark.hero.overallScore')}<HelpTip
+                label={$t('benchmark.hero.overallScore')}
+                text={scoreHelp}
+              />
+            </span>
             <span class="benchmark-pill" class:warn={!summary.stable}>
               {summary.stable
-                ? `Stable, ${summary.maxCvPercent.toFixed(1)}% CV`
-                : `High variance, ${summary.maxCvPercent.toFixed(1)}% CV`}
+                ? $t('benchmark.hero.stableCv', { cv: fmtFixed(summary.maxCvPercent, 1) })
+                : $t('benchmark.hero.highVarianceCv', { cv: fmtFixed(summary.maxCvPercent, 1) })}
             </span>
             <span class="benchmark-pill muted">{suiteLabel}</span>
             {#if placement.peerComparison}
@@ -929,6 +1141,7 @@
                 {formatPeerComparison(
                   placement.peerComparison.deltaPercent,
                   placement.peerComparison.runs,
+                  $t,
                 )}
               </span>
             {/if}
@@ -942,8 +1155,8 @@
         {/if}
       </div>
 
-      {#if snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v3.1' && !snapshot.latest_benchmark.model_speeds?.length}
-        <p class="setting-desc">Model speeds were not measured in this run.</p>
+      {#if (snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v3.1' || snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v4') && !snapshot.latest_benchmark.model_speeds?.length}
+        <p class="setting-desc">{$t('benchmark.hero.modelSpeedsNotMeasured')}</p>
       {/if}
       <div class="benchmark-accel-grid">
         {#each summary.accelerators as accel (accel.bucket)}
@@ -951,14 +1164,14 @@
             <div class="benchmark-accel-head">
               <span class="benchmark-accel-tag">{accel.label}</span>
               {#if accel.verified}
-                <span class="benchmark-verified">Verified</span>
+                <span class="benchmark-verified">{$t('benchmark.hero.verified')}</span>
               {/if}
             </div>
             <div class="benchmark-accel-score">
-              {accel.score !== null ? accel.score.toLocaleString() : '—'}
+              {accel.score !== null ? fmtNumber(accel.score) : '—'}
             </div>
             <div class="benchmark-accel-name" title={accel.deviceName || accel.statusNote}>
-              {accel.deviceName || accel.statusNote || 'Not present'}
+              {accel.deviceName || accel.statusNote || $t('benchmark.accel.notPresent')}
             </div>
             <div class="benchmark-accel-bar">
               <div
@@ -972,21 +1185,23 @@
 
       <div class="benchmark-actions-bar">
         <div class="benchmark-actions-left">
-          <button type="button" class="button compact" on:click={() => void copySummary()}
-            >Copy summary</button
-          >
-          <button type="button" class="button compact" on:click={() => void onExport()}
-            >Export JSON…</button
-          >
+          <button type="button" class="button compact" on:click={() => void copySummary()}>
+            {$t('benchmark.action.copySummary')}
+          </button>
+          <button type="button" class="button compact" on:click={() => void onExport()}>
+            {$t('benchmark.action.exportJson')}
+          </button>
           {#if copiedFeedback}<span class="benchmark-copied">{copiedFeedback}</span>{/if}
         </div>
         {#if isCurrentRunShared}
           <div class="benchmark-actions-right">
-            <button type="button" class="button compact" disabled>Shared</button>
+            <button type="button" class="button compact" disabled>
+              {$t('benchmark.action.shared')}
+            </button>
             {#if activeLeaderboardUrl}
-              <button type="button" class="link-button" on:click={() => void openBoardPage()}
-                >Open the full board</button
-              >
+              <button type="button" class="link-button" on:click={() => void openBoardPage()}>
+                {$t('benchmark.action.openFullBoard')}
+              </button>
             {/if}
           </div>
         {:else if canShare}
@@ -995,26 +1210,33 @@
             class="button compact"
             disabled={!summary.uploadEligible}
             title={summary.uploadEligible ? undefined : summary.ineligibleReason}
-            on:click={openShareDialog}>Share this result…</button
+            on:click={openShareDialog}
           >
+            {$t('benchmark.action.shareResult')}
+          </button>
         {/if}
       </div>
       {#if downloadView?.added.length && !showUploadPrompt}
         <p class="benchmark-upload-notice">
-          Downloaded for this test: {downloadView.added.map((model) => model.name).join(', ')} ({formatBytes(
-            downloadView.added.reduce((sum, model) => sum + model.size_bytes, 0),
-          )}).
+          {$t('benchmark.download.downloadedForTest', {
+            models: downloadView.added.map((model) => model.name).join(', '),
+            size: fmtBytes(downloadView.added.reduce((sum, model) => sum + model.size_bytes, 0)),
+          })}
           <button
             type="button"
             class="link-button"
             disabled={downloadView.removalBusy}
             title={downloadView.removalBusy
-              ? 'Finish or cancel the current work first.'
-              : 'Quick and Best use these models. If you remove them, LocalSR downloads them again when you upscale.'}
-            on:click={downloadView.onRemove}>Remove them</button
+              ? $t('benchmark.download.removalBusyTitle')
+              : $t('benchmark.download.removeTitle')}
+            on:click={downloadView.onRemove}
           >
+            {$t('benchmark.download.removeThem')}
+          </button>
           ·
-          <button type="button" class="link-button" on:click={downloadView.onKeep}>Keep</button>
+          <button type="button" class="link-button" on:click={downloadView.onKeep}>
+            {$t('benchmark.action.keep')}
+          </button>
         </p>
       {/if}
       {#if downloadView?.removalMessage}<p role="status">{downloadView.removalMessage}</p>{/if}
@@ -1029,54 +1251,86 @@
   {#if speedRows.length && hasShownSpeeds}
     <div class="setting-block benchmark-speed-card">
       <div class="benchmark-live-head">
-        <span class="setting-label"
-          >How long models take on this computer<HelpTip
-            label="Model speed table"
-            text="The time each downloaded model needs for the job named above its group. The bars use a scale where each mark is ten times the one before, so fast and slow models fit in one picture."
-          /></span
-        ><span class="setting-desc">shorter is faster</span>
+        <span class="setting-label">
+          {$t('benchmark.speeds.heading')}<HelpTip
+            label={$t('benchmark.speeds.tableLabel')}
+            text={$t('benchmark.speeds.tableTip')}
+          />
+        </span><span class="setting-desc">
+          {v4 && !running && summary && sourceCounts.measured + sourceCounts.estimated > 0
+            ? `${$t('benchmark.speeds.sourceCounts', {
+                measured: fmtInt(sourceCounts.measured),
+                estimated: fmtInt(sourceCounts.estimated),
+              })} · `
+            : ''}{$t('benchmark.speeds.shorterIsFaster')}
+        </span>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex: the scrollable table region must be keyboard reachable -->
-      <div class="benchmark-table-wrap" role="region" aria-label="Model speeds" tabindex="0">
+      <div
+        class="benchmark-table-wrap"
+        role="region"
+        aria-label={$t('benchmark.share.field.modelSpeeds')}
+        tabindex="0"
+      >
         <table class="benchmark-table speed-table">
-          <caption>How long models take on this computer</caption><thead
-            ><tr
-              ><th>Model</th><th>Role</th><th aria-hidden="true"
-                ><div class="speed-axis">
-                  {#each axisMarks as mark}<span
-                      style={`left:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
-                      >{mark.label}</span
-                    >{/each}
-                </div></th
-              ><th>Time</th><th>Device</th><th>Measured</th></tr
-            ></thead
-          >
-          {#each ['upscale', 'fix', 'redraw'] as group}
-            {#if sortedRows.some((row) => row.group === group)}<tbody
-                ><tr
-                  ><th scope="rowgroup" colspan="6"
-                    >{group === 'upscale'
-                      ? 'Upscale · for a 1 MP photo'
-                      : group === 'fix'
-                        ? 'Fix · for a 12 MP photo'
-                        : 'Redraw · for a 1 MP photo'}</th
-                  ></tr
+          <caption>{$t('benchmark.speeds.heading')}</caption><thead>
+            <tr>
+              <th>{$t('benchmark.task.defaultModel')}</th><th>
+                {$t('benchmark.speeds.colRole')}
+              </th><th class="speed-chart" aria-hidden="true">
+                <div
+                  class="speed-axis"
+                  class:staggered={axisMarks.length > 3}
+                  style:min-width={`${Math.log10(axisMax) * (axisMarks.length > 3 ? 2.5 : 4.5)}em`}
                 >
+                  {#each axisMarks as mark}<span
+                      style={`--axis-position:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
+                    >
+                      {mark.label}
+                    </span>{/each}
+                </div>
+              </th><th>{$t('benchmark.speeds.colTime')}</th><th>
+                {$t('benchmark.col.device')}
+              </th><th>{$t('benchmark.speeds.colMeasured')}</th>
+            </tr>
+          </thead>
+          {#each ['upscale', 'fix', 'redraw'] as group}
+            {#if sortedRows.some((row) => row.group === group)}<tbody>
+                <tr>
+                  <th scope="rowgroup" colspan="6">
+                    {group === 'upscale'
+                      ? $t('benchmark.speeds.groupUpscale')
+                      : group === 'fix'
+                        ? $t('benchmark.speeds.groupFix')
+                        : $t('benchmark.speeds.groupRedraw')}
+                  </th>
+                </tr>
                 {#each sortedRows.filter((row) => row.group === group) as row (rowKey(row))}
-                  {@const cell = timeText(row.estimate, {
-                    form: 'cell',
-                    deviceName: row.device_name,
-                  })}
+                  {@const cell = timeText(
+                    row.estimate,
+                    {
+                      form: 'cell',
+                      deviceName: row.device_name,
+                    },
+                    $t,
+                  )}
                   {@const skipped =
                     row.state === 'skipped' || (running && row.group === 'redraw' && !kandinsky)}
-                  <tr
-                    ><th scope="row" class:subrow={row.device_id === 'neural-engine'}
-                      >{#if row.device_id === 'neural-engine' && sortedRows.some((other) => other.model_id === row.model_id && other.device_id !== 'neural-engine')}<span
-                          class="speed-hidden">{row.name}</span
-                        >{:else}{row.name}{/if}</th
-                    ><td>{row.device_id === 'neural-engine' ? '' : speedRole(snapshot, row)}</td><td
-                      aria-hidden="true"
-                      ><div class="speed-track">
+                  <tr>
+                    <th scope="row" class:subrow={row.device_id === 'neural-engine'}>
+                      {#if row.device_id === 'neural-engine' && sortedRows.some((other) => other.model_id === row.model_id && other.device_id !== 'neural-engine')}<span
+                          class="speed-hidden"
+                        >
+                          {row.name}
+                        </span>{:else}{row.name}{#if row.installed === false}<span
+                            class="speed-not-downloaded"
+                          >
+                            {$t('benchmark.speeds.notDownloaded')}
+                          </span>{/if}{/if}
+                    </th><td>
+                      {row.device_id === 'neural-engine' ? '' : speedRole(snapshot, row, $t)}
+                    </td><td aria-hidden="true">
+                      <div class="speed-track">
                         {#each axisMarks as mark}<span
                             class="speed-axis-line"
                             style={`left:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
@@ -1087,92 +1341,111 @@
                             )}
                             style={`width:${barWidth(row.estimate.seconds)}%`}
                           ></div>{/if}
-                      </div></td
-                    ><td
-                      >{row.state === 'running'
-                        ? 'measuring…'
+                      </div>
+                    </td><td class="speed-time">
+                      {row.state === 'running'
+                        ? $t('benchmark.speeds.measuring')
                         : row.state === 'skipped' ||
                             row.state === 'rejected' ||
                             failedRows.has(rowKey(row))
                           ? '—'
                           : running &&
-                              modelSpeeds &&
+                              timesModels &&
                               row.state !== 'measured' &&
                               !finishedRows.has(rowKey(row)) &&
                               !failedRows.has(rowKey(row))
-                            ? 'waiting'
+                            ? $t('benchmark.speeds.waiting')
                             : row.estimate
                               ? cell.text
-                              : 'No time yet'}</td
-                    ><td>{row.device_name}</td><td
-                      >{failedRows.has(rowKey(row)) || row.state === 'rejected'
-                        ? `could not run on ${row.device_name}`
+                              : $t('benchmark.speeds.noTimeYet')}
+                    </td><td>{row.device_name}</td><td
+                      title={row.estimate ? cell.title : undefined}
+                    >
+                      {failedRows.has(rowKey(row)) || row.state === 'rejected'
+                        ? $t('benchmark.speeds.couldNotRun', { device: row.device_name })
                         : skipped
-                          ? 'skipped'
+                          ? $t('benchmark.speeds.skipped')
                           : row.estimate
-                            ? speedLabel(row, cell.label)
-                            : 'not measured'}</td
-                    ></tr
-                  >
-                {/each}</tbody
-              >{/if}
+                            ? speedLabel(row, cell.label, $t)
+                            : $t('benchmark.speeds.notMeasured')}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>{/if}
           {/each}
         </table>
       </div>
       {#if confirmForget}<p>
-          Forget all measured speeds on this computer? <button
+          {$t('benchmark.speeds.forgetConfirm')}
+          <button
             class="button compact"
             disabled={running || snapshot.runtime.speed_probe?.state === 'running'}
-            on:click={() => void forgetMeasured()}>Forget</button
-          > <button class="link-button" on:click={() => (confirmForget = false)}>Keep</button>
+            on:click={() => void forgetMeasured()}
+          >
+            {$t('benchmark.speeds.forgetButton')}
+          </button>
+          <button class="link-button" on:click={() => (confirmForget = false)}>
+            {$t('benchmark.action.keep')}
+          </button>
         </p>{:else}<button
           class="link-button"
           disabled={running || snapshot.runtime.speed_probe?.state === 'running'}
           on:click={() => {
             confirmForget = true;
-            forgetMessage = '';
-          }}>Forget measured speeds…</button
-        >{/if}
+            forgetStatus = '';
+          }}
+        >
+          {$t('benchmark.speeds.forgetTrigger')}
+        </button>{/if}
     </div>
   {/if}
   {#if forgetMessage}<p role="status">{forgetMessage}</p>{/if}
 
   {#if summary && !running}
     <div class="setting-block benchmark-tasks-card">
-      <div class="setting-label" id="benchmark-tasks-heading">Task breakdown</div>
+      <div class="setting-label" id="benchmark-tasks-heading">{$t('benchmark.tasks.heading')}</div>
       <p class="setting-desc">
-        Each workload is timed in seconds per input megapixel and scored on the same speed scale as
-        the overall score.
+        {$t('benchmark.tasks.desc')}
       </p>
       <div class="benchmark-table-wrap" role="region" aria-labelledby="benchmark-tasks-heading">
         <table class="benchmark-table">
           <thead>
             <tr>
-              <th>Workload</th>
-              <th>Device</th>
-              <th class="num">Time / MP</th>
-              <th class="num">Score</th>
-              <th class="num">Accuracy</th>
+              <th>{$t('benchmark.tasks.colWorkload')}</th>
+              <th>{$t('benchmark.col.device')}</th>
+              <th class="num">{$t('benchmark.tasks.colTimePerMp')}</th>
+              <th class="num">{$t('benchmark.tasks.colScore')}</th>
+              <th class="num">{$t('benchmark.tasks.colAccuracy')}</th>
             </tr>
           </thead>
           <tbody>
             {#each summary.tasks as task (task.id)}
               <tr class:unverified={!task.verified}>
                 <td>{task.label}</td>
-                <td>{task.deviceName}</td>
+                <td>
+                  {task.deviceName}{#if deviceBackendSuffix(task.deviceName, task.deviceType)}<span
+                      class="device-backend"
+                    >
+                      {` · ${deviceBackendSuffix(task.deviceName, task.deviceType)}`}
+                    </span>{/if}
+                </td>
                 <td class="num">
-                  {task.secondsPerInputMp ? `${task.secondsPerInputMp.toFixed(2)} s` : '—'}
+                  {task.secondsPerInputMp
+                    ? $t('benchmark.share.durationSeconds', {
+                        seconds: fmtFixed(task.secondsPerInputMp, 2),
+                      })
+                    : '—'}
                 </td>
                 <td class="num strong">
-                  {task.score !== null ? task.score.toLocaleString() : '—'}
+                  {task.score !== null ? fmtNumber(task.score) : '—'}
                 </td>
                 <td class="num">
                   {#if !task.verified}
                     <span class="benchmark-warn-text">{task.status}</span>
                   {:else if task.psnrDb !== null}
-                    {task.psnrDb.toFixed(1)} dB
+                    {$t('benchmark.plainSummary.psnr', { db: fmtFixed(task.psnrDb, 1) })}
                   {:else}
-                    Reference
+                    {$t('benchmark.tasks.reference')}
                   {/if}
                 </td>
               </tr>
@@ -1187,17 +1460,20 @@
     <div class="benchmark-board-head">
       <div class="benchmark-board-title">
         <div class="setting-label">
-          Public leaderboard<HelpTip label="Public leaderboard" text={SCORE_HELP} />
+          {$t('benchmark.leaderboard.title')}<HelpTip
+            label={$t('benchmark.leaderboard.title')}
+            text={scoreHelp}
+          />
           {#if boardLoaded}<span class="setting-desc">
-              · {boardVersion.replace('localsr-benchmark-', 'Benchmark ')}</span
-            >{/if}
+              · {formatVersionLabel(boardVersion, $t)}
+            </span>{/if}
         </div>
       </div>
       {#if boardLoaded && comparableEntries.length > 0}
         <div
           class="view-switch pane-tabs benchmark-tabs"
           role="tablist"
-          aria-label="Leaderboard category"
+          aria-label={$t('benchmark.leaderboard.categoryAria')}
         >
           {#each ['overall', 'gpu', 'cpu', 'npu'] as bucket (bucket)}
             <button
@@ -1206,8 +1482,9 @@
               class:active={activeBucket === bucket}
               aria-selected={activeBucket === bucket}
               on:click={() => (activeBucket = bucket as LeaderboardBucket)}
-              >{bucket === 'overall' ? 'Overall' : bucket.toUpperCase()}</button
             >
+              {bucket === 'overall' ? $t('benchmark.bucket.overall') : bucket.toUpperCase()}
+            </button>
           {/each}
         </div>
       {/if}
@@ -1225,20 +1502,26 @@
             type="button"
             class="button compact"
             disabled={loadingBoard}
-            on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Try again'}</button
+            on:click={() => void loadBoard()}
           >
+            {loadingBoard ? $t('benchmark.leaderboard.loading') : $t('common.tryAgain')}
+          </button>
         </div>
       {:else}
         <div class="benchmark-board-state">
           <p class="setting-desc">
-            See how other computers score. Loading it contacts localsr.com.
+            {$t('benchmark.leaderboard.loadIntro')}
           </p>
           <button
             type="button"
             class="button compact"
             disabled={loadingBoard}
-            on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Load the board'}</button
+            on:click={() => void loadBoard()}
           >
+            {loadingBoard
+              ? $t('benchmark.leaderboard.loading')
+              : $t('benchmark.leaderboard.loadButton')}
+          </button>
         </div>
       {/if}
     {:else}
@@ -1251,17 +1534,22 @@
           class="benchmark-upload-notice benchmark-board-note warn benchmark-board-failure"
           role="alert"
         >
-          <span
-            >{boardFailureText}{boardLoadedAt
-              ? ` Showing the board from ${when(boardLoadedAt)}.`
-              : ''}</span
-          >
+          <span>
+            {boardLoadedAt
+              ? $t('benchmark.leaderboard.failureWithCached', {
+                  error: boardFailureText,
+                  when: when(boardLoadedAt, $t),
+                })
+              : boardFailureText}
+          </span>
           <button
             type="button"
             class="link-button"
             disabled={loadingBoard}
-            on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Try again'}</button
+            on:click={() => void loadBoard()}
           >
+            {loadingBoard ? $t('benchmark.leaderboard.loading') : $t('common.tryAgain')}
+          </button>
         </div>
       {/if}
 
@@ -1270,62 +1558,77 @@
           <div>
             <div class="setting-label">
               {communityEntries.length
-                ? `No results yet for ${boardVersion.replace('localsr-benchmark-', 'Benchmark ')}`
-                : 'No results yet'}
+                ? $t('benchmark.leaderboard.noResultsVersion', {
+                    version: formatVersionLabel(boardVersion, $t),
+                  })
+                : $t('benchmark.leaderboard.noResults')}
             </div>
-            <p class="setting-desc">Run the benchmark and share your result to be the first.</p>
+            <p class="setting-desc">{$t('benchmark.leaderboard.noResultsDesc')}</p>
           </div>
           <button
             type="button"
             class="button compact"
             disabled={loadingBoard}
-            on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Refresh'}</button
+            on:click={() => void loadBoard()}
           >
+            {loadingBoard
+              ? $t('benchmark.leaderboard.loading')
+              : $t('settings.performance.hardware.refresh')}
+          </button>
         </div>
       {:else}
         <div class="benchmark-board-toolbar">
           <input
             type="search"
             class="benchmark-search-input"
-            aria-label="Search hardware"
-            placeholder="Search hardware"
+            aria-label={$t('benchmark.leaderboard.searchHardware')}
+            placeholder={$t('benchmark.leaderboard.searchHardware')}
             bind:value={searchQuery}
           />
           <div class="benchmark-board-filters">
-            <div class="seg-inline compact" role="group" aria-label="Operating system filter">
+            <div
+              class="seg-inline compact"
+              role="group"
+              aria-label={$t('benchmark.leaderboard.osFilterAria')}
+            >
               {#each ['all', 'macOS', 'Windows', 'Linux'] as os (os)}
                 <button
                   type="button"
                   class:active={osFilter === os}
                   aria-pressed={osFilter === os}
                   on:click={() => (osFilter = os as LeaderboardOsFilter)}
-                  >{os === 'all' ? 'All' : os}</button
                 >
+                  {os === 'all' ? $t('benchmark.leaderboard.osAll') : os}
+                </button>
               {/each}
             </div>
             <button
               type="button"
               class="button compact"
               disabled={loadingBoard}
-              on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Refresh'}</button
+              on:click={() => void loadBoard()}
             >
+              {loadingBoard
+                ? $t('benchmark.leaderboard.loading')
+                : $t('settings.performance.hardware.refresh')}
+            </button>
           </div>
         </div>
 
         {#if summary && !running && placement.score === null}
           <p class="benchmark-upload-notice benchmark-board-note" role="status">
-            This computer has no verified {categoryLabel} score in the latest benchmark run.
+            {$t('benchmark.leaderboard.noCategoryScore', { category: categoryLabel })}
           </p>
         {/if}
 
         {#if windowed.items.length === 0}
           <div class="benchmark-board-empty">
             <div>
-              <div class="setting-label">No computers match</div>
+              <div class="setting-label">{$t('benchmark.leaderboard.noMatch')}</div>
             </div>
-            <button type="button" class="button compact" on:click={resetFilters}
-              >Reset filters</button
-            >
+            <button type="button" class="button compact" on:click={resetFilters}>
+              {$t('benchmark.leaderboard.resetFilters')}
+            </button>
           </div>
         {:else}
           <div class="benchmark-board-list">
@@ -1336,32 +1639,44 @@
                   class="benchmark-board-gap"
                   on:click={() => (visibleLimit = item.revealLimit)}
                 >
-                  Show {item.hiddenCount.toLocaleString()} more between {item.fromRank} and {item.toRank}
+                  {$t('benchmark.leaderboard.showGap', {
+                    count: fmtNumber(item.hiddenCount),
+                    from: item.fromRank !== null ? fmtNumber(item.fromRank) : '',
+                    to: item.toRank !== null ? fmtNumber(item.toRank) : '',
+                  })}
                 </button>
               {:else}
                 {@const entry = item.entry}
                 {@const val = entryScore(entry)}
-                {@const hw = formatEntryHardware(entry, activeBucket)}
+                {@const hw = formatEntryHardware(entry, activeBucket, $t)}
                 <div class="benchmark-board-row" class:current={entry.isCurrent}>
                   <span class="benchmark-board-rank">{entry.rank ?? '–'}</span>
                   <div class="benchmark-board-info">
                     <div class="benchmark-board-combo">
-                      <span class="benchmark-board-headline" title={hw.headline}>{hw.headline}</span
-                      >
+                      <span class="benchmark-board-headline" title={hw.headline}>
+                        {hw.headline}
+                      </span>
                       <span class="benchmark-board-badges">
                         {#if entry.isCurrent}
-                          <span class="benchmark-pill accent"
-                            >{entry.isShared ? 'This computer' : 'This computer · not shared'}</span
-                          >
+                          <span class="benchmark-pill accent">
+                            {entry.isShared
+                              ? $t('benchmark.thisComputer')
+                              : $t('benchmark.leaderboard.thisComputerNotShared')}
+                          </span>
                         {/if}
                         {#if entry.suiteTier === 'quick'}
-                          <span class="benchmark-pill muted">Quick test</span>
+                          <span class="benchmark-pill muted">
+                            {$t('benchmark.leaderboard.quickTest')}
+                          </span>
                         {/if}
                       </span>
                     </div>
                     {#if entry.isCurrent && !entry.isShared}
                       <div class="benchmark-board-details">
-                        would be {placement.wouldBe?.rank.toLocaleString()} of {placement.wouldBe?.total.toLocaleString()}
+                        {$t('benchmark.leaderboard.wouldBeRankOf', {
+                          rank: placement.wouldBe ? fmtNumber(placement.wouldBe.rank) : '',
+                          total: placement.wouldBe ? fmtNumber(placement.wouldBe.total) : '',
+                        })}
                       </div>
                     {:else if hw.details}
                       <div class="benchmark-board-details" title={hw.details}>{hw.details}</div>
@@ -1373,7 +1688,7 @@
                       ></div>
                     </div>
                   </div>
-                  <span class="benchmark-board-score">{val.toLocaleString()}</span>
+                  <span class="benchmark-board-score">{fmtNumber(val)}</span>
                 </div>
               {/if}
             {/each}
@@ -1381,27 +1696,33 @@
 
           <div class="benchmark-board-more">
             <span class="setting-desc">
-              Showing {windowed.shown.toLocaleString()} of {windowed.totalMatched.toLocaleString()} computers
+              {$t('benchmark.leaderboard.showingCount', {
+                count: windowed.totalMatched,
+                shown: fmtNumber(windowed.shown),
+                total: fmtNumber(windowed.totalMatched),
+              })}
             </span>
             <span class="benchmark-board-foot-actions">
               {#if windowed.hasMore}
-                <button type="button" class="link-button" on:click={() => (visibleLimit += 50)}
-                  >Show more</button
-                >
+                <button type="button" class="link-button" on:click={() => (visibleLimit += 50)}>
+                  {$t('benchmark.leaderboard.showMore')}
+                </button>
               {/if}
               {#if activeLeaderboardUrl}
-                <button type="button" class="link-button" on:click={() => void openBoardPage()}
-                  >Open the full board</button
-                >
+                <button type="button" class="link-button" on:click={() => void openBoardPage()}>
+                  {$t('benchmark.action.openFullBoard')}
+                </button>
               {/if}
             </span>
           </div>
           {#if linkProblem?.where === 'board'}
             <p class="benchmark-upload-notice benchmark-board-note" role="status">
-              No web browser is set up on this system.
-              <button type="button" class="link-button" on:click={() => void copyLink()}
-                >{linkCopied ? 'Copied' : 'Copy link'}</button
-              >
+              {$t('benchmark.leaderboard.noBrowser')}
+              <button type="button" class="link-button" on:click={() => void copyLink()}>
+                {linkCopied
+                  ? $t('benchmark.feedback.copied')
+                  : $t('benchmark.leaderboard.copyLink')}
+              </button>
             </p>
           {/if}
         {/if}
@@ -1411,119 +1732,127 @@
 </div>
 
 {#if showUploadPrompt && summary}
-  <div class="modal-backdrop benchmark-upload-backdrop" role="presentation">
-    <div
-      class="modal benchmark-upload-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bench-upload-title"
-      aria-describedby="bench-upload-lead"
-      tabindex="-1"
-      use:modal={dontShare}
-    >
-      <h3 id="bench-upload-title">Share this result on the public leaderboard?</h3>
-      <p class="setting-desc" id="bench-upload-lead">
-        {#if !submitFailure}Nothing has been sent.{' '}{/if}If you share, LocalSR sends the list
-        below to leaderboard.localsr.com, where anyone can see it.
-      </p>
+  <Dialog
+    backdropClass="benchmark-upload-backdrop"
+    dialogClass="benchmark-upload-dialog"
+    titleId="bench-upload-title"
+    describedBy="bench-upload-lead"
+    onClose={dontShare}
+  >
+    <h3 id="bench-upload-title">{$t('benchmark.share.dialogTitle')}</h3>
+    <p class="setting-desc" id="bench-upload-lead">
+      {submitFailure
+        ? $t('benchmark.share.dialogLeadRetry')
+        : $t('benchmark.share.dialogLeadFresh')}
+    </p>
 
-      {#if shareLoading}<p>Preparing the data to share…</p>{:else if shareError}<p role="alert">
-          Could not prepare the data to share. Close and try again.
-        </p>{/if}
-      {#if !shareLoading && !shareError}<div class="benchmark-share-sent">
-          <div class="setting-label">What is sent</div>
-          <dl class="benchmark-share-list">
-            {#each shareLines as line (line.label)}
-              <dt>{line.label}</dt>
-              <dd>{line.value}</dd>
-            {/each}
-          </dl>
-          <div class="benchmark-payload-toggle">
-            <button
-              type="button"
-              class="link-button"
-              aria-expanded={inspectPayload}
-              on:click={() => (inspectPayload = !inspectPayload)}
-              >{inspectPayload ? '▾' : '▸'} Show the exact data</button
-            >
-            {#if inspectPayload}
-              <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
-                >{copiedFeedback === 'Copied' ? 'Copied' : 'Copy'}</button
-              >
-            {/if}
-          </div>
-          {#if inspectPayload}
-            <pre class="benchmark-payload-pre" aria-label="The exact data">{submissionJson}</pre>
-          {/if}
-        </div>
-      {/if}
-      <p class="setting-desc benchmark-share-not-sent">
-        Not sent: files, pictures, file names, models you added yourself, your name or an account.
-        Your IP address is not stored. The service stores the submission and time rounded to the
-        hour, but nothing about the sender. To request removal, describe the hardware via Privacy;
-        the app cannot remove it.
-        <button type="button" class="link-button" on:click={() => void openPrivacy()}
-          >Privacy</button
-        >
-      </p>
-      {#if linkProblem?.where === 'dialog'}
-        <p class="benchmark-upload-notice" role="status">
-          No web browser is set up on this system.
-          <button type="button" class="link-button" on:click={() => void copyLink()}
-            >{linkCopied ? 'Copied' : 'Copy link'}</button
+    {#if shareLoading}<p>{$t('benchmark.share.preparing')}</p>{:else if shareError}<p role="alert">
+        {$t('benchmark.share.prepareFailed')}
+      </p>{/if}
+    {#if !shareLoading && !shareError}<div class="benchmark-share-sent">
+        <div class="setting-label">{$t('benchmark.share.whatIsSent')}</div>
+        <dl class="benchmark-share-list">
+          {#each shareLines as line (line.label)}
+            <dt>{line.label}</dt>
+            <dd>{line.value}</dd>
+          {/each}
+        </dl>
+        <div class="benchmark-payload-toggle">
+          <button
+            type="button"
+            class="link-button disclosure-link"
+            aria-expanded={inspectPayload}
+            on:click={() => (inspectPayload = !inspectPayload)}
           >
-        </p>
-      {/if}
-
-      {#if !summary.uploadEligible}
-        <p class="benchmark-upload-notice warn" role="alert">{summary.ineligibleReason}</p>
-      {/if}
-      {#if submitFailure}
-        <div class="benchmark-upload-notice warn" role="alert">
-          {submitFailureText(submitFailure.code)}
-          {#if submitFailure.code === 'unreachable'}
-            <button
-              type="button"
-              class="link-button"
-              disabled={submitting}
-              on:click={() => void share()}>Try again</button
-            >
-          {:else if submitFailure.code === 'refused' && submitFailure.detail}
-            <button
-              type="button"
-              class="link-button"
-              aria-expanded={showFailureDetails}
-              on:click={() => (showFailureDetails = !showFailureDetails)}>Details</button
-            >
-            {#if showFailureDetails}<div class="benchmark-failure-detail">
-                {submitFailure.detail}
-              </div>{/if}
+            <Icon name={inspectPayload ? 'chevron-down' : 'chevron-right'} size={12} />
+            {$t('benchmark.share.showExactData')}
+          </button>
+          {#if inspectPayload}
+            <button type="button" class="link-button" on:click={() => void copyPayloadJson()}>
+              {copiedState === 'copied'
+                ? $t('benchmark.feedback.copied')
+                : $t('benchmark.share.copy')}
+            </button>
           {/if}
         </div>
-      {/if}
-
-      <div class="benchmark-upload-actions">
-        <button
-          type="button"
-          class="button"
-          disabled={!summary.uploadEligible ||
-            submitting ||
-            shareLoading ||
-            shareError ||
-            !shareSpeeds ||
-            sharePreparedAt !== currentCompletedAt}
-          on:click={() => void share()}>{submitting ? 'Sharing…' : 'Share'}</button
-        >
-        <button
-          type="button"
-          class="button"
-          data-autofocus
-          disabled={submitting}
-          on:click={dontShare}>Don't share</button
-        >
+        {#if inspectPayload}
+          <pre
+            class="benchmark-payload-pre"
+            aria-label={$t('benchmark.share.exactDataAria')}>{submissionJson}</pre>
+        {/if}
       </div>
+    {/if}
+    <p class="setting-desc benchmark-share-not-sent">
+      {$t('benchmark.share.notSent')}
+      <button type="button" class="link-button" on:click={() => void openPrivacy()}>
+        {$t('settings.section.privacy')}
+      </button>
+    </p>
+    {#if linkProblem?.where === 'dialog'}
+      <p class="benchmark-upload-notice" role="status">
+        {$t('benchmark.leaderboard.noBrowser')}
+        <button type="button" class="link-button" on:click={() => void copyLink()}>
+          {linkCopied ? $t('benchmark.feedback.copied') : $t('benchmark.leaderboard.copyLink')}
+        </button>
+      </p>
+    {/if}
+
+    {#if !summary.uploadEligible}
+      <p class="benchmark-upload-notice warn" role="alert">{summary.ineligibleReason}</p>
+    {/if}
+    {#if submitFailure}
+      <div class="benchmark-upload-notice warn" role="alert">
+        {submitFailureText(submitFailure.code, $t)}
+        {#if submitFailure.code === 'unreachable'}
+          <button
+            type="button"
+            class="link-button"
+            disabled={submitting}
+            on:click={() => void share()}
+          >
+            {$t('common.tryAgain')}
+          </button>
+        {:else if submitFailure.code === 'refused' && submitFailure.detail}
+          <button
+            type="button"
+            class="link-button"
+            aria-expanded={showFailureDetails}
+            on:click={() => (showFailureDetails = !showFailureDetails)}
+          >
+            {$t('benchmark.share.details')}
+          </button>
+          {#if showFailureDetails}<div class="benchmark-failure-detail">
+              {submitFailure.detail}
+            </div>{/if}
+        {/if}
+      </div>
+    {/if}
+
+    <div class="benchmark-upload-actions">
+      <button
+        type="button"
+        class="button"
+        disabled={!summary.uploadEligible ||
+          submitting ||
+          shareLoading ||
+          shareError ||
+          !shareSpeeds ||
+          sharePreparedAt !== currentCompletedAt}
+        on:click={() => void share()}
+      >
+        {submitting ? $t('benchmark.share.sharing') : $t('benchmark.share.shareButton')}
+      </button>
+      <button
+        type="button"
+        class="button"
+        data-autofocus
+        disabled={submitting}
+        on:click={dontShare}
+      >
+        {$t('benchmark.share.dontShare')}
+      </button>
     </div>
-  </div>
+  </Dialog>
 {/if}
 
 <style>
@@ -1538,6 +1867,15 @@
   .benchmark-live-card {
     container-type: inline-size;
   }
+  .device-backend {
+    color: var(--secondary);
+  }
+  .speed-not-downloaded {
+    display: block;
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    font-weight: normal;
+  }
   .benchmark-tick {
     display: flex;
     align-items: center;
@@ -1550,18 +1888,34 @@
     align-items: center;
     gap: var(--space-3);
   }
+  .speed-chart {
+    width: 140px;
+  }
+  .speed-time {
+    white-space: nowrap;
+  }
   .speed-axis,
   .speed-track {
     position: relative;
-    width: 140px;
   }
   .speed-axis {
     height: 1.5em;
   }
+  /* Leave room for the time column while keeping nearby logarithmic ticks legible. */
+  .speed-axis.staggered {
+    height: 2.6em;
+  }
   .speed-axis span {
     position: absolute;
+    top: 0;
+    left: var(--axis-position);
+    transform: translateX(calc(-1 * var(--axis-position)));
     white-space: nowrap;
     font-weight: normal;
+    line-height: 1.3;
+  }
+  .speed-axis.staggered span:nth-child(even) {
+    top: 1.3em;
   }
   .speed-axis-line {
     position: absolute;
@@ -1583,7 +1937,6 @@
     clip-path: inset(50%);
   }
   .speed-track {
-    width: 140px;
     height: 3px;
     background: var(--hairline);
   }

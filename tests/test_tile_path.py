@@ -278,7 +278,7 @@ def test_the_8bit_rounding_is_the_released_formula_for_every_half_value():
 
 
 @needs_gpu
-def test_the_gpu_rounds_every_value_like_the_cpu():
+def test_the_gpu_rounds_every_value_like_the_cpu(monkeypatch):
     device = torch.device(_GPU)
     inference._DEVICE_QUANTISES.pop(str(device), None)
     assert inference._quantises_like_cpu(device)
@@ -286,6 +286,38 @@ def test_the_gpu_rounds_every_value_like_the_cpu():
     for dtype in (torch.float32, torch.float16):
         on_device = inference._quantise_8bit(values.to(dtype).to(device)).cpu().numpy()
         assert np.array_equal(on_device, _released_8bit(values.to(dtype)))
+
+    if device.type == "mps":
+        # Tile cores are strided views. The Metal path must keep round-to-even at each
+        # decision boundary without materializing an intermediate float32 tile.
+        real_to = torch.Tensor.to
+        staging = []
+
+        def observe_to(tensor, *args, **kwargs):
+            if (
+                tensor.device.type == "mps"
+                and tensor.ndim == 3
+                and args == (torch.float32,)
+                and kwargs.get("copy")
+            ):
+                staging.append(tensor.shape)
+            return real_to(tensor, *args, **kwargs)
+
+        monkeypatch.setattr(torch.Tensor, "to", observe_to)
+        for probe in inference._quantise_probe():
+            padded = torch.zeros((1, 1, probe.numel() + 2), dtype=probe.dtype, device=device)
+            padded[0, 0, 1:-1] = probe.to(device)
+            core = padded[:, :, 1:-1]
+            staging.clear()
+            monkeypatch.delenv("LOCALSR_DISABLE_MPS_QUANTISE", raising=False)
+            result = inference._quantise_8bit(core).cpu().numpy()
+            assert np.array_equal(result.ravel(), _released_8bit(probe))
+            assert not staging
+
+            monkeypatch.setenv("LOCALSR_DISABLE_MPS_QUANTISE", "1")
+            fallback = inference._quantise_8bit(core).cpu().numpy()
+            assert np.array_equal(fallback, result)
+            assert staging == [core.shape]
 
 
 def test_a_device_that_rounds_one_value_differently_keeps_cpu_rounding(monkeypatch):

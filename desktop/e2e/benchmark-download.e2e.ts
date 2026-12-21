@@ -30,7 +30,12 @@ test('offers one-press preset download from Settings', async ({ page }) => {
 test('one press downloads missing models then runs once; only added models can be removed', async ({
   page,
 }) => {
-  await openApp(page, { ...ready, concurrentDownloads: true, benchmark: 'idle' });
+  await openApp(page, {
+    ...ready,
+    concurrentDownloads: true,
+    benchmark: 'idle',
+    leaderboard: { entries: [] },
+  });
   await openBenchmark(page);
   await downloadButton(page).click();
   const id = await requestId(page, 0);
@@ -83,7 +88,13 @@ test('installed-only test does not download', async ({ page }) => {
 });
 
 test('fresh install downloads both models and handles partial remove failure', async ({ page }) => {
-  await openApp(page, { ...ready, installed: [], concurrentDownloads: true, benchmark: 'idle' });
+  await openApp(page, {
+    ...ready,
+    installed: [],
+    concurrentDownloads: true,
+    benchmark: 'idle',
+    leaderboard: { entries: [] },
+  });
   await openBenchmark(page);
   await downloadButton(page).click();
   const first = await requestId(page, 0);

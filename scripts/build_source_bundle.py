@@ -36,6 +36,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSE_NAMES = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|AUTHORS|COPYRIGHT)([.\-_].*)?$", re.I)
+RAWPY_DIST_INFO = re.compile(r"(?:^|/)rawpy-([^/]+)\.dist-info/")
 MEDIA_LIBRARY = re.compile(r"(^|/)(lib)?(avcodec|avformat|avutil|swscale|swresample)[^/]*$")
 OPENCV_MARKER = re.compile(r"(^|/)cv2(/|$)")
 # Bundled copyleft libraries that need their exact corresponding source. Pass each
@@ -51,6 +52,19 @@ EXTRA_SOURCE_RULES = {
         re.compile(r"(^|/)libquadmath[.\-][^/]*$|(^|/)libopenblas[^/]*gcc_[^/]*\.dll$"),
         "libquadmath (LGPL-2.1) bundled by NumPy's OpenBLAS; use the exact GCC source the "
         "NumPy wheel was built with",
+    ),
+    "appimage-runtime": (
+        re.compile(r"^AppRun$"),
+        "AppImage type2-runtime 20251108 (MIT, including patches/libfuse/mount.c.diff) "
+        "used as the ELF runtime prefix of Linux AppImages",
+    ),
+    "libfuse": (
+        re.compile(r"^AppRun$"),
+        "libfuse 3.15.0 (LGPL-2.1), statically linked into AppImage type2-runtime 20251108",
+    ),
+    "squashfuse": (
+        re.compile(r"^AppRun$"),
+        "squashfuse 0.5.2 (BSD-2-Clause), statically linked into AppImage type2-runtime 20251108",
     ),
 }
 # LGPL libraries a Linux package may only carry as the build host's own Ubuntu copies,
@@ -183,7 +197,10 @@ def collect_licenses(tree: Path, destination: Path) -> list[str]:
         if not dist_info.is_dir():
             continue
         for candidate in sorted(dist_info.rglob("*")):
-            if candidate.is_file() and LICENSE_NAMES.match(candidate.name):
+            if not candidate.is_file():
+                continue
+            rel_parts = candidate.relative_to(dist_info).parts
+            if LICENSE_NAMES.match(candidate.name) or "licenses" in rel_parts:
                 target = destination / dist_info.name / candidate.relative_to(dist_info)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(candidate, target)
@@ -428,6 +445,47 @@ def copy_tree(source: Path, destination: Path) -> None:
     shutil.copytree(source, destination, dirs_exist_ok=True)
 
 
+def _registered_libraw_archives(rawpy_version: str) -> set[str]:
+    """Registered upstream LibRaw archive names for rawpy releases without a PyPI sdist."""
+    registry_path = ROOT / "packaging" / "extra-sources.json"
+    if not registry_path.is_file():
+        return set()
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    archives: set[str] = set()
+    for key, entry in registry.get("sources", {}).items():
+        if entry.get("extra_source", key) != "libraw":
+            continue
+        if entry.get("rawpy_version") == rawpy_version:
+            archives.add(entry["url"].rsplit("/", 1)[-1])
+    return archives
+
+
+def _verify_libraw_extra_source(files: list[str], supplied: Path) -> None:
+    """Refuse a libraw archive whose version differs from the bundled rawpy dist-info."""
+    versions = sorted({m.group(1) for f in files if (m := RAWPY_DIST_INFO.search(f))})
+    if not versions:
+        return
+    if len(versions) > 1:
+        raise SystemExit(f"inventory contains multiple rawpy versions: {', '.join(versions)}")
+    version = versions[0]
+    prefix = f"rawpy-{version}"
+    registered = _registered_libraw_archives(version)
+
+    def _matches_name(name: str) -> bool:
+        return name == prefix or name.startswith((f"{prefix}.", f"{prefix}-")) or name in registered
+
+    if supplied.is_file():
+        matches = _matches_name(supplied.name)
+    else:
+        matches = _matches_name(supplied.name) or any(
+            _matches_name(child.name) for child in supplied.iterdir()
+        )
+    if not matches:
+        raise SystemExit(
+            f"--extra-source libraw ({supplied.name}) does not match bundled rawpy {version}"
+        )
+
+
 def build(arguments: argparse.Namespace) -> dict:
     tree = Path(arguments.inventory).resolve()
     output = Path(arguments.output).resolve()
@@ -478,8 +536,12 @@ def build(arguments: argparse.Namespace) -> dict:
         supplied = Path(extras[name])
         target = output / "extra-sources" / name
         if supplied.is_dir():
+            if name == "libraw":
+                _verify_libraw_extra_source(files, supplied)
             copy_tree(supplied, target)
         elif supplied.is_file():
+            if name == "libraw":
+                _verify_libraw_extra_source(files, supplied)
             target.mkdir(parents=True, exist_ok=True)
             shutil.copy2(supplied, target / supplied.name)
         else:
@@ -519,6 +581,9 @@ def build(arguments: argparse.Namespace) -> dict:
         report["components"]["openvino-plugin-notices"] = str(target.relative_to(output))
     for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, output / name)
+    rust_notices = ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"
+    if rust_notices.is_file():
+        shutil.copy2(rust_notices, output / rust_notices.name)
     shutil.copy2(ROOT / "packaging" / "ffmpeg" / "codec-policy.json", output / "codec-policy.json")
     if arguments.environment:
         # The Mac worker is frozen from the release Mac's Python environment rather than
@@ -532,6 +597,14 @@ def build(arguments: argparse.Namespace) -> dict:
         if "opencv" in report["components"]
         else ""
     )
+    appimage_runtime_note = (
+        "`extra-sources/appimage-runtime/`, `extra-sources/libfuse/` and "
+        "`extra-sources/squashfuse/` hold the exact source archives (and libfuse patch) for the\n"
+        "pinned AppImage type2-runtime (`packaging/linux/appimage-runtime.json`), which statically\n"
+        "links libfuse (LGPL-2.1) and squashfuse (BSD-2-Clause).\n"
+        if "libfuse" in report["components"]
+        else ""
+    )
     (output / "README.md").write_text(
         "# LocalSR corresponding source and notices\n\n"
         "This archive accompanies one LocalSR binary download. LocalSR is free software under\n"
@@ -543,6 +616,7 @@ def build(arguments: argparse.Namespace) -> dict:
         "archive also holds the exact sources and build instructions of its LGPL media runtime\n"
         "and other components that require them, and the license texts of bundled components.\n"
         + opencv_note
+        + appimage_runtime_note
         + "This software uses libraries from the FFmpeg project under the LGPLv2.1; LocalSR does\n"
         "not own FFmpeg. To relink the media runtime, rebuild it with `media-runtime/README.md`\n"
         "and replace the bundled `libav*`/`libsw*` shared libraries.\n",

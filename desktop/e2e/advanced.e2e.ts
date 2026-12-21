@@ -189,7 +189,11 @@ test.describe('Settings: hardware', () => {
       npuArchitectures: ['SPAN', 'PULSE', 'ESRGAN', 'NAFNet'],
     });
     await openPlanSheet(page);
-    expect(await optionTexts(page, '#device')).toEqual(['Snapdragon X Elite (CPU)', 'Hexagon NPU']);
+    expect(await optionTexts(page, '#device')).toEqual([
+      'Automatic',
+      'Snapdragon X Elite (CPU)',
+      'Hexagon NPU',
+    ]);
     await expect(page.locator('#precision')).toHaveValue('fp16');
     await emit(page, 'native-menu-action', 'app.settings');
     const dialog = page.getByRole('dialog', { name: 'Settings' });

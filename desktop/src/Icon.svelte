@@ -8,7 +8,10 @@
     | 'close'
     | 'chevron-up'
     | 'chevron-down'
-    | 'alert';
+    | 'chevron-right'
+    | 'alert'
+    | 'grip'
+    | 'trash';
 
   interface Props {
     name: IconName;
@@ -61,9 +64,23 @@
     <path d="m18 15-6-6-6 6" vector-effect="non-scaling-stroke" />
   {:else if name === 'chevron-down'}
     <path d="m6 9 6 6 6-6" vector-effect="non-scaling-stroke" />
+  {:else if name === 'chevron-right'}
+    <path d="m9 6 6 6-6 6" vector-effect="non-scaling-stroke" />
   {:else if name === 'alert'}
     <circle cx="12" cy="12" r="9" vector-effect="non-scaling-stroke" />
     <path d="M12 8v5M12 16h.01" vector-effect="non-scaling-stroke" />
+  {:else if name === 'grip'}
+    <circle cx="9" cy="6" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="6" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="9" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="9" cy="18" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="18" r="1.5" fill="currentColor" stroke="none" />
+  {:else if name === 'trash'}
+    <path d="M3 6h18" vector-effect="non-scaling-stroke" />
+    <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" vector-effect="non-scaling-stroke" />
+    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" vector-effect="non-scaling-stroke" />
+    <path d="M10 11v6M14 11v6" vector-effect="non-scaling-stroke" />
   {/if}
 </svg>
 

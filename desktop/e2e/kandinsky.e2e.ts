@@ -223,7 +223,6 @@ test.describe('Kandinsky ImageSR', () => {
     await expect(familyRow).toHaveCount(1);
     await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 4 GB GPU');
     await familyRow.click();
-    await library.getByRole('button', { name: 'More sizes' }).click();
     const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');
     await expect(quants).toHaveCount(2);
     await expect(quants.nth(0)).toContainText('graphics card 4 GB+ · Mac 16 GB+');

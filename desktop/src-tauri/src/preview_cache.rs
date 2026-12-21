@@ -175,6 +175,30 @@ fn rename_with_retries(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Names written by `save_bytes`: the content digest, its fresh-name fallback,
+/// and the temporary file left by an interrupted write.
+pub(crate) fn is_generated_preview_name(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    if !matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("jpg" | "png")
+    ) {
+        return false;
+    }
+    let hex = |value: &str, length: usize| {
+        value.len() == length && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    if let Some(id) = stem.strip_prefix(".tmp-") {
+        return Uuid::parse_str(id).is_ok();
+    }
+    if let Some((digest, id)) = stem.split_once('-') {
+        return hex(digest, 64) && hex(id, 32);
+    }
+    hex(stem, 64)
+}
+
 /// Resolves a preview URL to a single `.jpg` or `.png` file directly inside `preview_root`,
 /// rejecting `data:` URLs, non-asset schemes, traversal, subdirectories, and symlinks.
 pub(crate) fn confined_preview_path(preview_root: &Path, url: &str) -> Option<PathBuf> {
@@ -321,6 +345,7 @@ pub(crate) fn remove_if_unreferenced(
     remove_if_unreferenced_with_extras(preview_root, db, runtime, &[], urls)
 }
 
+#[cfg(test)]
 pub(crate) fn sweep_unreferenced(
     preview_root: &Path,
     db: &Database,
@@ -334,6 +359,25 @@ pub(crate) fn sweep_unreferenced_with_extras(
     db: &Database,
     runtime: Option<&RuntimeStatus>,
     extra_urls: &[String],
+) -> AppResult<usize> {
+    sweep_unreferenced_protected(preview_root, db, runtime, extra_urls, &Default::default())
+}
+
+pub(crate) fn sweep_unreferenced_at_start(
+    preview_root: &Path,
+    db: &Database,
+    settings: &crate::types::UiSettings,
+) -> AppResult<usize> {
+    let protected = crate::paths::ProtectedSet::configured_directories(settings);
+    sweep_unreferenced_protected(preview_root, db, None, &[], &protected)
+}
+
+fn sweep_unreferenced_protected(
+    preview_root: &Path,
+    db: &Database,
+    runtime: Option<&RuntimeStatus>,
+    extra_urls: &[String],
+    protected: &crate::paths::ProtectedSet,
 ) -> AppResult<usize> {
     match fs::symlink_metadata(preview_root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -360,7 +404,10 @@ pub(crate) fn sweep_unreferenced_with_extras(
         if meta.file_type().is_symlink() || !meta.is_file() {
             continue;
         }
-        if !referenced.contains(&path) {
+        if is_generated_preview_name(&path)
+            && !protected.overlaps(&path)
+            && !referenced.contains(&path)
+        {
             remove_regular_file(&path)?;
             removed += 1;
         }

@@ -6,11 +6,13 @@ import {
   fitLine,
   hardwareChoices,
   hardwarePatch,
+  hardwarePreferencePatch,
   runsOnAccelerator,
   selectedHardware,
   withListedDevice,
 } from './neuralEngine';
 import type { CapabilityInfo, DeviceInfo } from './types';
+import { automaticHardwareDevice, groupedHardware } from './hardwareRoutes';
 
 function device(id: string, extra: Partial<DeviceInfo> = {}): DeviceInfo {
   return {
@@ -82,6 +84,25 @@ describe('Neural Engine hardware entry', () => {
       'Apple GPU (Metal)',
     );
   });
+});
+
+it('distinguishes automatic hardware from explicitly choosing the same accelerator', () => {
+  const machine = {
+    devices: [device('directml:0'), device('cpu')],
+    device_choice: { device_id: 'directml:0', code: 'picked' },
+  } as CapabilityInfo;
+  const automatic = automaticHardwareDevice(machine);
+  expect(automatic).toBe('directml:0');
+  expect(groupedHardware(machine.devices, 'Automatic')[0].options[0].id).toBe('auto');
+  expect(hardwarePreferencePatch('auto', automatic)).toEqual({
+    device_id: 'directml:0',
+    automatic_device: true,
+  });
+  expect(hardwarePreferencePatch('directml:0', automatic)).toEqual({
+    device_id: 'directml:0',
+    automatic_device: false,
+  });
+  expect(automaticHardwareDevice(capabilities(true))).toBeUndefined();
 });
 
 function npuMachine(): CapabilityInfo {
@@ -184,6 +205,28 @@ describe('withListedDevice', () => {
     const settings = { device_id: 'cuda:7' };
     expect(withListedDevice(settings, listed('mps', 'cpu')).device_id).toBe('cpu');
     expect(settings.device_id).toBe('cuda:7');
+  });
+
+  it('follows a new engine choice in Automatic during the settings refresh', () => {
+    const settings = { device_id: 'directml:0', automatic_device: true };
+    const cuda: CapabilityInfo = {
+      ...listed('cuda:0', 'cpu'),
+      device_choice: { device_id: 'cuda:0', code: 'picked' },
+    };
+    expect(withListedDevice(settings, cuda).device_id).toBe('cuda:0');
+    const reordered: CapabilityInfo = {
+      ...listed('directml:0', 'directml:1', 'cpu'),
+      device_choice: { device_id: 'directml:1', code: 'picked' },
+    };
+    expect(withListedDevice(settings, reordered).device_id).toBe('directml:1');
+    expect(
+      withListedDevice(settings, {
+        ...reordered,
+        device_choice: { device_id: 'cpu', code: 'cpu_faster' },
+      }).device_id,
+    ).toBe('cpu');
+    expect(withListedDevice({ ...settings, automatic_device: false }, cuda).device_id).toBe('cpu');
+    expect(settings.device_id).toBe('directml:0');
   });
 
   it('falls back to the first listed device when the CPU is not listed', () => {

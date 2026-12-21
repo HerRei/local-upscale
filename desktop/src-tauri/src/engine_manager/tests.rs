@@ -4013,3 +4013,372 @@ fn mlx_component_online_download_verifies_and_isolates_from_engines() {
     // Non-macOS returns None.
     assert!(mlx_component_snapshot_for(&state, &config, "linux", "x86_64").is_none());
 }
+
+#[test]
+fn mlx_component_install_defers_without_stopping_worker_when_job_admitted_during_download() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+    }
+    let (worker_tx, worker_rx) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(worker_tx);
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+
+    let public_key = crate::engine_files::test_signing::public_key();
+    let component_id = "mlx-0324-cp311-macos-aarch64-race";
+    let (archive_bytes, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"race-core-so"),
+        ("mlx/lib/libmlx.dylib", b"race-libmlx-dylib"),
+        ("mlx/lib/mlx.metallib", b"MTLB-race-metallib"),
+    ]);
+    let archive_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz";
+    let manifest_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.mlx-component.json";
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": "0.8.0-rc2",
+        "mlx_version": "0.32.4",
+        "python_abi": "cp311",
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": PROTOCOL_VERSION,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_bytes.len() as u64,
+            "sha256": sha256_hex(&archive_bytes),
+        },
+        "file_count": files.len() as u64,
+        "unpacked_bytes": unpacked_bytes,
+        "files": files,
+    }))
+    .unwrap();
+    let manifest_sig = crate::engine_files::test_signing::sign(&manifest_bytes);
+    let archive_sig = crate::engine_files::test_signing::sign(&archive_bytes);
+
+    let (archive_paused_tx, archive_paused_rx) = std::sync::mpsc::channel::<()>();
+    let (resume_archive_tx, resume_archive_rx) = std::sync::mpsc::channel::<()>();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_manifest = manifest_bytes.clone();
+    let server_archive = archive_bytes.clone();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 2048];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let count = socket.read(&mut buffer).unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..count]);
+            }
+            let req_text = String::from_utf8_lossy(&request);
+            let path = req_text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/")
+                .trim_start_matches('/');
+            let body = if path == manifest_name {
+                &server_manifest
+            } else if path == archive_name {
+                archive_paused_tx.send(()).unwrap();
+                resume_archive_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                &server_archive
+            } else {
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            socket.write_all(body).unwrap();
+        }
+    });
+
+    let config = UpdateConfig {
+        public_key: public_key.clone(),
+        feed: format!("{base}/beta.json"),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-test".into(),
+        kind: "native".into(),
+    };
+    *lock(&state.engines.mlx_catalog).unwrap() = Some(VerifiedMlxCatalogEntry {
+        component_id: component_id.into(),
+        version: "0.8.0-rc2".into(),
+        size: (manifest_bytes.len() + archive_bytes.len()) as u64,
+        component: MlxComponentUpdate {
+            id: component_id.into(),
+            manifest: DownloadFile {
+                name: manifest_name.into(),
+                url: format!("{base}/{manifest_name}"),
+                size: manifest_bytes.len() as u64,
+                sha256: sha256_hex(&manifest_bytes),
+                signature: manifest_sig,
+            },
+            archive: DownloadFile {
+                name: archive_name.into(),
+                url: format!("{base}/{archive_name}"),
+                size: archive_bytes.len() as u64,
+                sha256: sha256_hex(&archive_bytes),
+                signature: archive_sig,
+            },
+        },
+    });
+
+    let install_state = state.clone();
+    let install_config = config.clone();
+    let restart_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let restart_counter = restart_calls.clone();
+    let restart_state = state.clone();
+    let restart_hook: RestartHook = Arc::new(move || {
+        restart_counter.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            restart_state.worker.engine_files.try_lock().is_ok(),
+            "engine_files must be released before restarting the worker"
+        );
+        assert!(
+            restart_state.scheduler.try_lock().is_err(),
+            "scheduler must stay held across commit and restart"
+        );
+        worker::stop_for_engine_switch(&restart_state)?;
+        assert!(worker::clear_switch_shutdown(&restart_state));
+        Ok(())
+    });
+    let first_restart = restart_hook.clone();
+    let installer = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(install_mlx_component_with(
+            &install_state,
+            None,
+            &install_config,
+            "0.8.0-rc2",
+            "macos",
+            "aarch64",
+            Some(first_restart),
+        ))
+    });
+
+    // Wait until the initial idle check has passed and the archive download is suspended.
+    archive_paused_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+
+    // Admit an active job under the scheduler while MLX is downloading.
+    {
+        let _scheduler = lock(&state.scheduler).unwrap();
+        lock(&state.runtime).unwrap().active_job_id = "job-active".into();
+    }
+
+    // Resume the download and let the installer reach commit/restart.
+    resume_archive_tx.send(()).unwrap();
+    let result = installer.join().unwrap();
+    server.join().unwrap();
+
+    assert!(
+        result.is_err(),
+        "MLX installation must not commit while an active job is running: {result:?}"
+    );
+    assert_eq!(
+        restart_calls.load(Ordering::SeqCst),
+        0,
+        "restart must not run while a job is active"
+    );
+    assert_eq!(
+        resolve_installed_mlx_runtime_dir_for(&paths.next_root, &public_key, "macos", "aarch64"),
+        None,
+        "MLX component must remain uncommitted while a job is active"
+    );
+    assert!(
+        !state.worker.shutting_down.load(Ordering::SeqCst),
+        "active worker must not be marked shutting_down"
+    );
+    assert!(
+        worker_rx.try_recv().is_err(),
+        "active worker must not receive shutdown_request"
+    );
+    let cache_dir = paths
+        .next_root
+        .join("updates")
+        .join("component-cache")
+        .join("mlx")
+        .join(component_id);
+    assert!(
+        cache_dir.join(manifest_name).is_file() && cache_dir.join(archive_name).is_file(),
+        "verified downloaded files must be retained in cache_dir when deferred"
+    );
+
+    // Once the job ends, retrying uses the retained verified cache without contacting the stopped
+    // server, commits MLX, releases engine_files before restart, and stops the idle worker cleanly.
+    lock(&state.runtime).unwrap().active_job_id.clear();
+    let worker_exiter = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !state.worker.shutting_down.load(Ordering::SeqCst) {
+                if std::time::Instant::now() > deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            state.worker.pid.store(0, Ordering::SeqCst);
+        })
+    };
+    let installed_dir = tauri::async_runtime::block_on(install_mlx_component_with(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+        Some(restart_hook),
+    ))
+    .unwrap();
+    worker_exiter.join().unwrap();
+    assert_eq!(restart_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        resolve_installed_mlx_runtime_dir_for(&paths.next_root, &public_key, "macos", "aarch64")
+            .as_deref(),
+        Some(installed_dir.as_path())
+    );
+    assert!(!state.worker.shutting_down.load(Ordering::SeqCst));
+}
+
+#[test]
+fn mlx_component_install_and_remove_propagate_restart_failures() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+    }
+
+    let public_key = crate::engine_files::test_signing::public_key();
+    let component_id = "mlx-0324-cp311-macos-aarch64-restart-err";
+    let (archive_bytes, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"err-core-so"),
+        ("mlx/lib/libmlx.dylib", b"err-libmlx-dylib"),
+        ("mlx/lib/mlx.metallib", b"MTLB-err-metallib"),
+    ]);
+    let archive_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz";
+    let manifest_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.mlx-component.json";
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": "0.8.0-rc2",
+        "mlx_version": "0.32.4",
+        "python_abi": "cp311",
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": PROTOCOL_VERSION,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_bytes.len() as u64,
+            "sha256": sha256_hex(&archive_bytes),
+        },
+        "file_count": files.len() as u64,
+        "unpacked_bytes": unpacked_bytes,
+        "files": files,
+    }))
+    .unwrap();
+    let manifest_sig = crate::engine_files::test_signing::sign(&manifest_bytes);
+    let archive_sig = crate::engine_files::test_signing::sign(&archive_bytes);
+
+    let (base, _seen_ranges, server) = serve_with_ranges(
+        vec![
+            (manifest_name.to_owned(), manifest_bytes.clone()),
+            (archive_name.to_owned(), archive_bytes.clone()),
+        ],
+        2,
+    );
+    let config = UpdateConfig {
+        public_key: public_key.clone(),
+        feed: format!("{base}/beta.json"),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-test".into(),
+        kind: "native".into(),
+    };
+    *lock(&state.engines.mlx_catalog).unwrap() = Some(VerifiedMlxCatalogEntry {
+        component_id: component_id.into(),
+        version: "0.8.0-rc2".into(),
+        size: (manifest_bytes.len() + archive_bytes.len()) as u64,
+        component: MlxComponentUpdate {
+            id: component_id.into(),
+            manifest: DownloadFile {
+                name: manifest_name.into(),
+                url: format!("{base}/{manifest_name}"),
+                size: manifest_bytes.len() as u64,
+                sha256: sha256_hex(&manifest_bytes),
+                signature: manifest_sig,
+            },
+            archive: DownloadFile {
+                name: archive_name.into(),
+                url: format!("{base}/{archive_name}"),
+                size: archive_bytes.len() as u64,
+                sha256: sha256_hex(&archive_bytes),
+                signature: archive_sig,
+            },
+        },
+    });
+
+    let install_state = state.clone();
+    let failing_install_restart: RestartHook = Arc::new(move || {
+        assert!(
+            install_state.worker.engine_files.try_lock().is_ok(),
+            "engine_files must be released before install restart"
+        );
+        Err(AppError::Worker("simulated install restart timeout".into()))
+    });
+    let install_err = tauri::async_runtime::block_on(install_mlx_component_with(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+        Some(failing_install_restart),
+    ))
+    .expect_err("install must propagate worker restart failure");
+    server.join().unwrap();
+    assert!(install_err
+        .to_string()
+        .contains("simulated install restart timeout"));
+    let status = lock(&state.engines.mlx_status).unwrap().clone();
+    assert_eq!(status.stage, "error");
+    assert!(status
+        .error
+        .as_deref()
+        .is_some_and(|msg| msg.contains("simulated install restart timeout")));
+
+    let remove_state = state.clone();
+    let failing_remove_restart = move || -> AppResult<()> {
+        assert!(
+            remove_state.worker.engine_files.try_lock().is_ok(),
+            "engine_files must be released before removal restart"
+        );
+        Err(AppError::Worker("simulated remove restart timeout".into()))
+    };
+    let remove_err = remove_mlx_component_with(&state, None, Some(&failing_remove_restart))
+        .expect_err("removal must propagate worker restart failure");
+    assert!(remove_err
+        .to_string()
+        .contains("simulated remove restart timeout"));
+    assert!(!paths.next_root.join("components/mlx").exists());
+}

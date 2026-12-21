@@ -4,6 +4,22 @@ LocalSR is an MIT application harness. It does not bundle or relicense model wei
 offers pinned upstream downloads only where the repository records a defensible checkpoint path;
 otherwise it accepts an exact user-supplied file after size and SHA-256 verification.
 
+Desktop model runtimes use edition-specific Torch locks. The runtime licenses and the
+CUDA CCCL build dependency are listed in [Third-party notices](../THIRD_PARTY_NOTICES.md).
+
+## Bundled desktop font
+
+Atkinson Hyperlegible Next is copyright 2020–2024 The Atkinson Hyperlegible Next Project
+Authors (Braille Institute of America, Inc.) under the SIL Open Font License 1.1.
+The desktop bundles the variable WOFF2 and license text from
+[upstream revision `7925f50f649b3813257faf2f4c0b381011f434f1`](https://github.com/googlefonts/atkinson-hyperlegible-next/tree/7925f50f649b3813257faf2f4c0b381011f434f1)
+(version 2.001).
+
+| Bundled file in `desktop/src/assets/fonts/` | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `AtkinsonHyperlegibleNext[wght].woff2` | 48,188 | `abde1ad5cf78b9ac575ef90d991f2e9101eb0b3b6668bde9a00e2e1e27d99afd` |
+| `AtkinsonHyperlegibleNext-OFL.txt` | 4,431 | `aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030` |
+
 ## Detector and restoration checkpoints
 
 ### Face Landmarker bundle (`face_landmarker_bundle`)
@@ -581,6 +597,13 @@ author sets those.
 
 ## Video restoration (Labs)
 
+### FlashVSR v1.1 Tiny
+
+- The bundled Triton block-sparse attention kernel is adapted from OpenImagingLab's
+  Apache-2.0 `operators/flashvsr_attn` source at revision
+  `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`. The adaptation uses the existing FlashVSR
+  v1.1 weights. [Upstream source](https://github.com/OpenImagingLab/FlashVSR_Plus/tree/b515ffc6dba57fdc9ad84c66cadd87d05f27590a/operators/flashvsr_attn)
+
 ### SeedVR2-3B FP16, FP8 and Q4 (`seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4`)
 
 - Model: SeedVR2 by ByteDance Seed ([ByteDance-Seed/SeedVR2-3B](https://huggingface.co/ByteDance-Seed/SeedVR2-3B)),
@@ -716,10 +739,10 @@ describes the bundles and what they need.
   and an importance matrix; file `qwen16-M-imat.gguf`, 6,861,712,576 bytes, SHA-256
   `137c641553f851362b23871680a339540df287fe44f86321c275056058273fba`. It uses the same text
   encoder, vision projector and VAE as the Q2_K size. Hosted in the `qwen-image-edit-2511/` folder
-  of [HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) at the revision named
-  by `QWEN_SMALL_REVISION` in `scripts/refresh_edit_catalog.py`, with the Apache-2.0 text and a
-  NOTICE that names Qwen's work and Unsloth's file and states that the file was quantised by
-  LocalSR. Attribution is required, commercial use is allowed. *Credit line: Qwen Image Edit
+  of [HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models/tree/ca81970eeeff526414a127e1c9be4668ee9c9237/qwen-image-edit-2511)
+  at revision `ca81970eeeff526414a127e1c9be4668ee9c9237` (`QWEN_SMALL_REVISION` in
+  `scripts/refresh_edit_catalog.py`), with the Apache-2.0 `LICENSE` text and a `NOTICE.md` that
+  names Qwen's work and Unsloth's file and states that the file was quantised by LocalSR. Attribution is required, commercial use is allowed. *Credit line: Qwen Image Edit
   2511 by Qwen (Apache-2.0), quantised by LocalSR.*
 - **Qwen Image Edit 2511 Lightning 4-step** — a LoRA by
   [LightX2V](https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning), Apache-2.0 (the
@@ -730,9 +753,11 @@ describes the bundles and what they need.
 - **FLUX.2 klein 4B** — [Black Forest Labs](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B),
   Apache-2.0, with GGUF diffusion quantizations by leejet, the Qwen3-4B text encoder (Qwen,
   Apache-2.0, GGUF by Unsloth) and the FLUX.2 autoencoder as published by Comfy-Org (Apache-2.0).
-- **Mage-Flow-Edit-Turbo** - [Microsoft Mage](https://github.com/microsoft/Mage), MIT. The
+- **Mage-Flow-Edit-Turbo** - [Microsoft Mage](https://github.com/microsoft/Mage)
+  ([LICENSE](https://github.com/microsoft/Mage/blob/main/LICENSE), MIT). The
   original `microsoft/Mage-Flow` and `microsoft/Mage-Flow-Edit-Turbo` Hugging Face repositories are
-  not publicly accessible, so LocalSR pins the public MIT repack by Comfy-Org
+  no longer publicly accessible (an [archived copy of the `microsoft/Mage-Flow-Edit-Turbo` model card](https://web.archive.org/web/20260728070321/https://huggingface.co/microsoft/Mage-Flow-Edit-Turbo)
+  records `License: mit`), so LocalSR pins the public MIT repack by Comfy-Org
   ([Comfy-Org/Mage-Flow](https://huggingface.co/Comfy-Org/Mage-Flow), VAE) and the community
   Q6_K diffusion GGUF by johnsor
   ([johnsor/Mage-Flow-Edit-Turbo-GGUF](https://huggingface.co/johnsor/Mage-Flow-Edit-Turbo-GGUF),
@@ -788,7 +813,9 @@ describes the bundles and what they need.
     [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14) by
     OpenAI, **MIT** ([github.com/openai/CLIP](https://github.com/openai/CLIP/blob/main/LICENSE)),
     revision `32bd64288804d66eefd0ccbe215aa642df71cc41` (only the `text_model.*` text tower is
-    loaded):
+    loaded; the Hugging Face model card has no license tag, and its "Out-of-Scope Use Cases"
+    section is the authors' guidance on use; the weights are released under the MIT license in
+    [github.com/openai/CLIP](https://github.com/openai/CLIP/blob/main/LICENSE)):
     - `model.safetensors`, `1,710,540,580` bytes, SHA-256 `a2bf730a0c7debf160f7a6b50b3aaf3703e7e88ac73de7a314903141db026dcb`
     - `vocab.json`, `961,143` bytes, SHA-256 `3f0c4f7d2086b61b38487075278ea9ed04edb53a03cbb045b86c27190fa8fb69`
     - `merges.txt`, `524,619` bytes, SHA-256 `9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a`

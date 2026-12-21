@@ -13,8 +13,6 @@
   import { modelDisplayName } from './lib/modelNames';
   import { measurement, measurementOutcome, partialMeasurement } from './lib/improveEstimate';
   import {
-    ALSO_POSSIBLE_TIP,
-    CHANGED_SENTENCE,
     MODEL_MISSING_SENTENCE,
     changeNamesComingSoon,
     contentDisplayName,
@@ -24,6 +22,8 @@
     type CheckDownload,
     type OfferStep,
   } from './lib/autopilot';
+  import { t } from './lib/i18n';
+  import { fixLabel } from './lib/modelCopy';
   import { available } from './lib/comingSoon';
   import {
     DEREFLECT_FAMILY,
@@ -36,14 +36,15 @@
   import { formatBytes, formatRoughDuration } from './lib/format';
   import { modelTime, NO_SPEEDS, type ModelSpeedsAnswer, type SpeedEntry } from './lib/modelTime';
   import { displayName } from './lib/plan';
+  import { isMixedMedia, scopeLabel, showScopeSwitch } from './lib/ownSettings';
   import { strengthLabel, strengthOf } from './lib/fixRows';
-  import { FIX_LABELS } from './lib/steps';
   import { keepsSteps } from './lib/videoEngines';
   import type {
     AppSnapshot,
     AutopilotAlternative,
     AutopilotPlan,
     AutopilotPlanCost,
+    FixKind,
     MediaItem,
     ModelDownloadStatus,
     UiSettings,
@@ -126,11 +127,11 @@
   let offerCost: AutopilotPlanCost | null = null;
   let offerCostToken = 0;
   type LookChoice = NonNullable<UiSettings['suggest_look']>;
-  const lookLabels: Record<LookChoice, string> = {
-    strict: 'Strict',
-    natural: 'Natural',
-    more_detail: 'More detail',
-  };
+  $: lookLabels = {
+    strict: $t('suggestions.look.strict'),
+    natural: $t('suggestions.look.natural'),
+    more_detail: $t('suggestions.look.moreDetail'),
+  } as Record<LookChoice, string>;
   let lookPending: {
     target: LookChoice;
     prevPlan: AutopilotPlan | undefined;
@@ -197,6 +198,7 @@
   let problem: {
     where: 'check' | 'use' | 'undo';
     alternative?: boolean;
+    refused?: boolean;
     message: string;
     retry: () => Promise<void>;
   } | null = null;
@@ -443,16 +445,20 @@
     snapshot.capabilities,
     editDevice(snapshot.capabilities, settings),
   );
-  $: availableOffers = offerRows(plan, {
-    ticked,
-    tickedSteps,
-    isVideo,
-    features: snapshot.engine?.features,
-    colourModelName: defaultColourModel ? displayName(defaultColourModel) : null,
-    dereflectModelName: defaultDereflectModel
-      ? `${DEREFLECT_FAMILY.label} · ${dereflectSizeName(defaultDereflectModel, reflectionSizes)}`
-      : null,
-  });
+  $: availableOffers = offerRows(
+    plan,
+    {
+      ticked,
+      tickedSteps,
+      isVideo,
+      features: snapshot.engine?.features,
+      colourModelName: defaultColourModel ? displayName(defaultColourModel) : null,
+      dereflectModelName: defaultDereflectModel
+        ? `${DEREFLECT_FAMILY.label} · ${dereflectSizeName(defaultDereflectModel, reflectionSizes, $t)}`
+        : null,
+    },
+    $t,
+  );
   $: if (addedOffers.length > 0) {
     const valid = addedOffers.filter((step) =>
       availableOffers.some((offer) => offer.step === step),
@@ -503,36 +509,40 @@
     ...(snapshot.catalog.video_models ?? []),
     ...(snapshot.catalog.photo_models ?? []),
   ];
-  $: view = suggestionView(plan, {
-    ticked,
-    tickedSteps,
-    isVideo,
-    deflicker: settings.deflicker,
-    models: allCatalogModels,
-    modelName: (id) => {
-      const model = models.find((entry) => entry.model_id === id);
-      if (model) return displayName(model);
-      const videoModel = snapshot.catalog.video_models?.find((entry) => entry.model_id === id);
-      if (videoModel) return videoModel.name;
-      const photoModel = snapshot.catalog.photo_models?.find((entry) => entry.model_id === id);
-      if (photoModel) return photoModel.name.split(' — ')[0];
-      return id;
+  $: view = suggestionView(
+    plan,
+    {
+      ticked,
+      tickedSteps,
+      isVideo,
+      deflicker: settings.deflicker,
+      models: allCatalogModels,
+      modelName: (id) => {
+        const model = models.find((entry) => entry.model_id === id);
+        if (model) return displayName(model);
+        const videoModel = snapshot.catalog.video_models?.find((entry) => entry.model_id === id);
+        if (videoModel) return videoModel.name;
+        const photoModel = snapshot.catalog.photo_models?.find((entry) => entry.model_id === id);
+        if (photoModel) return photoModel.name.split(' — ')[0];
+        return id;
+      },
+      photoName: (id) =>
+        snapshot.media.find((item) => item.id === id)?.name ??
+        (isVideo ? $t('suggestions.other.anotherVideo') : $t('suggestions.other.anotherPhoto')),
+      addedSeconds:
+        plan && 'estimate' in plan
+          ? plan.estimate?.seconds
+          : speeds && change
+            ? addedSeconds()
+            : undefined,
+      qualityName,
+      formatBytes,
+      formatTime: formatRoughDuration,
+      download: checkDownload,
+      previewOffered,
     },
-    photoName: (id) =>
-      snapshot.media.find((item) => item.id === id)?.name ??
-      (isVideo ? 'another video' : 'another photo'),
-    addedSeconds:
-      plan && 'estimate' in plan
-        ? plan.estimate?.seconds
-        : speeds && change
-          ? addedSeconds()
-          : undefined,
-    qualityName,
-    formatBytes,
-    formatTime: formatRoughDuration,
-    download: checkDownload,
-    previewOffered,
-  });
+    $t,
+  );
 
   $: suggested = view?.suggested;
   $: suggestLook =
@@ -540,6 +550,23 @@
       ? settings.suggest_look
       : 'natural';
   $: appliedHere = Boolean(plan?.applied && plan.applied.media_id === plan.media_id);
+  $: sharedUseTitle = (() => {
+    if (
+      !selectedMedia ||
+      selectedMedia.own_settings ||
+      !showScopeSwitch(settings.task, snapshot.media, selectedMedia)
+    ) {
+      return '';
+    }
+    const mixed = isMixedMedia(snapshot.media);
+    const labels = scopeLabel(selectedMedia.kind, mixed, $t);
+    const key = mixed
+      ? 'suggestions.sharedUseTitle.file'
+      : selectedMedia.kind === 'video'
+        ? 'suggestions.sharedUseTitle.video'
+        : 'suggestions.sharedUseTitle.photo';
+    return $t(key, { one: labels.one });
+  })();
   $: showLook = Boolean(
     !isVideo &&
     plan?.check === 'checked' &&
@@ -579,20 +606,23 @@
     (entry) => entry.id === settings.device_id,
   )?.name;
   $: quickerCopy = quicker
-    ? quickerText(quicker, (id) => modelDisplayName(snapshot, id, true))
+    ? quickerText(quicker, (id) => modelDisplayName(snapshot, id, true), $t)
     : undefined;
   $: moreDetailCopy = moreDetail
-    ? moreDetailText(moreDetail, (id) => modelDisplayName(snapshot, id, true), deviceName)
+    ? moreDetailText(moreDetail, (id) => modelDisplayName(snapshot, id, true), deviceName, $t)
     : undefined;
   $: strictTiming = suggestLook === 'strict' ? plan?.strict_timing : undefined;
   $: slower =
     strictTiming &&
     (!strictTiming.natural || strictTiming.strict.seconds >= 2 * strictTiming.natural.seconds)
-      ? `${timeText(strictTiming.strict, { form: 'line', deviceName }).text}${
-          strictTiming.natural
-            ? ` instead of ${timeText(strictTiming.natural, { form: 'line', deviceName }).text.replace(/^about /, '')}`
-            : ''
-        }`
+      ? strictTiming.natural
+        ? $t('suggestions.alt.quickerTimeInsteadOf', {
+            time: timeText(strictTiming.strict, { form: 'line', deviceName }, $t).text,
+            main:
+              timeText(strictTiming.natural, { form: 'line', deviceName }, $t).bareText ??
+              timeText(strictTiming.natural, { form: 'line', deviceName }, $t).text,
+          })
+        : timeText(strictTiming.strict, { form: 'line', deviceName }, $t).text
       : '';
   $: strictDamageNote =
     !isVideo &&
@@ -603,28 +633,23 @@
         finding.sure &&
         ['clear', 'strong'].includes(finding.level),
     )
-      ? 'Strict leaves damaged photos softer than Natural.'
+      ? $t('suggestions.look.strictDamageNote')
       : '';
   $: insteadShown = Boolean((quicker && quickerCopy) || (moreDetail && moreDetailCopy));
   $: moreDetailSlowText = plan?.more_detail_too_slow
-    ? timeText(plan.more_detail_too_slow, { form: 'line', deviceName }).text
+    ? timeText(plan.more_detail_too_slow, { form: 'line', deviceName }, $t).text
     : '';
   $: slowSentence = moreDetailSlowText
-    ? `A plan with more detail would take ${moreDetailSlowText} here, so it is not offered.`
+    ? $t('suggestions.alt.moreDetailTooSlow', { time: moreDetailSlowText })
     : '';
   $: lookTip = [
-    'Strict uses only models that add no texture of their own: closest to the photo, a little softer, much slower. Natural adds fine texture learned from other photos. More detail redraws fine detail. LocalSR remembers your choice.',
-    settings.quality === 'quick' ? 'Plans that redraw detail are offered with Preset on Best.' : '',
+    $t('suggestions.look.tip'),
+    settings.quality === 'quick' ? $t('suggestions.look.tipQuickNote') : '',
     slowSentence && !insteadShown ? slowSentence : '',
   ]
     .filter(Boolean)
     .join(' ');
-  $: insteadTip = [
-    'Other plans for this photo. Use takes one in place of the suggestion; Undo brings your settings back.',
-    slowSentence,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  $: insteadTip = [$t('suggestions.instead.tip'), slowSentence].filter(Boolean).join(' ');
   $: canPreviewMain = Boolean(
     previewOffered &&
     !(
@@ -688,7 +713,10 @@
     ) {
       const changed = planSignature(incoming) !== lookPending.prevSignature;
       const label = lookLabels[lookPending.target];
-      lookAnnouncement = `Look: ${label}. ${changed ? 'The suggestion was updated.' : 'The suggestion is the same.'}`;
+      lookAnnouncement = $t(
+        changed ? 'suggestions.look.announceUpdated' : 'suggestions.look.announceSame',
+        { label },
+      );
       lookPending = null;
     }
   }
@@ -702,18 +730,25 @@
     addedOffers.length > 0 && offerCost ? offerCost.download_bytes : (plan?.download_bytes ?? 0);
   $: planTime =
     effectiveEstimate !== undefined
-      ? timeText(effectiveEstimate, {
-          form: 'line',
-          modelName: (id) => modelDisplayName(snapshot, id, true),
-          deviceName: snapshot.capabilities.devices.find((entry) => entry.id === settings.device_id)
-            ?.name,
-        })
+      ? timeText(
+          effectiveEstimate,
+          {
+            form: 'line',
+            modelName: (id) => modelDisplayName(snapshot, id, true, $t),
+            deviceName: snapshot.capabilities.devices.find(
+              (entry) => entry.id === settings.device_id,
+            )?.name,
+          },
+          $t,
+        )
       : null;
   $: planScope = plan ? { kind: 'plan' as const, plan_id: plan.plan_id } : null;
   $: planTitle =
     planScope && $measurementOutcome?.scope === JSON.stringify(planScope)
-      ? partialMeasurement($measurementOutcome.progress, (id) =>
-          modelDisplayName(snapshot, id, true),
+      ? partialMeasurement(
+          $measurementOutcome.progress,
+          (id) => modelDisplayName(snapshot, id, true, $t),
+          $t,
         ) || planTime?.title
       : planTime?.title;
   $: ownsProbe = Boolean(
@@ -728,19 +763,21 @@
       ? [
           planTime && effectiveEstimate
             ? effectiveEstimate?.seconds
-              ? `adds ${planTime.text}${planTime.label ? ` · ${planTime.label}` : ''}`
-              : 'no extra time'
-            : 'No time yet',
-          effectiveDownloadBytes > 0 ? `${formatBytes(effectiveDownloadBytes)} download` : '',
+              ? `${$t('suggestions.cost.adds', { time: planTime.text })}${planTime.label ? ` · ${planTime.label}` : ''}`
+              : $t('suggestions.cost.noExtraTime')
+            : $t('benchmark.speeds.noTimeYet'),
+          effectiveDownloadBytes > 0
+            ? $t('enhance.fix.downloadSize', { size: formatBytes(effectiveDownloadBytes) })
+            : '',
         ]
           .filter(Boolean)
           .join(' · ')
       : suggested && 'cost' in suggested
         ? suggested.cost
         : effectiveDownloadBytes > 0
-          ? `${formatBytes(effectiveDownloadBytes)} download`
+          ? $t('enhance.fix.downloadSize', { size: formatBytes(effectiveDownloadBytes) })
           : '';
-  $: refused = problem?.where === 'use' && problem.message === CHANGED_SENTENCE;
+  $: refused = problem?.where === 'use' && Boolean(problem.refused);
   $: hasMultiChange = Boolean(
     change &&
     (change.content !== undefined ||
@@ -761,11 +798,11 @@
       : null;
   $: stepRow = singleFixChange
     ? {
-        name: FIX_LABELS[singleFixChange.fix as keyof typeof FIX_LABELS] ?? singleFixChange.fix,
+        name: fixLabel(singleFixChange.fix as FixKind, $t) || singleFixChange.fix,
         detail: `${(() => {
           const model = models.find((entry) => entry.model_id === singleFixChange.model_id);
           return model ? displayName(model) : singleFixChange.model_id;
-        })()} · ${strengthLabel(singleFixChange.strength)}`,
+        })()} · ${strengthLabel(singleFixChange.strength, $t)}`,
       }
     : null;
   $: cardScopeFix = (() => {
@@ -778,39 +815,48 @@
         );
         if (keepsSteps(chosenVideo)) return null;
         return {
-          body: 'Redraw enhances the whole clip on its own, without per-frame clean-up steps.',
-          actionLabel: 'Switch to Per frame & suggest',
+          body: $t('suggestions.card.scopeFix.perFrameBody'),
+          actionLabel: $t('suggestions.card.scopeFix.perFrameAction'),
         };
       }
       if (args.model_id === 'custom') {
         return {
-          body: "Suggestions need one of LocalSR's models as the upscaler.",
-          actionLabel: 'Switch to Best & suggest',
+          body: $t('suggestions.card.scopeFix.customModelBody'),
+          actionLabel: $t('suggestions.card.scopeFix.switchToBest'),
         };
       }
       return {
-        body: 'Suggestions inspect photos with Faithful preset models.',
-        actionLabel: 'Switch to Faithful & suggest',
+        body: $t('suggestions.card.scopeFix.faithfulBody'),
+        actionLabel: $t('suggestions.card.scopeFix.faithfulAction'),
       };
     }
     if (code === 'not_photo') {
       if (args.content === 'astro') return null;
-      const currentKind = contentDisplayName(String(args.content ?? ''), isVideo);
+      const currentKind = contentDisplayName(String(args.content ?? ''), isVideo, $t);
       return {
-        body: `Content is set to ${currentKind}. Suggestions are tuned for ${isVideo ? 'camera footage' : 'photos'}.`,
-        actionLabel: `Switch to ${isVideo ? 'Video' : 'Photo'} & suggest`,
+        body: $t(
+          isVideo
+            ? 'suggestions.card.scopeFix.contentBodyVideo'
+            : 'suggestions.card.scopeFix.contentBodyPhoto',
+          { kind: currentKind },
+        ),
+        actionLabel: $t(
+          isVideo
+            ? 'suggestions.card.scopeFix.contentActionVideo'
+            : 'suggestions.card.scopeFix.contentActionPhoto',
+        ),
       };
     }
     if (code === 'quality') {
       return {
-        body: 'Suggestions run with Preset on Quick or Best.',
-        actionLabel: 'Switch to Best & suggest',
+        body: $t('suggestions.card.scopeFix.qualityBody'),
+        actionLabel: $t('suggestions.card.scopeFix.switchToBest'),
       };
     }
     if (code === 'size') {
       return {
-        body: `Size is ${Number(args.scale)}×. Suggestions are measured at Same, 2× and 4×.`,
-        actionLabel: 'Switch to 4× & suggest',
+        body: $t('suggestions.card.scopeFix.sizeBody', { scale: Number(args.scale) }),
+        actionLabel: $t('suggestions.card.scopeFix.sizeAction'),
       };
     }
     return null;
@@ -820,31 +866,36 @@
     if (cardScopeFix) return cardScopeFix.body;
     const { code, args } = plan.reason;
     if (code === 'several_photos') {
-      return `${Number(args.count)} files selected. Select a single ${isVideo ? 'video' : 'photo'} to inspect.`;
+      return $t(
+        isVideo
+          ? 'suggestions.card.notOffered.severalVideo'
+          : 'suggestions.card.notOffered.severalPhoto',
+        { count: Number(args.count) },
+      );
     }
     if (code === 'hdr') {
-      return "HDR files aren't supported by Suggestions yet.";
+      return $t('suggestions.card.notOffered.hdr');
     }
     if (code === 'too_small') {
-      return `Under ${Number(args.minimum)} px on one side, too small to inspect reliably.`;
+      return $t('suggestions.card.notOffered.tooSmall', { minimum: Number(args.minimum) });
     }
     if ((code === 'not_photo' && args.content === 'astro') || code === 'astro') {
-      return 'Not offered: astro photos are not checked.';
+      return $t('suggestions.card.notOffered.astro');
     }
-    return (view?.found.text ?? '').replace(/^Not offered:\s*/i, '');
+    return view?.found.notOfferedReason ?? view?.found.text ?? '';
   })();
   $: cardLooksClean = Boolean(
     plan?.check === 'checked' &&
-    (view?.found.text === 'No confident finding' || plan?.reason.code === 'no_confident_finding'),
+    (view?.found.noConfidentFinding || plan?.reason.code === 'no_confident_finding'),
   );
   $: cardFallbackTitle =
     plan?.check === 'checking' || checkDownload || pendingCheckMediaId
-      ? `Inspecting ${isVideo ? 'video' : 'photo'}`
+      ? $t(isVideo ? 'suggestions.card.inspectingVideo' : 'suggestions.card.inspectingPhoto')
       : cardLooksClean
-        ? 'Looks clean'
+        ? $t('suggestions.card.looksClean')
         : plan?.check === 'checked' && plan?.state === 'matches'
-          ? 'Already matches'
-          : 'Suggest';
+          ? $t('suggestions.status.alreadyMatches')
+          : $t('enhance.panel.suggest');
   $: cardActive = Boolean(
     card &&
     (revealed ||
@@ -860,9 +911,26 @@
 
   // Reveal a newly inserted refusal without moving keyboard focus or animating the inspector.
   function revealRefusal(node: HTMLElement): void {
-    requestAnimationFrame(() => {
-      if (node.isConnected)
+    const reveal = () => {
+      if (!node.isConnected) return;
+      const scroller = node.closest<HTMLElement>('.inspector-scroll');
+      if (scroller) {
+        const sr = scroller.getBoundingClientRect();
+        const nr = node.getBoundingClientRect();
+        const top = sr.top + scroller.clientTop;
+        const bottom = top + scroller.clientHeight;
+        if (nr.bottom > bottom) {
+          scroller.scrollTop += nr.bottom - bottom + 8;
+        } else if (nr.top < top) {
+          scroller.scrollTop -= top - nr.top + 8;
+        }
+      } else {
         node.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+    };
+    requestAnimationFrame(() => {
+      reveal();
+      requestAnimationFrame(reveal);
     });
   }
 
@@ -874,6 +942,7 @@
     problem = {
       where: 'use',
       alternative,
+      refused: outcome.refused,
       message: outcome.message,
       retry: () => doUse(planId, offers),
     };
@@ -905,14 +974,18 @@
       class="recipe-draft"
       class:applied={Boolean(suggested && !('change' in suggested) && suggested.undo)}
       role="group"
-      aria-label="Custom recipe"
+      aria-label={$t('suggestions.card.title')}
     >
       {#if !view}
         <div class="recipe-draft-head">
-          <span class="recipe-draft-title">Inspecting {isVideo ? 'video' : 'photo'}</span>
+          <span class="recipe-draft-title">
+            {$t(isVideo ? 'suggestions.card.inspectingVideo' : 'suggestions.card.inspectingPhoto')}
+          </span>
         </div>
         <div class="suggestion-line" role="status">
-          <span class="suggestion-text">Starting {isVideo ? 'video' : 'photo'} check…</span>
+          <span class="suggestion-text">
+            {$t(isVideo ? 'suggestions.card.startingVideo' : 'suggestions.card.startingPhoto')}
+          </span>
         </div>
       {:else}
         {#if view.other}
@@ -923,35 +996,22 @@
               class="link-button"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
-              on:click={() => void run('undo', undo)}>Undo</button
+              on:click={() => void run('undo', undo)}
             >
+              {$t('paint.bar.undo')}
+            </button>
           </div>
         {/if}
         {#if suggested && 'change' in suggested}
           <div class="recipe-draft-head">
-            <span class="recipe-draft-title">Custom recipe</span>
-            <button
-              type="button"
-              class="link-button muted"
-              on:click={() => {
-                dismissedPlanId = plan?.plan_id ?? '';
-                revealed = false;
-                lookPending = null;
-                lookAnnouncement = '';
-                addedOffers = [];
-                offerCost = null;
-                offerCostToken += 1;
-                dismiss?.();
-              }}>Dismiss</button
-            >
+            <span class="recipe-draft-title">{$t('suggestions.card.title')}</span>
           </div>
           {#if showLook}
             <div class="panel-row look-row">
               <div class="panel-key">
-                <span class="panel-label" id="suggest-look-label">Look</span><HelpTip
-                  label="Look"
-                  text={lookTip}
-                />
+                <span class="panel-label" id="suggest-look-label">
+                  {$t('suggestions.look.label')}
+                </span><HelpTip label={$t('suggestions.look.label')} text={lookTip} />
               </div>
               <div
                 class="seg-inline look-switch"
@@ -968,22 +1028,26 @@
                     disabled={locked}
                     title={locked ? lockedTitle : undefined}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setLook(value)}>{lookLabels[value]}</button
-                  >{/each}
+                    on:click={() => setLook(value)}
+                  >
+                    {lookLabels[value]}
+                  </button>{/each}
               </div>
             </div>
           {/if}
           <div class="recipe-draft-finding">
-            <span>Found: {view.found.text}</span>{#if view.found.tip}<HelpTip
-                label="Found"
+            <span>
+              {$t('suggestions.found.line', { text: view.found.text })}
+            </span>{#if view.found.tip}<HelpTip
+                label={$t('suggestions.found.label')}
                 text={view.found.tip}
               />{/if}
           </div>
           {#if stepRow || addedOfferRows.length > 0}
             {#if !stepRow}
-              <span class="suggestion-text"
-                >{suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}</span
-              >
+              <span class="suggestion-text">
+                {suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}
+              </span>
             {/if}
             <ul class="recipe-draft-steps">
               {#if stepRow}
@@ -1002,22 +1066,27 @@
                       class="link-button"
                       disabled={locked}
                       title={locked ? lockedTitle : undefined}
-                      aria-label={`Remove ${offer.rowLabel}`}
-                      on:click={() => removeOffer(offer.step)}>Remove</button
+                      aria-label={$t('suggestions.action.removeStepAria', { row: offer.rowLabel })}
+                      on:click={() => removeOffer(offer.step)}
                     >
+                      {$t('settings.general.linuxMenu.remove')}
+                    </button>
                   </span>
                 </li>
               {/each}
             </ul>
           {:else}
-            <span class="suggestion-text"
-              >{suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}</span
-            >
+            <span class="suggestion-text">
+              {suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}
+            </span>
           {/if}
           {#if remainingOfferRows.length > 0}
             <div class="offers-block">
               <div class="offers-head">
-                <span>Also possible</span><HelpTip label="Also possible" text={ALSO_POSSIBLE_TIP} />
+                <span>{$t('suggestions.alsoPossible')}</span><HelpTip
+                  label={$t('suggestions.alsoPossible')}
+                  text={$t('suggestions.alsoPossibleTip')}
+                />
               </div>
               <ul class="offers-list" role="list">
                 {#each remainingOfferRows as offer (offer.step)}
@@ -1028,31 +1097,40 @@
                       class="link-button"
                       disabled={locked}
                       title={locked ? lockedTitle : undefined}
-                      aria-label={`Add ${offer.rowLabel}`}
-                      on:click={() => addOffer(offer.step)}>Add</button
+                      aria-label={$t('suggestions.action.addStepAria', { row: offer.rowLabel })}
+                      on:click={() => addOffer(offer.step)}
                     >
+                      {$t('settings.general.linuxMenu.add')}
+                    </button>
                   </li>
                 {/each}
               </ul>
             </div>
           {/if}
           {#if slower && !lookPending}
-            <div class="suggestion-cost"><span>Slower · {keepUnits(slower)}</span></div>
+            <div class="suggestion-cost">
+              <span>{$t('suggestions.slower', { time: keepUnits(slower) })}</span>
+            </div>
           {/if}
           {#if lookPending}
-            <div class="suggestion-cost estimate-cost"><span>Updating…</span></div>
+            <div class="suggestion-cost estimate-cost">
+              <span>{$t('suggestions.look.updating')}</span>
+            </div>
           {:else if planCost || effectiveEstimate?.improve}<div
               class="suggestion-cost estimate-cost"
             >
               {#if !ownsProbe}<span
                   title={planTitle}
                   aria-describedby="suggest-estimate-description"
-                  >{#if planTime && effectiveEstimate}<span aria-hidden="true">{planCost}</span
-                    ><span class="visually-hidden"
-                      >{`${effectiveEstimate.seconds ? `adds ${planTime.spoken}` : 'no extra time'}${effectiveDownloadBytes > 0 ? `, ${formatBytes(effectiveDownloadBytes)} download` : ''}`}</span
-                    >{:else}{planCost}{/if}</span
-                ><span id="suggest-estimate-description" class="visually-hidden">{planTitle}</span
-                >{/if}{#if snapshot.engine?.features.includes('speed_probe_v1') || effectiveEstimate?.improve}<ImproveEstimate
+                >
+                  {#if planTime && effectiveEstimate}<span aria-hidden="true">{planCost}</span><span
+                      class="visually-hidden"
+                    >
+                      {`${effectiveEstimate.seconds ? $t('suggestions.cost.adds', { time: planTime.spoken }) : $t('suggestions.cost.noExtraTime')}${effectiveDownloadBytes > 0 ? `, ${$t('enhance.fix.downloadSize', { size: formatBytes(effectiveDownloadBytes) })}` : ''}`}
+                    </span>{:else}{planCost}{/if}
+                </span><span id="suggest-estimate-description" class="visually-hidden">
+                  {planTitle}
+                </span>{/if}{#if snapshot.engine?.features.includes('speed_probe_v1') || effectiveEstimate?.improve}<ImproveEstimate
                   estimate={effectiveEstimate}
                   scope={planScope}
                   progress={snapshot.runtime.speed_probe}
@@ -1068,63 +1146,94 @@
               modelName={(id) => modelDisplayName(snapshot, id, true)}
             />{/if}
           <div class="suggestion-buttons">
+            <!-- The three answers to a suggestion sit together, the weakest first. -->
+            <button
+              type="button"
+              class="link-button muted suggestion-dismiss"
+              on:click={() => {
+                dismissedPlanId = plan?.plan_id ?? '';
+                revealed = false;
+                lookPending = null;
+                lookAnnouncement = '';
+                addedOffers = [];
+                offerCost = null;
+                offerCostToken += 1;
+                dismiss?.();
+              }}
+            >
+              {$t('modelLibrary.downloads.dismiss')}
+            </button>
             {#if canPreviewMain || (previewOffered && addedOffers.length > 0)}<button
                 type="button"
                 class="button compact"
                 disabled={locked}
                 aria-pressed={previewing}
                 title={locked
-                  ? 'Available when the job finishes.'
-                  : 'Shows one square of the photo with and without the custom recipe'}
+                  ? $t('modelPicker.availableWhenFinished')
+                  : $t('suggestions.preview.cardTitle')}
                 on:click={() =>
                   plan && preview(plan, addedOffers.length > 0 ? [...addedOffers] : undefined)}
-                >Preview</button
-              >{/if}
+              >
+                {$t('shell.mainTabs.preview')}
+              </button>{/if}
             <button
               type="button"
               class="button compact suggestion-use"
               disabled={locked}
-              title={locked ? lockedTitle : undefined}
-              on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}>Use</button
+              title={locked ? lockedTitle : sharedUseTitle || undefined}
+              on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}
             >
+              {$t('engine.action.use')}
+            </button>
           </div>
         {:else if suggested && suggested.undo}
           <div class="recipe-draft-head">
-            <span class="recipe-draft-title"
-              >{['quicker', 'more_detail', 'strict'].includes(plan?.applied?.kind ?? '')
-                ? 'In use'
-                : 'Custom recipe active'}</span
-            >
+            <span class="recipe-draft-title">
+              {['quicker', 'more_detail', 'strict'].includes(plan?.applied?.kind ?? '')
+                ? $t('suggestions.card.inUseTitle')
+                : $t('suggestions.card.activeTitle')}
+            </span>
             <div class="recipe-draft-links">
               {#if onSaveRecipe}<button
                   type="button"
                   class="link-button"
                   disabled={locked}
-                  on:click|stopPropagation={onSaveRecipe}>Save…</button
-                >{/if}
+                  on:click|stopPropagation={onSaveRecipe}
+                >
+                  {$t('suggestions.action.saveEllipsis')}
+                </button>{/if}
               <button
                 type="button"
                 class="link-button muted"
                 disabled={locked}
                 title={locked ? lockedTitle : undefined}
-                on:click={() => void run('undo', undo)}>Undo</button
+                on:click={() => void run('undo', undo)}
               >
+                {$t('paint.bar.undo')}
+              </button>
             </div>
           </div>
           <div class="recipe-draft-finding">
-            <span
-              >{plan?.applied?.kind === 'quicker'
-                ? 'Quicker plan in use'
+            <span>
+              {plan?.applied?.kind === 'quicker'
+                ? $t('suggestions.alt.quickerInUse')
                 : plan?.applied?.kind === 'more_detail'
-                  ? 'More detail in use · redraws fine detail'
-                  : view.found.text}</span
-            >{#if view.found.tip}<HelpTip label="Found" text={view.found.tip} />{/if}
+                  ? $t('suggestions.alt.moreDetailInUse')
+                  : view.found.text}
+            </span>{#if view.found.tip}<HelpTip
+                label={$t('suggestions.found.label')}
+                text={view.found.tip}
+              />{/if}
           </div>
         {:else}
           <div class="recipe-draft-head">
             <span class="recipe-draft-title-group">
-              <span class="recipe-draft-title">{cardFallbackTitle}</span
-              >{#if view.found.tip}<HelpTip label={cardFallbackTitle} text={view.found.tip} />{/if}
+              <span class="recipe-draft-title">
+                {cardFallbackTitle}
+              </span>{#if view.found.tip}<HelpTip
+                  label={cardFallbackTitle}
+                  text={view.found.tip}
+                />{/if}
             </span>
             {#if plan?.check !== 'checking' && !checkDownload}
               <button
@@ -1140,17 +1249,18 @@
                   offerCost = null;
                   offerCostToken += 1;
                   dismiss?.();
-                }}>Close</button
+                }}
               >
+                {$t('common.close')}
+              </button>
             {/if}
           </div>
           {#if showLook}
             <div class="panel-row look-row">
               <div class="panel-key">
-                <span class="panel-label" id="suggest-look-label">Look</span><HelpTip
-                  label="Look"
-                  text={lookTip}
-                />
+                <span class="panel-label" id="suggest-look-label">
+                  {$t('suggestions.look.label')}
+                </span><HelpTip label={$t('suggestions.look.label')} text={lookTip} />
               </div>
               <div
                 class="seg-inline look-switch"
@@ -1167,15 +1277,18 @@
                     disabled={locked}
                     title={locked ? lockedTitle : undefined}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setLook(value)}>{lookLabels[value]}</button
-                  >{/each}
+                    on:click={() => setLook(value)}
+                  >
+                    {lookLabels[value]}
+                  </button>{/each}
               </div>
             </div>
           {/if}
           {#if pendingCheckMediaId && (plan?.check === 'not_checked' || plan?.check === 'not_offered')}
             <div class="suggestion-line" role="status">
-              <span class="suggestion-text">Checking {isVideo ? 'video' : 'photo'} for issues…</span
-              >
+              <span class="suggestion-text">
+                {$t(isVideo ? 'suggestions.card.checkingVideo' : 'suggestions.card.checkingPhoto')}
+              </span>
             </div>
           {:else if plan?.check === 'not_offered'}
             <div class="suggestion-line" role="status">
@@ -1193,60 +1306,87 @@
                     await onMakePhotoPreset?.();
                     if (targetId) pendingCheckMediaId = targetId;
                     triggerAutoRecipe(targetId);
-                  }}>{cardScopeFix.actionLabel}</button
+                  }}
                 >
+                  {cardScopeFix.actionLabel}
+                </button>
               </div>
             {/if}
           {:else if cardLooksClean}
-            {#if view.found.text && view.found.text !== 'No confident finding'}
-              <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
+            {#if view.found.text && !view.found.noConfidentFinding}
+              <div class="recipe-draft-finding">
+                <span>{$t('suggestions.found.line', { text: view.found.text })}</span>
+              </div>
             {/if}
             <div class="suggestion-line" role="status">
-              <span class="suggestion-text"
-                >{suggested && 'text' in suggested
+              <span class="suggestion-text">
+                {suggested && 'text' in suggested
                   ? suggested.text
-                  : `No noise, blur${isVideo ? ', shake' : ''} or compression issues detected. Ready to upscale as-is.`}{strictDamageNote
-                  ? ` ${strictDamageNote}`
-                  : ''}</span
-              >
+                  : $t(
+                      isVideo ? 'suggestions.card.cleanVideo' : 'suggestions.card.cleanPhoto',
+                    )}{strictDamageNote ? ` ${strictDamageNote}` : ''}
+              </span>
             </div>
           {:else}
             {#if plan?.check === 'checked' && view.found.text}
-              <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
+              <div class="recipe-draft-finding">
+                <span>{$t('suggestions.found.line', { text: view.found.text })}</span>
+              </div>
             {/if}
             {#if !(plan?.check === 'checked' && suggested && 'text' in suggested)}
               <div class="suggestion-line" role="status">
                 {#if view.found.text && plan?.check !== 'checked'}<span
                     class="suggestion-text"
-                    title={view.found.title}>{view.found.text}</span
-                  >{/if}
+                    title={view.found.title}
+                  >
+                    {view.found.text}
+                  </span>{/if}
                 {#if view.found.action}
                   <button
                     type="button"
                     class="link-button suggestion-action"
                     on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
-                    >{view.found.action.label}</button
                   >
+                    {view.found.action.label}
+                  </button>
                 {/if}
               </div>
             {/if}
             {#if suggested && 'text' in suggested}
+              {@const notSuggestedParts = $t('suggestions.notSuggested.prefix', {
+                reason: '\u0000',
+              }).split('\u0000')}
+              {@const notSuggestedPrefix = notSuggestedParts[0] ?? ''}
+              {@const notSuggestedSuffix = notSuggestedParts[1] ?? ''}
+              {@const skippedReason =
+                notSuggestedPrefix &&
+                suggested.text.startsWith(notSuggestedPrefix) &&
+                (!notSuggestedSuffix || suggested.text.endsWith(notSuggestedSuffix))
+                  ? suggested.text.slice(
+                      notSuggestedPrefix.length,
+                      notSuggestedSuffix ? -notSuggestedSuffix.length : undefined,
+                    )
+                  : ''}
               <div class="suggestion-line" role="status">
-                <span class="suggestion-text"
-                  >{plan?.state === 'matches'
-                    ? 'Your current settings already match the recommended setup.'
-                    : suggested.text.replace(/^Not suggested:\s*/i, 'Skipped: ')}{strictDamageNote
-                    ? ` ${strictDamageNote}`
-                    : ''}</span
-                >
+                <span class="suggestion-text">
+                  {plan?.state === 'matches'
+                    ? $t('suggestions.card.alreadyMatchesBody')
+                    : skippedReason
+                      ? $t('suggestions.card.skippedPrefix', {
+                          reason: skippedReason,
+                        })
+                      : suggested.text}{strictDamageNote ? ` ${strictDamageNote}` : ''}
+                </span>
               </div>
             {/if}
           {/if}
           {#if slower && !lookPending}
-            <div class="suggestion-cost"><span>Slower · {keepUnits(slower)}</span></div>
+            <div class="suggestion-cost">
+              <span>{$t('suggestions.slower', { time: keepUnits(slower) })}</span>
+            </div>
           {/if}
           {#if lookPending}<div class="suggestion-cost estimate-cost">
-              <span>Updating…</span>
+              <span>{$t('suggestions.look.updating')}</span>
             </div>{/if}
           {#if plan?.check === 'checked' && (plan.state === 'matches' || plan.state === 'nothing_at_quality')}<WhyPlan
               {plan}
@@ -1265,9 +1405,13 @@
                         class="link-button"
                         disabled={locked}
                         title={locked ? lockedTitle : undefined}
-                        aria-label={`Remove ${offer.rowLabel}`}
-                        on:click={() => removeOffer(offer.step)}>Remove</button
+                        aria-label={$t('suggestions.action.removeStepAria', {
+                          row: offer.rowLabel,
+                        })}
+                        on:click={() => removeOffer(offer.step)}
                       >
+                        {$t('settings.general.linuxMenu.remove')}
+                      </button>
                     </span>
                   </li>
                 {/each}
@@ -1276,9 +1420,9 @@
             {#if remainingOfferRows.length > 0}
               <div class="offers-block">
                 <div class="offers-head">
-                  <span>Also possible</span><HelpTip
-                    label="Also possible"
-                    text={ALSO_POSSIBLE_TIP}
+                  <span>{$t('suggestions.alsoPossible')}</span><HelpTip
+                    label={$t('suggestions.alsoPossible')}
+                    text={$t('suggestions.alsoPossibleTip')}
                   />
                 </div>
                 <ul class="offers-list" role="list">
@@ -1290,9 +1434,11 @@
                         class="link-button"
                         disabled={locked}
                         title={locked ? lockedTitle : undefined}
-                        aria-label={`Add ${offer.rowLabel}`}
-                        on:click={() => addOffer(offer.step)}>Add</button
+                        aria-label={$t('suggestions.action.addStepAria', { row: offer.rowLabel })}
+                        on:click={() => addOffer(offer.step)}
                       >
+                        {$t('settings.general.linuxMenu.add')}
+                      </button>
                     </li>
                   {/each}
                 </ul>
@@ -1308,10 +1454,12 @@
                   disabled={locked}
                   aria-pressed={previewing}
                   title={locked
-                    ? 'Available when the job finishes.'
-                    : 'Shows one square of the photo with and without the custom recipe'}
-                  on:click={() => plan && preview(plan, [...addedOffers])}>Preview</button
-                >{/if}
+                    ? $t('modelPicker.availableWhenFinished')
+                    : $t('suggestions.preview.cardTitle')}
+                  on:click={() => plan && preview(plan, [...addedOffers])}
+                >
+                  {$t('shell.mainTabs.preview')}
+                </button>{/if}
               <button
                 type="button"
                 class="button compact suggestion-use"
@@ -1319,10 +1467,12 @@
                 title={locked
                   ? lockedTitle
                   : addedOffers.length === 0
-                    ? 'Add an offer above to use it.'
-                    : undefined}
-                on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}>Use</button
+                    ? $t('suggestions.card.addOfferFirst')
+                    : sharedUseTitle || undefined}
+                on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}
               >
+                {$t('engine.action.use')}
+              </button>
             </div>
           {/if}
         {/if}
@@ -1330,18 +1480,21 @@
       {#if insteadShown && plan}
         <div class="instead">
           <div class="instead-head">
-            Instead <HelpTip label="Instead" text={insteadTip} />
+            {$t('suggestions.instead.heading')}
+            <HelpTip label={$t('suggestions.instead.heading')} text={insteadTip} />
           </div>
           {#if quicker && quickerCopy}
             <div class="instead-item">
               <div class="instead-row">
-                <span>Quicker · {keepUnits(quickerCopy.time)}</span><span class="instead-actions">
+                <span>
+                  {$t('suggestions.alt.quickerLabel', { time: keepUnits(quickerCopy.time) })}
+                </span><span class="instead-actions">
                   {#if canPreviewAlternative(quicker)}<button
                       type="button"
                       class="link-button"
                       disabled={locked}
-                      aria-label="Preview the quicker plan"
-                      title={locked ? 'Available when the job finishes.' : undefined}
+                      aria-label={$t('suggestions.alt.quickerPreviewAria')}
+                      title={locked ? $t('modelPicker.availableWhenFinished') : undefined}
                       on:click={() =>
                         plan &&
                         preview({
@@ -1349,20 +1502,34 @@
                           plan_id: quicker.plan_id,
                           change: quicker.change,
                           state: 'suggest',
-                        })}>Preview</button
-                    >{/if}
+                        })}
+                    >
+                      {$t('shell.mainTabs.preview')}
+                    </button>{/if}
                   <button
                     type="button"
                     class="button compact"
                     disabled={locked}
-                    aria-label="Use the quicker plan"
+                    aria-label={$t('suggestions.alt.quickerUseAria')}
                     title={locked
                       ? lockedTitle
-                      : quicker.sets_preset === 'quick'
-                        ? 'Switches Preset to Quick and uses this plan. Size, content and output stay.'
-                        : `Leaves out ${String(quicker.notes.find((n) => n.code === 'removed_fix')?.args.fix ?? 'a step')}. Everything else stays.`}
-                    on:click={() => void doUse(quicker.plan_id)}>Use</button
+                      : [
+                          quicker.sets_preset === 'quick'
+                            ? $t('suggestions.alt.quickerSwitchesPreset')
+                            : $t('suggestions.alt.leavesOut', {
+                                fix: String(
+                                  quicker.notes.find((n) => n.code === 'removed_fix')?.args.fix ??
+                                    $t('suggestions.alt.aStep'),
+                                ),
+                              }),
+                          sharedUseTitle,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                    on:click={() => void doUse(quicker.plan_id)}
                   >
+                    {$t('engine.action.use')}
+                  </button>
                 </span>
               </div>
               {#if quickerCopy.detail}<div class="instead-detail">{quickerCopy.detail}</div>{/if}
@@ -1372,19 +1539,26 @@
             <div class="instead-item">
               <div class="instead-row">
                 <span class="instead-copy">
-                  <span title={moreDetailCopy.title || undefined}
-                    >More detail · {keepUnits(moreDetailCopy.time)}{moreDetail.download_bytes > 0
-                      ? ` · ${formatBytes(moreDetail.download_bytes).replace(/ (\S+)$/, '\u00a0$1')}\u00a0download`
-                      : ''}</span
-                  ><span class="pill labs">Labs</span>
+                  <span title={moreDetailCopy.title || undefined}>
+                    {$t('suggestions.alt.moreDetailLabel', {
+                      time: keepUnits(moreDetailCopy.time),
+                    })}{moreDetail.download_bytes > 0
+                      ? ` · ${$t('suggestions.alt.moreDetailDownload', {
+                          size: formatBytes(moreDetail.download_bytes).replace(
+                            / (\S+)$/,
+                            '\u00a0$1',
+                          ),
+                        })}`
+                      : ''}
+                  </span><span class="pill labs">{$t('common.labs')}</span>
                 </span>
                 <span class="instead-actions">
                   {#if canPreviewAlternative(moreDetail)}<button
                       type="button"
                       class="link-button"
                       disabled={locked}
-                      aria-label="Preview the plan with more detail"
-                      title={locked ? 'Available when the job finishes.' : undefined}
+                      aria-label={$t('suggestions.alt.moreDetailPreviewAria')}
+                      title={locked ? $t('modelPicker.availableWhenFinished') : undefined}
                       on:click={() =>
                         plan &&
                         preview({
@@ -1392,17 +1566,24 @@
                           plan_id: moreDetail.plan_id,
                           change: moreDetail.change,
                           state: 'suggest',
-                        })}>Preview</button
-                    >{/if}
+                        })}
+                    >
+                      {$t('shell.mainTabs.preview')}
+                    </button>{/if}
                   <button
                     type="button"
                     class="button compact"
                     disabled={locked}
-                    aria-label="Use the plan with more detail"
+                    aria-label={$t('suggestions.alt.moreDetailUseAria')}
                     aria-describedby="instead-more-detail-warning"
-                    title={locked ? lockedTitle : moreDetailCopy.useTitle}
-                    on:click={() => void doUse(moreDetail.plan_id)}>Use</button
+                    title={locked
+                      ? lockedTitle
+                      : [moreDetailCopy.useTitle, sharedUseTitle].filter(Boolean).join(' ') ||
+                        undefined}
+                    on:click={() => void doUse(moreDetail.plan_id)}
                   >
+                    {$t('engine.action.use')}
+                  </button>
                 </span>
               </div>
               <div class="instead-detail" id="instead-more-detail-warning">
@@ -1418,22 +1599,28 @@
           {#if problem.where === 'check'}
             <span class="suggestion-text">{problem.message}</span>
           {:else if refused}
-            <span use:revealRefusal class="suggestion-text suggestion-refused"
-              >Not used: the photo or the settings changed.</span
-            >
+            <span use:revealRefusal class="suggestion-text suggestion-refused">
+              {$t('suggestions.error.refusedChanged')}
+            </span>
           {:else}
-            <span class="suggestion-text" title={problem.message}
-              >{problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}</span
-            >
-            <button type="button" class="link-button" on:click={() => void problem?.retry()}
-              >Try again</button
-            >
+            <span class="suggestion-text" title={problem.message}>
+              {problem.where === 'use'
+                ? $t('suggestions.error.couldNotUse')
+                : $t('suggestions.error.couldNotUndo')}
+            </span>
+            <button type="button" class="link-button" on:click={() => void problem?.retry()}>
+              {$t('common.tryAgain')}
+            </button>
           {/if}
         </div>
       {/if}
     </div>
   {/if}
-{:else if view}<div class="suggestion-rows" role="group" aria-label="Suggestions">
+{:else if view}<div
+    class="suggestion-rows"
+    role="group"
+    aria-label={$t('settings.labs.suggestions.label')}
+  >
     {#if view.other}
       <div class="panel-row suggestion-other">
         <div class="panel-key"></div>
@@ -1444,29 +1631,32 @@
             class="link-button"
             disabled={locked}
             title={locked ? lockedTitle : undefined}
-            on:click={() => void run('undo', undo)}>Undo</button
+            on:click={() => void run('undo', undo)}
           >
+            {$t('paint.bar.undo')}
+          </button>
         </div>
       </div>
     {/if}
     <div class="panel-row suggestion-found">
       <div class="panel-key">
-        <span class="panel-label">Found</span>{#if view.found.tip}<HelpTip
-            label="Found"
+        <span class="panel-label">{$t('suggestions.found.label')}</span>{#if view.found.tip}<HelpTip
+            label={$t('suggestions.found.label')}
             text={view.found.tip}
           />{/if}
       </div>
       <div class="suggestion-line" role={view.found.title ? 'status' : undefined}>
-        {#if view.found.text}<span class="suggestion-text" title={view.found.title}
-            >{view.found.text}</span
-          >{/if}
+        {#if view.found.text}<span class="suggestion-text" title={view.found.title}>
+            {view.found.text}
+          </span>{/if}
         {#if view.found.action}
           <button
             type="button"
             class="link-button suggestion-action"
             on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
-            >{view.found.action.label}</button
           >
+            {view.found.action.label}
+          </button>
         {/if}
       </div>
     </div>
@@ -1478,7 +1668,7 @@
     {/if}
     {#if suggested}
       <div class="panel-row suggestion-suggested">
-        <div class="panel-key"><span class="panel-label">Suggested</span></div>
+        <div class="panel-key"><span class="panel-label">{$t('viewer.patch.suggested')}</span></div>
         <div class="suggestion-body">
           {#if 'change' in suggested}
             <span class="suggestion-text">{suggested.change}</span>
@@ -1490,17 +1680,21 @@
                   disabled={locked}
                   aria-pressed={previewing}
                   title={locked
-                    ? 'Available when the job finishes.'
-                    : 'Shows the photo with and without the suggested fix, side by side in the preview'}
-                  on:click={() => plan && preview(plan)}>Preview</button
-                >{/if}
+                    ? $t('modelPicker.availableWhenFinished')
+                    : $t('suggestions.preview.rowTitle')}
+                  on:click={() => plan && preview(plan)}
+                >
+                  {$t('shell.mainTabs.preview')}
+                </button>{/if}
               <button
                 type="button"
                 class="button compact primary"
                 disabled={locked}
-                title={locked ? lockedTitle : undefined}
-                on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
+                title={locked ? lockedTitle : sharedUseTitle || undefined}
+                on:click={() => void doUse(plan?.plan_id ?? '')}
               >
+                {$t('engine.action.use')}
+              </button>
             </div>
           {:else}
             <div class="suggestion-line">
@@ -1510,8 +1704,10 @@
                   class="link-button"
                   disabled={locked}
                   title={locked ? lockedTitle : undefined}
-                  on:click={() => void run('undo', undo)}>Undo</button
-                >{/if}
+                  on:click={() => void run('undo', undo)}
+                >
+                  {$t('paint.bar.undo')}
+                </button>{/if}
             </div>
           {/if}
         </div>
@@ -1522,16 +1718,18 @@
         <div class="panel-key"></div>
         <div class="suggestion-line">
           {#if refused}
-            <span use:revealRefusal class="suggestion-text suggestion-refused"
-              >Not used: the photo or the settings changed.</span
-            >
+            <span use:revealRefusal class="suggestion-text suggestion-refused">
+              {$t('suggestions.error.refusedChanged')}
+            </span>
           {:else}
-            <span class="suggestion-text" title={problem.message}
-              >{problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}</span
-            >
-            <button type="button" class="link-button" on:click={() => void problem?.retry()}
-              >Try again</button
-            >
+            <span class="suggestion-text" title={problem.message}>
+              {problem.where === 'use'
+                ? $t('suggestions.error.couldNotUse')
+                : $t('suggestions.error.couldNotUndo')}
+            </span>
+            <button type="button" class="link-button" on:click={() => void problem?.retry()}>
+              {$t('common.tryAgain')}
+            </button>
           {/if}
         </div>
       </div>
@@ -1634,8 +1832,12 @@
   .suggestion-buttons {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: var(--space-3);
     margin-top: var(--space-2);
+  }
+  .suggestion-dismiss {
+    margin-right: auto;
   }
   .suggestion-use {
     border-color: color-mix(in srgb, var(--accent) 55%, transparent);

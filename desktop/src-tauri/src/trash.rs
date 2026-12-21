@@ -341,6 +341,28 @@ mod linux {
     }
 }
 
+// SHFileOperationW flags for "Move to Trash" on Windows. FOF_NOCONFIRMATION alone would make
+// Windows silently answer "Yes" when a file cannot be recycled (bigger than the Recycle Bin's
+// limit, or the bin turned off for the drive) and delete it for good while reporting success.
+// FOF_WANTNUKEWARNING overrides that one confirmation: the user is asked before anything is
+// destroyed, and "No" ends as an aborted operation (Failed), so the file stays where it is.
+#[cfg(any(target_os = "windows", test))]
+const WIN_FOF_SILENT: u16 = 0x0004;
+#[cfg(any(target_os = "windows", test))]
+const WIN_FOF_NOCONFIRMATION: u16 = 0x0010;
+#[cfg(any(target_os = "windows", test))]
+const WIN_FOF_ALLOWUNDO: u16 = 0x0040;
+#[cfg(any(target_os = "windows", test))]
+const WIN_FOF_NOERRORUI: u16 = 0x0400;
+#[cfg(any(target_os = "windows", test))]
+const WIN_FOF_WANTNUKEWARNING: u16 = 0x4000;
+#[cfg(any(target_os = "windows", test))]
+const WIN_TRASH_FLAGS: u16 = WIN_FOF_ALLOWUNDO
+    | WIN_FOF_NOCONFIRMATION
+    | WIN_FOF_SILENT
+    | WIN_FOF_NOERRORUI
+    | WIN_FOF_WANTNUKEWARNING;
+
 #[cfg(any(target_os = "windows", test))]
 fn classify_windows_error(code: i32, aborted: bool) -> TrashOutcome {
     if code == 0 && !aborted {
@@ -360,13 +382,9 @@ fn classify_windows_error(code: i32, aborted: bool) -> TrashOutcome {
 mod windows {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::Path};
 
-    use super::{classify_windows_error, TrashOutcome};
+    use super::{classify_windows_error, TrashOutcome, WIN_TRASH_FLAGS};
 
     const FO_DELETE: u32 = 0x0003;
-    const FOF_SILENT: u16 = 0x0004;
-    const FOF_NOCONFIRMATION: u16 = 0x0010;
-    const FOF_ALLOWUNDO: u16 = 0x0040;
-    const FOF_NOERRORUI: u16 = 0x0400;
     const DRIVE_FIXED: u32 = 3;
 
     #[repr(C)]
@@ -443,7 +461,7 @@ mod windows {
             w_func: FO_DELETE,
             p_from: from_wide.as_ptr(),
             p_to: std::ptr::null(),
-            f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+            f_flags: WIN_TRASH_FLAGS,
             f_any_operations_aborted: 0,
             h_name_mappings: std::ptr::null_mut(),
             lpsz_progress_title: std::ptr::null(),
@@ -457,6 +475,20 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_trash_never_silently_deletes_for_good() {
+        // Recycling must be requested, and Windows must ask before it would destroy a file
+        // that cannot be recycled instead of answering "Yes" by itself.
+        assert_ne!(WIN_TRASH_FLAGS & WIN_FOF_ALLOWUNDO, 0);
+        assert_ne!(WIN_TRASH_FLAGS & WIN_FOF_WANTNUKEWARNING, 0);
+        assert_eq!(WIN_FOF_WANTNUKEWARNING, 0x4000);
+        // A "No" to that question comes back as an aborted operation: never Moved.
+        assert!(matches!(
+            classify_windows_error(0, true),
+            TrashOutcome::Failed(_)
+        ));
+    }
 
     #[test]
     fn error_classifiers_map_no_trash_and_in_use_consistently() {

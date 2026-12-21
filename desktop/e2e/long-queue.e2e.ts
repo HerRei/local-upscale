@@ -74,7 +74,9 @@ test('ArrowDown walks on past the rows drawn at first while Tab leaves the list 
   });
   expect(focused.posinset).toBeGreaterThan(drawn);
   expect(focused.inView).toBe(true);
-  // A single Tab leaves the entire 500-row list for the media foot.
+  // A single Tab leaves the entire 500-row list for the Skip to Start link, then the media foot.
+  await page.keyboard.press(tabKey(browserName));
+  await expect(page.getByRole('link', { name: 'Skip to Start', exact: true })).toBeFocused();
   await page.keyboard.press(tabKey(browserName));
   await expect(page.getByRole('button', { name: 'Add files…', exact: true })).toBeFocused();
 });
@@ -116,6 +118,8 @@ test('Shift+Tab from below the list returns to the active last row and ArrowUp w
         inView: Boolean(view && box.top >= view.top - 1 && box.bottom <= view.bottom + 1),
       };
     });
+  await page.keyboard.press(back);
+  await expect(page.getByRole('link', { name: 'Skip to Start', exact: true })).toBeFocused();
   await page.keyboard.press(back);
   await expect.poll(focusedRow).toEqual({ posinset: 500, inView: true });
   await page.keyboard.press('ArrowUp');

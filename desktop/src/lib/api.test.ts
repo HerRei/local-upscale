@@ -44,6 +44,7 @@ import {
   getStepStrokes,
   importImageSequence,
   makeSequenceProxy,
+  resolveSequenceProxyUrl,
   setRepairStrokes,
   setMediaSettings,
   setPreference,
@@ -256,9 +257,8 @@ it('asks the host to pick and grant media, output folders, checkpoints, and expo
     outputDirectory: '/chosen/folder/LocalSR Results',
   });
   expect(invoke).toHaveBeenCalledWith('choose_media_folder');
-  expect(invoke).toHaveBeenCalledWith('scan_media_folder', {
-    path: '/chosen/folder',
-    withDetails: true,
+  expect(invoke).toHaveBeenCalledWith('add_folder', {
+    folder: '/chosen/folder',
   });
 
   invoke.mockResolvedValueOnce('/chosen/out');
@@ -580,6 +580,23 @@ it('reads detailed folder scans and asks the host for a start picker', async () 
     outputDirectory: undefined,
     resultsLeftOut: 2,
   });
+  invoke.mockResolvedValueOnce('/frames');
+  invoke.mockResolvedValueOnce({
+    question: 'sequence',
+    count: 240,
+    first: 'shot_0001.png',
+    last: 'shot_0240.png',
+    folder: '/frames',
+  });
+  expect(await chooseMediaFolder()).toEqual({
+    question: {
+      question: 'sequence',
+      count: 240,
+      first: 'shot_0001.png',
+      last: 'shot_0240.png',
+      folder: '/frames',
+    },
+  });
   invoke.mockResolvedValueOnce('/chosen');
   expect(await chooseOutputDirectory('/photos', true)).toBe('/chosen');
   expect(invoke).toHaveBeenLastCalledWith('choose_output_directory', {
@@ -630,6 +647,39 @@ it('starts and cancels a sequence playback proxy', async () => {
   expect(invoke).toHaveBeenLastCalledWith('cancel_sequence_proxy', { mediaId: 'seq-1' });
 });
 
+it('converts local sequence proxy paths through convertFileSrc and preserves HTTP and asset URLs', async () => {
+  const { convertFileSrc } = await import('@tauri-apps/api/core');
+  const mockConvert = vi.mocked(convertFileSrc);
+  mockConvert
+    .mockReset()
+    .mockImplementation((path) => `http://asset.localhost/${encodeURIComponent(path)}`);
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+  const winPath = 'C:\\Users\\alice\\AppData\\Local\\LocalSR\\sequence-proxies\\proxy.mp4';
+  expect(resolveSequenceProxyUrl(winPath)).toBe(
+    `http://asset.localhost/${encodeURIComponent(winPath)}`,
+  );
+  expect(mockConvert).toHaveBeenCalledTimes(1);
+  expect(mockConvert).toHaveBeenCalledWith(winPath);
+
+  mockConvert.mockClear();
+  expect(resolveSequenceProxyUrl('http://127.0.0.1:54321/proxy-id')).toBe(
+    'http://127.0.0.1:54321/proxy-id',
+  );
+  expect(resolveSequenceProxyUrl('https://127.0.0.1:54321/proxy-id')).toBe(
+    'https://127.0.0.1:54321/proxy-id',
+  );
+  expect(resolveSequenceProxyUrl('asset://localhost/proxy.mp4')).toBe(
+    'asset://localhost/proxy.mp4',
+  );
+  expect(resolveSequenceProxyUrl('')).toBe('');
+  expect(mockConvert).not.toHaveBeenCalled();
+
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  expect(resolveSequenceProxyUrl(winPath)).toBe(winPath);
+  expect(mockConvert).not.toHaveBeenCalled();
+});
+
 it('adds a folder or answers the sequence question with addFolderAs', async () => {
   invoke.mockReset();
   const question = {
@@ -678,8 +728,8 @@ it('moves single or all outputs to Trash and hides missing results', async () =>
   expect(invoke).toHaveBeenLastCalledWith('trash_result', { jobId: 'job-1' });
 
   invoke.mockResolvedValueOnce({ moved: 2, stayed: 1 });
-  expect(await trashAllResults()).toEqual({ moved: 2, stayed: 1 });
-  expect(invoke).toHaveBeenLastCalledWith('trash_all_results');
+  expect(await trashAllResults(['job-1', 'job-2'])).toEqual({ moved: 2, stayed: 1 });
+  expect(invoke).toHaveBeenLastCalledWith('trash_all_results', { jobIds: ['job-1', 'job-2'] });
 
   invoke.mockResolvedValueOnce(undefined);
   await hideResult('job-missing');
@@ -717,6 +767,11 @@ it('forwards optional offers in useSuggestion and suggestionCost, plus new prefe
   expect(invoke).toHaveBeenLastCalledWith('set_preference', {
     name: 'folder_frames',
     value: 'sequence',
+  });
+  await setPreference('language', 'zh-CN');
+  expect(invoke).toHaveBeenLastCalledWith('set_preference', {
+    name: 'language',
+    value: 'zh-CN',
   });
 });
 

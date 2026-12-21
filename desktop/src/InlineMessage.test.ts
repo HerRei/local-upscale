@@ -79,4 +79,25 @@ describe('InlineMessage', () => {
     expect(lines[3]).toBe('Model: HAT-S ×4 (hat_s_x4)');
     expect(lines[4]).toBe('Error: boom');
   });
+
+  it('offers G-8 fix buttons (Safe memory, Upscale at 2×) and custom action lists', async () => {
+    const safe = vi.fn();
+    const scale2x = vi.fn();
+    const choose = vi.fn();
+    render(InlineMessage, {
+      raw: 'CUDA out of memory',
+      ariaLabel: 'Last error',
+      onTryAgainWithSafeMemory: safe,
+      onUpscaleAt2x: scale2x,
+      actions: [{ label: 'Choose folder…', onClick: choose }],
+    });
+    const alert = screen.getByRole('alert', { name: 'Last error' });
+    expect(alert).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again with Safe memory' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Upscale at 2×' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Choose folder…' }));
+    expect(safe).toHaveBeenCalledTimes(1);
+    expect(scale2x).toHaveBeenCalledTimes(1);
+    expect(choose).toHaveBeenCalledTimes(1);
+  });
 });

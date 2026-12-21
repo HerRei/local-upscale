@@ -27,9 +27,14 @@ vi.mock('./lib/api', () => api);
 
 import SettingsSheet from './SettingsSheet.svelte';
 import { demoSnapshot } from './lib/demo';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import type { CapabilityInfo, SettingsSection, UiSettings } from './lib/types';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem('localsr.i18n.pseudo');
+  resetLocaleForTests();
+});
 
 function withPlatform(platform: string, userAgent?: string): () => void {
   const platformDesc = Object.getOwnPropertyDescriptor(navigator, 'platform');
@@ -468,7 +473,7 @@ describe('SettingsSheet', () => {
     const tipButton = screen.getByRole('button', { name: 'About Viewer background' });
     await user.click(tipButton);
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Background behind pictures in the viewer and Compare. Grey is 18% neutral grey for judging brightness and colour, Black and White check edges, and Checkerboard shows transparency. Saved files are unchanged.',
+      'Background behind pictures in the viewer and Compare. Grey is neutral for judging brightness and colour; Checkerboard shows transparency. Saved files are unchanged.',
     );
 
     cleanup();
@@ -682,7 +687,10 @@ describe('SettingsSheet', () => {
     expect(
       (screen.getByRole('button', { name: /^Model folder / }) as HTMLButtonElement).disabled,
     ).toBe(true);
-    expect((screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Close settings' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(screen.queryByRole('button', { name: /^Done$/ })).toBeNull();
     expect(screen.getByText('Wait for the model move to finish.')).toBeTruthy();
 
     api.detectExternalFFmpeg.mockRejectedValueOnce('The search was refused.');
@@ -749,7 +757,7 @@ describe('SettingsSheet', () => {
     expect(screen.queryByText('Engine')).toBeNull();
   });
 
-  it('cannot be closed by Esc, backdrop click, or Done while moving models, and resets scroll on section change', async () => {
+  it('cannot be closed by Esc, backdrop click, or close button while moving models, and resets scroll on section change', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     renderSheet({
@@ -762,9 +770,9 @@ describe('SettingsSheet', () => {
     await user.keyboard('{Escape}');
     const backdrop = document.querySelector('.settings-backdrop') as HTMLElement;
     await fireEvent.click(backdrop);
-    const done = screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement;
-    expect(done.disabled).toBe(true);
-    await user.click(done);
+    const closeBtn = screen.getByRole('button', { name: 'Close settings' }) as HTMLButtonElement;
+    expect(closeBtn.disabled).toBe(true);
+    await user.click(closeBtn);
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByText('Wait for the model move to finish.')).toBeTruthy();
 
@@ -799,6 +807,20 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('stopped_job_result', 'keep');
     await user.selectOptions(select, 'discard');
     expect(props.setPreference).toHaveBeenCalledWith('stopped_job_result', 'discard');
+  });
+
+  it('shows Ask before moving an output to the Trash in General and saves confirm_trash_output via setPreference', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ settingsLocked: true });
+    const toggle = screen.getByRole('switch', {
+      name: /Ask before moving an output to the (Trash|Recycle Bin)/,
+    }) as HTMLInputElement;
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByText('“Move all” always asks.')).toBeTruthy();
+
+    await user.click(toggle);
+    expect(props.setPreference).toHaveBeenCalledWith('confirm_trash_output', false);
   });
 
   describe('Labs', () => {
@@ -1106,5 +1128,234 @@ describe('SettingsSheet', () => {
     const versionRow = versionText.closest('.setting-row') as HTMLElement;
     const versionPill = within(versionRow).getByText('Labs');
     expect(versionPill.getAttribute('title')).toBe('A trial build. Tested on few devices so far.');
+  });
+
+  it('Folders of numbered pictures has three choices', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Folders of numbered pictures') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'Ask',
+      'Add as one sequence',
+      'Add as photos',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'ask',
+      'sequence',
+      'photos',
+    ]);
+    expect(select.value).toBe('ask');
+    await user.selectOptions(select, 'sequence');
+    expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'sequence');
+    await user.selectOptions(select, 'photos');
+    expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'photos');
+  });
+
+  it('Language choice lists System default and complete catalogs with machine-translated labels', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'System default',
+      'English',
+      '简体中文（机器翻译）',
+      'Deutsch (maschinell übersetzt)',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'system',
+      'en',
+      'zh-CN',
+      'de',
+    ]);
+    expect(select.value).toBe('system');
+    await user.selectOptions(select, 'en');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'en');
+    await user.selectOptions(select, 'zh-CN');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
+    await user.selectOptions(select, 'de');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
+    await user.selectOptions(select, 'system');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'system');
+  });
+
+  it('hides the pseudo-locale by default, and shows it when the dev flag is enabled', async () => {
+    const user = userEvent.setup();
+    const first = renderSheet({ section: 'general' });
+    const closedSelect = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...closedSelect.options].some((o) => o.value === 'pseudo')).toBe(false);
+    expect([...closedSelect.options].some((o) => o.value === 'de')).toBe(true);
+    expect([...closedSelect.options].some((o) => o.value === 'zh-CN')).toBe(true);
+    first.unmount();
+
+    localStorage.setItem('localsr.i18n.pseudo', '1');
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'System default',
+      'English',
+      '简体中文（机器翻译）',
+      'Deutsch (maschinell übersetzt)',
+      'Pseudo [Þšëüðö]',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'system',
+      'en',
+      'zh-CN',
+      'de',
+      'pseudo',
+    ]);
+    await user.selectOptions(select, 'zh-CN');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
+    await user.selectOptions(select, 'de');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
+    await user.selectOptions(select, 'pseudo');
+    expect(props.setPreference).not.toHaveBeenCalledWith('language', 'pseudo');
+    expect(document.getElementById('settings-title')?.textContent).toMatch(/^\[.+\]$/);
+  });
+
+  it('shows machine-translated option labels in every UI language and shows the machineNote only when the resolved locale is machine translated', async () => {
+    const user = userEvent.setup();
+    const originalLanguages = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
+    try {
+      // English active: no machineNote, aria-describedby only references main desc.
+      setLocalePreference('en');
+      const view = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'en' },
+      });
+      const select = screen.getByLabelText('Language') as HTMLSelectElement;
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        'System default',
+        'English',
+        '简体中文（机器翻译）',
+        'Deutsch (maschinell übersetzt)',
+      ]);
+      expect(document.getElementById('settings-language-machine-note')).toBeNull();
+      expect(select.getAttribute('aria-describedby')).toBe('settings-language-desc');
+
+      // Explicit German: shows German machineNote, added to aria-describedby, option labels stay native.
+      await user.selectOptions(select, 'de');
+      const deNote = document.getElementById('settings-language-machine-note');
+      expect(deNote?.textContent?.trim()).toBe(
+        'Maschinell übersetzt. Manche Formulierungen können ungenau sein.',
+      );
+      expect(deNote?.classList.contains('setting-desc')).toBe(true);
+      expect(select.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        'Systemstandard',
+        'English',
+        '简体中文（机器翻译）',
+        'Deutsch (maschinell übersetzt)',
+      ]);
+
+      // Explicit Simplified Chinese: shows Chinese machineNote, option labels stay native.
+      await user.selectOptions(select, 'zh-CN');
+      const zhNote = document.getElementById('settings-language-machine-note');
+      expect(zhNote?.textContent?.trim()).toBe('界面文本由机器翻译生成，部分措辞可能不准确。');
+      expect(select.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        '系统默认',
+        'English',
+        '简体中文（机器翻译）',
+        'Deutsch (maschinell übersetzt)',
+      ]);
+      view.unmount();
+
+      // System default on a German computer: resolved active language is de -> shows machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['de-DE'],
+      });
+      setLocalePreference('system');
+      const sysDe = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysDeSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysDeSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')?.textContent?.trim()).toBe(
+        'Maschinell übersetzt. Manche Formulierungen können ungenau sein.',
+      );
+      expect(sysDeSelect.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      sysDe.unmount();
+
+      // System default on a Chinese computer: resolved active language is zh-CN -> shows machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['zh-CN'],
+      });
+      setLocalePreference('system');
+      const sysZh = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysZhSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysZhSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')?.textContent?.trim()).toBe(
+        '界面文本由机器翻译生成，部分措辞可能不准确。',
+      );
+      expect(sysZhSelect.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      sysZh.unmount();
+
+      // System default on an English computer: resolved active language is en -> hides machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['en-US'],
+      });
+      setLocalePreference('system');
+      const sysEn = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysEnSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysEnSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')).toBeNull();
+      expect(sysEnSelect.getAttribute('aria-describedby')).toBe('settings-language-desc');
+      sysEn.unmount();
+    } finally {
+      if (originalLanguages) {
+        Object.defineProperty(Navigator.prototype, 'languages', originalLanguages);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).languages;
+      }
+    }
+  });
+
+  it('Font has two choices and writes interface_font', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'appearance' });
+    const select = screen.getByLabelText('Font') as HTMLSelectElement;
+    expect(document.getElementById('settings-interface-font-desc')?.textContent?.trim()).toBe(
+      'Atkinson Hyperlegible has letter shapes that are harder to mix up.',
+    );
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['plex', 'IBM Plex Sans'],
+      ['legible', 'Atkinson Hyperlegible · easier to read'],
+    ]);
+    expect(select.value).toBe('plex');
+    await user.selectOptions(select, 'legible');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'legible');
+    await user.selectOptions(select, 'plex');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'plex');
+  });
+
+  it('offers Black appearance and 150% interface text scale', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'appearance' });
+    await user.click(screen.getByRole('radio', { name: 'Black' }));
+    expect(props.setPreference).toHaveBeenCalledWith('appearance', 'black');
+
+    const scale = screen.getByLabelText('Interface text') as HTMLSelectElement;
+    expect([...scale.options].map((option) => option.value)).toEqual(['100', '110', '125', '150']);
+    await user.selectOptions(scale, '150');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 150);
   });
 });

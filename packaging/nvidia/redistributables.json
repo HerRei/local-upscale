@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "summary": "NVIDIA libraries a LocalSR CUDA package may contain, with the license basis for each. Anything NVIDIA-named that is not matched here fails the build. Reviewed 2026-09-15 against the license texts shipped in the pinned nvidia-*-cu12 wheels, and on 2026-09-18 against NVIDIA's current terms: the CUDA Toolkit EULA (https://docs.nvidia.com/cuda/eula/index.html, updated 2026-09-13), whose Attachment A now lists cuFile and nvJPEG and covers file names with embedded version information, the cuDNN supplement (updated 2026-09-02), and NVSHMEM's Apache-2.0 release. Copies renamed with an 8-hex-digit hash by auditwheel (torchvision.libs) are the same files.",
+  "summary": "NVIDIA libraries a LocalSR CUDA package may contain, with the license basis for each. Any native/binary file under nvidia/, any file matching nvidia_name_pattern, or any Windows PE binary whose CompanyName is NVIDIA that is not matched by allowed fails the build. Checked against the PyTorch 2.15 CUDA 13.2 wheel inventories and NVIDIA's current terms: the CUDA Toolkit EULA (https://docs.nvidia.com/cuda/eula/index.html, updated 2026-12-03, every allowed component re-checked 2026-12-18), whose Attachment A lists cuFile and nvJPEG and covers file names with embedded version information, the cuDNN supplement (updated 2026-09-02), and NVSHMEM's Apache-2.0 release. Copies renamed with an 8-hex-digit hash by auditwheel (torchvision.libs) are the same files.",
   "notice_required": "Distributable NVIDIA SDK portions may only be accessed by LocalSR, must stay in object form, must not be distributed stand-alone, and LocalSR's distribution terms must be consistent with NVIDIA's license restrictions.",
   "allowed": [
     {
@@ -80,6 +80,7 @@
       "basis": "CUDA Toolkit EULA Attachment A / Apache-2.0 headers",
       "patterns": [
         "^libnvToolsExt\\.so",
+        "^libnvtx3interop\\.so",
         "^nvToolsExt64_[0-9]+\\.dll$"
       ]
     },
@@ -100,14 +101,14 @@
     },
     {
       "component": "NCCL",
-      "basis": "BSD-3-Clause",
+      "basis": "Apache-2.0 (\"Most of this project is licensed under the Apache-2 license\"; parts retain their original BSD license; https://github.com/NVIDIA/nccl/blob/v2.30.7-1/LICENSE.txt)",
       "patterns": [
         "^libnccl\\.so"
       ]
     },
     {
       "component": "cuFile",
-      "basis": "CUDA Toolkit EULA Attachment A (updated 2026-09-13): NVIDIA CUDA File IO Libraries, libcufile.so and libcufile_rdma.so",
+      "basis": "CUDA Toolkit EULA Attachment A (updated 2026-12-03): NVIDIA CUDA File IO Libraries, libcufile.so and libcufile_rdma.so",
       "patterns": [
         "^libcufile(_rdma)?\\.so"
       ]
@@ -122,7 +123,7 @@
     },
     {
       "component": "NVSHMEM",
-      "basis": "Apache-2.0: NVSHMEM v3.4.5 is published under Apache-2.0 at https://github.com/NVIDIA/nvshmem (tag v3.4.5-0)",
+      "basis": "Apache-2.0: NVSHMEM v3.7.2 is published under Apache-2.0 at https://github.com/NVIDIA/nvshmem (tag v3.7.2-0)",
       "patterns": [
         "^libnvshmem",
         "^nvshmem_"
@@ -138,6 +139,14 @@
   ],
   "forbidden": [
     {
+      "component": "Optional NVIDIA profiling libraries",
+      "reason": "CUDA Toolkit EULA Attachment A lists the CUPTI runtime library.",
+      "patterns": [
+        "^(lib)?nvperf_(host|target)\\.(so|dll)",
+        "^lib(checkpoint|pcsamplingutil)\\.so"
+      ]
+    },
+    {
       "component": "NVIDIA driver libraries",
       "reason": "Driver libraries are provided by the user's installed driver and are never bundled.",
       "patterns": [
@@ -146,7 +155,22 @@
         "^nvcuda\\.dll$",
         "^nvml\\.dll$"
       ]
+    },
+    {
+      "component": "NVIDIA CUDA compiler and binary tools",
+      "reason": "CUDA Toolkit EULA Attachment A does not list standalone compiler or binary tool executables as distributable.",
+      "patterns": [
+        "^(ptxas(-blackwell)?|cuobjdump|nvdisasm|nvlink|fatbinary|nvcc)(\\.exe)?$"
+      ]
+    },
+    {
+      "component": "Triton NVIDIA backend",
+      "reason": "Triton's NVIDIA backend bundles non-distributable CUDA compiler tools, bitcode, and optional profiling libraries; triton is excluded from packaged workers.",
+      "path_patterns": [
+        "(?:^|/)triton/backends/nvidia/"
+      ]
     }
   ],
-  "nvidia_name_pattern": "^(lib)?(cudart|cublas|cufft|curand|cusolver|cusparse|cudnn|cupti|cufile|nvrtc|nvJitLink|nvToolsExt|nvshmem|nccl|npp|nvjpeg|nvblas|nvvm|nvidia-|cuda\\.so|nvcuda\\.dll)[^/]*\\.(so(\\.[0-9.]+)?|dll|dylib)$"
+  "nvidia_path_pattern": "(?:^|/)nvidia/",
+  "nvidia_name_pattern": "(?:^(?:lib)?(?:cudart|cublas|cufft|curand|cusolver|cusparse|cudnn|cupti|cufile|nvrtc|nvJitLink|nvToolsExt|nvtx3interop|nvtx|nvshmem|nccl|npp|nvjpeg|nvblas|nvvm|nvperf|nvfatbin|cudla|nvptxcompiler|cuobjclient|checkpoint|pcsamplingutil|nvidia-|cuda\\.so|nvcuda\\.dll|nvml\\.dll)[^/]*\\.(?:so(?:\\.[0-9.]+)?|dll|dylib|a|lib|bc|ptx|cubin|fatbin)$|^libdevice(?:\\.[0-9]+)?\\.bc$)"
 }

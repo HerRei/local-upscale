@@ -78,8 +78,8 @@ jobs:
       - name: Check frontend formatting
         working-directory: desktop
         run: npm run format:check
-      # The pixel baselines are committed for macOS only (fonts differ per platform), so
-      # the screenshot tests run on a Mac with `npm run e2e`; the behaviour tests run here.
+      # Behaviour tests run across four shards here; the @visual pixel tests run in the
+      # pinned Playwright container (e2e-visual) so Linux baselines match every run.
       - name: Run the UI tests against the Vite dev server
         working-directory: desktop
         run: npx playwright test --grep-invert @visual --shard=${{ matrix.shard }}/4
@@ -151,8 +151,8 @@ jobs:
           PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
           "$PYTHON" -m pip install --disable-pip-version-check \
-            "torch==2.13.0" \
-            "torchvision==0.28.0" \
+            "torch==2.15.0" \
+            "torchvision==0.29.2" \
             --index-url https://download.pytorch.org/whl/cpu
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
           # The GPU check's tests run the exported graphs on ONNX Runtime's CPU provider;
@@ -219,8 +219,8 @@ jobs:
           & $python -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --disable-pip-version-check --no-cache-dir `
-            "torch==2.13.0" `
-            "torchvision==0.28.0" `
+            "torch==2.15.0" `
+            "torchvision==0.29.2" `
             --index-url https://download.pytorch.org/whl/cpu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --disable-pip-version-check --no-cache-dir -e ".[dev,video,face]"
@@ -271,6 +271,7 @@ jobs:
           python3.11 -m venv "$RUNNER_TEMP/venv"
           PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
+          "$PYTHON" -m pip install --disable-pip-version-check "torch==2.15.0" "torchvision==0.29.2"
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
           "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2"
           "$PYTHON" -m pytest tests/ -v
@@ -298,3 +299,53 @@ jobs:
         run: npx vite build --mode devdiag
       - name: Verify scanner catches devdiag in positive control
         run: python scripts/check_release_has_no_devdiag.py window desktop/dist --expect-present
+
+  e2e-visual:
+    name: UI visual regression (Linux Playwright container)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      options: --ipc=host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install locked frontend dependencies
+        working-directory: desktop
+        run: npm ci
+      # First push before Linux baselines are committed generates them inside the pinned
+      # container (while still running every test assertion) and uploads them as an artifact.
+      # Once *-linux.png baselines are committed, every PR compares strictly against them.
+      - name: Run @visual tests
+        id: visual
+        working-directory: desktop
+        run: |
+          if [ -n "$(find e2e/__screenshots__ -name '*-linux.png' -print -quit)" ]; then
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            npx playwright test --grep @visual
+          else
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            npx playwright test --grep @visual --update-snapshots=missing
+          fi
+      - name: Upload generated Linux baselines
+        if: steps.visual.outputs.generated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-visual-baselines
+          path: desktop/e2e/__screenshots__/**/*-linux.png
+          retention-days: 7
+      - name: Keep the report of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: playwright-visual-report
+          path: |
+            desktop/playwright-report
+            desktop/test-results
+          retention-days: 7

@@ -107,6 +107,53 @@ cases(
   ],
 );
 
+cases(
+  'safe memory fix offered (G-8)',
+  reasons.safeMemoryFixOffered,
+  {
+    settings: { task: 'upscale', safe_memory: false },
+    failedJobIdForRetry: 'failed',
+    lastFailureRaw: 'CUDA out of memory.',
+  },
+  [
+    ['offers on OOM upscale when safe memory is off', {}, true],
+    [
+      'offers on memory_at_start error code',
+      { lastFailureRaw: '', failedJob: { error_code: 'memory_at_start' } },
+      true,
+    ],
+    [
+      'omits when safe memory is already on',
+      { settings: { task: 'upscale', safe_memory: true } },
+      false,
+    ],
+    ['omits for edit jobs', { settings: { task: 'edit', safe_memory: false } }, false],
+    ['omits for non-memory failures', { lastFailureRaw: 'Folder is read-only.' }, false],
+  ],
+);
+
+cases(
+  'upscale at 2× fix offered (G-8)',
+  reasons.upscaleAt2xFixOffered,
+  {
+    settings: { task: 'upscale', output_scale: 4 },
+    selectedMedia: { kind: 'image' },
+    failedJobIdForRetry: 'failed',
+    lastFailureRaw: 'Out of memory while upscaling.',
+  },
+  [
+    ['offers on 4× photo OOM', {}, true],
+    [
+      'offers on WebP 16383 size limit failure',
+      { lastFailureRaw: 'Exceeds 16383 pixel limit' },
+      true,
+    ],
+    ['omits when already at 2×', { settings: { task: 'upscale', output_scale: 2 } }, false],
+    ['omits for video', { selectedMedia: { kind: 'video' } }, false],
+    ['omits for restore task', { settings: { task: 'denoise', output_scale: 4 } }, false],
+  ],
+);
+
 cases('formatted hardware note', reasons.formattedHardwareNote, { snapshot: runtime() }, [
   ['omits notes when idle', { snapshot: runtime({ hardware_note: 'The GPU slowed down.' }) }, ''],
   [
@@ -274,6 +321,33 @@ cases('first unready medium', reasons.unreadyMedia, { media: readyItems }, [
 cases('preparing note', reasons.preparingNote, { media: pending }, [
   ['asks to wait for a pending probe', {}, preview],
   ['reports a failed probe', { media: unreadable }, failedPreview],
+  // GUI round 2, #26: a coded failure uses the viewer's plain sentence, not the raw error.
+  [
+    'a coded probe failure uses the plain sentence (video as image)',
+    {
+      media: {
+        ...unreadable,
+        error: 'Could not decode TIFF header.',
+        probe_error_code: 'video_as_image',
+      },
+    },
+    "photo.png is a video with a picture's ending. Rename it to .mp4 or .mov and add it again.",
+  ],
+  [
+    'a coded probe failure uses the plain sentence (no video)',
+    { media: { ...unreadable, error: 'no streams', probe_error_code: 'no_video' } },
+    'photo.png has no picture, only sound.',
+  ],
+  [
+    'an unknown code keeps the name and the host error',
+    { media: { ...unreadable, probe_error_code: 'something_new' } },
+    failedPreview,
+  ],
+  [
+    'a pending item with a stale code still asks to wait',
+    { media: { ...pending, probe_error_code: 'video_as_image' } },
+    preview,
+  ],
 ]);
 
 cases(
@@ -561,6 +635,11 @@ cases(
       { canStartAll: true, settings: { task: 'edit', edit_seed: 17 } },
       'Edits 2 photos one after another, each with this instruction and seed 17.',
     ],
+    [
+      'adds painted photo count to batch edit title when some photos have edit paint',
+      { canStartAll: true, settings: { task: 'edit', edit_seed: 17 }, editPaintedCount: 1 },
+      'Edits 2 photos one after another, each with this instruction and seed 17. 1 of them have a painted area and change only there.',
+    ],
     ['omits the title for an ordinary ready batch', { canStartAll: true }, ''],
     ['explains an already occupied queue', { queueableMedia: [] }, busyTwo],
     ['has no title when there is nothing to explain', {}, ''],
@@ -576,7 +655,7 @@ cases(
     [
       'uses upscale for video with one clip',
       { startVerb: 'upscale', queueableMedia: media(1), settings: { task: 'video' } },
-      'upscale all 1',
+      'upscale 1 file',
     ],
     [
       'uses upscale for video with several clips',
@@ -874,5 +953,33 @@ cases(
       '',
     ],
     ['keeps the reason when nothing to run is inactive', { allBlockedCandidate: nothing }, nothing],
+  ],
+);
+
+cases(
+  'allPhrase singular vs plural (R5-12)',
+  reasons.allPhrase,
+  {
+    startVerb: 'upscale',
+    queueableMedia: [{ id: 'a' } as never],
+    settings: { task: 'upscale' as const },
+  },
+  [
+    ['uses singular file wording for 1 eligible upscale item', {}, 'upscale 1 file'],
+    [
+      'uses singular file wording for 1 eligible restore item',
+      { startVerb: 'restore', settings: { task: 'denoise' as const } },
+      'restore 1 file',
+    ],
+    [
+      'uses singular file wording for 1 eligible edit item',
+      { startVerb: 'edit', settings: { task: 'edit' as const } },
+      'edit 1 file',
+    ],
+    [
+      'uses all N wording for 2 eligible items',
+      { queueableMedia: [{ id: 'a' } as never, { id: 'b' } as never] },
+      'upscale all 2',
+    ],
   ],
 );

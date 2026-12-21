@@ -1,4 +1,5 @@
-import { FIT_LABELS, fitFor, type Fit } from './plan';
+import { translate, type Translator } from './i18n';
+import { fitFor, type Fit } from './plan';
 import type { CapabilityInfo, DeviceInfo, UiSettings } from './types';
 
 /**
@@ -75,15 +76,19 @@ export function hardwareChoices(capabilities: CapabilityInfo, architecture?: str
 }
 
 /**
- * The settings the window shows and sends. A saved device the engine does not list (an
- * unplugged GPU) reads as the CPU, which the host also starts with; the saved value stays
- * in the snapshot, so the choice returns with the device.
+ * The settings the window shows and sends. Automatic follows the latest engine choice.
+ * An explicitly saved device the engine does not list (an unplugged GPU) reads as the CPU,
+ * which the host also starts with; the saved value stays in the snapshot.
  */
-export function withListedDevice<T extends Pick<UiSettings, 'device_id'>>(
+export function withListedDevice<T extends Pick<UiSettings, 'device_id' | 'automatic_device'>>(
   settings: T,
   capabilities: CapabilityInfo,
 ): T {
   const { devices } = capabilities;
+  // The capability event can reach the window before the saved settings refresh.
+  const choice = capabilities.device_choice?.device_id;
+  if (settings.automatic_device && choice && devices.some((device) => device.id === choice))
+    return choice === settings.device_id ? settings : { ...settings, device_id: choice };
   if (!devices.length || devices.some((device) => device.id === settings.device_id))
     return settings;
   return {
@@ -116,6 +121,20 @@ export function hardwarePatch(value: string, architecture?: string): Partial<UiS
       : { device_id: 'mps' };
   }
   return { device_id: value };
+}
+
+/** Keep the resolved device for planning, with the automatic choice saved separately. */
+export function hardwarePreferencePatch(
+  value: string,
+  automaticDevice: string | undefined,
+  architecture?: string,
+): Partial<UiSettings> {
+  if (value === 'auto' && automaticDevice)
+    return { device_id: automaticDevice, automatic_device: true };
+  return {
+    ...hardwarePatch(value, architecture),
+    ...(automaticDevice ? { automatic_device: false } : {}),
+  };
 }
 
 /** What the status bar names before a job: the unit the selected model will use. */
@@ -165,12 +184,26 @@ export interface FitLine {
   total_memory: number;
 }
 
+function fitLabel(fit: Fit, tr: Translator): string {
+  switch (fit) {
+    case 'runs':
+      return tr('modelLibrary.fit.runs');
+    case 'heavy':
+      return tr('modelLibrary.fit.heavy');
+    case 'too_heavy':
+      return tr('modelLibrary.fit.tooHeavy');
+    default:
+      return '';
+  }
+}
+
 /** How a model fits the selected hardware, worded for the details pane and the list rows. */
 export function fitLine(
   model: { architecture?: string; vram_estimate_mb: number },
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
   device: DeviceInfo | undefined,
+  tr: Translator = translate,
 ): FitLine | undefined {
   // An NPU or ONNX route that does not run this model leaves it to the CPU.
   const cpuFallback =
@@ -184,7 +217,7 @@ export function fitLine(
   if (fit === 'unknown' || !used) return undefined;
   const accelerator = runsOnAccelerator(settings, capabilities, model.architecture);
   const unit = accelerator ?? used.name;
-  return { fit, text: `${FIT_LABELS[fit]} · ${unit}`, unit, total_memory: used.total_memory };
+  return { fit, text: `${fitLabel(fit, tr)} · ${unit}`, unit, total_memory: used.total_memory };
 }
 
 /** Name interpolation only when it runs on a different unit from the upscale. */

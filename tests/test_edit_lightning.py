@@ -276,11 +276,11 @@ def test_16gb_mac_admits_q2k_with_and_without_lightning_and_smaller_macs_refuse(
     assert fast.max_dimension == 512
     # The measured run's 9.0 GiB footprint stays under the supervisor's process limit.
     assert fast.process_limit > 9.0 * GIB
-    with pytest.raises(MemoryError, match="smaller"):
+    with pytest.raises(MemoryError, match="16 GB of memory on this Mac"):
         plan_edit(qwen(), EditMemory(15 * GIB, 15 * GIB, unified=True))
     # The measured batch on the busy 16 GB Mac: 9.1 GiB free was refused at 9.6 GiB.
     busy = EditMemory(16 * GIB, int(11.1 * GIB), unified=True)
-    with pytest.raises(MemoryError, match="currently available"):
+    with pytest.raises(MemoryError, match="GB is free now"):
         plan_edit(edit_memory.with_addon(qwen(), lightning()), busy)
 
 
@@ -417,6 +417,11 @@ def test_lightning_edit_runs_four_steps_with_the_host_named_lora(monkeypatch, tm
     assert any("LoRA tags were removed" in log for log in logs)
     progress = [m for m in messages if type(m).__name__ == "ProgressUpdate"]
     assert progress and all(m.total_tiles == 4 for m in progress)
+    first_progress = json.loads(progress[0].to_json())["data"]
+    assert first_progress["detail_phase"] == "checking_files"
+    assert first_progress["detail_completed"] == 0
+    assert first_progress["detail_total"] == 0
+
     done = json.loads(messages[-1].to_json())
     assert done["type"] == "job_completed"
     assert done["data"]["notes"].endswith("Lightning: 4 steps.")

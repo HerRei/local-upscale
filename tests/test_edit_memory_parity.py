@@ -84,7 +84,8 @@ def _models():
 
 @pytest.mark.parametrize("quick", [False, True])
 def test_the_published_peak_is_what_admission_asks_for(quick):
-    """On a Mac of the bundle's size the engine's plan requires exactly the published peak."""
+    """On a Mac of the bundle's size the engine's plan requires exactly the published peak
+    (or the measured 8 GB tier need on an 8 GB Mac, and the published peak on 16 GB+)."""
     for model, addon in _models():
         if quick and not addon:
             assert "peak_unified_quick_bytes" not in model
@@ -93,7 +94,15 @@ def test_the_published_peak_is_what_admission_asks_for(quick):
         key = "peak_unified_quick_bytes" if quick else "peak_unified_bytes"
         tier = model["min_unified_memory_gb"]
         idle = EditMemory(tier * GIB, int(tier * 0.70 * GIB), unified=True)
-        assert plan_edit(run, idle).required_ram == model[key], model["model_id"]
+        if tier == 8 and model["model_id"] in edit_memory.MEASURED_UNIFIED_8GB_NEED:
+            assert (
+                plan_edit(run, idle).required_ram
+                == (edit_memory.MEASURED_UNIFIED_8GB_NEED[model["model_id"]])
+            ), model["model_id"]
+            mac16 = EditMemory(16 * GIB, int(16 * 0.70 * GIB), unified=True)
+            assert plan_edit(run, mac16).required_ram == model[key], model["model_id"]
+        else:
+            assert plan_edit(run, idle).required_ram == model[key], model["model_id"]
 
 
 def test_the_published_reflections_peak_is_what_admission_asks_for():

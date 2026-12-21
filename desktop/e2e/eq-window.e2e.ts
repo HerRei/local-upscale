@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { isCompactLayout, openApp, showPane } from './app';
 import { emit, hostCalls, type Scenario } from './fake-host';
 import { editBatch, ready, scratched } from './fixtures';
 
@@ -378,10 +378,9 @@ test('the preview square in Ask mode does not open the folder picker', async ({ 
     settings: { ...ready.settings, output_location: 'ask' },
   });
   await showPane(page, 'preview');
-  const preview =
-    (page.viewportSize()?.width ?? 1024) < 1280
-      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
-      : page.locator('.foot-preview-btn');
+  const preview = (await isCompactLayout(page))
+    ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+    : page.locator('.foot-preview-btn');
   await preview.click();
   await expect(page.getByRole('group', { name: 'Preview square controls' })).toBeVisible();
   expect(await hostCalls(page, 'choose_output_directory')).toHaveLength(0);
@@ -399,7 +398,7 @@ for (const mode of ['folder', 'beside', 'ask'] as const) {
       settings: { ...ready.settings, output_location: mode, output_directory: '/stored' },
     });
     await page.getByRole('button', { name: 'Add folder…' }).click();
-    await expect.poll(async () => (await hostCalls(page, 'add_media')).length).toBe(1);
+    await expect.poll(async () => (await hostCalls(page, 'add_folder')).length).toBe(1);
     await expect
       .poll(async () => {
         const saves = await hostCalls(page, 'save_settings');

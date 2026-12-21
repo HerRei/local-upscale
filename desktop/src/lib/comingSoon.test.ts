@@ -29,7 +29,7 @@ describe('comingSoon helpers', () => {
 
   it('exposes the W-01 tooltip copy', () => {
     expect(COMING_SOON_TIP).toBe(
-      'These models are still being trained or tested. Each one ships in an update when it does better than what LocalSR uses today in a blind test. Until then LocalSR works as it does now.',
+      'Still being trained or tested. Each model ships in an update once it beats what LocalSR uses today in a blind test.',
     );
   });
 

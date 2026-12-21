@@ -3,6 +3,7 @@ import { get, writable } from 'svelte/store';
 import * as api from './api';
 import type { DownloadFailure } from './downloadProgress';
 import { DownloadRun } from './downloadSummary';
+import { translate } from './i18n';
 import { findDownloadModel, modelDisplayName, modelDownloadSize } from './modelNames';
 import { errorMessageText } from './plainError';
 import { withKeptBytes, type StageTarget } from './plan';
@@ -64,7 +65,7 @@ interface ModelDownloadsOptions {
   setPreparation: (patch: Partial<PreparationState>) => void;
   clearStartAfterDownload: (modelId?: string) => void;
   refresh: () => Promise<void>;
-  showModal: (title: string, message: string) => void;
+  reportError: (title: string, error: unknown, options?: { message?: string }) => void;
   attempt: (title: string, run: () => Promise<unknown>) => Promise<void>;
 }
 
@@ -78,6 +79,7 @@ const FAILURE_REASONS = new Set<DownloadFailure['reason']>([
 ]);
 
 function parseFailureReason(raw: unknown): DownloadFailure['reason'] {
+  if (raw === 'connection') return 'offline';
   return typeof raw === 'string' && FAILURE_REASONS.has(raw as DownloadFailure['reason'])
     ? (raw as DownloadFailure['reason'])
     : 'other';
@@ -95,7 +97,7 @@ export function createModelDownloads({
   setPreparation,
   clearStartAfterDownload,
   refresh,
-  showModal,
+  reportError,
   attempt,
 }: ModelDownloadsOptions) {
   const downloadErrors = writable<Record<string, string>>({});
@@ -361,7 +363,9 @@ export function createModelDownloads({
     clearStartAfterDownload(modelId);
     inflightDownloads.delete(modelId);
     cancelledDownloads.add(modelId);
-    await attempt('Could not cancel the download', () => api.cancelDownload(modelId));
+    await attempt(translate('download.summary.cancelErrorTitle'), () =>
+      api.cancelDownload(modelId),
+    );
   }
 
   async function cancelAllDownloads(): Promise<void> {
@@ -399,7 +403,9 @@ export function createModelDownloads({
     }
     accepted ??= hasAcceptedTerms(target.model_id);
     if (target.terms_acceptance_required && !accepted) {
-      showModal('Review the model terms', 'Confirm the model-specific license before downloading.');
+      reportError(translate('download.summary.reviewTermsTitle'), '', {
+        message: translate('download.summary.reviewTermsBody'),
+      });
       return;
     }
     if (target.automated_download_allowed) {
@@ -438,7 +444,7 @@ export function createModelDownloads({
       }
       downloadErrors.update((errors) => ({ ...errors, [target.model_id]: message }));
       if (!target.automated_download_allowed) {
-        showModal('Import failed', message);
+        reportError(translate('download.summary.importFailedTitle'), error);
         return;
       }
       recordDownloadFailure(target.model_id, error, fromLibrary);
@@ -494,7 +500,9 @@ export function createModelDownloads({
         keptDownloadBytes.update((bytes) =>
           withKeptBytes(bytes, id, message.data.downloaded_bytes),
         );
-        const errorMessage = String(message.data.error_message ?? 'Download failed.');
+        const errorMessage = String(
+          message.data.error_message ?? translate('download.summary.failedFallback'),
+        );
         const snapshot = getSnapshot();
         downloadErrors.update((errors) => ({ ...errors, [id]: errorMessage }));
         downloadFailures.update((failures) => ({

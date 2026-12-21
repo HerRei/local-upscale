@@ -1,6 +1,7 @@
 <script lang="ts">
   import HelpTip from './HelpTip.svelte';
-  import { CREATIVITY_MAX, CREATIVITY_STOPS } from './lib/photoBundles';
+  import { formatNumber, t } from './lib/i18n';
+  import { CREATIVITY_MAX, creativityStops } from './lib/photoBundles';
 
   /** The model's short name (kept for prop compatibility). */
   export let modelName = '';
@@ -18,18 +19,19 @@
 
   $: void modelName;
   $: void facts;
-  $: betweenStops = !CREATIVITY_STOPS.some((stop) => stop.value === value);
+  $: stops = creativityStops($t);
+  $: betweenStops = !stops.some((stop) => stop.value === value);
 </script>
 
 <div class="panel-row creativity-row">
   <div class="panel-key creativity-key">
-    <span class="panel-label" id="creativity-label">Creativity</span><HelpTip
-      label="Creativity"
-      text="Faithful stays closest to the photo, Balanced is the default, and Creative invents the most hair, skin, and fabric texture. At 4× faces are redrawn at every level so they do not match the real people. Clear lettering stays exact, and damaged lettering can change at Creative."
+    <span class="panel-label" id="creativity-label">{$t('enhance.creativity.label')}</span><HelpTip
+      label={$t('enhance.creativity.label')}
+      text={$t('enhance.creativity.tip')}
     />
   </div>
   <div class="seg-inline creativity-switch" role="radiogroup" aria-labelledby="creativity-label">
-    {#each CREATIVITY_STOPS as stop (stop.value)}
+    {#each stops as stop (stop.value)}
       <button
         type="button"
         role="radio"
@@ -37,22 +39,31 @@
         tabindex={value === stop.value ? 0 : -1}
         class:active={value === stop.value}
         {disabled}
-        title={`${stop.title} (${stop.value} of ${CREATIVITY_MAX})`}
+        title={$t('enhance.creativity.optionTitle', {
+          title: stop.title,
+          value: formatNumber(stop.value, { useGrouping: false }),
+          max: formatNumber(CREATIVITY_MAX, { useGrouping: false }),
+        })}
         on:keydown={radioGroupKeydown}
-        on:click={() => onChange(stop.value)}>{stop.label}</button
+        on:click={() => onChange(stop.value)}
       >
+        {stop.label}
+      </button>
     {/each}
   </div>
   {#if betweenStops}
     <p class="creativity-note">
-      This recipe set creativity {value} of {CREATIVITY_MAX}, between the stops.
+      {$t('enhance.creativity.betweenStops', {
+        value: formatNumber(value, { useGrouping: false }),
+        max: formatNumber(CREATIVITY_MAX, { useGrouping: false }),
+      })}
     </p>
   {/if}
   {#if canSee}
     <div class="creativity-see">
-      <button class="link-button" type="button" {disabled} on:click={onSee}
-        >See it on this photo</button
-      >
+      <button class="link-button" type="button" {disabled} on:click={onSee}>
+        {$t('enhance.fix.seeOnPhoto')}
+      </button>
     </div>
   {/if}
 </div>

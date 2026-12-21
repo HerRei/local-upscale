@@ -1,6 +1,7 @@
 import type { DownloadFailure } from './downloadProgress';
 import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
+import { translate, type Translator } from './i18n';
 import type { AreaFacts, PaintBounds } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
 import {
@@ -80,9 +81,9 @@ export function inputFolder(path: string): string {
   return trimmed.slice(0, index);
 }
 
-function outputFolderName(directory: string): string {
+function outputFolderName(directory: string, tr: Translator): string {
   const trimmed = directory.trim().replace(/[\\/]+$/, '');
-  if (!trimmed) return directory.trim() ? '/' : 'choose a folder';
+  if (!trimmed) return directory.trim() ? '/' : tr('enhance.outputSummary.chooseFolder');
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] || trimmed;
 }
@@ -107,24 +108,23 @@ function photoTypeFromName(name: string): string {
   return PHOTO_EXTENSION_NAMES[ext] ?? ext.toUpperCase();
 }
 
-/** One-line facts for the Your photo / Your video section head. */
+/** One-line facts for the Enhance pane header (dimensions live in the viewer header). */
 export function mediaFacts(media: MediaItem | undefined): string {
   if (!media || media.probe_status !== 'ready' || media.width <= 0 || media.height <= 0) {
     return '';
   }
-  const size = `${media.width} × ${media.height}`;
   if (media.kind === 'video') {
     const fps = media.fps > 0 ? `${Number(media.fps.toFixed(3))} fps` : '';
     const duration = media.duration_seconds > 0 ? formatDuration(media.duration_seconds) : '';
     const hdr = media.hdr_format || '';
-    return [size, fps, duration, hdr].filter(Boolean).join(' · ');
+    return [fps, duration, hdr].filter(Boolean).join(' · ');
   }
+  const bits = media.bits ? `${media.bits}-bit` : '';
   if (media.source_format === 'fits' || isFitsName(media.name)) {
-    const bits = media.bits ? `${media.bits}-bit` : '';
     const mono = media.fits?.mono ? 'mono' : '';
-    return [size, 'FITS', bits, mono].filter(Boolean).join(' · ');
+    return ['FITS', bits, mono].filter(Boolean).join(' · ');
   }
-  return [size, photoTypeFromName(media.name)].filter(Boolean).join(' · ');
+  return [photoTypeFromName(media.name), bits].filter(Boolean).join(' · ');
 }
 
 function outputFolder(
@@ -135,6 +135,7 @@ function outputFolder(
     runBusy?: boolean;
     activeAskFolder?: string;
   } = {},
+  tr: Translator = translate,
 ): string {
   if (options.includeFolder === false) return '';
   const mode = settings.output_location ?? 'folder';
@@ -145,10 +146,10 @@ function outputFolder(
         ? options.activeAskFolder || settings.output_directory
         : settings.output_directory;
   return mode === 'ask' && !options.runBusy
-    ? 'asks at start'
+    ? tr('enhance.outputSummary.asksAtStart')
     : mode === 'beside' && !destination
-      ? 'next to each original'
-      : outputFolderName(destination);
+      ? tr('enhance.outputSummary.nextToEachOriginal')
+      : outputFolderName(destination, tr);
 }
 
 /** One-line summary for the Output row in the Enhance panel foot. */
@@ -176,12 +177,16 @@ export function outputSummary(
     /** SDR to HDR is chosen: the line names the HDR format after the codec. */
     sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
+  tr: Translator = translate,
 ): string {
-  const folder = outputFolder(settings, options);
+  const folder = outputFolder(settings, options, tr);
   if (settings.task === 'video') {
     const container = containerLabel(settings.video_container);
     const codec = settings.video_codec ?? 'auto';
-    const codecName = VIDEO_CODEC_NAMES[codec] ?? codec.toUpperCase();
+    const codecName =
+      codec === 'auto'
+        ? tr('settings.general.previewPatch.auto')
+        : (VIDEO_CODEC_NAMES[codec] ?? codec.toUpperCase());
     const crf =
       codec === 'ffv1' ||
       codec === 'prores' ||
@@ -196,7 +201,11 @@ export function outputSummary(
         : options.sdrToHdr === 'hlg'
           ? 'HLG'
           : '';
-    const audio = options.audioDisabled ? '' : options.slowMotion ? 'no sound' : '';
+    const audio = options.audioDisabled
+      ? ''
+      : options.slowMotion
+        ? tr('enhance.outputSummary.noSound')
+        : '';
     const depth = options.highDepth && !options.preservingHdr ? '10-bit' : '';
     return [container, codecName, depth, hdr, crf, audio, folder].filter(Boolean).join(' · ');
   }
@@ -211,7 +220,7 @@ export function outputSummary(
   const chosenName =
     PHOTO_FORMAT_NAMES[settings.output_format] ?? settings.output_format.toUpperCase();
   const formatPart = alphaReplaced
-    ? `${format}, not ${chosenName}`
+    ? tr('enhance.outputSummary.formatNotChosen', { saved: format, chosen: chosenName })
     : imageQualityName(saved)
       ? `${format} ${settings.jpeg_quality}`
       : format;
@@ -221,7 +230,9 @@ export function outputSummary(
     options.steps,
   );
   const depth = photoDepth.shown && photoDepth.resolved === 16 ? '16-bit' : '';
-  const transparent = setsAlpha(settings, options.steps) ? 'transparent' : '';
+  const transparent = setsAlpha(settings, options.steps)
+    ? tr('enhance.outputSummary.transparent')
+    : '';
   const shownFolder = alphaReplaced ? '' : folder;
   return [formatPart, depth, transparent, shownFolder].filter(Boolean).join(' · ');
 }
@@ -265,24 +276,37 @@ function savesFitsAsTiff(
 export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
 export const NOT_FITS_NOTE = 'This photo is not a FITS file, so it is saved as a 16-bit TIFF.';
 
+export const AUDIO_CLEANED_NOTE = 'Audio is cleaned and saved as AAC.';
+
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(
   settings: UiSettings,
   options: Parameters<typeof outputSummary>[1] = {},
+  tr: Translator = translate,
 ): string {
-  const summary = outputSummary(settings, options);
-  if (settings.output_location === 'beside')
-    return options.besideFolder
-      ? `Saved next to the original, in ${options.besideFolder}`
-      : 'Saved next to each original';
-  if (settings.task === 'video') return summary;
+  const summary = outputSummary(settings, options, tr);
+  const audioCleaned =
+    settings.task === 'video' &&
+    Boolean(settings.video_clean_audio) &&
+    !options.audioDisabled &&
+    !options.slowMotion;
+  const audioNote = audioCleaned ? tr('enhance.outputSummary.audioCleanedNote') : '';
+  if (settings.output_location === 'beside') {
+    const base = options.besideFolder
+      ? tr('enhance.outputSummary.savedNextToIn', { folder: options.besideFolder })
+      : tr('enhance.outputSummary.savedNextToEach');
+    return [base, audioNote].filter(Boolean).join(' · ');
+  }
+  if (settings.task === 'video') return [summary, audioNote].filter(Boolean).join(' · ');
   const saved = savedPhotoFormat(settings, options.steps);
-  if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
+  if (savesAsTiff(saved, options.photoName)) {
+    return `${summary} · ${tr('enhance.outputSummary.notRawNote')}`;
+  }
   if (savesFitsAsTiff(saved, options.photoName, options.sourceFormat)) {
-    return `${summary} · ${NOT_FITS_NOTE}`;
+    return `${summary} · ${tr('enhance.outputSummary.notFitsNote')}`;
   }
   if (saved !== settings.output_format) {
-    return [summary, outputFolder(settings, options), ALPHA_FORMAT_NOTE]
+    return [summary, outputFolder(settings, options, tr), ALPHA_FORMAT_NOTE]
       .filter(Boolean)
       .join(' · ');
   }
@@ -331,6 +355,10 @@ export interface EnhancePanelView {
   editingDevice: DeviceInfo | undefined;
   editSupported: boolean;
   editBlockReason: string;
+  editPlanNote?: string;
+  editAlternativeText?: string;
+  editPreviews?: import('./editing').EditMemoryPreview[];
+  editMemoryPreview?: import('./editing').EditMemoryPreview | null;
   preservingHdr: boolean;
   hdrPreservationAvailable: boolean;
   hdrModelCompatible: boolean;
@@ -364,6 +392,8 @@ export interface EnhancePanelView {
   preparing: boolean;
   hasNothingToRun: boolean;
   nothingToRunReason: string;
+  /** First reason shown in the foot when every Start button is disabled and idle (W-26 L207). */
+  disabledStartReason?: string;
   temporalUnavailableReason: string;
   /** Note above Start when stored Generative Remove objects paint crosses the size limit (W-15). */
   removeGenerativeNote?: string;
@@ -379,7 +409,10 @@ export interface EnhancePanelView {
   selectedMemory: VideoMemoryStatus | undefined;
   outputDimensions: string;
   lastFailure: string;
+  lastFailureRaw?: string;
   acceleratorFailure: boolean;
+  safeMemoryFixOffered?: boolean;
+  upscaleAt2xFixOffered?: boolean;
   interpolationSupported: boolean;
   /** What the fix popover offers for the preview patch; empty when there is none. */
   patchLink: 'photo' | 'example' | '';
@@ -388,6 +421,8 @@ export interface EnhancePanelView {
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
   startAnswer: Estimate | null;
+  /** An estimate request for the current settings is on its way (`createStartEstimate`). */
+  estimatePending?: boolean;
   estimateScope: ImproveEstimateScope | null;
   /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
   costCount: number;
@@ -404,6 +439,8 @@ export interface EnhancePanelView {
   editMaskPainting?: boolean;
   editMaskBounds?: PaintBounds | null;
   editSeveral?: boolean;
+  editBatchCount?: number;
+  editPaintedCount?: number;
   editReferences?: readonly EditReference[];
   editDropCount?: number;
   editDropping?: boolean;
@@ -426,6 +463,8 @@ export interface EnhancePanelActions {
     nextVideoTask?: 'upscale' | 'denoise',
     enlarge?: { scale: number; modelId: string },
   ) => void;
+  /** Switches the open item between shared Enhance settings (`all`) and its own copy (`one`) (W-24). */
+  setMediaScope?: (scope: 'all' | 'one') => void;
   updateSettings: (patch: Partial<UiSettings>) => void;
   openRecipeEditor: () => Promise<void>;
   openRecipesLibrary: () => void;
@@ -492,7 +531,12 @@ export interface EnhancePanelActions {
   ) => Promise<void>;
   retryPlan: () => void;
   chooseEditRuntime: () => Promise<void>;
+  checkEditMemory?: () => void;
+  useEditAlternative?: () => void;
+  useRecommendedEdit?: () => void;
   retryOnCpu: () => Promise<void>;
+  retryWithSafeMemory?: () => Promise<void>;
+  retryAt2x?: () => Promise<void>;
   chooseModelFolder: () => Promise<void>;
   resetModelFolder: () => Promise<void>;
   chooseInAdvanced: (patch: Partial<UiSettings>) => void;

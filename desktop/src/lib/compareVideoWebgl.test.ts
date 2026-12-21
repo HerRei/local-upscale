@@ -25,10 +25,12 @@ describe('createCompareWebglRenderer (Apple WebKit IOSurface path)', () => {
     stage.appendChild(baseCanvas);
 
     let drawCalls = 0;
+    let videoDrawCalls = 0;
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function () {
       return {
-        drawImage: vi.fn(() => {
+        drawImage: vi.fn((src: unknown) => {
           drawCalls += 1;
+          if (src === video) videoDrawCalls += 1;
         }),
       } as unknown as CanvasRenderingContext2D;
     });
@@ -51,7 +53,9 @@ describe('createCompareWebglRenderer (Apple WebKit IOSurface path)', () => {
 
     expect(renderer!.upload(video)).toBe('ok');
     expect(renderer!.draw(960, 1280, slot0, slot1, sourceFrame, 0.5)).toBe(true);
-    expect(drawCalls).toBe(2);
+    // One drawImage(video) into staging + two crops from the frozen staging frame.
+    expect(videoDrawCalls).toBe(1);
+    expect(drawCalls).toBe(3);
     expect(overlayCanvas.style.clipPath).toBe('inset(0 0 0 50%)');
 
     // Dragging the split divider 60 times while on the same frame must do 0 additional drawImage calls.
@@ -59,13 +63,15 @@ describe('createCompareWebglRenderer (Apple WebKit IOSurface path)', () => {
       const split = step / 61;
       expect(renderer!.draw(960, 1280, slot0, slot1, sourceFrame, split)).toBe(true);
     }
-    expect(drawCalls).toBe(2);
+    expect(videoDrawCalls).toBe(1);
+    expect(drawCalls).toBe(3);
     expect(overlayCanvas.style.clipPath).toContain('inset(0 0 0 ');
 
-    // Next decoded video frame uploads and blits both slots once more.
+    // Next decoded video frame reads video once more and blits both slots from it.
     expect(renderer!.upload(video)).toBe('ok');
     expect(renderer!.draw(960, 1280, slot0, slot1, sourceFrame, 0.25)).toBe(true);
-    expect(drawCalls).toBe(4);
+    expect(videoDrawCalls).toBe(2);
+    expect(drawCalls).toBe(6);
     expect(overlayCanvas.style.clipPath).toBe('inset(0 0 0 25%)');
 
     renderer!.destroy();

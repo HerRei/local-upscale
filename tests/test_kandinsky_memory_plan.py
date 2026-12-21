@@ -72,6 +72,7 @@ def bundles(monkeypatch, tmp_path):
         calls.append(kwargs)
         pipeline = StubPipeline()
         pipeline.low_memory = kwargs.get("plan")
+        pipeline.vae_dtype = kwargs.get("vae_dtype", pipeline.vae_dtype)
         return pipeline
 
     def memory_reading(device, *, held_bytes=0):
@@ -107,6 +108,7 @@ def bundles(monkeypatch, tmp_path):
         (Q8, "mps", 12, RESIDENT),
         (Q8, "mps", 8, replace(LOSSLESS, mapped=True)),
         (Q8, "mps", 6, replace(LOSSLESS, mapped=True)),
+        (Q8, "mps", 4, replace(SMALL, mapped=True)),
         (CPU_Q8, "cpu", 12, RESIDENT),
         (CPU_Q8, "cpu", 8, SAVERS),
     ],
@@ -141,7 +143,7 @@ def test_a_gpu_budget_under_the_smallest_plan_is_refused(bundles):
 
 @pytest.mark.parametrize(
     ("model", "kind", "budget_gib"),
-    [(Q8, "mps", 4), (CPU_Q8, "cpu", 6)],
+    [(Q8, "mps", 3), (CPU_Q8, "cpu", 6)],
 )
 def test_a_mac_or_cpu_below_every_plan_is_refused(bundles, model, kind, budget_gib):
     """When no plan fits the measured budget, Apple GPUs and CPU refuse rather than forcing
@@ -176,7 +178,13 @@ def test_the_budget_only_caps_what_the_device_has(bundles):
 def test_the_plan_is_chosen_from_the_reading_without_a_budget(bundles):
     bundles.reading["free"] = int(4.6 * GIB)
     kandinsky_sr.load(make_engine(), Q8, bundles.directory, admission("mps"))
-    assert bundles.calls[0]["plan"] == replace(STREAM, mapped=True)
+    assert bundles.calls[0]["plan"] == lowmem.LowMemoryPlan(
+        stream_blocks=True,
+        attention_chunk=512,
+        direct_q8=True,
+        mapped=True,
+        vae_decode_band_rows=128,
+    )
 
 
 # ----- a loaded bundle --------------------------------------------------------------------------
@@ -185,7 +193,7 @@ def test_the_plan_is_chosen_from_the_reading_without_a_budget(bundles):
 def test_a_loaded_bundle_stays_while_its_plan_still_fits_and_reloads_when_not(bundles, monkeypatch):
     engine = make_engine()
     lines: list[str] = []
-    cuda = admission("cuda", torch.float32)  # the stub pipeline's dtypes
+    cuda = admission("cuda", torch.bfloat16)
     first = kandinsky_sr.load(engine, Q8, bundles.directory, cuda, log=lines.append)
     # The loaded bundle's own memory counts as free: it is what the plan decides about.
     held: list = []
@@ -214,7 +222,7 @@ def test_a_loaded_bundle_stays_while_its_plan_still_fits_and_reloads_when_not(bu
 
 def test_a_plan_change_frees_the_previous_bundle_before_loading(bundles, monkeypatch):
     engine = make_engine()
-    cuda = admission("cuda", torch.float32)
+    cuda = admission("cuda", torch.bfloat16)
     previous = weakref.ref(kandinsky_sr.load(engine, Q8, bundles.directory, cuda))
     assert previous() is not None
     original_load = E.load_bundle
@@ -333,9 +341,10 @@ def test_a_gpu_is_admitted_with_room_for_the_smallest_plan():
     )
     assert admitted.device == torch.device("cuda:0")
     bf16 = kandinsky_sr.admit(
-        BF16, "cuda:0", "auto", cuda_free=4 * GIB, ram_free=16 * GIB, cuda_bf16=False
+        BF16, "cuda:0", "auto", cuda_free=5 * GIB, ram_free=16 * GIB, cuda_bf16=False
     )
-    assert bf16.compute_dtype == torch.float16
+    # Kandinsky overflows in FP16, so CUDA without BF16 falls back to FP32.
+    assert bf16.compute_dtype == torch.float32
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="about 1.9 GB of free graphics"):
         kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=GIB, ram_free=16 * GIB, cuda_bf16=True)
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="free graphics memory.*Q8"):
@@ -356,8 +365,8 @@ def test_auto_detects_bf16_support_on_the_selected_cuda_device(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "device", on_device)
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: selected == 0)
-    older = kandinsky_sr.admit(Q8, "cuda:1", "auto", cuda_free=4 * GIB, ram_free=16 * GIB)
-    assert older.compute_dtype == torch.float16
+    older = kandinsky_sr.admit(Q8, "cuda:1", "auto", cuda_free=5 * GIB, ram_free=16 * GIB)
+    assert older.compute_dtype == torch.float32
     assert selected == 0
 
 
@@ -509,7 +518,8 @@ def test_each_banded_plan_stays_within_the_measured_psnr(monkeypatch, activation
 
 def _runner(monkeypatch, kind: str):
     monkeypatch.setattr(kandinsky_sr, "verify_bundle", lambda model, supplied, **_: Path(supplied))
-    monkeypatch.setattr(kandinsky_sr, "admit", lambda *_a, **_k: admission(kind, torch.float32))
+    dtype = torch.float32 if kind == "cpu" else torch.bfloat16
+    monkeypatch.setattr(kandinsky_sr, "admit", lambda *_a, **_k: admission(kind, dtype))
     emitted: list = []
     adapter = SimpleNamespace(
         inspect=lambda _path: pytest.fail("a bundle is not inspected as a checkpoint"),

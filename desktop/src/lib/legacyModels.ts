@@ -1,3 +1,5 @@
+import { translate, type MessageKey, type Translator } from './i18n';
+
 /**
  * Models grouped below the default presets in the Model library:
  * - `STRICT_FAITHFUL_MODELS`: non-inventing classical transformers (HAT-S, HAT-L) trained
@@ -26,6 +28,11 @@ export const STRICT_FAITHFUL_MODELS: Record<string, StrictFaithfulEntry> = {
   },
 };
 
+const STRICT_FAITHFUL_KEYS: Record<string, MessageKey> = {
+  hat_s_x4: 'modelLibrary.strictFaithful.hatS',
+  hat_l_x4_imagenet: 'modelLibrary.strictFaithful.hatL',
+};
+
 export const LEGACY_MODELS: Record<string, LegacyEntry> = {
   span_photo_x4: {
     replacedBy: 'LocalSR Photo S',
@@ -49,18 +56,51 @@ export const LEGACY_MODELS: Record<string, LegacyEntry> = {
   },
 };
 
+const LEGACY_KEYS: Record<string, { replacedByKey?: MessageKey; reasonKey: MessageKey }> = {
+  span_photo_x4: {
+    reasonKey: 'modelLibrary.legacy.reason.spanPhoto',
+  },
+  realesrgan_x4plus: {
+    replacedByKey: 'modelLibrary.legacy.replacedBy.photoOrPlksr',
+    reasonKey: 'modelLibrary.legacy.reason.realesrganX4',
+  },
+  realesrgan_x2plus: {
+    replacedByKey: 'modelLibrary.legacy.replacedBy.photoOrPlksr',
+    reasonKey: 'modelLibrary.legacy.reason.realesrganX2',
+  },
+  swinir_m_real_x4_gan: {
+    reasonKey: 'modelLibrary.legacy.reason.swinir',
+  },
+  realplksr_hfa2k_anime_x4: {
+    replacedByKey: 'modelLibrary.legacy.replacedBy.hfa2kOrAnime6b',
+    reasonKey: 'modelLibrary.legacy.reason.realplksrAnime',
+  },
+};
+
 export function isStrictFaithfulModel(modelId: string): boolean {
   return modelId in STRICT_FAITHFUL_MODELS;
 }
 
-export function strictFaithfulInfo(modelId: string): StrictFaithfulEntry | undefined {
-  return STRICT_FAITHFUL_MODELS[modelId];
+export function strictFaithfulInfo(
+  modelId: string,
+  tr: Translator = translate,
+): StrictFaithfulEntry | undefined {
+  const key = STRICT_FAITHFUL_KEYS[modelId];
+  if (!key) return STRICT_FAITHFUL_MODELS[modelId];
+  return { summary: tr(key) };
 }
 
 export function isLegacyModel(modelId: string): boolean {
   return modelId in LEGACY_MODELS;
 }
 
-export function legacyInfo(modelId: string): LegacyEntry | undefined {
-  return LEGACY_MODELS[modelId];
+export function legacyInfo(modelId: string, tr: Translator = translate): LegacyEntry | undefined {
+  const entry = LEGACY_MODELS[modelId];
+  if (!entry) return undefined;
+  const keys = LEGACY_KEYS[modelId];
+  if (!keys) return entry;
+  return {
+    replacedBy: keys.replacedByKey ? tr(keys.replacedByKey) : entry.replacedBy,
+    reason: tr(keys.reasonKey),
+  };
 }

@@ -155,6 +155,7 @@ def _run_identity_job(
     bit_depth: int,
     *,
     preserve_metadata: bool = True,
+    photo_bit_depth: str | None = None,
 ):
     engine, adapter, _ = _identity_engine_and_adapter()
     scratch = tmp_path / "scratch"
@@ -189,6 +190,8 @@ def _run_identity_job(
         "preview_enabled": False,
         "output_scale": 1,
     }
+    if photo_bit_depth is not None:
+        data["photo_bit_depth"] = photo_bit_depth
     validate_image_job(data)
     runner.run(data["job_id"], data)
     return emitted
@@ -1307,3 +1310,198 @@ def test_16bit_tiff_with_associated_alpha_unpremultiplies_edge_pixels(tmp_path):
     # Semi-transparent right half should keep unpremultiplied foreground colour (~56000, 10000, 10000).
     edge_r = float(dec[:, 8:, 0].mean())
     assert 55000.0 <= edge_r <= 57000.0, f"expected ~56000 unpremultiplied R, got {edge_r}"
+
+
+def test_16bit_tiff_unspecified_extra_sample_is_dropped_not_alpha(tmp_path):
+    """A 16-bit RGB TIFF with ExtraSamples=0 (e.g. IR dust channel or saved selection)
+    must drop the extra sample instead of turning dark regions into transparent holes."""
+    from localsr.core.image_io import probe_image_preview
+    from localsr.core.image_io_16bit import read_png_16, read_tiff_16
+
+    pixels = np.empty((24, 32, 4), dtype=np.uint16)
+    pixels[..., 0] = 10000
+    pixels[..., 1] = 40000
+    pixels[..., 2] = 30000
+    pixels[..., 3] = 65535
+    # Distinct 16-bit colour inside the zero patch of the unspecified 4th channel.
+    pixels[4:14, 6:18, 0] = 51234
+    pixels[4:14, 6:18, 1] = 12345
+    pixels[4:14, 6:18, 2] = 23456
+    pixels[4:14, 6:18, 3] = 0
+
+    src_contig = tmp_path / "rgbi16_contig.tif"
+    tifffile.imwrite(src_contig, pixels, photometric="rgb", extrasamples=[0])
+
+    loaded16 = ImageManager().load(str(src_contig), bit_depth=16)
+    assert loaded16["alpha_image"] is None
+    assert loaded16["original_mode"] == "RGB"
+    tensor_u16 = np.rint(loaded16["tensor"].numpy() * 65535.0).astype(np.int32)
+    assert tensor_u16.shape == (3, 24, 32)
+    assert abs(int(tensor_u16[0, 8, 10]) - 51234) <= 1
+    assert abs(int(tensor_u16[1, 8, 10]) - 12345) <= 1
+    assert abs(int(tensor_u16[2, 8, 10]) - 23456) <= 1
+
+    out_png = tmp_path / "rgbi16_out.png"
+    _run_identity_job(tmp_path, src_contig, out_png, "png", 16)
+    decoded_png, colour = read_png_16(out_png)
+    assert colour == 2
+    assert decoded_png.shape == (24, 32, 3)
+    assert np.abs(decoded_png.astype(np.int32) - pixels[..., :3].astype(np.int32)).max() <= 1
+
+    # Planar-separate 16-bit TIFF hits the tifffile bypass (_uint16_array_to_pillow) on 8-bit load.
+    src_sep = tmp_path / "rgbi16_sep.tif"
+    tifffile.imwrite(
+        src_sep,
+        np.ascontiguousarray(np.moveaxis(pixels, -1, 0)),
+        photometric="rgb",
+        planarconfig="separate",
+        extrasamples=[0],
+    )
+    for bit_depth in (8, 16):
+        loaded_sep = ImageManager().load(str(src_sep), bit_depth=bit_depth)
+        assert loaded_sep["alpha_image"] is None
+        assert loaded_sep["original_mode"] == "RGB"
+    probed_sep = probe_image_preview(str(src_sep), 256)
+    assert probed_sep["alpha"] is None
+
+    # Extra samples beyond the first are dropped, keeping alpha only when the first extra is 1 or 2.
+    extra5 = np.dstack([pixels, np.full((24, 32), 1234, dtype=np.uint16)])
+    src_extra00 = tmp_path / "rgb16_extra00.tif"
+    tifffile.imwrite(
+        src_extra00,
+        np.ascontiguousarray(np.moveaxis(extra5, -1, 0)),
+        photometric="rgb",
+        planarconfig="separate",
+        extrasamples=[0, 0],
+    )
+    assert read_tiff_16(src_extra00).shape == (24, 32, 3)
+    assert ImageManager().load(str(src_extra00), bit_depth=16)["alpha_image"] is None
+    assert ImageManager().load(str(src_extra00), bit_depth=8)["alpha_image"] is None
+
+    src_extra20 = tmp_path / "rgb16_extra20.tif"
+    tifffile.imwrite(
+        src_extra20, extra5, photometric="rgb", planarconfig="contig", extrasamples=[2, 0]
+    )
+    dec20 = read_tiff_16(src_extra20)
+    assert dec20.shape == (24, 32, 4)
+    assert np.array_equal(dec20, pixels)
+
+
+def test_16bit_tiff_alpha_extrasamples_2_and_1_keep_alpha_and_unpremultiply(tmp_path):
+    """ExtraSamples=2 (unassociated) still loads 16-bit alpha; ExtraSamples=1 still un-premultiplies."""
+    from localsr.core.image_io_16bit import read_png_16
+
+    rgba = np.empty((16, 16, 4), dtype=np.uint16)
+    rgba[..., :3] = (42000, 21000, 10500)
+    rgba[..., 3] = 65535
+    rgba[4:12, 4:12, 3] = 20000
+
+    src_unassoc = tmp_path / "unassoc16.tif"
+    tifffile.imwrite(src_unassoc, rgba, photometric="rgb", extrasamples=[2])
+    loaded_unassoc = ImageManager().load(str(src_unassoc), bit_depth=16)
+    assert loaded_unassoc["alpha_image"] is not None
+    assert loaded_unassoc["original_mode"] == "RGBA"
+    assert np.array_equal(np.asarray(loaded_unassoc["alpha_image"]), rgba[..., 3])
+
+    out_unassoc = tmp_path / "unassoc16_out.png"
+    _run_identity_job(tmp_path, src_unassoc, out_unassoc, "png", 16)
+    dec_png, colour = read_png_16(out_unassoc)
+    assert colour == 6
+    assert np.array_equal(dec_png[..., 3], rgba[..., 3])
+
+    alpha = np.full((16, 16), 32768, dtype=np.uint16)
+    alpha[:, :8] = 65535
+    af = alpha.astype(np.float64) / 65535.0
+    premult = np.dstack(
+        [
+            np.rint(50000.0 * af),
+            np.rint(20000.0 * af),
+            np.rint(10000.0 * af),
+            alpha,
+        ]
+    ).astype(np.uint16)
+    src_assoc = tmp_path / "assoc16_load.tif"
+    tifffile.imwrite(src_assoc, premult, photometric="rgb", extrasamples=[1])
+    loaded_assoc = ImageManager().load(str(src_assoc), bit_depth=16)
+    assert loaded_assoc["alpha_image"] is not None
+    assert loaded_assoc["original_mode"] == "RGBA"
+    rgb_u16 = loaded_assoc["tensor"].numpy() * 65535.0
+    assert 49500.0 <= float(rgb_u16[0, :, 8:].mean()) <= 50500.0
+    assert 19500.0 <= float(rgb_u16[1, :, 8:].mean()) <= 20500.0
+
+
+def test_16bit_gray_tiff_unspecified_extra_sample_loads_gray_without_alpha(tmp_path):
+    """A 2-channel 16-bit gray TIFF with ExtraSamples=0 drops the extra sample and loads gray."""
+    from localsr.core.image_io_16bit import read_png_16, read_tiff_16
+
+    gray_extra = np.empty((16, 20, 2), dtype=np.uint16)
+    gray_extra[..., 0] = 31000
+    gray_extra[4:10, 4:12, 0] = 48765
+    gray_extra[..., 1] = 65535
+    gray_extra[4:10, 4:12, 1] = 0
+
+    src_contig = tmp_path / "gray16_extra0_contig.tif"
+    tifffile.imwrite(
+        src_contig, gray_extra, photometric="minisblack", planarconfig="contig", extrasamples=[0]
+    )
+    dec_contig = read_tiff_16(src_contig)
+    assert dec_contig.shape == (16, 20)
+    assert np.array_equal(dec_contig, gray_extra[..., 0])
+
+    # MINISWHITE with ExtraSamples=0 drops the extra sample and inverts the luma plane.
+    src_white = tmp_path / "gray16_white_extra0.tif"
+    tifffile.imwrite(
+        src_white, gray_extra, photometric="miniswhite", planarconfig="contig", extrasamples=[0]
+    )
+    dec_white = read_tiff_16(src_white)
+    assert dec_white.shape == (16, 20)
+    assert np.array_equal(dec_white, np.uint16(65535) - gray_extra[..., 0])
+
+    # Gray + real alpha (2 and 1) still keep the alpha plane (and un-premultiply for 1).
+    src_la2 = tmp_path / "gray16_extra2.tif"
+    tifffile.imwrite(
+        src_la2, gray_extra, photometric="minisblack", planarconfig="contig", extrasamples=[2]
+    )
+    assert np.array_equal(read_tiff_16(src_la2), gray_extra)
+
+    la1 = np.empty((16, 16, 2), dtype=np.uint16)
+    la1[..., 0] = 20000
+    la1[..., 1] = 32768
+    src_la1 = tmp_path / "gray16_extra1.tif"
+    tifffile.imwrite(
+        src_la1, la1, photometric="minisblack", planarconfig="contig", extrasamples=[1]
+    )
+    dec_la1 = read_tiff_16(src_la1)
+    assert dec_la1.shape == (16, 16, 2)
+    assert 39500.0 <= float(dec_la1[..., 0].mean()) <= 40500.0
+    assert int(dec_la1[0, 0, 1]) == 32768
+
+    # Planar-separate 2-channel gray+extra(0) opens through ImageManager at both 8 and 16 bits.
+    src_sep = tmp_path / "gray16_extra0_sep.tif"
+    tifffile.imwrite(
+        src_sep,
+        np.ascontiguousarray(np.moveaxis(gray_extra, -1, 0)),
+        photometric="minisblack",
+        planarconfig="separate",
+        extrasamples=[0],
+    )
+    for bit_depth in (8, 16):
+        loaded = ImageManager().load(str(src_sep), bit_depth=bit_depth)
+        assert loaded["alpha_image"] is None
+        assert loaded["grayscale"] is True
+        assert loaded["original_mode"] == "I;16"
+    loaded16 = ImageManager().load(str(src_sep), bit_depth=16)
+    patch_u16 = float(loaded16["tensor"].numpy()[0, 6, 6] * 65535.0)
+    assert abs(patch_u16 - 48765.0) <= 1.0
+
+    out_png = tmp_path / "gray16_extra0_out.png"
+    _run_identity_job(tmp_path, src_sep, out_png, "png", 16)
+    dec_png, colour = read_png_16(out_png)
+    assert colour in (0, 2)
+    if colour == 0:
+        assert np.abs(dec_png.astype(np.int32) - gray_extra[..., 0].astype(np.int32)).max() <= 1
+    else:
+        assert (
+            np.abs(dec_png[..., 0].astype(np.int32) - gray_extra[..., 0].astype(np.int32)).max()
+            <= 1
+        )

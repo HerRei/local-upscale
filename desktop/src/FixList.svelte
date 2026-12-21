@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
   import { onDestroy, tick } from 'svelte';
   import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
@@ -14,6 +15,7 @@
     DEREFLECT_STEP,
     dereflectChosen,
     dereflectDefault,
+    dereflectDevice,
     dereflectDownload,
     dereflectMissing,
     dereflectFit,
@@ -23,12 +25,15 @@
     dereflectSizeFit,
     dereflectSizeName,
     dereflectStage,
+    isDereflectSmall,
   } from './lib/dereflect';
-  import { EDIT_FIT_LABELS, editDevice } from './lib/editing';
+  import { editFitLabel } from './lib/editing';
+  import { formatNumber, t, type Translator } from './lib/i18n';
+  import { modelRole, modelSummary } from './lib/modelCopy';
   import {
     displayName,
     fitFor,
-    FIT_LABELS,
+    fitLabel,
     libraryModelsForTask,
     resolveAudioModel,
     rightsAllowPreset,
@@ -47,8 +52,6 @@
     fixRows,
     fixRowValueParts,
     LOWLIGHT_FEATURE,
-    LOWLIGHT_LIGHTER_DETAIL,
-    LOWLIGHT_LIGHTER_LABEL,
     LOWLIGHT_STEP,
     lowLightDevice,
     lowLightFits,
@@ -85,13 +88,12 @@
     type MediaFacts,
   } from './lib/fixRows';
   import { formatBytes } from './lib/format';
-  import { NO_AREAS, PAINT_CLOSED, takesArea, type AreaFacts } from './lib/maskPaint';
-  import { FINISH_ENGINE_REASON } from './lib/finishRows';
+  import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
   import {
     recalledStepParams,
     rememberStepParams,
     repairModel,
-    STEP_MODEL_TIPS,
+    stepModelTip,
     stepModels as stepModelsFor,
     stepModelValue,
     withStepStage,
@@ -153,7 +155,7 @@
   export let moreOpen = false;
   /** The video is written in 10-bit: De-flicker and Colour work on 8-bit pictures and are off. */
   export let highDepth = false;
-  export let highDepthReason = 'Not available with 10-bit output.';
+  export let highDepthReason = '';
   /** A model chosen in a row's list for this job (a pick, nothing saved). */
   export let pickFixModel: EnhancePanelActions['pickFixModel'] = () => {};
   /** The model Quick or Best uses for a fix here, with the saved pins. */
@@ -167,7 +169,7 @@
   export let onlyIds: readonly string[] | undefined = undefined;
   export let excludeIds: readonly string[] | undefined = undefined;
   /** Section heading shown above the rows; set `hideHead` when the parent draws the section head. */
-  export let heading = 'Fix';
+  export let heading = '';
   export let hideHead = false;
   /** Show every row in this group without hiding behind `More`. */
   export let showAll = false;
@@ -229,16 +231,18 @@
   $: lowDevice = lowLightDevice(activeDevice, devices);
   $: lowFits = lowLightFits(lowModel, lowDevice);
   $: lowLighter = lowFits && lowLightUsesLighterAnalysis(lowDevice, settings.safe_memory);
-  $: lowNeed = lowLightNeed(lowModel, lowDevice);
+  $: resolvedHeading = heading || $t('recipes.plan.fix');
+  $: resolvedHighDepthReason = highDepthReason || $t('enhance.fix.highDepthReason');
+  $: lowNeed = lowLightNeed(lowModel, lowDevice, $t);
   $: lowMissing = Boolean(lowModel && !lowModel.installed && !downloadMap.has(lowModel.model_id));
   $: reflectionSizes = dereflectModels({ step_models: [...stepModels] });
   $: reflectionEntry = (settings.step_stages ?? []).find(
     (selection) => selection.step === DEREFLECT_STEP,
   );
   $: reflectionListed = features.includes(DEREFLECT_FEATURE);
-  $: reflectionDevice = editDevice(capabilities, settings);
+  $: reflectionDevice = dereflectDevice(capabilities, settings.device_id);
   $: reflectionFits = dereflectFit(reflectionSizes, capabilities, reflectionDevice) === 'some';
-  $: reflectionNeed = dereflectNeed(reflectionSizes, reflectionDevice);
+  $: reflectionNeed = dereflectNeed(reflectionSizes, reflectionDevice, $t);
   $: reflectionChosen = dereflectChosen(reflectionSizes, reflectionEntry);
   $: reflectionChosenFit = reflectionChosen
     ? dereflectSizeFit(reflectionChosen, capabilities, reflectionDevice)
@@ -260,6 +264,7 @@
       ...(analogModel ? [ANALOG_CLEANUP_STEP] : []),
     ],
     settings.content,
+    $t,
   );
   $: rows = allRows.filter(
     (row) =>
@@ -359,7 +364,9 @@
   $: deflickerChosenModel = deflickerModelId
     ? deflickerCandidates.find((candidate) => candidate.model_id === deflickerModelId)
     : undefined;
-  $: deflickerValue = deflickerChosenModel ? displayName(deflickerChosenModel) : 'Standard';
+  $: deflickerValue = deflickerChosenModel
+    ? displayName(deflickerChosenModel)
+    : $t('enhance.stepModel.standard');
   $: if (
     settingsLocked ||
     !settings.deflicker ||
@@ -409,6 +416,7 @@
   $: preservingHdr = settings.video_hdr_mode === 'preserve';
   $: areasShown = areas.offered && mediaKind === 'image';
   $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
+  $: areaInverted = (step: string): boolean => areasShown && Boolean(areas.inverted?.[step]);
 
   function isRowTicked(
     row: FixRow,
@@ -460,34 +468,42 @@
     );
   }
 
-  function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean): string {
+  function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean, tr: Translator): string {
     if (row.id === AUDIO_STEP) {
-      if (audioDisabled) return 'This video has no audio track.';
-      if (slowMotion) return 'Slow motion has no sound.';
+      if (audioDisabled) return tr('enhance.fix.audio.noAudioTrackTitle');
+      if (slowMotion) return tr('enhance.fix.audio.noSoundSlowMotionTitle');
       if (ticked && audioMissingDownload && resolvedAudioModel) {
-        return `${row.title.replace(/\.$/, '')} · ${formatBytes(resolvedAudioModel.total_size_bytes)} download`;
+        return `${row.title.replace(/\.$/, '')} · ${tr('enhance.fix.downloadSize', { size: formatBytes(resolvedAudioModel.total_size_bytes) })}`;
       }
       return row.title;
     }
-    if (lockedByDepth(row, ticked)) return highDepthReason;
+    if (lockedByDepth(row, ticked)) return resolvedHighDepthReason;
     if (row.id === DEREFLECT_STEP) {
       if (!reflectionFits) {
-        return `Not available on ${reflectionNeed.where}: Reflections needs ${reflectionNeed.need}.`;
+        return tr('enhance.fix.dereflect.cannotRun', {
+          where: reflectionNeed.where,
+          need: reflectionNeed.need,
+        });
       }
-      if (!reflectionListed) return 'This engine cannot remove reflections. Update LocalSR.';
+      if (!reflectionListed) return tr('enhance.fix.dereflect.engineUnsupported');
       if (ticked && reflectionChosen && reflectionChosenFit === 'too_heavy') {
-        return `${dereflectSizeName(reflectionChosen, reflectionSizes)} ${dereflectNeeds(reflectionChosen, reflectionDevice)}. Choose a smaller size.`;
+        return tr('enhance.fix.dereflect.tooHeavyChooseSmaller', {
+          size: dereflectSizeName(reflectionChosen, reflectionSizes, tr),
+          needs: dereflectNeeds(reflectionChosen, reflectionDevice, tr),
+        });
       }
       if (ticked && reflectionMissing && reflectionChosen) {
-        return `${row.title.replace(/\.$/, '')} · ${dereflectDownload(reflectionChosen)} download`;
+        return `${row.title.replace(/\.$/, '')} · ${tr('enhance.fix.downloadSize', { size: dereflectDownload(reflectionChosen) })}`;
       }
       return row.title;
     }
     if (row.id === LOWLIGHT_STEP) {
-      if (!lowFits) return `Not available on ${lowNeed.where}: Low light needs ${lowNeed.need}.`;
-      if (!lowListed) return 'This engine cannot brighten dark photos. Update LocalSR.';
+      if (!lowFits) {
+        return tr('enhance.fix.lowlight.cannotRun', { where: lowNeed.where, need: lowNeed.need });
+      }
+      if (!lowListed) return tr('enhance.fix.lowlight.engineUnsupported');
       if (ticked && lowMissing && lowModel) {
-        return `${row.title.replace(/\.$/, '')} · ${formatBytes(lowModel.size_bytes)} download`;
+        return `${row.title.replace(/\.$/, '')} · ${tr('enhance.fix.downloadSize', { size: formatBytes(lowModel.size_bytes) })}`;
       }
       return row.title;
     }
@@ -495,35 +511,40 @@
       (row.id === 'deflicker' || row.id === STABILISE_STEP || row.id === TEMPORAL_STEP) &&
       hdrPreserved
     ) {
-      return 'Not available while HDR is preserved.';
+      return tr('enhance.finish.hdrPreservedReason');
     }
     if (row.id === RAW_DENOISE_STEP && ticked && rawDownload) {
-      return `${row.title.replace(/\.$/, '')} · ${formatBytes(rawDownload)} download`;
+      return `${row.title.replace(/\.$/, '')} · ${tr('enhance.fix.downloadSize', { size: formatBytes(rawDownload) })}`;
     }
-    if (row.id === TEMPORAL_STEP && !temporalListed) return FINISH_ENGINE_REASON;
+    if (row.id === TEMPORAL_STEP && !temporalListed) return tr('enhance.finish.engineReason');
     if (row.id === STABILISE_STEP && !features.includes(STABILISE_FEATURE)) {
-      return 'This engine cannot stabilise. Update LocalSR.';
+      return tr('enhance.fix.stabilise.engineUnsupported');
     }
     if (row.id === REMOVE_STEP && !features.includes(REMOVE_FEATURE)) {
-      return 'This engine cannot remove objects. Update LocalSR.';
+      return tr('enhance.fix.remove.engineUnsupported');
     }
     if (row.id === REPAIR_STEP && !features.includes(REPAIR_FEATURE)) {
-      return 'This engine cannot repair marks. Update LocalSR.';
+      return tr('enhance.fix.repair.engineUnsupported');
     }
     if (row.id === REPAIR_STEP && repairDownload && repairFill) {
-      return `${row.title.replace(/\.$/, '')} · ${formatBytes(repairFill.size_bytes)} download`;
+      return `${row.title.replace(/\.$/, '')} · ${tr('enhance.fix.downloadSize', { size: formatBytes(repairFill.size_bytes) })}`;
     }
     if (row.source === 'fix_stage' && !fixRowFits(row.id as FixStageKind, models, activeDevice)) {
-      return fixRowBlockedReason(row.id as FixStageKind, activeDevice);
+      return fixRowBlockedReason(row.id as FixStageKind, activeDevice, tr);
     }
     return row.title;
   }
 
-  function paintTitle(facts: MediaFacts, locked: boolean, objects = false): string {
-    if (locked) return 'Available when the job finishes.';
-    if (paintClosed) return PAINT_CLOSED;
-    if (!facts.open) return 'Open a photo first.';
-    return objects ? areasTitle(facts) : marksTitle(facts);
+  function paintTitle(
+    facts: MediaFacts,
+    locked: boolean,
+    objects: boolean,
+    tr: Translator,
+  ): string {
+    if (locked) return tr('modelPicker.availableWhenFinished');
+    if (paintClosed) return tr('paint.closed');
+    if (!facts.open) return tr('modelLibrary.tryOn.openPhotoFirst');
+    return objects ? areasTitle(facts, tr) : marksTitle(facts, tr);
   }
 
   function toggleRow(row: FixRow, checked: boolean): void {
@@ -591,30 +612,32 @@
   }
 
   /** The popover's facts line: Labs, the download while the size is missing, what it needs. */
-  function sizeFacts(size: EditModel, missing: boolean): string {
+  function sizeFacts(size: EditModel, missing: boolean, tr: Translator): string {
     const fit = dereflectSizeFit(size, capabilities, reflectionDevice);
     return [
-      'Labs',
-      missing ? `${dereflectDownload(size)} download` : '',
-      fit === 'too_heavy' ? EDIT_FIT_LABELS.too_heavy : dereflectNeeds(size, reflectionDevice),
-      fit === 'heavy' ? EDIT_FIT_LABELS.heavy : '',
+      tr('common.labs'),
+      missing ? tr('enhance.fix.downloadSize', { size: dereflectDownload(size) }) : '',
+      fit === 'too_heavy'
+        ? editFitLabel('too_heavy', tr)
+        : dereflectNeeds(size, reflectionDevice, tr),
+      fit === 'heavy' ? editFitLabel('heavy', tr) : '',
     ]
       .filter(Boolean)
       .join(' · ');
   }
 
   /** A size's `title`: its download or `Installed`, what it needs, and what Small gives up. */
-  function sizeTitle(size: EditModel): string {
+  function sizeTitle(size: EditModel, tr: Translator): string {
     const fit = dereflectSizeFit(size, capabilities, reflectionDevice);
     if (fit === 'too_heavy' && size.model_id !== reflectionChosen?.model_id) {
-      return `${dereflectMissing(size, reflectionDevice)}.`;
+      return `${dereflectMissing(size, reflectionDevice, tr)}.`;
     }
     return [
-      size.installed ? 'Installed' : `${dereflectDownload(size)} download`,
-      dereflectNeeds(size, reflectionDevice),
-      dereflectSizeName(size, reflectionSizes) === 'Small'
-        ? 'may remove strong reflections only partly'
-        : '',
+      size.installed
+        ? tr('engine.meta.installed')
+        : tr('enhance.fix.downloadSize', { size: dereflectDownload(size) }),
+      dereflectNeeds(size, reflectionDevice, tr),
+      isDereflectSmall(size, reflectionSizes) ? tr('enhance.fix.dereflect.smallCaveat') : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -661,23 +684,25 @@
 
   $: strengthListed = features.includes(STRENGTH_FEATURE);
   $: fixTip =
-    mediaKind === 'video'
-      ? 'Tick what is wrong with the video so each fix runs before enlarging, and detail steps run after. Click a ticked row to change its model or strength.'
-      : 'Tick what is wrong with the photo so each fix runs at the original size before enlarging. Click a ticked row to change its model, strength, or painted area, and reorder fixes under Advanced settings.';
+    mediaKind === 'video' ? $t('enhance.fix.sectionTipVideo') : $t('enhance.fix.sectionTipPhoto');
 
-  function inlineRowTip(row: FixRow): string {
+  function inlineRowTip(row: FixRow, tr: Translator): string {
     const base = row.tip || row.title;
-    if (row.id === AUDIO_STEP && audioWarning) return `${audioWarning}\n\n${base}`;
+    if (row.id === AUDIO_STEP && audioWarning)
+      return `${backendDetail(audioWarning, tr)}\n\n${base}`;
     if (row.id === LOWLIGHT_STEP && !lowFits) {
-      return `${base} Not available on ${lowNeed.where}, because it needs ${lowNeed.need}.`;
+      return `${base} ${tr('enhance.fix.notAvailableBecauseNeeds', { where: lowNeed.where, need: lowNeed.need })}`;
     }
     if (row.id === DEREFLECT_STEP) {
-      return `${base}${
+      return `${base} ${
         reflectionFits
           ? reflectionDevice?.id === 'mps'
-            ? ' On a 16 GB Mac with Small, each part takes about 2 minutes 40 seconds.'
-            : ' On a 16 GB graphics card, each part takes about 12 seconds.'
-          : ` Not available on ${reflectionNeed.where}, because it needs ${reflectionNeed.need}.`
+            ? tr('enhance.fix.dereflect.speedMac')
+            : tr('enhance.fix.dereflect.speedGpu')
+          : tr('enhance.fix.notAvailableBecauseNeeds', {
+              where: reflectionNeed.where,
+              need: reflectionNeed.need,
+            })
       }`;
     }
     return base;
@@ -696,27 +721,32 @@
 
 {#if !hideHead}
   <div class="panel-head fix-head" bind:this={headEl}>
-    <span class="panel-head-title" id="fix-label">{heading}</span><HelpTip
-      label={heading}
+    <span class="panel-head-title" id="fix-label">{resolvedHeading}</span><HelpTip
+      label={resolvedHeading}
       text={fixTip}
     />
   </div>
 {/if}
-<div class="fix-list" role="group" aria-label={heading} bind:this={listEl}>
+<div class="fix-list" role="group" aria-label={resolvedHeading} bind:this={listEl}>
   {#each shown as row (row.id)}
     {@const ticked = isRowTicked(row, settings, preservingHdr, audioDisabled, slowMotion)}
     {@const rowDisabled = isRowDisabled(row, preservingHdr, ticked)}
-    {@const title = rowTitle(row, preservingHdr, ticked)}
+    {@const title = rowTitle(row, preservingHdr, ticked, $t)}
     {@const entry = settings.fix_stages.find((selection) => selection.fix === row.id)}
     {@const showStrength = ticked && choiceShown(row, features, entry)}
     {@const parts =
       ticked && row.source === 'fix_stage'
-        ? fixRowValueParts(row, plan, settings, models, downloadMap, showStrength)
+        ? fixRowValueParts(row, plan, settings, models, downloadMap, showStrength, $t)
         : undefined}
     {@const pick = changedPicks.find((entry) => entry.key === row.id)}
     {@const value = parts?.text ?? ''}
     {@const valueTitle = pick
-      ? `Chosen by you.${pick.preset ? ` ${qualityName} uses ${displayName(pick.preset)}.` : ''}`
+      ? pick.preset
+        ? $t('enhance.fix.chosenByYouWithPreset', {
+            quality: qualityName,
+            model: displayName(pick.preset),
+          })
+        : $t('enhance.fix.chosenByYou')
       : value}
     {@const stage = plan.find((candidate) => candidate.fix === row.id)}
     {@const model =
@@ -728,11 +758,11 @@
       )}
     {@const meta = model
       ? [
-          stage?.remembered ? 'Your pick' : '',
-          model.support_tier === 'labs' ? 'Labs' : '',
-          model.commercial_use_allowed === false ? 'Non-commercial' : '',
+          stage?.remembered ? $t('enhance.fix.yourPick') : '',
+          model.support_tier === 'labs' ? $t('common.labs') : '',
+          model.commercial_use_allowed === false ? $t('modelLibrary.rights.nonCommercial') : '',
           ['heavy', 'too_heavy'].includes(fitFor(model, activeDevice))
-            ? FIT_LABELS[fitFor(model, activeDevice)]
+            ? fitLabel(fitFor(model, activeDevice), $t)
             : '',
         ]
           .filter(Boolean)
@@ -752,20 +782,28 @@
     {@const availableLibraryCount = available(libraryList).length}
     {@const listed = availableLibraryCount > 1}
     {@const options = listed
-      ? pickerOptions({
-          models: libraryList,
-          quickId: presetFixModel(row.id as Exclude<FixKind, 'faces'>, 'quick'),
-          bestId: presetFixModel(row.id as Exclude<FixKind, 'faces'>, 'best'),
-          chosenId: model?.model_id ?? (stage?.custom !== undefined ? '__custom__' : ''),
-          own:
-            stage?.custom !== undefined
-              ? { id: '__custom__', name: parts?.name ?? '', line: 'Your own file' }
-              : undefined,
-          device: activeDevice,
-          scale: 1,
-          blocked: (candidate) => (rightsAllowPreset(candidate) ? '' : 'Not offered for a preset'),
-          includeSoon: true,
-        })
+      ? pickerOptions(
+          {
+            models: libraryList,
+            quickId: presetFixModel(row.id as Exclude<FixKind, 'faces'>, 'quick'),
+            bestId: presetFixModel(row.id as Exclude<FixKind, 'faces'>, 'best'),
+            chosenId: model?.model_id ?? (stage?.custom !== undefined ? '__custom__' : ''),
+            own:
+              stage?.custom !== undefined
+                ? {
+                    id: '__custom__',
+                    name: parts?.name ?? '',
+                    line: $t('modelLibrary.own.label'),
+                  }
+                : undefined,
+            device: activeDevice,
+            scale: 1,
+            blocked: (candidate) =>
+              rightsAllowPreset(candidate) ? '' : $t('enhance.fix.notOfferedForPreset'),
+            includeSoon: true,
+          },
+          $t,
+        )
       : []}
     <div class="fix-item">
       <div
@@ -784,29 +822,35 @@
           <span class="fix-name">{row.label}</span>
         </label>
         {#if row.tag}
-          <span class="fix-tag">{row.tag}</span>
+          <span class="fix-tag">{$t('common.labs')}</span>
         {/if}
         {#if row.tip || row.title}
           {@const isAudioWarn = row.id === AUDIO_STEP && Boolean(audioWarning)}
           <HelpTip
             label={row.label}
             tone={isAudioWarn ? 'warning' : 'help'}
-            text={inlineRowTip(row)}
+            text={inlineRowTip(row, $t)}
           />
         {/if}
         {#if row.id === AUDIO_STEP}
           {#if audioDisabled}
-            <span class="fix-value muted"><span class="fix-value-text">No audio track</span></span>
+            <span class="fix-value muted">
+              <span class="fix-value-text">{$t('enhance.fix.audio.noAudioTrack')}</span>
+            </span>
           {:else if slowMotion}
-            <span class="fix-value muted"
-              ><span class="fix-value-text">No sound in slow motion</span></span
-            >
+            <span class="fix-value muted">
+              <span class="fix-value-text">{$t('enhance.fix.audio.noSoundSlowMotion')}</span>
+            </span>
           {:else if ticked && (audioNeedsFile || audioShortName)}
-            {@const audioValue = audioNeedsFile ? 'Needs your file' : audioShortName}
+            {@const audioValue = audioNeedsFile ? $t('recipes.step.needsFile') : audioShortName}
             {#if audioModels.length > 1}
               <Popover
-                label={`${row.label} options`}
-                triggerLabel={`${row.label} options, ${audioValue}`}
+                label={$t('enhance.fix.optionsAria', { row: row.label })}
+                triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+                  row: row.label,
+                  value: audioValue,
+                  area: '',
+                })}
                 triggerClass={`fix-value${audioNeedsFile ? ' warn' : ''}`}
                 triggerTitle={resolvedAudioModel?.name ?? audioValue}
                 disabled={settingsLocked}
@@ -824,13 +868,20 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
                 </svelte:fragment>
                 <div class="fix-pop-head">{row.label}</div>
-                <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
+                <div
+                  class="tray-radio-list"
+                  role="radiogroup"
+                  aria-label={$t('enhance.fix.audio.modelAria')}
+                >
                   {#each audioModels as model, index (model.model_id)}
                     {@const chosen = model.model_id === resolvedAudioModel?.model_id}
+                    {@const audioModelSummary = modelSummary(model, $t)}
                     <button
                       type="button"
                       role="radio"
@@ -844,8 +895,9 @@
                       <span class="tray-radio-dot" aria-hidden="true"></span>
                       <span class="tray-radio-copy">
                         <span class="tray-radio-name">{model.name}</span>
-                        {#if model.summary}<span class="tray-radio-summary">{model.summary}</span
-                          >{/if}
+                        {#if audioModelSummary}<span class="tray-radio-summary">
+                            {audioModelSummary}
+                          </span>{/if}
                       </span>
                     </button>
                   {/each}
@@ -853,15 +905,17 @@
                 {#if resolvedAudioModel && !resolvedAudioModel.installed && !downloadMap.has(resolvedAudioModel.model_id)}
                   <p class="fix-pop-note">
                     {resolvedAudioModel.automated_download_allowed
-                      ? `${formatBytes(resolvedAudioModel.total_size_bytes)} download`
-                      : 'Needs your file'}
+                      ? $t('enhance.fix.downloadSize', {
+                          size: formatBytes(resolvedAudioModel.total_size_bytes),
+                        })
+                      : $t('recipes.step.needsFile')}
                   </p>
                 {/if}
               </Popover>
             {:else}
-              <span class={`fix-value${audioNeedsFile ? ' warn' : ''}`}
-                ><span class="fix-value-text">{audioValue}</span></span
-              >
+              <span class={`fix-value${audioNeedsFile ? ' warn' : ''}`}>
+                <span class="fix-value-text">{audioValue}</span>
+              </span>
             {/if}
           {/if}
         {/if}
@@ -876,29 +930,33 @@
               paintClosed ||
               !features.includes(objects ? REMOVE_FEATURE : REPAIR_FEATURE) ||
               !facts.open}
-            title={paintTitle(facts, settingsLocked, objects)}
+            title={paintTitle(facts, settingsLocked, objects, $t)}
             on:click={objects ? paintRemove : paintRepair}
-            ><span class="fix-value-text"
-              >{facts.open
-                ? objects
-                  ? areasValue(facts.marks)
-                  : marksValue(facts.marks)
-                : 'Paint…'}</span
-            ></button
           >
+            <!-- Nothing painted yet reads Paint… on both rows: it is what pressing does, and
+                 "Nothing to fix" sounded as if LocalSR had looked (GUI round 2, #11). -->
+            <span class="fix-value-text">
+              {facts.open && facts.marks > 0
+                ? objects
+                  ? areasValue(facts.marks, $t)
+                  : marksValue(facts.marks, $t)
+                : $t('paint.stepArea.paintEllipsis')}
+            </span>
+          </button>
         {/if}
         {#if ticked && row.source === 'step_stage' && row.choice && row.id === STABILISE_STEP}
           {@const listed = features.includes(STABILISE_FEATURE)}
           {@const current = smoothingOf(stabiliseEntry)}
+          {@const currentStop = smoothingStop(current, $t)}
           <Popover
-            label={`${row.label} options`}
+            label={$t('enhance.fix.optionsAria', { row: row.label })}
             triggerClass="fix-value"
-            triggerTitle={smoothingStop(current).title}
+            triggerTitle={currentStop.title}
             disabled={settingsLocked || !listed}
             bind:open={stabiliseOpen}
           >
             <svelte:fragment slot="trigger">
-              <span class="fix-value-text">{smoothingStop(current).label}</span><svg
+              <span class="fix-value-text">{currentStop.label}</span><svg
                 class="pop-chevron"
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
@@ -909,8 +967,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <div class="seg-inline strength-switch" role="radiogroup" aria-label={row.choice.name}>
@@ -923,18 +983,24 @@
                   class:active={option.value === current}
                   title={option.title}
                   on:keydown={radioGroupKeydown}
-                  on:click={() => setSmoothing(row, option.value)}>{option.label}</button
+                  on:click={() => setSmoothing(row, option.value)}
                 >
+                  {option.label}
+                </button>
               {/each}
             </div>
           </Popover>
         {/if}
         {#if ticked && row.source === 'step_stage' && row.choice && row.id === ANALOG_CLEANUP_STEP}
           {@const current = strengthOf(analogEntry)}
-          {@const currentLabel = strengthLabel(current)}
+          {@const currentLabel = strengthLabel(current, $t)}
           <Popover
-            label={`${row.label} options`}
-            triggerLabel={`${row.label} options, ${currentLabel}`}
+            label={$t('enhance.fix.optionsAria', { row: row.label })}
+            triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+              row: row.label,
+              value: currentLabel,
+              area: '',
+            })}
             triggerClass="fix-value"
             triggerTitle={currentLabel}
             disabled={settingsLocked}
@@ -951,8 +1017,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <div class="seg-inline strength-switch" role="radiogroup" aria-label={row.choice.name}>
@@ -966,8 +1034,10 @@
                   class:active
                   title={option.title}
                   on:keydown={radioGroupKeydown}
-                  on:click={() => setAnalogStrength(Number(option.value))}>{option.label}</button
+                  on:click={() => setAnalogStrength(Number(option.value))}
                 >
+                  {option.label}
+                </button>
               {/each}
             </div>
           </Popover>
@@ -976,8 +1046,12 @@
           {@const lowSize = lowMissing && lowModel ? ` · ${formatBytes(lowModel.size_bytes)}` : ''}
           {@const lowValue = `${lowLightPercent(lowPercent / 100)}${lowSize}`}
           <Popover
-            label={`${row.label} options`}
-            triggerLabel={`${row.label} options, ${lowValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+            label={$t('enhance.fix.optionsAria', { row: row.label })}
+            triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+              row: row.label,
+              value: lowValue,
+              area: areaPainted(row.id) ? $t('enhance.fix.areaPaintedSuffix') : '',
+            })}
             triggerClass="fix-value"
             triggerTitle={`${lowLightPercent(lowPercent / 100)}${lowModel ? ` · ${displayName(lowModel)}` : ''}${lowSize}`}
             disabled={settingsLocked || !lowListed || !lowFits || !lowModel}
@@ -986,8 +1060,10 @@
           >
             <svelte:fragment slot="trigger">
               {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
-                class="fix-value-text">{lowValue}</span
-              ><svg
+                class="fix-value-text"
+              >
+                {lowValue}
+              </span><svg
                 class="pop-chevron"
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
@@ -998,10 +1074,14 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
-            <div class="fix-pop-head">{lowLighter ? LOWLIGHT_LIGHTER_LABEL : row.label}</div>
+            <div class="fix-pop-head">
+              {lowLighter ? $t('enhance.fix.lowlight.lighterLabel') : row.label}
+            </div>
             <div class="range-row">
               <div class="range-head">
                 <label for="lowlight-strength">{row.amount.name}</label><b>{lowPercent}%</b>
@@ -1020,17 +1100,23 @@
               />
             </div>
             <div class="fix-pop-model">
-              <span>Model</span><strong>{lowModel ? displayName(lowModel) : ''}</strong>
+              <span>{$t('benchmark.task.defaultModel')}</span><strong>
+                {lowModel ? displayName(lowModel) : ''}
+              </strong>
             </div>
-            {#if lowModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
-            {#if lowLighter}<p class="fix-pop-note">{LOWLIGHT_LIGHTER_DETAIL}</p>{/if}
+            {#if lowModel?.support_tier === 'labs'}<p class="fix-pop-note">
+                {$t('common.labs')}
+              </p>{/if}
+            {#if lowLighter}<p class="fix-pop-note">
+                {$t('enhance.fix.lowlight.lighterDetail')}
+              </p>{/if}
             <p class="fix-pop-note">
-              At 100 % a night scene looks lit by day. Grain in the dark parts gets a little
-              stronger: tick Noise if it shows.
+              {$t('enhance.fix.lowlight.note')}
             </p>
             {#if areasShown && takesArea(row.id)}
               <StepArea
                 painted={areaPainted(row.id)}
+                inverted={areaInverted(row.id)}
                 photoOpen={areas.open}
                 {paintClosed}
                 paint={() => {
@@ -1048,8 +1134,10 @@
                   on:click={() => {
                     close(true);
                     seeFixOnPhoto(LOWLIGHT_STEP);
-                  }}>See it on this photo</button
+                  }}
                 >
+                  {$t('enhance.fix.seeOnPhoto')}
+                </button>
               </div>
             {/if}
           </Popover>
@@ -1057,8 +1145,12 @@
         {#if ticked && row.id === TEMPORAL_STEP && row.amount}
           {@const temporalValue = `${temporalPercent}%`}
           <Popover
-            label={`${row.label} options`}
-            triggerLabel={`${row.label} options, ${temporalValue}`}
+            label={$t('enhance.fix.optionsAria', { row: row.label })}
+            triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+              row: row.label,
+              value: temporalValue,
+              area: '',
+            })}
             triggerClass="fix-value"
             triggerTitle={temporalValue}
             disabled={settingsLocked || !temporalListed}
@@ -1076,8 +1168,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <AmountSlider
@@ -1098,8 +1192,8 @@
               {models}
               {settings}
               {updateSettings}
-              label="Method"
-              tip={STEP_MODEL_TIPS.temporal_denoise}
+              label={$t('enhance.fix.method')}
+              tip={stepModelTip('temporal_denoise', $t)}
               disabled={settingsLocked || !temporalListed}
               device={activeDevice}
             />
@@ -1107,8 +1201,12 @@
         {/if}
         {#if ticked && row.id === 'deflicker' && deflickerCandidates.length > 0}
           <Popover
-            label={`${row.label} options`}
-            triggerLabel={`${row.label} options, ${deflickerValue}`}
+            label={$t('enhance.fix.optionsAria', { row: row.label })}
+            triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+              row: row.label,
+              value: deflickerValue,
+              area: '',
+            })}
             triggerClass="fix-value"
             triggerTitle={deflickerValue}
             disabled={settingsLocked}
@@ -1126,8 +1224,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <StepModelSelect
@@ -1135,8 +1235,8 @@
               {models}
               {settings}
               {updateSettings}
-              label="Method"
-              tip={STEP_MODEL_TIPS.deflicker}
+              label={$t('enhance.fix.method')}
+              tip={stepModelTip('deflicker', $t)}
               disabled={settingsLocked}
               device={activeDevice}
             />
@@ -1148,20 +1248,25 @@
               ? ` · ${dereflectDownload(reflectionChosen)}`
               : ''}
           {@const reflectionValue = `${DEREFLECT_FAMILY.label}${reflectionSize}`}
+          {@const reflectionDisplay = `${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes, $t)}` : ''}${reflectionSize}`}
           <Popover
-            label={`${row.label} options`}
-            triggerLabel={`${row.label} options, ${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
+            label={$t('enhance.fix.optionsAria', { row: row.label })}
+            triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+              row: row.label,
+              value: reflectionDisplay,
+              area: '',
+            })}
             triggerClass="fix-value"
-            triggerTitle={`${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
+            triggerTitle={reflectionDisplay}
             disabled={settingsLocked || !reflectionListed || !reflectionFits}
             let:close
           >
             <svelte:fragment slot="trigger">
-              <span class="fix-value-text"
-                >{reflectionChosen
-                  ? `${dereflectSizeName(reflectionChosen, reflectionSizes)}${reflectionSize}`
-                  : reflectionValue}</span
-              ><svg
+              <span class="fix-value-text">
+                {reflectionChosen
+                  ? `${dereflectSizeName(reflectionChosen, reflectionSizes, $t)}${reflectionSize}`
+                  : reflectionValue}
+              </span><svg
                 class="pop-chevron"
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
@@ -1172,14 +1277,22 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <div class="fix-pop-model">
-              <span>Model</span><strong>{DEREFLECT_FAMILY.label}</strong>
+              <span>{$t('benchmark.task.defaultModel')}</span><strong>
+                {DEREFLECT_FAMILY.label}
+              </strong>
             </div>
-            <div class="seg-inline strength-switch" role="radiogroup" aria-label="Model size">
+            <div
+              class="seg-inline strength-switch"
+              role="radiogroup"
+              aria-label={$t('enhance.fix.modelSize')}
+            >
               {#each reflectionSizes as size, index (size.model_id)}
                 {@const chosen = size.model_id === reflectionChosen?.model_id}
                 <button
@@ -1191,22 +1304,23 @@
                   class:active={chosen}
                   disabled={!chosen &&
                     dereflectSizeFit(size, capabilities, reflectionDevice) === 'too_heavy'}
-                  title={sizeTitle(size)}
+                  title={sizeTitle(size, $t)}
                   on:keydown={radioGroupKeydown}
                   on:click={() => setReflectionSize(size)}
-                  >{dereflectSizeName(size, reflectionSizes)}</button
                 >
+                  {dereflectSizeName(size, reflectionSizes, $t)}
+                </button>
               {/each}
             </div>
             {#if reflectionChosen}<p class="fix-pop-note">
-                {sizeFacts(reflectionChosen, reflectionMissing)}
+                {sizeFacts(reflectionChosen, reflectionMissing, $t)}
               </p>{/if}
             <p class="fix-pop-note">
-              Removes what the glass reflects: you, the room, buildings behind you. The brightness
-              of the photo can change a little.{reflectionChosen &&
-              dereflectSizeName(reflectionChosen, reflectionSizes) === 'Small'
-                ? ' Small may remove strong reflections only partly.'
-                : ''}
+              {$t(
+                reflectionChosen && isDereflectSmall(reflectionChosen, reflectionSizes)
+                  ? 'enhance.fix.dereflect.noteSmall'
+                  : 'enhance.fix.dereflect.noteBase',
+              )}
             </p>
             {#if patchLink === 'photo'}
               <div class="fix-pop-change">
@@ -1216,8 +1330,10 @@
                   on:click={() => {
                     close(true);
                     seeFixOnPhoto(DEREFLECT_STEP);
-                  }}>See it on this photo</button
+                  }}
                 >
+                  {$t('enhance.fix.seeOnPhoto')}
+                </button>
               </div>
             {/if}
           </Popover>
@@ -1228,25 +1344,35 @@
             ? (blurAmountDraft ?? Math.round(amountOf(entry) * 100))
             : 0}
           {@const displayStrength = blurHasAmount ? `${blurAmountPct}%` : parts?.strength}
+          {@const modelRoleText = model ? modelRole(model, $t) : ''}
+          <!-- The strength part carries its own leading space: a flex row drops a bare space
+               between its items. The spoken name starts with the row, as the other fix values'
+               do, and says what the hidden ring and the pick mean (GUI round 2, #12). -->
           <Popover
-            label={`${row.label} options`}
-            triggerClass={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
+            label={$t('enhance.fix.optionsAria', { row: row.label })}
+            triggerLabel={$t('enhance.fix.optionsTriggerAria', {
+              row: row.label,
+              value: `${parts?.name ?? ''}${displayStrength ? ` · ${displayStrength}` : ''}${
+                pick ? $t('enhance.fix.chosenByYouSr') : ''
+              }`,
+              area: areaPainted(row.id) ? $t('enhance.fix.areaPaintedSuffix') : '',
+            })}
+            triggerClass={`fix-value${parts?.warn ? ' warn' : ''}`}
             triggerTitle={valueTitle}
             disabled={settingsLocked}
             width={listed ? 308 : 230}
             let:close
           >
             <svelte:fragment slot="trigger">
-              {#if pick}<span class="pick-mark" aria-hidden="true"
-                ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
-                ></span>{/if}<span class="fix-value-text fix-value-split"
-                ><span class="fix-value-name">{parts?.name}</span>{#if displayStrength}{' '}<span
-                    class="fix-value-strength">{`· ${displayStrength}`}</span
-                  >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span
-                  >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
-                    >, on a painted area</span
-                  >{/if}</span
-              ><svg
+              {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
+                class="fix-value-text fix-value-split"
+              >
+                <span class="fix-value-name">{parts?.name}</span>{#if displayStrength}<span
+                    class="fix-value-strength"
+                  >
+                    {` · ${displayStrength}`}
+                  </span>{/if}
+              </span><svg
                 class="pop-chevron"
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
@@ -1257,14 +1383,16 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             {#if blurHasAmount}
               <AmountSlider
                 id="blur-amount"
-                label="Amount"
+                label={$t('enhance.finish.amount')}
                 value={blurAmountPct}
                 min={0}
                 max={100}
@@ -1281,9 +1409,7 @@
                 class="seg-inline strength-switch"
                 role="radiogroup"
                 aria-label={row.choice.name}
-                title={strengthListed
-                  ? undefined
-                  : "This engine cannot change a fix's strength. Update LocalSR."}
+                title={strengthListed ? undefined : $t('enhance.fix.strength.engineUnsupported')}
               >
                 {#each row.choice.options as option (option.value)}
                   {@const active = Math.abs(Number(option.value) - current) <= 0.005}
@@ -1297,15 +1423,17 @@
                     disabled={!strengthListed && Number(option.value) < 1 && !active}
                     title={option.title}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                    on:click={() => setStrength(row, Number(option.value))}
                   >
+                    {option.label}
+                  </button>
                 {/each}
               </div>
             {/if}
             {#if listed}
               <ModelPicker
                 {options}
-                menuName={`Model for ${row.label}`}
+                menuName={$t('enhance.fix.modelFor', { row: row.label })}
                 choose={(modelId) => {
                   const chosen = models.find((candidate) => candidate.model_id === modelId);
                   if (chosen) pickFixModel(chosen, row.id as Exclude<FixKind, 'faces'>);
@@ -1313,22 +1441,27 @@
               />
             {:else}
               <div class="fix-pop-model">
-                <span>Model</span><strong>{model ? displayName(model) : value}</strong>
+                <span>{$t('benchmark.task.defaultModel')}</span><strong>
+                  {model ? displayName(model) : value}
+                </strong>
               </div>
-              {#if model?.role}<p class="fix-pop-note">{model.role}</p>{/if}
+              {#if modelRoleText}<p class="fix-pop-note">{modelRoleText}</p>{/if}
               {#if meta}<p class="fix-pop-note">{meta}</p>{/if}
             {/if}
             {#if model && mayBeUnstable(model)}<p class="fix-pop-note">
-                Can add artifacts to sharp pictures and line art. Skipped if the result is unstable.
+                {$t('enhance.fix.unstableWarning')}
               </p>{/if}
             {#if row.id === 'colour'}<p class="fix-pop-note">
-                {mediaKind === 'video'
-                  ? "Adds colour to black-and-white videos. Colours are the model's guess and are carried between frames so they stay steady."
-                  : 'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.'}
+                {$t(
+                  mediaKind === 'video'
+                    ? 'enhance.fix.colour.noteVideo'
+                    : 'enhance.fix.colour.notePhoto',
+                )}
               </p>{/if}
             {#if areasShown && takesArea(row.id)}
               <StepArea
                 painted={areaPainted(row.id)}
+                inverted={areaInverted(row.id)}
                 photoOpen={areas.open}
                 {paintClosed}
                 paint={() => {
@@ -1347,8 +1480,12 @@
                     on:click={() => {
                       close(true);
                       seeFixOnPhoto(row.id as FixKind);
-                    }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                    }}
                   >
+                    {$t(
+                      mediaKind === 'video' ? 'enhance.fix.seeOnFrame' : 'enhance.fix.seeOnPhoto',
+                    )}
+                  </button>
                 {:else}
                   <button
                     class="link-button"
@@ -1362,13 +1499,17 @@
                           row.id as FixStageKind,
                           model?.model_id,
                         );
-                    }}>See an example</button
+                    }}
                   >
+                    {$t('enhance.fix.seeExample')}
+                  </button>
                 {/if}
               {:else}<span></span>{/if}
               <button
                 class="link-button"
                 type="button"
+                disabled={settingsLocked}
+                title={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
                 on:click={() => {
                   close(true);
                   if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
@@ -1378,8 +1519,13 @@
                       row.id as FixStageKind,
                     );
                 }}
-                >{listed ? `All ${availableLibraryCount} models…` : 'Open in the library…'}</button
               >
+                {listed
+                  ? $t('enhance.fix.allModelsEllipsis', {
+                      count: formatNumber(availableLibraryCount, { useGrouping: false }),
+                    })
+                  : $t('enhance.fix.openInLibraryEllipsis')}
+              </button>
             </div>
           </Popover>
         {/if}
@@ -1393,7 +1539,11 @@
       aria-expanded={moreOpen}
       on:click={toggleMore}
     >
-      {moreOpen ? 'Fewer fixes' : `More fixes (${hiddenCount})`}
+      {moreOpen
+        ? $t('enhance.fix.fewerFixes')
+        : $t('enhance.fix.moreFixesCount', {
+            count: formatNumber(hiddenCount, { useGrouping: false }),
+          })}
     </button>
   {/if}
 </div>

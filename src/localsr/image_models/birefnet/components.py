@@ -118,6 +118,8 @@ class WindowAttention(nn.Module):
         self.proj_drop = nn.Dropout(proj_drop)
         trunc_normal_(self.relative_position_bias_table, std=0.02)
         self.softmax = nn.Softmax(dim=-1)
+        self._rpb_cache: dict[tuple, torch.Tensor] = {}
+        self._comb_cache: dict[tuple, torch.Tensor] = {}
 
     def forward(self, x, mask=None):
         """Forward function.
@@ -133,6 +135,42 @@ class WindowAttention(nn.Module):
             .permute(2, 0, 3, 1, 4)
         )
         q, k, v = (qkv[0], qkv[1], qkv[2])
+        from localsr.core.restore_kernels import accel_disabled
+
+        if not self.training and not accel_disabled():
+            rkey = (x.device, x.dtype, self.relative_position_bias_table.data_ptr())
+            relative_position_bias = self._rpb_cache.get(rkey)
+            if relative_position_bias is None:
+                self._rpb_cache.clear()
+                self._comb_cache.clear()
+                relative_position_bias = (
+                    self.relative_position_bias_table[self.relative_position_index.view(-1)]
+                    .view(
+                        self.window_size[0] * self.window_size[1],
+                        self.window_size[0] * self.window_size[1],
+                        -1,
+                    )
+                    .permute(2, 0, 1)
+                    .contiguous()
+                    .to(x.dtype)
+                )
+                self._rpb_cache[rkey] = relative_position_bias
+            if mask is not None:
+                nW = mask.shape[0]
+                ckey = (id(mask), rkey)
+                comb = self._comb_cache.get(ckey)
+                if comb is None:
+                    if len(self._comb_cache) > 8:
+                        self._comb_cache.clear()
+                    comb = (relative_position_bias.unsqueeze(0) + mask.unsqueeze(1)).contiguous()
+                    self._comb_cache[ckey] = comb
+                attn_bias = comb if B_ == nW else comb.repeat(B_ // nW, 1, 1, 1)
+            else:
+                attn_bias = relative_position_bias.unsqueeze(0)
+            x = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias, scale=self.scale)
+            x = x.transpose(1, 2).reshape(B_, N, C)
+            x = self.proj(x)
+            return x
         q = q * self.scale
         attn = q @ k.transpose(-2, -1)
         relative_position_bias = self.relative_position_bias_table[
@@ -357,6 +395,7 @@ class BasicLayer(nn.Module):
             self.downsample = downsample(dim=dim, norm_layer=norm_layer)
         else:
             self.downsample = None
+        self._mask_cache: dict[tuple, torch.Tensor] = {}
 
     def forward(self, x, H, W):
         """Forward function.
@@ -365,32 +404,43 @@ class BasicLayer(nn.Module):
             x: Input feature, tensor size (B, H*W, C).
             H, W: Spatial resolution of the input feature.
         """
-        Hp = torch.ceil(torch.tensor(H) / self.window_size).to(torch.int64) * self.window_size
-        Wp = torch.ceil(torch.tensor(W) / self.window_size).to(torch.int64) * self.window_size
-        img_mask = torch.zeros((1, Hp, Wp, 1), device=x.device)
-        h_slices = (
-            slice(0, -self.window_size),
-            slice(-self.window_size, -self.shift_size),
-            slice(-self.shift_size, None),
-        )
-        w_slices = (
-            slice(0, -self.window_size),
-            slice(-self.window_size, -self.shift_size),
-            slice(-self.shift_size, None),
-        )
-        cnt = 0
-        for h in h_slices:
-            for w in w_slices:
-                img_mask[:, h, w, :] = cnt
-                cnt += 1
-        mask_windows = window_partition(img_mask, self.window_size)
-        mask_windows = mask_windows.view(-1, self.window_size * self.window_size)
-        attn_mask = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
-        attn_mask = (
-            attn_mask.masked_fill(attn_mask != 0, float(-100.0))
-            .masked_fill(attn_mask == 0, float(0.0))
-            .to(x.dtype)
-        )
+        from localsr.core.restore_kernels import accel_disabled
+
+        use_cache = not accel_disabled()
+        mask_key = (H, W, x.device, x.dtype)
+        attn_mask = self._mask_cache.get(mask_key) if use_cache else None
+        if attn_mask is None:
+            if use_cache and len(self._mask_cache) > 8:
+                self._mask_cache.clear()
+            Hp = ((H + self.window_size - 1) // self.window_size) * self.window_size
+            Wp = ((W + self.window_size - 1) // self.window_size) * self.window_size
+            img_mask = torch.zeros((1, Hp, Wp, 1), device=x.device)
+            h_slices = (
+                slice(0, -self.window_size),
+                slice(-self.window_size, -self.shift_size),
+                slice(-self.shift_size, None),
+            )
+            w_slices = (
+                slice(0, -self.window_size),
+                slice(-self.window_size, -self.shift_size),
+                slice(-self.shift_size, None),
+            )
+            cnt = 0
+            for h in h_slices:
+                for w in w_slices:
+                    img_mask[:, h, w, :] = cnt
+                    cnt += 1
+            mask_windows = window_partition(img_mask, self.window_size)
+            mask_windows = mask_windows.view(-1, self.window_size * self.window_size)
+            attn_mask = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
+            attn_mask = (
+                attn_mask.masked_fill(attn_mask != 0, float(-100.0))
+                .masked_fill(attn_mask == 0, float(0.0))
+                .to(x.dtype)
+                .contiguous()
+            )
+            if use_cache:
+                self._mask_cache[mask_key] = attn_mask
         for blk in self.blocks:
             blk.H, blk.W = (H, W)
             x = blk(x, attn_mask)
@@ -688,10 +738,21 @@ class ASPPDeformable(nn.Module):
         # deformable branches and their concatenation in accelerator memory.
         width = self.in_channelster
         result = F.conv2d(self.aspp1(x), self.conv1.weight[:, :width])
+        from localsr.core.restore_kernels import accel_disabled
+
+        force_sync = accel_disabled()
         for index, branch in enumerate(self.aspp_deforms, start=1):
             if x.device.type == "mps":
-                torch.mps.synchronize()
-                torch.mps.empty_cache()
+                # Flush only under real driver pressure (e.g. 8 GB Macs) instead of draining
+                # the GPU pipeline 15 times per pass on Macs with headroom.
+                under_pressure = force_sync or (
+                    hasattr(torch.mps, "recommended_max_memory")
+                    and torch.mps.driver_allocated_memory()
+                    >= int(torch.mps.recommended_max_memory() * 0.70)
+                )
+                if under_pressure:
+                    torch.mps.synchronize()
+                    torch.mps.empty_cache()
             projected = F.conv2d(
                 branch(x), self.conv1.weight[:, index * width : (index + 1) * width]
             )

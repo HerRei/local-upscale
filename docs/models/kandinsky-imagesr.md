@@ -64,9 +64,10 @@ kandinsky-image-sr 1.1.1 (MIT).
   saved photo. Under Automatic the patch waits for `Update preview` until this computer has
   timed the model; its times are kept per mode (×1, ×2, ×4), and a square the engine answers
   from its cache is not counted as a time. Another creativity runs the model again.
-- Precision: BF16 (the release's) on Apple GPUs and NVIDIA or AMD GPUs that support it, FP16
-  otherwise or when the job asks for FP16; on the CPU the Q8 weights expand to FP32 per layer and
-  the BF16 ones stay BF16.
+- Precision: BF16 (the release's) on Apple GPUs, NVIDIA GPUs with native BF16 (`sm_80+`), and
+  AMD GPUs with native BF16; FP32 on NVIDIA GPUs without native BF16 (Turing `sm_75`, Volta,
+  Pascal) and ROCm `gfx906` because Kandinsky overflows in FP16; on the CPU the Q8 weights expand
+  to FP32 per layer and the BF16 ones stay BF16.
 
 ## MLX on Apple Silicon
 
@@ -96,17 +97,20 @@ The engine admits a job before it loads the model:
 | Device | Q8 | BF16 |
 | --- | --- | --- |
 | Apple GPU | a Mac with 16 GB of memory | a Mac with 24 GB |
-| NVIDIA CUDA, AMD ROCm | Cards with 4 GB or more, using block streaming when needed | Cards with 16 GB or more |
+| NVIDIA CUDA, AMD ROCm | Cards with 4 GB or more (6 GB on NVIDIA cards without native BF16, which run FP32), using block streaming when needed | Cards with 16 GB or more |
 | CPU | not offered: too slow (see Measurements) | the same |
 
 DirectML, Intel XPU and OpenVINO devices cannot run it. The engine uses the memory currently
 available and logs its plan. When the resident plan fits, it keeps the release pipeline.
 Otherwise the transformer can stream its blocks from system memory and process attention in
 chunks. If the whole-tile VAE still needs too much memory, its encoder and decoder can run in
-horizontal bands. The Q8 resident cutoff on CUDA and ROCm is the catalog's 8.0 GiB and
-the streamed whole-tile estimate is 3.31 GiB. The streamed estimates come from tensor
-accounting with a workspace allowance. The 4 GB card tier has been tested with simulated
-budgets.
+horizontal bands. The Q8 resident cutoff on native-BF16 CUDA and ROCm is the catalog's 8.0 GiB and the streamed
+whole-tile estimate is 3.31 GiB (smallest banded plan 1.85 GiB). On NVIDIA GPUs without native
+BF16 (FP32 default, calibrated on Kaggle T4 `sm_75`), the Q8 plan estimates include measured
+VAE-decode allocator headroom: 11.67 GiB resident, 6.90 GiB streamed whole-tile, 4.80 GiB with
+128-row VAE bands, and 4.40 GiB with 64-row VAE bands, so 4 GB FP32 cards are refused up front
+and 6 GB cards run the banded streaming plans. The 4 GB native-BF16 card tier has been tested
+with simulated budgets.
 
 On the M1 Pro, real Q8 runs established Metal budgets of 9.51 GiB for resident, 6.0 GiB for
 mapped streaming with the whole-tile VAE and 4.5 GiB for mapped streaming with bands. The

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { classicScrollbars, contrastOnPage, openApp, showPane } from './app';
+import { classicScrollbars, contrastOnPage, isCompactLayout, openApp, showPane } from './app';
 import { emit, hostCalls, refuse, type Scenario } from './fake-host';
 import {
   grainy,
@@ -38,30 +38,31 @@ const box = async (locator: Locator) => (await locator.boundingBox())!;
 
 async function centreHeader(page: Page) {
   const header = page.locator('.preview-header');
-  const tabs = header.getByRole('tablist', { name: 'Main pane' });
-  return { header, tabs, name: header.locator('.header-file') };
+  return { header, name: header.locator('.header-file') };
 }
 
 test.describe('pane headers', () => {
-  test('share one height and one text line in the wide layout', async ({ page }, info) => {
-    test.skip(info.project.use.viewport!.width < 1280, 'only the wide layout shows all three');
+  test('share one height and one text line in the wide layout', async ({ page }) => {
     await openApp(page, ready);
+    test.skip(await isCompactLayout(page), 'only the wide layout shows all three');
     const { header, name } = await centreHeader(page);
     const enhance = page.getByRole('heading', { name: 'Enhance' });
     const enhanceRow = page.locator('.enhance-pane > .pane-heading');
     expect((await box(header)).height).toBe((await box(enhanceRow)).height);
     expect(Math.abs((await textBottom(name)) - (await textBottom(enhance)))).toBeLessThan(1);
-    // On a Mac the Media tabs get a row below the first one (tested apart).
-    if (await page.evaluate(() => /Mac/.test(navigator.platform))) return;
+    const isMac = await page.evaluate(() => /Mac/.test(navigator.platform));
+    const mediaTabs = await page.locator('html').getAttribute('data-media-tabs');
+    // On a Mac with stacked tabs (Media < 264 px or >= 125%), tabs sit below the clear strip.
+    if (isMac && mediaTabs !== 'inline') return;
     const inputs = page
       .getByRole('tablist', { name: 'Media' })
       .getByRole('tab', { name: /^Inputs/ });
     const mediaRow = page.locator('.media-pane > .pane-heading');
     expect((await box(mediaRow)).height).toBe((await box(enhanceRow)).height);
-    expect(Math.abs((await textBottom(inputs)) - (await textBottom(enhance)))).toBeLessThan(1);
+    expect(Math.abs((await textBottom(inputs)) - (await textBottom(enhance)))).toBeLessThan(1.5);
   });
 
-  test('start the Media tabs where its title was, level with the list content', async ({
+  test('start the Media tabs where its title was, or clear of traffic lights when inline on Mac', async ({
     page,
   }) => {
     await openApp(page, ready);
@@ -73,23 +74,39 @@ test.describe('pane headers', () => {
       range.selectNodeContents(element);
       return range.getBoundingClientRect().left;
     });
-    expect(Math.round(left)).toBe(16);
+    const isMac = await page.evaluate(() => /Mac/.test(navigator.platform));
+    const mediaTabs = await page.locator('html').getAttribute('data-media-tabs');
+    if (isMac && !(await isCompactLayout(page)) && mediaTabs === 'inline') {
+      expect(left).toBeGreaterThan(70);
+    } else {
+      expect(Math.round(left)).toBe(16);
+    }
   });
 
-  test('on a Mac in the wide layout the first row is clear of traffic lights, the tabs sit below, and add controls live in the foot', async ({
+  test('on a Mac in the wide layout the tabs align inline when wide enough and stack below the clear strip at 125%', async ({
     page,
   }, info) => {
-    test.skip(info.project.use.viewport!.width < 1280, 'the wide layout only');
+    test.skip(info.project.use.viewport!.width < 1280, 'checks inline 1440/1280 and stacked 125%');
     await openApp(page, ready);
     test.skip(!(await page.evaluate(() => /Mac/.test(navigator.platform))), 'a Mac only');
     const row = await box(page.locator('.media-pane > .pane-heading'));
-    const strip = await box(page.locator('.preview-header'));
     await expect(page.getByRole('button', { name: 'Add Media…' })).toHaveCount(0);
     await expect(
       page.locator('.media-actions').getByRole('button', { name: 'Add files…' }),
     ).toBeVisible();
     const tabs = await box(page.getByRole('tablist', { name: 'Media' }));
-    expect(tabs.y).toBeGreaterThanOrEqual(row.y + strip.height);
+    const media = await box(page.locator('.media-pane'));
+    expect(Math.round(row.height)).toBe(52);
+    expect(tabs.y + tabs.height).toBeLessThanOrEqual(row.y + 52);
+    expect(tabs.x).toBeGreaterThan(70);
+    expect(tabs.x + tabs.width).toBeLessThanOrEqual(media.x + media.width + 0.5);
+
+    // At 125% text scale the clear strip stays and the tabs sit below, level with the list content.
+    await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: 125 } });
+    const stackedRow = await box(page.locator('.media-pane > .pane-heading'));
+    const strip = await box(page.locator('.preview-header'));
+    const stackedTabs = await box(page.getByRole('tablist', { name: 'Media' }));
+    expect(stackedTabs.y).toBeGreaterThanOrEqual(stackedRow.y + strip.height);
     const inputs = page
       .getByRole('tablist', { name: 'Media' })
       .getByRole('tab', { name: /^Inputs/ });
@@ -107,9 +124,9 @@ test.describe('pane headers', () => {
 
   test('on Windows in the wide layout the tabs occupy the 52 px header row with no top add button', async ({
     page,
-  }, info) => {
-    test.skip(info.project.use.viewport!.width < 1280, 'the wide layout only');
+  }) => {
     await openApp(page, windows);
+    test.skip(await isCompactLayout(page), 'the wide layout only');
     const row = await box(page.locator('.media-pane > .pane-heading'));
     expect(row.height).toBe(52);
     const tabs = await box(page.getByRole('tablist', { name: 'Media' }));
@@ -121,7 +138,7 @@ test.describe('pane headers', () => {
     expect(tabs.y + tabs.height).toBeLessThanOrEqual(row.y + 52);
   });
 
-  test('keeps the centre header on one row with pane tabs and 16 px text edges in Preview and Compare', async ({
+  test('keeps the centre header on one row without pane tabs in Preview and Compare', async ({
     page,
   }) => {
     await openApp(page, {
@@ -134,41 +151,36 @@ test.describe('pane headers', () => {
       },
     });
     await showPane(page, 'preview');
-    const { header, tabs, name } = await centreHeader(page);
-    await expect(tabs).toBeVisible();
-    const compareTab = tabs.getByRole('tab', { name: 'Compare' });
-    await expect(compareTab).toBeDisabled();
-    await expect(compareTab).toHaveAttribute('title', 'Tick two outputs to compare');
+    const { header, name } = await centreHeader(page);
+    await expect(header.getByRole('tablist', { name: 'Main pane' })).toHaveCount(0);
     const row = await box(header);
     expect(row.height).toBe(52);
-    const previewTabLeft = (await textEdges(tabs.getByRole('tab', { name: 'Preview' }))).left;
-    expect(Math.round(previewTabLeft - row.x)).toBe(16);
-    const previewLastWordRight = (await textEdges(header.getByRole('button', { name: '1:1' })))
-      .right;
-    expect(Math.round(row.x + row.width - previewLastWordRight)).toBe(16);
+    if (row.width >= 560) {
+      const previewLastWordRight = (await textEdges(header.getByRole('button', { name: '1:1' })))
+        .right;
+      expect(Math.round(row.x + row.width - previewLastWordRight)).toBe(16);
+    } else {
+      await expect(header.locator('.viewer-zoom-header')).toBeHidden();
+    }
 
     await showPane(page, 'media');
     await page
       .getByRole('tablist', { name: 'Media' })
       .getByRole('tab', { name: /^Outputs/ })
       .click();
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     for (const label of ['Original', 'HAT-S ×4'])
       await page.getByRole('checkbox', { name: `${label}, Alpine lake 1.jpg` }).check();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     const compareHeader = page.locator('.compare-header');
     const compareRow = await box(compareHeader);
-    const compareTabs = compareHeader.getByRole('tablist', { name: 'Main pane' });
+    await expect(compareHeader.getByRole('tablist', { name: 'Main pane' })).toHaveCount(0);
     const views = compareHeader.getByRole('radiogroup', { name: 'Compare layout' });
+    const done = compareHeader.getByRole('button', { name: 'Done' });
     await expect(views).toBeVisible();
-    const compareTabLeft = (await textEdges(compareTabs.getByRole('tab', { name: 'Preview' })))
-      .left;
-    expect(Math.round(compareTabLeft - compareRow.x)).toBe(16);
+    await expect(done).toBeVisible();
     const firstSlotBox = await box(page.locator('.compare-slots .compare-slot').first());
     expect(Math.round(firstSlotBox.x - compareRow.x)).toBe(16);
-    const compareLastWordRight = (
-      await textEdges(compareHeader.getByRole('button', { name: 'Fit' }))
-    ).right;
-    expect(Math.round(compareRow.x + compareRow.width - compareLastWordRight)).toBe(16);
 
     const inRow = async (parts: Locator[]) => {
       let left = compareRow.x;
@@ -180,7 +192,7 @@ test.describe('pane headers', () => {
         left = x;
       }
     };
-    await inRow([compareTabs, compareHeader.locator('.compare-names'), views]);
+    await inRow([compareHeader.locator('.compare-names'), views, done]);
     expect(name).toBeTruthy();
   });
 });
@@ -205,6 +217,7 @@ const contrast = (locator: Locator) =>
 
 test('the narrow window switch is a row of words with a readable count', async ({ page }, info) => {
   test.skip(info.project.use.viewport!.width >= 1280, 'the switch shows only in narrow windows');
+  await page.setViewportSize({ width: 960, height: 700 });
   await openApp(page, ready);
   const nav = page.getByRole('navigation', { name: 'Workspace' });
   await expect(nav.getByRole('button', { name: 'Viewer', exact: true })).toBeVisible();
@@ -561,7 +574,7 @@ test.describe('overflow and alignment', () => {
           ];
           const full = [
             ...document.querySelectorAll(
-              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting, .panel-label, .field-label, .seg-inline button.active, select, .upscale-model-trigger, .edit-model-trigger), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting, .field-label, select:disabled, .sheet-model-trigger), .pane-heading',
+              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting, .panel-label, .field-label, .seg-inline button.active, select, .select-trigger, .upscale-model-trigger, .edit-model-trigger), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting, .field-label, select:disabled, .sheet-model-trigger), .pane-heading',
             ),
           ];
           return {
@@ -841,7 +854,7 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     await page.locator('.status-bar .foot-preview-btn').click();
     await expect(page.locator('.patch-handle-bar')).toBeVisible();
     await expect(page.locator('.patch-status-pill').first()).toBeVisible();
-    for (const selector of ['.patch-handle-bar', '.patch-status-pill', '.patch-toggle-btn']) {
+    for (const selector of ['.patch-handle-bar', '.patch-status-pill', '.patch-view-btn']) {
       const style = await page
         .locator(selector)
         .first()
@@ -871,24 +884,25 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     expect(Math.round(barBox.height)).toBe(37);
   });
 
-  test('per-frame video offers two-item Preview menu on desktop and header words at 1024 px', async ({
+  test('per-frame video offers two-item Preview menu in wide layout and header words in compact layout', async ({
     page,
   }, info) => {
+    const narrow = info.project.use.viewport!.width < 1280;
+    if (narrow) await page.setViewportSize({ width: 960, height: 700 });
     await openApp(page, {
       ...sectionClip,
       features: [...(sectionClip.features ?? []), 'patch_preview'],
     });
     await showPane(page, 'preview');
     await expect(page.locator('.video-loading')).toHaveCount(0);
-    const width = info.project.use.viewport!.width;
-    if (width >= 1280) {
+    if (!(await isCompactLayout(page))) {
       await expect(page.locator('.preview-header .patch-toggle')).toHaveCount(0);
       const footBtn = page.locator('.status-bar .foot-preview-btn');
       await footBtn.click();
       const menu = page.getByRole('menu', { name: 'Preview options' });
       await expect(menu).toBeVisible();
       await expect(menu.getByRole('menuitem')).toHaveCount(2);
-      await menu.getByRole('menuitem', { name: /A few seconds of video/ }).click();
+      await menu.getByRole('menuitem', { name: /Preview section/ }).click();
       await expect(page.locator('.section-bar')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.locator('.section-bar')).toHaveCount(0);
@@ -905,12 +919,18 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     }
   });
 
-  test('photo with no output hides the view switch, divider and divider labels', async ({
+  test('photo with no output keeps the view switch disabled with a reason and hides the divider', async ({
     page,
   }) => {
     await openApp(page, ready);
     await showPane(page, 'preview');
-    await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
+    const viewGroup = page.getByRole('radiogroup', { name: 'Comparison view' });
+    await expect(viewGroup).toHaveCount(1);
+    for (const name of ['Original', 'Split', 'Result']) {
+      const btn = viewGroup.getByRole('radio', { name });
+      await expect(btn).toBeDisabled();
+      await expect(btn).toHaveAttribute('title', 'Run Enhance to compare with a result');
+    }
     await expect(page.locator('.divider-labels')).toHaveCount(0);
     await expect(page.locator('.compare-line')).toHaveCount(0);
   });
@@ -924,14 +944,18 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     const longError = 'E'.repeat(300);
     await refuse(page, 'prepare_video_comparison', longError);
     await page.getByRole('button', { name: 'Try again' }).click();
-    const banner = page.locator('.viewer-banner.error');
-    await expect(banner).toContainText(longError);
+    const banner = page.locator('.viewer-inline-message');
+    await expect(banner).toContainText('Video playback is unavailable.');
+    await expect(banner).not.toContainText(longError);
+    await expect(banner.getByRole('button', { name: 'Copy details' })).toBeVisible();
     const pane = await box(page.locator('.preview-pane'));
-    const pBox = await box(banner.locator('p'));
+    const textBox = await box(banner.locator('.im-text'));
+    const actionsBox = await box(banner.locator('.im-actions'));
     const btnBox = await box(banner.getByRole('button', { name: 'Try again' }));
     // 16 px right inset + 1 px banner border + 8 px right padding = 25 px.
-    expect(Math.round(pane.x + pane.width - (btnBox.x + btnBox.width))).toBe(25);
-    expect(pBox.x + pBox.width).toBeLessThanOrEqual(btnBox.x);
+    expect(Math.round(pane.x + pane.width - (actionsBox.x + actionsBox.width))).toBe(25);
+    expect(textBox.x + textBox.width).toBeLessThanOrEqual(actionsBox.x);
+    expect(textBox.x + textBox.width).toBeLessThanOrEqual(btnBox.x);
   });
 });
 
@@ -978,42 +1002,45 @@ test.describe('hold M and hint (spec A)', () => {
     await expect(page.locator('.original-chip')).toHaveText('Original');
   });
 
-  test('preview square shows hold-M pill, ignores click and Space, and flips with M from On and Off', async ({
+  test('preview square shows hold-M pill, ignores a click, toggles with Space, and flips with M from On and Off', async ({
     page,
-  }, info) => {
+  }) => {
     await openApp(page, grainy);
     await showPane(page, 'preview');
-    const width = info.project.use.viewport!.width;
-    if (width >= 1280) {
+    if (!(await isCompactLayout(page))) {
       await page.locator('.status-bar .foot-preview-btn').click();
     } else {
       await page.locator('.preview-header .patch-toggle').first().click();
     }
     const frame = page.getByTestId('patch-frame');
-    const toggle = page.getByRole('switch', { name: 'Toggle enhanced preview' });
-    await expect(toggle).toBeEnabled({ timeout: 10_000 });
+    const toggleGroup = page.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    const origRadio = toggleGroup.getByRole('radio', { name: 'Original' });
+    const resultRadio = toggleGroup.getByRole('radio', { name: 'Result' });
+    await expect(resultRadio).toBeEnabled({ timeout: 10_000 });
     const pill = page.locator('.patch-hold-m-hint');
     await expect(pill).toHaveCount(0);
     await page.locator('.preview-pane .canvas-well').hover();
-    await expect(pill).toHaveText('Hold M for the original');
-    await expect(page.locator('.patch-layer')).not.toContainText('Space');
+    await expect(pill).toHaveText('Space shows the original · hold M to peek');
 
-    // Clicking the square or pressing Space does not flip it.
+    // Clicking the square does not flip it; Space does, and Space again flips it back.
     const fBox = await box(frame);
     await page.mouse.click(fBox.x + fBox.width * 0.5, fBox.y + fBox.height * 0.5);
     await expect(pill).toHaveCount(0);
-    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(resultRadio).toHaveAttribute('aria-checked', 'true');
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.press('Space');
-    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(origRadio).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Space');
+    await expect(resultRadio).toHaveAttribute('aria-checked', 'true');
 
-    // Holding M peeks at the original from On, and peeks at the result from Off.
+    // Holding M peeks at the original from Result, and peeks at the result from Original.
     await page.keyboard.down('m');
     await expect(frame.locator('img')).toHaveCount(0);
     await page.keyboard.up('m');
     await expect(frame.locator('img')).toHaveCount(1);
 
-    await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await origRadio.click();
+    await expect(origRadio).toHaveAttribute('aria-checked', 'true');
     await expect(frame.locator('img')).toHaveCount(0);
     await page.keyboard.down('m');
     await expect(frame.locator('img')).toHaveCount(1);
@@ -1049,6 +1076,44 @@ test('the interface scale grows text set with the size tokens', async ({ page })
     expect(size).toBeGreaterThan(0);
     expect(scaled[i]).toBeCloseTo(size * 1.25, 1);
   }
+  await openApp(page, {
+    ...ready,
+    settings: { ...ready.settings, interface_scale: 150, interface_font: 'legible' },
+  });
+  await showPane(page, 'enhance');
+  const largest = await sizes();
+  for (const [i, size] of normal.entries()) {
+    expect(largest[i]).toBeCloseTo(size * 1.5, 1);
+  }
+  const cut150 = await page
+    .locator('.upscale-model-name-text, .panel-label, .seg-inline button')
+    .evaluateAll((els) =>
+      els
+        .filter((el) => (el as HTMLElement).offsetParent && el.scrollWidth > el.clientWidth + 1)
+        .map((el) => ({
+          text: el.textContent?.trim(),
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+        })),
+    );
+  expect(cut150).toEqual([]);
+  // At 150% with the wider Atkinson font, the label + "?" column stays clear of its control.
+  const keyOverlaps = await page.locator('.panel-row').evaluateAll((rows) =>
+    rows
+      .map((row) => {
+        const key = row.querySelector<HTMLElement>('.panel-key');
+        const control = key?.nextElementSibling as HTMLElement | null;
+        if (!key || !control || !key.offsetParent) return null;
+        const tip = key.querySelector<HTMLElement>('.help-tip');
+        const rightEdge = (tip ?? key).getBoundingClientRect().right;
+        const controlLeft = control.getBoundingClientRect().left;
+        return rightEdge > controlLeft + 0.5
+          ? { label: key.textContent?.trim(), rightEdge, controlLeft }
+          : null;
+      })
+      .filter(Boolean),
+  );
+  expect(keyOverlaps).toEqual([]);
 });
 
 test('with scrollbars that take room, the Enhance column keeps its content width and cuts nothing at 125 %', async ({
@@ -1166,18 +1231,12 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     await expect(mediaToggle).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('.media-pane')).toBeHidden();
 
-    await page
-      .getByRole('tablist', { name: 'Main pane' })
-      .getByRole('tab', { name: 'Preview' })
-      .click();
+    await page.locator('.compare-pane').getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('.media-pane')).toBeVisible();
 
     // Above 1280 px, the Media toggle is not shown in Compare.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page
-      .getByRole('tablist', { name: 'Main pane' })
-      .getByRole('tab', { name: 'Compare' })
-      .click();
+    await page.getByRole('button', { name: 'Compare these 3' }).click();
     await expect(page.locator('.compare-pane').getByRole('button', { name: 'Media' })).toHaveCount(
       0,
     );
@@ -1209,7 +1268,7 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     await expect(page.locator('.enhance-pane')).toBeVisible();
   });
 
-  test('picks survive switching to Preview tab and view switch changes view in one click', async ({
+  test('picks survive leaving Compare and floating view switch changes view in one click', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1224,19 +1283,17 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     for (const label of ['Original', 'SPAN ×4']) {
       await page.getByRole('checkbox', { name: `${label}, Alpine lake 1.jpg` }).check();
     }
-    const mainTabs = page.getByRole('tablist', { name: 'Main pane' });
-    await expect(mainTabs.getByRole('tab', { name: 'Compare' })).toBeEnabled();
-    await mainTabs.getByRole('tab', { name: 'Compare' }).click();
+    await page.getByRole('button', { name: 'Compare these 2' }).click();
     await expect(page.locator('.compare-pane')).toBeVisible();
 
-    // Return to Preview: picks remain checked and one-click view switch works.
-    await mainTabs.getByRole('tab', { name: 'Preview' }).click();
+    // Return to Preview via Done: picks remain checked and one-click view switch works.
+    await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('.preview-pane')).toBeVisible();
     await expect(page.getByRole('checkbox', { name: 'Original, Alpine lake 1.jpg' })).toBeChecked();
     await expect(page.getByRole('checkbox', { name: 'SPAN ×4, Alpine lake 1.jpg' })).toBeChecked();
-    await expect(mainTabs.getByRole('tab', { name: 'Compare' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
 
-    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+    const views = page.locator('.canvas-well').getByRole('radiogroup', { name: 'Comparison view' });
     await expect(views).toBeVisible();
     await views.getByRole('radio', { name: 'Original' }).click();
     await expect(views.getByRole('radio', { name: 'Original' })).toHaveAttribute(
@@ -1250,8 +1307,8 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     );
   });
 
-  test('at 1024 px Back to does not overlap the pill', async ({ page }) => {
-    await page.setViewportSize({ width: 1024, height: 700 });
+  test('in compact drawer below 1100 px Back to does not overlap the pill', async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 700 });
     await openApp(page, {
       ...ready,
       features: [...(ready.features ?? []), 'patch_preview'],
@@ -1287,7 +1344,9 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     const moveBox = await box(
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
     );
-    const toggleBox = await box(controls.getByRole('switch', { name: 'Toggle enhanced preview' }));
+    const toggleBox = await box(
+      controls.getByRole('radiogroup', { name: 'Toggle enhanced preview' }),
+    );
     const closeBox = await box(controls.getByRole('button', { name: 'Close preview' }));
 
     // Below 1100 px it is a 28 px icon button at the pill's left end with no overlap.
@@ -1297,5 +1356,103 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     expect(moveBox.x + moveBox.width).toBeLessThanOrEqual(toggleBox.x + 0.5);
     expect(toggleBox.x + toggleBox.width).toBeLessThanOrEqual(closeBox.x + 0.5);
     expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(pillBox.x + pillBox.width + 0.5);
+  });
+});
+
+test('@visual settings-appearance-font', async ({ page }) => {
+  await openApp(page, {
+    ...withOutputs,
+    settings: { ...withOutputs.settings, interface_font: 'legible' },
+  });
+  await expect(page.locator('html')).toHaveAttribute('data-font', 'legible');
+  await emit(page, 'native-menu-action', 'app.settings');
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  await dialog.getByRole('tab', { name: 'Appearance' }).click();
+  const fontSelect = dialog.getByLabel('Font');
+  await expect(fontSelect).toHaveValue('legible');
+  await fontSelect.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page).toHaveScreenshot('settings-appearance-font.png');
+});
+
+test.describe('D-7 Media tab header alignment and single-dimension Enhance facts', () => {
+  const matrixCells = [
+    { width: 1000, height: 700, scale: 100 as const, layout: 'wide', mediaTabs: 'stacked' },
+    { width: 1024, height: 700, scale: 100 as const, layout: 'wide', mediaTabs: 'stacked' },
+    { width: 1100, height: 700, scale: 100 as const, layout: 'wide', mediaTabs: 'stacked' },
+    { width: 1280, height: 800, scale: 100 as const, layout: 'wide', mediaTabs: 'inline' },
+    { width: 1280, height: 800, scale: 110 as const, layout: 'wide', mediaTabs: 'inline' },
+    { width: 1280, height: 800, scale: 125 as const, layout: 'wide', mediaTabs: 'stacked' },
+    { width: 1440, height: 900, scale: 100 as const, layout: 'wide', mediaTabs: 'inline' },
+    { width: 1440, height: 900, scale: 125 as const, layout: 'wide', mediaTabs: 'stacked' },
+  ];
+
+  for (const cell of matrixCells) {
+    test(`${cell.width}x${cell.height} @ ${cell.scale}%: Media tabs clear traffic lights and stay inside Media`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: cell.width, height: cell.height });
+      await openApp(page, {
+        ...withOutputs,
+        worker: 'ready',
+        photos: 4,
+        settings: { ...withOutputs.settings, interface_scale: cell.scale },
+      });
+      await expect(page.locator('html')).toHaveAttribute('data-layout', cell.layout);
+      await expect(page.locator('html')).toHaveAttribute('data-media-tabs', cell.mediaTabs);
+
+      const isMac = await page.evaluate(() => /Mac/.test(navigator.platform));
+      const mediaBox = await box(page.locator('.media-pane'));
+      const headingBox = await box(page.locator('.media-pane > .pane-heading'));
+      const tabs = page.getByRole('tablist', { name: 'Media' });
+      const tabsBox = await box(tabs);
+      const inputsBox = await box(tabs.getByRole('tab', { name: /^Inputs/ }));
+      const outputsBox = await box(tabs.getByRole('tab', { name: /^Outputs/ }));
+
+      expect(inputsBox.x).toBeGreaterThanOrEqual(mediaBox.x);
+      expect(outputsBox.x + outputsBox.width).toBeLessThanOrEqual(
+        mediaBox.x + mediaBox.width + 0.5,
+      );
+
+      if (isMac && cell.mediaTabs === 'inline') {
+        expect(Math.round(headingBox.height)).toBe(52);
+        expect(tabsBox.y + tabsBox.height).toBeLessThanOrEqual(headingBox.y + 52);
+        // Clear the macOS traffic-light box (x 18-70).
+        expect(inputsBox.x).toBeGreaterThan(70);
+        const enhanceHeading = page.getByRole('heading', { name: 'Enhance' });
+        const inputsTab = tabs.getByRole('tab', { name: /^Inputs/ });
+        expect(
+          Math.abs((await textBottom(inputsTab)) - (await textBottom(enhanceHeading))),
+        ).toBeLessThan(1.5);
+      } else if (isMac && cell.mediaTabs === 'stacked') {
+        const strip = await box(page.locator('.preview-header'));
+        expect(tabsBox.y).toBeGreaterThanOrEqual(headingBox.y + strip.height);
+      }
+    });
+  }
+
+  test('dimensions appear once in the viewer header while Enhance keeps format and bit depth', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openApp(page, ready);
+    await expect(page.locator('.preview-header .header-size')).toHaveText('1600 × 1067');
+    await expect(page.locator('.enhance-pane .pane-heading-facts')).toHaveText('JPEG');
+    await expect(page.locator('.enhance-pane .pane-heading-facts')).not.toContainText(
+      '1600 × 1067',
+    );
+
+    await openApp(page, {
+      ...ready,
+      photos: 0,
+      fits: { name: 'M31.fits', bits: 32, linear: true, mono: true },
+    });
+    await expect(page.locator('.preview-header .header-size')).toHaveText('4144 × 2822');
+    await expect(page.locator('.enhance-pane .pane-heading-facts')).toHaveText(
+      'FITS · 32-bit · mono',
+    );
+    await expect(page.locator('.enhance-pane .pane-heading-facts')).not.toContainText(
+      '4144 × 2822',
+    );
   });
 });

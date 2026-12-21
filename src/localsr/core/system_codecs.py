@@ -42,6 +42,7 @@ ENVIRONMENT_VARIABLE = "LOCALSR_MEDIA_HELPER"
 HELPER_NAME = "localsr-media"
 STREAM_TAG = "localsr-media/1"
 FRAME_HEADER = struct.Struct("<qiI")
+MAX_SYSTEM_AAC_RATE = 48000
 SYSTEM_ENCODERS = {
     "h264": "h264_videotoolbox",
     "hevc": "hevc_videotoolbox",
@@ -147,6 +148,15 @@ def _helper_identity(path: Path) -> tuple[int, str] | None:
 _detected: dict[str, SystemCodecs | None] = {}
 _detect_lock = threading.Lock()
 _encode_probe: dict[tuple[str, str, int, int, float, str], bool] = {}
+_audio_encode_probe: dict[tuple[str, int, int], bool] = {}
+
+
+def _aac_sample_rate(rate: int | None) -> int:
+    """Sample rate for macOS system AAC: clamp rates above 48 kHz to 48 kHz."""
+    actual = int(rate or MAX_SYSTEM_AAC_RATE)
+    if actual <= 0 or actual > MAX_SYSTEM_AAC_RATE:
+        return MAX_SYSTEM_AAC_RATE
+    return actual
 
 
 def detect_system_codecs(*, refresh: bool = False) -> SystemCodecs | None:
@@ -522,6 +532,27 @@ class SystemCodecs:
             answer = True  # an older helper cannot say; the export reports the failure
         with _detect_lock:
             _encode_probe[key] = answer
+        return answer
+
+    def can_encode_audio(self, sample_rate: int, channels: int = 2) -> bool:
+        """Whether this computer's AAC encoder accepts this audio rate and channel count."""
+        rate = _aac_sample_rate(sample_rate)
+        ch = 1 if int(channels or 0) == 1 else 2
+        key = (self.path, rate, ch)
+        with _detect_lock:
+            if key in _audio_encode_probe:
+                return _audio_encode_probe[key]
+        try:
+            answer = bool(
+                self._run(
+                    ["canencode", "--audio-rate", str(rate), "--audio-channels", str(ch)],
+                    timeout=30,
+                ).get("aac", True)
+            )
+        except SystemCodecsError:
+            answer = True  # an older helper cannot say; the export reports the failure
+        with _detect_lock:
+            _audio_encode_probe[key] = answer
         return answer
 
     def probe(self, path: str) -> dict:
@@ -1134,7 +1165,7 @@ class SystemCodecs:
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
             audio = master.streams[stream_index]
             channels = 1 if audio.codec_context.layout.nb_channels == 1 else 2
-            rate = int(audio.rate or 48000)
+            rate = _aac_sample_rate(audio.rate)
             sample_bytes = channels * 2
             resampler = av.AudioResampler(
                 format="s16", layout="mono" if channels == 1 else "stereo", rate=rate

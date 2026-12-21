@@ -8,9 +8,11 @@ never on CUDA, MPS, DirectML, XPU or CPU, and an explicit user setting always wi
   (3.6x faster Kandinsky ImageSR tiles on RX 9060 XT gfx1200; never on gfx906).
 - ``MIOPEN_FIND_MODE=FAST``: skips multi-minute first-run MIOpen kernel benchmarking on
   unseen convolution shapes (524 s -> 1.2-1.4 s on gfx1200 with unchanged steady state).
-- ``MIOPEN_DEBUG_CONV_GEMM=0``: set ONLY on ``gfx906`` (AMD Radeon VII / Vega 20), where
-  MIOpen's GEMM convolution path segfaults on 1x1 convolutions on 1x1 feature maps
-  (NAFNet, LocalSR Faces, BiRefNet).
+- ``MIOPEN_DEBUG_CONV_GEMM=0``: set ONLY on ``gfx906`` (AMD Radeon VII / Vega 20) for
+  models not in ``GFX906_GEMM_SAFE_MODELS``. On ROCm 7.2 / PyTorch 2.13 (16 Dec 2026 VII
+  measurements), NAFNet-SIDD, NAFNet-GoPro and LocalSR Faces segfault (rc 139, 4/4 each)
+  with GEMM unset, while FlashVSR (~6x faster), SeedVR2 (~8.5x faster) and BiRefNet
+  (0.38 s, finite, 0 crashes) are stable with GEMM unset.
 
 Standard library only so worker startup can run this before ``torch`` is imported.
 """
@@ -32,6 +34,24 @@ ROCM_AOTRITON_ENV = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
 GFX906_ARCH = "gfx906"
 _DEFAULT_KFD_ROOT = Path("/sys/class/kfd")
 _DEFAULT_PLATFORM: str | None = None
+
+# Models proven stable on AMD Radeon VII (gfx906, ROCm 7.2, PyTorch 2.13) with
+# MIOPEN_DEBUG_CONV_GEMM unset (16 Dec 2026 measurements):
+# - FlashVSR (~6x faster than with GEMM=0)
+# - SeedVR2 (~8.5x faster than with GEMM=0)
+# - BiRefNet (0.38 s, finite, no crash)
+# NAFNet-SIDD, NAFNet-GoPro and LocalSR Faces segfault (rc 139, 4/4 attempts each) when
+# GEMM is unset, so every other or unknown model keeps MIOPEN_DEBUG_CONV_GEMM=0 on gfx906.
+# Add models here only after Radeon VII verification.
+GFX906_GEMM_SAFE_MODELS: frozenset[str] = frozenset(
+    {
+        "flashvsr",
+        "seedvr2",
+        "birefnet",
+    }
+)
+_MODEL_TOKEN_SEP_RE = re.compile(r"[^a-z0-9]+")
+_CHECKPOINT_SUFFIXES = (".safetensors", ".pth", ".pt", ".ckpt", ".gguf")
 
 # Fallback when torch/lib/aotriton.images/ is not exposed by the installed build.
 # Measured from ROCm 7.2 torch 2.13.0+rocm7.2 wheel's torch/lib/aotriton.images/
@@ -202,14 +222,58 @@ def should_use_rocm_flash_attention(
     )
 
 
+def _normalize_model_token(model: str | None) -> str:
+    if not model:
+        return ""
+    raw = str(model).strip()
+    if not raw:
+        return ""
+    if "/" in raw or "\\" in raw:
+        raw = Path(raw).name
+    lower = raw.lower()
+    for suffix in _CHECKPOINT_SUFFIXES:
+        if lower.endswith(suffix):
+            raw = raw[: -len(suffix)]
+            break
+    return _MODEL_TOKEN_SEP_RE.sub("_", raw.lower()).strip("_")
+
+
+def model_allows_gfx906_gemm(model: str | None) -> bool:
+    """Whether ``model`` is allowlisted to leave ``MIOPEN_DEBUG_CONV_GEMM`` unset on gfx906."""
+    token = _normalize_model_token(model)
+    if not token:
+        return False
+    if token in GFX906_GEMM_SAFE_MODELS:
+        return True
+    return any(token.startswith(f"{allowed}_") for allowed in GFX906_GEMM_SAFE_MODELS)
+
+
+def should_disable_gfx906_miopen_gemm(
+    arch: str | None,
+    backend: str,
+    user_value: str | None = None,
+    *,
+    model: str | None = None,
+) -> bool:
+    """Pure decision: whether to set ``MIOPEN_DEBUG_CONV_GEMM=0`` on gfx906 for ``model``."""
+    if user_value is not None:
+        return False
+    if backend.strip().lower() != "rocm":
+        return False
+    if normalize_rocm_arch(arch) != GFX906_ARCH:
+        return False
+    return not model_allows_gfx906_gemm(model)
+
+
 def rocm_env_decisions(
     arch: str | None,
     backend: str,
     user_env: Mapping[str, str] | None = None,
     *,
     supported_aotriton_arches: Iterable[str] | None = None,
+    model: str | None = None,
 ) -> dict[str, str]:
-    """Pure decision for worker ROCm env defaults from ``(arch, backend, user_env)``.
+    """Pure decision for worker ROCm env defaults from ``(arch, backend, user_env, model)``.
 
     Returns only variables that should be set (never overwriting an existing key in
     ``user_env``, even if its value is empty). Non-ROCm backends always return ``{}``.
@@ -221,7 +285,12 @@ def rocm_env_decisions(
     if MIOPEN_FIND_MODE_ENV not in existing:
         updates[MIOPEN_FIND_MODE_ENV] = "FAST"
     norm_arch = normalize_rocm_arch(arch)
-    if norm_arch == GFX906_ARCH and MIOPEN_GEMM_ENV not in existing:
+    if should_disable_gfx906_miopen_gemm(
+        norm_arch,
+        "rocm",
+        existing.get(MIOPEN_GEMM_ENV),
+        model=model,
+    ):
         updates[MIOPEN_GEMM_ENV] = "0"
     if should_enable_rocm_aotriton(
         norm_arch,
@@ -444,21 +513,79 @@ def _visible_rocm_arches(
     return list(arches) if arches is not None else None
 
 
+def is_rocm_gfx906(
+    device_type: str,
+    device_index: int | None = None,
+    *,
+    torch_module: Any = None,
+) -> bool:
+    """Whether ``(device_type, device_index)`` resolves to a ROCm ``gfx906`` GPU."""
+    if device_type != "cuda":
+        return False
+    return rocm_gfx_arch(device_index, torch_module=torch_module) == GFX906_ARCH
+
+
+def target_device_is_gfx906(
+    device: str | Any | None,
+    *,
+    env: Mapping[str, str] | None = None,
+    kfd_root: Path | None = None,
+    platform: str | None = None,
+    torch_module: Any = None,
+    rocm_installed: bool | None = None,
+) -> bool:
+    """Whether a request's ``device`` string (e.g. ``cuda``, ``cuda:0``, ``auto``) targets gfx906."""
+    if device is None:
+        return False
+    if hasattr(device, "type"):
+        kind = str(device.type).strip().lower()
+        index = getattr(device, "index", None)
+    else:
+        raw = str(device).strip().lower()
+        kind, sep, rest = raw.partition(":")
+        index = None
+        if sep and rest:
+            try:
+                index = int(rest)
+            except ValueError:
+                return False
+    if kind not in {"cuda", "auto"}:
+        return False
+    target_env = os.environ if env is None else env
+    arches = _visible_rocm_arches(
+        env=target_env,
+        kfd_root=kfd_root,
+        platform=platform,
+        torch_module=torch_module,
+        rocm_installed=rocm_installed,
+    )
+    if not arches:
+        return False
+    if index is not None:
+        return 0 <= index < len(arches) and arches[index] == GFX906_ARCH
+    return arches[0] == GFX906_ARCH
+
+
 def configure_rocm_miopen_for_device(
     device_type: str,
     device_index: int | None = None,
     *,
     env: MutableMapping[str, str] | None = None,
     torch_module: Any = None,
+    model: str | None = None,
 ) -> bool:
-    """Set ``MIOPEN_DEBUG_CONV_GEMM=0`` when ``device_type``/``device_index`` is ROCm gfx906.
+    """Set ``MIOPEN_DEBUG_CONV_GEMM=0`` when ``device_type``/``device_index`` is ROCm gfx906
+    and ``model`` is not in ``GFX906_GEMM_SAFE_MODELS``.
 
-    Leaves other architectures, CUDA/MPS/CPU, and any explicit user setting untouched.
+    Leaves allowlisted models, other architectures, CUDA/MPS/CPU, and any explicit user setting
+    untouched.
     """
     target_env = os.environ if env is None else env
     if MIOPEN_GEMM_ENV in target_env:
         return False
     if device_type != "cuda":
+        return False
+    if model_allows_gfx906_gemm(model):
         return False
     if rocm_gfx_arch(device_index, torch_module=torch_module) == GFX906_ARCH:
         target_env[MIOPEN_GEMM_ENV] = "0"
@@ -473,8 +600,10 @@ def configure_rocm_miopen_env(
     platform: str | None = None,
     torch_module: Any = None,
     rocm_installed: bool | None = None,
+    model: str | None = None,
 ) -> bool:
-    """Set ``MIOPEN_DEBUG_CONV_GEMM=0`` before torch/MIOpen load when only gfx906 is visible.
+    """Set ``MIOPEN_DEBUG_CONV_GEMM=0`` before torch/MIOpen load when only gfx906 is visible
+    and ``model`` is not allowlisted.
 
     When ``torch`` is not yet imported, checks whether the installed build is ROCm and reads
     visible Linux KFD GPU nodes without importing ``torch``. When ``torch`` is already loaded,
@@ -483,7 +612,7 @@ def configure_rocm_miopen_env(
     are unaffected; ``configure_rocm_miopen_for_device`` still guards a gfx906 target.
     """
     target_env = os.environ if env is None else env
-    if MIOPEN_GEMM_ENV in target_env:
+    if MIOPEN_GEMM_ENV in target_env or model_allows_gfx906_gemm(model):
         return False
     arches = _visible_rocm_arches(
         env=target_env,
@@ -507,27 +636,31 @@ def configure_rocm_env(
     rocm_installed: bool | None = None,
     supported_aotriton_arches: Iterable[str] | None = None,
     torch_lib_dir: Path | None = None,
+    model: str | None = None,
+    set_miopen_gemm: bool = True,
 ) -> dict[str, str]:
     """Configure ROCm worker env vars before ``torch`` / MIOpen / AOTriton initialise.
 
     Sets (when unset by the user, on ROCm builds with visible AMD GPUs):
     - ``MIOPEN_FIND_MODE=FAST`` on ROCm;
-    - ``MIOPEN_DEBUG_CONV_GEMM=0`` when all visible GPUs are ``gfx906``;
+    - ``MIOPEN_DEBUG_CONV_GEMM=0`` when ``set_miopen_gemm`` is true, all visible GPUs are
+      ``gfx906``, and ``model`` is not in ``GFX906_GEMM_SAFE_MODELS``;
     - ``TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`` when all visible GPUs are in torch's
       AOTriton arch set (never ``gfx906``).
 
-    On mixed-arch hosts (e.g. gfx1200 + gfx906 both visible), arch-specific flags stay unset
-    at startup and are decided per target device in ``configure_rocm_env_for_device``.
+    Long-lived workers pass ``set_miopen_gemm=False`` at startup so the first requested model
+    decides whether ``MIOPEN_DEBUG_CONV_GEMM`` stays unset (allowlisted) or is set to ``"0"``.
     Returns the mapping of variables newly set.
     """
     target_env = os.environ if env is None else env
     updates: dict[str, str] = {}
-    if configure_rocm_miopen_env(
+    if set_miopen_gemm and configure_rocm_miopen_env(
         env=target_env,
         kfd_root=kfd_root,
         platform=platform,
         torch_module=torch_module,
         rocm_installed=rocm_installed,
+        model=model,
     ):
         updates[MIOPEN_GEMM_ENV] = "0"
 
@@ -567,11 +700,12 @@ def configure_rocm_env_for_device(
     torch_module: Any = None,
     supported_aotriton_arches: Iterable[str] | None = None,
     torch_lib_dir: Path | None = None,
+    model: str | None = None,
 ) -> dict[str, str]:
     """Configure ROCm env vars for a resolved torch device.
 
-    Returns the mapping of newly set variables; leaves non-ROCm backends and any explicit
-    user setting untouched.
+    Returns the mapping of newly set variables; leaves non-ROCm backends, allowlisted
+    gfx906 models' GEMM setting, and any explicit user setting untouched.
     """
     target_env = os.environ if env is None else env
     if device_type != "cuda":
@@ -581,7 +715,7 @@ def configure_rocm_env_for_device(
         return {}
     updates: dict[str, str] = {}
     if configure_rocm_miopen_for_device(
-        device_type, device_index, env=target_env, torch_module=mod
+        device_type, device_index, env=target_env, torch_module=mod, model=model
     ):
         updates[MIOPEN_GEMM_ENV] = "0"
     arch = rocm_gfx_arch(device_index, torch_module=mod)
@@ -595,6 +729,7 @@ def configure_rocm_env_for_device(
         "rocm",
         target_env,
         supported_aotriton_arches=supported,
+        model=model,
     )
     for key, val in decisions.items():
         target_env[key] = val

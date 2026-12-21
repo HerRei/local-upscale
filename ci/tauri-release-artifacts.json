@@ -44,17 +44,6 @@
       "portable_zip": "LocalSR-v0.8.0-beta-Windows-DirectML-x86_64-portable.zip"
     },
     {
-      "id": "windows-arm64-qnn",
-      "filename": "LocalSR-v0.8.0-beta-Windows-QNN-arm64.exe",
-      "platform": "windows",
-      "architecture": "arm64",
-      "backend": "QNN",
-      "signing": "authenticode-valid",
-      "update_target": "windows-aarch64-qnn-native",
-      "labs": true,
-      "portable_zip": "LocalSR-v0.8.0-beta-Windows-QNN-arm64-portable.zip"
-    },
-    {
       "id": "linux-x86_64-cpu",
       "filename": "LocalSR-v0.8.0-beta-Linux-CPU-x86_64.AppImage",
       "platform": "linux",
@@ -90,6 +79,18 @@
       "backend": "AMD-ROCm",
       "signing": "sha256",
       "update_target": "linux-x86_64-rocm-native"
+    },
+    {
+      "id": "linux-x86_64-xpu",
+      "filename": "LocalSR-v0.8.0-beta-Linux-XPU-x86_64.AppImage",
+      "platform": "linux",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "signing": "sha256",
+      "update_target": "linux-x86_64-xpu-native",
+      "tier": "B",
+      "optional": true,
+      "labs": true
     }
   ]
 }

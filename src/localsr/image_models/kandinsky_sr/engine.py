@@ -15,8 +15,10 @@ so a large output never sits in memory whole; and every tile reports and may be 
 from __future__ import annotations
 
 import logging
+import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from localsr.core.triton_runtime import log_cuda_path
 
 from .tiling import edge_window, pad_to_min_tile, tile_positions
 from .transformer import (
@@ -473,16 +477,89 @@ def chunk_vae_attention(vae: nn.Module, chunk: int = VAE_ATTENTION_CHUNK) -> Non
             module.set_processor(ChunkedVAEAttention(chunk))
 
 
+def _fused_group_silu(x: torch.Tensor, norm: nn.GroupNorm, act: nn.Module) -> torch.Tensor:
+    if x.device.type == "mps":
+        from localsr.core.metal_kernels import metal_group_silu
+
+        out = metal_group_silu(x, norm.weight, norm.bias, norm.num_groups, norm.eps)
+        if out is not None:
+            return out
+    elif x.device.type == "cuda":
+        from localsr.core.triton_kernels import triton_group_silu
+
+        out = triton_group_silu(x, norm.weight, norm.bias, norm.num_groups, norm.eps)
+        if out is not None:
+            return out
+    return act(norm(x))
+
+
+def _make_fused_resnet_forward(original):
+    def _forward(self, input_tensor: torch.Tensor, temb=None, *args, **kwargs):
+        if temb is not None or args or kwargs or self.training or torch.is_grad_enabled():
+            return original(input_tensor, temb, *args, **kwargs)
+        hidden_states = _fused_group_silu(input_tensor, self.norm1, self.nonlinearity)
+        hidden_states = self.conv1(hidden_states)
+        hidden_states = _fused_group_silu(hidden_states, self.norm2, self.nonlinearity)
+        hidden_states = self.conv2(self.dropout(hidden_states))
+        if self.conv_shortcut is not None:
+            input_tensor = self.conv_shortcut(input_tensor)
+        out = input_tensor + hidden_states
+        if self.output_scale_factor != 1.0:
+            out = out / self.output_scale_factor
+        return out
+
+    return _forward
+
+
+def fuse_vae_group_norm_silu(vae: nn.Module) -> int:
+    """Fuse ``GroupNorm -> SiLU`` inside FLUX VAE ``ResnetBlock2D`` layers on MPS/Triton.
+
+    Patches only ``ResnetBlock2D.forward`` (leaving ``norm1``/``norm2``/``nonlinearity``
+    attributes intact so ``lowmem.py`` strip-aware banded GroupNorm is completely unaffected).
+    Returns the number of blocks wrapped.
+    """
+    import types
+
+    from diffusers.models.resnet import ResnetBlock2D
+
+    wrapped = 0
+    for module in vae.modules():
+        if not (
+            isinstance(module, ResnetBlock2D)
+            and module.time_emb_proj is None
+            and module.upsample is None
+            and module.downsample is None
+            and isinstance(module.nonlinearity, nn.SiLU)
+            and isinstance(module.norm1, nn.GroupNorm)
+            and isinstance(module.norm2, nn.GroupNorm)
+        ):
+            continue
+        if getattr(module, "_localsr_group_silu_fused", False):
+            continue
+        module.forward = types.MethodType(_make_fused_resnet_forward(module.forward), module)
+        module._localsr_group_silu_fused = True
+        wrapped += 1
+    return wrapped
+
+
 def load_vae(path: str | Path, device: torch.device, dtype: torch.dtype) -> nn.Module:
     """The FLUX.1-schnell AutoencoderKL of the bundle."""
+    import os
+
     from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
     from safetensors.torch import load_file
 
-    vae = AutoencoderKL(**VAE_CONFIG)
-    vae.load_state_dict(load_file(str(path), device="cpu"), strict=True)
+    if os.environ.get("LOCALSR_META_INIT_LOAD", "1").strip() != "0":
+        with torch.device("meta"):
+            vae = AutoencoderKL(**VAE_CONFIG)
+        vae.load_state_dict(load_file(str(path), device="cpu"), strict=True, assign=True)
+    else:
+        vae = AutoencoderKL(**VAE_CONFIG)
+        vae.load_state_dict(load_file(str(path), device="cpu"), strict=True)
     # The same result as the release's attention, with a quarter of its score matrix at a time:
     # on an M1 Pro this took the peak of a 1024 px tile from 13.3 to 11.5 GB.
     chunk_vae_attention(vae)
+    fuse_vae_group_norm_silu(vae)
     return vae.to(device=device, dtype=dtype).requires_grad_(False).eval()
 
 
@@ -598,6 +675,9 @@ class KandinskyImageSR(nn.Module):
         self.tile_size = tile_size
         # Set once a whole-tile VAE pass ran out of memory: the VAE then works in its own tiles.
         self.vae_tiled = False
+        self.vae_tile_size = VAE_TILE
+        # Move the VAE to CPU outside encode/decode so it does not stack with DiT memory.
+        self.stage_vae = False
         # The memory savers in use (lowmem.LowMemoryPlan); None is the resident pipeline.
         self.low_memory = None
         self.uses_mlx = False
@@ -605,22 +685,43 @@ class KandinskyImageSR(nn.Module):
         # Set after a flash/mem-efficient SDPA kernel failure so the rest of the job stays on math.
         self.force_math_sdpa = False
         self._sdpa_kernel_logged = False
+        self._compiled_mode: str | None = None
+
+    @contextmanager
+    def _vae_on_device(self):
+        if not self.stage_vae or self.device.type == "cpu":
+            yield
+            return
+        self.vae.to(self.device)
+        try:
+            yield
+        finally:
+            self.vae.to("cpu")
+            _release_cached(self.device)
 
     def _encode(self, pixels: torch.Tensor) -> torch.Tensor:
-        vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
-        encoded = self.vae.encode(vae_input)
-        latent_dist = encoded.latent_dist if hasattr(encoded, "latent_dist") else encoded[0]
-        return latent_dist.mode().float() * self.scaling_factor
+        with self._vae_on_device():
+            vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
+            encoded = self.vae.encode(vae_input)
+            latent_dist = encoded.latent_dist if hasattr(encoded, "latent_dist") else encoded[0]
+            return latent_dist.mode().float() * self.scaling_factor
 
     def _decode(self, latents: torch.Tensor) -> torch.Tensor:
-        scaled = (latents / self.scaling_factor).to(dtype=self.vae_dtype)
-        with _autocast(self.device, self.vae_dtype):
-            decoded = self.vae.decode(scaled)
-        if hasattr(decoded, "sample"):
-            decoded = decoded.sample
-        elif isinstance(decoded, tuple):
-            decoded = decoded[0]
-        return (decoded.float().clamp(-1.0, 1.0) + 1.0) * 0.5
+        with self._vae_on_device():
+            scaled = (latents / self.scaling_factor).to(dtype=self.vae_dtype)
+            with _autocast(self.device, self.vae_dtype):
+                decoded = self.vae.decode(scaled)
+            if hasattr(decoded, "sample"):
+                decoded = decoded.sample
+            elif isinstance(decoded, tuple):
+                decoded = decoded[0]
+            raw = decoded.float()
+            if not bool(torch.isfinite(raw).all().item()):
+                raise RuntimeError(
+                    "Kandinsky ImageSR produced non-finite output (NaN or Inf), "
+                    "likely due to numerical overflow."
+                )
+            return (raw.clamp(-1.0, 1.0) + 1.0) * 0.5
 
     def _vae_pass(self, work: Callable[[], torch.Tensor]) -> torch.Tensor:
         """A VAE encode or decode of a whole tile; one that runs out of memory is done again
@@ -633,8 +734,8 @@ class KandinskyImageSR(nn.Module):
                 raise
         _release_cached(self.device)
         self.vae.enable_tiling()
-        self.vae.tile_sample_min_size = VAE_TILE
-        self.vae.tile_latent_min_size = VAE_TILE // 8
+        self.vae.tile_sample_min_size = self.vae_tile_size
+        self.vae.tile_latent_min_size = self.vae_tile_size // 8
         self.vae_tiled = True
         return work()
 
@@ -745,6 +846,17 @@ class KandinskyImageSR(nn.Module):
         plan = plan_tiles(
             height, width, factor, tile_size=self.tile_size, reduce_overlap=self.uses_mlx
         )
+        if self._compiled_mode is None and (
+            self.low_memory is None or not self.low_memory.stream_blocks
+        ):
+            maybe_compile_kandinsky_imagesr(self, tile_count=plan.count)
+        elif self.device.type == "cuda" and not torch.version.hip:
+            log_cuda_path(
+                logger,
+                "Kandinsky ImageSR CUDA compile: %s (%s)",
+                self._compiled_mode or "eager",
+                "already compiled" if self._compiled_mode else "streamed transformer blocks",
+            )
         padded, _, _ = pad_to_min_tile(picture.unsqueeze(0), plan.lq_tile)
         tile = self.tile_size
         blend = _RowBlend(plan.padded_width * factor, tile)
@@ -784,6 +896,9 @@ class KandinskyImageSR(nn.Module):
                         crop, size=(tile, tile), mode="bicubic", align_corners=False
                     )
                 prediction = self.infer_tile(crop.clamp(0.0, 1.0), timestep, index)[0].cpu()
+                from localsr.core.cuda_precision import validate_model_output
+
+                validate_model_output(prediction, source=crop, label="Kandinsky ImageSR")
                 left_hr = left * factor
                 window = window_y[:, None] * windows[(column == 0, column == last_column)][None]
                 blend.add(top_hr, left_hr, prediction, window)
@@ -841,7 +956,172 @@ def load_bundle(
         from .lowmem import apply_plan
 
         apply_plan(pipeline, plan)
+    else:
+        maybe_compile_kandinsky_imagesr(pipeline)
     return pipeline
+
+
+KANDINSKY_IMAGESR_COMPILE_ENV = "LOCALSR_KANDINSKY_IMAGESR_COMPILE"
+# Flip switch for thresholded CUDA "auto" compile default: enabled after L4 round 5
+# (torch 2.15.0+cu132, kit 56dd9b29b) confirmed regional compile +26.6% [25.4, 27.8]
+# steady state, +0.04 dB vs ground truth, and 0 peak-memory delta. Still gated by
+# torch_compile_supported_for_device (sm_80+, Triton present, not gfx906) and
+# off-switches (LOCALSR_KANDINSKY_IMAGESR_COMPILE=0|eager, LOCALSR_DISABLE_COMPILE=1).
+KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT: bool = True
+# Regional block compile cuts L4 cold compile from 86.5 s (137-tile break-even) to
+# 10.1 s (16-tile break-even) while keeping the full +26.6% steady-state speedup.
+KANDINSKY_IMAGESR_CUDA_COMPILE_MODE: str = "regional"
+# Minimum output tiles per job before paying cold compile vs warm Inductor cache reload.
+# Measured in L4 round 5 (imagesr-compile-cache, 1024x576 -> 6 tiles): 10.1 s cold /
+# 0.647 s saved per tile -> 16 tiles; 2.8 s warm / 0.635 s saved per tile -> 5 tiles.
+# Kept as named constants so a Blackwell (RTX PRO 6000) round can tune them easily.
+KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD: int = 16
+KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM: int = 5
+
+
+def should_compile_kandinsky_imagesr(
+    tile_count: int | None,
+    *,
+    cache_warm: bool = False,
+    env: Mapping[str, str] | None = None,
+    default_enabled: bool = KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT,
+) -> tuple[str | None, str]:
+    """Decide whether Kandinsky ImageSR should compile for a job of ``tile_count`` tiles."""
+    target_env = os.environ if env is None else env
+    raw = target_env.get(KANDINSKY_IMAGESR_COMPILE_ENV, "").strip().lower()
+    if raw in ("0", "false", "no", "off", "eager"):
+        return None, "disabled_by_env"
+    if raw in ("regional", "default"):
+        return raw, "forced_by_env"
+    if raw == "":
+        if not default_enabled:
+            return None, "default_off"
+    elif raw != "auto":
+        raise ValueError(
+            f"{KANDINSKY_IMAGESR_COMPILE_ENV} must be eager, auto, regional, or default, "
+            f"got {raw!r}"
+        )
+    if tile_count is None:
+        return None, "deferred_until_tile_plan"
+    threshold = (
+        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM
+        if cache_warm
+        else KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD
+    )
+    if tile_count >= threshold:
+        return (
+            KANDINSKY_IMAGESR_CUDA_COMPILE_MODE,
+            f"threshold_met_{'warm' if cache_warm else 'cold'}",
+        )
+    return None, f"below_threshold_{'warm' if cache_warm else 'cold'}"
+
+
+def maybe_compile_kandinsky_imagesr(
+    pipeline: KandinskyImageSR,
+    *,
+    tile_count: int | None = None,
+    env: Mapping[str, str] | None = None,
+    cache_root: Path | None = None,
+    default_enabled: bool = KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT,
+):
+    """Optionally compile Kandinsky ImageSR's resident transformer on CUDA sm_80+.
+
+    Controlled by ``LOCALSR_KANDINSKY_IMAGESR_COMPILE`` (defaults to ``"auto"``, which
+    applies the cold/warm per-job tile-count thresholds in regional mode; ``"regional"``
+    or ``"default"`` force compile; ``"eager"``/``"0"`` disable). Uses
+    ``torch_compile_supported_for_device`` (off on ROCm gfx906 and pre-Ampere CUDA) and
+    ``safe_compile_module`` with Inductor caches inside LocalSR's app cache directory.
+    """
+    target_env = os.environ if env is None else env
+
+    def log_path(mode: str | None, reason: str) -> None:
+        if tile_count is not None and pipeline.device.type == "cuda" and not torch.version.hip:
+            log_cuda_path(
+                logger, "Kandinsky ImageSR CUDA compile: %s (%s)", mode or "eager", reason
+            )
+
+    # Validate env value eagerly even on CPU so misconfiguration surfaces immediately.
+    pre_mode, pre_reason = should_compile_kandinsky_imagesr(
+        tile_count, cache_warm=True, env=target_env, default_enabled=default_enabled
+    )
+    if pre_mode is None:
+        log_path(None, pre_reason)
+        return None
+    if getattr(pipeline, "_compiled_mode", None) is not None:
+        return None
+    if pipeline.low_memory is not None and pipeline.low_memory.stream_blocks:
+        return None
+
+    from localsr.core.triton_runtime import (
+        inductor_cache_is_warm,
+        safe_compile_module,
+        torch_compile_supported_for_device,
+    )
+
+    supported, reason, cap = torch_compile_supported_for_device(
+        pipeline.device,
+        env=target_env,
+        torch_module=torch,
+        require_nvidia_cuda=True,
+    )
+    if not supported:
+        log_path(None, reason)
+        return None
+    device_key = f"cuda-{cap.arch or 'unknown'}"
+    cache_warm = inductor_cache_is_warm(
+        model_key="kandinsky_imagesr_transformer",
+        device_key=device_key,
+        mode=KANDINSKY_IMAGESR_CUDA_COMPILE_MODE,
+        regional=KANDINSKY_IMAGESR_CUDA_COMPILE_MODE == "regional",
+        cache_root=cache_root,
+        torch_version=str(torch.__version__),
+        triton_version=cap.triton_version,
+        env=target_env,
+    )
+    mode, decision = should_compile_kandinsky_imagesr(
+        tile_count,
+        cache_warm=cache_warm,
+        env=target_env,
+        default_enabled=default_enabled,
+    )
+    if mode is None:
+        log_path(None, decision)
+        return None
+    blocks = (
+        getattr(pipeline.transformer, "visual_transformer_blocks", None)
+        if mode == "regional"
+        else None
+    )
+
+    def _sample(mod):
+        if isinstance(pipeline.transformer, KandinskyImageSRBakedTransformer):
+            latent = torch.zeros(
+                (1, 1, 128, 128, 16), device=pipeline.device, dtype=pipeline.compute_dtype
+            )
+            index = torch.zeros((1,), device=pipeline.device, dtype=torch.long)
+            with _autocast(pipeline.device, pipeline.compute_dtype):
+                out = mod(latent, index)
+            torch.cuda.synchronize(pipeline.device)
+            return out
+        return mod
+
+    outcome = safe_compile_module(
+        pipeline.transformer,
+        _sample,
+        model_key="kandinsky_imagesr_transformer",
+        device_key=device_key,
+        cache_root=cache_root,
+        capability=cap,
+        mode=mode,
+        regional_blocks=blocks,
+        env=target_env,
+    )
+    if outcome.compiled:
+        if blocks is None:
+            pipeline.transformer = outcome.module
+        pipeline._compiled_mode = mode
+    log_path(mode if outcome.compiled else None, decision if outcome.compiled else outcome.reason)
+    return outcome
 
 
 def load_mlx_bundle(

@@ -556,7 +556,76 @@ fn c16_make_and_cancel_sequence_proxy_forward_to_engine_and_track_ready() {
     let proxy = snap.media[0].proxy.as_ref().unwrap();
     assert_eq!(proxy.state, "ready");
     assert_eq!(proxy.progress, 100.0);
-    assert!(proxy.url.as_deref().is_some_and(|u| !u.is_empty()));
+    let url = proxy.url.as_deref().expect("ready proxy must expose a URL");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(
+        url.starts_with("http://127.0.0.1:"),
+        "unix proxy must keep loopback HTTP playback URL, got {url}"
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    assert_eq!(
+        Path::new(url),
+        // Windows playback exposes a plain drive path for the WebView asset URL.
+        crate::portable_copy::plain_path(fs::canonicalize(&out_path).unwrap()).as_path()
+    );
+
+    // An envelope pointing outside the generated-proxy cache must be rejected.
+    let outside_path = dir.path().join("outside.mp4");
+    fs::write(&outside_path, b"not-a-proxy").unwrap();
+    let nested_dir = state.paths.sequence_proxies_root.join("nested");
+    fs::create_dir_all(&nested_dir).unwrap();
+    let nested_path = nested_dir.join("nested.mp4");
+    fs::write(&nested_path, b"nested-not-a-proxy").unwrap();
+    for bad_path in [&outside_path, &nested_path] {
+        worker::apply_job_envelope(
+            &state,
+            &WorkerEnvelope {
+                message_type: "sequence_proxy_ready".into(),
+                data: json!({
+                    "request_id": req_id2,
+                    "media_path": encoded,
+                    "output_path": bad_path,
+                    "width": 640,
+                    "height": 480,
+                    "frame_count": 12,
+                    "fps": 24.0,
+                    "duration_seconds": 0.5,
+                }),
+            },
+        )
+        .unwrap();
+        let rejected = state.snapshot().unwrap();
+        let rejected_proxy = rejected.media[0].proxy.as_ref().unwrap();
+        assert_eq!(
+            rejected_proxy.state,
+            "failed",
+            "unverified proxy path {} must not become ready",
+            bad_path.display()
+        );
+        assert!(
+            rejected_proxy.url.is_none(),
+            "unverified proxy path {} must not expose a URL",
+            bad_path.display()
+        );
+    }
+
+    // Startup asset-protocol scope authorizes generated proxies nonrecursively, keeping
+    // subdirectories and unrelated user files outside the scope.
+    let app = tauri::test::mock_app();
+    let scope = tauri::scope::fs::Scope::new(
+        &app,
+        &tauri::utils::config::FsScope::AllowedPaths(Vec::new()),
+    )
+    .unwrap();
+    fs::create_dir_all(&state.paths.preview_root).unwrap();
+    let preview_file = state.paths.preview_root.join("thumb.jpg");
+    fs::write(&preview_file, b"jpg").unwrap();
+    crate::authorize_asset_caches(&scope, &state.paths).unwrap();
+    assert!(scope.is_allowed(&out_path));
+    assert!(scope.is_allowed(&preview_file));
+    assert!(!scope.is_allowed(&nested_path));
+    assert!(!scope.is_allowed(&outside_path));
+    assert!(!scope.is_allowed(&seq_dir));
 }
 
 #[test]

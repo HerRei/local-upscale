@@ -1,4 +1,4 @@
-"""The engine's answer to a `sequence_proxy_request` (Contract C16): build a low-res MP4
+"""The engine's answer to a `sequence_proxy_request` (Contract C16): build a low-res
 playback copy of an image sequence off the main loop, emitting progress and cancelling cleanly."""
 
 from __future__ import annotations

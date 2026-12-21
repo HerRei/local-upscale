@@ -8,7 +8,8 @@
   import WelcomeNotice from './WelcomeNotice.svelte';
   import * as api from './lib/api';
   import type { EngineOffer } from './lib/engines';
-  import type { AppSnapshot, UiSettings } from './lib/types';
+  import { t } from './lib/i18n';
+  import type { AppSnapshot, FeedUnreachableError, UiSettings } from './lib/types';
 
   export let snapshot: AppSnapshot;
   export let settings: UiSettings;
@@ -16,6 +17,7 @@
   export let updateNoticeVisible: boolean;
   export let engineOffer: EngineOffer | null;
   export let engineError: string;
+  export let engineUnreachable: FeedUnreachableError | null = null;
   export let linuxMenuBusy: boolean;
   export let booting = false;
   export let setupPending = false;
@@ -60,16 +62,17 @@
           total: 0,
         }}
         processing={busy}
-        error={engineError}
+        error={engineUnreachable ?? engineError}
         onDownload={() => void downloadEngine(engineOffer.backend)}
         onCancel={() => void cancelEngineDownload()}
         onDismiss={() => void dismissGpuDownloadNotice()}
+        onOpenPortableDownload={(url) => api.openDownloadPage(url)}
       />
     {:else if settings.privacy_choice_made !== false && snapshot.gpu_download_notice && !settings.gpu_download_notice_dismissed}
       <GpuDownloadNotice
         message={snapshot.gpu_download_notice}
         onOpenDownloadPage={() =>
-          attempt('Could not open the download page', () => api.openDownloadPage())}
+          attempt($t('notices.openDownloadPageFailed'), () => api.openDownloadPage())}
         onDismiss={() => void dismissGpuDownloadNotice()}
       />
     {/if}

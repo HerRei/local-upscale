@@ -37,7 +37,9 @@ from release_targets import (
     engine_id,
     expected_update_identity,
     feed_targets,
+    platform_key,
     protocol_version,
+    target_tier,
     update_files,
     version,
 )
@@ -317,11 +319,17 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
             f"{target['id']}: the engine payload is not the one the installed package was "
             "tested with"
         )
+    require_engine_chunks = _require_engine_chunks()
     chunks_path: Path | None = None
     chunks_digest: tuple[str, int] | None = None
     chunk_packs: list[Path] = []
     candidate_chunks = directory / files["engine_chunks"]
-    if candidate_chunks.exists():
+    if not candidate_chunks.exists() and not candidate_chunks.is_symlink():
+        if require_engine_chunks:
+            raise ValueError(
+                f"{target['id']}: missing required engine chunk index {candidate_chunks.name}"
+            )
+    else:
         chunks_path = _regular(candidate_chunks)
         chunks_digest = _sha256([chunks_path])
         pack_prefix = files["engine_chunks_pack_prefix"]
@@ -334,6 +342,8 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
             raise ValueError(
                 f"{target['id']}: {chunks_path.name} is present without any {pack_prefix}* packs"
             )
+        if len(chunk_packs) > 64:
+            raise ValueError(f"{target['id']}: expected at most 64 engine chunk packs")
         for index, pack in enumerate(chunk_packs, start=1):
             expected_pack = f"{pack_prefix}{index:04d}"
             if pack.name != expected_pack:
@@ -365,6 +375,10 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
     }
 
 
+def _require_engine_chunks() -> bool:
+    return os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1"
+
+
 def _find_engine_chunks_binary() -> Path | None:
     env_bin = os.environ.get("LOCALSR_ENGINE_CHUNKS_BIN")
     if env_bin:
@@ -382,7 +396,7 @@ def _find_engine_chunks_binary() -> Path | None:
 def _verify_chunk_store_cli(chunks_path: Path, files_path: Path, packs_dir: Path) -> None:
     binary = _find_engine_chunks_binary()
     if binary is None:
-        if os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+        if _require_engine_chunks():
             raise ValueError(
                 f"engine-chunks binary is required to verify {chunks_path.name} but was not found"
             )
@@ -494,15 +508,30 @@ def platform_entries(
     *,
     host: str,
     sign: Callable[[Path], None],
+    existing_platforms: set[str] | None = None,
+    skipped_optional: list[str] | None = None,
 ) -> tuple[dict[str, dict], list[Path]]:
-    """Check every Windows and Linux edition, then sign copies of exactly those bytes."""
+    """Check every Windows and Linux edition, then sign copies of exactly those bytes.
+
+    Tier A targets must be present (either in `downloads` or already in `existing_platforms`
+    for late B-tier publishing). Tier B (Labs) targets whose download directory is absent are
+    skipped and recorded in `skipped_optional`; present Tier B folders still face every gate.
+    """
     protocol = protocol_version()
-    checked = [
-        _check_target(downloads, target, release_version, commit)
-        # The .deb has no feed entry: apt installs its updates (release_targets.py).
-        for target in feed_targets()
-        if target["platform"] != "macos"
-    ]
+    checked = []
+    # The .deb has no feed entry: apt installs its updates (release_targets.py).
+    for target in feed_targets():
+        if target["platform"] == "macos":
+            continue
+        directory = downloads / target["id"]
+        if not directory.is_dir():
+            if target_tier(target) == "B":
+                if skipped_optional is not None:
+                    skipped_optional.append(target["id"])
+                continue
+            if existing_platforms is not None and platform_key(target) in existing_platforms:
+                continue
+        checked.append(_check_target(downloads, target, release_version, commit))
     entries: dict[str, dict] = {}
     signatures: list[Path] = []
 
@@ -576,6 +605,8 @@ def platform_entries(
                     {"name": pack.name, "url": f"{host}/{pack.name}"}
                     for pack in item.get("chunk_packs", [])
                 ]
+            elif _require_engine_chunks():
+                raise ValueError(f"{target['id']}: missing required engine chunk store for signing")
             identity = engine_id(target, commit)
             engine_unpacked = item["manifest"]["unpacked_bytes"]
             # Room to install: the package itself (an NSIS installer unpacks its bundled
@@ -605,6 +636,8 @@ def platform_entries(
             if chunks_entry is not None and packs_entries:
                 engine_block["chunks"] = chunks_entry
                 engine_block["packs"] = packs_entries
+            elif _require_engine_chunks():
+                raise ValueError(f"{target['id']}: engine.chunks and engine.packs are required")
             contract["engine"] = engine_block
             key = expected_update_identity(target, commit)["target"]
             _sign_statement(contract, release_version, key, workspace, sign)
@@ -630,6 +663,7 @@ def add_platforms(
     release_version: str | None = None,
     host: str | None = None,
     sign: Callable[[Path], None] = sign_artifact,
+    skipped_optional: list[str] | None = None,
 ) -> list[Path]:
     """Add the Windows and Linux entries to the Mac build's feed; returns the signatures."""
     release_version = release_version or version()
@@ -646,6 +680,8 @@ def add_platforms(
         commit,
         host=host or RELEASE_HOST.format(version=release_version),
         sign=sign,
+        existing_platforms=set(data["platforms"]),
+        skipped_optional=skipped_optional,
     )
     data["platforms"].update(entries)
     _write_feed(feed, data)
@@ -693,12 +729,16 @@ def main() -> None:
     if args.action == "platforms":
         if args.artifact is None or not args.artifact.is_dir() or not args.feed or not args.commit:
             parser.error("platforms requires the downloads folder, --feed and --commit")
-        signatures = add_platforms(args.artifact, args.feed, args.commit, host=args.host)
+        skipped: list[str] = []
+        signatures = add_platforms(
+            args.artifact, args.feed, args.commit, host=args.host, skipped_optional=skipped
+        )
         print(
             json.dumps(
                 {
                     "feed": str(args.feed),
                     "upload": [str(path) for path in signatures],
+                    "skipped_optional": skipped,
                 },
                 indent=2,
             )

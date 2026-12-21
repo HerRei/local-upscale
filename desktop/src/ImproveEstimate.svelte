@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { cancelImproveEstimate, improveEstimate } from './lib/api';
+  import { t, type Translator } from './lib/i18n';
   import { measurement, measurementAnnouncement, measurementOutcome } from './lib/improveEstimate';
   import { timeText } from './lib/timeText';
   import type { Estimate, ImproveEstimateScope, SpeedProbeProgress } from './lib/types';
@@ -45,33 +46,46 @@
     );
   }
   $: block = offer?.blocked ?? (busy ? 'queue_busy' : undefined);
-  function blockReason(code: unknown): string {
+  function blockReason(code: unknown, tr: Translator): string {
     return code === 'queue_busy'
-      ? 'Available when the queue is done. Finished jobs also improve the estimate.'
+      ? tr('estimate.improve.blockQueueBusy')
       : code === 'engine_not_ready'
-        ? 'Available when the engine has started.'
+        ? tr('estimate.improve.blockEngineNotReady')
         : code === 'downloading'
-          ? 'Available when the download is done.'
+          ? tr('estimate.improve.blockDownloading')
           : code === 'updating'
-            ? 'Available after the update.'
+            ? tr('estimate.improve.blockUpdating')
             : code === 'benchmark_running'
-              ? 'The benchmark is measuring this now.'
+              ? tr('estimate.improve.blockBenchmark')
               : '';
   }
-  $: reason = blockReason(block);
+  $: reason = blockReason(block, $t);
   $: title =
     failure ||
     (ours
-      ? 'Keeps what is already measured.'
+      ? $t('estimate.improve.titleKeepsMeasured')
       : other
-        ? 'A measurement is running.'
+        ? $t('estimate.improve.titleOtherRunning')
         : reason ||
           (scope?.kind === 'trials' && offer
-            ? 'Times the available models on this computer. Nothing is downloaded.'
+            ? $t('estimate.improve.titleAvailable')
             : offer
-              ? `${offer.models === 1 && offer.of === 1 ? 'Times this model' : offer.models < offer.of ? `Times ${offer.models} of ${offer.of} models` : `Times ${offer.models} models`} on this computer, ${timeText(offer.seconds, { form: 'line' }).text}. ${offer.models < offer.of ? 'The others are not downloaded.' : 'Nothing is downloaded.'}`
+              ? offer.models === 1 && offer.of === 1
+                ? $t('estimate.improve.titleOneModel', {
+                    time: timeText(offer.seconds, { form: 'line' }, $t).text,
+                  })
+                : offer.models < offer.of
+                  ? $t('estimate.improve.titleSomeModels', {
+                      models: offer.models,
+                      total: offer.of,
+                      time: timeText(offer.seconds, { form: 'line' }, $t).text,
+                    })
+                  : $t('estimate.improve.titleAllModels', {
+                      models: offer.models,
+                      time: timeText(offer.seconds, { form: 'line' }, $t).text,
+                    })
               : canMeasure(estimate, scope, $measurementOutcome, key)
-                ? 'Times the available models on this computer. Nothing is downloaded.'
+                ? $t('estimate.improve.titleAvailable')
                 : ''));
   $: if (ours && running && progress) {
     wasRunning = true;
@@ -94,18 +108,26 @@
       const code = failedItem?.code;
       failure =
         code === 'memory'
-          ? 'There was not enough free memory.'
+          ? $t('estimate.improve.failMemory')
           : code === 'route'
-            ? `${modelName(failedItem?.model_id ?? '')} could not run on ${estimate?.device_name || 'this device'}.`
-            : 'The engine stopped. Try again.';
-      measurementAnnouncement.set('Could not measure.');
+            ? $t('estimate.improve.failRoute', {
+                model: modelName(failedItem?.model_id ?? ''),
+                device: estimate?.device_name || $t('estimate.time.thisDevice'),
+              })
+            : $t('estimate.improve.failEngineStopped');
+      measurementAnnouncement.set($t('estimate.improve.couldNotMeasure'));
     } else if (progress.state === 'done' || (progress.state === 'stopped' && stopRequested)) {
       measurementOutcome.set({ scope: $measurement?.scope ?? key, progress });
       if (progress.items.every((item) => item.state === 'missing')) {
-        measurementAnnouncement.set(`0 of ${progress.items.length} measured. No time yet.`);
+        measurementAnnouncement.set(
+          $t('estimate.improve.announceNoneMissing', { total: progress.items.length }),
+        );
       } else if (progress.state === 'stopped' && progress.done === 0) {
         measurementAnnouncement.set(
-          `0 of ${progress.items.length} measured. ${timeText(estimate, { form: 'line' }).spoken}.`,
+          $t('estimate.improve.announceNoneStopped', {
+            total: progress.items.length,
+            spoken: timeText(estimate, { form: 'line' }, $t).spoken,
+          }),
         );
       } else {
         awaitingAnnouncement = true;
@@ -122,11 +144,16 @@
   $: if (awaitingAnnouncement && estimate && estimate !== submittedEstimate && progress) {
     awaitingAnnouncement = false;
     const measured = progress.items.filter((item) => item.state === 'measured').length;
-    const lead =
+    const spoken = timeText(estimate, { form: 'line' }, $t).spoken;
+    measurementAnnouncement.set(
       measured < progress.items.length
-        ? `${measured} of ${progress.items.length} measured.`
-        : 'Measured.';
-    measurementAnnouncement.set(`${lead} ${timeText(estimate, { form: 'line' }).spoken}.`);
+        ? $t('estimate.improve.announcePartial', {
+            measured,
+            total: progress.items.length,
+            spoken,
+          })
+        : $t('estimate.improve.announceMeasured', { spoken }),
+    );
   }
   async function restoreFocus(): Promise<void> {
     const parent = container?.parentElement;
@@ -147,8 +174,8 @@
         await cancelImproveEstimate();
       } catch {
         stopRequested = false;
-        failure = 'The engine stopped. Try again.';
-        measurementAnnouncement.set('Could not measure.');
+        failure = $t('estimate.improve.failEngineStopped');
+        measurementAnnouncement.set($t('estimate.improve.couldNotMeasure'));
       }
       return;
     }
@@ -157,11 +184,18 @@
     measurementOutcome.set(null);
     submittedEstimate = estimate;
     measurement.set({ scope: key, id: '', pending: true });
-    measurementAnnouncement.set(
-      !offer
-        ? 'Measuring models.'
-        : `Measuring ${scope.kind === 'trials' ? scope.model_ids.length : offer.models} ${(scope.kind === 'trials' ? scope.model_ids.length : offer.models) === 1 ? 'model' : 'models'}, ${timeText(offer.seconds, { form: 'line' }).spoken.replace(/, from your jobs$/, '')}.`,
-    );
+    if (!offer) {
+      measurementAnnouncement.set($t('estimate.improve.announceStartingGeneric'));
+    } else {
+      const count = scope.kind === 'trials' ? scope.model_ids.length : offer.models;
+      const probeTime = timeText(offer.seconds, { form: 'line' }, $t);
+      measurementAnnouncement.set(
+        $t('estimate.improve.announceStarting', {
+          count,
+          time: probeTime.plainSpoken ?? probeTime.spoken,
+        }),
+      );
+    }
     try {
       const id = await improveEstimate(scope);
       measurement.set({ scope: key, id, pending: false });
@@ -169,19 +203,23 @@
       measurement.set(null);
       const code =
         typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
-      failure = blockReason(code) || 'The engine stopped. Try again.';
-      measurementAnnouncement.set('Could not measure.');
+      failure = blockReason(code, $t) || $t('estimate.improve.failEngineStopped');
+      measurementAnnouncement.set($t('estimate.improve.couldNotMeasure'));
     }
   }
 </script>
 
 <span class="improve" bind:this={container} tabindex="-1">
   {#if ours && progress?.state === 'running'}
-    <span class="progress-text"
-      >{progress.total === 1
-        ? `Measuring ${modelName(progress.current_model_id)}…`
-        : `Measuring… ${Math.min(progress.done + 1, progress.total)} of ${progress.total} · ${modelName(progress.current_model_id)}`}</span
-    >
+    <span class="progress-text">
+      {progress.total === 1
+        ? $t('estimate.improve.measuringOne', { model: modelName(progress.current_model_id) })
+        : $t('estimate.improve.measuringOf', {
+            current: Math.min(progress.done + 1, progress.total),
+            total: progress.total,
+            model: modelName(progress.current_model_id),
+          })}
+    </span>
   {/if}
   {#if canMeasure(estimate, scope, $measurementOutcome, key) || ours || failure}
     <button
@@ -191,22 +229,24 @@
       aria-disabled={Boolean(!ours && (reason || other))}
       {title}
       on:click={() => void press()}
-      >{ours
-        ? 'Stop'
-        : other
-          ? 'Measuring…'
-          : failure
-            ? 'Try again'
-            : estimate
-              ? 'Improve estimate'
-              : 'Measure it'}</button
     >
+      {ours
+        ? $t('common.stop')
+        : other
+          ? $t('estimate.improve.measuringEllipsis')
+          : failure
+            ? $t('common.tryAgain')
+            : estimate
+              ? $t('estimate.improve.button')
+              : $t('estimate.improve.measureIt')}
+    </button>
   {/if}
-  {#if failure}<span class="failure" title={failure}>Could not measure.</span>{/if}
-  {#if ours && running}<span class="bar" aria-hidden="true"
-      ><span style={`width: ${Math.max(0, Math.min(100, (progress?.fraction ?? 0) * 100))}%`}
-      ></span></span
-    >{/if}
+  {#if failure}<span class="failure" title={failure}>
+      {$t('estimate.improve.couldNotMeasure')}
+    </span>{/if}
+  {#if ours && running}<span class="bar" aria-hidden="true">
+      <span style={`width: ${Math.max(0, Math.min(100, (progress?.fraction ?? 0) * 100))}%`}></span>
+    </span>{/if}
 </span>
 
 <style>
@@ -222,6 +262,7 @@
   :global(.foot-cost) .progress-text {
     flex: 1 1 0;
     min-width: 0;
+    text-align: right;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

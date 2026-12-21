@@ -1,5 +1,6 @@
 <script lang="ts">
   import { themeColor } from './lib/themeColor';
+  import { activeLocale, formatNumber, t } from './lib/i18n';
   import { onDestroy, tick } from 'svelte';
   import {
     boundedPreviewSize,
@@ -21,18 +22,23 @@
   let height = 1;
   let completed = 0;
   let total = 0;
-  let sceneName = '';
+  let sceneId = '';
   let device = '';
   let modelName = '';
   let modelScale = 4;
   let lastTilePaintAt = 0;
   let pendingTileCount = 0;
   let active: ReturnType<typeof tilePercentages> = null;
-  const names: Record<string, string> = {
-    's1-classroom': 'Compute',
-    's2-gallery': 'Tiled processing',
-    's3-gallery-encode': 'Image export',
+  $: fmtInt = (value: number) => {
+    void $activeLocale;
+    return formatNumber(value, { useGrouping: false });
   };
+  function sceneLabel(id: string, tr: typeof $t): string {
+    if (id === 's1-classroom') return tr('benchmark.studio.scene.compute');
+    if (id === 's2-gallery') return tr('benchmark.studio.scene.tiled');
+    if (id === 's3-gallery-encode') return tr('benchmark.studio.scene.export');
+    return id;
+  }
   $: current = renders[renders.length - 1];
   $: if (tileMessage) queue(tileMessage);
   onDestroy(() => {
@@ -54,7 +60,7 @@
     }
     const tile = tileFromData(data);
     if (tile.image_width <= 0 || tile.image_height <= 0 || data.phase === 'reset') return;
-    sceneName = names[String(data.scene_id)] ?? String(data.scene_id);
+    sceneId = String(data.scene_id);
     device = String(data.device).toUpperCase();
     if (typeof data.model_name === 'string' && data.model_name) modelName = data.model_name;
     const tileScale = Number(data.scale ?? 0);
@@ -160,7 +166,7 @@
   }
 </script>
 
-<section class="render-studio" aria-label="Benchmark render tiles">
+<section class="render-studio" aria-label={$t('benchmark.studio.sectionAria')}>
   <div
     class="render-stage"
     style={`--render-ratio:${visible ? width / height : current ? current.output_width / current.output_height : 1.5}`}
@@ -168,36 +174,45 @@
     <canvas
       bind:this={canvas}
       class:hidden={!running || !visible}
-      aria-label="Benchmark tiles as they are made"
-      title="Warm-up tiles as the model makes them. They are not part of the score."
+      aria-label={$t('benchmark.studio.canvasAria')}
+      title={$t('benchmark.studio.canvasTitle')}
     ></canvas>
     {#if running && visible && active}
       <div
         class="active-tile"
         role="img"
         style={`left:${active.x}%;top:${active.y}%;width:${active.width}%;height:${active.height}%`}
-        aria-label="Tile currently being rendered"
+        aria-label={$t('benchmark.studio.activeTileAria')}
       ></div>
     {/if}
     {#if !running && current}<img
         src={current.output_data_url}
         alt={current.model_name
-          ? `Completed ${current.model_name} benchmark render`
-          : 'Completed benchmark render'}
+          ? $t('benchmark.studio.completedAltWithModel', { model: current.model_name })
+          : $t('benchmark.studio.completedAlt')}
       />
     {:else if !running || !visible}<div class="waiting">
         <span class:working={running}></span>{running
-          ? 'Preparing model tiles…'
-          : 'Run the benchmark to see the model render.'}
+          ? $t('benchmark.studio.preparing')
+          : $t('benchmark.studio.waiting')}
       </div>{/if}
   </div>
   <div class="render-details">
-    <span
-      >{modelName || current?.model_name || 'Preset model'}{device && running
+    <span>
+      {modelName || current?.model_name || $t('benchmark.studio.presetModel')}{device && running
         ? ` · ${device}`
-        : ''}</span
-    >
-    <span>{running && visible ? `${sceneName} · ${completed} / ${total} tiles` : ''}</span>
+        : ''}
+    </span>
+    <span>
+      {running && visible
+        ? $t('benchmark.studio.tileProgress', {
+            scene: sceneLabel(sceneId, $t),
+            completed: fmtInt(completed),
+            total: fmtInt(total),
+            count: total,
+          })
+        : ''}
+    </span>
   </div>
 </section>
 

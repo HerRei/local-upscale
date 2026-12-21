@@ -2102,3 +2102,442 @@ def test_system_route_keeps_multiple_audio_tracks(tmp_path, bridge, runtime):
                 peaks.append(float(freqs[int(np.argmax(np.abs(np.fft.rfft(signal))))]))
         assert peaks[0] == pytest.approx(800.0, abs=25.0)
         assert peaks[1] == pytest.approx(300.0, abs=25.0)
+
+
+def _ffprobe_json(path: Path) -> dict:
+    import json
+
+    binary = shutil.which("ffprobe")
+    if binary is None:
+        pytest.skip("needs ffprobe to inspect exported stream metadata")
+    raw = subprocess.check_output(
+        [
+            binary,
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+            str(path),
+        ],
+        text=True,
+    )
+    return json.loads(raw)
+
+
+def _ffprobe_stream(path: Path, codec_type: str) -> dict:
+    info = _ffprobe_json(path)
+    for stream in info["streams"]:
+        if stream.get("codec_type") == codec_type:
+            return stream
+    raise AssertionError(f"Missing {codec_type} stream in {path}: {info}")
+
+
+def test_system_hevc_preserves_sd_bt601_and_hd_bt709_colour_tags(tmp_path, bridge):
+    """NTSC-tagged, PAL-tagged, and untagged SD sources exported through macOS system
+    HEVC keep BT.601 matrix and SMPTE-C/EBU primaries with a valid transfer tag, while
+    HD/BT.709 sources keep BT.709 tags. A partial-unknown transfer (gamma28) still keeps
+    the primaries and matrix tags that AVFoundation knows instead of dropping all three."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    sources: list[tuple[str, list[str], set[str], set[str], set[str] | None]] = [
+        (
+            "ntsc",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "smpte170m",
+                "-color_trc",
+                "smpte170m",
+                "-colorspace",
+                "smpte170m",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"smpte170m"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "pal_bt601",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt470bg",
+                "-color_trc",
+                "smpte170m",
+                "-colorspace",
+                "bt470bg",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"bt470bg"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "pal_gamma28",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt470bg",
+                "-color_trc",
+                "gamma28",
+                "-colorspace",
+                "bt470bg",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"bt470bg"},
+            None,
+        ),
+        (
+            "sd_untagged",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"smpte170m", "bt470bg"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "hd_bt709",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=1280x720:rate=24:duration=0.25",
+                "-vf",
+                "scale=out_color_matrix=bt709:out_range=tv",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "bt709",
+                "-color_range",
+                "tv",
+            ],
+            {"bt709"},
+            {"bt709"},
+            {"bt709"},
+        ),
+    ]
+
+    for label, ff_args, expected_matrix, expected_primaries, expected_transfer in sources:
+        src = tmp_path / f"{label}.mkv"
+        ffmpeg(*ff_args, src)
+        dst = tmp_path / f"{label}_hevc.mp4"
+        run_video_job(
+            VideoJobConfig(
+                str(src),
+                "test",
+                str(dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                512,
+                0,
+                False,
+                container="mp4",
+                video_codec="hevc",
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        video = _ffprobe_stream(dst, "video")
+        assert video.get("color_space") in expected_matrix, f"{label}: {video}"
+        assert video.get("color_primaries") in expected_primaries, f"{label}: {video}"
+        if expected_transfer is not None:
+            assert video.get("color_transfer") in expected_transfer, f"{label}: {video}"
+            assert video.get("color_transfer") not in (None, "", "unknown"), f"{label}: {video}"
+        assert video.get("color_range") == "tv", f"{label}: {video}"
+
+    # Also check 8-bit H.264 (streamed), 8-bit HEVC section (FFV1 master -> transcode_output),
+    # and ProRes 422 MOV on NTSC SD.
+    ntsc_src = tmp_path / "ntsc.mkv"
+    extra_routes: list[tuple[str, str, str, dict]] = [
+        ("ntsc_h264", "h264", "mp4", {}),
+        ("ntsc_hevc_section", "hevc", "mp4", {"start_frame": 0, "end_frame": 4}),
+    ]
+    if bridge.system.can_encode("prores", 320, 240, fps=24.0):
+        extra_routes.append(("ntsc_prores", "prores", "mov", {}))
+    for label, codec, container, extra in extra_routes:
+        dst = tmp_path / f"{label}.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(ntsc_src),
+                "test",
+                str(dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                512,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+                **extra,
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        video = _ffprobe_stream(dst, "video")
+        assert video.get("color_space") in {"smpte170m", "bt470bg"}, f"{label}: {video}"
+        assert video.get("color_primaries") == "smpte170m", f"{label}: {video}"
+        assert video.get("color_transfer") in {"smpte170m", "bt709"}, f"{label}: {video}"
+        if codec != "prores":
+            assert video.get("color_range") == "tv", f"{label}: {video}"
+
+
+def test_system_export_handles_hires_88200_and_96000_audio(tmp_path, bridge):
+    """88.2 kHz and 96 kHz sources export through macOS ProRes HQ MOV and 10-bit HEVC
+    as 48 kHz AAC matching the 48 kHz control's duration, while rates <= 48 kHz stay
+    unchanged. The helper itself also resamples a >48 kHz WAV passed directly."""
+    import threading
+    import wave
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    clips: dict[int, Path] = {}
+    for rate in (48000, 88200, 96000, 44100):
+        src = tmp_path / f"pcm_{rate}.mov"
+        ffmpeg(
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=96x64:r=24:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate={rate}:duration=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "pcm_s24le",
+            src,
+        )
+        clips[rate] = src
+
+    routes: list[tuple[str, str, int]] = [("hevc", "mp4", 10)]
+    if bridge.system.can_encode("prores_hq", 96, 64, fps=24.0):
+        routes.append(("prores_hq", "mov", 10))
+
+    for codec, container, bit_depth in routes:
+        control_dst = tmp_path / f"out_{codec}_48000.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(clips[48000]),
+                "test",
+                str(control_dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                video_bit_depth=bit_depth,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        control_audio = _ffprobe_stream(control_dst, "audio")
+        assert control_audio["codec_name"] == "aac"
+        assert int(control_audio["sample_rate"]) == 48000
+        control_duration = float(control_audio["duration"])
+
+        for rate in (88200, 96000):
+            dst = tmp_path / f"out_{codec}_{rate}.{container}"
+            run_video_job(
+                VideoJobConfig(
+                    str(clips[rate]),
+                    "test",
+                    str(dst),
+                    SimpleNamespace(scale=1),
+                    "cpu",
+                    "fp32",
+                    64,
+                    0,
+                    False,
+                    container=container,
+                    video_codec=codec,
+                    video_bit_depth=bit_depth,
+                    external_ffmpeg=bridge,
+                    temporary_directory=str(tmp_path),
+                ),
+                IdentityEngine(),
+                threading.Event(),
+            )
+            audio = _ffprobe_stream(dst, "audio")
+            assert audio["codec_name"] == "aac", f"{codec} {rate}: {audio}"
+            assert int(audio["sample_rate"]) == 48000, f"{codec} {rate}: {audio}"
+            assert float(audio["duration"]) == pytest.approx(control_duration, abs=0.05), (
+                f"{codec} {rate}: got {audio['duration']} vs control {control_duration}"
+            )
+
+        # Confirm <=48 kHz (44.1 kHz) stays unchanged through the same AAC route.
+        dst_441 = tmp_path / f"out_{codec}_44100.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(clips[44100]),
+                "test",
+                str(dst_441),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                video_bit_depth=bit_depth,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        audio_441 = _ffprobe_stream(dst_441, "audio")
+        assert audio_441["codec_name"] == "aac"
+        assert int(audio_441["sample_rate"]) == 44100
+
+    # Direct WAV extraction clamps >48 kHz to 48 kHz and leaves <=48 kHz unchanged.
+    for rate, expected_rate in ((96000, 48000), (88200, 48000), (48000, 48000), (44100, 44100)):
+        wav = SystemCodecs._master_audio(clips[rate], tmp_path / f"wav_{rate}.wav", None)
+        assert wav is not None
+        with wave.open(str(wav), "rb") as reader:
+            assert reader.getframerate() == expected_rate
+
+    # Even if a raw 96 kHz WAV is fed directly to localsr-media encode, AudioFeeder resamples it.
+    raw_96k_wav = tmp_path / "raw_96k.wav"
+    ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=96000:duration=0.5", raw_96k_wav)
+    direct_out = tmp_path / "direct_96k.mp4"
+    frames = list(decode_timed_frames(str(clips[96000])))[:12]
+    bridge.system.encode_frames(
+        iter(frames),
+        direct_out,
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+        fps=24.0,
+        audio=raw_96k_wav,
+    )
+    direct_audio = _ffprobe_stream(direct_out, "audio")
+    assert direct_audio["codec_name"] == "aac"
+    assert int(direct_audio["sample_rate"]) == 48000
+
+
+def test_system_audio_validation_fails_before_inference(tmp_path, bridge, monkeypatch):
+    """If the system AAC encoder rejects the soundtrack, the job fails before inference
+    processes a single frame instead of after all frames are upscaled."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    src = tmp_path / "pcm_96k.mov"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=24:d=0.25",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=96000:duration=0.25",
+        "-c:v",
+        "ffv1",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "pcm_s24le",
+        src,
+    )
+    assert bridge.system.can_encode_audio(96000, 1) is True
+    assert bridge.system.can_encode_audio(88200, 2) is True
+
+    calls = 0
+
+    class CountingEngine(IdentityEngine):
+        def process_frame(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return super().process_frame(*args, **kwargs)
+
+    monkeypatch.setattr(SystemCodecs, "can_encode_audio", lambda self, rate, channels=2: False)
+    with pytest.raises(ValueError, match="cannot encode the video's 96000 Hz audio as AAC"):
+        run_video_job(
+            VideoJobConfig(
+                str(src),
+                "test",
+                str(tmp_path / "should_not_exist.mp4"),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container="mp4",
+                video_codec="hevc",
+                video_bit_depth=10,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            CountingEngine(),
+            threading.Event(),
+        )
+    assert calls == 0

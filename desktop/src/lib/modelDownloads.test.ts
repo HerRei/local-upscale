@@ -1,7 +1,9 @@
 import { get } from 'svelte/store';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { demoSnapshot } from './demo';
+import { downloadFailureText } from './downloadProgress';
+import { resetLocaleForTests, setLocalePreference, translate } from './i18n';
 import { createModelDownloads, visibleDownloadFailures } from './modelDownloads';
 import type { AppSnapshot, ModelDownloadStatus, WorkerEnvelope } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
@@ -43,7 +45,7 @@ function fixture() {
   };
   const terms: Record<string, boolean> = {};
   const refresh = vi.fn(async () => {});
-  const showModal = vi.fn();
+  const reportError = vi.fn();
   const clearStartAfterDownload = vi.fn();
   const controller = createModelDownloads({
     getSnapshot: () => snapshot,
@@ -55,7 +57,7 @@ function fixture() {
     setPreparation: (patch) => (preparation = { ...preparation, ...patch }),
     clearStartAfterDownload,
     refresh,
-    showModal,
+    reportError,
     attempt: async (_title, run) => {
       await run();
     },
@@ -68,7 +70,7 @@ function fixture() {
     active = snapshot.runtime.downloads ?? [];
     controller.downloadRun.observe(active, 1);
   }
-  return { controller, first, second, worker, terms, showModal, clearStartAfterDownload };
+  return { controller, first, second, worker, terms, reportError, clearStartAfterDownload };
 }
 
 beforeEach(() => {
@@ -76,6 +78,8 @@ beforeEach(() => {
   vi.mocked(api.downloadModel).mockResolvedValue(undefined);
   vi.mocked(api.cancelDownload).mockResolvedValue(undefined);
 });
+
+afterEach(resetLocaleForTests);
 
 describe('model downloads controller', () => {
   it('starts different models concurrently and joins duplicate requests', async () => {
@@ -177,15 +181,14 @@ describe('model downloads controller', () => {
   });
 
   it('requires terms for a Library download and remembers the terms Start sent per model', async () => {
-    const { controller, first, second, terms, showModal } = fixture();
+    const { controller, first, second, terms, reportError } = fixture();
     first.terms_acceptance_required = true;
 
     await controller.runDownload(first);
     expect(api.downloadModel).not.toHaveBeenCalled();
-    expect(showModal).toHaveBeenCalledWith(
-      'Review the model terms',
-      'Confirm the model-specific license before downloading.',
-    );
+    expect(reportError).toHaveBeenCalledWith('Review the model terms', '', {
+      message: 'Confirm the model-specific license before downloading.',
+    });
 
     terms.first = true;
     await expect(controller.downloadModels([first, second], 'Start')).resolves.toBe(true);
@@ -291,5 +294,34 @@ describe('model downloads controller', () => {
         neededModelIds: new Set(),
       }).map((entry) => entry.modelId),
     ).toEqual(['m2']);
+  });
+
+  it('maps host connection failures to offline and shows interrupted copy in English and German', () => {
+    const { controller, first, worker } = fixture();
+    const hostEvent = {
+      error_message:
+        'First Model: download did not complete after connection retries: network error: error sending request',
+      reason: 'connection',
+      downloaded_bytes: 400_000_000,
+      total_bytes: 1_000_000_000,
+    };
+
+    worker('download-failed', first.model_id, hostEvent);
+    const failure = get(controller.downloadFailures).first;
+    expect(failure.reason).toBe('offline');
+
+    const enStatus = downloadFailureText(failure, true);
+    expect(enStatus.title).toBe(translate('download.failure.interruptedTitle'));
+    expect(enStatus.detail).toContain('kept');
+    expect(enStatus.detail).not.toMatch(/download did not complete/i);
+
+    setLocalePreference('de');
+    const deStatus = downloadFailureText(failure, true);
+    const deLibrary = downloadFailureText(failure, false);
+    expect(deStatus.title).toBe(translate('download.failure.interruptedTitle'));
+    expect(deStatus.detail).toContain('erhalten');
+    expect(deStatus.detail).not.toMatch(/download did not complete/i);
+    expect(deLibrary.title).toBe(translate('download.failure.interruptedTitle'));
+    expect(deLibrary.detail).toContain('behalten');
   });
 });

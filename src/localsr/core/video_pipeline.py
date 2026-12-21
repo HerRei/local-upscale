@@ -573,6 +573,12 @@ def _run_video_job(
         if interpolation is not None and not before_upscale
         else total_frames
     )
+    rate_unchanged = config.fps_override is None
+    raw_audio_source = (
+        config.audio_path
+        if isinstance(config.video_path, ImageSequence)
+        else (config.audio_path or config.video_path)
+    )
     validate_export(
         config.external_ffmpeg,
         config.video_codec,
@@ -581,6 +587,13 @@ def _run_video_job(
         size=(output_width, output_height),
         fps=float(export_fps),
         video_bit_depth=config.video_bit_depth,
+        audio_source=(
+            raw_audio_source
+            if rate_unchanged
+            and not config.slow_motion
+            and isinstance(raw_audio_source, (str, Path))
+            else None
+        ),
     )
     export_hdr_format = (
         sdr_to_hdr.hdr_format
@@ -589,7 +602,6 @@ def _run_video_job(
         if preserve_hdr
         else ""
     )
-    rate_unchanged = config.fps_override is None
     whole_clip = config.start_frame is None and config.end_frame is None and rate_unchanged
     needs_master = config.video_codec in (
         EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS
@@ -615,11 +627,6 @@ def _run_video_job(
         master=needs_master,
     )
 
-    raw_audio_source = (
-        config.audio_path
-        if isinstance(config.video_path, ImageSequence)
-        else (config.audio_path or config.video_path)
-    )
     with cleaned_audio_source(
         raw_audio_source,
         enabled=bool(config.audio_denoise and rate_unchanged and probe.has_audio),
@@ -1275,17 +1282,16 @@ def _run_video_frames(
                     precision_str,
                     _SafeModelInfo(stage.model_info, active_config.safe_memory),
                 )
-        if active_ctx.skip_primary_sr:
-            return
-        # Load the model once and reuse it for every frame.
-        engine.load_model(
-            active_config.model_path,
-            active_config.device_str,
-            precision_str,
-            # safe_memory is enforced at the engine level via model_info.
-            _SafeModelInfo(active_ctx.model_info, active_config.safe_memory),
-        )
-        # If face-aware mode is enabled, also pre-load the face model.
+        if not active_ctx.skip_primary_sr:
+            # Load the model once and reuse it for every frame.
+            engine.load_model(
+                active_config.model_path,
+                active_config.device_str,
+                precision_str,
+                # safe_memory is enforced at the engine level via model_info.
+                _SafeModelInfo(active_ctx.model_info, active_config.safe_memory),
+            )
+        # Pre-load the Faces model independently of primary SR on SDR video.
         if active_config.faces is not None and not preserve_hdr:
             engine.load_model(
                 active_config.faces.model_path,
@@ -1293,6 +1299,7 @@ def _run_video_frames(
                 precision_str,
                 _SafeModelInfo(active_config.faces.model_info, active_config.safe_memory),
             )
+        # If face-aware mode is enabled, also pre-load the companion face model.
         if active_ctx.use_face_aware:
             engine.load_model(
                 active_config.face_model_path,
@@ -1360,6 +1367,7 @@ def _run_video_frames(
                 hdr_mode=config.hdr_mode,
                 deinterlace=deinterlace,
                 high_depth=ctx.high_depth_sdr,
+                note_callback=getattr(engine, "add_note", None),
             ),
             ctx,
             stages=stages,

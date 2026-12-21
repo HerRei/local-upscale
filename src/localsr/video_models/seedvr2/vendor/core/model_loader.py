@@ -194,12 +194,18 @@ def _load_gguf_state(checkpoint_path: str, device: torch.device, debug: Optional
     # Suppress expected warnings: GGUF tensors are read-only numpy arrays that trigger warnings when converted
     suppress_tensor_warnings()
     
+    fast_load = os.environ.get("LOCALSR_SEEDVR2_FAST_LOAD", "0").strip() != "0"
     for i, (sd_key, tensor) in enumerate(tensors):
         tensor_name = tensor.name
-        
+
         # Create tensor directly on target device to avoid CPU->GPU copy overhead
-        # For meta-initialized models, this directly materializes to the target device
-        torch_tensor = torch.from_numpy(tensor.data).to(device, non_blocking=False)
+        # For meta-initialized models, this directly materializes to the target device.
+        # When targeting CPU, torch.from_numpy(tensor.data) already aliases the mmap'd GGUF page.
+        raw_tensor = torch.from_numpy(tensor.data)
+        if fast_load and device.type == "cpu":
+            torch_tensor = raw_tensor
+        else:
+            torch_tensor = raw_tensor.to(device, non_blocking=(fast_load and device.type == "cuda"))
             
         # Get original shape from metadata or infer from tensor shape
         shape = _get_tensor_logical_shape(reader, tensor_name)

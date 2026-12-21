@@ -819,3 +819,200 @@ def test_windows_smoke_settings_uninstall_checks_hklm_key_and_pending_renames(
     )
     with pytest.raises(RuntimeError, match="PendingFileRenameOperations"):
         smoke.smoke_windows(artifact, report, {}, 240)
+
+
+def test_macos_app_smoke_rejects_disabled_updater_wrong_engine_version_or_external_worker(
+    tmp_path: Path,
+) -> None:
+    from release_targets import expected_update_identity, target
+
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    app = tmp_path / "LocalSR.app"
+    worker = app / "Contents" / "Resources" / "engine" / "localsr-worker"
+    worker.parent.mkdir(parents=True)
+    worker.write_bytes(b"worker")
+
+    valid_update = expected_update_identity(target("macos-arm64-mps"), commit)
+    valid_payload: dict[str, object] = {
+        "app": "LocalSR",
+        "version": "0.8.0-beta",
+        "passed": True,
+        "worker": "ready",
+        "worker_path": str(worker),
+        "update": valid_update,
+    }
+    report = tmp_path / "host-smoke.json"
+    report.write_text(json.dumps(valid_payload), encoding="utf-8")
+
+    verified = smoke.verify_app_smoke_report(
+        report,
+        app=app,
+        expected_version="0.8.0-beta",
+        target_id="macos-arm64-mps",
+        commit=commit,
+    )
+    assert verified["version"] == "0.8.0-beta"
+    assert json.loads(report.read_text(encoding="utf-8"))["commit"] == commit
+    assert (
+        smoke.main(
+            [
+                "--verify-report",
+                str(report),
+                "--app",
+                str(app),
+                "--expected-version",
+                "0.8.0-beta",
+                "--update-target",
+                "macos-arm64-mps",
+                "--commit",
+                commit,
+            ]
+        )
+        == 0
+    )
+
+    external_engine = (
+        tmp_path
+        / "Library"
+        / "Application Support"
+        / "LocalSR"
+        / "next"
+        / "engines"
+        / "macos-arm64-mps-old"
+        / "localsr-worker"
+    )
+    external_engine.parent.mkdir(parents=True)
+    external_engine.write_bytes(b"old-installed-worker")
+    other_bundle_worker = (
+        tmp_path / "Other.app" / "Contents" / "Resources" / "engine" / "localsr-worker"
+    )
+    other_bundle_worker.parent.mkdir(parents=True)
+    other_bundle_worker.write_bytes(b"other-worker")
+
+    bad_cases: list[tuple[str, dict[str, object], str]] = [
+        ("passed-false", valid_payload | {"passed": False}, "smoke failed"),
+        ("worker-not-ready", valid_payload | {"worker": "failed"}, "smoke failed"),
+        (
+            "disabled-updater",
+            valid_payload | {"update": valid_update | {"enabled": False}},
+            "update identity",
+        ),
+        (
+            "wrong-engine-id",
+            valid_payload | {"update": valid_update | {"engine_id": "macos-arm64-mps-" + "0" * 64}},
+            "update identity",
+        ),
+        (
+            "wrong-target",
+            valid_payload | {"update": valid_update | {"target": "darwin-aarch64-cpu-native"}},
+            "update identity",
+        ),
+        (
+            "wrong-backend",
+            valid_payload | {"update": valid_update | {"backend": "cpu"}},
+            "update identity",
+        ),
+        (
+            "wrong-kind",
+            valid_payload | {"update": valid_update | {"kind": "portable"}},
+            "update identity",
+        ),
+        ("wrong-version", valid_payload | {"version": "0.7.4-beta"}, "version"),
+        ("missing-version", {k: v for k, v in valid_payload.items() if k != "version"}, "version"),
+        (
+            "external-installed-worker",
+            valid_payload | {"worker_path": str(external_engine)},
+            "outside the tested bundle",
+        ),
+        (
+            "other-bundle-worker",
+            valid_payload | {"worker_path": str(other_bundle_worker)},
+            "outside the tested bundle",
+        ),
+        (
+            "missing-worker-path",
+            {k: v for k, v in valid_payload.items() if k != "worker_path"},
+            "worker_path",
+        ),
+    ]
+    for label, broken, pattern in bad_cases:
+        with pytest.raises(RuntimeError, match=pattern):
+            smoke.validate_macos_app_smoke(
+                broken,
+                app=app,
+                expected_version="0.8.0-beta",
+                target_id="macos-arm64-mps",
+                commit=commit,
+            )
+        bad_report = tmp_path / f"{label}.json"
+        bad_report.write_text(json.dumps(broken), encoding="utf-8")
+        with pytest.raises(RuntimeError, match=pattern):
+            smoke.verify_app_smoke_report(
+                bad_report,
+                app=app,
+                expected_version="0.8.0-beta",
+                target_id="macos-arm64-mps",
+                commit=commit,
+            )
+
+
+def test_macos_smoke_scopes_temporary_home_only_to_host_invocation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    artifact = tmp_path / "LocalSR.dmg"
+    artifact.write_bytes(b"dmg")
+    mount = tmp_path / "mounted"
+    app = mount / "LocalSR.app"
+    executable = app / "Contents" / "MacOS" / "localsr-next"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"host")
+    with (app / "Contents" / "Info.plist").open("wb") as handle:
+        plistlib.dump({"CFBundleExecutable": "localsr-next"}, handle)
+
+    original_home = "/Users/original-release-home"
+    caller_env = {"HOME": original_home}
+    seen_homes: list[str | None] = []
+
+    monkeypatch.setattr(smoke, "mount_dmg", lambda *_args: (mount, "/dev/test"))
+    monkeypatch.setattr(smoke, "detach_dmg", lambda *_args: None)
+
+    def fake_run(command, *, env, **_kwargs):
+        seen_homes.append(env.get("HOME"))
+        assert env.get("HOME") != original_home
+        assert env.get("HOME") and Path(env["HOME"]).is_dir()
+        return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    smoke.smoke_macos(artifact, tmp_path / "report.json", caller_env, 240)
+
+    assert len(seen_homes) == 1
+    assert caller_env["HOME"] == original_home
+    assert not Path(seen_homes[0]).exists()
+
+
+def test_macos_release_script_runs_preflight_isolated_host_smoke_and_dmg_arch_check() -> None:
+    script = (ROOT / "scripts" / "release_macos_beta.sh").read_text(encoding="utf-8")
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    build_pos = code.index("scripts/build_tauri_preview.py")
+    for check_cmd in (
+        "scripts/check_release_version.py",
+        "scripts/check_beta_readiness.py --require-beta-ready",
+        "scripts/check_desktop_architecture.py",
+        "scripts/export_desktop_catalog.py --check",
+        "scripts/export_desktop_steps.py --check",
+        "scripts/fetch_extra_sources.py --platform macos-arm64 --verify-only",
+    ):
+        assert check_cmd in code, f"missing preflight check: {check_cmd}"
+        assert code.index(check_cmd) < build_pos, f"{check_cmd} must run before building"
+
+    assert "export HOME=" not in code
+    assert 'HOME="$HOST_SMOKE_HOME"' in code
+    assert "scripts/smoke_tauri_installer.py --verify-report" in code
+    assert "--update-target macos-arm64-mps" in code
+
+    dmg_pos = code.index("scripts/make_macos_dmg.py")
+    arch_check = (
+        'scripts/verify_tauri_release_package.py "$DMG" --platform macos --architecture arm64'
+    )
+    assert arch_check in code
+    assert code.index(arch_check) > dmg_pos

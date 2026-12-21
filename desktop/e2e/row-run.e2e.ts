@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp } from './app';
 import { emit, hostCalls, refuse } from './fake-host';
-import { ready, video } from './fixtures';
+import { editBatch, ready, video } from './fixtures';
 
 // A running picture is marked in the Inputs list: a progress line inside its row (the row keeps
 // its height), the text "Running · 38%", and a lighter background.
@@ -48,8 +48,41 @@ test('a running row keeps its height and carries a line as wide as the row, fill
   await look(page, 'selected-running-first-other');
 });
 
-for (const scale of [100, 125] as const) {
-  test(`the running row progress line sits below the status text at ${scale}% scale`, async ({
+async function expectQueueStatesUnclippedAndClear(
+  row: ReturnType<Page['locator']>,
+  bar: ReturnType<Page['locator']>,
+) {
+  const states = row.locator('.queue-state');
+  const count = await states.count();
+  expect(count).toBeGreaterThan(0);
+  for (let i = 0; i < count; i += 1) {
+    const metrics = await states.nth(i).evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const textRect = range.getBoundingClientRect();
+      const boxRect = el.getBoundingClientRect();
+      return {
+        text: el.textContent?.trim(),
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        textTop: textRect.top,
+        boxTop: boxRect.top,
+        textBottom: textRect.bottom,
+        boxBottom: boxRect.bottom,
+      };
+    });
+    expect(metrics.scrollHeight, JSON.stringify(metrics)).toBeLessThanOrEqual(metrics.clientHeight);
+    expect(metrics.textBottom, JSON.stringify(metrics)).toBeLessThanOrEqual(
+      metrics.boxBottom + 0.5,
+    );
+  }
+  const lastStateBox = (await states.last().boundingBox())!;
+  const barBox = (await bar.boundingBox())!;
+  expect(lastStateBox.y + lastStateBox.height).toBeLessThanOrEqual(barBox.y - 2);
+}
+
+for (const scale of [100, 125, 150] as const) {
+  test(`the running row progress line sits below the status text and does not clip descenders at ${scale}% scale`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1380, height: 860 });
@@ -61,9 +94,56 @@ for (const scale of [100, 125] as const) {
     const state = running.locator('.queue-state');
     const bar = running.getByRole('progressbar', { name: 'Progress of Alpine lake 2.jpg' });
     await expect(state).toHaveText('Running · 38%');
-    const stateBox = (await state.boundingBox())!;
-    const barBox = (await bar.boundingBox())!;
-    expect(stateBox.y + stateBox.height).toBeLessThanOrEqual(barBox.y - 2);
+    await expectQueueStatesUnclippedAndClear(running, bar);
+  });
+}
+
+for (const scale of [100, 150] as const) {
+  test(`running HDR video and multi-job rows keep status descenders unclipped and clear of the progress line at ${scale}% scale`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await openApp(page, {
+      ...video,
+      videoHdrFormat: 'HLG',
+      runningVideo: true,
+      settings: {
+        ...video.settings,
+        interface_scale: scale,
+        ...(scale === 150 ? { interface_font: 'legible' as const } : {}),
+      },
+    });
+    const videoRow = rows(page).first();
+    await expect(videoRow.locator('.queue-state')).toHaveText(['HLG HDR', 'Running']);
+    const videoBar = videoRow.getByRole('progressbar', { name: 'Progress of Alpine lake.mp4' });
+    await expectQueueStatesUnclippedAndClear(videoRow, videoBar);
+
+    // Multi-job (.several) running row keeps every status line unclipped and clear of the bar.
+    await openApp(page, {
+      ...editBatch,
+      running: true,
+      jobPhotos: 1,
+      rows: { 1: { status: 'running', progress: 40 } },
+      jobKind: 'upscale',
+      jobModelName: 'RealPLKSR Photo',
+      settings: {
+        ...editBatch.settings,
+        interface_scale: scale,
+        ...(scale === 150 ? { interface_font: 'legible' as const } : {}),
+      },
+    });
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+    await page.getByLabel('What to change', { exact: true }).fill('Make the sky warmer');
+    await page.locator('.status-bar').getByRole('button', { name: 'Add this one' }).click();
+    const photoRow = rows(page).first();
+    await expect(photoRow).toHaveClass(/several/);
+    await expect(photoRow.locator('.queue-state')).toHaveText([
+      'Running · 40%',
+      'Waiting · 1 of 1 · Edit "Make the sky warmer"',
+    ]);
+    const photoBar = photoRow.getByRole('progressbar', { name: 'Progress of Alpine lake 1.jpg' });
+    await expectQueueStatesUnclippedAndClear(photoRow, photoBar);
   });
 }
 
@@ -137,8 +217,8 @@ test.describe('removing while a queue runs', () => {
     await expect(running).toHaveAttribute('aria-disabled', 'true');
     await expect(running).toHaveAttribute('title', sentence);
     await running.click({ force: true });
-    await expect(page.getByRole('dialog')).toContainText(sentence);
-    await page.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('.status-bar').getByRole('alert')).toContainText(sentence);
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' })).toBeEnabled();
     await page.getByRole('button', { name: 'More media actions' }).click();
     const clear = page.getByRole('menuitem', { name: 'Clear' });
@@ -146,21 +226,27 @@ test.describe('removing while a queue runs', () => {
     await expect(clear).toHaveAttribute('title', 'Cannot clear the list while a queue runs.');
   });
 
-  test('a waiting picture refuses removal from the media list', async ({ page }) => {
+  test('a waiting picture can be taken out of the queue and stays in the media list', async ({
+    page,
+  }) => {
     await openApp(page, queue);
     const waiting = page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' });
-    await expect(waiting).toHaveAttribute('aria-disabled', 'true');
-    await expect(waiting).toHaveAttribute('title', sentence);
-    await waiting.click({ force: true });
-    await expect(page.getByRole('dialog')).toContainText(sentence);
+    await expect(waiting).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(waiting).toHaveAttribute('title', 'Take out of the queue');
+    await waiting.click();
+    await expect.poll(async () => (await hostCalls(page, 'remove_queued')).length).toBe(1);
     expect(await hostCalls(page, 'remove_media')).toEqual([]);
+    await expect(
+      page.locator('.media-row', { hasText: 'Alpine lake 5.jpg' }).locator('.queue-state'),
+    ).toHaveText('Not in the queue');
   });
 
   test('a refusal from the host shows its sentence', async ({ page }) => {
     await openApp(page, queue);
     await refuse(page, 'remove_media', sentence);
     await page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' }).click();
-    await expect(page.getByRole('dialog')).toContainText(sentence);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('.status-bar').getByRole('alert')).toContainText(sentence);
   });
 });
 
@@ -307,7 +393,7 @@ test('F-1b: drag-off starts nothing; click swaps to Cancel in same frame, invoke
   await page.setViewportSize({ width: 1380, height: 860 });
   await openApp(page, { ...ready, photos: 1, running: false, startRuns: true });
 
-  const bar = page.locator('footer.status-bar');
+  const bar = page.locator('.status-bar');
   const startBtn = bar.getByRole('button', { name: 'Upscale', exact: true });
   const box = (await startBtn.boundingBox())!;
 
@@ -340,7 +426,7 @@ test('F-1b: drag-off starts nothing; click swaps to Cancel in same frame, invoke
     );
     win.__TAURI_INTERNALS__.invoke = (cmd: string, args?: unknown) => {
       if (cmd === 'start_jobs') {
-        const cancelBtn = document.querySelector('footer.status-bar button.danger');
+        const cancelBtn = document.querySelector('.status-bar button.danger');
         win.__startOrder = {
           cancelVisibleAtInvoke: cancelBtn?.textContent?.trim() === 'Cancel',
           paintedBeforeInvoke: rafSeenAfterClick,
@@ -390,13 +476,20 @@ test('F-3: open photo lands in Split at last divider keeping pan/zoom; backgroun
   expect(zoomedReadout).not.toBe('100%');
 
   await page.getByRole('radio', { name: 'Original' }).click();
-  await expect(page.getByRole('radio', { name: 'Original' })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('radio', { name: 'Original' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
 
   // Run photo 1 and finish it: lands in Split at movedDivider keeping zoomedReadout.
   await emit(page, 'worker-message', { type: 'job_started', data: { job_id: 'job-photo-1' } });
   await emit(page, 'worker-message', {
     type: 'job_completed',
-    data: { job_id: 'job-photo-1', media_id: 'photo-1', output_path: '/fixture/results/job-photo-1.png' },
+    data: {
+      job_id: 'job-photo-1',
+      media_id: 'photo-1',
+      output_path: '/fixture/results/job-photo-1.png',
+    },
   });
   await expect(page.getByRole('radio', { name: 'Split' })).toHaveAttribute('aria-checked', 'true');
   expect(Number(await divider.getAttribute('aria-valuenow'))).toBe(movedDivider);

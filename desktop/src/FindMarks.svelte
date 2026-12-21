@@ -5,9 +5,11 @@
    * filled only when the job starts.
    */
   import HelpTip from './HelpTip.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import Popover from './Popover.svelte';
   import StepModelSelect from './StepModelSelect.svelte';
-  import { countText, SENSITIVITY_STOPS, triggerText } from './lib/foundMarks';
+  import { countText, sensitivityStops, triggerText } from './lib/foundMarks';
+  import { t } from './lib/i18n';
   import { STEP_MODEL_TIPS } from './lib/stepRows';
   import type { CatalogModel, DeviceInfo, UiSettings } from './lib/types';
 
@@ -42,6 +44,8 @@
   $: warn = many && !searching && found > 0;
   $: marks = total ?? found + painted;
 
+  $: stops = sensitivityStops($t);
+
   function stopKey(event: KeyboardEvent): void {
     const step =
       event.key === 'ArrowRight' || event.key === 'ArrowDown'
@@ -51,9 +55,8 @@
           : 0;
     if (!step) return;
     event.preventDefault();
-    const at = SENSITIVITY_STOPS.findIndex((stop) => stop.value === sensitivity);
-    const next =
-      SENSITIVITY_STOPS[(at + step + SENSITIVITY_STOPS.length) % SENSITIVITY_STOPS.length];
+    const at = stops.findIndex((stop) => stop.value === sensitivity);
+    const next = stops[(at + step + stops.length) % stops.length];
     const group = (event.currentTarget as HTMLElement).closest('[role="radiogroup"]');
     setSensitivity(next.value);
     queueMicrotask(() => group?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
@@ -61,16 +64,20 @@
 </script>
 
 <Popover
-  label="Find marks"
+  label={$t('paint.findMarks.label')}
   width={300}
   triggerClass="paint-action find-trigger"
-  triggerTitle={`Looks for dust and scratches by itself${steppable ? ' · N shows the next one' : ''}`}
+  triggerTitle={steppable
+    ? $t('paint.findMarks.triggerTitleSteppable')
+    : $t('paint.findMarks.triggerTitle')}
   bind:open
 >
   <svelte:fragment slot="trigger">
-    <span class="find-trigger-text" class:warn>{triggerText(marks, searching)}</span>{#if warn}<span
-        class="visually-hidden">, many</span
-      >{/if}<svg
+    <span class="find-trigger-text" class:warn>
+      {triggerText(marks, searching, $t)}
+    </span>{#if warn}<span class="visually-hidden">
+        {$t('paint.findMarks.manySr')}
+      </span>{/if}<svg
       class="pop-chevron"
       aria-hidden="true"
       xmlns="http://www.w3.org/2000/svg"
@@ -81,24 +88,30 @@
       stroke="currentColor"
       stroke-width="2.25"
       stroke-linecap="round"
-      stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+      stroke-linejoin="round"
     >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
   </svelte:fragment>
   <div class="fix-pop-head find-head">
-    <span>Find marks</span><HelpTip
-      label="Find marks"
-      text="Nothing is filled until you start. Careful marks clear dust specks and short hairs in their own colour, and Thorough catches fainter marks where foliage, stars, eyelashes, or small glints can get flagged too. Long scratches and large stains are not found: paint over them."
+    <span>{$t('paint.findMarks.label')}</span><HelpTip
+      label={$t('paint.findMarks.label')}
+      text={$t('paint.findMarks.tip')}
     />
   </div>
   {#if searching}
     <div class="find-busy" role="status">
       <span class="find-spinner" aria-hidden="true"></span>
-      <span>Looking for marks…</span>
-      <button type="button" class="link-button" on:click={stop}>Stop</button>
+      <span>{$t('paint.findMarks.looking')}</span>
+      <button type="button" class="link-button" on:click={stop}>{$t('common.stop')}</button>
     </div>
   {:else}
-    <div class="seg-inline strength-switch find-stops" role="radiogroup" aria-label="Sensitivity">
-      {#each SENSITIVITY_STOPS as stop (stop.value)}
+    <div
+      class="seg-inline strength-switch find-stops"
+      role="radiogroup"
+      aria-label={$t('paint.find.sensitivityAria')}
+    >
+      {#each stops as stop (stop.value)}
         <button
           type="button"
           role="radio"
@@ -108,8 +121,10 @@
           tabindex={stop.value === sensitivity ? 0 : -1}
           title={stop.title}
           on:keydown={stopKey}
-          on:click={() => setSensitivity(stop.value)}>{stop.label}</button
+          on:click={() => setSensitivity(stop.value)}
         >
+          {stop.label}
+        </button>
       {/each}
     </div>
     {#if settings && updateSettings}
@@ -118,29 +133,35 @@
         {models}
         {settings}
         {updateSettings}
-        label="Finder"
+        label={$t('paint.findMarks.finderLabel')}
         tip={STEP_MODEL_TIPS.repair}
         {disabled}
         device={activeDevice}
       />
     {/if}
-    <button type="button" class="button find-go" on:click={find}
-      >{searched || found > 0 ? 'Find again' : 'Find marks'}</button
-    >
+    <button type="button" class="button find-go" on:click={find}>
+      {searched || found > 0 ? $t('paint.findMarks.findAgain') : $t('paint.findMarks.label')}
+    </button>
   {/if}
   {#if found > 0 || painted > 0 || searched}
-    <p class="fix-pop-note find-count">{countText(found, painted)}</p>
+    <p class="fix-pop-note find-count">{countText(found, painted, $t)}</p>
   {/if}
-  {#if warn}<p class="inline-warning">Many marks. Check them first.</p>{/if}
-  {#if status === 'failed' && message}<p class="inline-warning" role="alert">{message}</p>{/if}
+  {#if warn}<InlineMessage
+      tone="warning"
+      class="inline-warning"
+      message={$t('paint.findMarks.manyWarning')}
+    />{/if}
+  {#if status === 'failed' && message}<InlineMessage class="inline-warning" raw={message} />{/if}
   {#if found > 0 && !searching}
     <div class="fix-pop-change find-clear">
       <button
         type="button"
         class="link-button"
-        title="Takes the found marks off this photo. Nothing in the photo changes."
-        on:click={clearFound}>Clear found marks</button
+        title={$t('paint.findMarks.clearTitle')}
+        on:click={clearFound}
       >
+        {$t('paint.findMarks.clearButton')}
+      </button>
     </div>
   {/if}
 </Popover>

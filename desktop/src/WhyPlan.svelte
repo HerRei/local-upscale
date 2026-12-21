@@ -1,6 +1,8 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import type { AutopilotPlan } from './lib/types';
   import { explainPlan, keepUnits } from './lib/explainPlan';
+  import { t } from './lib/i18n';
 
   export let plan: AutopilotPlan;
   export let modelName: (id: string) => string;
@@ -11,7 +13,7 @@
   } catch {
     /* Storage may be unavailable. */
   }
-  $: rows = explainPlan(plan, modelName);
+  $: rows = explainPlan(plan, modelName, $t);
   function toggle() {
     open = !open;
     try {
@@ -26,11 +28,14 @@
   <div class="why">
     <button
       type="button"
-      class="link-button"
+      class="link-button disclosure-link"
       aria-expanded={open}
       aria-controls="suggest-why"
-      on:click={toggle}>{open ? '▾' : '▸'} Why this plan</button
+      on:click={toggle}
     >
+      <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
+      {$t('suggestions.explain.whyThisPlan')}
+    </button>
     {#if open}<dl id="suggest-why">
         {#each rows as row}
           <dt>{row.label}</dt>

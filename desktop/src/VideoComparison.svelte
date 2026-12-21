@@ -2,10 +2,13 @@
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   const dispatch = createEventDispatcher<{ compatibilityneeded: void }>();
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
+  import { formatNumber, t } from './lib/i18n';
+  import { toLowerCaseLocale } from './lib/i18n/format';
   import CropGuide from './CropGuide.svelte';
   import ViewerHud from './ViewerHud.svelte';
   import SplitHandle from './SplitHandle.svelte';
   import CornerLabels from './CornerLabels.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import type { ViewerBackground } from './lib/viewerBackground';
   import VideoTransport from './VideoTransport.svelte';
   import { commonDuration, synchronizationDecision } from './lib/video-sync';
@@ -36,6 +39,9 @@
   /** Stabilise's crop, a fraction of each edge, drawn over a clip that plays alone. */
   export let cropGuide: number | null = null;
   export let fps = 0;
+  /** Image sequence playback mode: displays `frame i of n` and honours Source rate changes (W-20). */
+  export let sequence = false;
+  export let sequenceFrames = 0;
   /** What a stopped job kept, as the host measured it in the file: frames and seconds. */
   export let keptFrames = 0;
   export let keptSeconds = 0;
@@ -43,9 +49,10 @@
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
   export let peeking = false;
   /** Label shown for the result side (model name or "Result"). */
-  export let resultLabel = 'Result';
+  export let resultLabel = '';
   export let onCanvasPress: () => void = () => {};
   export let useWebgl = true;
+  $: effectiveResultLabel = resultLabel || $t('modelExample.resultFallback');
 
   /**
    * The section the preview runs (seconds), drawn on the timeline. Playback loops inside it. The
@@ -161,11 +168,28 @@
   $: frameCount =
     keptFrames > 0
       ? keptFrames
-      : frameRate > 0 && duration > 0
-        ? Math.max(1, Math.ceil(duration * frameRate - 1e-6))
-        : 0;
+      : sequence && sequenceFrames > 0
+        ? sequenceFrames
+        : frameRate > 0 && duration > 0
+          ? Math.max(1, Math.ceil(duration * frameRate - 1e-6))
+          : 0;
+  $: sequenceDuration =
+    sequence && sequenceFrames > 0 && frameRate > 0 ? sequenceFrames / frameRate : 0;
+  $: sequenceRateScale = sequenceDuration > 0 && duration > 0 ? duration / sequenceDuration : 1;
+  $: effectivePlaybackRate = Math.max(0.0625, Math.min(16, playbackRate * sequenceRateScale));
+  $: if (sequence && effectivePlaybackRate) {
+    if (original && original.playbackRate !== effectivePlaybackRate) {
+      original.playbackRate = effectivePlaybackRate;
+    }
+    if (enhanced && enhanced.playbackRate !== effectivePlaybackRate) {
+      enhanced.playbackRate = effectivePlaybackRate;
+    }
+  }
+  $: displayDuration = sequenceDuration > 0 ? sequenceDuration : duration;
+  $: displayTime =
+    sequenceDuration > 0 && sequenceRateScale > 0 ? currentTime / sequenceRateScale : currentTime;
   // At the very end the last frame shows: the index stays on it.
-  $: frameIndex = Math.max(0, Math.min(frameCount - 1, Math.floor(currentTime * frameRate + 1e-6)));
+  $: frameIndex = Math.max(0, Math.min(frameCount - 1, Math.floor(displayTime * frameRate + 1e-6)));
   $: clip = single
     ? 0
     : displayView === 'original'
@@ -658,7 +682,7 @@
       stopCombinedClock();
       playing = false;
       if (!silent) {
-        playbackError = `Playback could not start. Retry the comparison or open the saved file: ${String(error)}`;
+        playbackError = $t('viewer.video.playbackStartError', { error: String(error) });
       }
     }
   }
@@ -732,7 +756,8 @@
   }
 
   function seek(seconds: number): void {
-    const target = Math.max(0, Math.min(duration || 0, seconds));
+    const maxTime = duration || sequenceDuration || 0;
+    const target = Math.max(0, Math.min(maxTime, seconds));
     currentTime = target;
     applyVideoSeek('original', original, target + effectiveOriginalOffset);
     applyVideoSeek('enhanced', enhanced, target);
@@ -771,10 +796,14 @@
     }
   }
 
+  function seekDisplay(seconds: number): void {
+    seek(sequenceDuration > 0 ? seconds * sequenceRateScale : seconds);
+  }
+
   /** The middle of a frame, so both sides show the frame that holds this time. */
   function seekFrame(index: number): void {
     if (!frameCount) return;
-    seek((Math.max(0, Math.min(frameCount - 1, Math.round(index))) + 0.5) / frameRate);
+    seekDisplay((Math.max(0, Math.min(frameCount - 1, Math.round(index))) + 0.5) / frameRate);
   }
 
   function step(direction: -1 | 1): void {
@@ -826,7 +855,7 @@
       enhanced.currentTime,
       original.currentTime - effectiveOriginalOffset,
       enhanced.paused,
-      playbackRate,
+      effectivePlaybackRate,
     );
     if (decision.seekTo !== null)
       original.currentTime = Math.min(
@@ -873,9 +902,10 @@
 
   export function setRate(rate: number): void {
     playbackRate = rate;
-    if (original) original.playbackRate = rate;
-    if (enhanced) enhanced.playbackRate = rate;
-    if (combinedAudio) combinedAudio.playbackRate = rate;
+    const applied = Math.max(0.0625, Math.min(16, rate * sequenceRateScale));
+    if (original) original.playbackRate = applied;
+    if (enhanced) enhanced.playbackRate = applied;
+    if (combinedAudio) combinedAudio.playbackRate = applied;
   }
 
   function sectionHandle(handle: 'start' | 'end', range: SectionRange): void {
@@ -949,14 +979,14 @@
     try {
       clearPendingSeeks();
       if (original) {
-        original.playbackRate = playbackRate;
+        original.playbackRate = effectivePlaybackRate;
         const target = Math.min(
           (enhanced.currentTime || 0) + effectiveOriginalOffset,
           finiteDuration(original),
         );
         if (Math.abs(original.currentTime - target) > 0.02) original.currentTime = target;
       }
-      if (enhanced) enhanced.playbackRate = playbackRate;
+      if (enhanced) enhanced.playbackRate = effectivePlaybackRate;
       await Promise.all([original?.play(), enhanced.play()]);
       playing = true;
       if (useCombined) {
@@ -975,14 +1005,17 @@
 
   function nextRate(): void {
     playbackRate = RATES[(RATES.indexOf(playbackRate) + 1) % RATES.length];
-    if (original) original.playbackRate = playbackRate;
-    enhanced.playbackRate = playbackRate;
-    if (combinedAudio) combinedAudio.playbackRate = playbackRate;
+    const applied = Math.max(0.0625, Math.min(16, playbackRate * sequenceRateScale));
+    if (original) original.playbackRate = applied;
+    enhanced.playbackRate = applied;
+    if (combinedAudio) combinedAudio.playbackRate = applied;
   }
 
   // Space plays and pauses while the comparison (or nothing in particular) has focus.
   function windowKeyDown(event: KeyboardEvent): void {
     if (event.key !== ' ' || event.metaKey || event.ctrlKey || event.altKey) return;
+    // The preview square may have taken this Space (it toggles On/Off).
+    if (event.defaultPrevented) return;
     const pane = viewport?.closest('.preview-pane');
     if (viewport?.closest('.compact-hidden') || (pane && getComputedStyle(pane).display === 'none'))
       return;
@@ -1010,7 +1043,10 @@
     stopCombinedClock();
     stopCombinedSeekPaint();
     if (code === 3 || code === 4) dispatch('compatibilityneeded');
-    playbackError = `${single ? 'The' : which} video could not be loaded in this player (media error ${code}). Retry the comparison or open the saved file.`;
+    const formattedCode = formatNumber(code, { useGrouping: false });
+    playbackError = single
+      ? $t('viewer.video.singleMediaError', { code: formattedCode })
+      : $t('viewer.video.sideMediaError', { side: which, code: formattedCode });
   }
 
   onMount(() => {
@@ -1053,7 +1089,9 @@
 <div
   class="video-comparison"
   role="region"
-  aria-label={single ? 'Video playback' : 'Video before and after comparison'}
+  aria-label={single
+    ? $t('viewer.video.playbackRegionAria')
+    : $t('viewer.video.comparisonRegionAria')}
   on:pointerenter={() => (pointerOver = true)}
   on:pointerleave={() => (pointerOver = false)}
   on:pointerdown|stopPropagation
@@ -1067,7 +1105,7 @@
     class:panning={panning && panMoved}
     class:comparing
     role="application"
-    aria-label="Video comparison viewport · scroll to zoom, drag to pan"
+    aria-label={$t('viewer.video.viewportAria')}
     on:wheel={wheel}
     on:pointerdown={pointerDown}
     on:pointermove={pointerMove}
@@ -1137,7 +1175,7 @@
           syncCombinedAudio();
           scheduleCombinedClock();
         }}
-        on:error={(event) => mediaError(resultLabel, event)}
+        on:error={(event) => mediaError(effectiveResultLabel, event)}
       ></video>
       <audio
         class="compare-audio-source"
@@ -1162,7 +1200,7 @@
     >
       {#if useCombined && combined}
         {#key combinedGlFailed}
-          <canvas use:combinedCanvasAction aria-label="Original and enhanced video comparison"
+          <canvas use:combinedCanvasAction aria-label={$t('viewer.video.combinedCanvasAria')}
           ></canvas>
         {/key}
       {:else}
@@ -1186,7 +1224,7 @@
               }
             }}
             on:seeked={() => ensureSeekLanded('original')}
-            on:error={(event) => mediaError('Original', event)}
+            on:error={(event) => mediaError($t('modelExample.original'), event)}
           ></video>
         {/if}
         <div class="enhanced-clip" style={`clip-path: inset(0 0 0 ${clip}%)`}>
@@ -1238,7 +1276,7 @@
               }
             }}
             on:play={() => (playing = true)}
-            on:error={(event) => mediaError(resultLabel, event)}
+            on:error={(event) => mediaError(effectiveResultLabel, event)}
           ></video>
         </div>
       {/if}
@@ -1252,31 +1290,44 @@
         handleY={comparison.handleY}
         percent={Math.round(100 - comparison.enhancedPercent)}
         hidden={displayView !== 'split'}
-        ariaLabel="Video before and after comparison"
-        ariaValuetext={`${Math.round(100 - comparison.enhancedPercent)}% original, ${Math.round(comparison.enhancedPercent)}% ${resultLabel.toLowerCase()}`}
+        ariaLabel={$t('viewer.video.comparisonRegionAria')}
+        ariaValuetext={$t('viewer.video.dividerValueText', {
+          originalPercent: formatNumber(Math.round(100 - comparison.enhancedPercent), {
+            useGrouping: false,
+          }),
+          resultPercent: formatNumber(Math.round(comparison.enhancedPercent), {
+            useGrouping: false,
+          }),
+          resultLabel: toLowerCaseLocale(effectiveResultLabel),
+        })}
         onKeyDown={compareKeyDown}
       />
     {/if}
     {#if !single && displayView === 'split' && !peeking}
-      <CornerLabels left="Original" right={resultLabel} />
+      <CornerLabels left={$t('modelExample.original')} right={effectiveResultLabel} />
     {:else if !single && (displayView === 'original' || (peeking && displayView === 'enhanced'))}
-      <CornerLabels single={displayView === 'enhanced' ? resultLabel : 'Original'} />
+      <CornerLabels
+        single={displayView === 'enhanced' ? effectiveResultLabel : $t('modelExample.original')}
+      />
     {/if}
   </div>
   <div class="video-hud">
     <VideoTransport
       playing={playing || wantedPlay}
-      {currentTime}
-      {duration}
+      currentTime={displayTime}
+      duration={displayDuration}
       {playbackRate}
-      label={single ? 'video' : 'comparison'}
+      label={single
+        ? $t('viewer.video.defaultTargetVideo')
+        : $t('viewer.video.defaultTargetComparison')}
       toggle={togglePlayback}
-      {seek}
+      seek={seekDisplay}
       {nextRate}
       step={frameCount ? step : undefined}
       frames={frameCount}
       frame={frameIndex}
       {seekFrame}
+      {sequence}
       {section}
       onSectionDrag={dragSection}
       onSectionStep={stepSection}
@@ -1284,7 +1335,7 @@
     />
     <ViewerHud
       placement="bar"
-      label="Video zoom"
+      label={$t('viewer.video.zoomAria')}
       {zoom}
       minZoom={limits.min}
       maxZoom={limits.max}
@@ -1299,13 +1350,17 @@
     />
   </div>
   {#if playbackError}
-    <div class="viewer-banner error video-error" role="alert">
-      <p>{playbackError}</p>
-      <button class="button" type="button" on:click={retryPlayback}>Try again</button>
-    </div>
+    <InlineMessage
+      class="viewer-inline-message video-error"
+      overlay
+      raw={playbackError}
+      onTryAgain={retryPlayback}
+    />
   {:else if (!single && !originalLoaded) || !enhancedLoaded || (useCombined && !combinedPainted)}
     <div class="video-loading" role="status">
-      <i aria-hidden="true"></i>{single ? 'Loading video…' : 'Loading video comparison…'}
+      <i aria-hidden="true"></i>{single
+        ? $t('viewer.video.loadingVideo')
+        : $t('viewer.video.loadingComparison')}
     </div>
   {/if}
 </div>

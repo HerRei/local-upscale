@@ -1,4 +1,5 @@
 import { formatRoughDuration, spokenRoughDuration } from './format';
+import { formatNumber, translate, type Translator } from './i18n';
 import type { BenchmarkResult, DeviceInfo } from './types';
 
 /** One speed the engine's own record of finished jobs holds (`model_speeds`). */
@@ -77,34 +78,57 @@ export interface JobPhoto {
   height: number;
 }
 
-/** The job a model's time is for: the list's own, or the selected photo when one is open. */
+/**
+ * The job a model's time is for: the list's own, or the selected photo when one is open. A
+ * video job (`unit` `frame`) is timed for one frame of the video: `this frame, 768 × 576`.
+ */
 export function referenceFor(
   model: Pick<TimedModel, 'native_scale'>,
   jobPhoto?: JobPhoto,
+  tr: Translator = translate,
+  unit: 'photo' | 'frame' = 'photo',
 ): Reference {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const scale = Math.max(1, model.native_scale);
   if (jobPhoto && jobPhoto.width > 0 && jobPhoto.height > 0) {
+    const size = { width: fmtInt(jobPhoto.width), height: fmtInt(jobPhoto.height) };
     return {
       megapixels: (jobPhoto.width * jobPhoto.height * scale * scale) / 1e6,
-      job: `this photo, ${jobPhoto.width} × ${jobPhoto.height}`,
-      spoken: 'this photo',
+      job:
+        unit === 'frame'
+          ? tr('modelLibrary.time.job.thisFrame', size)
+          : tr('modelLibrary.time.job.thisPhoto', size),
+      spoken:
+        unit === 'frame'
+          ? tr('modelLibrary.context.thisFrame')
+          : tr('modelLibrary.context.thisPhoto'),
     };
   }
   if (scale > 1) {
     return {
       megapixels: scale * scale,
-      job: `1 MP photo to ${scale * scale} MP`,
-      spoken: 'a 1 MP photo',
+      job: tr('modelLibrary.time.job.1mpTo', { outputMp: fmtInt(scale * scale) }),
+      spoken: tr('modelLibrary.time.spoken.a1mpPhoto'),
     };
   }
-  return { megapixels: 12, job: '12 MP photo', spoken: 'a 12 MP photo' };
+  return {
+    megapixels: 12,
+    job: tr('modelLibrary.time.job.12mp'),
+    spoken: tr('modelLibrary.time.spoken.a12mpPhoto'),
+  };
 }
 
 /** What a list's head says the times are for; empty for a list that has no single job. */
-export function timesHead(list: ListKind, hasJobPhoto: boolean): string {
-  if (list === 'job') return hasJobPhoto ? 'times for this photo' : '';
-  if (list === 'fix') return 'Times for a 12 MP photo';
-  return list === 'illustration' ? 'Times for a 1 MP picture' : 'Times for a 1 MP photo';
+export function timesHead(
+  list: ListKind,
+  hasJobPhoto: boolean,
+  tr: Translator = translate,
+): string {
+  if (list === 'job') return hasJobPhoto ? tr('modelLibrary.time.head.job') : '';
+  if (list === 'fix') return tr('modelLibrary.time.head.fix');
+  return list === 'illustration'
+    ? tr('modelLibrary.time.head.illustration')
+    : tr('modelLibrary.time.head.photos');
 }
 
 interface Anchor {
@@ -315,53 +339,83 @@ export interface TimeCell {
   spoken: string;
   /** The duration alone, read aloud: `about 12 seconds`. */
   duration: string;
+  /** True for wide basis labels (`per edit · rough estimate`) that need compact typography. */
+  longBasis?: boolean;
 }
 
 export function timeCell(
   time: ModelTime,
   reference: Reference,
   options?: { forVideo?: boolean },
+  tr: Translator = translate,
 ): TimeCell | undefined {
   const perFrame = Boolean(options?.forVideo);
-  const text = formatRoughDuration(time.seconds, perFrame);
+  const text = formatRoughDuration(time.seconds, perFrame, tr);
   if (!text) return undefined;
   const isEstimate = time.basis === 'estimate' || time.basis === 'hardware';
   if (perFrame) {
     const basis =
       time.basis === 'hardware'
-        ? 'per frame · rough estimate'
+        ? tr('modelLibrary.time.cell.perFrameRough')
         : isEstimate
-          ? 'per frame · estimate'
-          : 'per frame · measured';
-    const duration = spokenRoughDuration(time.seconds, true);
-    return { text, basis, spoken: `${duration}, ${basis}`, duration };
+          ? tr('modelLibrary.time.cell.perFrameEstimate')
+          : tr('modelLibrary.time.cell.perFrameMeasured');
+    const duration = spokenRoughDuration(time.seconds, true, tr);
+    return {
+      text,
+      basis,
+      spoken: tr('modelLibrary.time.spoken.durationBasis', { duration, basis }),
+      duration,
+    };
   }
-  const basis = time.basis === 'hardware' ? 'rough estimate' : isEstimate ? 'estimate' : 'measured';
-  const job = time.perRun ? 'a photo' : reference.spoken;
-  const duration = spokenRoughDuration(time.seconds);
-  return { text, basis, spoken: `${duration} for ${job}, ${basis}`, duration };
+  const basis =
+    time.basis === 'hardware'
+      ? tr('modelLibrary.time.cell.roughEstimate')
+      : isEstimate
+        ? tr('modelLibrary.time.cell.estimate')
+        : tr('modelLibrary.time.cell.measured');
+  const job = time.perRun ? tr('modelLibrary.time.spoken.aPhoto') : reference.spoken;
+  const duration = spokenRoughDuration(time.seconds, false, tr);
+  return {
+    text,
+    basis,
+    spoken: tr('modelLibrary.time.spoken.durationForJob', { duration, job, basis }),
+    duration,
+  };
 }
 
 /** The time of a video, interpolation, edit or photo-bundle model from the user's own saved jobs. */
-export function runCell(run: ModelRun): TimeCell | undefined {
+export function runCell(run: ModelRun, tr: Translator = translate): TimeCell | undefined {
   if (run.unit === 'photo') {
-    const text = formatRoughDuration(run.seconds);
+    const text = formatRoughDuration(run.seconds, false, tr);
     if (!text) return undefined;
-    const duration = spokenRoughDuration(run.seconds);
-    const job = run.detail.step === 'dereflect' ? 'a 12 MP photo' : 'a 1 MP photo';
+    const duration = spokenRoughDuration(run.seconds, false, tr);
+    const job =
+      run.detail.step === 'dereflect'
+        ? tr('modelLibrary.time.spoken.a12mpPhoto')
+        : tr('modelLibrary.time.spoken.a1mpPhoto');
+    const basis = tr('modelLibrary.time.cell.measured');
     return {
       text,
-      basis: 'measured',
-      spoken: `${duration} for ${job}, measured`,
+      basis,
+      spoken: tr('modelLibrary.time.spoken.durationForJob', { duration, job, basis }),
       duration,
     };
   }
   const perFrame = run.unit === 'frame';
-  const text = formatRoughDuration(run.seconds, perFrame);
+  const text = formatRoughDuration(run.seconds, perFrame, tr);
   if (!text) return undefined;
-  const per = perFrame ? 'per frame' : 'per edit';
-  const duration = spokenRoughDuration(run.seconds, perFrame);
-  return { text, basis: `${per} · measured`, spoken: `${duration} ${per}, measured`, duration };
+  const duration = spokenRoughDuration(run.seconds, perFrame, tr);
+  return {
+    text,
+    basis: perFrame
+      ? tr('modelLibrary.time.cell.perFrameMeasured')
+      : tr('modelLibrary.time.cell.perEditMeasured'),
+    spoken: perFrame
+      ? tr('modelLibrary.time.spoken.perFrameMeasured', { duration })
+      : tr('modelLibrary.time.spoken.perEditMeasured', { duration }),
+    duration,
+  };
 }
 
 export interface BundleEstimate {
@@ -381,9 +435,11 @@ export function hardwareBundleEstimate(
   unitName: string,
   hardware?: HardwareContext,
   options?: { speed?: 'full' | 'lightning'; cpuOnly?: boolean },
+  tr: Translator = translate,
 ): BundleEstimate | undefined {
   const mult = options?.cpuOnly ? 1.0 : hardwareDurationMultiplier(deviceId, hardware);
   const id = modelId.toLowerCase();
+  const basisText = tr('modelLibrary.time.basis.hardware', { unit: unitName });
   if (kind === 'video') {
     if (id === 'kandinsky_vsr_2_q8') return undefined;
     let baseM1PerFrame = 38;
@@ -391,34 +447,34 @@ export function hardwareBundleEstimate(
     else if (id.includes('7b')) baseM1PerFrame = id.includes('q4') ? 68 : 82;
     else if (id.includes('3b')) baseM1PerFrame = id.includes('q4') ? 36 : 44;
     const seconds = Math.max(0.2, baseM1PerFrame * mult);
-    const text = formatRoughDuration(seconds, true);
+    const text = formatRoughDuration(seconds, true, tr);
     if (!text) return undefined;
-    const duration = spokenRoughDuration(seconds, true);
+    const duration = spokenRoughDuration(seconds, true, tr);
     return {
       cell: {
         text,
-        basis: 'per frame · rough estimate',
-        spoken: `${duration}, per frame, rough estimate`,
+        basis: tr('modelLibrary.time.cell.perFrameRough'),
+        spoken: tr('modelLibrary.time.spoken.perFrameRough', { duration }),
         duration,
       },
-      job: '1080p target · per frame · rough estimate',
-      basisText: `A rough estimate for ${unitName}.`,
+      job: tr('modelLibrary.time.job.videoCold'),
+      basisText,
     };
   }
   if (kind === 'interpolation') {
     const seconds = Math.max(0.05, 0.38 * mult);
-    const text = formatRoughDuration(seconds, true);
+    const text = formatRoughDuration(seconds, true, tr);
     if (!text) return undefined;
-    const duration = spokenRoughDuration(seconds, true);
+    const duration = spokenRoughDuration(seconds, true, tr);
     return {
       cell: {
         text,
-        basis: 'per frame · rough estimate',
-        spoken: `${duration}, per frame, rough estimate`,
+        basis: tr('modelLibrary.time.cell.perFrameRough'),
+        spoken: tr('modelLibrary.time.spoken.perFrameRough', { duration }),
         duration,
       },
-      job: '1080p · per frame made · rough estimate',
-      basisText: `A rough estimate for ${unitName}.`,
+      job: tr('modelLibrary.time.job.interpCold'),
+      basisText,
     };
   }
   if (kind === 'photo_bundle') {
@@ -426,35 +482,47 @@ export function hardwareBundleEstimate(
     // 3.65 s/tile * 25 tiles = 91.25 s at M1 Pro baseline (1.0).
     const baseM1 = id.includes('vosr') ? 25 * 3.65 : id.includes('bf16') ? 115 : 80;
     const seconds = Math.max(5, baseM1 * mult);
-    const text = formatRoughDuration(seconds);
+    const text = formatRoughDuration(seconds, false, tr);
     if (!text) return undefined;
-    const duration = spokenRoughDuration(seconds);
+    const duration = spokenRoughDuration(seconds, false, tr);
+    const basis = tr('modelLibrary.time.cell.roughEstimate');
     return {
       cell: {
         text,
-        basis: 'rough estimate',
-        spoken: `${duration} for a 1 MP photo, rough estimate`,
+        basis,
+        spoken: tr('modelLibrary.time.spoken.durationForJob', {
+          duration,
+          job: tr('modelLibrary.time.spoken.a1mpPhoto'),
+          basis,
+        }),
         duration,
       },
-      job: '1 MP photo to 16 MP',
-      basisText: `A rough estimate for ${unitName}.`,
+      job: tr('modelLibrary.time.job.1mpTo', {
+        outputMp: formatNumber(16, { useGrouping: false }),
+      }),
+      basisText,
     };
   }
   if (kind === 'reflection') {
     const baseM1 = id.includes('q4') ? 125 : id.includes('q3') ? 105 : 85;
     const seconds = Math.max(5, baseM1 * mult);
-    const text = formatRoughDuration(seconds);
+    const text = formatRoughDuration(seconds, false, tr);
     if (!text) return undefined;
-    const duration = spokenRoughDuration(seconds);
+    const duration = spokenRoughDuration(seconds, false, tr);
+    const basis = tr('modelLibrary.time.cell.roughEstimate');
     return {
       cell: {
         text,
-        basis: 'rough estimate',
-        spoken: `${duration} for a 12 MP photo, rough estimate`,
+        basis,
+        spoken: tr('modelLibrary.time.spoken.durationForJob', {
+          duration,
+          job: tr('modelLibrary.time.spoken.a12mpPhoto'),
+          basis,
+        }),
         duration,
       },
-      job: '12 MP photo',
-      basisText: `A rough estimate for ${unitName}.`,
+      job: tr('modelLibrary.time.job.12mp'),
+      basisText,
     };
   }
   // kind === 'edit'
@@ -481,21 +549,22 @@ export function hardwareBundleEstimate(
     baseSeconds = 120 * mult;
   }
   const seconds = Math.max(5, baseSeconds);
-  const text = formatRoughDuration(seconds);
+  const text = formatRoughDuration(seconds, false, tr);
   if (!text) return undefined;
-  const duration = spokenRoughDuration(seconds);
+  const duration = spokenRoughDuration(seconds, false, tr);
   return {
     cell: {
       text,
-      basis: 'per edit · rough estimate',
-      spoken: `${duration}, per edit, rough estimate`,
+      basis: tr('modelLibrary.time.cell.perEditRough'),
+      spoken: tr('modelLibrary.time.spoken.perEditRough', { duration }),
       duration,
+      longBasis: true,
     },
     job:
       options?.speed === 'lightning'
-        ? '4 steps · per edit · rough estimate'
-        : 'default steps · per edit · rough estimate',
-    basisText: `A rough estimate for ${unitName}.`,
+        ? tr('modelLibrary.time.job.editLightning')
+        : tr('modelLibrary.time.job.editDefault'),
+    basisText,
   };
 }
 
@@ -514,15 +583,42 @@ export function runOf(
 export function runJob(
   kind: 'video' | 'interpolation' | 'edit' | 'photo_bundle' | 'reflection',
   run: ModelRun,
+  tr: Translator = translate,
 ): string {
+  const fmtInt = (n: number | undefined) =>
+    n === undefined ? '' : formatNumber(n, { useGrouping: false });
   const { width, height, target_resolution: target, max_dimension: size, steps } = run.detail;
   if (kind === 'video') {
-    return `per frame · ${width} × ${height}${target ? ` to ${target}p` : ''}`;
+    return target
+      ? tr('modelLibrary.time.job.videoRunTarget', {
+          width: fmtInt(width),
+          height: fmtInt(height),
+          target: fmtInt(target),
+        })
+      : tr('modelLibrary.time.job.videoRun', {
+          width: fmtInt(width),
+          height: fmtInt(height),
+        });
   }
-  if (kind === 'interpolation') return `per frame made · ${width} × ${height}`;
-  if (kind === 'photo_bundle') return '1 MP photo to 16 MP';
-  if (kind === 'reflection') return '12 MP photo';
-  return `per edit · ${size} px, ${steps} steps`;
+  if (kind === 'interpolation') {
+    return tr('modelLibrary.time.job.interpRun', {
+      width: fmtInt(width),
+      height: fmtInt(height),
+    });
+  }
+  if (kind === 'photo_bundle') {
+    return tr('modelLibrary.time.job.1mpTo', {
+      outputMp: formatNumber(16, { useGrouping: false }),
+    });
+  }
+  if (kind === 'reflection') return tr('modelLibrary.time.job.12mp');
+  return tr('modelLibrary.time.job.editRun', {
+    size: fmtInt(size),
+    steps: tr('modelExample.partnerSteps', {
+      count: steps ?? 0,
+      formatted: fmtInt(steps),
+    }),
+  });
 }
 
 /** The sentence under the fit line that says where a classic model's time comes from. */
@@ -530,31 +626,45 @@ export function timeBasisText(
   time: ModelTime | undefined,
   unit: string,
   anchorName: string,
+  tr: Translator = translate,
 ): string {
   if (!time) {
-    return 'No time yet. It appears after one job with this model, or after the Benchmark in Settings.';
+    return tr('modelLibrary.time.basis.none');
   }
   if (time.basis === 'hardware') {
-    return `A rough estimate for ${unit}.`;
+    return tr('modelLibrary.time.basis.hardware', { unit });
   }
   if (time.perRun) {
-    return `Measured in your own jobs on ${unit}. The time does not depend on the photo's size.`;
+    return tr('modelLibrary.time.basis.perRun', { unit });
   }
   if (time.basis === 'estimate') {
-    return `Estimate, from how fast ${anchorName} ran on ${unit}. One job with this model replaces it.`;
+    return tr('modelLibrary.time.basis.estimate', { anchor: anchorName, unit });
   }
   return time.basis === 'benchmark'
-    ? `Measured by the Benchmark on ${unit}.`
-    : `Measured in your own jobs on ${unit}.`;
+    ? tr('modelLibrary.time.basis.benchmark', { unit })
+    : tr('modelLibrary.time.basis.jobs', { unit });
 }
 
 /** The sentence for a video, bundle or edit model. */
-export function runBasisText(run: ModelRun | undefined, unit: string, without?: ModelRun): string {
-  if (!run) return 'No time yet. It appears after two jobs with this model.';
+export function runBasisText(
+  run: ModelRun | undefined,
+  unit: string,
+  without?: ModelRun,
+  tr: Translator = translate,
+): string {
+  if (!run) return tr('modelLibrary.time.basis.noneRun');
   if (without && run.detail.speed === 'lightning') {
-    return `With it ${formatRoughDuration(run.seconds)}, without ${formatRoughDuration(without.seconds)}, for a ${run.detail.max_dimension} px edit on ${unit}.`;
+    return tr('modelLibrary.time.basis.lightningCompare', {
+      withTime: formatRoughDuration(run.seconds, false, tr),
+      withoutTime: formatRoughDuration(without.seconds, false, tr),
+      size:
+        run.detail.max_dimension !== undefined
+          ? formatNumber(run.detail.max_dimension, { useGrouping: false })
+          : '',
+      unit,
+    });
   }
-  return `Measured in your own jobs on ${unit} and saved for future sessions.`;
+  return tr('modelLibrary.time.basis.jobsSaved', { unit });
 }
 
 /**
@@ -566,28 +676,34 @@ export function formatPlanEstimateLine(
   kind: 'photo' | 'frame' | 'video',
   seconds: number | undefined,
   options?: { runsInParts?: boolean },
+  tr: Translator = translate,
 ): string {
-  const suffix = options?.runsInParts ? ' · Runs in parts · slower' : '';
+  const suffix = options?.runsInParts ? tr('modelLibrary.time.plan.runsInPartsSuffix') : '';
   if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) {
-    const fallback = kind === 'photo' ? 'Time depends on the photo' : 'Time depends on the video';
+    const fallback =
+      kind === 'photo'
+        ? tr('modelLibrary.time.plan.dependsPhoto')
+        : tr('modelLibrary.time.plan.dependsVideo');
     return `${fallback}${suffix}`;
   }
-  const formatted = formatRoughDuration(seconds, kind === 'frame');
+  const formatted = formatRoughDuration(seconds, kind === 'frame', tr);
   if (!formatted) {
-    const fallback = kind === 'photo' ? 'Time depends on the photo' : 'Time depends on the video';
+    const fallback =
+      kind === 'photo'
+        ? tr('modelLibrary.time.plan.dependsPhoto')
+        : tr('modelLibrary.time.plan.dependsVideo');
     return `${fallback}${suffix}`;
   }
+  const underOne = kind !== 'frame' && seconds < 1;
   const clean = formatted.replace(/^≈ /, '');
-  const base = formatted.startsWith('under ')
+  const base = underOne
     ? kind === 'photo'
-      ? `${clean} for this photo`
-      : kind === 'frame'
-        ? `${clean} per frame`
-        : `${clean} for this video`
+      ? tr('modelLibrary.time.plan.underPhoto', { time: clean })
+      : tr('modelLibrary.time.plan.underVideo', { time: clean })
     : kind === 'photo'
-      ? `About ${clean} for this photo`
+      ? tr('modelLibrary.time.plan.aboutPhoto', { time: clean })
       : kind === 'frame'
-        ? `About ${clean} per frame`
-        : `About ${clean} for this video`;
+        ? tr('modelLibrary.time.plan.aboutFrame', { time: clean })
+        : tr('modelLibrary.time.plan.aboutVideo', { time: clean });
   return `${base}${suffix}`;
 }

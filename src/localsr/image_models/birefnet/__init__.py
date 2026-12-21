@@ -1,8 +1,11 @@
 """Local, inference-only BiRefNet checkpoint support."""
 
 import math
+import os
 from collections.abc import Mapping
 from types import SimpleNamespace
+
+import torch
 
 from .model import BiRefNet
 
@@ -56,8 +59,23 @@ def load_birefnet_descriptor(state):
     )
     table_size = state["bb.layers.0.blocks.0.attn.relative_position_bias_table"].shape[0]
     window = (math.isqrt(table_size) + 1) // 2
-    model = BiRefNet(embed_dim=embed_dim, depths=depths, heads=heads, window_size=window)
     ignored = ("decoder.conv_ms_spvn_", "decoder.gdt_convs_pred_")
     inference_state = {k: v for k, v in state.items() if not k.startswith(ignored)}
-    model.load_state_dict(inference_state, strict=True)
+    if os.environ.get("LOCALSR_META_INIT_LOAD", "1").strip() != "0":
+        with torch.device("meta"):
+            model = BiRefNet(embed_dim=embed_dim, depths=depths, heads=heads, window_size=window)
+        # Preserve integer buffer dtypes (e.g. relative_position_index) when assign=True
+        # loads checkpoints whose buffers were stored in a different dtype.
+        meta_state = model.state_dict()
+        for key, target in meta_state.items():
+            if (
+                not target.is_floating_point()
+                and key in inference_state
+                and inference_state[key].dtype != target.dtype
+            ):
+                inference_state[key] = inference_state[key].to(dtype=target.dtype)
+        model.load_state_dict(inference_state, strict=True, assign=True)
+    else:
+        model = BiRefNet(embed_dim=embed_dim, depths=depths, heads=heads, window_size=window)
+        model.load_state_dict(inference_state, strict=True)
     return BiRefNetDescriptor(model)

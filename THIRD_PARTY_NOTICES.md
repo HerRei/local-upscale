@@ -7,34 +7,72 @@ notice, not a replacement for their license texts.
 
 - **Mobile app** — the iPhone and Android app in `mobile/` keeps its own notices: `mobile/Models/NOTICE.txt`
   for its two bundled models and `mobile/tools/NOTICE-third-party.txt` for its dependencies.
-- **Desktop host** — Tauri 2 is MIT/Apache-2.0 and Svelte is MIT. Transitive
-  components retain their upstream permissive or file-level terms (including Apache, BSD, ISC,
-  MIT, MPL, Unicode, and Zlib terms), while their versions are locked by Cargo and npm. Engine
+- **Desktop host** — Tauri 2 is MIT/Apache-2.0 and Svelte is MIT. Every external Rust crate
+  locked in `desktop/src-tauri/Cargo.lock` (586 crates) is listed with its version and declared
+  license in `packaging/third-party/RUST_CRATES_NOTICES.md` (included in the frozen worker and
+  corresponding-source bundle). The MPL-2.0 crates used unmodified by the host are
+  `cssparser` 0.38.0 (<https://crates.io/crates/cssparser/0.38.0>), `cssparser-macros` 0.7.1
+  (<https://crates.io/crates/cssparser-macros/0.7.1>), `dtoa-short` 0.3.5
+  (<https://crates.io/crates/dtoa-short/0.3.5>), `option-ext` 0.2.0
+  (<https://crates.io/crates/option-ext/0.2.0>), and `selectors` 0.41.0
+  (<https://crates.io/crates/selectors/0.41.0>). Engine
   chunk delta updates use `fastcdc` (Apache-2.0), `reflink-copy` (MIT/Apache-2.0), and `zstd`
-  (Meta Platforms, Inc., BSD-3-Clause, reproduced below). macOS uses WKWebView and Windows uses WebView2. The Linux AppImages bundle
-  WebKitGTK/GTK/GStreamer libraries from Ubuntu 22.04; these include LGPL and other
-  licenses and require the matching notices and applicable source/relinking materials.
+  (Meta Platforms, Inc., BSD-3-Clause, reproduced below). macOS uses WKWebView and Windows uses
+  Microsoft Edge WebView2 via **WebView2Loader** (`Microsoft.Web.WebView2` SDK `1.0.3800.47`,
+  bundled through `webview2-com-sys` 0.39.1; Copyright (C) Microsoft Corporation, BSD-3-Clause,
+  reproduced below; the Edge WebView2 Runtime itself is provided by Windows and not bundled). The
+  Linux AppImages bundle WebKitGTK/GTK/GStreamer libraries from Ubuntu 22.04; these include LGPL
+  and other licenses and require the matching notices and applicable source/relinking materials.
+- **Python runtime and bundled native libraries** — the frozen worker embeds **CPython 3.11**
+  (`python311.dll` on Windows, `libpython3.11` on macOS and Linux) under the Python Software
+  Foundation License Version 2 (`PSF-2.0`, reproduced below;
+  <https://docs.python.org/3.11/license.html>), **OpenSSL 3** (`libcrypto-3` and `libssl-3`,
+  Apache-2.0, <https://www.openssl.org/source/license-openssl-ssleay.txt>,
+  <https://www.apache.org/licenses/LICENSE-2.0>), and **libffi** (`libffi-8` / `libffi`, MIT,
+  reproduced below; <https://github.com/libffi/libffi/blob/v3.4.6/LICENSE>).
 - **IBM Plex Sans** — Copyright © 2017 IBM Corp., with Reserved Font Name "Plex", under the
   SIL Open Font License 1.1. The interface bundles the unmodified variable font from IBM's
   `@ibm/plex-sans-variable` 0.2.0 package; the license text is in
   `desktop/src/assets/fonts/OFL.txt`.
-- **PyTorch / TorchVision** — BSD-style licenses from the PyTorch project.
+- **Atkinson Hyperlegible Next** — Copyright 2020-2024 The Atkinson Hyperlegible Next Project
+  Authors (Braille Institute of America, Inc.,
+  <https://github.com/googlefonts/atkinson-hyperlegible-next>), under the SIL Open Font License
+  1.1. The interface bundles the unmodified variable font
+  `desktop/src/assets/fonts/AtkinsonHyperlegibleNext[wght].woff2` (48,188 bytes, SHA-256
+  `abde1ad5cf78b9ac575ef90d991f2e9101eb0b3b6668bde9a00e2e1e27d99afd`) from commit
+  `7925f50f649b3813257faf2f4c0b381011f434f1` (version 2.001); the license text is in
+  `desktop/src/assets/fonts/AtkinsonHyperlegibleNext-OFL.txt` (4,431 bytes, SHA-256
+  `aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030`).
+- **PyTorch / TorchVision** — PyTorch 2.15.0 (BSD-3-Clause, PyTorch contributors) and
+  TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS, Windows and Linux CPU/CUDA;
+  Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0. Their wheels also carry
+  file-level third-party notices (flattened under `torch-*.dist-info/licenses/third-party/` in
+  the frozen worker and copied into the corresponding-source bundle).
+  [PyTorch 2.15.0](https://github.com/pytorch/pytorch/blob/v2.15.0/LICENSE)
+  [TorchVision 0.29.2](https://github.com/pytorch/vision/blob/v0.29.2/LICENSE)
 - **Core ML conversion (macOS)** — coremltools is BSD-3-Clause (Apple Inc.). The macOS worker
   uses it to convert supported checkpoints into Core ML programs on the user's Mac; Core ML
   itself is part of macOS and not distributed by LocalSR. Its Python dependencies in the
   worker are protobuf (BSD-3-Clause), attrs and cattrs (MIT) and pyaml (WTFPL), and their
   license files are included in the frozen worker. The converted programs run through
   PyObjC (pyobjc-core, pyobjc-framework-Cocoa and pyobjc-framework-CoreML, MIT).
-- **NVIDIA CUDA packages** — contain the NVIDIA libraries PyTorch's CUDA 13.0 build uses (CUDA
+- **NVIDIA CUDA packages** — contain the NVIDIA libraries PyTorch's CUDA 13.2 build uses (CUDA
   Runtime, cuBLAS, cuFFT, cuRAND, cuSOLVER, cuSPARSE, cuSPARSELt, NVRTC, nvJitLink, CUPTI, NVTX,
   cuFile, nvJPEG and cuDNN). They are NVIDIA's software, included as the portions its
   [CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) and
   [cuDNN license](https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html) identify
   as distributable, and remain under those terms: they are for use by LocalSR only, stay in
   object form and may not be separated for other use or reverse engineered. NCCL is
-  BSD-3-Clause and NVSHMEM is Apache-2.0 ([NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem));
-  their license texts are in the source bundle. No NVIDIA driver is included.
+  Apache-2.0 ("Most of this project is licensed under the Apache-2 license", with parts retaining
+  their original BSD license;
+  [NVIDIA/nccl](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/LICENSE.txt)) and NVSHMEM is
+  Apache-2.0 ([NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem)); their license texts are in
+  the source bundle. No NVIDIA driver is included.
   `packaging/nvidia/redistributables.json` records the basis for each library.
+  The Linux CUDA dependency resolver also installs NVIDIA CUDA CCCL 13.3.5.0.6
+  (NVIDIA Corporation, CUDA Toolkit EULA, Linux x86-64 wheel, 4,113,651 bytes,
+  SHA-256 `d5230098fa2df5021e1a00c0c4eee41797671a91119d31e892463e5ccf3ee326`).
+  The wheel supplies build headers. [PyPI wheel and license metadata](https://pypi.org/project/nvidia-cuda-cccl/13.3.5.0.6/#files)
 - **AMD ROCm package** — contains the ROCm runtime and math libraries PyTorch's ROCm 7.2 build
   uses (HIP, the HSA runtime, rocBLAS, hipBLAS/hipBLASLt, MIOpen, rocFFT, rocRAND, rocSOLVER,
   rocSPARSE, RCCL, AOTriton, aqlprofile and the ROCm profiling and SMI libraries), published by
@@ -43,24 +81,120 @@ notice, not a replacement for their license texts.
   reproduced below. Its libnuma (LGPL-2.1) and libelf (elfutils, LGPL-3.0-or-later or
   GPL-2.0-or-later) are Ubuntu 22.04's own builds, and the ROCm source bundle carries their
   Ubuntu source packages. libdrm is MIT.
-- **Windows DirectML engine** — ONNX is Apache-2.0; ONNX Runtime is MIT and ships its own
-  third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML 1.24.4 and
-  Torch 2.13.0 CPU for loading and conversion; `ml_dtypes` is Apache-2.0. The provider DLLs
+- **Windows DirectML engine** — ONNX and `ml_dtypes` are Apache-2.0. ONNX Runtime is MIT and
+  ships its own third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML
+  1.24.4 and Torch 2.15.0 CPU for loading and conversion. The provider DLLs
   keep their shipped terms, and the license and notice files are included in the frozen worker.
-- **Windows ARM64 Snapdragon (QNN) Labs engine** — ONNX 1.23.2 (Apache-2.0), ONNX Runtime
-  1.31.1 (MIT), Torch 2.13.0 CPU, and `onnxruntime-qnn` 2.9.0 (Qualcomm Technologies, Inc., MIT
-  License, <https://github.com/onnxruntime/onnxruntime-qnn/releases/tag/v2.9.0>). The QNN plugin
-  carries its bundled Hexagon HTP runtime libraries and retains its shipped license and notice
-  files inside the frozen worker.
+- **Windows ARM64 Snapdragon (QNN) Labs engine (not shipped in 0.8.0; withheld)** — Kept in
+  source and `requirements/locks/windows-arm64-qnn.txt` only; no Windows ARM64 package is
+  distributed in 0.8.0 (see `ci/tauri-targets.json` `withheld_targets` and
+  `docs/licensing-media.md`). The lock pins ONNX 1.23.2 (Apache-2.0), ONNX Runtime 1.31.1
+  (MIT), Torch 2.13.0 CPU (whose `win_arm64` wheel also carries Arm Performance Libraries,
+  `armpl_lp64.dll`, without a license file in the wheel), and `onnxruntime-qnn` 2.9.0
+  (<https://github.com/onnxruntime/onnxruntime-qnn/releases/tag/v2.9.0>), where the plugin
+  wrapper is MIT (`LICENSE`) while the bundled Hexagon HTP and QNN runtime libraries are under
+  Qualcomm's proprietary QTI AI Stack License (`Qualcomm_LICENSE.pdf`: terminable at will,
+  distributor indemnity, no reverse engineering). Neither proprietary runtime is covered by
+  `LICENSE-EXCEPTIONS`.
 - **Intel GPUs and NPUs through OpenVINO** (every Windows and Linux edition) —
   `onnxruntime-ep-openvino` 1.8.1 is MIT and carries its own OpenVINO runtime (Apache-2.0),
   oneTBB (Apache-2.0) and hwloc 2.9.3 (BSD-3-Clause, reproduced below). Its
   `third-party-programs.txt`, listing ONNX Runtime and nlohmann/json (MIT) and OpenVINO, ONNX,
   flatbuffers, opencv_contrib and a TensorFlow allocator (Apache-2.0), is included in the frozen
-  worker. The Linux CPU edition also ships ONNX 1.22.0 (Apache-2.0) and ONNX Runtime 1.24.4 (MIT)
-  for the model conversion. The Linux CPU edition bundles Ubuntu 22.04's OpenCL ICD loader
+  worker. The Linux CPU, CUDA and ROCm editions and Windows CPU and CUDA editions also ship ONNX
+  1.23.2 (Apache-2.0) and ONNX Runtime 1.31.1 (MIT) for model conversion. The Linux CPU edition
+  bundles Ubuntu 22.04's OpenCL ICD loader
   `libOpenCL.so.1` (ocl-icd 2.2.14, BSD-2-Clause, reproduced below), which finds the system's
   GPU driver; the driver itself comes from the system and is not distributed.
+- **Intel OpenMP and oneMKL (PyTorch x86-64 builds)** — PyTorch's Windows editions (CPU,
+  DirectML and CUDA) bundle the Intel(R) OpenMP* Runtime Library
+  (`_internal/torch/lib/libiomp5md.dll` and `_internal/torch/lib/libiompstubs5md.dll`,
+  Copyright (C) 1997-2025, Intel Corporation) under the
+  [Intel End User License Agreement for Developer Tools](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html)
+  (Version August 2024; [`intel-openmp`](https://pypi.org/project/intel-openmp/)). Under
+  Section 2.1.D(2) of that agreement (*"Any Redistributables provided to You by Intel in
+  Executable Code can only be distributed (i) in Executable Code, and (ii) subject to a
+  license agreement that prohibits reverse engineering, decompiling or disassembly of those
+  Redistributables"*), those two files remain under Intel's terms (covered for AGPL
+  combination by `LICENSE-EXCEPTIONS`): title stays with Intel or its suppliers; they are
+  distributed in executable/object form only and solely as incorporated in LocalSR, may not
+  be separated for stand-alone use, may not be modified or altered (including during
+  execution) or reverse engineered, decompiled or disassembled, and Intel's copyright and
+  proprietary notices must not be removed or altered; LocalSR is not certified, guaranteed or
+  endorsed by Intel. Under Section 6.1, Intel disclaims all warranties of any kind (express,
+  implied or statutory, including merchantability, fitness for any particular purpose and
+  non-infringement) and assumes no liability. As required by Section 7.3, Intel's limitations
+  of liability in Section 7 are conveyed to and binding upon every end user who acquires
+  these files: Intel will not be liable for any loss of revenue, loss of actual or
+  anticipated profits, loss of the use of money, loss of anticipated savings, loss of
+  business, loss of opportunity, loss of goodwill, loss of use of the software, loss of
+  reputation, loss of, damage to, or corruption of data, or any indirect, incidental, special
+  or consequential loss or damage however caused (whether foreseen, foreseeable, known or
+  otherwise); and Intel's total cumulative liability, including for direct damages for claims
+  relating to these files (whether for breach of contract, negligence or any other reason),
+  will not exceed $100. Under Section 11, these files are Commercial Items / commercial
+  computer software provided to U.S. Government end users with only the same rights granted
+  to all other end users under these terms. PyTorch's x86-64 CPU library (`torch_cpu`) also
+  statically links Intel oneAPI Math Kernel Library (oneMKL, Copyright (C) Intel Corporation)
+  under the Intel Simplified Software License (Version October 2022), reproduced below.
+- **Intel XPU oneAPI runtime (Linux Intel XPU Labs edition)** — The Linux Tier B edition for
+  Intel Arc and Core Ultra GPUs (Labs) bundles a minimal, explicitly allowlisted set of Intel
+  oneAPI runtime libraries required by PyTorch XPU, unmodified and verified byte-identical to
+  their upstream wheel `RECORD` SHA-256 hashes (all covered for AGPL combination by
+  `LICENSE-EXCEPTIONS`):
+  - *Intel End User License Agreement for Developer Tools (Version August 2024)*
+    ([official text](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html);
+    bundled under `licenses/intel/`): `libsycl.so.9` (`intel-sycl-rt`), `libur_loader.so.0`,
+    `libur_adapter_level_zero.so.0`, `libur_adapter_level_zero_v2.so.0`, and
+    `libur_adapter_opencl.so.0` (`intel-cmplr-lib-ur`), and `libimf.so`, `libintlc.so.5`,
+    `libirng.so`, and `libsvml.so` (`intel-cmplr-lib-rt`). Under Section 2.1.D(2) of that
+    agreement (*"Any Redistributables provided to You by Intel in Executable Code can only be
+    distributed (i) in Executable Code, and (ii) subject to a license agreement that prohibits
+    reverse engineering, decompiling or disassembly of those Redistributables"*), these files
+    remain under Intel's terms: title stays with Intel or its suppliers (Section 5); they are
+    distributed in executable/object form only and solely as incorporated in LocalSR
+    (Section 2.1.D(1)), may not be separated for stand-alone use, may not be modified or altered
+    (including during execution, Section 3.1(iv)) or reverse engineered, decompiled or
+    disassembled (Section 3.1(v)), and Intel's copyright and proprietary notices must not be
+    removed or altered (Section 3.1(viii), Section 5); LocalSR is not certified, guaranteed or
+    endorsed by Intel (Section 2.1.D(4)(ii)–(iii)). Under Section 6.1, Intel disclaims all
+    warranties of any kind (express, implied or statutory, including merchantability, fitness
+    for any particular purpose and non-infringement) and assumes no liability. As required by
+    Section 7.3, Intel's limitations of liability in Section 7 are conveyed to and binding upon
+    every end user who acquires these files: Intel will not be liable for any loss of revenue,
+    loss of actual or anticipated profits, loss of the use of money, loss of anticipated
+    savings, loss of business, loss of opportunity, loss of goodwill, loss of use of the
+    software, loss of reputation, loss of, damage to, or corruption of data, or any indirect,
+    incidental, special or consequential loss or damage however caused (whether foreseen,
+    foreseeable, known or otherwise); and Intel's total cumulative liability, including for
+    direct damages for claims relating to these files (whether for breach of contract,
+    negligence or any other reason), will not exceed $100. Under Section 11, these files are
+    Commercial Items / commercial computer software provided to U.S. Government end users with
+    only the same rights granted to all other end users under these terms.
+  - *Intel Simplified Software License (Version October 2022)* (reproduced verbatim below and
+    bundled under `licenses/intel/`): `libmkl_core.so.3`, `libmkl_intel_lp64.so.3`,
+    `libmkl_gnu_thread.so.3`, CPU ISA dispatch libraries (`libmkl_def.so.3`, `libmkl_mc3.so.3`,
+    `libmkl_avx2.so.3`, `libmkl_avx512.so.3`, `libmkl_avx10.so.3`, `libmkl_vml_def.so.3`,
+    `libmkl_vml_mc3.so.3`, `libmkl_vml_avx2.so.3`, `libmkl_vml_avx512.so.3`,
+    `libmkl_vml_avx10.so.3`, `libmkl_vml_cmpt.so.3`), `libmkl_sycl_blas.so.6`,
+    `libmkl_sycl_dft.so.6`, and `libmkl_sycl_lapack.so.6` (`mkl`, `onemkl-sycl-blas`,
+    `onemkl-sycl-dft`, `onemkl-sycl-lapack`, Copyright (C) Intel Corporation), and
+    `libccl.so.2` (`oneccl`, Intel(R) oneAPI Collective Communications Library: Copyright (C)
+    2016 Intel Corporation). Redistributed in binary form without modification; no reverse
+    engineering, decompilation, disassembly, or alteration (including during execution) is
+    permitted.
+  - *Unified Memory Framework (`umf`, `libumf.so.1`)* — Apache-2.0 with LLVM exceptions
+    (bundled under `licenses/intel/umf/`).
+  - *Intel Profiling Tools Interface (`intel-pti`, `libpti_view.so.1`) and `pyzes`* — MIT
+    License (Copyright (c) Intel Corporation; Copyright (C) 2026 Intel Corporation; bundled
+    under `licenses/intel/intel-pti/` and `pyzes-*.dist-info/licenses/`).
+  - *Portable Hardware Locality (`hwloc`, `libhwloc.so.15`, bundled via `tcmlib`)* —
+    BSD-3-Clause (reproduced below and bundled under `licenses/intel/tcmlib/`).
+  - *System driver and OpenCL loader:* The Linux Intel GPU driver and Level Zero loader
+    (`libze_loader.so.1`) come from the user's operating system and are not distributed by
+    LocalSR; without them, LocalSR falls back to CPU/OpenVINO. Intel's CPU OpenCL runtime
+    (`intel-opencl-rt`) is excluded; Ubuntu 22.04's `ocl-icd` OpenCL ICD loader
+    (`libOpenCL.so.1`, BSD-2-Clause, reproduced below) is used instead.
 - **macOS system codecs** — `localsr-media` links Apple's AVFoundation, CoreMedia, CoreVideo and
   VideoToolbox frameworks, which are part of macOS and not distributed by LocalSR. It adds no
   third-party code to the package.
@@ -74,11 +208,14 @@ notice, not a replacement for their license texts.
 - **PyAV / FFmpeg** — PyAV is BSD-3-Clause. This software uses libraries from the FFmpeg project
   under the LGPLv2.1; LocalSR does not own FFmpeg. The bundled FFmpeg 8.1.2 is built by
   `packaging/ffmpeg/build_lgpl_media.py` without `--enable-gpl`, `--enable-nonfree` or
-  `--enable-version3`, as shared libraries that can be replaced. It includes dav1d (BSD-2-Clause),
-  SVT-AV1 (BSD-3-Clause-Clear with the AOMedia Patent License 1.0), libvpx (BSD-3-Clause with the
-  WebM additional IP rights grant) and Opus (BSD-3-Clause with its royalty-free patent licenses).
-  The exact source archives, configure line, patches (none) and rebuild/relinking instructions
-  are published with every download as corresponding source.
+  `--enable-version3`, as shared libraries that can be replaced. It includes dav1d 1.5.3
+  (BSD-2-Clause), SVT-AV1 4.1.0 (BSD-3-Clause-Clear with the AOMedia Patent License 1.0),
+  libvpx 1.16.0 (BSD-3-Clause with the WebM additional IP rights grant) and Opus 1.6.1
+  (BSD-3-Clause with its royalty-free patent licenses); on Windows, the media runtime also
+  bundles MSYS2's `libwinpthread-1.dll` (mingw-w64 winpthreads, MIT and BSD-3-Clause) and zlib
+  (zlib License). The codec and winpthreads notices are reproduced below and bundled in
+  `av-*.dist-info/licenses/`. The exact source archives, configure line, patches (none) and
+  rebuild/relinking instructions are published with every download as corresponding source.
 - **OpenCV runtime** — OpenCV 4.10.0 (`opencv-python-headless` 4.10.0.84) is Apache-2.0 and is
   used for CPU face detection, SeedVR2's drawing helpers, image filtering/resampling, optical flow
   and stabilisation, Telea inpainting (`photo`), and 16-bit PNG I/O (`imgcodecs`). It is built from
@@ -95,11 +232,27 @@ notice, not a replacement for their license texts.
 - **Linux AppImage media playback** — WebKitGTK plays media through GStreamer. Only the plugins
   listed in `scripts/build_tauri_preview.py` (`LINUX_GSTREAMER_PLUGIN_ALLOWLIST`) are distributed;
   the GStreamer libav, x264, openh264 and AAC plugins and their host FFmpeg libraries are removed.
-- **RAW images** — rawpy is MIT; the bundled LibRaw 0.22.1 is provided under
-  LGPL-2.1-or-later. The macOS runtime also uses libjpeg-turbo, JasPer and
+- **Linux AppImage runtime** — every Linux AppImage uses the pinned `AppImage/type2-runtime`
+  release `20251108` (commit `dd6cebedcbddde9c82f89b011e8e1d40b6e43868`, MIT, Copyright (c)
+  2004-23 probonopd; pinned by SHA-256 in `packaging/linux/appimage-runtime.json`). That runtime
+  executable statically links **libfuse** 3.15.0 (LGPL-2.1, patched with
+  `patches/libfuse/mount.c.diff` from `type2-runtime` `20251108`, upstream source at
+  <https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz>),
+  **squashfuse** 0.5.2 (BSD-2-Clause, reproduced below, upstream source at
+  <https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz>), **musl libc** (MIT), **libzstd**
+  (BSD-3-Clause, reproduced below), and **zlib** (zlib License). The exact source archives for
+  `type2-runtime` `20251108` (including `patches/libfuse/mount.c.diff`), `libfuse` 3.15.0 and
+  `squashfuse` 0.5.2 are registered in `packaging/extra-sources.json` and included in every Linux
+  AppImage corresponding-source bundle under `extra-sources/appimage-runtime/`,
+  `extra-sources/libfuse/` and `extra-sources/squashfuse/`. The `type2-runtime` MIT notice is
+  reproduced below.
+- **RAW images** — rawpy is MIT; the bundled LibRaw (0.22.2 via rawpy 0.28.0 on macOS arm64,
+  and in the withheld Windows ARM64 lock; 0.22.1 via rawpy 0.27.1 on Linux x86_64 and Windows
+  x86_64) is provided under LGPL-2.1 or CDDL-1.0 (LGPL-2.1 chosen). The macOS runtime also uses
+  libjpeg-turbo, JasPer and
   LittleCMS under their retained upstream terms. The optional LibRaw GPL
-  demosaic packs are disabled. Matching source and the upstream macOS build
-  recipe accompany the macOS source bundle.
+  demosaic packs are disabled. Matching rawpy/LibRaw source accompanies each
+  platform's source bundle, together with the upstream macOS build recipe on macOS.
 - **DNG output** — LocalSR writes Linear DNG files with its own code, from Adobe's published
   Digital Negative specification; it uses no part of the Adobe DNG SDK. This product includes DNG
   technology under license by Adobe. Adobe's patent licence for the specification is royalty-free
@@ -177,12 +330,14 @@ notice, not a replacement for their license texts.
   from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via
   AInVFX/SeedVR2_comfyUI) are optional, checksum-pinned downloads and are not included in
   installers.
-- **FlashVSR video integration (Labs)**: an MLX port of the FlashVSR v1.1 Tiny pipeline
+- **FlashVSR video integration (Labs)**: MLX and PyTorch ports of the FlashVSR v1.1 Tiny pipeline
   (Apache-2.0, OpenImagingLab/FlashVSR, built on DiffSynth-Studio and Wan2.1, both Apache-2.0),
-  with the TCDecoder from TAEHV (MIT, copyright 2025 Ollin Boer Bohan) and attention code
-  adapted from MLX (MIT, copyright 2023 Apple Inc.). The license texts and the list of changes
-  are in `src/localsr/video_models/flashvsr/NOTICE.md`. The FlashVSR v1.1 weights (Apache-2.0)
-  are an optional, checksum-pinned download and are not included in installers.
+  with the TCDecoder from TAEHV (MIT, copyright 2025 Ollin Boer Bohan), Metal attention code
+  adapted from MLX (MIT, copyright 2023 Apple Inc.), and Triton block-sparse attention derived
+  from OpenImagingLab/FlashVSR_Plus (`operators/flashvsr_attn`, commit
+  `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`, Apache-2.0). The license texts and the list of
+  changes are in `src/localsr/video_models/flashvsr/NOTICE.md`. The FlashVSR v1.1 weights
+  (Apache-2.0) are an optional, checksum-pinned download and are not included in installers.
 - **VOSR 2.0** (`vosr_2`, Labs) — native generative photo upscaling.
 
   The three weight files come from [CSWRY/VOSR on Hugging Face](https://huggingface.co/CSWRY/VOSR/tree/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3)
@@ -266,12 +421,16 @@ Review upstream license files and current terms before redistributing LocalSR or
 commercial workflow.
 
 - **Native image-editing runtime** — stable-diffusion.cpp and GGML (MIT), pinned to
-  `3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Its retained licenses, third-party
+  `f036d778c08c8dc7173adda072848cd89f22e47f`. Its retained licenses, third-party
   notices and source revision are bundled under `engine/_internal/edit/`.
   Source: https://github.com/leejet/stable-diffusion.cpp. The macOS and Linux runtimes are
   built with LocalSR's change `packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`
   (the `--cond-file` and `--one-step` options), named with its SHA-256 in the bundled
-  `SOURCE-NOTICES.txt`; the Windows runtimes are upstream's prebuilt archives, unchanged.
+  `SOURCE-NOTICES.txt`; the Windows runtimes are upstream's prebuilt archives, unchanged, and
+  also bundle **libwebp** (`webmproject/libwebp` `0c9546f7efc61eac7f79ae115c3f99c91c21c443`,
+  `libwebp*`) and **libwebm** (`webmproject/libwebm` `5bf12267eea773a32fcf4949de52b0add158a8d5`,
+  `webm.dll`) under Google's BSD-3-Clause license and Additional IP Rights Grant (Patents),
+  reproduced below and copied into `engine/_internal/edit/`.
 - **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
   Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
   Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
@@ -290,12 +449,14 @@ commercial workflow.
   Qwen Image 2.1 is not offered: its Qwen Research License permits research and
   evaluation only.
   Source: https://huggingface.co/black-forest-labs/FLUX.2-klein-4B.
-- **Mage-Flow-Edit-Turbo** - Microsoft (MIT, via `https://github.com/microsoft/Mage`),
+- **Mage-Flow-Edit-Turbo** - Microsoft (MIT, via `https://github.com/microsoft/Mage/blob/main/LICENSE`),
   using the public Comfy-Org repack (`https://huggingface.co/Comfy-Org/Mage-Flow`, MIT)
   and johnsor Q6_K GGUF (`https://huggingface.co/johnsor/Mage-Flow-Edit-Turbo-GGUF`, MIT),
   with Qwen3-VL-4B-Instruct text and vision encoders (Qwen, Apache-2.0,
   `https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF`). The original Microsoft
-  Hugging Face repositories are not publicly accessible.
+  Hugging Face repositories are no longer publicly accessible (archived `microsoft/Mage-Flow-Edit-Turbo`
+  model card: <https://web.archive.org/web/20260728070321/https://huggingface.co/microsoft/Mage-Flow-Edit-Turbo>,
+  `License: mit`).
 - **Kandinsky 5.0 I2I Lite** (Labs) — Kandinsky Lab (MIT,
   https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers), quantised
   in-process to INT8 blocks, paired with Qwen2.5-VL-7B-Instruct text/vision encoder shards 1–4
@@ -462,3 +623,629 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## dav1d BSD-2-Clause notice
+
+From `COPYING` of dav1d 1.5.3:
+
+Copyright © 2018-2025, VideoLAN and dav1d authors
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## SVT-AV1 BSD-3-Clause-Clear and AOMedia Patent License 1.0 notices
+
+From `LICENSE.md` of SVT-AV1 v4.1.0:
+
+BSD 3-Clause Clear License
+The Clear BSD License
+
+Copyright (c) 2021, Alliance for Open Media
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted (subject to the limitations in the disclaimer below)
+provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in
+   the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the Alliance for Open Media nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE GRANTED BY THIS LICENSE.
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+From `PATENTS.md` of SVT-AV1 v4.1.0 (also included as `doc/PATENTS` in dav1d 1.5.3):
+
+**Alliance for Open Media Patent License 1.0**
+
+ 1. **License Terms.**
+
+    **Patent License.** Subject to the terms and conditions of this License, each
+     Licensor, on behalf of itself and successors in interest and assigns,
+     grants Licensee a non-sublicensable, perpetual, worldwide, non-exclusive,
+     no-charge, royalty-free, irrevocable (except as expressly stated in this
+     License) patent license to its Necessary Claims to make, use, sell, offer
+     for sale, import or distribute any Implementation.
+
+     **Conditions.**
+
+    *Availability.* As a condition to the grant of rights to Licensee to make,
+       sell, offer for sale, import or distribute an Implementation under
+       Section 1.1, Licensee must make its Necessary Claims available under
+       this License, and must reproduce this License with any Implementation
+       as follows:
+
+          a. For distribution in source code, by including this License in the
+          root directory of the source code with its Implementation.
+
+          b. For distribution in any other form (including binary, object form,
+          and/or hardware description code (e.g., HDL, RTL, Gate Level Netlist,
+          GDSII, etc.)), by including this License in the documentation, legal
+          notices, and/or other written materials provided with the
+          Implementation.
+
+    *Additional Conditions.* This license is directly from Licensor to
+       Licensee.  Licensee acknowledges as a condition of benefiting from it
+       that no rights from Licensor are received from suppliers, distributors,
+       or otherwise in connection with this License.
+
+    **Defensive Termination**. If any Licensee, its Affiliates, or its agents
+     initiates patent litigation or files, maintains, or voluntarily
+     participates in a lawsuit against another entity or any person asserting
+     that any Implementation infringes Necessary Claims, any patent licenses
+     granted under this License directly to the Licensee are immediately
+     terminated as of the date of the initiation of action unless 1) that suit
+     was in response to a corresponding suit regarding an Implementation first
+     brought against an initiating entity, or 2) that suit was brought to
+     enforce the terms of this License (including intervention in a third-party
+     action by a Licensee).
+
+    **Disclaimers.** The Reference Implementation and Specification are provided
+     "AS IS" and without warranty. The entire risk as to implementing or
+     otherwise using the Reference Implementation or Specification is assumed
+     by the implementer and user. Licensor expressly disclaims any warranties
+     (express, implied, or otherwise), including implied warranties of
+     merchantability, non-infringement, fitness for a particular purpose, or
+     title, related to the material. IN NO EVENT WILL LICENSOR BE LIABLE TO
+     ANY OTHER PARTY FOR LOST PROFITS OR ANY FORM OF INDIRECT, SPECIAL,
+     INCIDENTAL, OR CONSEQUENTIAL DAMAGES OF ANY CHARACTER FROM ANY CAUSES OF
+     ACTION OF ANY KIND WITH RESPECT TO THIS LICENSE, WHETHER BASED ON BREACH
+     OF CONTRACT, TORT (INCLUDING NEGLIGENCE), OR OTHERWISE, AND WHETHER OR
+     NOT THE OTHER PARTRY HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+2. **Definitions.**
+
+     **Affiliate.**  "Affiliate" means an entity that directly or indirectly
+     Controls, is Controlled by, or is under common Control of that party.
+
+    **Control.** "Control" means direct or indirect control of more than 50% of
+     the voting power to elect directors of that corporation, or for any other
+     entity, the power to direct management of such entity.
+
+    **Decoder.**  "Decoder" means any decoder that conforms fully with all
+     non-optional portions of the Specification.
+
+    **Encoder.**  "Encoder" means any encoder that produces a bitstream that can
+     be decoded by a Decoder only to the extent it produces such a bitstream.
+
+    **Final Deliverable.**  "Final Deliverable" means the final version of a
+     deliverable approved by the Alliance for Open Media as a Final
+     Deliverable.
+
+    **Implementation.**  "Implementation" means any implementation, including the
+     Reference Implementation, that is an Encoder and/or a Decoder. An
+     Implementation also includes components of an Implementation only to the
+     extent they are used as part of an Implementation.
+
+    **License.** "License" means this license.
+
+    **Licensee.** "Licensee" means any person or entity who exercises patent
+     rights granted under this License.
+
+    **Licensor.**  "Licensor" means (i) any Licensee that makes, sells, offers
+     for sale, imports or distributes any Implementation, or (ii) a person
+     or entity that has a licensing obligation to the Implementation as a
+     result of its membership and/or participation in the Alliance for Open
+     Media working group that developed the Specification.
+
+    **Necessary Claims.**  "Necessary Claims" means all claims of patents or
+      patent applications, (a) that currently or at any time in the future,
+      are owned or controlled by the Licensor, and (b) (i) would be an
+      Essential Claim as defined by the W3C Policy as of February 5, 2004
+      (https://www.w3.org/Consortium/Patent-Policy-20040205/#def-essential)
+      as if the Specification was a W3C Recommendation; or (ii) are infringed
+      by the Reference Implementation.
+
+     **Reference Implementation.** "Reference Implementation" means an Encoder
+      and/or Decoder released by the Alliance for Open Media as a Final
+      Deliverable.
+
+     **Specification.** "Specification" means the specification designated by
+      the Alliance for Open Media as a Final Deliverable for which this
+      License was issued.
+
+## libvpx BSD-3-Clause and Additional IP Rights Grant notices
+
+From `LICENSE` of libvpx v1.16.0:
+
+Copyright (c) 2010, The WebM Project authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of Google, nor the WebM Project, nor the names
+    of its contributors may be used to endorse or promote products
+    derived from this software without specific prior written
+    permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+From `PATENTS` of libvpx v1.16.0:
+
+Additional IP Rights Grant (Patents)
+------------------------------------
+
+"These implementations" means the copyrightable works that implement the WebM
+codecs distributed by Google as part of the WebM Project.
+
+Google hereby grants to you a perpetual, worldwide, non-exclusive, no-charge,
+royalty-free, irrevocable (except as stated in this section) patent license to
+make, have made, use, offer to sell, sell, import, transfer, and otherwise
+run, modify and propagate the contents of these implementations of WebM, where
+such license applies only to those patent claims, both currently owned by
+Google and acquired in the future, licensable by Google that are necessarily
+infringed by these implementations of WebM. This grant does not include claims
+that would be infringed only as a consequence of further modification of these
+implementations. If you or your agent or exclusive licensee institute or order
+or agree to the institution of patent litigation or any other patent
+enforcement activity against any entity (including a cross-claim or
+counterclaim in a lawsuit) alleging that any of these implementations of WebM
+or any code incorporated within any of these implementations of WebM
+constitute direct or contributory patent infringement, or inducement of
+patent infringement, then any patent rights granted to you under this License
+for these implementations of WebM shall terminate as of the date such
+litigation is filed.
+
+## Opus BSD-3-Clause notice
+
+From `COPYING` of Opus 1.6.1:
+
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                    Jean-Marc Valin, Timothy B. Terriberry,
+                    CSIRO, Gregory Maxwell, Mark Borgerding,
+                    Erik de Castro Lopo, Mozilla, Amazon
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of Internet Society, IETF or IETF Trust, nor the
+names of specific contributors, may be used to endorse or promote
+products derived from this software without specific prior written
+permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Opus is subject to the royalty-free patent licenses which are
+specified at:
+
+Xiph.Org Foundation:
+https://datatracker.ietf.org/ipr/1524/
+
+Microsoft Corporation:
+https://datatracker.ietf.org/ipr/1914/
+
+Broadcom Corporation:
+https://datatracker.ietf.org/ipr/1526/
+
+## mingw-w64 winpthreads MIT and BSD-3-Clause notice
+
+From `mingw-w64-libraries/winpthreads/COPYING` (shipped on Windows as `libwinpthread-1.dll`):
+
+```text
+Copyright (c) 2011 mingw-w64 project
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+/*
+ * Parts of this library are derived by:
+ *
+ * Posix Threads library for Microsoft Windows
+ *
+ * Use at own risk, there is no implied warranty to this code.
+ * It uses undocumented features of Microsoft Windows that can change
+ * at any time in the future.
+ *
+ * (C) 2010 Lockless Inc.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification,
+ * are permitted provided that the following conditions are met:
+ *
+ *
+ *  * Redistributions of source code must retain the above copyright notice,
+ *    this list of conditions and the following disclaimer.
+ *  * Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the documentation
+ *    and/or other materials provided with the distribution.
+ *  * Neither the name of Lockless Inc. nor the names of its contributors may be
+ *    used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AN
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+ * INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+ * BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+ * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+ * OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+## Intel Simplified Software License (oneMKL)
+
+From `LICENSE.txt` of Intel's `onemkl-license` 2026.2.0 package (covering Intel oneMKL
+statically linked into PyTorch's `torch_cpu`):
+
+```text
+Copyright (C) Intel Corporation. All rights reserved.
+
+Intel Simplified Software License (Version October 2022)
+
+Use and Redistribution.  You may use and redistribute the software, which is provided in binary form only, (the “Software”), without modification, provided the following conditions are met:
+
+* Redistributions must reproduce the above copyright notice and these terms of use in the Software and in the documentation and/or other materials provided with the distribution.
+* Neither the name of Intel nor the names of its suppliers may be used to endorse or promote products derived from this Software without specific prior written permission.
+* No reverse engineering, decompilation, or disassembly of the Software is permitted, nor any modification or alteration of the Software or its operation at any time, including during execution.
+
+No other licenses.  Except as provided in the preceding section, Intel grants no licenses or other rights by implication, estoppel or otherwise to, patent, copyright, trademark, trade name, service mark or other intellectual property licenses or rights of Intel.
+
+Third party software.  “Third Party Software” means the files (if any) listed in the “third-party-software.txt” or other similarly-named text file that may be included with the Software. Third Party Software, even if included with the distribution of the Software, may be governed by separate license terms, including without limitation, third party license terms, open source software notices and terms, and/or other Intel software license terms. These separate license terms solely govern Your use of the Third Party Software.
+
+DISCLAIMER.  THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT ARE DISCLAIMED. THIS SOFTWARE IS NOT INTENDED FOR USE IN SYSTEMS OR APPLICATIONS WHERE FAILURE OF THE SOFTWARE MAY CAUSE PERSONAL INJURY OR DEATH AND YOU AGREE THAT YOU ARE FULLY RESPONSIBLE FOR ANY CLAIMS, COSTS, DAMAGES, EXPENSES, AND ATTORNEYS’ FEES ARISING OUT OF ANY SUCH USE, EVEN IF ANY CLAIM ALLEGES THAT INTEL WAS NEGLIGENT REGARDING THE DESIGN OR MANUFACTURE OF THE SOFTWARE.
+
+LIMITATION OF LIABILITY. IN NO EVENT WILL INTEL BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+No support.  Intel may make changes to the Software, at any time without notice, and is not obligated to support, update or provide training for the Software.
+
+Termination. Your right to use the Software is terminated in the event of your breach of this license.
+
+Feedback.  Should you provide Intel with comments, modifications, corrections, enhancements or other input (“Feedback”) related to the Software, Intel will be free to use, disclose, reproduce, license or otherwise distribute or exploit the Feedback in its sole discretion without any obligations or restrictions of any kind, including without limitation, intellectual property rights or licensing obligations.
+
+Compliance with laws.  You agree to comply with all relevant laws and regulations governing your use, transfer, import or export (or prohibition thereof) of the Software.
+
+Governing law.  All disputes will be governed by the laws of the United States of America and the State of Delaware without reference to conflict of law principles and subject to the exclusive jurisdiction of the state or federal courts sitting in the State of Delaware, and each party agrees that it submits to the personal jurisdiction and venue of those courts and waives any objections. THE UNITED NATIONS CONVENTION ON CONTRACTS FOR THE INTERNATIONAL SALE OF GOODS (1980) IS SPECIFICALLY EXCLUDED AND WILL NOT APPLY TO THE SOFTWARE.
+```
+
+## AppImage type2-runtime MIT notice and statically linked libraries
+
+From `LICENSE` of `AppImage/type2-runtime` release `20251108` (`dd6cebedcbddde9c82f89b011e8e1d40b6e43868`):
+
+```text
+MIT License
+
+Copyright (c) 2004-23 probonopd
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+`type2-runtime` statically links **libfuse** 3.15.0 under the GNU Lesser General Public License
+version 2.1 (`LGPL-2.1`, <https://github.com/libfuse/libfuse/blob/master/LGPL2.txt>). Its exact
+source archive (`fuse-3.15.0.tar.xz`) and the `type2-runtime` `20251108` archive containing
+`patches/libfuse/mount.c.diff` and build scripts ship in every Linux AppImage corresponding-source
+bundle (`extra-sources/libfuse/` and `extra-sources/appimage-runtime/`).
+
+## squashfuse BSD-2-Clause notice
+
+From `LICENSE` of squashfuse 0.5.2 (statically linked into `AppImage/type2-runtime` `20251108`):
+
+```text
+Copyright (c) 2012 Dave Vasilevsky <dave@vasilevsky.ca>
+                   Phillip Lougher <phillip@squashfs.org.uk>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Python Software Foundation License Version 2 (CPython)
+
+From `LICENSE` of CPython 3.11 (<https://raw.githubusercontent.com/python/cpython/3.11/LICENSE>):
+
+```text
+PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+--------------------------------------------
+
+1. This LICENSE AGREEMENT is between the Python Software Foundation
+("PSF"), and the Individual or Organization ("Licensee") accessing and
+otherwise using this software ("Python") in source or binary form and
+its associated documentation.
+
+2. Subject to the terms and conditions of this License Agreement, PSF hereby
+grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+analyze, test, perform and/or display publicly, prepare derivative works,
+distribute, and otherwise use Python alone or in any derivative version,
+provided, however, that PSF's License Agreement and PSF's notice of copyright,
+i.e., "Copyright (c) 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010,
+2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023 Python Software Foundation;
+All Rights Reserved" are retained in Python alone or in any derivative version
+prepared by Licensee.
+
+3. In the event Licensee prepares a derivative work that is based on
+or incorporates Python or any part thereof, and wants to make
+the derivative work available to others as provided herein, then
+Licensee hereby agrees to include in any such work a brief summary of
+the changes made to Python.
+
+4. PSF is making Python available to Licensee on an "AS IS"
+basis.  PSF MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PSF MAKES NO AND
+DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON WILL NOT
+INFRINGE ANY THIRD PARTY RIGHTS.
+
+5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON,
+OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+6. This License Agreement will automatically terminate upon a material
+breach of its terms and conditions.
+
+7. Nothing in this License Agreement shall be deemed to create any
+relationship of agency, partnership, or joint venture between PSF and
+Licensee.  This License Agreement does not grant permission to use PSF
+trademarks or trade name in a trademark sense to endorse or promote
+products or services of Licensee, or any third party.
+
+8. By copying, installing or otherwise using Python, Licensee
+agrees to be bound by the terms and conditions of this License
+Agreement.
+```
+
+## libffi MIT notice
+
+From `LICENSE` of libffi v3.4.6 (<https://raw.githubusercontent.com/libffi/libffi/v3.4.6/LICENSE>):
+
+```text
+libffi - Copyright (c) 1996-2024  Anthony Green, Red Hat, Inc and others.
+See source files for details.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+``Software''), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED ``AS IS'', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Microsoft WebView2 SDK (WebView2Loader) BSD-3-Clause notice
+
+From `LICENSE.txt` of `Microsoft.Web.WebView2` `1.0.3800.47` (bundled via `webview2-com-sys` 0.39.1):
+
+```text
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices
+
+From `COPYING` and `PATENTS` of `webmproject/libwebp` (`0c9546f7efc61eac7f79ae115c3f99c91c21c443`)
+and `LICENSE.TXT` and `PATENTS.TXT` of `webmproject/libwebm`
+(`5bf12267eea773a32fcf4949de52b0add158a8d5`), bundled in the prebuilt Windows `edit/` runtimes:
+
+```text
+Copyright (c) 2010, Google Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of Google nor the names of its contributors may
+    be used to endorse or promote products derived from this software
+    without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Additional IP Rights Grant (Patents)
+------------------------------------
+
+"These implementations" means the copyrightable works that implement the WebM
+codecs distributed by Google as part of the WebM Project.
+
+Google hereby grants to you a perpetual, worldwide, non-exclusive, no-charge,
+royalty-free, irrevocable (except as stated in this section) patent license to
+make, have made, use, offer to sell, sell, import, transfer, and otherwise
+run, modify and propagate the contents of these implementations of WebM, where
+such license applies only to those patent claims, both currently owned by
+Google and acquired in the future, licensable by Google that are necessarily
+infringed by these implementations of WebM. This grant does not include claims
+that would be infringed only as a consequence of further modification of these
+implementations. If you or your agent or exclusive licensee institute or order
+or agree to the institution of patent litigation or any other patent
+enforcement activity against any entity (including a cross-claim or
+counterclaim in a lawsuit) alleging that any of these implementations of WebM
+or any code incorporated within any of these implementations of WebM
+constitute direct or contributory patent infringement, or inducement of
+patent infringement, then any patent rights granted to you under this License
+for these implementations of WebM shall terminate as of the date such
+litigation is filed.
+```

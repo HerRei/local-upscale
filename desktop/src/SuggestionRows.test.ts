@@ -106,8 +106,11 @@ describe('Suggestions in YOUR PHOTO', () => {
     );
     const toggle = await screen.findByRole('button', { name: /Why this plan/ });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('Why this plan');
+    expect(toggle.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
     await user.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('Why this plan');
     expect(localStorage.getItem('localsr.suggest.why.v1')).toBe('true');
   });
   it('keeps the old card when explanations and alternatives are absent', async () => {
@@ -251,7 +254,7 @@ describe('Suggestions in YOUR PHOTO', () => {
     (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
       'a',
     );
-    expect(await screen.findByText('adds about 2 to 8 min · rough estimate')).toBeTruthy();
+    expect(await screen.findByText('adds about 2 to 8 min · estimate')).toBeTruthy();
     expect(loadSpeeds).not.toHaveBeenCalled();
   });
 
@@ -311,6 +314,25 @@ describe('Suggestions in YOUR PHOTO', () => {
     expect(start.use).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Use' }));
     expect(start.use).toHaveBeenCalledExactlyOnceWith('p1');
+  });
+
+  it('Dismiss sits in the button row before Preview and Use (GUI check 18 Dec, item 6)', async () => {
+    const user = userEvent.setup();
+    const dismiss = vi.fn();
+    const view = render(SuggestionRows, { ...props(plan(found)), card: true, dismiss });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    await screen.findByRole('button', { name: 'Use' });
+    const head = document.querySelector('.recipe-draft-head') as HTMLElement;
+    expect(head.textContent?.trim()).toBe('Custom recipe');
+    expect(head.querySelector('button')).toBeNull();
+    const row = document.querySelector('.suggestion-buttons') as HTMLElement;
+    const buttons = Array.from(row.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(buttons[0]).toBe('Dismiss');
+    expect(buttons.at(-1)).toBe('Use');
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(dismiss).toHaveBeenCalledOnce();
   });
 
   it('the ? behind Found lists the evidence', () => {
@@ -900,7 +922,7 @@ describe('Suggestions in YOUR PHOTO', () => {
       const useMoreDetail = screen.getByRole('button', { name: 'Use the plan with more detail' });
       expect(useMoreDetail.getAttribute('aria-describedby')).toBe(warning.id);
       expect(useMoreDetail.getAttribute('title')).toBe(
-        "Uses Kandinsky ImageSR 2.0 Q8 for the upscale. Fine texture will be new, not the photo's own. Undo brings your settings back.",
+        "Uses Kandinsky ImageSR 2.0 Q8 for the upscale. Fine texture will be new, not the photo's own. Undo brings your settings back. Changes the settings of every photo. Choose This photo above to change only this one.",
       );
       expect(start.download).not.toHaveBeenCalled();
 

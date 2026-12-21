@@ -281,17 +281,22 @@ fn history_is_paginated_independently_of_the_bounded_snapshot() {
         .unwrap();
     let kept = directory.path().join("kept.png");
     std::fs::write(&kept, "pixels").unwrap();
-    for index in 0..250 {
-        let id = format!("result-{index:03}");
-        db.insert_job(&id, "m", r#"{"type":"job_request","data":{"output_scale":2,"model_path":"/models/swinir.pth","stages":[{"kind":"upscale","model_id":"swinir","model_path":"/models/swinir.pth"}]}}"#).unwrap();
-        let output = if index == 3 {
-            kept.to_str().unwrap()
-        } else {
-            "/tmp/no-such-output.png"
-        };
-        db.finish_job(&id, "completed", output, "Blur fix skipped")
-            .unwrap();
-    }
+    db.durable(|| {
+        let tx = db.connection.unchecked_transaction()?;
+        for index in 0..250 {
+            let id = format!("result-{index:03}");
+            db.insert_job(&id, "m", r#"{"type":"job_request","data":{"output_scale":2,"model_path":"/models/swinir.pth","stages":[{"kind":"upscale","model_id":"swinir","model_path":"/models/swinir.pth"}]}}"#)?;
+            let output = if index == 3 {
+                kept.to_str().unwrap()
+            } else {
+                "/tmp/no-such-output.png"
+            };
+            db.finish_job(&id, "completed", output, "Blur fix skipped")?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
     // Every job finished in the same millisecond: insertion order decides,
     // not the job id (result-249 sorts after result-25 as text).
     db.connection
@@ -797,14 +802,19 @@ fn queue_timings_migrate_and_large_batches_keep_all_pending_and_owned_results() 
         .unwrap();
     db.finish_job("finished", "completed", "/tmp/result.png", "")
         .unwrap();
-    for index in 0..250 {
-        db.insert_job(
-            &format!("pending-{index}"),
-            "batch",
-            r#"{"type":"job_request","data":{}}"#,
-        )
-        .unwrap();
-    }
+    db.durable(|| {
+        let tx = db.connection.unchecked_transaction()?;
+        for index in 0..250 {
+            db.insert_job(
+                &format!("pending-{index}"),
+                "batch",
+                r#"{"type":"job_request","data":{}}"#,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
     db.connection
         .execute("ALTER TABLE jobs DROP COLUMN elapsed_seconds", [])
         .unwrap();
@@ -1749,12 +1759,17 @@ fn a_sections_result_is_never_a_photos_latest_result() {
     db.finish_job("whole", "completed", "/tmp/whole.mp4", "")
         .unwrap();
     // Newer sections, more than the job list's window of recent jobs.
-    for index in 0..205 {
-        let id = format!("section-{index}");
-        db.insert_job(&id, "v", section).unwrap();
-        db.finish_job(&id, "completed", &format!("/tmp/{id}.mp4"), "")
-            .unwrap();
-    }
+    db.durable(|| {
+        let tx = db.connection.unchecked_transaction()?;
+        for index in 0..205 {
+            let id = format!("section-{index}");
+            db.insert_job(&id, "v", section)?;
+            db.finish_job(&id, "completed", &format!("/tmp/{id}.mp4"), "")?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(
         db.latest_completed_output_for_media("v")
             .unwrap()
@@ -1814,6 +1829,15 @@ fn a_whole_video_with_its_written_length_is_not_reported_as_kept_part() {
     let jobs = db.jobs_by_id(&["whole".into(), "kept".into()]).unwrap();
     assert!(!jobs["whole"].partial);
     assert!(jobs["kept"].partial);
+}
+
+#[test]
+fn automatic_cpu_fallback_metadata_does_not_mark_a_whole_result_as_partial() {
+    assert!(!kept_part(r#"{"actual_devices":["cpu"]}"#));
+    assert!(!kept_part(
+        r#"{"output_duration_seconds":6.36,"actual_devices":["cpu"]}"#
+    ));
+    assert!(kept_part(r#"{"kept_frames":60,"actual_devices":["cpu"]}"#));
 }
 
 #[test]
@@ -3005,4 +3029,180 @@ fn t7_v074_user_data_migrates_history_paint_settings_and_recipes_without_data_lo
     assert_eq!(reloaded_settings.output_format, "dng");
     assert_eq!(reloaded_settings.step_stages, settings.step_stages);
     assert_eq!(reloaded_recipes.len(), 2);
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ColumnInfo {
+    name: String,
+    col_type: String,
+    notnull: i64,
+    dflt_value: Option<String>,
+    pk: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct IndexInfo {
+    name: String,
+    unique: i64,
+    origin: String,
+    partial: i64,
+    columns: Vec<(Option<String>, i64, String)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TableSchema {
+    columns: std::collections::BTreeSet<ColumnInfo>,
+    indexes: std::collections::BTreeSet<IndexInfo>,
+}
+
+fn database_schema(db: &Database) -> std::collections::BTreeMap<String, TableSchema> {
+    let tables: Vec<String> = db
+        .connection
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+
+    let mut schema = std::collections::BTreeMap::new();
+    for table in tables {
+        let escaped_table = table.replace('\'', "''");
+        let columns: std::collections::BTreeSet<ColumnInfo> = db
+            .connection
+            .prepare(&format!(
+                "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{escaped_table}')"
+            ))
+            .unwrap()
+            .query_map([], |row| {
+                Ok(ColumnInfo {
+                    name: row.get(0)?,
+                    col_type: row.get(1)?,
+                    notnull: row.get(2)?,
+                    dflt_value: row.get(3)?,
+                    pk: row.get(4)?,
+                })
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+
+        let index_rows: Vec<(String, i64, String, i64)> = db
+            .connection
+            .prepare(&format!(
+                "SELECT name, \"unique\", origin, partial FROM pragma_index_list('{escaped_table}')"
+            ))
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+
+        let mut indexes = std::collections::BTreeSet::new();
+        for (name, unique, origin, partial) in index_rows {
+            let escaped_index = name.replace('\'', "''");
+            let index_columns: Vec<(Option<String>, i64, String)> = db
+                .connection
+                .prepare(&format!(
+                    "SELECT name, desc, coll FROM pragma_index_xinfo('{escaped_index}') WHERE key = 1 ORDER BY seqno"
+                ))
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            indexes.insert(IndexInfo {
+                name,
+                unique,
+                origin,
+                partial,
+                columns: index_columns,
+            });
+        }
+
+        schema.insert(table, TableSchema { columns, indexes });
+    }
+    schema
+}
+
+fn table_row_counts(
+    db: &Database,
+    tables: impl IntoIterator<Item = String>,
+) -> std::collections::BTreeMap<String, i64> {
+    tables
+        .into_iter()
+        .map(|table| {
+            let quoted = table.replace('"', "\"\"");
+            let count: i64 = db
+                .connection
+                .query_row(&format!("SELECT COUNT(*) FROM \"{quoted}\""), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            (table, count)
+        })
+        .collect()
+}
+
+#[test]
+fn a_migrated_database_has_the_same_schema_as_a_fresh_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let fresh = Database::open(&temp.path().join("fresh.db")).unwrap();
+    let fresh_schema = database_schema(&fresh);
+    assert!(!fresh_schema.is_empty(), "fresh database must have tables");
+
+    for release in ["v0.6.4", "v0.7.4"] {
+        let fixture = upgrade_fixture_dir(release);
+        let migrated_path = temp.path().join(format!("{release}-queue.db"));
+        std::fs::copy(fixture.join("queue.db"), &migrated_path).unwrap();
+
+        let (migrated, set_aside) = Database::open_or_set_aside(&migrated_path).unwrap();
+        assert!(
+            set_aside.is_none(),
+            "{release} database was unexpectedly set aside as corrupt"
+        );
+
+        let migrated_schema = database_schema(&migrated);
+        let fresh_tables: std::collections::BTreeSet<&String> = fresh_schema.keys().collect();
+        let migrated_tables: std::collections::BTreeSet<&String> = migrated_schema.keys().collect();
+        assert_eq!(
+            migrated_tables, fresh_tables,
+            "{release} migrated table list differs from fresh database"
+        );
+        for (table, expected) in &fresh_schema {
+            let actual = &migrated_schema[table];
+            assert_eq!(
+                actual.columns, expected.columns,
+                "{release} migrated columns for table `{table}` differ from fresh database"
+            );
+            assert_eq!(
+                actual.indexes, expected.indexes,
+                "{release} migrated indexes for table `{table}` differ from fresh database"
+            );
+        }
+
+        let first_open_counts = table_row_counts(&migrated, fresh_schema.keys().cloned());
+        drop(migrated);
+
+        // Re-opening the migrated database must be idempotent for both row counts and schema.
+        let (reopened, second_aside) = Database::open_or_set_aside(&migrated_path).unwrap();
+        assert!(
+            second_aside.is_none(),
+            "{release} database was unexpectedly set aside on second open"
+        );
+        let second_open_counts = table_row_counts(&reopened, fresh_schema.keys().cloned());
+        assert_eq!(
+            second_open_counts, first_open_counts,
+            "{release} table row counts changed on second open"
+        );
+        let reopened_schema = database_schema(&reopened);
+        assert_eq!(
+            reopened_schema, fresh_schema,
+            "{release} schema changed on second open"
+        );
+    }
 }

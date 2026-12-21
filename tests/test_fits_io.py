@@ -188,6 +188,7 @@ def _run_job(
     photo_bit_depth: str | None = None,
     fits_stretch: str | None = None,
     target_size: dict[str, object] | None = None,
+    preserve_metadata: bool = True,
 ) -> list[object]:
     info = NormalizedModelInfo("Synthetic", scale, 3, 3, True, False, 1, 1, "synthetic.pth", [])
     adapter = SimpleNamespace(
@@ -226,7 +227,7 @@ def _run_job(
         "halo": 4,
         "precision": "fp32",
         "jpeg_quality": 98,
-        "preserve_metadata": True,
+        "preserve_metadata": preserve_metadata,
         "safe_memory": False,
         "preview_enabled": False,
         "output_scale": None if target_size is not None else scale,
@@ -687,3 +688,617 @@ def test_fits_output_rejected_for_non_fits_source_and_photo_bit_depth_validated(
 
     with pytest.raises(InvalidRequest, match="PNG and TIFF"):
         validate_image_job({**base, "output_format": "jpg", "photo_bit_depth": "16"})
+
+
+def _card_keywords(cards: tuple[bytes, ...]) -> set[str]:
+    return {card[:8].decode("ascii", errors="replace").strip() for card in cards}
+
+
+def test_fits_metadata_privacy_roworder_and_wcs_integrity(tmp_path):
+    from localsr.core.fits_io import read_fits
+
+    # Asymmetric vertical gradient so any broken row-order flip fails pixel orientation checks.
+    height, width = 12, 16
+    row_ramp = np.linspace(0.1, 0.9, height, dtype=np.float32)[:, None]
+    col_ramp = np.linspace(0.0, 0.05, width, dtype=np.float32)[None, :]
+    stored_grad = (row_ramp + col_ramp).astype(np.float32)
+
+    private_cards = [
+        _card("SITELAT", 47.5596),
+        _card("SITELONG", 7.5886),
+        _card("SITEELEV", 260.0),
+        _card("OBSGEO-X", 4331297.0),
+        _card("OBSGEO-B", 47.5596),
+        _card("OBSERVAT", "Backyard Basel"),
+        _card("CAMSN", "SN-123456"),
+        _card("SERIAL", "SER-99999"),
+        _card("DETSN", "DET-88888"),
+        _card("OBSERVER", "Private Name"),
+        _card("AUTHOR", "Private Author"),
+        _card("USER", "alice"),
+        _card("HOSTNAME", "alice-laptop"),
+        _card("FILENAME", "/Users/alice/private.fits"),
+        _card("ORIGIN", "Private Observatory"),
+        _card("NOTES", "Private free-text note"),
+        b"COMMENT Private backyard session details".ljust(80, b" "),
+        b"HISTORY Processed on /Users/alice/secret".ljust(80, b" "),
+        b"        Uncontrolled blank commentary card".ljust(80, b" "),
+    ]
+    safe_obs_cards = [
+        _card("OBJECT", "M42 / Orion's nebula", "Synthetic Observer"),
+        _card("TELESCOP", "Askar 103APO"),
+        _card("INSTRUME", "ASI2600MM"),
+        _card("EXPTIME", 180.0, "Synthetic Observer"),
+        _card("FILTER", "Ha"),
+        _card("GAIN", 100),
+        _card("DATE-OBS", "2026-12-19T01:23:45"),
+        _card("FOCALLEN", 700.0),
+        _card("BUNIT", "ADU"),
+    ]
+    wcs_cards = [
+        _card("WCSAXES", 2),
+        _card("CTYPE1", "RA---TAN-SIP"),
+        _card("CTYPE2", "DEC--TAN-SIP"),
+        _card("CRPIX1", 8.0),
+        _card("CRPIX2", 6.0),
+        _card("CRVAL1", 83.822, "Synthetic Observer"),
+        _card("CRVAL2", -5.391),
+        _card("CDELT1", -0.0005),
+        _card("CDELT2", 0.0005),
+        _card("CD1_1", -0.0005),
+        _card("CD1_2", 0.0),
+        _card("CD2_1", 0.0),
+        _card("CD2_2", 0.0005),
+        _card("PC1_1", 1.0),
+        _card("PC2_2", 1.0),
+        _card("CROTA2", 0.0),
+        _card("LONPOLE", 180.0),
+        _card("LATPOLE", 0.0),
+        # Alternate WCS (A)
+        _card("WCSAXESA", 2),
+        _card("CTYPE1A", "RA---TAN"),
+        _card("CRPIX1A", 8.0),
+        _card("CRVAL1A", 83.822),
+        _card("CDELT1A", -0.0005),
+        _card("CD1_1A", -0.0005),
+        _card("PV1_1A", 1.0),
+        _card("EQUINOXA", 2000.0),
+        _card("RADESYSA", "ICRS"),
+        # SIP & TPV distortion (self-contained in the header)
+        _card("A_ORDER", 2),
+        _card("A_0_2", 1.0e-6),
+        _card("B_ORDER", 2),
+        _card("B_2_0", -1.0e-6),
+        _card("AP_ORDER", 2),
+        _card("AP_0_2", -1.0e-6),
+        _card("BP_ORDER", 2),
+        _card("BP_2_0", 1.0e-6),
+        _card("PV1_1", 1.0),
+        _card("PV2_1", 1.0),
+        _card("PV1_4", 1.0e-5),
+        # Pixel scale / plate solve
+        _card("PIXSCALE", 1.8),
+        _card("PLTSOLVD", True),
+        _card("XPIXSZ", 3.76),
+        _card("YPIXSZ", 3.76),
+    ]
+    layout_cards = [_card("ROWORDER", "BOTTOM-UP")]
+
+    src = _make_raw_fits(
+        tmp_path / "astro_private.fits",
+        stored_grad,
+        bitpix=-32,
+        extra_cards=layout_cards + private_cards + safe_obs_cards + wcs_cards,
+    )
+    src_loaded = read_fits(src)
+    assert src_loaded.header.row_order == "BOTTOM-UP"
+    assert np.allclose(src_loaded.data[0], stored_grad[-1], atol=1e-6)
+
+    private_keys = _card_keywords(tuple(private_cards))
+    safe_obs_keys = _card_keywords(tuple(safe_obs_cards))
+    wcs_keys = _card_keywords(tuple(wcs_cards))
+    private_tokens = (
+        "SITELAT",
+        "SITELONG",
+        "SITEELEV",
+        "OBSGEO",
+        "Backyard Basel",
+        "CAMSN",
+        "SN-123456",
+        "SER-99999",
+        "DET-88888",
+        "Private Name",
+        "Private Author",
+        "alice-laptop",
+        "/Users/alice",
+        "Private Observatory",
+        "Private free-text",
+        "Private backyard",
+        "Uncontrolled blank",
+        "Synthetic Observer",
+    )
+
+    # 1. preserve_metadata=False, unchanged geometry (1x)
+    out_strip = tmp_path / "out_no_meta_1x.fits"
+    emitted_strip = _run_job(tmp_path, src, out_strip, "fits", scale=1, preserve_metadata=False)
+    done_strip = next(m for m in emitted_strip if isinstance(m, JobCompleted))
+    res_strip = read_fits(out_strip)
+    keys_strip = _card_keywords(res_strip.header.cards)
+    text_strip = b"".join(res_strip.header.cards).decode("ascii")
+    assert res_strip.header.row_order == "BOTTOM-UP"
+    assert np.allclose(res_strip.data, src_loaded.data, atol=1e-5)
+    assert keys_strip.isdisjoint(private_keys)
+    assert keys_strip.isdisjoint(safe_obs_keys)
+    assert keys_strip.isdisjoint(wcs_keys)
+    for token in private_tokens:
+        assert token not in text_strip
+    assert "WCS" not in (done_strip.notes or "")
+
+    # 2. preserve_metadata=True, unchanged geometry (1x)
+    out_keep = tmp_path / "out_meta_1x.fits"
+    emitted_keep = _run_job(tmp_path, src, out_keep, "fits", scale=1, preserve_metadata=True)
+    done_keep = next(m for m in emitted_keep if isinstance(m, JobCompleted))
+    res_keep = read_fits(out_keep)
+    keys_keep = _card_keywords(res_keep.header.cards)
+    text_keep = b"".join(res_keep.header.cards).decode("ascii")
+    assert res_keep.header.row_order == "BOTTOM-UP"
+    assert np.allclose(res_keep.data, src_loaded.data, atol=1e-5)
+    assert keys_keep.isdisjoint(private_keys)
+    for token in private_tokens:
+        assert token not in text_keep
+    assert safe_obs_keys.issubset(keys_keep)
+    assert wcs_keys.issubset(keys_keep)
+    assert _card("EXPTIME", 180.0) in res_keep.header.cards
+    assert _card("OBJECT", "M42 / Orion's nebula") in res_keep.header.cards
+    assert _card("CRVAL1", 83.822) in res_keep.header.cards
+    assert "WCS" not in (done_keep.notes or "")
+
+    # 3. preserve_metadata=True, resized geometry (2x upscale)
+    out_up = tmp_path / "out_meta_2x.fits"
+    emitted_up = _run_job(tmp_path, src, out_up, "fits", scale=2, preserve_metadata=True)
+    done_up = next(m for m in emitted_up if isinstance(m, JobCompleted))
+    res_up = read_fits(out_up)
+    keys_up = _card_keywords(res_up.header.cards)
+    text_up = b"".join(res_up.header.cards).decode("ascii")
+    assert (res_up.header.width, res_up.header.height) == (width * 2, height * 2)
+    assert res_up.header.row_order == "BOTTOM-UP"
+    # Top row in logical orientation must stay the bright row (stored_grad[-1]) after 2x upscale.
+    assert float(res_up.data[0].mean()) > float(res_up.data[-1].mean()) + 0.5
+    assert keys_up.isdisjoint(private_keys)
+    for token in private_tokens:
+        assert token not in text_up
+    assert safe_obs_keys.issubset(keys_up)
+    assert keys_up.isdisjoint(wcs_keys), f"Stale WCS cards retained: {keys_up & wcs_keys}"
+    assert done_up.notes and "WCS" in done_up.notes
+
+    # 4. preserve_metadata=False, resized geometry (2x upscale)
+    out_up_strip = tmp_path / "out_no_meta_2x.fits"
+    emitted_up_strip = _run_job(
+        tmp_path, src, out_up_strip, "fits", scale=2, preserve_metadata=False
+    )
+    done_up_strip = next(m for m in emitted_up_strip if isinstance(m, JobCompleted))
+    res_up_strip = read_fits(out_up_strip)
+    keys_up_strip = _card_keywords(res_up_strip.header.cards)
+    assert res_up_strip.header.row_order == "BOTTOM-UP"
+    assert float(res_up_strip.data[0].mean()) > float(res_up_strip.data[-1].mean()) + 0.5
+    assert keys_up_strip.isdisjoint(private_keys | safe_obs_keys | wcs_keys)
+    assert "WCS" not in (done_up_strip.notes or "")
+
+    # 5. Direct ImageManager.save with fits_source and fits_header=None, preserve_metadata=False
+    out_reconstructed = tmp_path / "out_reconstructed_no_meta.fits"
+    manager = ImageManager()
+    writer_arr = np.repeat(src_loaded.data[None, ...], 3, axis=0)
+    manager.save(
+        writer_arr,
+        str(out_reconstructed),
+        format="fits",
+        preserve_metadata=False,
+        scale=1,
+        fits_source=str(src),
+        fits_header=None,
+    )
+    res_recon = read_fits(out_reconstructed)
+    keys_recon = _card_keywords(res_recon.header.cards)
+    assert res_recon.header.row_order == "BOTTOM-UP"
+    assert np.allclose(res_recon.data, src_loaded.data, atol=1e-5)
+    assert keys_recon.isdisjoint(private_keys | safe_obs_keys | wcs_keys)
+
+
+@pytest.mark.parametrize(
+    ("scale", "preserve_metadata"), [(1, True), (1, False), (2, True), (2, False)]
+)
+def test_fits_lookup_wcs_is_omitted(tmp_path, scale, preserve_metadata):
+    from localsr.core.fits_io import read_fits
+
+    arr = _linear_starfield(16, 20)
+    wcs_cards = [
+        _card("CTYPE1", "RA---TAN"),
+        _card("CTYPE2", "DEC--TAN"),
+        _card("CRPIX1", 10.0),
+        _card("CRPIX2", 8.0),
+        _card("CRVAL1", 83.822),
+        _card("CRVAL2", -5.391),
+        _card("CDELT1", -0.001),
+        _card("CDELT2", 0.001),
+    ]
+    for axis in (1, 2):
+        wcs_cards.extend(
+            [
+                _card(f"CPDIS{axis}", "LOOKUP"),
+                _card(f"DP{axis}", f"EXTVER: {axis}"),
+                _card(f"DP{axis}", "NAXES: 2"),
+                _card(f"DP{axis}", "AXIS.1: 1"),
+                _card(f"DP{axis}", "AXIS.2: 2"),
+            ]
+        )
+    src = _make_raw_fits(
+        tmp_path / "lookup.fits",
+        arr,
+        bitpix=-32,
+        extra_cards=[_card("EXTEND", True), _card("EXPTIME", 120)] + wcs_cards,
+    )
+    # Paper IV distortion arrays referenced by CPDIS1 and CPDIS2.
+    with src.open("ab") as handle:
+        for axis in (1, 2):
+            handle.write(
+                _pad_header(
+                    [
+                        _card("XTENSION", "IMAGE"),
+                        _card("BITPIX", -32),
+                        _card("NAXIS", 2),
+                        _card("NAXIS1", 2),
+                        _card("NAXIS2", 2),
+                        _card("PCOUNT", 0),
+                        _card("GCOUNT", 1),
+                        _card("EXTNAME", "WCSDVARR"),
+                        _card("EXTVER", axis),
+                        _card("CRPIX1", 1.0),
+                        _card("CRPIX2", 1.0),
+                        _card("CRVAL1", 1.0),
+                        _card("CRVAL2", 1.0),
+                        _card("CDELT1", 19.0),
+                        _card("CDELT2", 15.0),
+                    ]
+                )
+            )
+            handle.write(_pad_data(np.full((2, 2), 0.1 * axis, dtype=">f4").tobytes()))
+
+    out = tmp_path / "lookup_out.fits"
+    emitted = _run_job(tmp_path, src, out, "fits", scale=scale, preserve_metadata=preserve_metadata)
+    done = next(m for m in emitted if isinstance(m, JobCompleted))
+    result = read_fits(out)
+    assert np.allclose(result.data, arr.repeat(scale, axis=0).repeat(scale, axis=1), atol=1e-5)
+    assert (_card("EXPTIME", 120) in result.header.cards) == preserve_metadata
+    assert _card_keywords(result.header.cards).isdisjoint(_card_keywords(tuple(wcs_cards)))
+    if not preserve_metadata:
+        assert "WCS" not in (done.notes or "")
+    elif scale == 1:
+        assert (
+            "FITS WCS coordinates were omitted because distortion lookup tables cannot be saved."
+            in (done.notes or "")
+        )
+    else:
+        assert "FITS WCS coordinates were omitted because the image size changed." in (
+            done.notes or ""
+        )
+
+
+@pytest.mark.parametrize(
+    ("pointer", "value"),
+    [
+        ("CPDIS1", "LOOKUP"),
+        ("CPDIS1A", "Lookup"),
+        ("CQDIS2", "LOOKUP"),
+        ("D2IMDIS1", "LOOKUP"),
+        ("D2IM1", "EXTVER: 1"),
+        ("D2IMEXT", "D2IMARR"),
+        ("D2IMVER", 1),
+    ],
+)
+def test_write_fits_drops_lookup_wcs(tmp_path, pointer, value):
+    from localsr.core.fits_io import read_fits, write_fits
+
+    arr = _linear_starfield(16, 20)
+    out = tmp_path / "direct.fits"
+    write_fits(
+        out,
+        arr,
+        header_cards=[_card(pointer, value), _card("CRPIX1", 10), _card("EXPTIME", 120)],
+    )
+    result = read_fits(out)
+    assert _card_keywords(result.header.cards).isdisjoint({pointer, "CRPIX1"})
+    assert _card("EXPTIME", 120) in result.header.cards
+
+
+def test_fits_target_size_resize_strips_wcs_and_omits_note_without_wcs(tmp_path):
+    from localsr.core.fits_io import read_fits, write_fits
+
+    arr = _linear_starfield(16, 20, channels=None)
+    # 1. Source with WCS resized via target_size -> WCS stripped, WCS note + resize note emitted
+    src_wcs = _make_raw_fits(
+        tmp_path / "wcs_target.fits",
+        arr,
+        bitpix=-32,
+        extra_cards=[
+            _card("OBJECT", "NGC7000"),
+            _card("EXPTIME", 120.0),
+            _card("CRPIX1", 10.0),
+            _card("CDELT1", -0.001),
+            _card("SITELAT", 47.0),
+        ],
+    )
+    out_wcs = tmp_path / "wcs_target_out.fits"
+    emitted_wcs = _run_job(
+        tmp_path,
+        src_wcs,
+        out_wcs,
+        "fits",
+        scale=2,
+        target_size={"max_width": 30},
+        preserve_metadata=True,
+    )
+    done_wcs = next(m for m in emitted_wcs if isinstance(m, JobCompleted))
+    res_wcs = read_fits(out_wcs)
+    keys_wcs = _card_keywords(res_wcs.header.cards)
+    assert (res_wcs.header.width, res_wcs.header.height) == (30, 24)
+    assert "OBJECT" in keys_wcs and "EXPTIME" in keys_wcs
+    assert "CRPIX1" not in keys_wcs and "CDELT1" not in keys_wcs and "SITELAT" not in keys_wcs
+    assert (
+        done_wcs.notes
+        and "WCS" in done_wcs.notes
+        and "30 \N{MULTIPLICATION SIGN} 24" in done_wcs.notes
+    )
+
+    # 2. Resized source WITHOUT WCS -> no spurious WCS note
+    src_plain = _make_raw_fits(
+        tmp_path / "plain_target.fits",
+        arr,
+        bitpix=-32,
+        extra_cards=[_card("OBJECT", "M51"), _card("EXPTIME", 60.0)],
+    )
+    out_plain = tmp_path / "plain_target_out.fits"
+    emitted_plain = _run_job(
+        tmp_path, src_plain, out_plain, "fits", scale=2, preserve_metadata=True
+    )
+    done_plain = next(m for m in emitted_plain if isinstance(m, JobCompleted))
+    res_plain = read_fits(out_plain)
+    keys_plain = _card_keywords(res_plain.header.cards)
+    assert "OBJECT" in keys_plain and "EXPTIME" in keys_plain
+    assert "WCS" not in (done_plain.notes or "")
+
+    # 3. Direct write_fits enforces privacy filtering, preserve_metadata=False, and ROWORDER
+    direct_out = tmp_path / "direct_no_meta.fits"
+    write_fits(
+        direct_out,
+        arr,
+        header_cards=[
+            _card("SITELAT", 47.0),
+            _card("CAMSN", "ABC123"),
+            _card("EXPTIME", 60.0),
+            _card("ROWORDER", "BOTTOM-UP", "private comment"),
+        ],
+        mono=True,
+        row_order="BOTTOM-UP",
+        preserve_metadata=False,
+    )
+    direct_res = read_fits(direct_out)
+    direct_keys = _card_keywords(direct_res.header.cards)
+    direct_text = b"".join(direct_res.header.cards).decode("ascii")
+    assert direct_res.header.row_order == "BOTTOM-UP"
+    assert np.allclose(direct_res.data, arr, atol=1e-6)
+    assert (
+        "SITELAT" not in direct_keys and "CAMSN" not in direct_keys and "EXPTIME" not in direct_keys
+    )
+    assert "private comment" not in direct_text
+
+
+def _read_raw_fits_f32(path: Path) -> np.ndarray:
+    """Decode raw BITPIX=-32 FITS physical pixel values without re-normalizing."""
+    from localsr.core.fits_io import read_fits_header
+
+    raw_bytes = path.read_bytes()
+    header = read_fits_header(raw_bytes, name=path.name)
+    assert header.bitpix == -32
+    payload = np.frombuffer(
+        raw_bytes[header.data_offset : header.data_offset + header.data_bytes], dtype=">f4"
+    )
+    if header.mono:
+        arr = payload.reshape((header.height, header.width))
+    else:
+        arr = payload.reshape((3, header.height, header.width)).transpose(1, 2, 0)
+    if header.row_order == "BOTTOM-UP":
+        arr = arr[::-1]
+    return np.ascontiguousarray(arr, dtype=np.float32)
+
+
+def test_fits_float_normalization_and_restoration_preserves_near_unit_and_constant_samples(
+    tmp_path,
+):
+    from localsr.core.fits_io import read_fits
+
+    # 1. Near-unit mixed negative and above-one samples (BITPIX=-32 mono, RGB, and BITPIX=-64)
+    near_unit = np.tile(np.array([-0.02, 0.1, 1.03], dtype=np.float32), (8, 4))
+    for label, arr, bitpix in [
+        ("mono_f32", near_unit, -32),
+        ("rgb_f32", np.repeat(near_unit[..., None], 3, axis=-1), -32),
+        ("mono_f64", near_unit.astype(np.float64), -64),
+    ]:
+        src = _make_raw_fits(tmp_path / f"{label}.fits", arr, bitpix=bitpix)
+        loaded = read_fits(src)
+        assert float(loaded.data.min()) >= 0.0 and float(loaded.data.max()) <= 1.0
+        restored_direct = loaded.data * np.float32(loaded.value_scale) + np.float32(
+            loaded.value_offset
+        )
+        assert np.allclose(restored_direct, arr.astype(np.float32), atol=1e-5), label
+
+        out = tmp_path / f"{label}_out.fits"
+        emitted = _run_job(tmp_path, src, out, "fits", scale=1, preserve_metadata=True)
+        assert any(isinstance(m, JobCompleted) for m in emitted), emitted
+        assert np.allclose(_read_raw_fits_f32(out), arr.astype(np.float32), atol=1e-5), label
+
+    # 2. Negative-only and positive-overshoot near-unit samples stay bright and reversible
+    neg_only = np.tile(np.array([-0.04, -0.02, -0.005], dtype=np.float32), (8, 4))
+    src_neg = _make_raw_fits(tmp_path / "neg_only.fits", neg_only, bitpix=-32)
+    out_neg = tmp_path / "neg_only_out.fits"
+    emitted_neg = _run_job(tmp_path, src_neg, out_neg, "fits", scale=1, preserve_metadata=False)
+    assert any(isinstance(m, JobCompleted) for m in emitted_neg), emitted_neg
+    assert np.allclose(_read_raw_fits_f32(out_neg), neg_only, atol=1e-5)
+
+    above_one = np.tile(np.array([0.2, 0.5, 1.03], dtype=np.float32), (8, 4))
+    src_above = _make_raw_fits(tmp_path / "above_one.fits", above_one, bitpix=-32)
+    loaded_above = read_fits(src_above)
+    # Must stay near unit brightness for models/previews rather than dividing by 65535.
+    assert float(np.median(loaded_above.data)) > 0.4
+    out_above = tmp_path / "above_one_out.fits"
+    emitted_above = _run_job(tmp_path, src_above, out_above, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_above), emitted_above
+    assert np.allclose(_read_raw_fits_f32(out_above), above_one, atol=1e-5)
+
+    # 3. Constant-valued float images across all regimes round-trip without clipping
+    for idx, value in enumerate([0.0, 0.5, 1.0, -0.02, 1.03, 1000.0, -5.0, 100000.0]):
+        const_arr = np.full((8, 12), value, dtype=np.float32)
+        src_c = _make_raw_fits(tmp_path / f"const_{idx}.fits", const_arr, bitpix=-32)
+        loaded_c = read_fits(src_c)
+        assert np.isfinite(loaded_c.data).all()
+        assert float(loaded_c.data.min()) >= 0.0 and float(loaded_c.data.max()) <= 1.0
+        restored_c = loaded_c.data * np.float32(loaded_c.value_scale) + np.float32(
+            loaded_c.value_offset
+        )
+        assert np.allclose(restored_c, const_arr, rtol=1e-5, atol=1e-5), value
+
+        out_c = tmp_path / f"const_{idx}_out.fits"
+        emitted_c = _run_job(tmp_path, src_c, out_c, "fits", scale=1)
+        assert any(isinstance(m, JobCompleted) for m in emitted_c), emitted_c
+        assert np.allclose(_read_raw_fits_f32(out_c), const_arr, rtol=1e-5, atol=1e-5), value
+
+    # 4. Ordinary unit-range and 16-bit integer-scale float inputs keep established scaling
+    unit_arr = np.tile(np.array([0.0, 0.25, 1.0], dtype=np.float32), (8, 4))
+    loaded_unit = read_fits(_make_raw_fits(tmp_path / "unit.fits", unit_arr, bitpix=-32))
+    assert (loaded_unit.value_offset, loaded_unit.value_scale) == (0.0, 1.0)
+    assert np.allclose(loaded_unit.data, unit_arr, atol=1e-6)
+
+    adu_arr = np.tile(np.array([0.0, 1000.0, 65535.0], dtype=np.float32), (8, 4))
+    src_adu = _make_raw_fits(tmp_path / "adu.fits", adu_arr, bitpix=-32)
+    loaded_adu = read_fits(src_adu)
+    assert (loaded_adu.value_offset, loaded_adu.value_scale) == (0.0, 65535.0)
+    out_adu = tmp_path / "adu_out.fits"
+    emitted_adu = _run_job(tmp_path, src_adu, out_adu, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_adu), emitted_adu
+    assert np.allclose(_read_raw_fits_f32(out_adu), adu_arr, atol=1e-2)
+
+
+def _read_fits_physical(path: Path) -> np.ndarray:
+    """Decode physical pixel values through the project's FITS reader."""
+    from localsr.core.fits_io import read_fits
+
+    img = read_fits(path)
+    return (img.data.astype(np.float64) * img.value_scale + img.value_offset).astype(np.float32)
+
+
+def test_fits_integer_sources_preserve_physical_values(tmp_path):
+    from localsr.core.fits_io import read_fits
+
+    cards = [
+        _card("OBJECT", "M31"),
+        _card("TELESCOP", "Askar 103APO"),
+        _card("BUNIT", "ADU"),
+    ]
+
+    # 1. BITPIX 16 with BZERO 32768 (unsigned 16-bit camera ADU values 1000 and 60000)
+    adu_mono = np.full((16, 20), 1000, dtype=np.uint16)
+    adu_mono[5, 5] = 60000
+    raw_i16 = (adu_mono.astype(np.int32) - 32768).astype(np.int16)
+    src_u16 = _make_raw_fits(
+        tmp_path / "adu16.fits", raw_i16, bitpix=16, bzero=32768.0, bscale=1.0, extra_cards=cards
+    )
+    out_u16 = tmp_path / "adu16_out.fits"
+    emitted = _run_job(tmp_path, src_u16, out_u16, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted), emitted
+    raw_out = _read_raw_fits_f32(out_u16)
+    phys_out = _read_fits_physical(out_u16)
+    assert np.isclose(float(raw_out[0, 0]), 1000.0, atol=1.0)
+    assert np.isclose(float(raw_out[5, 5]), 60000.0, atol=1.0)
+    assert np.allclose(raw_out, adu_mono.astype(np.float32), atol=1.0)
+    assert np.allclose(phys_out, adu_mono.astype(np.float32), atol=1.0)
+    hdr_out = read_fits(out_u16).header
+    assert hdr_out.bscale == 1.0 and hdr_out.bzero == 0.0
+    hdr_text = b"".join(hdr_out.cards).decode("ascii")
+    assert "M31" in hdr_text and "Askar 103APO" in hdr_text and "ADU" in hdr_text
+
+    # 2x upscale of BITPIX 16 BZERO 32768 preserves ADU values too
+    out_u16_2x = tmp_path / "adu16_out_2x.fits"
+    emitted_2x = _run_job(tmp_path, src_u16, out_u16_2x, "fits", scale=2)
+    assert any(isinstance(m, JobCompleted) for m in emitted_2x), emitted_2x
+    raw_out_2x = _read_raw_fits_f32(out_u16_2x)
+    assert np.isclose(float(raw_out_2x[0, 0]), 1000.0, atol=1.0)
+    assert np.isclose(float(raw_out_2x[10, 10]), 60000.0, atol=1.0)
+
+    # RGB BITPIX 16 with BZERO 32768
+    adu_rgb = np.full((12, 16, 3), 1000, dtype=np.uint16)
+    adu_rgb[3, 4] = (60000, 30000, 15000)
+    src_rgb_u16 = _make_raw_fits(
+        tmp_path / "adu16_rgb.fits",
+        (adu_rgb.astype(np.int32) - 32768).astype(np.int16),
+        bitpix=16,
+        bzero=32768.0,
+        bscale=1.0,
+        extra_cards=cards,
+    )
+    out_rgb_u16 = tmp_path / "adu16_rgb_out.fits"
+    emitted_rgb = _run_job(tmp_path, src_rgb_u16, out_rgb_u16, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_rgb), emitted_rgb
+    assert np.allclose(_read_raw_fits_f32(out_rgb_u16), adu_rgb.astype(np.float32), atol=1.0)
+    assert np.allclose(_read_fits_physical(out_rgb_u16), adu_rgb.astype(np.float32), atol=1.0)
+
+    # 2. Signed BITPIX 16 (negative & positive) and custom BSCALE/BZERO
+    signed_i16 = np.full((12, 16), -5000, dtype=np.int16)
+    signed_i16[2, 3] = 0
+    signed_i16[4, 5] = 12000
+    src_signed = _make_raw_fits(tmp_path / "signed16.fits", signed_i16, bitpix=16)
+    out_signed = tmp_path / "signed16_out.fits"
+    emitted_signed = _run_job(tmp_path, src_signed, out_signed, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_signed), emitted_signed
+    assert np.allclose(_read_raw_fits_f32(out_signed), signed_i16.astype(np.float32), atol=1.0)
+    assert np.allclose(_read_fits_physical(out_signed), signed_i16.astype(np.float32), atol=1.0)
+
+    scaled_raw = np.full((12, 16), 2000, dtype=np.int16)
+    scaled_raw[3, 3] = 20000
+    src_bscale = _make_raw_fits(
+        tmp_path / "bscale16.fits", scaled_raw, bitpix=16, bscale=0.5, bzero=100.0
+    )
+    out_bscale = tmp_path / "bscale16_out.fits"
+    emitted_bscale = _run_job(tmp_path, src_bscale, out_bscale, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_bscale), emitted_bscale
+    expected_bscale = scaled_raw.astype(np.float32) * 0.5 + 100.0
+    assert np.allclose(_read_raw_fits_f32(out_bscale), expected_bscale, atol=1.0)
+    assert np.allclose(_read_fits_physical(out_bscale), expected_bscale, atol=1.0)
+
+    # 3. 8-bit BITPIX source keeps 0..255 physical values
+    arr8 = np.full((12, 16), 100, dtype=np.uint8)
+    arr8[0, 0] = 0
+    arr8[4, 4] = 255
+    src_u8 = _make_raw_fits(tmp_path / "img8.fits", arr8, bitpix=8)
+    out_u8 = tmp_path / "img8_out.fits"
+    emitted_u8 = _run_job(tmp_path, src_u8, out_u8, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_u8), emitted_u8
+    raw_out8 = _read_raw_fits_f32(out_u8)
+    phys_out8 = _read_fits_physical(out_u8)
+    assert np.allclose(raw_out8, arr8.astype(np.float32), atol=0.5)
+    assert np.allclose(phys_out8, arr8.astype(np.float32), atol=0.5)
+
+    # 4. Float sources keep today's behaviour (unit [0, 1] and physical ADU float32)
+    f32_unit = np.full((12, 16), 0.25, dtype=np.float32)
+    f32_unit[2, 2] = 0.75
+    src_f32_unit = _make_raw_fits(tmp_path / "f32_unit.fits", f32_unit, bitpix=-32)
+    out_f32_unit = tmp_path / "f32_unit_out.fits"
+    emitted_f32 = _run_job(tmp_path, src_f32_unit, out_f32_unit, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_f32), emitted_f32
+    assert np.allclose(_read_raw_fits_f32(out_f32_unit), f32_unit, atol=1e-4)
+
+    f64_adu = np.full((12, 16), 1000.0, dtype=np.float64)
+    f64_adu[5, 5] = 60000.0
+    src_f64 = _make_raw_fits(tmp_path / "f64_adu.fits", f64_adu, bitpix=-64)
+    out_f64 = tmp_path / "f64_adu_out.fits"
+    emitted_f64 = _run_job(tmp_path, src_f64, out_f64, "fits", scale=1)
+    assert any(isinstance(m, JobCompleted) for m in emitted_f64), emitted_f64
+    assert np.allclose(_read_raw_fits_f32(out_f64), f64_adu.astype(np.float32), atol=1.0)

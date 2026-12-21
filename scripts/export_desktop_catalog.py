@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import sys
 from dataclasses import asdict
@@ -28,8 +29,24 @@ from localsr.core.model_catalog import (  # noqa: E402
 )
 
 DEFAULT_OUTPUT = ROOT / "desktop" / "src-tauri" / "resources" / "model-catalog.json"
+BENCHMARK_PROFILES_SOURCE = ROOT / "src" / "localsr" / "core" / "benchmark_profiles.json.gz"
 EDIT_CATALOG_SOURCE = ROOT / "src" / "localsr" / "core" / "edit_catalog.json"
 DEFAULT_EDIT_OUTPUT = ROOT / "desktop" / "src-tauri" / "resources" / "edit-catalog.json"
+DEFAULT_EN_LOCALE = ROOT / "desktop" / "src" / "locales" / "en.json"
+
+_MODEL_CATALOG_SECTIONS = (
+    "models",
+    "video_models",
+    "interpolation_models",
+    "audio_models",
+    "photo_models",
+)
+_MODEL_CATALOG_FIELDS = ("role", "summary", "description")
+_MODEL_CATALOG_RESERVED_PREFIXES = (
+    "modelCatalog.variant.",
+    "modelCatalog.fix.",
+    "modelCatalog.step.",
+)
 
 
 def _license_policy(name: str, commercial_status: str, license_url: str) -> dict:
@@ -48,8 +65,29 @@ def _license_policy(name: str, commercial_status: str, license_url: str) -> dict
     }
 
 
-def _encode_catalog_model(model: CatalogModel) -> dict:
+def _load_benchmark_profiles(
+    path: Path = BENCHMARK_PROFILES_SOURCE,
+) -> dict[str, tuple[str, str]]:
+    """Map catalog model_id -> (profile_id, digest) from benchmark_profiles.json.gz (shipped
+    with the engine; a missing file is an error, not a catalog without estimates)."""
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        raw = json.load(handle)
+    mapping: dict[str, tuple[str, str]] = {}
+    for profile_id, profile in raw.get("profiles", {}).items():
+        digest = str(profile.get("digest", ""))
+        for model_id in profile.get("models", ()):
+            mapping[str(model_id)] = (str(profile_id), digest)
+    return mapping
+
+
+def _encode_catalog_model(
+    model: CatalogModel,
+    bench_profiles: dict[str, tuple[str, str]] | None = None,
+) -> dict:
     entry = asdict(model)
+    profile_id, profile_digest = (bench_profiles or {}).get(model.model_id, ("", ""))
+    entry["bench_profile"] = profile_id
+    entry["bench_profile_digest"] = profile_digest
     entry["availability"] = str(model.availability)
     entry["purposes"] = [purpose.value for purpose in model.purposes]
     entry["quality_tier"] = int(model.quality_tier)
@@ -97,9 +135,12 @@ def _encode_catalog_model(model: CatalogModel) -> dict:
     return entry
 
 
-def build_manifest() -> dict:
-    models = [_encode_catalog_model(model) for model in all_catalog_models()]
-    step_downloads = [_encode_catalog_model(model) for model in STEP_DOWNLOADS.values()]
+def build_manifest(profiles_path: Path = BENCHMARK_PROFILES_SOURCE) -> dict:
+    bench_profiles = _load_benchmark_profiles(profiles_path)
+    models = [_encode_catalog_model(model, bench_profiles) for model in all_catalog_models()]
+    step_downloads = [
+        _encode_catalog_model(model, bench_profiles) for model in STEP_DOWNLOADS.values()
+    ]
 
     video_models = []
     for model in all_video_models():
@@ -189,8 +230,8 @@ def build_edit_manifest() -> dict:
     }
 
 
-def encoded_edit_manifest() -> str:
-    return json.dumps(build_edit_manifest(), indent=2) + "\n"
+def encoded_edit_manifest(manifest: dict | None = None) -> str:
+    return json.dumps(build_edit_manifest() if manifest is None else manifest, indent=2) + "\n"
 
 
 def _write_or_check(target: Path, content: str, *, check: bool, label: str) -> int:
@@ -214,10 +255,70 @@ def _write_or_check(target: Path, content: str, *, check: bool, label: str) -> i
     return 0
 
 
+def check_en_catalog_sync(
+    manifest: dict, en_path: Path, edit_manifest: dict | None = None
+) -> list[str]:
+    """Return drift errors between exported model catalog copy and desktop `en.json`."""
+    try:
+        en_data = json.loads(en_path.read_text(encoding="utf-8"))
+    except OSError as error:
+        return [f"missing desktop English locale catalog {en_path}: {error}"]
+    except json.JSONDecodeError as error:
+        return [f"invalid JSON in desktop English locale catalog {en_path}: {error}"]
+    if not isinstance(en_data, dict):
+        return [f"desktop English locale catalog {en_path} must be a JSON object"]
+
+    expected: dict[str, str] = {}
+    for section in _MODEL_CATALOG_SECTIONS:
+        for entry in manifest.get(section, ()):
+            model_id = str(entry.get("model_id", "")).strip()
+            if not model_id:
+                continue
+            for field in _MODEL_CATALOG_FIELDS:
+                raw = entry.get(field)
+                if isinstance(raw, str) and raw.strip():
+                    expected[f"modelCatalog.{model_id}.{field}"] = raw.strip()
+    if edit_manifest is not None:
+        for entry in edit_manifest.get("models", ()):
+            model_id = str(entry.get("model_id", "")).strip()
+            if not model_id:
+                continue
+            for field in _MODEL_CATALOG_FIELDS:
+                raw = entry.get(field)
+                if isinstance(raw, str) and raw.strip():
+                    expected[f"modelCatalog.{model_id}.{field}"] = raw.strip()
+
+    errors: list[str] = []
+    for key, value in sorted(expected.items()):
+        if key not in en_data:
+            errors.append(
+                f"{en_path.name}: missing model catalog key {key!r} "
+                "(run `node desktop/scripts/i18n-check.mjs --write`)"
+            )
+        elif en_data[key] != value:
+            errors.append(
+                f"{en_path.name}: model catalog value for {key!r} differs from model_catalog.py "
+                "(run `node desktop/scripts/i18n-check.mjs --write`)"
+            )
+
+    for key in sorted(en_data):
+        if (
+            key.startswith("modelCatalog.")
+            and not key.startswith(_MODEL_CATALOG_RESERVED_PREFIXES)
+            and key not in expected
+        ):
+            errors.append(
+                f"{en_path.name}: stale model catalog key {key!r} not in model_catalog.py "
+                "(run `node desktop/scripts/i18n-check.mjs --write`)"
+            )
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--edit-output", type=Path, default=None)
+    parser.add_argument("--en-locale", type=Path, default=None)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     edit_output = (
@@ -228,12 +329,36 @@ def main() -> int:
         else args.output.with_name("edit-catalog.json")
     )
 
-    if _write_or_check(args.output, encoded_manifest(), check=args.check, label="model catalog"):
-        return 1
+    manifest = build_manifest()
+    edit_manifest = build_edit_manifest()
     if _write_or_check(
-        edit_output, encoded_edit_manifest(), check=args.check, label="edit catalog"
+        args.output,
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        check=args.check,
+        label="model catalog",
     ):
         return 1
+    if _write_or_check(
+        edit_output,
+        encoded_edit_manifest(edit_manifest),
+        check=args.check,
+        label="edit catalog",
+    ):
+        return 1
+    if args.check:
+        en_locale = (
+            args.en_locale
+            if args.en_locale is not None
+            else DEFAULT_EN_LOCALE
+            if args.output == DEFAULT_OUTPUT
+            else None
+        )
+        if en_locale is not None:
+            sync_errors = check_en_catalog_sync(manifest, en_locale, edit_manifest)
+            if sync_errors:
+                for error in sync_errors:
+                    print(error, file=sys.stderr)
+                return 1
     return 0
 
 

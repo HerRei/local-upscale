@@ -124,7 +124,8 @@ describe('Inputs list while a batch runs', () => {
     expect(text(2)?.getAttribute('title')).toBe('Running SPAN ×4');
     expect(text(3)?.textContent).toBe('Waiting · 1 of 1');
     expect(text(1)?.textContent).toBe('Done · 31 s');
-    expect(text(4)?.textContent).toBe('Could not finish');
+    expect(text(4)?.textContent).toBe('Failed');
+    expect(text(4)?.querySelector('svg')).toBeTruthy();
     expect(text(4)?.getAttribute('title')).toBe('boom');
   });
 
@@ -309,11 +310,39 @@ describe('row styles', () => {
       ),
     );
     const state = row(container, 1).querySelector('.queue-state.failed');
-    expect(state?.textContent).toBe('Could not finish');
+    expect(state?.textContent).toBe('Failed');
+    expect(state?.querySelector('svg')).toBeTruthy();
     expect(state?.getAttribute('title')).not.toContain('[libx265');
     expect(state?.getAttribute('title')).toBe(
       'FFmpeg could not encode the video; try another codec or format.',
     );
+  });
+
+  it('a file with its own settings has the dot', () => {
+    const baseProps = props([], 2);
+    const own = {
+      quality: 'quick' as const,
+      content: 'photo' as const,
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    const items = [
+      { ...baseProps.items[0], name: 'Market.jpg', own_settings: own },
+      { ...baseProps.items[1], name: 'Bridge.jpg', own_settings: null },
+    ];
+    const { container } = render(MediaQueue, { ...baseProps, items });
+    const mark = row(container, 1).querySelector('.pick-mark');
+    expect(mark).not.toBeNull();
+    expect(mark?.getAttribute('title')).toBe('Has its own settings');
+    expect(mark?.getAttribute('aria-label')).toBe('Has its own settings');
+    expect(row(container, 1).querySelector('strong')?.textContent).toBe('Market.jpg');
+    expect(row(container, 2).querySelector('.pick-mark')).toBeNull();
   });
 });
 
@@ -610,7 +639,8 @@ describe('Inputs list with jobs of several kinds (EQ-3)', () => {
     ];
     const { container } = render(MediaQueue, props(jobs, 2));
     const failed = row(container, 1).querySelector('.queue-state.failed');
-    expect(failed?.textContent).toBe('Could not finish');
+    expect(failed?.textContent).toBe('Failed');
+    expect(failed?.querySelector('svg')).toBeTruthy();
     expect(failed?.getAttribute('title')).toBe(
       "There was not enough free memory when this job's turn came. Close other apps and try again, or choose a smaller model or size.",
     );
@@ -703,5 +733,227 @@ describe('F2 bar, lists & empties (B-2, D-5, D-6, H-2)', () => {
     expect(container.querySelector('.media-pane')?.textContent).toContain('No files yet');
     expect(container.querySelectorAll('.media-pane .empty-actions button')).toHaveLength(0);
     expect(container.querySelector('.media-pane button.button')).toBeNull();
+  });
+});
+
+describe('W-23 queue add, reorder, and remove queued', () => {
+  it('Add stays enabled while a queue runs', () => {
+    const jobs = [job(1, { status: 'running', progress: 40 }), job(2)];
+    const { container } = render(MediaQueue, { ...props(jobs, 2), locked: true });
+    const addFilesBtn = container.querySelector<HTMLButtonElement>(
+      '.media-actions button:first-child',
+    )!;
+    const addFolderBtn = container.querySelector<HTMLButtonElement>(
+      '.media-actions button:nth-child(2)',
+    )!;
+    expect(addFilesBtn.textContent?.trim()).toBe('Add files…');
+    expect(addFolderBtn.textContent?.trim()).toBe('Add folder…');
+    expect(addFilesBtn.disabled).toBe(false);
+    expect(addFolderBtn.disabled).toBe(false);
+  });
+
+  it('a waiting row moves with Alt+↓ and the host gets the new order', async () => {
+    const reorderQueue = vi.fn(async (jobIds: string[]) => jobIds);
+    const jobs = [
+      job(1, { status: 'running', progress: 40 }),
+      job(2, { id: 'j2', created_at: 1002 }),
+      job(3, { id: 'j3', created_at: 1003 }),
+    ];
+    const { container } = render(MediaQueue, {
+      ...props(jobs, 3),
+      reorderQueue,
+    } as Parameters<typeof MediaQueue>[1]);
+    const select = row(container, 2).querySelector<HTMLButtonElement>('.media-select')!;
+    select.focus();
+    await fireEvent.keyDown(select, { key: 'ArrowDown', altKey: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reorderQueue).toHaveBeenCalledWith(['j3', 'j2']);
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent?.trim()).toBe('p2.jpg is now 2 of 2 waiting.');
+  });
+
+  it('running and finished rows have no grip', () => {
+    const jobs = [
+      job(1, { status: 'completed', progress: 100, elapsed_seconds: 12 }),
+      job(2, { status: 'running', progress: 40 }),
+      job(3, { id: 'j3', created_at: 1003 }),
+      job(4, { id: 'j4', created_at: 1004 }),
+    ];
+    const { container } = render(MediaQueue, props(jobs, 5));
+    expect(row(container, 1).querySelector('.drag-grip')).toBeNull();
+    expect(row(container, 2).querySelector('.drag-grip')).toBeNull();
+    expect(row(container, 5).querySelector('.drag-grip')).toBeNull();
+    expect(row(container, 5).querySelector('.queue-state')?.textContent).toBe('Not in the queue');
+    const grip3 = row(container, 3).querySelector<HTMLButtonElement>('.drag-grip');
+    const grip4 = row(container, 4).querySelector<HTMLButtonElement>('.drag-grip');
+    expect(grip3).not.toBeNull();
+    expect(grip4).not.toBeNull();
+    expect(grip3?.getAttribute('aria-label')).toBe('Move p3.jpg');
+    expect(grip3?.getAttribute('title')).toBe('Drag to change the order (Alt+↑ and Alt+↓)');
+  });
+
+  it('× takes a waiting row out of the queue and keeps the file', async () => {
+    const removeMedia = vi.fn(async () => undefined);
+    const removeQueued = vi.fn(async () => undefined);
+    const jobs = [
+      job(1, { status: 'running', progress: 40 }),
+      job(2, { id: 'j2', created_at: 1002 }),
+    ];
+    const { container } = render(MediaQueue, {
+      ...props(jobs, 2),
+      removeMedia,
+      removeQueued,
+    } as Parameters<typeof MediaQueue>[1]);
+    const removeBtn = row(container, 2).querySelector<HTMLButtonElement>('.remove')!;
+    expect(removeBtn.getAttribute('aria-disabled')).toBeNull();
+    expect(removeBtn.getAttribute('title')).toBe('Take out of the queue');
+    await fireEvent.click(removeBtn);
+    expect(removeQueued).toHaveBeenCalledWith('j2', 'p2');
+    expect(removeMedia).not.toHaveBeenCalled();
+  });
+});
+
+describe('W-13 chained upscale rows', () => {
+  const rowTexts = (container: HTMLElement, n: number) =>
+    [...row(container, n).querySelectorAll('.queue-state')].map((el) => el.textContent);
+
+  it('a chained upscale names its edit', () => {
+    const runningJobs: JobRecord[] = [
+      job(2, {
+        id: 'u2',
+        kind: 'upscale',
+        label: 'Upscale 2×',
+        chained_from: 'e2',
+        status: 'queued',
+        created_at: 2000,
+      }),
+      job(2, {
+        id: 'e2',
+        kind: 'edit',
+        label: 'Remove the cable',
+        status: 'queued',
+        created_at: 2000,
+      }),
+      job(1, {
+        id: 'u1',
+        kind: 'upscale',
+        label: 'Upscale 2×',
+        chained_from: 'e1',
+        status: 'queued',
+        created_at: 2000,
+      }),
+      job(1, {
+        id: 'e1',
+        kind: 'edit',
+        label: 'Remove the cable',
+        status: 'running',
+        progress: 38,
+        created_at: 2000,
+      }),
+    ];
+    const running = render(MediaQueue, props(runningJobs, 2));
+    expect(rowTexts(running.container, 1)).toEqual([
+      'Edit · 38% · "Remove the cable"',
+      'Waiting · 1 of 3 · Upscale 2× · after the edit',
+    ]);
+    expect(rowTexts(running.container, 2)).toEqual([
+      'Waiting · 2 of 3 · Edit "Remove the cable"',
+      'Waiting · 3 of 3 · Upscale 2× · after the edit',
+    ]);
+    running.unmount();
+
+    const failedJobs: JobRecord[] = [
+      job(1, {
+        id: 'u1',
+        kind: 'upscale',
+        label: 'Upscale 2×',
+        chained_from: 'e1',
+        status: 'failed',
+        error: 'Not started: the edit failed.',
+        created_at: 2000,
+      }),
+      job(1, {
+        id: 'e1',
+        kind: 'edit',
+        label: 'Remove the cable',
+        status: 'failed',
+        error: 'Editing ran out of memory.',
+        created_at: 2000,
+      }),
+    ];
+    const failed = render(MediaQueue, props(failedJobs, 1));
+    expect(rowTexts(failed.container, 1)).toContain('Not started: the edit failed.');
+  });
+});
+
+describe('W-22 #7 and #14: probe error rows', () => {
+  it("an audio-only file has Can't open badge with plain reason in title and no Try again", () => {
+    const audioOnly: MediaItem = {
+      ...media(1),
+      name: 'podcast.mp4',
+      kind: 'video',
+      width: 0,
+      height: 0,
+      probe_status: 'failed',
+      probe_error_code: 'no_video',
+      error: 'podcast.mp4 has no video.',
+    };
+    const { container } = render(MediaQueue, { ...props([], 1), items: [audioOnly] });
+    const first = row(container, 1);
+    const detail = first.querySelector('.media-copy > span');
+    expect(detail?.textContent).toBe("Can't open");
+    expect(detail?.querySelector('svg')).toBeTruthy();
+    expect(detail?.getAttribute('title')).toBe('podcast.mp4 has no picture, only sound.');
+    expect(detail?.classList.contains('probe-error')).toBe(true);
+    expect(first.querySelector('button')?.textContent).not.toContain('Try again');
+  });
+
+  it("a video named .jpg shows Can't open badge with full reason in title", () => {
+    const disguised: MediaItem = {
+      ...media(1),
+      name: 'holiday.jpg',
+      kind: 'image',
+      width: 0,
+      height: 0,
+      probe_status: 'failed',
+      probe_error_code: 'video_as_image',
+      error: 'holiday.jpg is damaged or is not a picture format LocalSR can read.',
+    };
+    const { container } = render(MediaQueue, { ...props([], 1), items: [disguised] });
+    const detail = row(container, 1).querySelector('.media-copy > span');
+    expect(detail?.textContent).toBe("Can't open");
+    expect(detail?.querySelector('svg')).toBeTruthy();
+    expect(detail?.getAttribute('title')).toBe(
+      "holiday.jpg is a video with a picture's ending. Rename it to .mp4 or .mov and add it again.",
+    );
+    expect(detail?.classList.contains('probe-error')).toBe(true);
+  });
+
+  it('R2-7: offers row Try again only for source_changed, path_not_allowed, and cannot_run', async () => {
+    const retryJob = vi.fn();
+    const jobs = [
+      job(1, { id: 'j-src', status: 'failed', error_code: 'source_changed', error: 'changed' }),
+      job(2, { id: 'j-path', status: 'failed', error_code: 'path_not_allowed', error: 'path' }),
+      job(3, { id: 'j-cannot', status: 'failed', error_code: 'cannot_run', error: 'cannot' }),
+      job(4, { id: 'j-model', status: 'failed', error_code: 'model_missing', error: 'missing' }),
+      job(5, {
+        id: 'j-folder',
+        status: 'failed',
+        error_code: 'folder_not_writable',
+        error: 'readonly',
+      }),
+      job(6, { id: 'j-plain', status: 'failed', error: 'unexpected crash' }),
+    ];
+    const { container } = render(MediaQueue, { ...props(jobs, 6), retryJob });
+    for (const n of [1, 2, 3]) {
+      const btn = row(container, n).querySelector<HTMLButtonElement>('button.row-retry');
+      expect(btn?.textContent?.trim()).toBe('Try again');
+    }
+    for (const n of [4, 5, 6]) {
+      expect(row(container, n).querySelector('button.row-retry')).toBeNull();
+    }
+    await fireEvent.click(row(container, 2).querySelector<HTMLButtonElement>('button.row-retry')!);
+    expect(retryJob).toHaveBeenCalledTimes(1);
+    expect(retryJob).toHaveBeenCalledWith('j-path');
   });
 });

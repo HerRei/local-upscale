@@ -12,7 +12,7 @@ import traceback
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +22,12 @@ from PIL import Image
 
 import localsr.core.steps as step_registry
 from localsr.core import kandinsky_sr, raw_denoise, repair, vosr_sr
-from localsr.core.disk_space import failure_fields, low_step_room, require_image_room
+from localsr.core.disk_space import (
+    failure_fields,
+    low_step_room,
+    require_image_room,
+    save_memory_bytes,
+)
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.faces.model import NonFiniteOutput
@@ -176,16 +181,52 @@ class ResultPicturePreview:
             self.previews.remember(self._message, RESULT_PREVIEW_MAX_DIMENSION)
 
 
-def overlap_pixel_threshold(bit_depth: int = 8) -> int:
-    """Maximum output pixel count for overlapping a save with the next photo."""
+def _overlap_memory_budget() -> int:
     try:
         available = int(psutil.virtual_memory().available)
     except (OSError, RuntimeError, AttributeError):
         available = 0
     if available <= 0:
         available = _FALLBACK_AVAILABLE_MEMORY
+    return available // 4
+
+
+def _overlap_save_bytes(
+    native_pixels: int,
+    bit_depth: int = 8,
+    *,
+    output_format: str = "",
+    out_pixels: int | None = None,
+    alpha: bool = False,
+) -> int:
+    if output_format.lower() == "fits":
+        target = native_pixels if out_pixels is None else out_pixels
+        return save_memory_bytes(native_pixels, target, "fits", alpha=alpha, bit_depth=bit_depth)
     bytes_per_pixel = _OVERLAP_BYTES_PER_PIXEL * (2 if bit_depth == 16 else 1)
-    return max(1, (available // 4) // bytes_per_pixel)
+    return max(0, int(native_pixels)) * bytes_per_pixel
+
+
+def _planned_output_pixels(
+    data: Mapping[str, Any], native_width: int, native_height: int, native_scale: int
+) -> int:
+    target = data.get("target_pixels")
+    if target is not None:
+        return int(target[0]) * int(target[1])
+    final = int(data.get("output_scale") or native_scale)
+    if final != native_scale and native_scale > 0:
+        return round(native_width * final / native_scale) * round(
+            native_height * final / native_scale
+        )
+    return native_width * native_height
+
+
+def overlap_pixel_threshold(bit_depth: int = 8, output_format: str = "") -> int:
+    """Maximum output pixel count for overlapping a save with the next photo."""
+    if output_format.lower() == "fits":
+        bytes_per_pixel = save_memory_bytes(1, 1, "fits", bit_depth=bit_depth)
+    else:
+        bytes_per_pixel = _OVERLAP_BYTES_PER_PIXEL * (2 if bit_depth == 16 else 1)
+    return max(1, _overlap_memory_budget() // bytes_per_pixel)
 
 
 class StepsStopped(InterruptedError):
@@ -230,6 +271,8 @@ class _SaveTask:
     log: Callable[[str], None]
     progress: ImageJobProgress | None = None
     preview: ResultPicturePreview | None = None
+    save_bytes: int = 0
+    actual_devices: list[str] = field(default_factory=list)
 
 
 def _alpha_plane_8bit(alpha: Any) -> Image.Image:
@@ -384,19 +427,64 @@ class SavePipeline:
         self._cond = threading.Condition()
         self._pending: _SaveTask | None = None
         self._active = False
+        self._active_bytes = 0
         self._closed = False
         self._thread: threading.Thread | None = None
 
-    def exceeds_threshold(self, output_pixels: int, bit_depth: int = 8) -> bool:
-        limit = (
-            self._pixel_threshold
-            if self._pixel_threshold is not None
-            else overlap_pixel_threshold(bit_depth)
-        )
-        return output_pixels > limit
+    def exceeds_threshold(
+        self,
+        output_pixels: int,
+        bit_depth: int = 8,
+        *,
+        output_format: str = "",
+        out_pixels: int | None = None,
+        alpha: bool = False,
+    ) -> bool:
+        if self._pixel_threshold is not None:
+            return output_pixels > self._pixel_threshold
+        if output_format.lower() == "fits":
+            need = _overlap_save_bytes(
+                output_pixels,
+                bit_depth,
+                output_format=output_format,
+                out_pixels=out_pixels,
+                alpha=alpha,
+            )
+            return need > _overlap_memory_budget()
+        return output_pixels > overlap_pixel_threshold(bit_depth)
 
-    def wait_if_large(self, output_pixels: int, bit_depth: int = 8) -> None:
-        if self.exceeds_threshold(output_pixels, bit_depth):
+    def wait_if_large(
+        self,
+        output_pixels: int,
+        bit_depth: int = 8,
+        *,
+        output_format: str = "",
+        out_pixels: int | None = None,
+        alpha: bool = False,
+    ) -> None:
+        if self.exceeds_threshold(
+            output_pixels,
+            bit_depth,
+            output_format=output_format,
+            out_pixels=out_pixels,
+            alpha=alpha,
+        ):
+            self.drain()
+            return
+        if self._pixel_threshold is not None:
+            return
+        with self._cond:
+            active_bytes = self._active_bytes if self._active else 0
+        if active_bytes <= 0:
+            return
+        need = _overlap_save_bytes(
+            output_pixels,
+            bit_depth,
+            output_format=output_format,
+            out_pixels=out_pixels,
+            alpha=alpha,
+        )
+        if active_bytes + need > _overlap_memory_budget():
             self.drain()
 
     def submit(self, task: _SaveTask) -> None:
@@ -412,6 +500,7 @@ class SavePipeline:
                 self._thread.start()
             self._pending = task
             self._active = True
+            self._active_bytes = max(0, int(task.save_bytes))
             self._cond.notify_all()
 
     def drain(self) -> None:
@@ -444,6 +533,7 @@ class SavePipeline:
             finally:
                 with self._cond:
                     self._active = False
+                    self._active_bytes = 0
                     self._cond.notify_all()
 
     def _execute(self, task: _SaveTask) -> None:
@@ -502,6 +592,7 @@ class SavePipeline:
                     notes=" ".join(notes),
                     output_sha256=getattr(task.manager, "last_published_sha256", None) or "",
                     timing_ns=getattr(task.manager, "last_published_ns", None),
+                    actual_devices=task.actual_devices,
                 )
             )
         finally:
@@ -800,12 +891,15 @@ def _run_fix_model_stage(
             if restored.shape != tuple(image["tensor"].shape):
                 raise ValueError("A fix must preserve the working image dimensions and channels.")
             divisor = 65535.0 if restored.dtype == np.uint16 else 255.0
+            # Convert directly from the memmap into the new float32 tensor (1 allocation
+            # instead of memmap -> uint8/16 RAM copy -> float32) before writer.cleanup() runs.
+            restored_tensor = torch.from_numpy(restored).to(torch.float32).div_(divisor)
             return {
                 **image,
                 "grayscale": False
                 if clear_grayscale or info.architecture == "DDColor"
                 else image.get("grayscale", False),
-                "tensor": torch.from_numpy(np.array(restored, copy=True)).float().div_(divisor),
+                "tensor": restored_tensor,
                 "_skip_preview": info.architecture == "DDColor",
             }
     except UnstableRestorationError as error:
@@ -915,6 +1009,37 @@ def encode_stage_picture(
     """8-bit CHW ``pixels`` reduced to ``max_dimension`` on the long side, as a Base64 JPEG
     with its width and height. A picture with a transparent pixel (``alpha``, its plane) is a
     PNG instead, so the viewer can show the transparency."""
+    arr = np.asarray(pixels)
+    if (
+        alpha is None
+        and arr.ndim == 3
+        and arr.dtype == np.uint8
+        and arr.shape[0] >= 3
+        and max(arr.shape[1], arr.shape[2]) > max_dimension
+    ):
+        try:
+            import cv2
+
+            height, width = int(arr.shape[1]), int(arr.shape[2])
+            scale = max_dimension / max(height, width)
+            new_w = max(1, round(width * scale))
+            new_h = max(1, round(height * scale))
+            # Resize each 8-bit plane with SIMD INTER_AREA before merging into a small Pillow
+            # image, avoiding a full-resolution Pillow merge + single-threaded Lanczos pass.
+            planes = [
+                cv2.resize(
+                    np.ascontiguousarray(arr[c]), (new_w, new_h), interpolation=cv2.INTER_AREA
+                )
+                for c in range(3)
+            ]
+            picture = Image.fromarray(np.stack(planes, axis=-1), mode="RGB")
+            return (
+                encode_picture(picture, STAGE_PICTURE_JPEG_QUALITY),
+                picture.width,
+                picture.height,
+            )
+        except ImportError:
+            pass
     picture = _rgb_picture_of_chw(pixels)
     if alpha is not None:
         plane = _alpha_plane_8bit(alpha)
@@ -1615,15 +1740,16 @@ def _run_faces_stage(runner, image, stage, _index, data, progress, notes, model)
         )
 
     # A graphics-driver or Core ML route compiles for one input shape: one face at a time.
+    from localsr.core.cuda_tuning import select_cuda_face_batch
+
     one_at_a_time = hasattr(model.module, "export_state") or hasattr(model.module, "input_device")
-    restore = torch_restorer(
-        model.module, model.device, model.precision, batch=1 if one_at_a_time else 4
-    )
+    face_batch = 1 if one_at_a_time else select_cuda_face_batch(model.device)
+    restore = torch_restorer(model.module, model.device, model.precision, batch=face_batch)
     result, report = faces.restore_faces(
         photo,
         found,
         restore,
-        faces.FaceSettings(),
+        faces.FaceSettings(batch=face_batch),
         check_cancelled=runner._check_cancelled,
         progress=step,
         on_region=_region_reporter(progress, photo.shape[1], photo.shape[0]),
@@ -1766,7 +1892,7 @@ class ImageJobRunner:
             source_path=data.get("image_path"),
             expected_source_file_identity=data.get("expected_source_file_identity"),
         )
-        if photo_bit_depth is not None or fmt == "fits":
+        if photo_bit_depth is not None or fmt in ("fits", "dng"):
             data = {**data, "output_bit_depth": bit_depth}
         require_output_format(
             str(data["output_format"]),
@@ -1812,6 +1938,7 @@ class ImageJobRunner:
             cleanup_stale_work_files(scratch)
 
         step_files: StepFiles | None = None
+        self.engine.automatic_device = bool(data.get("automatic_device", False))
         try:
             # Ownership begins before image decoding: corrupt media must also
             # release an encoder, and failed writes must release every memmap.
@@ -1999,21 +2126,40 @@ class ImageJobRunner:
                 if self._discard_signal().is_set():
                     raise InterruptedError("Cancelled before the output was saved.")
                 shape = getattr(writer, "shape", None)
-                output_pixels = int(shape[1]) * int(shape[2]) if shape is not None else 0
+                native_h, native_w = (int(shape[1]), int(shape[2])) if shape is not None else (0, 0)
+                output_pixels = native_w * native_h
+                save_out_pixels = _planned_output_pixels(data, native_w, native_h, info.scale)
+                has_alpha = manager.alpha_channel is not None
                 if (
                     self.save_pipeline is not None
                     and self.overlap_save
-                    and not self.save_pipeline.exceeds_threshold(output_pixels, bit_depth)
+                    and not self.save_pipeline.exceeds_threshold(
+                        output_pixels,
+                        bit_depth,
+                        output_format=fmt,
+                        out_pixels=save_out_pixels,
+                        alpha=has_alpha,
+                    )
                 ):
                     notes.extend(self._take_engine_notes())
                     save_image = {
                         "icc_profile": image.get("icc_profile"),
                         "safe_exif": image.get("safe_exif", {}),
                     }
+                    for key in ("fits_header", "fits_mono", "fits_value_range"):
+                        if image.get(key) is not None:
+                            save_image[key] = image[key]
                     inf_start = (
                         progress.inference_started_at
                         if progress.inference_started_at is not None
                         else processing_started_at
+                    )
+                    task_save_bytes = _overlap_save_bytes(
+                        output_pixels,
+                        bit_depth,
+                        output_format=fmt,
+                        out_pixels=save_out_pixels,
+                        alpha=has_alpha,
                     )
                     kept_writer[0] = writer
                     del image, working_image
@@ -2033,6 +2179,8 @@ class ImageJobRunner:
                                 log=self._log,
                                 progress=progress,
                                 preview=self._result_preview(job_id, data),
+                                save_bytes=task_save_bytes,
+                                actual_devices=self._automatic_actual_devices(data),
                             )
                         )
                     except BaseException:
@@ -2069,11 +2217,13 @@ class ImageJobRunner:
                     notes=" ".join(notes),
                     output_sha256=getattr(manager, "last_published_sha256", None) or "",
                     timing_ns=getattr(manager, "last_published_ns", None),
+                    actual_devices=self._automatic_actual_devices(data),
                 )
             )
         except InterruptedError:
             self.emit(JobCancelled(job_id=job_id))
         finally:
+            self.engine.automatic_device = False
             if step_files is not None and not step_files.finished:
                 step_files.discard()
             self._free_after_steps()
@@ -2150,6 +2300,9 @@ class ImageJobRunner:
             should_stop=self.cancel_event.is_set,
         )
 
+    def _automatic_actual_devices(self, data: Mapping[str, Any]) -> list[str]:
+        return self.engine.automatic_actual_devices if data.get("automatic_device") else []
+
     def _take_engine_notes(self) -> list[str]:
         """What the engine's backends said about the route they took, once per job."""
         take: Callable[[], list[str]] | None = getattr(self.engine, "take_notes", None)
@@ -2201,12 +2354,25 @@ class ImageJobRunner:
                 skipped_note = output_image.pop("_skipped_note", None)
                 variations = output_image.pop("_variations", [])
                 if skipped_note is None and stage_strength(stage) < 1.0:
-                    mixed = apply_strength(
-                        stage_strength(stage), image["tensor"], output_image["tensor"]
-                    )
+                    s_val = stage_strength(stage)
+                    in_t = image["tensor"]
+                    out_t = output_image["tensor"]
+                    if (
+                        isinstance(in_t, torch.Tensor)
+                        and isinstance(out_t, torch.Tensor)
+                        and in_t.shape == out_t.shape
+                        and in_t.dtype == torch.float32
+                        and out_t.dtype == torch.float32
+                    ):
+                        mixed_tensor = torch.lerp(
+                            in_t.detach().cpu(), out_t.detach().cpu(), float(s_val)
+                        ).clamp_(0.0, 1.0)
+                    else:
+                        mixed = apply_strength(s_val, in_t, out_t)
+                        mixed_tensor = torch.from_numpy(np.ascontiguousarray(mixed))
                     output_image = {
                         **output_image,
-                        "tensor": torch.from_numpy(np.array(mixed, copy=True)),
+                        "tensor": mixed_tensor,
                     }
                 if stage.mask_path and not (
                     step is not None and (step.blends_mask_itself or step.mask_edits_detection)
@@ -2214,7 +2380,7 @@ class ImageJobRunner:
                     blended = _apply_stage_mask(stage, image["tensor"], output_image["tensor"])
                     output_image = {
                         **output_image,
-                        "tensor": torch.from_numpy(np.array(blended, copy=True)),
+                        "tensor": torch.from_numpy(np.ascontiguousarray(blended)),
                     }
             pixels: np.ndarray | None = None
             if make_preview and not skip_preview:
@@ -2600,10 +2766,17 @@ class ImageJobRunner:
     ) -> tuple[OutputWriter, NormalizedModelInfo]:
         primary = pipeline.primary
         height, width = image["tensor"].shape[-2:]
+        fmt = str(data.get("output_format") or "")
+        bit_depth = int(data.get("output_bit_depth") or 8)
+        has_alpha = image.get("alpha_image") is not None
         if primary is None:
             if self.save_pipeline is not None:
                 self.save_pipeline.wait_if_large(
-                    width * height, int(data.get("output_bit_depth") or 8)
+                    width * height,
+                    bit_depth,
+                    output_format=fmt,
+                    out_pixels=_planned_output_pixels(data, width, height, 1),
+                    alpha=has_alpha,
                 )
             return self._passthrough_1x(image, data, resources, width, height, kept_writer)
         assert pipeline.primary_index is not None
@@ -2625,14 +2798,22 @@ class ImageJobRunner:
         if data.get("output_scale") == 1 and info.scale > 1:
             if self.save_pipeline is not None:
                 self.save_pipeline.wait_if_large(
-                    width * height, int(data.get("output_bit_depth") or 8)
+                    width * height,
+                    bit_depth,
+                    output_format=fmt,
+                    out_pixels=_planned_output_pixels(data, width, height, 1),
+                    alpha=has_alpha,
                 )
             progress.complete(pipeline.primary_index, primary)
             return self._passthrough_1x(image, data, resources, width, height, kept_writer)
         if self.save_pipeline is not None:
+            native_w, native_h = width * info.scale, height * info.scale
             self.save_pipeline.wait_if_large(
-                width * info.scale * height * info.scale,
-                int(data.get("output_bit_depth") or 8),
+                native_w * native_h,
+                bit_depth,
+                output_format=fmt,
+                out_pixels=_planned_output_pixels(data, native_w, native_h, info.scale),
+                alpha=has_alpha,
             )
         # Before any memmap exists: a photo that cannot be written must not start.
         require_image_room(data, width, height, info.scale, image.get("alpha_image") is not None)
@@ -2722,7 +2903,14 @@ class ImageJobRunner:
         height, width = (int(size) for size in tensor.shape[-2:])
         bit_depth = int(data.get("output_bit_depth") or 8)
         if self.save_pipeline is not None:
-            self.save_pipeline.wait_if_large(width * factor * height * factor, bit_depth)
+            native_w, native_h = width * factor, height * factor
+            self.save_pipeline.wait_if_large(
+                native_w * native_h,
+                bit_depth,
+                output_format=str(data.get("output_format") or ""),
+                out_pixels=_planned_output_pixels(data, native_w, native_h, factor),
+                alpha=image.get("alpha_image") is not None,
+            )
         require_image_room(data, width, height, factor, image.get("alpha_image") is not None)
         info = NormalizedModelInfo(
             "VOSR 2.0" if is_vosr else "Kandinsky ImageSR",
@@ -2756,6 +2944,7 @@ class ImageJobRunner:
             progress.update(index, total, tile_size)
 
         started_at = time.monotonic()
+        step_downs: list[dict[str, str]] = []
         try:
             self._log(f"Loading {kandinsky_sr.shown_name(model)}...")
             if is_vosr:
@@ -2784,34 +2973,78 @@ class ImageJobRunner:
                 dtype_name = str(network.dtype).removeprefix("torch.")
                 progress.work_finished()
             else:
-                network = kandinsky_sr.load(
-                    self.engine,
-                    model,
-                    directory,
-                    admission,
-                    cancel_event=self.cancel_event,
-                    status=status,
-                    log=self._log,
-                )
-                self._check_cancelled()
-                progress.tile_work_scale = kandinsky_sr.tile_work_scale(
-                    height,
-                    width,
-                    factor,
-                    network.tile_size,
-                    reduce_overlap=getattr(network, "uses_mlx", False),
-                )
-                _, total = kandinsky_sr.run_into(
-                    network,
-                    tensor,
-                    factor,
-                    creativity,
-                    writer.mmap,
-                    on_tile_started=started,
-                    on_tile_done=done,
-                    cancel_event=self.cancel_event,
-                )
-                dtype_name = admission.dtype_name
+                from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
+
+                forced_plan: Any = None
+                while True:
+                    network = kandinsky_sr.load(
+                        self.engine,
+                        model,
+                        directory,
+                        admission,
+                        cancel_event=self.cancel_event,
+                        status=status,
+                        log=self._log,
+                        forced_plan=forced_plan,
+                    )
+                    load_step_downs = getattr(network, "step_downs", None)
+                    if load_step_downs:
+                        step_downs.extend(load_step_downs)
+                    self._check_cancelled()
+                    progress.tile_work_scale = kandinsky_sr.tile_work_scale(
+                        height,
+                        width,
+                        factor,
+                        network.tile_size,
+                        reduce_overlap=getattr(network, "uses_mlx", False),
+                    )
+                    next_plan = None
+                    active_plan = getattr(network, "low_memory", None) or LowMemoryPlan()
+                    try:
+                        _, total = kandinsky_sr.run_into(
+                            network,
+                            tensor,
+                            factor,
+                            creativity,
+                            writer.mmap,
+                            on_tile_started=started,
+                            on_tile_done=done,
+                            cancel_event=self.cancel_event,
+                        )
+                        dtype_name = admission.dtype_name
+                        break
+                    except BaseException as error:
+                        if (
+                            step_downs
+                            or not is_out_of_memory(error)
+                            or admission.device.type != "cuda"
+                        ):
+                            raise
+                        candidate = kandinsky_sr.next_oom_step_down_plan(
+                            model,
+                            active_plan,
+                            admission,
+                            cancel_event=self.cancel_event,
+                        )
+                        if candidate is None:
+                            raise
+                        next_plan = candidate
+                    # Release GPU tensors outside the except frame before reloading lighter plan.
+                    del network
+                    self.engine.release_model(str(directory))
+                    kandinsky_sr.empty_device_cache(device)
+                    step_downs.append(
+                        {
+                            "from_plan": str(active_plan),
+                            "to_plan": str(next_plan),
+                            "reason": "out_of_memory",
+                        }
+                    )
+                    self._log(
+                        f"Kandinsky ImageSR ran out of graphics memory on plan {active_plan}; "
+                        f"stepping down to {next_plan} and retrying."
+                    )
+                    forced_plan = next_plan
         except InterruptedError as stop:
             finished = list(getattr(stop, "finished", []))
             if finished and self.keep_partial is not None and self.keep_partial():
@@ -2836,6 +3069,8 @@ class ImageJobRunner:
         self._register_writer(resources, writer, kept_writer)
         if getattr(network, "vae_tiled", False):
             self.engine.add_note(kandinsky_sr.VAE_TILES_NOTE)
+        if step_downs:
+            self.engine.add_note(kandinsky_sr.format_step_down_note(model, step_downs))
         creativity_note = f", creativity {creativity}," if creativity is not None else ""
         self._log(
             f"{kandinsky_sr.shown_name(model)} ran {total} tiles at x{factor}{creativity_note} "
@@ -2919,6 +3154,7 @@ class ImageJobRunner:
                 finished_tiles=saved_tiles(stopped.finished, info.scale, output_scale),
                 total_tiles=stopped.total,
                 output_sha256=getattr(manager, "last_published_sha256", None) or "",
+                actual_devices=self._automatic_actual_devices(data),
             )
         )
 
@@ -2952,6 +3188,7 @@ class ImageJobRunner:
                 ),
                 partial=True,
                 output_sha256=getattr(manager, "last_published_sha256", None) or "",
+                actual_devices=self._automatic_actual_devices(data),
             )
         )
 

@@ -274,18 +274,21 @@ pub(crate) async fn change_model_directory_with_env<R: tauri::Runtime>(
 
 fn ensure_idle_for_move(state: &AppState) -> AppResult<()> {
     if !lock(&state.runtime)?.active_job_id.is_empty() {
-        return Err(AppError::Validation(
-            "Finish or cancel the current job before changing the model folder.".into(),
+        return Err(AppError::coded(
+            "errors.host.modelFolderActiveJob",
+            "Finish or cancel the current job before changing the model folder.",
         ));
     }
     if lock(&state.database)?.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "Finish or cancel queued jobs before changing the model folder.".into(),
+        return Err(AppError::coded(
+            "errors.host.modelFolderQueuedJobs",
+            "Finish or cancel queued jobs before changing the model folder.",
         ));
     }
     if !lock(&state.downloads)?.is_empty() {
-        return Err(AppError::Validation(
-            "Wait for active downloads to finish before changing the model folder.".into(),
+        return Err(AppError::coded(
+            "errors.host.modelFolderActiveDownloads",
+            "Wait for active downloads to finish before changing the model folder.",
         ));
     }
     Ok(())
@@ -1658,7 +1661,7 @@ mod tests {
                     downloaded_bytes: 10,
                     total_bytes: 20,
                     received_bytes: 0,
-                    verifying: false,
+                    phase: "downloading",
                     planned_files: Vec::new(),
                     cancellation: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     cancel_notify: Arc::new(tokio::sync::Notify::new()),

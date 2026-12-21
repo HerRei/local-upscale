@@ -118,6 +118,14 @@ it('formats recorded details in order and leaves absent older fields out', () =>
   ]);
 });
 
+it('shows the actual CPU device of an automatic fallback in the saved result', () => {
+  const saved = { device: 'directml:0', actual_devices: ['cpu'] } as ResultSummary;
+  expect(resultDetails(saved)).toContain('Device: CPU');
+  expect(resultDetails({ ...saved, actual_devices: ['cpu', 'directml:0'] })).toContain(
+    'Device: CPU + directml:0',
+  );
+});
+
 describe('the lines of the details strip', () => {
   const facts = [
     'Models: NAFNet GoPro Deblur → SPAN ×4 NomosUni',
@@ -267,5 +275,35 @@ describe('boxColumns', () => {
     expect(
       mod.visibleSlots!(items, new Set(items.map((entry) => entry.key))).length,
     ).toBeGreaterThan(0);
+  });
+});
+
+describe('slider framing alignment and duplicate labels', () => {
+  it('blocks the slider when the first two items have different framing', () => {
+    const first = {
+      pick: { kind: 'original', media_id: 'a' } as ComparePick,
+      width: 1600,
+      height: 1067,
+      status: 'ready' as const,
+      framing_rounding: 1,
+    };
+    const cropped = {
+      pick: { kind: 'output', media_id: 'a', job_id: 'crop1' } as ComparePick,
+      width: 1000,
+      height: 1000,
+      status: 'ready' as const,
+      framing_rounding: 1,
+    };
+    const aligned = {
+      pick: { kind: 'output', media_id: 'a', job_id: 'up1' } as ComparePick,
+      width: 3200,
+      height: 2134,
+      status: 'ready' as const,
+      framing_rounding: 1,
+    };
+    expect(sliderBlock([first.pick, cropped.pick], 'image', undefined, [first, cropped])).toMatch(
+      /framing|boxes/i,
+    );
+    expect(sliderBlock([first.pick, aligned.pick], 'image', undefined, [first, aligned])).toBe('');
   });
 });

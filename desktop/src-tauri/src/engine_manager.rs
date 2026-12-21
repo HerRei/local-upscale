@@ -174,9 +174,11 @@ fn ensure_not_managed_or_busy(state: &AppState) -> AppResult<()> {
 }
 
 fn ensure_no_running_jobs(state: &AppState) -> AppResult<()> {
-    if !lock(&state.runtime)?.active_job_id.is_empty()
-        || lock(&state.database)?.has_inflight_jobs()?
-    {
+    let active = {
+        let runtime = lock(&state.runtime)?;
+        !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty()
+    };
+    if active || lock(&state.database)?.has_inflight_jobs()? {
         return Err(invalid(
             "Finish or cancel active jobs before changing the inference engine",
         ));
@@ -1650,7 +1652,7 @@ pub(crate) fn verify_engine_for(
     // Starting the worker takes engine_files itself.
     drop(engine_files);
     if stopped {
-        state.worker.shutting_down.store(false, Ordering::SeqCst);
+        worker::clear_switch_shutdown(state);
     }
     if let Some(app) = app {
         if fall_back {
@@ -1711,11 +1713,21 @@ pub async fn choose_engine_manifest(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let dialog = app
         .dialog()
         .file()
-        .set_title("Choose engine payload manifest")
-        .add_filter("Engine payload manifest", &["json"]);
+        .set_title(strings.get(
+            "native.dialog.chooseEngineManifestTitle",
+            "Choose engine payload manifest",
+        ))
+        .add_filter(
+            strings.get(
+                "native.dialog.engineManifestFilter",
+                "Engine payload manifest",
+            ),
+            &["json"],
+        );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -2114,7 +2126,7 @@ fn commit_installed_engine_with(
         Err(error) => {
             drop(engine_files);
             if stopped {
-                state.worker.shutting_down.store(false, Ordering::SeqCst);
+                worker::clear_switch_shutdown(state);
                 if let Some(restart) =
                     restart.filter(|_| state.worker.pid.load(Ordering::SeqCst) == 0)
                 {
@@ -2142,7 +2154,7 @@ fn commit_installed_engine_with(
                 ));
             }
         } else if stopped {
-            state.worker.shutting_down.store(false, Ordering::SeqCst);
+            worker::clear_switch_shutdown(state);
         }
         Ok(())
     });
@@ -2161,9 +2173,9 @@ fn commit_installed_engine_with(
                 eprintln!("LocalSR could not restore the active engine selection: {restore}");
             }
         }
-        state.worker.shutting_down.store(false, Ordering::SeqCst);
+        worker::clear_switch_shutdown(state);
         // Restart whatever runs: it may be a fallback chosen for the new engine.
-        if let Some(restart) = restart {
+        if let Some(restart) = restart.filter(|_| state.worker.pid.load(Ordering::SeqCst) == 0) {
             if let Err(error) = restart() {
                 eprintln!("LocalSR could not restart the previous engine: {error}");
             }
@@ -3340,6 +3352,28 @@ fn extract_and_commit_mlx_component(
     Ok(destination.join("runtime"))
 }
 
+fn commit_mlx_component_with(
+    state: &Arc<AppState>,
+    verified: &VerifiedMlxComponentManifest,
+    archive_path: &Path,
+    restart: Option<&dyn Fn() -> AppResult<()>>,
+) -> AppResult<PathBuf> {
+    let _scheduler = lock(&state.scheduler)?;
+    ensure_not_managed_or_busy(state)?;
+    ensure_no_running_jobs(state)?;
+    if state.engines.cancel.load(Ordering::SeqCst) {
+        return Err(invalid("Engine download cancelled"));
+    }
+    let engine_files = lock(&state.worker.engine_files)?;
+    let runtime_dir =
+        extract_and_commit_mlx_component(&state.paths.next_root, verified, archive_path)?;
+    drop(engine_files);
+    if let Some(restart) = restart {
+        restart()?;
+    }
+    Ok(runtime_dir)
+}
+
 /// Install an MLX component from a local folder containing the signed manifest and archive
 /// (offline import and test helper).
 #[cfg(test)]
@@ -3359,6 +3393,7 @@ pub(crate) fn install_mlx_component_from_dir_for(
     ensure_not_managed_or_busy(state)?;
     ensure_no_running_jobs(state)?;
     let _busy = acquire(&state.engines.busy)?;
+    state.engines.cancel.store(false, Ordering::SeqCst);
 
     let meta_fs = fs::symlink_metadata(manifest_path)
         .map_err(|_| invalid("The selected MLX component manifest does not exist"))?;
@@ -3391,17 +3426,22 @@ pub(crate) fn install_mlx_component_from_dir_for(
     };
     verify_file(&archive_path, &archive_spec, &config.public_key)?;
 
-    let engine_files = lock(&state.worker.engine_files)?;
-    let runtime_dir =
-        extract_and_commit_mlx_component(&state.paths.next_root, &verified, &archive_path)?;
-    drop(engine_files);
-
+    let restart = app.map(|app| move || worker::restart_for_engine_switch(state, app));
+    let runtime_dir = commit_mlx_component_with(
+        state,
+        &verified,
+        &archive_path,
+        restart
+            .as_ref()
+            .map(|restart| restart as &dyn Fn() -> AppResult<()>),
+    )?;
     if let Some(app) = app {
-        let _ = worker::restart_for_engine_switch(state, app);
         emit_state_changed(app);
     }
     Ok(runtime_dir)
 }
+
+type RestartHook = Arc<dyn Fn() -> AppResult<()> + Send + Sync>;
 
 /// Download, verify, and install the signed on-demand MLX component from the update feed.
 pub(crate) async fn install_mlx_component_for(
@@ -3411,6 +3451,23 @@ pub(crate) async fn install_mlx_component_for(
     installed_version: &str,
     os: &str,
     arch: &str,
+) -> AppResult<PathBuf> {
+    let restart: Option<RestartHook> = app.map(|app| {
+        let state = state.clone();
+        let app = app.clone();
+        Arc::new(move || worker::restart_for_engine_switch(&state, &app)) as RestartHook
+    });
+    install_mlx_component_with(state, app, config, installed_version, os, arch, restart).await
+}
+
+async fn install_mlx_component_with(
+    state: &Arc<AppState>,
+    app: Option<&AppHandle>,
+    config: &UpdateConfig,
+    installed_version: &str,
+    os: &str,
+    arch: &str,
+    restart: Option<RestartHook>,
 ) -> AppResult<PathBuf> {
     if !mlx_supported_on(os, arch) {
         return Err(invalid(
@@ -3553,12 +3610,18 @@ pub(crate) async fn install_mlx_component_for(
         status.downloaded = total;
         publish_mlx_status(state, app, &status);
 
-        let next_root = state.paths.next_root.clone();
         let archive_path = cache_dir.join(&component.archive.name);
         let state_for_commit = state.clone();
+        let restart_for_commit = restart.clone();
         let runtime_dir = tauri::async_runtime::spawn_blocking(move || -> AppResult<PathBuf> {
-            let _engine_files = lock(&state_for_commit.worker.engine_files)?;
-            extract_and_commit_mlx_component(&next_root, &verified, &archive_path)
+            commit_mlx_component_with(
+                &state_for_commit,
+                &verified,
+                &archive_path,
+                restart_for_commit
+                    .as_deref()
+                    .map(|restart| restart as &dyn Fn() -> AppResult<()>),
+            )
         })
         .await
         .map_err(|error| invalid(error.to_string()))??;
@@ -3569,7 +3632,6 @@ pub(crate) async fn install_mlx_component_for(
         publish_mlx_status(state, app, &status);
 
         if let Some(app) = app {
-            let _ = worker::restart_for_engine_switch(state, app);
             emit_state_changed(app);
         }
         Ok(runtime_dir)
@@ -3585,6 +3647,9 @@ pub(crate) async fn install_mlx_component_for(
         };
         status.error = Some(error.to_string());
         publish_mlx_status(state, app, &status);
+        if let Some(app) = app {
+            emit_state_changed(app);
+        }
     }
     result
 }
@@ -3611,6 +3676,21 @@ pub(crate) fn remove_mlx_component_in(
     state: &Arc<AppState>,
     app: Option<&AppHandle>,
 ) -> AppResult<()> {
+    let restart = app.map(|app| move || worker::restart_for_engine_switch(state, app));
+    remove_mlx_component_with(
+        state,
+        app,
+        restart
+            .as_ref()
+            .map(|restart| restart as &dyn Fn() -> AppResult<()>),
+    )
+}
+
+fn remove_mlx_component_with(
+    state: &Arc<AppState>,
+    app: Option<&AppHandle>,
+    restart: Option<&dyn Fn() -> AppResult<()>>,
+) -> AppResult<()> {
     ensure_not_managed_or_busy(state)?;
     let _busy = acquire(&state.engines.busy)?;
     let _scheduler = lock(&state.scheduler)?;
@@ -3632,11 +3712,15 @@ pub(crate) fn remove_mlx_component_in(
     }
     drop(engine_files);
     publish_mlx_status(state, app, &MlxDownloadStatus::default());
+    let restart_result = if let Some(restart) = restart {
+        restart()
+    } else {
+        Ok(())
+    };
     if let Some(app) = app {
-        let _ = worker::restart_for_engine_switch(state, app);
         emit_state_changed(app);
     }
-    Ok(())
+    restart_result
 }
 
 /// Queue the verified MLX component download when FlashVSR is installed on an Apple Silicon

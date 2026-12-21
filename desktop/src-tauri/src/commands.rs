@@ -95,6 +95,110 @@ pub fn open_edit_link(
 }
 
 #[tauri::command]
+pub async fn preview_edit_memory(
+    state: State<'_, Arc<AppState>>,
+    device: String,
+    candidates: Vec<Value>,
+    runtime_path: String,
+) -> AppResult<crate::editing::EditMemoryPreviewReply> {
+    ensure_edit_can_start(&state)?;
+    if !lock(&state.engine)?.as_ref().is_some_and(|engine| {
+        engine
+            .features
+            .iter()
+            .any(|feature| feature == crate::editing::EDIT_PREVIEW_FEATURE)
+    }) {
+        return Err(AppError::Worker(
+            "This engine cannot check edit memory.".into(),
+        ));
+    }
+    if !lock(&state.capabilities)?
+        .devices
+        .iter()
+        .any(|entry| entry.id == device)
+    {
+        return Err(AppError::Validation(
+            "The selected editing device is unavailable.".into(),
+        ));
+    }
+    let native_runtime = edit_runtime(&state, &runtime_path).ok();
+    let root = state.model_root();
+    let (models, addons, _) = crate::editing::setup_entries_in(&root)?;
+    let custom = lock(&state.settings)?.custom_edit_model.clone();
+    let mut inputs = Vec::new();
+    for mut input in candidates.into_iter().take(models.len() + 1) {
+        let Some(id) = input.get("model_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if id == crate::editing::CUSTOM_EDIT_MODEL_ID {
+            let Some(spec) = crate::editing::find_family_spec(&custom.family) else {
+                continue;
+            };
+            input["family"] = json!(custom.family);
+            input["custom_files"] = json!(crate::editing::custom_role_entries(spec, &custom)
+                .into_iter()
+                .map(|(role, _, path)| (role, path))
+                .collect::<std::collections::BTreeMap<_, _>>());
+            input["missing_bytes"] = json!(0);
+        } else {
+            let Some(model) = models
+                .iter()
+                .find(|model| model.model_id == id && !model.is_coming_soon())
+            else {
+                continue;
+            };
+            let mut missing = crate::editing::missing_bytes(&root, model);
+            if let Some(addon) = input
+                .get("speed")
+                .and_then(Value::as_str)
+                .and_then(|speed| crate::editing::speed_addon(&addons, &model.family, speed))
+            {
+                missing += crate::editing::missing_bytes(&root, addon);
+            }
+            input["missing_bytes"] = json!(missing);
+            if let Some(object) = input.as_object_mut() {
+                object.remove("custom_files");
+                object.remove("family");
+            }
+        }
+        inputs.push(input);
+    }
+    let request_id = Uuid::new_v4().to_string();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    lock(&state.edit_previews)?.insert(request_id.clone(), sender);
+    let sent = worker::send(
+        &state,
+        &json!({
+            "type": "edit_memory_preview_request",
+            "data": {
+            "request_id": request_id,
+            "device": device,
+            "runtime_path": native_runtime,
+            "candidates": inputs
+        }
+        }),
+    );
+    let result = match sent {
+        Ok(()) => tokio::time::timeout(Duration::from_secs(8), receiver)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                AppError::Worker("The engine did not answer the edit memory check.".into())
+            }),
+        Err(error) => Err(error),
+    };
+    lock(&state.edit_previews)?.remove(&request_id);
+    let reply: crate::editing::EditMemoryPreviewReply = serde_json::from_value(result?)?;
+    if reply.device != device {
+        return Err(AppError::Worker(
+            "Received memory readings for a different device.".into(),
+        ));
+    }
+    Ok(reply)
+}
+
+#[tauri::command]
 pub async fn start_edit(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
@@ -150,7 +254,10 @@ pub(crate) fn start_edit_checked(
                 state.grants.check_model_file(Path::new(path))?;
             }
             let model = crate::editing::custom_edit_model(&custom).ok_or_else(|| {
-                AppError::Validation("Choose your custom editing model files first.".into())
+                AppError::coded(
+                    "errors.host.chooseCustomEditFiles",
+                    "Choose your custom editing model files first.",
+                )
             })?;
             let mut files = std::collections::BTreeMap::new();
             for file in &model.files {
@@ -211,7 +318,17 @@ pub(crate) fn start_edit_checked(
         .iter()
         .find(|device| device.id == input.device)
         .cloned()
-        .ok_or_else(|| AppError::Validation("The selected editing GPU is unavailable.".into()))?;
+        .ok_or_else(|| {
+            AppError::coded(
+                "errors.host.editDeviceUnavailable",
+                "The selected editing device is unavailable.",
+            )
+        })?;
+    if device.is_integrated && device.id != "mps" && !model.cpu_only {
+        return Err(AppError::Validation(
+            "Editing on this device needs a CPU model. Use Mage-Flow or use Fix.".into(),
+        ));
+    }
     validate_edit_expert(
         &device,
         edit_vram_limit_mb,
@@ -219,15 +336,23 @@ pub(crate) fn start_edit_checked(
         edit_allow_over_minimum,
         lock(&state.engine)?.as_ref(),
     )?;
-    crate::editing::validate_edit_memory(
-        &model,
-        &capabilities,
-        &device,
-        input.max_dimension,
-        edit_allow_any_size,
-        edit_allow_over_minimum,
-    )
-    .map_err(AppError::Validation)?;
+    let has_live_edit_plan = lock(&state.engine)?.as_ref().is_some_and(|engine| {
+        engine
+            .features
+            .iter()
+            .any(|feature| feature == crate::editing::EDIT_PREVIEW_FEATURE)
+    });
+    if !has_live_edit_plan {
+        crate::editing::validate_edit_memory(
+            &model,
+            &capabilities,
+            &device,
+            input.max_dimension,
+            edit_allow_any_size,
+            edit_allow_over_minimum,
+        )
+        .map_err(AppError::Validation)?;
+    }
     let runtime = if model.runtime.as_deref() == Some("kandinsky5_i2i") {
         PathBuf::from("kandinsky5_i2i")
     } else {
@@ -349,6 +474,7 @@ pub(crate) fn start_edit_checked(
                     reference_paths.to_vec(),
                 );
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
+                    edit.edit_exact_size = has_live_edit_plan;
                     edit.expected_output_dir_identity = Some(destination.identity);
                     edit.expected_source_file_identity = launch_binding
                         .and_then(|binding| binding.source_file_id)
@@ -378,6 +504,10 @@ pub(crate) fn start_edit_checked(
                     let child_id = Uuid::new_v4().to_string();
                     let mut edited = media.clone();
                     edited.path = output.to_string_lossy().into_owned();
+                    let (edit_width, edit_height) =
+                        crate::disk_room::edit_request_output_dimensions(&request, media);
+                    edited.width = edit_width;
+                    edited.height = edit_height;
                     let child_output = section_output_path_with_pattern(
                         &destination.path,
                         &edited.path,
@@ -695,6 +825,7 @@ fn build_edit_request(
         edit_vram_limit_mb,
         edit_allow_any_size,
         edit_allow_over_minimum,
+        edit_exact_size: false,
         speed: input.speed.parse().unwrap_or_default(),
         lightning_lora_path: lightning_lora.map(|path| path.to_string_lossy().into_owned()),
         mask_path,
@@ -724,9 +855,9 @@ pub(crate) fn lightning_lora_path(state: &AppState, family: &str) -> AppResult<P
             AppError::Validation("Quick is not available for this edit model. Choose Best.".into())
         })?;
     crate::editing::addon_file(&model_root, addon).ok_or_else(|| {
-        AppError::Validation(
-            "Quick needs the Lightning file, which is not downloaded. Download it in the model library, or choose Best."
-                .into(),
+        AppError::coded(
+            "errors.host.editQuickNeedsLightning",
+            "Quick needs the Lightning file, which is not downloaded. Download it in the model library, or choose Best.",
         )
     })
 }
@@ -940,11 +1071,18 @@ pub async fn choose_edit_references(
         return Ok(());
     };
     let extensions = photo_dialog_extensions();
+    let strings = state.native_strings_snapshot();
     let dialog = app
         .dialog()
         .file()
-        .set_title("Add reference images")
-        .add_filter("Photos", &extensions);
+        .set_title(strings.get(
+            "native.dialog.addReferenceImagesTitle",
+            "Add reference images",
+        ))
+        .add_filter(
+            strings.get("native.dialog.photosFilter", "Photos"),
+            &extensions,
+        );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -1358,7 +1496,19 @@ pub(crate) fn add_folder_checked(
     replace: bool,
 ) -> AppResult<(AddFolderReply, Vec<String>)> {
     crate::updates::ensure_not_installing(state)?;
-    state.grants.check_media_folder(Path::new(folder))?;
+    let folder_path = Path::new(folder);
+    if let Err(error) = state.grants.check_media_folder(folder_path) {
+        if state
+            .grants
+            .check_media_input(folder_path)
+            .is_ok_and(|canonical| canonical.is_file())
+        {
+            return Err(AppError::Validation(
+                "selected path is not a directory".into(),
+            ));
+        }
+        return Err(error);
+    }
     let directory = canonical_directory(folder)?;
     let folder_frames = lock(&state.settings)?.folder_frames.clone();
     if folder_frames != "photos" {
@@ -2250,16 +2400,17 @@ pub(crate) fn trash_result_with(
     }
 }
 
-/// Move every eligible listed result (present on disk and not blocked) to the OS Trash (C26).
+/// Move the requested eligible listed results (present on disk and not blocked) to the OS Trash (C26).
 #[tauri::command]
 pub async fn trash_all_results(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
+    job_ids: Vec<String>,
 ) -> AppResult<crate::types::TrashAllResult> {
     let state = Arc::clone(&state);
     let summary = tauri::async_runtime::spawn_blocking(move || {
         let _scheduler = lock(&state.scheduler)?;
-        trash_all_results_with(&state, crate::trash::move_to_trash)
+        trash_all_results_with(&state, &job_ids, crate::trash::move_to_trash)
     })
     .await
     .map_err(|error| AppError::Config(format!("trash-all task failed: {error}")))??;
@@ -2271,8 +2422,10 @@ pub async fn trash_all_results(
 
 pub(crate) fn trash_all_results_with(
     state: &AppState,
+    job_ids: &[String],
     mut move_fn: impl FnMut(&Path) -> crate::trash::TrashOutcome,
 ) -> AppResult<crate::types::TrashAllResult> {
+    let requested: HashSet<&str> = job_ids.iter().map(String::as_str).collect();
     let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
     let outputs = {
         let database = lock(&state.database)?;
@@ -2281,7 +2434,15 @@ pub(crate) fn trash_all_results_with(
                 crate::database::CANNOT_REMOVE_RUNNING.into(),
             ));
         }
-        database.list_visible_completed_outputs()?
+        if requested.is_empty() {
+            Vec::new()
+        } else {
+            database
+                .list_visible_completed_outputs()?
+                .into_iter()
+                .filter(|(job_id, _)| requested.contains(job_id.as_str()))
+                .collect()
+        }
     };
     let mut moved = 0u64;
     let mut stayed = 0u64;
@@ -2777,6 +2938,7 @@ pub(crate) fn save_settings_checked(state: &AppState, settings: UiSettings) -> A
 /// Make `settings` the current ones and write them. When the write fails the
 /// previous settings stay, so the window never uses what the file does not hold.
 fn replace_settings(state: &AppState, mut settings: UiSettings) -> AppResult<()> {
+    let io = lock(&state.settings_io)?;
     let previous = {
         // Read and replace under one guard, so a switch saved in between is kept.
         let mut current = lock(&state.settings)?;
@@ -2784,9 +2946,11 @@ fn replace_settings(state: &AppState, mut settings: UiSettings) -> AppResult<()>
         state.resolve_portable_output_mode(&current, &mut settings);
         std::mem::replace(&mut *current, settings)
     };
-    persist_or_restore(state, |state| {
-        *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = previous
-    })?;
+    if let Err(error) = state.write_settings() {
+        *lock(&state.settings)? = previous;
+        return Err(error);
+    }
+    drop(io);
     crate::autopilot::settings_saved(state);
     reconcile_persisted_grants(state)
 }
@@ -2825,6 +2989,19 @@ fn persist_or_restore(state: &AppState, restore: impl FnOnce(&AppState)) -> AppR
 /// Preferences changed via set_preference (and host flags) are preserved across a
 /// full settings save, which may carry an older copy from the window.
 fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
+    // A save from before hardware detection must not undo the host's migration.
+    if current.automatic_device_migrated && !incoming.automatic_device_migrated {
+        incoming.device_id.clone_from(&current.device_id);
+        incoming.automatic_device = current.automatic_device;
+    } else if current.automatic_device_migrated
+        && current.automatic_device
+        && incoming.automatic_device
+    {
+        // The engine owns the resolved Automatic device. A full save from an older
+        // window snapshot must keep the choice from the latest capabilities report.
+        incoming.device_id.clone_from(&current.device_id);
+    }
+    incoming.automatic_device_migrated = current.automatic_device_migrated;
     incoming.trusted_checkpoint_sha256 = current.trusted_checkpoint_sha256.clone();
     incoming.appearance = current.appearance.clone();
     incoming.colour_blind_palette = current.colour_blind_palette;
@@ -2834,6 +3011,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.interface_scale = current.interface_scale;
     incoming.interface_font = current.interface_font.clone();
     incoming.folder_frames = current.folder_frames.clone();
+    incoming.language = current.language.clone();
     incoming.check_updates_at_launch = current.check_updates_at_launch;
     incoming.anonymous_update_count = current.anonymous_update_count;
     incoming.privacy_choice_made = current.privacy_choice_made;
@@ -2846,6 +3024,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.auto_cache_cleanup = current.auto_cache_cleanup;
     incoming.keep_awake = current.keep_awake;
     incoming.stopped_job_result = current.stopped_job_result.clone();
+    incoming.confirm_trash_output = current.confirm_trash_output;
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
@@ -3072,6 +3251,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                     .ok_or_else(|| AppError::Validation("unknown stopped job result".into()))?;
                 settings.stopped_job_result = choice.into();
             }
+            "confirm_trash_output" => settings.confirm_trash_output = bool_value()?,
             "preview_patch" => {
                 let choice = value
                     .as_str()
@@ -3111,6 +3291,13 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                     .filter(|s| matches!(*s, "ask" | "sequence" | "photos"))
                     .ok_or_else(|| AppError::Validation("unknown folder frames setting".into()))?;
                 settings.folder_frames = mode.into();
+            }
+            "language" => {
+                let language = value
+                    .as_str()
+                    .filter(|s| matches!(*s, "system" | "en" | "zh-CN" | "de"))
+                    .ok_or_else(|| AppError::Validation("unknown language".into()))?;
+                settings.language = language.into();
             }
             "contrast" => {
                 let contrast = value
@@ -3179,6 +3366,22 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
     } else if unpaused_for_hidden_tray {
         crate::worker::set_queue_paused_locked(state, false);
         crate::stay_awake::sync(state);
+    }
+    Ok(())
+}
+
+/// Store localized labels from the frontend for native menus, tray, dialogs, and notifications,
+/// then refresh the menu bar and system tray when anything changed.
+#[tauri::command]
+pub fn set_native_strings(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    strings: std::collections::HashMap<String, String>,
+) -> AppResult<()> {
+    let changed = lock(&state.native_strings)?.update(strings);
+    if changed {
+        crate::native_menu::reconcile(&app);
+        crate::tray::sync(&app);
     }
     Ok(())
 }
@@ -3414,7 +3617,10 @@ fn store_recipe(state: &AppState, recipe: Recipe) -> AppResult<()> {
             *existing = recipe;
         } else {
             if recipes.len() >= crate::types::MAX_RECIPES {
-                return Err(AppError::Validation("recipe limit reached".into()));
+                return Err(AppError::coded(
+                    "errors.host.recipeLimitReached",
+                    "recipe limit reached",
+                ));
             }
             recipes.push(recipe);
         }
@@ -3694,7 +3900,10 @@ pub async fn start_jobs(
             .installing
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(AppError::Validation("An update is being installed".into()));
+            return Err(AppError::coded(
+                "errors.host.updateInstalling",
+                "An update is being installed",
+            ));
         }
         let _scheduler = lock(&state.scheduler)?;
         start_jobs_at(&state, input, press)?;
@@ -3717,12 +3926,28 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         .installing
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        return Err(AppError::Validation("An update is being installed".into()));
+        return Err(AppError::coded(
+            "errors.host.updateInstalling",
+            "An update is being installed",
+        ));
     }
     let appending = input.append && lock(&state.database)?.has_inflight_jobs()?;
     let _ = state.reconcile_catalog_on_disk();
-    omit_raw_denoise_for_non_raw_batch(state, &mut input)?;
-    prepare_start_input(state, &mut input, StartScope::Job)?;
+    if input.media_ids.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation("invalid batch size".into()));
+    }
+    input.device = resolve_device(state, &input.device)?;
+    state.programs.check(&input.external_ffmpeg_path)?;
+    if !input.output_directory.trim().is_empty()
+        && input.launch_ids.is_empty()
+        && input.video_range.is_none()
+        && lock(&state.settings)?.output_location.unwrap_or_default()
+            == crate::types::OutputLocation::Folder
+    {
+        state
+            .grants
+            .check_output_folder(Path::new(&input.output_directory))?;
+    }
 
     // Do not hash the complete model library on the UI command path. A
     // SeedVR2 installation alone can exceed 6 GB; refreshing every catalog
@@ -3739,8 +3964,6 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
     // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
     let (launch_bindings, launch_media_paths) =
         validate_launch_outputs(state, &input.media_ids, &input.launch_ids)?;
-    let selection = resolve_model_selection(state, &input)?;
-    validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     // A file whose other jobs wait or run is taken (EQ H-2); the same job twice is refused
     // when it is admitted.
     let media = {
@@ -3748,19 +3971,24 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         let mut selected = Vec::new();
         for id in &input.media_ids {
             selected.push(database.get_media(id)?.ok_or_else(|| {
-                AppError::Validation("a selected media item no longer exists".into())
+                AppError::coded(
+                    "errors.host.mediaMissing",
+                    "a selected media item no longer exists",
+                )
             })?);
         }
         selected
     };
     if media.is_empty() {
-        return Err(AppError::Validation(
-            "choose at least one media item".into(),
+        return Err(AppError::coded(
+            "errors.host.chooseAtLeastOneMedia",
+            "choose at least one media item",
         ));
     }
     if !input.batch_mode && media.len() != 1 {
-        return Err(AppError::Validation(
-            "single mode accepts exactly one media item".into(),
+        return Err(AppError::coded(
+            "errors.host.singleModeOneMedia",
+            "single mode accepts exactly one media item",
         ));
     }
 
@@ -3789,24 +4017,24 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         }
         let wants_video = input.task == "video";
         if wants_video != (item.kind == "video") {
-            return Err(AppError::Validation(
-                "the chosen task does not match one or more media items".into(),
+            return Err(AppError::coded(
+                "errors.host.taskMediaMismatch",
+                "the chosen task does not match one or more media items",
             ));
         }
     }
-    if (upscale_skips_sr(&input) || no_restore_model(&input))
-        && input.fix_stages.is_empty()
-        && !(input.task == "video"
-            && input.video_model_id == "frame_by_frame"
-            && (input.deflicker || input.video_interpolation != "off"))
-        && input.task == "video"
-        && input.video_clean_audio
-        && media.iter().all(|item| !item.has_audio)
-    {
-        return Err(AppError::Validation(
-            "Nothing to run: the selected video has no audio track.".into(),
-        ));
-    }
+    // Prepare and resolve shared settings once only when at least one row uses them, leaving
+    // `input` unnormalized so independent rows derive alpha promotion from the user's format.
+    let shared = if media.iter().any(|item| item.own_settings.is_none()) {
+        let mut shared_input = input.clone();
+        omit_raw_denoise_for_non_raw_batch(state, &mut shared_input)?;
+        prepare_start_input(state, &mut shared_input, StartScope::Job)?;
+        let shared_selection = resolve_model_selection(state, &shared_input)?;
+        validate_checkpoint_engine(&shared_selection, lock(&state.engine)?.as_ref())?;
+        Some((shared_input, shared_selection))
+    } else {
+        None
+    };
     // A step that needs paint runs on the photos that have it. A photo left with nothing to run
     // is not queued.
     let mut painted_inputs = Vec::with_capacity(media.len());
@@ -3827,7 +4055,12 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
                 }
             },
         };
-        let base_input = base_input.as_ref().unwrap_or(&input);
+        let base_input = base_input.as_ref().unwrap_or_else(|| {
+            &shared
+                .as_ref()
+                .expect("shared settings prepared when used")
+                .0
+        });
         let photo_input = input_for_photo(state, base_input, &item, true)?;
         if photo_has_work(&photo_input) {
             let refusal = if let Some(target) = photo_input
@@ -3870,6 +4103,22 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
             painted_inputs.push((item, photo_input, own_selection));
         }
     }
+    if !painted_inputs.is_empty()
+        && painted_inputs.iter().all(|(item, photo_input, _)| {
+            photo_input.task == "video"
+                && !item.has_audio
+                && photo_input.video_clean_audio
+                && (upscale_skips_sr(photo_input) || no_restore_model(photo_input))
+                && photo_input.fix_stages.is_empty()
+                && !(photo_input.video_model_id == "frame_by_frame"
+                    && (photo_input.deflicker || photo_input.video_interpolation != "off"))
+        })
+    {
+        return Err(AppError::coded(
+            "errors.host.videoNoAudio",
+            "Nothing to run: the selected video has no audio track.",
+        ));
+    }
     // A painted photo takes the Dust & scratches model with it; it is refused, not started
     // without it, while the model is missing.
     let mut runnable = Vec::with_capacity(painted_inputs.len());
@@ -3885,8 +4134,13 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
                 Some(&item),
                 None,
             )?;
-            let photo_selection =
-                selection_with_step_models(own_selection.as_ref().unwrap_or(&selection), extra);
+            let base_selection = own_selection.as_ref().unwrap_or_else(|| {
+                &shared
+                    .as_ref()
+                    .expect("shared settings prepared when used")
+                    .1
+            });
+            let photo_selection = selection_with_step_models(base_selection, extra);
             runnable.push((item, photo_input, photo_selection));
         }
     }
@@ -3895,8 +4149,9 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         if let Some((_, _, message)) = skipped.first() {
             return Err(AppError::Validation(message.clone()));
         }
-        return Err(AppError::Validation(
-            "Paint over the marks on a photo first.".into(),
+        return Err(AppError::coded(
+            "errors.host.paintMarksFirst",
+            "Paint over the marks on a photo first.",
         ));
     }
     for (_, photo_input, photo_selection) in &mut runnable {
@@ -4579,6 +4834,16 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             && !has(SLOW_MOTION_FEATURE))
         .then_some(SLOW_MOTION_UNSUPPORTED),
         Some("edit_job_request") => {
+            if data["edit_exact_size"] == true && !has(crate::editing::EDIT_PREVIEW_FEATURE) {
+                return Some(
+                    "This engine cannot check the saved edit. Use the current engine or use Fix.",
+                );
+            }
+            if data["device"] == "cpu" && !crate::editing::request_runs_on_cpu(data) {
+                return Some(
+                    "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix.",
+                );
+            }
             if data["mask_path"]
                 .as_str()
                 .is_some_and(|mask| !mask.is_empty())
@@ -5086,16 +5351,31 @@ fn retry_job_checked(
         .installing
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        return Err(AppError::Validation("An update is being installed".into()));
+        return Err(AppError::coded(
+            "errors.host.updateInstalling",
+            "An update is being installed",
+        ));
     }
     ensure_not_moving_models(state)?;
     let cpu_device = options
         .is_none()
         .then(|| resolve_device(state, "cpu"))
         .transpose()?;
-    let source = lock(&state.database)?
-        .job_for_cpu_retry(job_id)?
-        .ok_or_else(|| AppError::Validation("The failed job could not be found.".into()))?;
+    let (source, failed_children) = {
+        let db = lock(&state.database)?;
+        let source = db.job_for_cpu_retry(job_id)?.ok_or_else(|| {
+            AppError::coded(
+                "errors.host.failedJobNotFound",
+                "The failed job could not be found.",
+            )
+        })?;
+        let children = if source.status == "failed" {
+            db.failed_chained_children(job_id)?
+        } else {
+            Vec::new()
+        };
+        (source, children)
+    };
     if source.status != "failed" {
         return Err(AppError::Validation(
             if cpu_device.is_some() {
@@ -5119,31 +5399,58 @@ fn retry_job_checked(
     for path in request_model_paths(&request) {
         state.grants.check_model_path(&path)?;
     }
+    let mut checked_children = Vec::with_capacity(failed_children.len());
+    for child in failed_children {
+        if child.media_id != source.media_id {
+            return Err(AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()));
+        }
+        let mut child_request: Value = serde_json::from_str(&child.request_json)?;
+        if child_request["type"].as_str() != Some("job_request") {
+            return Err(AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()));
+        }
+        if let Some(reason) = retired_faces_refusal(&child_request) {
+            return Err(AppError::Validation(reason.into()));
+        }
+        relocate_portable_request_paths(state, &mut child_request);
+        check_retry_checkpoint_consent(state, &child_request)?;
+        for path in request_model_paths(&child_request) {
+            state.grants.check_model_path(&path)?;
+        }
+        checked_children.push((child, child_request));
+    }
     let database = lock(&state.database)?;
     let request_type = request["type"].as_str().unwrap_or("");
     let output_key = match request_type {
         "job_request" => "output_path",
         "video_job_request" => "output_video_path",
         "edit_job_request" if cpu_device.is_some() => {
-            return Err(AppError::Validation("Image editing requires a GPU.".into()));
+            return Err(AppError::coded(
+                "errors.host.editRequiresGpu",
+                "Image editing requires a GPU.",
+            ));
         }
         "edit_job_request" => "output_path",
         _ => {
-            return Err(AppError::Validation(
-                "This job type cannot be retried.".into(),
+            return Err(AppError::coded(
+                "errors.host.jobTypeCannotRetry",
+                "This job type cannot be retried.",
             ));
         }
     };
-    let media = database
-        .get_media(&source.media_id)?
-        .ok_or_else(|| AppError::Validation("The source media item no longer exists.".into()))?;
+    let media = database.get_media(&source.media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.sourceMediaMissing",
+            "The source media item no longer exists.",
+        )
+    })?;
     if source.chained_from.is_none() {
         state.grants.check_media_input(Path::new(&media.path))?;
         if media.probe_status != "ready" || !media_source_available(&media) {
-            return Err(AppError::Validation(format!(
-                "{} is no longer available",
-                media.name
-            )));
+            return Err(AppError::coded_with(
+                "errors.host.mediaNotAvailable",
+                json!({ "name": media.name }),
+                format!("{} is no longer available", media.name),
+            ));
         }
     }
     let original_output = request["data"][output_key]
@@ -5159,6 +5466,102 @@ fn retry_job_checked(
         ));
     }
     let output_path = Path::new(&original_output);
+    let dir_identity = verify_retry_output_directory(state, &request, &media, output_path)?;
+    request["data"]["expected_output_dir_identity"] = serde_json::to_value(dir_identity)?;
+    let mut prepared_children = Vec::with_capacity(checked_children.len());
+    for (child, mut child_request) in checked_children {
+        let child_from_launch =
+            serde_json::from_str::<ResultUi>(&child.ui_json).is_ok_and(|ui| ui.launch_folder);
+        if child_from_launch {
+            return Err(AppError::Validation(
+                "This job saved its result in the folder a plugin asked for, which is used only once. Start the photo again, from the plugin or in LocalSR.".into(),
+            ));
+        }
+        let child_original_output = child_request["data"]["output_path"]
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| AppError::Validation("The failed job has no output path.".into()))?
+            .to_owned();
+        let child_output_path = PathBuf::from(&child_original_output);
+        let child_dir_identity =
+            verify_retry_output_directory(state, &child_request, &media, &child_output_path)?;
+        child_request["data"]["expected_output_dir_identity"] =
+            serde_json::to_value(child_dir_identity)?;
+        if let Some(fields) = child_request["data"].as_object_mut() {
+            fields.remove("expected_source_file_identity");
+        }
+        prepared_children.push((child, child_request, child_output_path));
+    }
+    let old_scale = request["data"]["output_scale"].as_u64();
+    let had_target_size = request["data"]
+        .get("target_size")
+        .is_some_and(|value| !value.is_null());
+    let new_scale = options.as_ref().and_then(|opts| opts.scale);
+    if let Some(options) = options {
+        apply_retry_options(
+            &mut request,
+            &media,
+            &options,
+            source.chained_from.is_some(),
+        )?;
+    }
+    let retry_base_output = match new_scale {
+        Some(scale) => {
+            let input_path = request["data"]["image_path"].as_str().unwrap_or_default();
+            retry_scaled_output_path(output_path, input_path, old_scale, had_target_size, scale)
+        }
+        None => output_path.to_path_buf(),
+    };
+
+    let new_job_id = Uuid::new_v4().to_string();
+    let media_id = source.media_id.clone();
+    let ui_json = source.ui_json;
+    let queued = database.admit_jobs(|reserved| {
+        let retry_output = reserve_retry_output(&retry_base_output, reserved);
+        request["data"]["job_id"] = Value::String(new_job_id.clone());
+        if let Some(cpu_device) = cpu_device {
+            request["data"]["device"] = Value::String(cpu_device);
+            request["data"]["neural_engine"] = Value::Bool(false);
+        }
+        request["data"][output_key] = Value::String(retry_output.to_string_lossy().into_owned());
+        let mut jobs = Vec::with_capacity(1 + prepared_children.len());
+        jobs.push(NewJob {
+            id: new_job_id.clone(),
+            media_id: media_id.clone(),
+            request_json: serde_json::to_string(&request)?,
+            ui_json: ui_json.clone(),
+            chained_from: source.chained_from,
+        });
+        for (child, mut child_request, child_output_path) in prepared_children {
+            let new_child_id = Uuid::new_v4().to_string();
+            let child_retry_output = reserve_retry_output(&child_output_path, reserved);
+            child_request["data"]["job_id"] = Value::String(new_child_id.clone());
+            child_request["data"]["image_path"] =
+                Value::String(retry_output.to_string_lossy().into_owned());
+            child_request["data"]["output_path"] =
+                Value::String(child_retry_output.to_string_lossy().into_owned());
+            jobs.push(NewJob {
+                id: new_child_id,
+                media_id: child.media_id,
+                request_json: serde_json::to_string(&child_request)?,
+                ui_json: child.ui_json,
+                chained_from: Some(new_job_id.clone()),
+            });
+        }
+        Ok(jobs)
+    })?;
+    drop(database);
+    hold_queued_models(state, &queued);
+    crate::stay_awake::sync(state);
+    Ok(())
+}
+
+fn verify_retry_output_directory(
+    state: &AppState,
+    request: &Value,
+    media: &crate::types::MediaItem,
+    output_path: &Path,
+) -> AppResult<crate::verified_dir::FileIdentity> {
     let output_parent = output_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -5168,7 +5571,7 @@ fn retry_job_checked(
     }
     let directory = crate::verified_dir::VerifiedDirHandle::open_existing(output_parent)
         .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
-    if !is_section_output(state, &request, directory.identity()) {
+    if !is_section_output(state, request, directory.identity()) {
         if let Err(error) = state.grants.check_output_folder(output_parent) {
             // Retry is a new admission. Beside authorizes only this accepted media's
             // parent and only while Beside is selected.
@@ -5184,39 +5587,7 @@ fn retry_job_checked(
                 .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
         }
     }
-    request["data"]["expected_output_dir_identity"] = serde_json::to_value(directory.identity())?;
-    if let Some(options) = options {
-        apply_retry_options(
-            &mut request,
-            &media,
-            &options,
-            source.chained_from.is_some(),
-        )?;
-    }
-
-    let new_job_id = Uuid::new_v4().to_string();
-    let media_id = source.media_id.clone();
-    let ui_json = source.ui_json;
-    let queued = database.admit_jobs(|reserved| {
-        let retry_output = reserve_retry_output(output_path, reserved);
-        request["data"]["job_id"] = Value::String(new_job_id.clone());
-        if let Some(cpu_device) = cpu_device {
-            request["data"]["device"] = Value::String(cpu_device);
-            request["data"]["neural_engine"] = Value::Bool(false);
-        }
-        request["data"][output_key] = Value::String(retry_output.to_string_lossy().into_owned());
-        Ok(vec![NewJob {
-            id: new_job_id.clone(),
-            media_id: media_id.clone(),
-            request_json: serde_json::to_string(&request)?,
-            ui_json: ui_json.clone(),
-            chained_from: source.chained_from,
-        }])
-    })?;
-    drop(database);
-    hold_queued_models(state, &queued);
-    crate::stay_awake::sync(state);
-    Ok(())
+    Ok(directory.identity())
 }
 
 fn apply_retry_options(
@@ -5273,6 +5644,206 @@ fn apply_retry_options(
         }
     }
     Ok(())
+}
+
+fn retry_scaled_output_path(
+    original: &Path,
+    input_path: &str,
+    old_scale: Option<u64>,
+    had_target_size: bool,
+    new_scale: u32,
+) -> PathBuf {
+    if !had_target_size && old_scale == Some(u64::from(new_scale)) {
+        return original.to_path_buf();
+    }
+    let parent = original.parent().unwrap_or_else(|| Path::new(""));
+    let stem = original
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("output");
+    let ext = original
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let input_stem = Path::new(input_path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if !input_stem.is_empty() && strip_trailing_counter(stem) == input_stem {
+        return original.to_path_buf();
+    }
+    let Some((prefix, replacement, tail)) =
+        rewrite_retry_scale_parts(stem, old_scale, had_target_size, new_scale)
+    else {
+        return original.to_path_buf();
+    };
+    let ending = if ext.is_empty() {
+        format!("{replacement}{tail}")
+    } else {
+        format!("{replacement}{tail}.{ext}")
+    };
+    let room = platform_path_limit().map(|limit| path_room(parent, limit));
+    let fitted = fit_stem(prefix, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+    let fitted = match room {
+        Some(room) => fit_stem_units(fitted, room.saturating_sub(ending.encode_utf16().count())),
+        None => fitted,
+    };
+    parent.join(format!("{fitted}{ending}"))
+}
+
+fn strip_trailing_counter(stem: &str) -> &str {
+    if let Some((head, tail)) = stem.rsplit_once('_') {
+        if !head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return head;
+        }
+    }
+    stem
+}
+
+fn strip_leading_counter(tail: &str) -> &str {
+    if let Some(digits) = tail.strip_prefix('_') {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return "";
+        }
+    }
+    tail
+}
+
+fn is_retry_token_sep(bytes: &[u8], index: usize) -> bool {
+    match bytes[index] {
+        b'_' | b'-' | b' ' => true,
+        b'.' => {
+            let left_digit = index > 0 && bytes[index - 1].is_ascii_digit();
+            let right_digit = index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit();
+            !(left_digit && right_digit)
+        }
+        _ => false,
+    }
+}
+
+fn is_target_number(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    match text.split_once('.') {
+        Some((whole, frac)) => {
+            !whole.is_empty()
+                && !frac.is_empty()
+                && whole.bytes().all(|b| b.is_ascii_digit())
+                && frac.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => text.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+fn is_target_size_token(token: &str) -> bool {
+    if let Some(body) = token.strip_suffix("px") {
+        let digits = body
+            .strip_prefix('w')
+            .or_else(|| body.strip_prefix('h'))
+            .unwrap_or(body);
+        return !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    }
+    if let Some(body) = token
+        .strip_suffix("cm")
+        .or_else(|| token.strip_suffix("in"))
+    {
+        if let Some((w, h)) = body.split_once('x') {
+            return is_target_number(w) && is_target_number(h);
+        }
+    }
+    false
+}
+
+fn find_rightmost_token(stem: &str, predicate: impl Fn(&str) -> bool) -> Option<(usize, usize)> {
+    let bytes = stem.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 {
+        while end > 0 && is_retry_token_sep(bytes, end - 1) {
+            end -= 1;
+        }
+        if end == 0 {
+            break;
+        }
+        let mut start = end;
+        while start > 0 && !is_retry_token_sep(bytes, start - 1) {
+            start -= 1;
+        }
+        if predicate(&stem[start..end]) {
+            return Some((start, end));
+        }
+        end = start;
+    }
+    None
+}
+
+fn find_rightmost_marker(stem: &str, marker: &str) -> Option<(usize, usize)> {
+    let bytes = stem.as_bytes();
+    let mut search_end = stem.len();
+    while let Some(pos) = stem[..search_end].rfind(marker) {
+        let end = pos + marker.len();
+        if end == bytes.len() || is_retry_token_sep(bytes, end) {
+            return Some((pos, end));
+        }
+        search_end = pos;
+    }
+    None
+}
+
+fn rewrite_retry_scale_parts(
+    stem: &str,
+    old_scale: Option<u64>,
+    had_target_size: bool,
+    new_scale: u32,
+) -> Option<(&str, String, &str)> {
+    if had_target_size {
+        let (start, end) = find_rightmost_token(stem, is_target_size_token)?;
+        let prefix = &stem[..start];
+        let tail = strip_leading_counter(&stem[end..]);
+        if let Some(before_sep) = prefix.strip_suffix('_') {
+            let preceded_by_upscaled =
+                before_sep == "upscaled" || before_sep.ends_with("_upscaled");
+            let replacement = if preceded_by_upscaled {
+                format!("_{new_scale}x")
+            } else {
+                format!("_upscaled_{new_scale}x")
+            };
+            return Some((before_sep, replacement, tail));
+        }
+        if start > 0 {
+            let sep_start = start - 1;
+            let sep = &stem[sep_start..start];
+            return Some((&stem[..sep_start], format!("{sep}{new_scale}x"), tail));
+        }
+        return Some((prefix, format!("{new_scale}x"), tail));
+    }
+    let old = old_scale?;
+    let old_marker = format!("_upscaled_{old}x");
+    if let Some((start, end)) = find_rightmost_marker(stem, &old_marker) {
+        return Some((
+            &stem[..start],
+            format!("_upscaled_{new_scale}x"),
+            strip_leading_counter(&stem[end..]),
+        ));
+    }
+    if old == 1 {
+        if let Some((start, end)) = find_rightmost_marker(stem, "_enhanced") {
+            return Some((
+                &stem[..start],
+                format!("_upscaled_{new_scale}x"),
+                strip_leading_counter(&stem[end..]),
+            ));
+        }
+    }
+    let old_token = format!("{old}x");
+    let (start, end) = find_rightmost_token(stem, |token| token == old_token)?;
+    let tail = strip_leading_counter(&stem[end..]);
+    if start > 0 {
+        let sep_start = start - 1;
+        let sep = &stem[sep_start..start];
+        return Some((&stem[..sep_start], format!("{sep}{new_scale}x"), tail));
+    }
+    Some((&stem[..start], format!("{new_scale}x"), tail))
 }
 
 fn reserve_retry_output(original: &Path, reserved: &mut ReservedOutputs) -> PathBuf {
@@ -5633,13 +6204,17 @@ fn trial_candidates(
     prepare_start_input(state, &mut resolved, StartScope::Job)?;
     let base = &resolved;
     // The photo's own steps and the models they use, as Start queues the photo.
-    let media = lock(&state.database)?
-        .get_media(media_id)?
-        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let media = lock(&state.database)?.get_media(media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.selectedImageNotQueued",
+            "The selected image is no longer queued.",
+        )
+    })?;
     let photo = input_for_photo(state, base, &media, queue)?;
     if !photo_has_work(&photo) {
-        return Err(AppError::Validation(
-            "Paint over the marks on a photo first.".into(),
+        return Err(AppError::coded(
+            "errors.host.paintMarksFirst",
+            "Paint over the marks on a photo first.",
         ));
     }
     if let Some(target) = photo
@@ -5701,7 +6276,11 @@ fn trial_candidates(
             let name = crate::results::catalog_label(&catalog, model_id)
                 .unwrap_or_else(|| model.name.clone());
             if !model.installed {
-                return Err(AppError::Validation(format!("{name} is not installed.")));
+                return Err(AppError::coded_with(
+                    "errors.host.modelNotInstalled",
+                    json!({ "name": name }),
+                    format!("{name} is not installed."),
+                ));
             }
             if model.terms_acceptance_required {
                 return Err(AppError::Validation(format!(
@@ -5797,9 +6376,12 @@ fn admit_model_trials(
     let output_name_pattern = lock(&state.settings)?.output_name_pattern.clone();
     let trial_date = crate::name_pattern::local_date_yyyy_mm_dd();
     let candidates = trial_candidates(state, media_id, model_ids, base, true)?;
-    let media = lock(&state.database)?
-        .get_media(media_id)?
-        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let media = lock(&state.database)?.get_media(media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.selectedImageNotQueued",
+            "The selected image is no longer queued.",
+        )
+    })?;
     state.grants.check_media_input(Path::new(&media.path))?;
     if media.kind != "image" || media.probe_status != "ready" || !Path::new(&media.path).is_file() {
         return Err(AppError::Validation(
@@ -5899,9 +6481,12 @@ pub(crate) fn trial_estimate_items(
 ) -> AppResult<Vec<(Value, crate::types::MediaItem)>> {
     let candidates = trial_candidates(state, media_id, model_ids, base, false)?;
     let engine = lock(&state.engine)?.clone();
-    let media = lock(&state.database)?
-        .get_media(media_id)?
-        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let media = lock(&state.database)?.get_media(media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.selectedImageNotQueued",
+            "The selected image is no longer queued.",
+        )
+    })?;
     candidates
         .iter()
         .map(|candidate| {
@@ -5953,9 +6538,12 @@ pub fn estimate_model_trials(
     let capabilities = lock(&state.capabilities)?.clone();
     let blocked = crate::speed_probe::blocked(&state)?;
     let database = lock(&state.database)?;
-    let media = database
-        .get_media(&media_id)?
-        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let media = database.get_media(&media_id)?.ok_or_else(|| {
+        AppError::coded(
+            "errors.host.selectedImageNotQueued",
+            "The selected image is no longer queued.",
+        )
+    })?;
     // The work profile ignores paths and ids; these placeholders never run.
     let requests = candidates
         .iter()
@@ -6158,15 +6746,21 @@ pub fn list_all_media_results(state: State<'_, Arc<AppState>>) -> AppResult<Vec<
 }
 
 /// Replace the Compare tab's picks in slot order, using only host-owned files.
+/// Returns the new Compare generation so video preparation can wait for it.
 #[tauri::command]
 pub fn request_compare(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     picks: Vec<crate::compare::ComparePick>,
-) -> AppResult<()> {
-    request_compare_checked(&state, &picks)?;
+) -> AppResult<u64> {
+    let generation = request_compare_checked(&state, &picks)?;
     emit_state_changed(&app);
-    Ok(())
+    Ok(generation)
+}
+
+#[tauri::command]
+pub fn set_compare_menu_mode(app: AppHandle, active: bool) {
+    native_menu::set_compare_mode(&app, active);
 }
 
 /// Refuse a Compare original whose file is not a granted media input (one that became
@@ -6196,10 +6790,10 @@ fn authorize_compare_originals(
 pub(crate) fn request_compare_checked(
     state: &AppState,
     picks: &[crate::compare::ComparePick],
-) -> AppResult<()> {
+) -> AppResult<u64> {
     let _scheduler = lock(&state.scheduler)?;
     authorize_compare_originals(state, picks)?;
-    let (requests, stale) = {
+    let (requests, stale, generation) = {
         let database = lock(&state.database)?;
         let mut runtime = lock(&state.runtime)?;
         let mut stale: Vec<String> = runtime
@@ -6210,7 +6804,8 @@ pub(crate) fn request_compare_checked(
             .collect();
         stale.extend(crate::compare::compare_region_urls(&runtime.compare));
         let requests = crate::compare::plan(&database, &mut runtime.compare, picks)?;
-        (requests, stale)
+        let generation = runtime.compare.generation;
+        (requests, stale, generation)
     };
     if !stale.is_empty() {
         let database = lock(&state.database)?;
@@ -6245,7 +6840,7 @@ pub(crate) fn request_compare_checked(
             )?;
         }
     }
-    Ok(())
+    Ok(generation)
 }
 
 fn has_engine_feature(state: &AppState, name: &str) -> AppResult<bool> {
@@ -6585,9 +7180,15 @@ fn benchmark_preset_candidates(models: &[CatalogModel]) -> Vec<(&'static str, &C
 /// would not take the request.
 const BENCHMARK_FEATURE: &str = "benchmark_v1";
 const BENCHMARK_WORKLOAD: &str = "v3";
+const BENCHMARK_V4_FEATURE: &str = "benchmark_v4";
+const BENCHMARK_V4_WORKLOAD: &str = "v4";
+const BENCHMARK_V4_MODEL_ID: &str = "bench_v4_pulse_64x8";
+const BENCHMARK_V4_MODEL_NAME: &str = "LocalSR Benchmark v4";
 
 fn benchmark_workload(engine: Option<&crate::types::EngineInfo>) -> AppResult<&'static str> {
-    if engine.is_some_and(|engine| engine.features.iter().any(|f| f == BENCHMARK_FEATURE)) {
+    if engine.is_some_and(|engine| engine.features.iter().any(|f| f == BENCHMARK_V4_FEATURE)) {
+        Ok(BENCHMARK_V4_WORKLOAD)
+    } else if engine.is_some_and(|engine| engine.features.iter().any(|f| f == BENCHMARK_FEATURE)) {
         Ok(BENCHMARK_WORKLOAD)
     } else {
         Err(AppError::Validation(
@@ -6614,70 +7215,91 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
         .installing
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        return Err(AppError::Validation("An update is being installed".into()));
+        return Err(AppError::coded(
+            "errors.host.updateInstalling",
+            "An update is being installed",
+        ));
     }
 
     ensure_queue_idle(state)?;
     if lock(&state.runtime)?.worker != "ready" {
-        return Err(AppError::Validation(
-            "wait for the inference worker to become ready".into(),
+        return Err(AppError::coded(
+            "errors.host.waitWorkerReady",
+            "wait for the inference worker to become ready",
         ));
     }
     let engine = lock(&state.engine)?.clone();
     let workload = benchmark_workload(engine.as_ref())?;
-    let model_speeds_supported = engine
-        .as_ref()
-        .is_some_and(|e| e.features.iter().any(|f| f == "speed_probe_v1"));
-    let include_speeds = model_speeds_supported && input.model_speeds.unwrap_or(true);
+    let is_v4 = workload == BENCHMARK_V4_WORKLOAD;
     // The scored phase always compares all available devices.
     let _requested_device = input.device;
 
-    let installed_models = {
-        let catalog = lock(&state.catalog)?;
-        let candidates = benchmark_preset_candidates(&catalog.models);
-        if candidates.is_empty() {
-            return Err(AppError::Config(
-                "benchmark preset models are missing from the catalog".into(),
-            ));
-        }
-        let installed: Vec<serde_json::Value> = candidates
-            .into_iter()
-            .filter(|(_, model)| model.installed)
-            .map(|(preset, model)| {
-                json!({
-                    "preset": preset,
-                    "model_id": model.model_id,
-                    "model_name": model.name,
-                    "model_path": model.installed_path.clone().unwrap_or_default(),
-                })
-            })
-            .collect();
-        if installed.is_empty() {
-            return Err(AppError::Validation(
-                "download at least one preset model (Quick or Best Quality) before running the benchmark".into(),
-            ));
-        }
-        installed
-    };
-    let primary = &installed_models[0];
     let job_id = format!("benchmark-{}", Uuid::new_v4());
-    let mut message = json!({"type":"benchmark_request", "data": {
-        "job_id": job_id,
-        "model_path": primary["model_path"],
-        "model_id": primary["model_id"],
-        "model_name": primary["model_name"],
-        "workload": workload,
-        "device": "all",
-        "models": installed_models,
-    }});
-    if model_speeds_supported {
-        let settings = lock(&state.settings)?;
-        message["data"]["skip_model_speeds"] = json!(!include_speeds);
-        message["data"]["include_kandinsky"] =
-            json!(input.kandinsky.unwrap_or(false) && include_speeds);
-        message["data"]["precision"] = json!(settings.precision);
-        message["data"]["tile"] = json!(settings.tile_size.clamp(64, 1024));
-    }
+    let (include_speeds, mut message) = if is_v4 {
+        // Every v4 run includes the unscored phase, even for callers with the old option.
+        let message = json!({"type":"benchmark_request", "data": {
+            "job_id": job_id,
+            "model_path": BENCHMARK_V4_MODEL_ID,
+            "model_id": BENCHMARK_V4_MODEL_ID,
+            "model_name": BENCHMARK_V4_MODEL_NAME,
+            "workload": workload,
+            "device": "cpu",
+            "estimate_all": true,
+        }});
+        (true, message)
+    } else {
+        let model_speeds_supported = engine
+            .as_ref()
+            .is_some_and(|e| e.features.iter().any(|f| f == "speed_probe_v1"));
+        let include_speeds = model_speeds_supported && input.model_speeds.unwrap_or(true);
+
+        let installed_models = {
+            let catalog = lock(&state.catalog)?;
+            let candidates = benchmark_preset_candidates(&catalog.models);
+            if candidates.is_empty() {
+                return Err(AppError::Config(
+                    "benchmark preset models are missing from the catalog".into(),
+                ));
+            }
+            let installed: Vec<serde_json::Value> = candidates
+                .into_iter()
+                .filter(|(_, model)| model.installed)
+                .map(|(preset, model)| {
+                    json!({
+                        "preset": preset,
+                        "model_id": model.model_id,
+                        "model_name": model.name,
+                        "model_path": model.installed_path.clone().unwrap_or_default(),
+                    })
+                })
+                .collect();
+            if installed.is_empty() {
+                return Err(AppError::Validation(
+                    "download at least one preset model (Quick or Best Quality) before running the benchmark".into(),
+                ));
+            }
+            installed
+        };
+        let primary = &installed_models[0];
+        let mut message = json!({"type":"benchmark_request", "data": {
+            "job_id": job_id,
+            "model_path": primary["model_path"],
+            "model_id": primary["model_id"],
+            "model_name": primary["model_name"],
+            "workload": workload,
+            "device": "all",
+            "models": installed_models,
+        }});
+        if model_speeds_supported {
+            let settings = lock(&state.settings)?;
+            message["data"]["skip_model_speeds"] = json!(!include_speeds);
+            message["data"]["include_kandinsky"] =
+                json!(input.kandinsky.unwrap_or(false) && include_speeds);
+            message["data"]["precision"] = json!(settings.precision);
+            message["data"]["tile"] = json!(settings.tile_size.clamp(64, 1024));
+        }
+        (include_speeds, message)
+    };
     {
         // Lock order: cancellation before runtime. Busy is checked before `prepare`, which
         // would otherwise replace a running benchmark's or batch's scratch bookkeeping.
@@ -6694,7 +7316,11 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
             include_speeds,
         ));
         runtime.status_title = "Benchmark preparing".into();
-        runtime.status_detail = "Loading the LocalSR v3 benchmark workload.".into();
+        runtime.status_detail = if is_v4 {
+            "Loading the LocalSR v4 benchmark workload.".into()
+        } else {
+            "Loading the LocalSR v3 benchmark workload.".into()
+        };
         runtime.progress = 0.0;
     }
     if let Err(error) = worker::send(state, &message) {
@@ -6980,9 +7606,12 @@ pub fn benchmark_leaderboard_configured() -> bool {
 #[tauri::command]
 pub fn export_benchmark(state: State<'_, Arc<AppState>>, destination: String) -> AppResult<()> {
     let resolved = state.grants.check_export_file(Path::new(&destination))?;
-    let result = lock(&state.latest_benchmark)?
-        .clone()
-        .ok_or_else(|| AppError::Validation("run a benchmark before exporting it".into()))?;
+    let result = lock(&state.latest_benchmark)?.clone().ok_or_else(|| {
+        AppError::coded(
+            "errors.host.runBenchmarkBeforeExport",
+            "run a benchmark before exporting it",
+        )
+    })?;
     write_benchmark_export(&resolved, &serde_json::to_vec_pretty(&result)?)?;
     state.grants.consume_export_file(&resolved);
     Ok(())
@@ -7235,7 +7864,12 @@ fn request_latest_comparison(state: &AppState, media_id: String) -> AppResult<()
         }
         database
             .latest_completed_output_for_media(&media_id)?
-            .ok_or_else(|| AppError::Validation("this image has no completed output".into()))?
+            .ok_or_else(|| {
+                AppError::coded(
+                    "errors.host.imageNoCompletedOutput",
+                    "this image has no completed output",
+                )
+            })?
     };
     crate::results::ensure_not_linked(Path::new(&output))?;
     if !Path::new(&output).is_file() {
@@ -8180,8 +8814,9 @@ fn open_detached_coded(
 pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<()> {
     let authorized = authorized_result(&state, &path)?;
     if !is_openable_output(&authorized) && !crate::results::is_sequence_result(&authorized) {
-        return Err(AppError::Validation(
-            "this file type is not opened from LocalSR; use Reveal instead".into(),
+        return Err(AppError::coded(
+            "errors.host.fileTypeNotOpened",
+            "this file type is not opened from LocalSR; use Reveal instead",
         ));
     }
     let display = authorized.to_string_lossy().into_owned();
@@ -8296,7 +8931,7 @@ fn is_already_exists_io(error: &std::io::Error) -> bool {
 }
 
 /// Atomically renames `from` to `to` only if `to` does not already exist.
-fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;
@@ -8498,7 +9133,11 @@ pub async fn save_result_as(
             .await
             .map_err(|error| AppError::Config(format!("could not check the result: {error}")))??;
 
-    let mut dialog = app.dialog().file().set_title("Save a copy");
+    let strings = state.native_strings_snapshot();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title(strings.get("native.dialog.saveCopyTitle", "Save a copy"));
     if let Some(file_name) = source.file_name().and_then(|value| value.to_str()) {
         dialog = dialog.set_file_name(file_name);
     }
@@ -8605,7 +9244,11 @@ pub async fn choose_external_ffmpeg(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
-    let title = "Select the FFmpeg program installed on this computer";
+    let strings = state.native_strings_snapshot();
+    let title = strings.get(
+        "native.dialog.chooseFfmpegTitle",
+        "Select the FFmpeg program installed on this computer",
+    );
     let picked = pick_program(app, title, &current).await?;
     if let Some(path) = &picked {
         state.programs.grant(path);
@@ -8623,7 +9266,12 @@ pub async fn choose_edit_runtime(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
-    let picked = pick_program(app, "Choose the sd-cli image editing runtime", "").await?;
+    let strings = state.native_strings_snapshot();
+    let title = strings.get(
+        "native.dialog.chooseEditRuntimeTitle",
+        "Choose the sd-cli image editing runtime",
+    );
+    let picked = pick_program(app, title, "").await?;
     if let Some(path) = &picked {
         state.edit_programs.grant(path);
     }
@@ -8655,11 +9303,15 @@ pub async fn choose_media_files(
     {
         extensions.extend_from_slice(FITS_EXTENSIONS);
     }
+    let strings = state.native_strings_snapshot();
     let dialog = app
         .dialog()
         .file()
-        .set_title("Add media")
-        .add_filter("Images and video", &extensions);
+        .set_title(strings.get("native.dialog.addMediaTitle", "Add media"))
+        .add_filter(
+            strings.get("native.dialog.addMediaFilter", "Images and video"),
+            &extensions,
+        );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -8689,7 +9341,9 @@ pub async fn choose_media_folder(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
-    let picked = pick_folder(app, "Add media folder", "").await?;
+    let strings = state.native_strings_snapshot();
+    let title = strings.get("native.dialog.addMediaFolderTitle", "Add media folder");
+    let picked = pick_folder(app, title, "").await?;
     if let Some(folder) = &picked {
         state.grants.grant_media_folder(folder);
         state
@@ -8711,12 +9365,19 @@ pub async fn import_image_sequence(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(());
     };
+    let strings = state.native_strings_snapshot();
     let picked = if first_frame {
         let dialog = app
             .dialog()
             .file()
-            .set_title("Choose the first frame of a sequence")
-            .add_filter("PNG or TIFF", &["png", "tif", "tiff"]);
+            .set_title(strings.get(
+                "native.dialog.sequenceFirstFrameTitle",
+                "Choose the first frame of a sequence",
+            ))
+            .add_filter(
+                strings.get("native.dialog.pngOrTiffFilter", "PNG or TIFF"),
+                &["png", "tif", "tiff"],
+            );
         tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
             .await
             .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?
@@ -8727,7 +9388,11 @@ pub async fn import_image_sequence(
             })
             .transpose()?
     } else {
-        pick_folder(app.clone(), "Choose an image sequence folder", "").await?
+        let title = strings.get(
+            "native.dialog.sequenceFolderTitle",
+            "Choose an image sequence folder",
+        );
+        pick_folder(app.clone(), title, "").await?
     };
     if let Some(path) = picked {
         let _scheduler = lock(&state.scheduler)?;
@@ -8824,7 +9489,12 @@ fn set_image_sequence_fps_checked(
         .get_media(media_id)?
         .ok_or_else(|| AppError::Validation("That media item is unavailable.".into()))?;
     state.grants.check_media_input(Path::new(&media.path))?;
-    Ok(database.set_image_sequence_fps(media_id, fps)?.path)
+    let previous = database.set_image_sequence_fps(media_id, fps)?;
+    drop(database);
+    if previous.sequence_fps != fps {
+        crate::sequence_proxy::cancel_sequence_proxy_checked(state, media_id)?;
+    }
+    Ok(previous.path)
 }
 
 #[tauri::command]
@@ -8837,10 +9507,17 @@ pub async fn choose_output_directory(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let title = if for_start == Some(true) {
-        "Choose where to save"
+        strings.get(
+            "native.dialog.chooseSaveFolderTitle",
+            "Choose where to save",
+        )
     } else {
-        "Choose output folder"
+        strings.get(
+            "native.dialog.chooseOutputFolderTitle",
+            "Choose output folder",
+        )
     };
     let picked = pick_folder(app, title, &current).await?;
     if let Some(folder) = &picked {
@@ -9046,6 +9723,7 @@ pub(crate) fn preview_batch_input(
         preserve_metadata: settings.preserve_metadata,
         jpeg_quality: settings.jpeg_quality,
         device: settings.device_id.clone(),
+        automatic_device: settings.automatic_device,
         tile_size: settings.tile_size,
         halo: settings.halo,
         precision: settings.precision.clone(),
@@ -9097,7 +9775,12 @@ pub async fn choose_model_directory(
     } else {
         current
     };
-    let picked = pick_folder(app, "Choose model folder", &hint).await?;
+    let strings = state.native_strings_snapshot();
+    let title = strings.get(
+        "native.dialog.chooseModelFolderTitle",
+        "Choose model folder",
+    );
+    let picked = pick_folder(app, title, &hint).await?;
     if let Some(folder) = &picked {
         let engine_roots = crate::settings::state_engine_roots(&state);
         crate::settings::reject_engine_folder(folder, "model folder", &engine_roots)?;
@@ -9133,11 +9816,18 @@ pub async fn choose_custom_model(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let dialog = app
         .dialog()
         .file()
-        .set_title("Choose model checkpoint")
-        .add_filter("Model checkpoints", &["safetensors", "pth", "pt", "ckpt"]);
+        .set_title(strings.get(
+            "native.dialog.chooseCheckpointTitle",
+            "Choose model checkpoint",
+        ))
+        .add_filter(
+            strings.get("native.dialog.checkpointsFilter", "Model checkpoints"),
+            &["safetensors", "pth", "pt", "ckpt"],
+        );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -9665,18 +10355,27 @@ pub async fn choose_edit_model_file(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let title = match role.as_str() {
-        "diffusion" => "Choose diffusion model",
-        "text_encoder" => "Choose text encoder",
-        "vision" => "Choose vision projector",
-        "vae" => "Choose VAE",
+        "diffusion" => strings.get(
+            "native.dialog.chooseDiffusionModelTitle",
+            "Choose diffusion model",
+        ),
+        "text_encoder" => strings.get(
+            "native.dialog.chooseTextEncoderTitle",
+            "Choose text encoder",
+        ),
+        "vision" => strings.get(
+            "native.dialog.chooseVisionProjectorTitle",
+            "Choose vision projector",
+        ),
+        "vae" => strings.get("native.dialog.chooseVaeTitle", "Choose VAE"),
         _ => return Err(AppError::Validation("Unknown edit model file role.".into())),
     };
-    let dialog = app
-        .dialog()
-        .file()
-        .set_title(title)
-        .add_filter("Edit model weights", &["gguf", "safetensors"]);
+    let dialog = app.dialog().file().set_title(title).add_filter(
+        strings.get("native.dialog.editWeightsFilter", "Edit model weights"),
+        &["gguf", "safetensors"],
+    );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -9770,11 +10469,20 @@ pub async fn choose_benchmark_export(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
+    let default_name = if lock(&state.latest_benchmark)?
+        .as_ref()
+        .is_some_and(crate::types::BenchmarkResult::is_v4)
+    {
+        "localsr-benchmark-v4.json"
+    } else {
+        "localsr-benchmark-v3.json"
+    };
     let mut dialog = app
         .dialog()
         .file()
-        .set_title("Export benchmark")
-        .set_file_name("localsr-benchmark-v3.json")
+        .set_title(strings.get("native.dialog.exportBenchmarkTitle", "Export benchmark"))
+        .set_file_name(default_name)
         .add_filter("JSON", &["json"]);
     if cfg!(target_os = "linux") {
         let configured = lock(&state.settings)?.output_directory.clone();
@@ -9851,8 +10559,18 @@ async fn pick_program(app: AppHandle, title: &str, current: &str) -> AppResult<O
 
 #[tauri::command]
 pub fn open_bug_report(url: String) -> AppResult<()> {
+    open_bug_report_with(&url, |target| {
+        open::that_detached(target)?;
+        Ok(())
+    })
+}
+
+pub(crate) fn open_bug_report_with(
+    url: &str,
+    open_fn: impl FnOnce(&str) -> AppResult<()>,
+) -> AppResult<()> {
     let parsed =
-        reqwest::Url::parse(&url).map_err(|error| AppError::Validation(error.to_string()))?;
+        reqwest::Url::parse(url).map_err(|error| AppError::Validation(error.to_string()))?;
     if parsed.scheme() != "https"
         || parsed.host_str() != Some("github.com")
         || parsed.port_or_known_default() != Some(443)
@@ -9865,8 +10583,7 @@ pub fn open_bug_report(url: String) -> AppResult<()> {
     {
         return Err(AppError::Validation("Invalid report URL".into()));
     }
-    open::that_detached(url)?;
-    Ok(())
+    open_fn(parsed.as_str())
 }
 
 pub(crate) const USER_GUIDE_URL: &str = "https://localsr.com/guide/";
@@ -9893,10 +10610,24 @@ pub(crate) fn download_page_for(paths: &crate::paths::AppPaths) -> &'static str 
     }
 }
 
+pub(crate) fn is_allowed_download_page_url(url: &str) -> bool {
+    url == DOWNLOAD_PAGE_URL
+        || url == crate::portable_copy::DOWNLOAD_PAGE_URL
+        || url == "https://localsr.com/download"
+}
+
 #[tauri::command]
-pub fn open_download_page(state: State<'_, Arc<AppState>>) -> AppResult<()> {
-    let url = download_page_for(&state.paths);
-    open_detached_coded(url, url, "could not open the download page")
+pub fn open_download_page(state: State<'_, Arc<AppState>>, url: Option<String>) -> AppResult<()> {
+    if let Some(requested) = url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_allowed_download_page_url(requested) {
+            return Err(AppError::Validation(
+                "That is not LocalSR's download page.".into(),
+            ));
+        }
+        return open_detached_coded(requested, requested, "could not open the download page");
+    }
+    let target = download_page_for(&state.paths);
+    open_detached_coded(target, target, "could not open the download page")
 }
 
 /// Show a portable copy's data folder in the system's file manager. Not locked while a job
@@ -10399,6 +11130,16 @@ fn prepare_start_input(
     validate_fix_engine(input, lock(&state.engine)?.as_ref())?;
     validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
     validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
+    if input
+        .step_stages
+        .iter()
+        .any(|selection| selection.step == "dereflect")
+        && !(input.device == "mps" || input.device == "cuda" || input.device.starts_with("cuda:"))
+    {
+        return Err(AppError::Validation(
+            "Reflections needs Apple silicon or a CUDA or ROCm graphics card.".into(),
+        ));
+    }
     // Lock order: `catalog` before `engine`. Both guards live to the end of this statement;
     // nothing may take `catalog` while it holds `engine` (see `queued_engine_refusal`).
     validate_photo_bundle_engine(
@@ -10511,6 +11252,9 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     ) {
         return Err(AppError::Validation("unknown folder frames setting".into()));
     }
+    if !matches!(settings.language.as_str(), "system" | "en" | "zh-CN" | "de") {
+        return Err(AppError::Validation("unknown language".into()));
+    }
     if !settings.task.is_empty()
         && !matches!(
             settings.task.as_str(),
@@ -10523,7 +11267,8 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         return Err(AppError::Validation("unknown video task".into()));
     }
     // Zero steps means the chosen model's own default.
-    if !steps.param_has_int_choice("edit", "max_dimension", settings.edit_max_dimension)
+    if (settings.edit_max_dimension != 0
+        && !steps.param_has_int_choice("edit", "max_dimension", settings.edit_max_dimension))
         || !steps.param_ui_int_in_range("edit", "steps", settings.edit_steps)
         || !steps.param_int_in_range("edit", "seed", settings.edit_seed)
         || settings.edit_model_id.len() > 64
@@ -11127,6 +11872,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         preserve_metadata: input.preserve_metadata,
         jpeg_quality: input.jpeg_quality,
         device_id: input.device.clone(),
+        automatic_device: input.automatic_device,
         tile_size: input.tile_size,
         halo: input.halo,
         precision: input.precision.clone(),
@@ -12202,19 +12948,23 @@ fn prepare_input(state: &AppState) -> AppResult<Option<(StartBatchInput, Vec<Str
     if !features.iter().any(|feature| feature == "model_prepare") {
         return Ok(None);
     }
+    let extended = features
+        .iter()
+        .any(|feature| feature == "model_prepare_extended");
     let settings = lock(&state.settings)?.clone();
     let task = if settings.task.is_empty() {
         "upscale"
     } else {
         settings.task.as_str()
     };
-    if settings.safe_memory || matches!(task, "video" | "edit") {
+    if settings.safe_memory || task == "edit" || (task == "video" && !extended) {
         return Ok(None);
     }
     let mut input = preview_batch_input(state, &settings, None, task)?;
     if !input.fix_stages.is_empty()
         || cleanup_uses_native_runtime(state, &features, &input.step_stages)
-        || crate::catalog::photo_model(&*lock(&state.catalog)?, &input.model_id).is_some()
+        || (!extended
+            && crate::catalog::photo_model(&*lock(&state.catalog)?, &input.model_id).is_some())
     {
         return Ok(None);
     }
@@ -12244,39 +12994,207 @@ fn prepare_request_for(
     mut input: StartBatchInput,
     features: &[String],
 ) -> AppResult<Option<Value>> {
+    let extended = features
+        .iter()
+        .any(|feature| feature == "model_prepare_extended");
     // Settings a job would refuse leave nothing to prepare.
     let Ok(selection) = resolve_model_selection(state, &input) else {
         return Ok(None);
     };
-    let ModelSelection::Image {
-        path,
-        approved_checkpoint_sha256,
-        skip_upscale,
-        preprocess,
-        ..
-    } = &selection
-    else {
-        return Ok(None);
-    };
-    if *skip_upscale || path.is_empty() || !preprocess.is_empty() || Path::new(path).is_dir() {
-        return Ok(None);
-    }
-    apply_effective_tile_size(state, &mut input, &selection)?;
     let precision = if input.precision == "auto" && !features.iter().any(|f| f == "precision_auto")
     {
         "fp32".to_owned()
     } else {
         input.precision.clone()
     };
+    match &selection {
+        ModelSelection::Image {
+            model_id,
+            path,
+            approved_checkpoint_sha256,
+            skip_upscale,
+            preprocess,
+            ..
+        } => {
+            if *skip_upscale || path.is_empty() || !preprocess.is_empty() {
+                return Ok(None);
+            }
+            if Path::new(path).is_dir() {
+                if !extended {
+                    return Ok(None);
+                }
+                let kind = {
+                    let catalog = lock(&state.catalog)?;
+                    crate::catalog::photo_model(&catalog, model_id).map(|m| m.engine_kind.clone())
+                };
+                let Some(model_kind) = kind else {
+                    return Ok(None);
+                };
+                return Ok(Some(json!({"type": "prepare_request", "data": {
+                    "model_path": path,
+                    "bundle_dir": path,
+                    "model_id": model_id,
+                    "model_kind": model_kind,
+                    "device": input.device,
+                    "precision": precision,
+                    "tile_size": input.tile_size,
+                    "halo": input.halo,
+                    "neural_engine": input.neural_engine,
+                    "approved_checkpoint_sha256": approved_checkpoint_sha256,
+                }})));
+            }
+            apply_effective_tile_size(state, &mut input, &selection)?;
+            let mut data = json!({
+                "model_path": path,
+                "device": input.device,
+                "precision": precision,
+                "tile_size": input.tile_size,
+                "halo": input.halo,
+                "neural_engine": input.neural_engine,
+                "approved_checkpoint_sha256": approved_checkpoint_sha256,
+            });
+            if extended && !model_id.is_empty() {
+                data["model_id"] = json!(model_id);
+                data["model_kind"] = json!("spandrel_image");
+            }
+            Ok(Some(json!({"type": "prepare_request", "data": data})))
+        }
+        ModelSelection::Temporal {
+            model_id,
+            engine_kind,
+            bundle_dir,
+            ..
+        } => {
+            if !extended || bundle_dir.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(json!({"type": "prepare_request", "data": {
+                "model_path": bundle_dir,
+                "bundle_dir": bundle_dir,
+                "model_id": model_id,
+                "model_kind": engine_kind,
+                "device": input.device,
+                "precision": precision,
+                "tile_size": input.tile_size,
+                "halo": input.halo,
+                "neural_engine": input.neural_engine,
+                "approved_checkpoint_sha256": null,
+            }})))
+        }
+    }
+}
+
+/// One-time post-download preparation request (Core ML compile or MLX weight conversion) for
+/// a freshly downloaded catalog model, or None when no one-time Mac preparation applies.
+pub(crate) fn install_prepare_request(
+    state: &AppState,
+    model_id: &str,
+) -> AppResult<Option<Value>> {
+    if std::env::var("LOCALSR_POST_DOWNLOAD_PREPARE")
+        .ok()
+        .is_some_and(|v| v.trim() == "0")
+    {
+        return Ok(None);
+    }
+    let has_feature = lock(&state.engine)?.as_ref().is_some_and(|info| {
+        info.features
+            .iter()
+            .any(|feature| feature == "model_install_prepare")
+    });
+    if !has_feature {
+        return Ok(None);
+    }
+    let has_mps = lock(&state.capabilities)?
+        .devices
+        .iter()
+        .any(|d| d.device_type == "mps");
+    if !has_mps {
+        return Ok(None);
+    }
+    let catalog = lock(&state.catalog)?.clone();
+    if let Some(bundle) = crate::catalog::bundles(&catalog).find(|b| b.model_id == model_id) {
+        if matches!(bundle.engine_kind.as_str(), "kandinsky_sr" | "flashvsr") && bundle.installed {
+            let bundle_dir = state.model_root().join(&bundle.family);
+            return Ok(Some(json!({"type": "prepare_request", "data": {
+                "model_path": bundle_dir.to_string_lossy(),
+                "bundle_dir": bundle_dir.to_string_lossy(),
+                "model_id": model_id,
+                "model_kind": bundle.engine_kind,
+                "device": "mps",
+                "precision": "auto",
+                "tile_size": 256,
+                "halo": 32,
+                "neural_engine": true,
+                "approved_checkpoint_sha256": null,
+                "install_prepare": true,
+            }})));
+        }
+        return Ok(None);
+    }
+    let Some(model) = catalog
+        .models
+        .iter()
+        .chain(&catalog.step_downloads)
+        .find(|m| m.model_id == model_id && m.installed)
+    else {
+        return Ok(None);
+    };
+    let coreml_eligible = crate::estimate::supports_neural_engine(model)
+        || model.architecture == "PLKSR"
+        || model.model_id == "localsr_faces_x1";
+    if !coreml_eligible {
+        return Ok(None);
+    }
+    let model_path = model.installed_path.clone().unwrap_or_else(|| {
+        state
+            .model_root()
+            .join(&model.filename)
+            .to_string_lossy()
+            .into_owned()
+    });
+    let tile_size = if model.model_id == "localsr_faces_x1" {
+        512
+    } else {
+        DEFAULT_TILE_SIZE
+    };
+    let halo = if model.model_id == "localsr_faces_x1" {
+        0
+    } else {
+        model.recommended_halo.max(16)
+    };
     Ok(Some(json!({"type": "prepare_request", "data": {
-        "model_path": path,
-        "device": input.device,
-        "precision": precision,
-        "tile_size": input.tile_size,
-        "halo": input.halo,
-        "neural_engine": input.neural_engine,
-        "approved_checkpoint_sha256": approved_checkpoint_sha256,
+        "model_path": model_path,
+        "model_id": model_id,
+        "model_kind": "spandrel_image",
+        "device": "mps",
+        "precision": "auto",
+        "tile_size": tile_size,
+        "halo": halo,
+        "neural_engine": true,
+        "approved_checkpoint_sha256": null,
+        "install_prepare": true,
     }})))
+}
+
+/// Trigger one-time post-download preparation when the engine is idle, and clear any stale
+/// `last_prepare` dedupe slot so selecting the freshly installed model prepares immediately.
+pub(crate) fn trigger_post_download_prepare(state: &AppState, model_id: &str) {
+    if let Ok(mut last) = state.worker.last_prepare.lock() {
+        *last = None;
+    }
+    let idle = lock(&state.runtime)
+        .ok()
+        .is_some_and(|rt| rt.active_job_id.is_empty())
+        && lock(&state.database)
+            .ok()
+            .and_then(|db| db.has_inflight_jobs().ok())
+            .is_some_and(|inflight| !inflight);
+    if !idle {
+        return;
+    }
+    if let Ok(Some(request)) = install_prepare_request(state, model_id) {
+        let _ = crate::worker::send(state, &request);
+    }
 }
 
 /// The same settings ask again only after this long: many photos added at once ask once, and
@@ -12301,18 +13219,19 @@ pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
     let settings = serde_json::to_value(&input)?;
     let now = std::time::Instant::now();
     {
-        let mut last = lock(&state.worker.last_prepare)?;
+        let last = lock(&state.worker.last_prepare)?;
         if last.as_ref().is_some_and(|(sent, at)| {
             *sent == settings && now.duration_since(*at) < PREPARE_AGAIN_AFTER
         }) {
             return Ok(());
         }
-        *last = Some((settings, now));
     }
     let Some(request) = prepare_request_for(state, input, &features)? else {
         return Ok(());
     };
-    crate::worker::send(state, &request)
+    crate::worker::send(state, &request)?;
+    *lock(&state.worker.last_prepare)? = Some((settings, now));
+    Ok(())
 }
 
 const DEFAULT_TILE_SIZE: u32 = 256;
@@ -12561,6 +13480,8 @@ fn build_job_request(
     } else {
         input.precision.parse()?
     };
+    let automatic_device = input.automatic_device
+        && engine.is_some_and(|info| info.features.iter().any(|f| f == "automatic_device"));
     match selection {
         ModelSelection::Image {
             model_id,
@@ -12592,6 +13513,7 @@ fn build_job_request(
                 "auto".into()
             },
             device: input.device.clone(),
+            automatic_device,
             tile_size: input.tile_size,
             halo: input.halo,
             precision,
@@ -12700,6 +13622,7 @@ fn build_job_request(
                 crf: input.video_crf,
                 fps: None,
                 device: input.device.clone(),
+                automatic_device,
                 tile_size: input.tile_size,
                 halo: input.halo,
                 precision,
@@ -12796,6 +13719,7 @@ fn build_job_request(
                 crf: input.video_crf,
                 fps: None,
                 device: input.device.clone(),
+                automatic_device,
                 tile_size: input.tile_size,
                 halo: input.halo,
                 precision,

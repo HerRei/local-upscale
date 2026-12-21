@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { formatNumber, translate, type Translator } from './i18n';
 import {
   normalizeHardwareKey,
   type LeaderboardEntry,
@@ -13,13 +14,19 @@ export interface ShareLine {
   fields: string[];
 }
 
-const number = (value: number) => value.toLocaleString('en-US');
+const number = (value: number) => formatNumber(value);
+const plainNumber = (value: number) => formatNumber(value, { useGrouping: false });
 
-function duration(seconds: number): string {
+function duration(seconds: number, tr: Translator): string {
   const whole = Math.max(0, Math.round(seconds));
   const minutes = Math.floor(whole / 60);
   const rest = whole % 60;
-  return minutes > 0 ? `${minutes} min ${rest} s` : `${rest} s`;
+  return minutes > 0
+    ? tr('benchmark.share.durationMinutesSeconds', {
+        minutes: plainNumber(minutes),
+        seconds: plainNumber(rest),
+      })
+    : tr('benchmark.share.durationSeconds', { seconds: plainNumber(rest) });
 }
 
 /**
@@ -30,13 +37,21 @@ function duration(seconds: number): string {
 export function submissionLines(
   sub: LeaderboardSubmission,
   communityEntries: readonly LeaderboardEntry[] = [],
+  tr: Translator = translate,
 ): ShareLine[] {
   const { cpu, gpu, npu } = sub.hardware;
   const modelCount = new Set((sub.model_speeds ?? []).map((row) => row.model_id)).size;
-  const tier = sub.suite_tier === 'quick' ? 'quick test' : 'full test';
-  const version = sub.benchmark_version.replace(/^localsr-benchmark-/, 'benchmark ');
-  const scoreOf = (value: number | null) => (value === null ? 'none' : number(value));
-  const heat = `thermal state ${sub.integrity.thermal_state}`;
+  const archCount = new Set((sub.arch_speeds ?? []).map((row) => row.profile_id)).size;
+  const tier =
+    sub.suite_tier === 'quick' ? tr('benchmark.share.tierQuick') : tr('benchmark.share.tierFull');
+  const version = sub.benchmark_version.startsWith('localsr-benchmark-')
+    ? tr('benchmark.share.benchmarkVersion', {
+        version: sub.benchmark_version.slice('localsr-benchmark-'.length),
+      })
+    : sub.benchmark_version;
+  const none = tr('benchmark.share.none');
+  const scoreOf = (value: number | null) => (value === null ? none : number(value));
+  const heat = tr('benchmark.share.thermalState', { state: sub.integrity.thermal_state });
   const hw = sub.hardware;
   const boardLabel = [
     cpu.name,
@@ -55,6 +70,7 @@ export function submissionLines(
   const subKey = normalizeHardwareKey({
     cpu: cpu.name,
     gpu: gpu?.name ?? null,
+    gpuBackend: gpu?.backend ?? null,
     npu: npu?.name ?? null,
     ramGb: hw.ram_gb,
     unifiedMemory: hw.unified_memory,
@@ -65,18 +81,29 @@ export function submissionLines(
   const matchedGroup = communityEntries.find((entry) => normalizeHardwareKey(entry) === subKey);
   const listedAs =
     matchedGroup && matchedGroup.combo && matchedGroup.combo !== shownLabel
-      ? `${matchedGroup.combo} (joins existing hardware row)`
+      ? tr('benchmark.share.joinsHardwareRow', { label: matchedGroup.combo })
       : shownLabel;
   const match =
     sub.integrity.min_psnr_db === null
-      ? 'picture match: no dB value'
-      : `picture match from ${sub.integrity.min_psnr_db} dB`;
+      ? tr('benchmark.share.pictureMatchNone')
+      : tr('benchmark.share.pictureMatchDb', { db: plainNumber(sub.integrity.min_psnr_db) });
   return [
     {
-      label: 'Processor',
+      label: tr('benchmark.share.field.processor'),
       value: [
-        `${cpu.name}, ${cpu.physical_cores} cores`,
-        ...(cpu.logical_cores !== cpu.physical_cores ? [`${cpu.logical_cores} threads`] : []),
+        tr('benchmark.share.cpuCores', {
+          name: cpu.name,
+          count: cpu.physical_cores,
+          formatted: plainNumber(cpu.physical_cores),
+        }),
+        ...(cpu.logical_cores !== cpu.physical_cores
+          ? [
+              tr('benchmark.share.cpuThreads', {
+                count: cpu.logical_cores,
+                formatted: plainNumber(cpu.logical_cores),
+              }),
+            ]
+          : []),
         ...(cpu.avx2 ? ['AVX2'] : []),
       ].join(', '),
       fields: [
@@ -87,15 +114,17 @@ export function submissionLines(
       ],
     },
     {
-      label: 'Graphics',
+      label: tr('benchmark.share.field.graphics'),
       value: gpu
         ? [
             gpu.name,
             gpu.backend,
-            ...(gpu.unified_memory ? ['shared memory'] : []),
-            gpu.vram_gb !== null ? `${gpu.vram_gb} GB video memory` : 'video memory not named',
+            ...(gpu.unified_memory ? [tr('benchmark.share.sharedMemory')] : []),
+            gpu.vram_gb !== null
+              ? tr('benchmark.share.videoMemory', { gb: plainNumber(gpu.vram_gb) })
+              : tr('benchmark.share.videoMemoryNotNamed'),
           ].join(', ')
-        : 'none',
+        : none,
       fields: gpu
         ? [
             'hardware.gpu.name',
@@ -107,36 +136,52 @@ export function submissionLines(
     },
     {
       label: 'NPU',
-      value: npu ? [npu.name, npu.backend].join(', ') : 'none',
+      value: npu ? [npu.name, npu.backend].join(', ') : none,
       fields: npu ? ['hardware.npu.name', 'hardware.npu.backend'] : ['hardware.npu'],
     },
     {
-      label: 'Memory',
-      value: `${sub.hardware.ram_gb} GB${sub.hardware.unified_memory ? ', shared with the graphics' : ''}`,
+      label: tr('benchmark.share.field.memory'),
+      value: sub.hardware.unified_memory
+        ? tr('benchmark.share.memoryShared', { gb: plainNumber(sub.hardware.ram_gb) })
+        : tr('benchmark.share.memory', { gb: plainNumber(sub.hardware.ram_gb) }),
       fields: ['hardware.ram_gb', 'hardware.unified_memory'],
     },
     {
-      label: 'System',
+      label: tr('benchmark.share.field.system'),
       value: [sub.hardware.os, sub.hardware.arch].filter(Boolean).join(', '),
       fields: ['hardware.os', 'hardware.arch'],
     },
     {
       label: 'LocalSR',
-      value: `${sub.app_version}, ${version}, ${tier}, format ${sub.schema_version}`,
+      value: tr('benchmark.share.appInfo', {
+        appVersion: sub.app_version,
+        benchmarkVersion: version,
+        tier,
+        schemaVersion: plainNumber(sub.schema_version),
+      }),
       fields: ['app_version', 'benchmark_version', 'suite_tier', 'schema_version'],
     },
     {
-      label: 'Scores',
-      value: `Overall ${number(sub.scores.overall)} · CPU ${scoreOf(sub.scores.cpu)} · GPU ${scoreOf(sub.scores.gpu)} · NPU ${scoreOf(sub.scores.npu)}`,
+      label: tr('benchmark.share.field.scores'),
+      value: tr('benchmark.share.scoresSummary', {
+        overall: number(sub.scores.overall),
+        cpu: scoreOf(sub.scores.cpu),
+        gpu: scoreOf(sub.scores.gpu),
+        npu: scoreOf(sub.scores.npu),
+      }),
       fields: ['scores.overall', 'scores.cpu', 'scores.gpu', 'scores.npu'],
     },
     {
-      label: 'Timings',
-      value: `${sub.workloads.length} ${sub.workloads.length === 1 ? 'test' : 'tests'}: preset, model, device, score, seconds per megapixel, picture match, variation`,
+      label: tr('benchmark.share.field.timings'),
+      value: tr('benchmark.share.timingsSummary', {
+        count: sub.workloads.length,
+        formatted: plainNumber(sub.workloads.length),
+      }),
       fields: [
         'workloads[].preset',
         'workloads[].model_id',
         'workloads[].device_type',
+        ...(sub.schema_version === 3 ? ['workloads[].device_slot'] : []),
         'workloads[].score',
         'workloads[].seconds_per_input_mp',
         'workloads[].psnr_db',
@@ -146,10 +191,13 @@ export function submissionLines(
     ...(sub.schema_version === 2
       ? [
           {
-            label: 'Model speeds',
+            label: tr('benchmark.share.field.modelSpeeds'),
             value: sub.model_speeds?.length
-              ? `${modelCount} ${modelCount === 1 ? 'model' : 'models'}: model, device, precision, seconds per output megapixel, per run or per 1024 px tile, variation`
-              : 'none',
+              ? tr('benchmark.share.modelSpeedsSummary', {
+                  count: modelCount,
+                  formatted: plainNumber(modelCount),
+                })
+              : none,
             fields: sub.model_speeds?.length
               ? [
                   'model_speeds[].model_id',
@@ -163,24 +211,59 @@ export function submissionLines(
           },
         ]
       : []),
+    ...(sub.schema_version === 3
+      ? [
+          {
+            label: tr('benchmark.share.field.archSpeeds'),
+            value: sub.arch_speeds?.length
+              ? tr('benchmark.share.archSpeedsSummary', {
+                  count: archCount,
+                  formatted: plainNumber(archCount),
+                })
+              : none,
+            fields: [
+              'sweep_revision',
+              ...(sub.arch_speeds?.length
+                ? [
+                    'arch_speeds[].profile_id',
+                    'arch_speeds[].device_type',
+                    'arch_speeds[].precision',
+                    'arch_speeds[].unit',
+                    'arch_speeds[].seconds',
+                    'arch_speeds[].cv_percent',
+                  ]
+                : ['arch_speeds']),
+            ],
+          },
+        ]
+      : []),
     {
-      label: 'Run',
-      value: `took ${duration(sub.integrity.elapsed_seconds)}, ${sub.integrity.stable ? 'steady' : 'not steady'}, ${heat}, variation up to ${sub.integrity.max_cv_percent}%, ${match}`,
+      label: tr('benchmark.share.field.run'),
+      value: tr('benchmark.share.runSummary', {
+        duration: duration(sub.integrity.elapsed_seconds, tr),
+        stability: tr(
+          sub.integrity.stable ? 'benchmark.share.steady' : 'benchmark.share.notSteady',
+        ),
+        heat,
+        cv: plainNumber(sub.integrity.max_cv_percent),
+        match,
+      }),
       fields: [
         'integrity.elapsed_seconds',
         'integrity.stable',
         'integrity.thermal_state',
         'integrity.max_cv_percent',
         'integrity.min_psnr_db',
+        ...(sub.schema_version === 3 ? ['integrity.workload_check', 'spec_digest'] : []),
       ],
     },
     {
-      label: 'Listed as',
+      label: tr('benchmark.share.field.listedAs'),
       value: listedAs,
       fields: [],
     },
     {
-      label: 'Submitted description',
+      label: tr('benchmark.share.field.submittedDescription'),
       value: sub.hardware_combo,
       fields: ['hardware_combo'],
     },
@@ -226,17 +309,17 @@ export function leaderboardFailure(error: unknown): LeaderboardFailure {
   return { code: 'unreachable' };
 }
 
-export function fetchFailureText(code: LeaderboardErrorCode): string {
-  if (code === 'unreachable') return 'Could not reach the leaderboard. Check your connection.';
-  if (code === 'not_configured') return 'This build has no leaderboard.';
-  return 'The leaderboard is not available right now.';
+export function fetchFailureText(code: LeaderboardErrorCode, tr: Translator = translate): string {
+  if (code === 'unreachable') return tr('benchmark.leaderboard.error.unreachable');
+  if (code === 'not_configured') return tr('benchmark.leaderboard.error.notConfigured');
+  return tr('benchmark.leaderboard.error.unavailable');
 }
 
-export function submitFailureText(code: LeaderboardErrorCode): string {
-  if (code === 'refused') return 'The leaderboard did not accept this result.';
-  if (code === 'busy') return 'The leaderboard is busy. Try again later.';
-  if (code === 'not_configured') return 'This build has no leaderboard.';
-  return 'Could not confirm whether the result was shared.';
+export function submitFailureText(code: LeaderboardErrorCode, tr: Translator = translate): string {
+  if (code === 'refused') return tr('benchmark.share.error.refused');
+  if (code === 'busy') return tr('benchmark.share.error.busy');
+  if (code === 'not_configured') return tr('benchmark.leaderboard.error.notConfigured');
+  return tr('benchmark.share.error.unconfirmed');
 }
 
 // The question of 4.3 comes once per finished run and only while the Benchmark panel is open.

@@ -5,7 +5,8 @@ import { qwenCard, qwenMac16 } from './fixtures';
 
 const MODEL = 'qwen_edit_2511_q2_k';
 const FILE = 'qwen_edit_2511_lightning_4step';
-const NOTE = 'Compact · Needs most of the memory';
+// Qwen has several sizes: the Size row names Compact, the note under Model only the fit.
+const NOTE = 'Needs most of the memory';
 
 const tabKey = (browserName: string) =>
   browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
@@ -61,6 +62,7 @@ test.describe('Edit quality', () => {
     const advancedRow = await box(page.getByRole('button', { name: /^Advanced/ }));
     expect(advancedRow.y).toBeGreaterThan(modelRow.y + modelRow.height - 0.5);
     await expect(page.getByText(NOTE)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Size, Compact · Q2_K' })).toBeVisible();
     await expect(lightning(page)).toBeChecked();
     // The note stays on one line at the wide and at the narrow panel.
     expect((await box(page.getByText(NOTE))).height).toBeLessThan(20);
@@ -161,7 +163,7 @@ test.describe('Edit quality', () => {
     await tip.click();
     const text = page.getByRole('tooltip').filter({ visible: true });
     await expect(text).toHaveCount(1);
-    await expect(text).toContainText('On a 16 GB M1 Pro Mac at 512 px');
+    await expect(text).toContainText('Turn it off to remove objects or replace a background.');
     const [scroll, client] = await text.evaluate((node) => [node.scrollWidth, node.clientWidth]);
     expect(scroll).toBeLessThanOrEqual(client);
     const shown = await box(text);
@@ -247,7 +249,7 @@ test.describe('Edit quality', () => {
     await start.click();
     await expect.poll(() => startsEdits(page)).toBe(2);
     await showPane(page, 'enhance');
-    await expect(page.locator('.foot-cost-time [aria-hidden="true"]')).toHaveText('about 2 min');
+    await expect(page.locator('.foot-cost-time [aria-hidden="true"]')).toHaveText('2 min measured');
     // Turning Lightning off is other work: no time until it has run twice.
     await lightning(page).click();
     await expect(page.locator('.foot-cost')).toHaveCount(0);

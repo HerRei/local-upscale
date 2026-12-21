@@ -140,11 +140,28 @@ pub(crate) fn link_verified(
     size_bytes: u64,
     sha256: &str,
 ) -> Option<LinkKind> {
+    link_verified_with(sources, temporary, size_bytes, sha256, |path| {
+        std::fs::remove_file(path)
+    })
+}
+
+fn link_verified_with(
+    sources: &[PathBuf],
+    temporary: &Path,
+    size_bytes: u64,
+    sha256: &str,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) -> Option<LinkKind> {
     for source in sources {
         if !is_regular_file_of(source, size_bytes) {
             continue;
         }
-        let _ = std::fs::remove_file(temporary);
+        let _ = remove(temporary);
+        if temporary.symlink_metadata().is_ok() {
+            // A leftover that cannot be removed may itself be a hard link to another family's
+            // copy; copying onto it would truncate that copy. Fall back to a normal download.
+            return None;
+        }
         let kind = if std::fs::hard_link(source, temporary).is_ok() {
             LinkKind::Hard
         } else {
@@ -326,6 +343,30 @@ mod tests {
         // The separate copy is its own file: it costs its own space.
         assert_eq!(keys(&all), vec!["a/v.bin", "b/v.bin"]);
         assert!(keys(&[all[0].clone(), all[2].clone()]).is_empty());
+    }
+
+    #[test]
+    fn a_leftover_link_that_cannot_be_removed_never_truncates_its_source() {
+        let root = tempfile::tempdir().unwrap();
+        let bytes = b"shared vae bytes";
+        std::fs::create_dir_all(root.path().join("a")).unwrap();
+        std::fs::create_dir_all(root.path().join("b")).unwrap();
+        let source = root.path().join("a/v.bin");
+        std::fs::write(&source, bytes).unwrap();
+        // A crash left b/v.bin.link as a hard link to a/v.bin, and removing it fails (a
+        // read-only folder, a file in use): copying onto it would truncate a/v.bin.
+        let temporary = root.path().join("b/v.bin.link");
+        std::fs::hard_link(&source, &temporary).unwrap();
+        let outcome = link_verified_with(
+            std::slice::from_ref(&source),
+            &temporary,
+            bytes.len() as u64,
+            &sha(bytes),
+            |_| Err(std::io::Error::other("cannot remove")),
+        );
+        assert_eq!(outcome, None);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        assert_eq!(std::fs::read(&temporary).unwrap(), bytes);
     }
 
     #[test]

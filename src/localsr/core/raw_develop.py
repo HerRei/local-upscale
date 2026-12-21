@@ -367,6 +367,36 @@ def develop_linear(
         raise ValueError("output_bps must be 8 or 16.")
     height, width, _ = linear.shape
     gains, matrix = _gains_and_matrix(meta)
+    # Single pass for 16-bit auto-bright: reuse the output buffer to hold balanced 16-bit
+    # linear sRGB while accumulating the histogram, avoiding a second full-image matrix pass.
+    if white is None and auto_bright and output_bps == 16:
+        histogram = np.zeros((3, 0x2000), dtype=np.int64)
+        result = np.empty((height, width, 3), dtype=np.uint16)
+        for top in range(0, height, _BAND_ROWS):
+            band = _balanced_srgb16(linear[top : top + _BAND_ROWS], gains, matrix).astype(np.uint16)
+            result[top : top + _BAND_ROWS] = band
+            bins = (band >> 3).reshape(-1, 3)
+            for channel in range(3):
+                histogram[channel] += np.bincount(bins[:, channel], minlength=0x2000)[:0x2000]
+        threshold = width * height * AUTO_BRIGHT_FRACTION
+        white_bin = 0
+        for channel in range(3):
+            total = 0
+            for value in range(0x2000 - 1, 32, -1):
+                total += int(histogram[channel, value])
+                if total > threshold:
+                    white_bin = max(white_bin, value)
+                    break
+        white = float(white_bin << 3) or 65535.0
+        table = (
+            np.rint(np.minimum(np.arange(0x10000) * (65535.0 / white), 65535.0)).astype(np.uint16)
+            if gamma is None
+            else tone_curve_table(gamma, white)
+        )
+        for top in range(0, height, _BAND_ROWS):
+            result[top : top + _BAND_ROWS] = table[result[top : top + _BAND_ROWS]]
+        return np.ascontiguousarray(_rotate(result, meta.flip)) if rotate else result
+
     if white is None:
         white = auto_white_point(linear, meta) if auto_bright else 65535.0
     if gamma is None:

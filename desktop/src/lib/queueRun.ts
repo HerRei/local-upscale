@@ -1,4 +1,5 @@
-import type { JobRecord } from './types';
+import { translate, type Translator } from './i18n';
+import type { JobRecord, MediaItem, QueueSummary } from './types';
 
 const INFLIGHT = ['queued', 'starting', 'running', 'cancelling'];
 
@@ -35,7 +36,8 @@ export function editJobLabel(instruction: string): string {
 }
 
 /** `job` after a number wherever one file can stand behind several of them. */
-export const jobCountText = (n: number): string => `${n} ${n === 1 ? 'job' : 'jobs'}`;
+export const jobCountText = (n: number, tr: Translator = translate): string =>
+  tr('queueRun.jobCount', { count: n });
 
 /** What the panel would queue now, in the words a job record carries (`label`, `model_name`). */
 export interface WantedJob {
@@ -100,7 +102,85 @@ export function addLabels(
   files: number,
   n: number,
   openIsNew: boolean,
+  tr: Translator = translate,
 ): { pair: boolean; rest?: string } {
   if (files <= 1 || n === 0 || (n === 1 && openIsNew)) return { pair: false };
-  return { pair: true, rest: n === files ? `Add all ${n}` : `Add ${n} to queue` };
+  return {
+    pair: true,
+    rest: n === files ? tr('queueRun.addAll', { count: n }) : tr('queueRun.addCount', { count: n }),
+  };
+}
+
+/** Items in `media` that have no waiting or running job in the active queue (W-23). */
+export function unqueued(media: readonly MediaItem[], jobs: readonly JobRecord[]): MediaItem[] {
+  const since = queueRunSince([...jobs], null);
+  if (since === null) return [...media];
+  const covered = new Set<string>();
+  for (const job of jobs) {
+    if (INFLIGHT.includes(job.status) || job.created_at >= since) {
+      covered.add(job.media_id);
+    }
+  }
+  return media.filter((item) => !covered.has(item.id));
+}
+
+function formatSummaryDuration(seconds: number, tr: Translator): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 1) return tr('modelLibrary.duration.underOneSecondShort');
+  const total = Math.round(seconds);
+  if (total < 60) return `${total} s`;
+  const totalMinutes = Math.round(total / 60);
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `${hours} h ${mins} min` : `${hours} h`;
+}
+
+/**
+ * One-line summary shown in the status bar after a queue of two or more jobs ends (W-26).
+ * Parts with a count of 0 are omitted; order is done, failed, cancelled, skipped, time.
+ */
+export function queueSummary(
+  summary: QueueSummary | undefined | null,
+  tr: Translator = translate,
+): string {
+  if (!summary) return '';
+  const parts: string[] = [];
+  if (summary.done > 0) parts.push(tr('queueRun.summary.done', { count: summary.done }));
+  if (summary.failed > 0) parts.push(tr('queueRun.summary.failed', { count: summary.failed }));
+  if (summary.cancelled > 0)
+    parts.push(tr('queueRun.summary.cancelled', { count: summary.cancelled }));
+  if (summary.skipped > 0) parts.push(tr('queueRun.summary.skipped', { count: summary.skipped }));
+  const time = formatSummaryDuration(summary.seconds, tr);
+  if (time) parts.push(time);
+  return parts.join(' · ');
+}
+
+/**
+ * Status note and Start-all tooltip wording when Start leaves one or more files out (W-26).
+ */
+export function skippedNote(
+  reasons: readonly string[],
+  noun: 'photo' | 'video' | 'file' = 'photo',
+  tr: Translator = translate,
+): string {
+  const clean = reasons.map((reason) => reason.trim()).filter(Boolean);
+  if (clean.length === 0) return '';
+  const unique = new Set(clean);
+  if (noun === 'video') {
+    if (clean.length === 1 || unique.size === 1) {
+      return tr('queueRun.skippedVideo', { count: clean.length, reason: clean[0] });
+    }
+    return tr('queueRun.skippedVideoManyVarious', { count: clean.length });
+  }
+  if (noun === 'file') {
+    if (clean.length === 1 || unique.size === 1) {
+      return tr('queueRun.skippedFile', { count: clean.length, reason: clean[0] });
+    }
+    return tr('queueRun.skippedFileManyVarious', { count: clean.length });
+  }
+  if (clean.length === 1 || unique.size === 1) {
+    return tr('queueRun.skippedPhoto', { count: clean.length, reason: clean[0] });
+  }
+  return tr('queueRun.skippedPhotoManyVarious', { count: clean.length });
 }

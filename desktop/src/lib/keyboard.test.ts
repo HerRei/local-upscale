@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 
 import { expect, it, vi } from 'vitest';
-import { radioGroupKeydown, tabFromKey } from './keyboard';
+import {
+  isTextFieldTarget,
+  nextWorkspacePane,
+  paneCycleDirectionFromKey,
+  radioGroupKeydown,
+  tabFromKey,
+  undoRedoFromKey,
+} from './keyboard';
 
 it('supports arrow, Home and End navigation between tabs', () => {
   expect(tabFromKey('ArrowRight', 0, 2)).toBe(1);
@@ -50,4 +57,76 @@ it('wraps across enabled radios, focusing and activating them', () => {
   } finally {
     group.remove();
   }
+});
+
+it('maps Undo/Redo keys across macOS, Windows, and Linux', () => {
+  const key = (init: Partial<KeyboardEvent> & { key: string }) => ({
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...init,
+  });
+
+  expect(undoRedoFromKey(key({ key: 'z', ctrlKey: true }), 'linux')).toBe('undo');
+  expect(undoRedoFromKey(key({ key: 'z', metaKey: true }), 'macos')).toBe('undo');
+  expect(undoRedoFromKey(key({ key: 'Z', ctrlKey: true, shiftKey: true }), 'windows')).toBe('redo');
+  expect(undoRedoFromKey(key({ key: 'z', metaKey: true, shiftKey: true }), 'macos')).toBe('redo');
+  expect(undoRedoFromKey(key({ key: 'y', ctrlKey: true }), 'windows')).toBe('redo');
+  expect(undoRedoFromKey(key({ key: 'y', ctrlKey: true }), 'linux')).toBe('redo');
+  expect(undoRedoFromKey(key({ key: 'y', ctrlKey: true }), 'macos')).toBeNull();
+  expect(undoRedoFromKey(key({ key: 'z', ctrlKey: true, altKey: true }), 'linux')).toBeNull();
+});
+
+it('identifies text fields while allowing checkboxes and sliders', () => {
+  const text = document.createElement('input');
+  text.type = 'text';
+  const number = document.createElement('input');
+  number.type = 'number';
+  const area = document.createElement('textarea');
+  const editable = document.createElement('div');
+  editable.setAttribute('contenteditable', 'true');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  const range = document.createElement('input');
+  range.type = 'range';
+  const button = document.createElement('button');
+
+  expect(isTextFieldTarget(text)).toBe(true);
+  expect(isTextFieldTarget(number)).toBe(true);
+  expect(isTextFieldTarget(area)).toBe(true);
+  expect(isTextFieldTarget(editable)).toBe(true);
+  expect(isTextFieldTarget(checkbox)).toBe(false);
+  expect(isTextFieldTarget(range)).toBe(false);
+  expect(isTextFieldTarget(button)).toBe(false);
+});
+
+it('maps F6 and Shift+F6 to pane cycling while ignoring Ctrl+F6 and other modifiers', () => {
+  const key = (init: Partial<KeyboardEvent> & { key: string }) => ({
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...init,
+  });
+
+  expect(paneCycleDirectionFromKey(key({ key: 'F6' }))).toBe(1);
+  expect(paneCycleDirectionFromKey(key({ key: 'F6', shiftKey: true }))).toBe(-1);
+  expect(paneCycleDirectionFromKey(key({ key: 'F6', ctrlKey: true }))).toBeNull();
+  expect(paneCycleDirectionFromKey(key({ key: 'F6', metaKey: true }))).toBeNull();
+  expect(paneCycleDirectionFromKey(key({ key: 'F6', altKey: true }))).toBeNull();
+  expect(paneCycleDirectionFromKey(key({ key: 'F5' }))).toBeNull();
+});
+
+it('cycles workspace panes in Media -> Viewer -> Enhance -> Actions order and wraps', () => {
+  expect(nextWorkspacePane(null, 1)).toBe('media');
+  expect(nextWorkspacePane(null, -1)).toBe('actions');
+  expect(nextWorkspacePane('media', 1)).toBe('viewer');
+  expect(nextWorkspacePane('viewer', 1)).toBe('enhance');
+  expect(nextWorkspacePane('enhance', 1)).toBe('actions');
+  expect(nextWorkspacePane('actions', 1)).toBe('media');
+  expect(nextWorkspacePane('media', -1)).toBe('actions');
+  expect(nextWorkspacePane('actions', -1)).toBe('enhance');
+  expect(nextWorkspacePane('enhance', -1)).toBe('viewer');
+  expect(nextWorkspacePane('viewer', -1)).toBe('media');
 });

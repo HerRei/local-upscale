@@ -154,6 +154,8 @@ pub struct EditModel {
     pub task: Option<String>,
     pub name: String,
     pub family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub quantization: String,
     /// Optional runtime identifier (e.g. `kandinsky5_i2i`); absent means native `sd-cli`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -605,6 +607,65 @@ pub fn model_name(model_id: &str) -> Option<String> {
         .map(|model| model.name.clone())
 }
 
+pub const EDIT_PREVIEW_FEATURE: &str = "edit_memory_preview";
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct EditMemoryPreviewReply {
+    pub device: String,
+    pub busy: bool,
+    pub results: Vec<EditMemoryPreview>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct EditMemoryPreview {
+    pub model_id: String,
+    pub device: String,
+    pub plan: Option<EditPreviewPlan>,
+    pub ceiling: u32,
+    pub smaller_size: Option<u32>,
+    pub sizes: Vec<u32>,
+    pub automatic: bool,
+    pub reason: String,
+    pub message: String,
+    pub required_bytes: u64,
+    pub available_ram: u64,
+    pub available_gpu: u64,
+    pub missing_bytes: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct EditPreviewPlan {
+    pub max_dimension: u32,
+    pub required_ram: u64,
+    pub reserve_ram: u64,
+    pub gpu_budget: u64,
+    pub process_limit: u64,
+    pub vae_tiling: bool,
+    pub stream_text_encoder: bool,
+    pub stream_dit_blocks: bool,
+    pub use_flash_attention: bool,
+    pub text_encoder: crate::protocol::EditPlacement,
+    pub vae: crate::protocol::EditPlacement,
+    pub offload: bool,
+    pub kandinsky_memory_plan: Option<String>,
+}
+
+/// Transfer bytes for just the absent components, including a selected speed add-on.
+pub fn missing_bytes(root: &Path, model: &EditModel) -> u64 {
+    let directory = root.join(&model.family);
+    model
+        .files
+        .iter()
+        .filter(|file| {
+            !directory
+                .join(&file.filename)
+                .metadata()
+                .is_ok_and(|info| info.is_file() && info.len() == file.size_bytes)
+        })
+        .map(|file| file.size_bytes)
+        .sum()
+}
+
 fn activation_memory(unified: bool, limit: u64) -> u64 {
     let base = if unified { 1.5 } else { 1.0 } * GIB as f64;
     let scale = (limit as f64 / 512.0).powi(2);
@@ -789,7 +850,7 @@ pub fn custom_memory_tiers(files: &[ModelFile]) -> (u64, u64) {
     (min_unified, min_vram)
 }
 
-fn custom_role_entries(
+pub fn custom_role_entries(
     spec: &EditFamilySpec,
     custom: &CustomEditModel,
 ) -> Vec<(&'static str, &'static str, String)> {
@@ -853,6 +914,7 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         task: None,
         name: "Your edit model".into(),
         family: spec.id.into(),
+        description: None,
         quantization: "Custom".into(),
         runtime: None,
         support_tier: None,
@@ -1399,8 +1461,16 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
     {
         return Err("Invalid edit size, step count, or seed.".into());
     }
-    if !(input.device == "mps" || input.device == "cuda" || input.device.starts_with("cuda:")) {
-        return Err("Select Apple Silicon Metal or a CUDA/ROCm GPU for editing.".into());
+    let supported = input.device == "mps"
+        || input.device == "cuda"
+        || input.device.strip_prefix("cuda:").is_some_and(|index| {
+            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        || input.device == "cpu" && model.cpu_only;
+    if !supported {
+        return Err(
+            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix.".into(),
+        );
     }
     if model.terms_acceptance_required && !input.accepted_terms {
         return Err("Review and accept the editing model's license first.".into());
@@ -1441,6 +1511,39 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desktop_preserves_worker_edit_plans_and_refusals() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/edit_memory_cases.json"
+        ))
+        .unwrap();
+        for case in cases["live"].as_array().unwrap() {
+            let reply: EditMemoryPreviewReply = serde_json::from_value(serde_json::json!({
+                "device": case["device"],
+                "busy": false,
+                "results": case["results"],
+            }))
+            .unwrap();
+            for result in reply.results {
+                if let Some(plan) = result.plan {
+                    assert_eq!(result.required_bytes, plan.required_ram + plan.reserve_ram);
+                    assert!(
+                        result.sizes.contains(&plan.max_dimension),
+                        "{}",
+                        case["name"]
+                    );
+                    assert!(result.available_ram >= result.required_bytes);
+                    if result.device == "cpu" {
+                        assert!(runs_on_cpu(&result.model_id));
+                    }
+                } else if let Some(size) = result.smaller_size {
+                    assert!(result.reason == "host_memory" || result.reason == "size_limit");
+                    assert!(result.sizes.contains(&size));
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_the_catalogs_cpu_only_bundle_runs_on_the_cpu_everywhere() {
         let models: Vec<EditModel> = bundled_entries().unwrap().to_vec();
@@ -1911,6 +2014,16 @@ mod tests {
         assert!(validate(&input, model).is_ok());
         input.device = "cpu".into();
         assert!(validate(&input, model).is_err());
+        let mut mage = bundled_entries()
+            .unwrap()
+            .iter()
+            .find(|model| model.cpu_only)
+            .unwrap()
+            .clone();
+        mage.installed = true;
+        input.speed = "full".into();
+        input.model_id.clone_from(&mage.model_id);
+        assert!(validate(&input, &mage).is_ok());
     }
 
     fn write_gguf_header(path: &Path, tensor_names: &[&str], model_name_meta: Option<&str>) {

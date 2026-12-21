@@ -43,6 +43,21 @@ def directml_available() -> bool:
         return False
 
 
+def cuda_ep_available() -> bool:
+    """Whether ONNX Runtime with ``CUDAExecutionProvider`` and the ``onnx`` exporter are importable."""
+    from importlib.util import find_spec
+
+    if find_spec("onnx") is None:
+        return False
+    try:
+        import onnxruntime as ort
+
+        ort.disable_telemetry_events()
+        return "CUDAExecutionProvider" in ort.get_available_providers()
+    except (ImportError, OSError, RuntimeError):
+        return False
+
+
 class _ChannelLayerNorm(torch.nn.Module):
     """Express NAFNet's channel normalization as the native ONNX operation."""
 
@@ -147,6 +162,7 @@ _MEMORY_FRAGMENTS = (
     "bad allocation",
     "bad_alloc",
     "allocation failed",
+    "cudaerrormemoryallocation",
     "out of gpu resources",
     "cl_out_of_resources",
     "cl_mem_object_allocation_failure",
@@ -173,6 +189,7 @@ ROUTE_CONFIGS = {
         ("fp32-accuracy-basic", {"load_config": _OPENVINO_ACCURACY}, "basic"),
     ),
     "QNNExecutionProvider": (("npu-fp16", {}, "all"),),
+    "CUDAExecutionProvider": (("default", {}, "all"),),
     "CPUExecutionProvider": (("default", {}, "all"),),
 }
 # The NPU has one precision; its compiled programs are kept in the check cache, because
@@ -272,6 +289,11 @@ def _open_ep_session(ort, graph: bytes, options, route: "OnnxRoute", provider_op
             (route.provider, {"device_id": str(route.device_index), **provider_options}),
             "CPUExecutionProvider",
         ]
+    elif route.provider == "CUDAExecutionProvider":
+        providers = [
+            (route.provider, {"device_id": str(route.device_index), **provider_options}),
+            "CPUExecutionProvider",
+        ]
     elif route.provider == "QNNExecutionProvider":
         providers = [(route.provider, provider_options), "CPUExecutionProvider"]
     return ort.InferenceSession(graph, sess_options=options, providers=providers)
@@ -331,6 +353,15 @@ def compile_into_cache(route, graph: bytes, architecture: str = "") -> None:
 
 class GpuRouteRejected(RuntimeError):
     """No configuration of the GPU route reproduced the CPU's result for this model."""
+
+
+class _CpuFallback(GpuRouteRejected):
+    """The automatic route has a CPU result or should render the tile on the CPU."""
+
+    def __init__(self, message: str, reference: np.ndarray | None = None, *, busy: bool = False):
+        super().__init__(message)
+        self.reference = reference
+        self.busy = busy
 
 
 class GpuDeviceLost(RuntimeError):
@@ -446,6 +477,11 @@ class _OnnxImage(torch.nn.Module):
         self.cancel_event: threading.Event | None = None
         self.status_callback = None
         self.execution_verified = False
+        self.automatic_device = False
+        self.cpu_fallback_reason: str | None = None
+        self.cpu_fallback_announced = False
+        self._cpu_fallback_busy = False
+        self.last_tile_used_gpu = False
         # Tiles that ran through PyTorch on the CPU because the route could not be checked.
         self.cpu_tiles = 0
         self.verdicts = _Verdicts(gate_cache_directory(), persist=route.persist)
@@ -511,22 +547,46 @@ class _OnnxImage(torch.nn.Module):
         # The device as well: two identical cards share an identity.
         return "|".join((self.route.identity, self.route.device, self.provider, _localsr_version()))
 
-    def _prepare(self, what: str, work, on_late=None, on_timeout=None):
+    def _prepare(
+        self,
+        what: str,
+        work,
+        on_late=None,
+        on_timeout=None,
+        *,
+        allow_cpu_fallback: bool = True,
+    ):
         """Run an export or a session build within the limit; a stop becomes a sentence."""
         try:
             return bounded_preparation(
                 f"{what} for {self._label()}",
                 ONNX_PREPARE_SECONDS,
                 work,
-                fallback="the job stops",
+                fallback=(
+                    "continues on the CPU"
+                    if self.automatic_device and allow_cpu_fallback
+                    else "the job stops"
+                ),
                 slot=ONNX_SLOT,
                 cancel_event=self.cancel_event,
                 status=self._status,
                 on_late=on_late,
             )
         except PreparationTimeout as error:
-            if on_timeout is not None and not error.busy:
-                on_timeout()
+            if not error.busy:
+                self.crash_cause = "compile-timeout"
+                if on_timeout is not None:
+                    on_timeout()
+            if self.automatic_device and allow_cpu_fallback:
+                reason = (
+                    f"{self._label()} is still preparing an earlier model"
+                    if error.busy
+                    else f"{self._label()} did not finish preparing it within five minutes"
+                )
+                raise _CpuFallback(
+                    f"{self.architecture} runs on the CPU because {reason}.",
+                    busy=error.busy,
+                ) from error
             reason = (
                 "is still preparing an earlier model"
                 if error.busy
@@ -769,7 +829,18 @@ class _OnnxImage(torch.nn.Module):
             # A cached program leaves nothing new; the whole cache then stands for it.
             _PROGRAMS[key] = self.programs = (after - before) or after
 
-    def _rejected(self) -> GpuRouteRejected:
+    def _rejected(self, *, allow_cpu_fallback: bool = True) -> GpuRouteRejected:
+        if self.automatic_device and allow_cpu_fallback:
+            label = self._label()
+            reason = {
+                None: f"{label} gives different results",
+                "preflight": f"a test run on {label} crashed",
+                "timeout": f"{label} did not finish a test run within five minutes",
+                "tile-timeout": f"{label} stopped responding during inference earlier",
+                "compile-timeout": f"{label} did not finish preparing it earlier",
+                "npu-compiler-missing": f"the compiler for {label} is not installed",
+            }.get(self.crash_cause or None, f"the engine crashed on {label} earlier")
+            return _CpuFallback(f"{self.architecture} runs on the CPU because {reason}.")
         if self.crash_cause == "npu-compiler-missing":
             return GpuRouteRejected(
                 f"{self._label()} cannot compile models because its compiler is not installed. "
@@ -826,7 +897,19 @@ class _OnnxImage(torch.nn.Module):
         # at the retained cache size.
         if len(self.sessions) >= self.session_limit:
             self.sessions.popitem(last=False)
-        graph = self._prepare("Converting the model", lambda: self._export(image))
+        export_key = self._compile_key(
+            f"export|{self.architecture}|{self.scale}|{self.output_channels}|{key}"
+        )
+        if self._gated and export_key in gpu_guard.COMPILE_TIMEOUTS:
+            self.crash_cause = "compile-timeout"
+            raise self._rejected()
+        graph = self._prepare(
+            "Converting the model",
+            lambda: self._export(image),
+            on_timeout=(
+                (lambda: gpu_guard.COMPILE_TIMEOUTS.add(export_key)) if self._gated else None
+            ),
+        )
         if len(graph) > _LARGE_GRAPH_BYTES:
             self.session_limit = 2
             while len(self.sessions) >= self.session_limit:
@@ -846,6 +929,14 @@ class _OnnxImage(torch.nn.Module):
         gc.collect()
         while state["candidates"]:
             config, pending = state["candidates"].pop(0)
+            verdict = (
+                self.verdicts.get(self._verdict_key(state["hash"], config[0]))
+                if not pending and self._gated
+                else None
+            )
+            timing = (verdict.get("gpu_ms"), verdict.get("cpu_ms")) if verdict else (None, None)
+            slower = verdict.get("slower_than_cpu") if verdict else None
+            self._check_speed(*timing, slower=slower)
             if pending:
                 self._status(
                     f"Checking that {self._label()} gives the same result as the CPU "
@@ -858,6 +949,15 @@ class _OnnxImage(torch.nn.Module):
                         "Preparing the model",
                         lambda config=config: self._create(state["graph"], config, state["hash"]),
                         self._discard_late_session,
+                        on_timeout=(
+                            (
+                                lambda graph_hash=state["hash"]: gpu_guard.COMPILE_TIMEOUTS.add(
+                                    self._compile_key(graph_hash)
+                                )
+                            )
+                            if self._gated
+                            else None
+                        ),
                     )
             except (InterruptedError, GpuRouteRejected, GpuDeviceLost):
                 raise
@@ -879,6 +979,8 @@ class _OnnxImage(torch.nn.Module):
                 first_run=True,
                 config=config,
                 pending=pending,
+                timing=timing,
+                slower=slower,
                 placement=_placement(session, self.provider),
             )
             return
@@ -912,7 +1014,19 @@ class _OnnxImage(torch.nn.Module):
 
     def forward(self, image):
         try:
+            if self.using_cpu_fallback:
+                return self._fallback_tile(image)
             return self._execute(image)
+        except _CpuFallback as fallback:
+            for state in self.sessions.values():
+                self._release_session(state)
+            self.sessions.clear()
+            self.execution_verified = False
+            self.cpu_fallback_reason = str(fallback)
+            self._cpu_fallback_busy = fallback.busy
+            # The abandoned check's stack can hold its exported graph and candidate tile.
+            fallback = fallback.with_traceback(None)
+            return self._fallback_tile(image, fallback.reference)
         except Exception as error:
             if isinstance(error, (GpuRouteRejected, GpuDeviceLost)):
                 raise
@@ -1084,6 +1198,40 @@ class _OnnxImage(torch.nn.Module):
             output = self.reference_call(self.reference_model, image)
         return output.detach().to("cpu", torch.float32).numpy()
 
+    @property
+    def using_cpu_fallback(self) -> bool:
+        return self.automatic_device and self.cpu_fallback_reason is not None
+
+    def _fallback_tile(self, image, reference: np.ndarray | None = None):
+        self._check_cancelled()
+        if image.device.type != "cpu" or image.dtype != torch.float32:
+            raise ValueError("ONNX image staging requires CPU FP32 tensors")
+        if not self.cpu_fallback_announced:
+            self.cpu_fallback_announced = True
+            self._status(self.cpu_fallback_reason)
+        if reference is None:
+            reference = self._reference(image)
+        self._check_cancelled()
+        self.cpu_tiles += 1
+        self.last_tile_used_gpu = False
+        return torch.from_numpy(np.ascontiguousarray(reference))
+
+    def _check_speed(
+        self, gpu_ms, cpu_ms, reference: np.ndarray | None = None, *, slower: bool | None = None
+    ) -> None:
+        if (
+            self.automatic_device
+            and self._gated
+            and isinstance(gpu_ms, (int, float))
+            and isinstance(cpu_ms, (int, float))
+            and (gpu_ms > cpu_ms if slower is None else slower)
+        ):
+            raise _CpuFallback(
+                f"{self.architecture} runs on the CPU because {self._label()} was slower "
+                f"({gpu_ms:.0f} ms against {cpu_ms:.0f} ms per tile).",
+                reference,
+            )
+
     def _compare(self, state: dict, sample, candidate: np.ndarray | None):
         """(PSNR, max error, CPU milliseconds) for one input, or None when the CPU's own
         result is unstable there; also returns the CPU result."""
@@ -1141,8 +1289,8 @@ class _OnnxImage(torch.nn.Module):
 
         Two inputs must both match: a fixed, detailed test pattern and the real tile. When
         the CPU's own result on either cannot be used, nothing is decided and the tile's
-        CPU result is used instead. Returns ("accepted", output), ("rejected", None) or
-        ("undecided", CPU output).
+        CPU result is used instead. Returns ("accepted", output), ("rejected", the CPU
+        reference when available) or ("undecided", CPU output).
         """
         config = state["config"][0]
         pattern = self._pattern_check(state, tuple(image.shape))
@@ -1180,6 +1328,7 @@ class _OnnxImage(torch.nn.Module):
                 "checked": ["pattern", "tile"][: len(results)],
                 "gpu_ms": None if gpu_ms is None else round(gpu_ms, 1),
                 "cpu_ms": round(cpu_ms, 1),
+                "slower_than_cpu": gpu_ms is not None and gpu_ms > cpu_ms,
                 "shape": list(image.shape),
                 "architecture": self.architecture,
                 "device": self._label(),
@@ -1198,7 +1347,10 @@ class _OnnxImage(torch.nn.Module):
             cpu_ms,
         )
         if not accepted:
-            return "rejected", None
+            return "rejected", reference if tile is not None and self.automatic_device else None
+        state["timing"] = (gpu_ms, cpu_ms)
+        state["slower"] = gpu_ms is not None and gpu_ms > cpu_ms
+        self._check_speed(gpu_ms, cpu_ms, reference)
         if gpu_ms is not None:
             self._measured_gpu_ms = gpu_ms
         state["pending"] = False
@@ -1254,7 +1406,9 @@ class _OnnxImage(torch.nn.Module):
             max_error,
         )
         self._release_session(state)
-        raise self._rejected()
+        # A late spot re-gate can discover corruption in tiles already delivered to
+        # the caller. Keep the rejection rather than publishing such an output.
+        raise self._rejected(allow_cpu_fallback=False)
 
     def _announce(self, state: dict, config: str, gpu_ms: float | None, cpu_ms: float | None):
         placement = state.get("placement") or {}
@@ -1343,7 +1497,7 @@ class _OnnxImage(torch.nn.Module):
                 if seen >= spot_after and float(image.std()) >= _DETAILED_TILE_STD:
                     self._spot_regate(state, image, output)
             if first_run:
-                self._announce(state, state["config"][0], None, None)
+                self._announce(state, state["config"][0], *state.get("timing", (None, None)))
             return "accepted", output
         finally:
             self._active_verdict_target = previous_target
@@ -1361,7 +1515,11 @@ class _OnnxImage(torch.nn.Module):
             image.shape[3] * self.scale,
         )
         try:
+            self._check_speed(*state.get("timing", (None, None)), slower=state.get("slower"))
             return self._advance(state, key, image, expected)
+        except _CpuFallback:
+            self._release_session(state)
+            raise
         except BaseException:
             # A switch to the next configuration that was interrupted (cancelled, out of
             # memory) leaves no session; drop it so the next tile starts over from the
@@ -1375,6 +1533,7 @@ class _OnnxImage(torch.nn.Module):
             raise
 
     def _advance(self, state: dict, key: tuple, image, expected):
+        reference = None
         while True:
             failure = None
             # A configuration that fails on its first tile (or during its check) is
@@ -1398,12 +1557,16 @@ class _OnnxImage(torch.nn.Module):
                     state["config"][0],
                     error,
                 )
-            if failure is not None:
-                self._reject(state, state["config"][0], failure)
-                self._open_next(state)
-                continue
-            if outcome == "rejected":
-                self._open_next(state)
+            if failure is not None or outcome == "rejected":
+                if failure is not None:
+                    self._reject(state, state["config"][0], failure)
+                elif output is not None:
+                    reference = output
+                try:
+                    self._open_next(state)
+                except _CpuFallback as fallback:
+                    fallback.reference = reference
+                    raise
                 continue
             # The session stays cached either way; an undecided tile keeps checking.
             self.sessions[key] = state
@@ -1414,6 +1577,7 @@ class _OnnxImage(torch.nn.Module):
                 # The serialized graph is needed only to open another configuration.
                 state.pop("graph", None)
                 state["candidates"] = []
+            self.last_tile_used_gpu = outcome == "accepted" and self._gated
             return torch.from_numpy(np.ascontiguousarray(output))
 
 
@@ -1530,7 +1694,27 @@ class OnnxImageDescriptor:
         self.model.cancel_event = cancel_event
 
     def set_status_callback(self, callback):
+        if callback is not self.model.status_callback:
+            self.model.cpu_fallback_announced = False
         self.model.status_callback = callback
+
+    def set_automatic_device(self, enabled: bool) -> None:
+        if enabled != self.model.automatic_device:
+            self.reset_execution_evidence()
+            self.model.cpu_fallback_announced = False
+        if self.model._cpu_fallback_busy and not busy_slot(ONNX_SLOT):
+            self.model.cpu_fallback_reason = None
+            self.model.cpu_fallback_announced = False
+            self.model._cpu_fallback_busy = False
+        self.model.automatic_device = enabled
+
+    @property
+    def using_cpu_fallback(self) -> bool:
+        return self.model.using_cpu_fallback
+
+    @property
+    def last_tile_used_gpu(self) -> bool:
+        return self.model.last_tile_used_gpu
 
     def prepare_tiles(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None):
         # An NPU compiles every input shape on its own (seconds to minutes, and a cached
@@ -1546,7 +1730,7 @@ class OnnxImageDescriptor:
 
     @property
     def execution_provider(self):
-        return self.model.provider
+        return "CPUExecutionProvider" if self.using_cpu_fallback else self.model.provider
 
     @property
     def execution_verified(self):

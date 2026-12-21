@@ -123,7 +123,7 @@ function harness(options?: {
   const waitForPlan = vi.fn(async () => undefined);
   const keepBenchmarkModelsUsed = vi.fn();
   const refresh = vi.fn(async () => undefined);
-  const showModal = vi.fn();
+  const reportError = vi.fn();
   const clearMeasurement = vi.fn();
   const makeStartInput = vi.fn(
     (
@@ -159,7 +159,7 @@ function harness(options?: {
     waitForPlan,
     keepBenchmarkModelsUsed,
     refresh,
-    showModal,
+    reportError,
     clearMeasurement,
     api: { startJobs, cancelJobsForMedia },
   });
@@ -172,7 +172,7 @@ function harness(options?: {
     waitForPlan,
     keepBenchmarkModelsUsed,
     refresh,
-    showModal,
+    reportError,
     clearMeasurement,
     makeStartInput,
     startingJobLog,
@@ -354,7 +354,7 @@ describe('sectionPreview controller', () => {
       ).toBeNull();
     });
 
-    it('stops the active preview run, suppresses failure text, and reports cancel errors to showModal', async () => {
+    it('stops the active preview run, suppresses failure text, and reports cancel errors to reportError', async () => {
       const h = harness();
       h.controller.setShown(true);
       h.controller.setRange('clip-1', { start: 0, end: 5 });
@@ -373,12 +373,10 @@ describe('sectionPreview controller', () => {
         ),
       ).toBe('');
 
-      h.cancelJobsForMedia.mockRejectedValueOnce(new Error('IPC unavailable'));
+      const err = new Error('IPC unavailable');
+      h.cancelJobsForMedia.mockRejectedValueOnce(err);
       await h.controller.stop();
-      expect(h.showModal).toHaveBeenCalledWith(
-        'Could not stop the preview',
-        'Error: IPC unavailable',
-      );
+      expect(h.reportError).toHaveBeenCalledWith('Could not stop the preview', err);
     });
 
     it('distinguishes the preview job from other busy jobs', () => {

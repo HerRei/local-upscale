@@ -3,7 +3,8 @@
   import * as api from './lib/api';
   import InlineMessage from './InlineMessage.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
-  import { modal } from './lib/modal';
+  import { formatNumber, t } from './lib/i18n';
+  import Dialog from './Dialog.svelte';
   import { privacyCopy } from './lib/privacyCopy';
   import type { UiSettings } from './lib/types';
   import ThemePicker from './ThemePicker.svelte';
@@ -33,8 +34,18 @@
       : 'linux';
   const trayName: 'menu bar' | 'system tray' | null = os === 'macos' ? 'menu bar' : 'system tray';
   const menu: 'LocalSR' | 'Help' = os === 'macos' ? 'LocalSR' : 'Help';
-  const privacy = privacyCopy(menu);
+  $: privacy = privacyCopy(menu, $t);
   $: showUpdateOptions = !storeBuild && updatesConfigured;
+  $: trayLabel =
+    os === 'macos'
+      ? $t('settings.general.menuBar.labelMac')
+      : $t('settings.general.menuBar.labelTray');
+  $: trayTip =
+    os === 'macos'
+      ? $t('setup.tray.tipMac')
+      : os === 'windows'
+        ? $t('setup.tray.tipWindows')
+        : $t('setup.tray.tipLinux');
 
   async function openPrivacyLink(): Promise<void> {
     privacyLinkError = null;
@@ -44,12 +55,6 @@
       privacyLinkError = caught;
     }
   }
-  const trayTip =
-    os === 'macos'
-      ? 'An icon in the menu bar shows what is running and how many files wait, with Pause and Resume.'
-      : os === 'windows'
-        ? 'An icon in the system tray shows what is running and how many files wait, with Pause and Resume. Windows may keep it behind the ^ arrow next to the clock.'
-        : 'An icon in the system tray shows what is running and how many files wait, with Pause and Resume. Some desktops, such as GNOME without an extension, do not show tray icons.';
   const dispatch = createEventDispatcher<{
     preview: { appearance: Appearance; colourBlind: boolean; contrast: Contrast };
     finish: {
@@ -85,196 +90,203 @@
   }
 </script>
 
-<div class="modal-backdrop" role="presentation">
-  <div
-    class="modal setup-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="setup-title"
-    tabindex="-1"
-    use:modal
-  >
-    <div class="setup-head">
-      <h2 id="setup-title">Welcome to LocalSR</h2>
-      <span class="setup-step" aria-label="Step {step} of 2">{step} of 2</span>
-    </div>
-    {#if step === 1}
-      <h3 bind:this={heading} tabindex="-1">Privacy</h3>
-      <p class="setup-intro">
-        Your photos and videos stay on this computer. Nothing is sent until you finish setup.
-      </p>
-      <section class="setup-section">
-        {#if showUpdateOptions}
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-check-updates"
-                  >Check for updates when LocalSR starts</label
-                ><HelpTip
-                  label="Check for updates when LocalSR starts"
-                  text={privacy.updateCheck.full}
-                /></span
-              >
-            </div>
-            <input
-              id="setup-check-updates"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={checkAtLaunch}
-            />
-          </div>
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-anonymous-count"
-                  >Send an anonymous count with each update check</label
-                ><HelpTip
-                  label="Send an anonymous count with each update check"
-                  text={privacy.anonymousCount.full}
-                /></span
-              >
-            </div>
-            <input
-              id="setup-anonymous-count"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={anonymousCount}
-            />
-          </div>
-        {/if}
+<Dialog dialogClass="setup-modal" titleId="setup-title">
+  <div class="setup-head">
+    <h2 id="setup-title">{$t('common.welcomeToLocalSR')}</h2>
+    <span
+      class="setup-step"
+      aria-label={$t('setup.stepAria', {
+        step: formatNumber(step, { useGrouping: false }),
+        total: formatNumber(2, { useGrouping: false }),
+      })}
+    >
+      {$t('setup.stepLabel', {
+        step: formatNumber(step, { useGrouping: false }),
+        total: formatNumber(2, { useGrouping: false }),
+      })}
+    </span>
+  </div>
+  {#if step === 1}
+    <h3 bind:this={heading} tabindex="-1">{$t('settings.section.privacy')}</h3>
+    <p class="setup-intro">{$t('setup.privacy.intro')}</p>
+    <section class="setup-section">
+      {#if showUpdateOptions}
         <div class="setting-row">
           <div class="setting-copy">
-            <span class="label-with-tip"
-              ><label class="setting-label" for="setup-crash-reports">Offer to report crashes</label
-              ><HelpTip label="Offer to report crashes" text={privacy.crashReports.full} /></span
-            >
+            <span class="label-with-tip">
+              <label class="setting-label" for="setup-check-updates">
+                {$t('settings.privacy.checkUpdates.label')}
+              </label><HelpTip
+                label={$t('settings.privacy.checkUpdates.label')}
+                text={privacy.updateCheck.full}
+              />
+            </span>
           </div>
           <input
-            id="setup-crash-reports"
+            id="setup-check-updates"
             class="switch"
             type="checkbox"
             role="switch"
-            bind:checked={crashReports}
+            bind:checked={checkAtLaunch}
           />
         </div>
-      </section>
-      <div class="setup-footer">
-        <div class="setup-note-stack">
-          <p class="setup-note">
-            You can change all of this later in Settings → {storeBuild
-              ? 'Privacy'
-              : 'Privacy & updates'}.
-            <button type="button" class="link-button" on:click={() => void openPrivacyLink()}
-              >What LocalSR sends, and why</button
-            >
-          </p>
-          {#if privacyLinkError}
-            <OpenerFeedback error={privacyLinkError} kind="link" />
-          {/if}
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="label-with-tip">
+              <label class="setting-label" for="setup-anonymous-count">
+                {$t('settings.privacy.anonymousCount.label')}
+              </label><HelpTip
+                label={$t('settings.privacy.anonymousCount.label')}
+                text={privacy.anonymousCount.full}
+              />
+            </span>
+          </div>
+          <input
+            id="setup-anonymous-count"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            bind:checked={anonymousCount}
+          />
         </div>
-        <div class="setup-buttons">
-          <button type="button" class="button primary" on:click={() => go(2)}>Continue</button>
+      {/if}
+      <div class="setting-row">
+        <div class="setting-copy">
+          <span class="label-with-tip">
+            <label class="setting-label" for="setup-crash-reports">
+              {$t('settings.privacy.crashReports.label')}
+            </label><HelpTip
+              label={$t('settings.privacy.crashReports.label')}
+              text={privacy.crashReports.full}
+            />
+          </span>
         </div>
+        <input
+          id="setup-crash-reports"
+          class="switch"
+          type="checkbox"
+          role="switch"
+          bind:checked={crashReports}
+        />
       </div>
-    {:else}
-      <h3 bind:this={heading} tabindex="-1">Look and feel</h3>
-      <span id="setup-theme-label" class="visually-hidden">Theme</span>
-      <ThemePicker
-        {appearance}
-        {colourBlind}
-        labelledBy="setup-theme-label"
-        on:choose={(event) => {
-          appearance = event.detail;
+    </section>
+    <div class="setup-footer">
+      <div class="setup-note-stack">
+        <p class="setup-note">
+          {$t('setup.privacy.note', {
+            section: storeBuild
+              ? $t('settings.section.privacy')
+              : $t('settings.section.privacyAndUpdates'),
+          })}
+          <button type="button" class="link-button" on:click={() => void openPrivacyLink()}>
+            {$t('setup.privacy.learnMore')}
+          </button>
+        </p>
+        {#if privacyLinkError}
+          <OpenerFeedback error={privacyLinkError} kind="link" />
+        {/if}
+      </div>
+      <div class="setup-buttons">
+        <button type="button" class="button primary" on:click={() => go(2)}>
+          {$t('setup.action.continue')}
+        </button>
+      </div>
+    </div>
+  {:else}
+    <h3 bind:this={heading} tabindex="-1">{$t('setup.lookAndFeel.heading')}</h3>
+    <span id="setup-theme-label" class="visually-hidden">
+      {$t('settings.appearance.theme.label')}
+    </span>
+    <ThemePicker
+      {appearance}
+      {colourBlind}
+      labelledBy="setup-theme-label"
+      on:choose={(event) => {
+        appearance = event.detail;
+        preview();
+      }}
+    />
+    <div class="setting-row setup-appearance-toggle">
+      <label class="setting-label" for="setup-colour-blind">
+        {$t('settings.appearance.colourBlind.label')}
+      </label><input
+        id="setup-colour-blind"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        bind:checked={colourBlind}
+        on:change={preview}
+      />
+    </div>
+    <div class="setting-row">
+      <div class="setting-copy">
+        <span class="label-with-tip">
+          <label class="setting-label" for="setup-contrast">
+            {$t('settings.appearance.contrast.label')}
+          </label><HelpTip
+            label={$t('settings.appearance.contrast.label')}
+            text={$t('setup.contrast.tip')}
+          />
+        </span>
+      </div>
+      <input
+        id="setup-contrast"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        checked={contrast === 'high'}
+        on:change={(event) => {
+          contrast = event.currentTarget.checked ? 'high' : 'system';
           preview();
         }}
       />
-      <div class="setting-row setup-appearance-toggle">
-        <label class="setting-label" for="setup-colour-blind">Colour-blind friendly colours</label
-        ><input
-          id="setup-colour-blind"
-          class="switch"
-          type="checkbox"
-          role="switch"
-          bind:checked={colourBlind}
-          on:change={preview}
-        />
-      </div>
-      <div class="setting-row">
-        <div class="setting-copy">
-          <span class="label-with-tip"
-            ><label class="setting-label" for="setup-contrast">High contrast</label><HelpTip
-              label="High contrast"
-              text="Stronger text, borders, and focus outlines. Turns on automatically when your computer asks for more contrast."
-            /></span
-          >
-        </div>
-        <input
-          id="setup-contrast"
-          class="switch"
-          type="checkbox"
-          role="switch"
-          checked={contrast === 'high'}
-          on:change={(event) => {
-            contrast = event.currentTarget.checked ? 'high' : 'system';
-            preview();
-          }}
-        />
-      </div>
-      <section class="setup-section">
-        {#if trayName !== null}<div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-menu-bar"
-                  >Show LocalSR in the {trayName}</label
-                ><HelpTip label={`Show LocalSR in the ${trayName}`} text={trayTip} /></span
-              >
-            </div>
-            <input
-              id="setup-menu-bar"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={menuBar}
-            />
-          </div>{/if}
-        <div class="setting-row">
+    </div>
+    <section class="setup-section">
+      {#if trayName !== null}<div class="setting-row">
           <div class="setting-copy">
-            <span class="label-with-tip"
-              ><label class="setting-label" for="setup-sound"
-                >Play a sound when a file finishes</label
-              ><HelpTip
-                label="Play a sound when a file finishes"
-                text="Plays your system notification sound when a file finishes or fails. Muted system notifications silence it too."
-              /></span
-            >
+            <span class="label-with-tip">
+              <label class="setting-label" for="setup-menu-bar">{trayLabel}</label><HelpTip
+                label={trayLabel}
+                text={trayTip}
+              />
+            </span>
           </div>
           <input
-            id="setup-sound"
+            id="setup-menu-bar"
             class="switch"
             type="checkbox"
             role="switch"
-            bind:checked={sound}
+            bind:checked={menuBar}
           />
+        </div>{/if}
+      <div class="setting-row">
+        <div class="setting-copy">
+          <span class="label-with-tip">
+            <label class="setting-label" for="setup-sound">{$t('setup.sound.label')}</label><HelpTip
+              label={$t('setup.sound.label')}
+              text={$t('setup.sound.tip')}
+            />
+          </span>
         </div>
-      </section>
-      {#if error}<div class="setup-error"><InlineMessage raw={error} /></div>{/if}
-      <div class="setup-footer">
-        <p class="setup-note">You can change all of this later in Settings.</p>
-        <div class="setup-buttons">
-          <button type="button" class="button" disabled={saving} on:click={() => go(1)}>Back</button
-          ><button type="button" class="button primary" disabled={saving} on:click={finish}
-            >{saving ? 'Saving…' : 'Done'}</button
-          >
-        </div>
+        <input id="setup-sound" class="switch" type="checkbox" role="switch" bind:checked={sound} />
       </div>
-    {/if}
-  </div>
-</div>
+    </section>
+    {#if error}<div class="setup-error"><InlineMessage raw={error} /></div>{/if}
+    <div class="setup-footer">
+      <p class="setup-note">{$t('setup.lookAndFeel.note')}</p>
+      <div class="setup-buttons">
+        <button type="button" class="button" disabled={saving} on:click={() => go(1)}>
+          {$t('setup.action.back')}
+        </button><button type="button" class="button primary" disabled={saving} on:click={finish}>
+          {saving ? $t('common.savingEllipsis') : $t('settings.footer.done')}
+        </button>
+      </div>
+    </div>
+  {/if}
+</Dialog>
 
 <style>
-  .setup-modal {
+  :global(.modal.setup-modal) {
     width: min(600px, calc(100vw - 40px));
     padding: 20px 22px;
   }

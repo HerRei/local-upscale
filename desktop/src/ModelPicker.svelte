@@ -6,6 +6,7 @@
    */
   import HelpTip from './HelpTip.svelte';
   import Icon from './Icon.svelte';
+  import { t } from './lib/i18n';
   import { tabFromKey } from './lib/keyboard';
   import type { PickerOption } from './lib/modelPicker';
 
@@ -14,10 +15,9 @@
   /** The menu's accessible name: `Model for Noise`, `Upscaler model`, `Method`. */
   export let menuName: string;
   /** Visible heading above the menu. */
-  export let label = 'Model';
+  export let label: string | undefined = undefined;
   export let showHead = true;
-  export let tip =
-    'Quick and Best mark what those presets use. Choosing a model here applies to this job, and All models opens the library with examples, speeds, and licences.';
+  export let tip: string | undefined = undefined;
   export let disabled = false;
   export let compact = false;
   export let choose: (modelId: string) => void;
@@ -26,6 +26,9 @@
   export let onAllModels: (() => void) | undefined = undefined;
 
   let menu: HTMLDivElement | undefined;
+
+  $: resolvedLabel = label ?? $t('benchmark.task.defaultModel');
+  $: resolvedTip = tip ?? $t('modelPicker.tip');
 
   function optionDisabled(option: PickerOption): boolean {
     return disabled || option.disabled || option.own || Boolean(option.soon);
@@ -37,12 +40,12 @@
       .join(' · ');
   }
 
-  function optionTitle(option: PickerOption): string | undefined {
+  $: optionTitle = (option: PickerOption): string | undefined => {
     if (option.title) return option.title;
-    if (option.soon) return 'Coming in an update.';
-    if (disabled) return 'Available when the job finishes.';
+    if (option.soon) return $t('modelPicker.comingInUpdate');
+    if (disabled) return $t('modelPicker.availableWhenFinished');
     return undefined;
-  }
+  };
 
   /** One stop for Tab: the chosen enabled model, else the first one that can be chosen. */
   $: stopId = disabled
@@ -94,7 +97,10 @@
 
 {#if showHead}
   <div class="picker-head">
-    <span class="picker-label">{label}</span><HelpTip {label} text={tip} />
+    <span class="picker-label">{resolvedLabel}</span><HelpTip
+      label={resolvedLabel}
+      text={resolvedTip}
+    />
   </div>
 {/if}
 <div
@@ -124,21 +130,23 @@
       data-autofocus={option.modelId === stopId ? '' : undefined}
       on:click={() => select(option)}
     >
-      <span class="picker-dot" aria-hidden="true"
-        >{#if isChosen}<Icon name="check" size={12} />{/if}</span
-      >
+      <span class="picker-dot" aria-hidden="true">
+        {#if isChosen}<Icon name="check" size={12} />{/if}
+      </span>
       <span class="picker-body">
         <span class="picker-line">
-          <span class="picker-name"
-            >{option.name}{#if option.suffix}{' '}<span class="picker-suffix"
-                >{option.suffix.trimStart()}</span
-              >{:else if option.soon && !option.name.endsWith(' · soon')}{' '}<span
-                class="picker-suffix">{'· soon'}</span
-              >{/if}</span
-          >
-          {#each option.presets as preset (preset)}<span class="pill {preset}"
-              >{preset === 'quick' ? 'Quick' : 'Best'}</span
-            >{/each}
+          <span class="picker-name">
+            {option.name}{#if option.suffix}{' '}<span class="picker-suffix">
+                {option.suffix.trimStart()}
+              </span>{:else if option.soon && !option.name.endsWith(` ${$t('modelPicker.suffixSoon')}`)}{' '}<span
+                class="picker-suffix"
+              >
+                {$t('modelPicker.suffixSoon')}
+              </span>{/if}
+          </span>
+          {#each option.presets as preset (preset)}<span class="pill {preset}">
+              {preset === 'quick' ? $t('benchmark.role.quick') : $t('benchmark.role.best')}
+            </span>{/each}
         </span>
         {#if sub}<span class="picker-sub">{sub}</span>{/if}
       </span>
@@ -151,9 +159,11 @@
       type="button"
       class="link-button"
       {disabled}
-      title={disabled ? 'Finish or cancel the run to change settings.' : undefined}
-      on:click={onAllModels}>{allModelsLabel}</button
+      title={disabled ? $t('shell.enhance.lockedTitle') : undefined}
+      on:click={onAllModels}
     >
+      {allModelsLabel}
+    </button>
   </div>
 {/if}
 
@@ -191,6 +201,10 @@
   }
   .picker-option.chosen {
     background: var(--row-selected);
+  }
+  /* On the selected row the muted preset pills need the full text colour to stay readable. */
+  .picker-option.chosen .pill {
+    color: var(--text);
   }
   .picker-option:hover:not(:disabled) {
     background: var(--hover);

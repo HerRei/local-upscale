@@ -1,0 +1,212 @@
+{
+  "capability": [
+    8,
+    9
+  ],
+  "weight_minutes": 35,
+  "peak_tflops": {
+    "fp32": 30.3,
+    "tf32": 60,
+    "fp16": 121,
+    "bf16": 121,
+    "fp8": 242
+  },
+  "peak_dram_gb_s": 300,
+  "cases": [
+    {
+      "name": "frame-transfer",
+      "engine": "copy",
+      "shape": [1920, 1080, 16],
+      "estimate_seconds": 65,
+      "profile_seconds": 8,
+      "warmup": 2,
+      "repeats": 40,
+      "baseline": {"pin": false, "streams": 1},
+      "variants": {
+        "pinned-2": {"pin": true, "streams": 2}
+      }
+    },
+    {
+      "name": "rife",
+      "engine": "rife",
+      "model": "rife_4_26",
+      "shape": [640, 384, 5],
+      "estimate_seconds": 90,
+      "profile_seconds": 8,
+      "warmup": 2,
+      "repeats": 20,
+      "baseline": {"precision": "fp16"},
+      "variants": {
+        "precision-fp32": {"precision": "fp32"}
+      },
+      "min_psnr": 45,
+      "max_error": 0.06274509803921569
+    },
+    {
+      "name": "faces-aligned",
+      "engine": "faces",
+      "model": "localsr_faces_x1",
+      "shape": [512, 512, 4],
+      "estimate_seconds": 60,
+      "profile_seconds": 7,
+      "warmup": 2,
+      "repeats": 18,
+      "baseline": {"batch": 4},
+      "variants": {
+        "batch-2": {"batch": 2}
+      },
+      "min_psnr": 45,
+      "max_error": 0.06274509803921569
+    },
+    {
+      "name": "restoration-denoise",
+      "engine": "restoration",
+      "model": "nafnet_sidd_width64",
+      "shape": [320, 192, 1],
+      "estimate_seconds": 65,
+      "profile_seconds": 8,
+      "warmup": 2,
+      "repeats": 16,
+      "baseline": {"tile": 128},
+      "variants": {
+        "tile-192": {"tile": 192}
+      },
+      "min_psnr": 45,
+      "max_error": 0.06274509803921569
+    },
+    {
+      "name": "restoration-deblur",
+      "engine": "restoration",
+      "model": "nafnet_gopro_deblur",
+      "shape": [320, 192, 1],
+      "estimate_seconds": 65,
+      "profile_seconds": 8,
+      "warmup": 2,
+      "repeats": 16,
+      "baseline": {"tile": 128},
+      "variants": {
+        "tile-192": {"tile": 192}
+      },
+      "min_psnr": 45,
+      "max_error": 0.06274509803921569
+    },
+    {
+      "name": "restoration-jpeg",
+      "engine": "restoration",
+      "model": "fbcnn_color",
+      "shape": [320, 192, 1],
+      "estimate_seconds": 65,
+      "profile_seconds": 8,
+      "warmup": 2,
+      "repeats": 16,
+      "baseline": {"tile": 128},
+      "variants": {
+        "tile-192": {"tile": 192}
+      },
+      "min_psnr": 45,
+      "max_error": 0.06274509803921569
+    },
+    {
+      "name": "photo-hat",
+      "engine": "photo",
+      "model": "hat_s_x4",
+      "shape": [224, 192, 1],
+      "estimate_seconds": 70,
+      "profile_seconds": 8,
+      "warmup": 2,
+      "repeats": 16,
+      "baseline": {"tile": 128},
+      "variants": {
+        "tile-192": {"tile": 192},
+        "tile-256": {"tile": 256}
+      },
+      "min_psnr": 45,
+      "max_error": 0.06274509803921569
+    },
+    {
+      "name": "frame-by-frame",
+      "engine": "video-io",
+      "model": "span_photo_x4",
+      "shape": [256, 144, 24],
+      "estimate_seconds": 75,
+      "profile_seconds": 9,
+      "warmup": 2,
+      "repeats": 10,
+      "baseline": {"tile": 128, "queue_tiles": false},
+      "variants": {
+        "tile-192": {"tile": 192, "queue_tiles": false},
+        "queue-tiles": {"tile": 128, "queue_tiles": true},
+        "tile-192-and-queue": {"tile": 192, "queue_tiles": true}
+      },
+      "min_psnr": 32,
+      "max_error": 0.25098039215686274
+    },
+    {
+      "name": "photo-onnx",
+      "engine": "ort",
+      "model": "span_photo_x4",
+      "shape": [192, 128, 1],
+      "estimate_seconds": 75,
+      "profile_seconds": 9,
+      "warmup": 2,
+      "repeats": 20,
+      "baseline": {"provider": "torch"},
+      "variants": {
+        "provider-cuda": {"provider": "cuda"},
+        "provider-cuda-binding": {"provider": "cuda-binding"}
+      },
+      "min_psnr": 45,
+      "max_error": 0.06274509803921569
+    },
+    {
+      "name": "flashvsr-tiny",
+      "engine": "flashvsr",
+      "model": "flashvsr_v11",
+      "shape": [160, 96, 5],
+      "estimate_seconds": 130,
+      "profile_seconds": 16,
+      "warmup": 2,
+      "repeats": 6,
+      "baseline": {"sparse": "gather"},
+      "variants": {
+        "sparse-flex": {"sparse": "flex"},
+        "lq-batched": {"flash_tuning": "lq_batched"},
+        "flex-and-lq-batched": {"sparse": "flex", "flash_tuning": "lq_batched"}
+      },
+      "min_psnr": 38,
+      "max_error": 0.09411764705882353
+    },
+    {
+      "name": "kandinsky-imagesr",
+      "engine": "imagesr",
+      "model": "kandinsky_imagesr_2_q8",
+      "shape": [320, 192, 1],
+      "estimate_seconds": 140,
+      "profile_seconds": 17,
+      "warmup": 2,
+      "repeats": 6,
+      "baseline": {},
+      "variants": {
+        "stream-q8-4096": {"memory_mib": 4096}
+      },
+      "min_psnr": 38,
+      "max_error": 0.09411764705882353
+    },
+    {
+      "name": "seedvr2-fp8-storage",
+      "engine": "seedvr2",
+      "model": "seedvr2_3b_fp8",
+      "shape": [160, 96, 9],
+      "estimate_seconds": 130,
+      "profile_seconds": 16,
+      "warmup": 2,
+      "repeats": 6,
+      "baseline": {"resident": false},
+      "variants": {
+        "resident-true": {"resident": true}
+      },
+      "min_psnr": 38,
+      "max_error": 0.09411764705882353
+    }
+  ]
+}

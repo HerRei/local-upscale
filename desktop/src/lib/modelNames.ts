@@ -1,4 +1,5 @@
 import { editAddonName, editFamilyLabel, editVariantName } from './editing';
+import { translate, type Translator } from './i18n';
 import { displayName } from './plan';
 import type { AppSnapshot, CatalogModel, CatalogVideoModel, EditModel } from './types';
 import { videoModelShortName } from './videoEngines';
@@ -7,6 +8,7 @@ export function modelDisplayName(
   snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>,
   modelId: string,
   withVariant = false,
+  tr: Translator = translate,
 ): string {
   const image = [...snapshot.catalog.models, ...(snapshot.catalog.step_downloads ?? [])].find(
     (item) => item.model_id === modelId,
@@ -27,7 +29,7 @@ export function modelDisplayName(
   const edit = snapshot.edit.models.find((item) => item.model_id === modelId);
   if (edit) {
     const family = editFamilyLabel(edit.family);
-    return withVariant ? `${family} · ${editVariantName(edit)}` : family;
+    return withVariant ? `${family} · ${editVariantName(edit, tr)}` : family;
   }
 
   const addon = snapshot.edit.addons?.find((item) => item.model_id === modelId);
@@ -37,7 +39,7 @@ export function modelDisplayName(
   const stepModel = snapshot.edit.step_models?.find((item) => item.model_id === modelId);
   if (stepModel) return stepModel.name;
 
-  return 'a model';
+  return tr('modelNames.fallback');
 }
 
 export function modelDownloadSize(

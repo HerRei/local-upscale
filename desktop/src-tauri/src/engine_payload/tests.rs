@@ -140,16 +140,59 @@ fn mutated_engine_parts_are_checked_as_they_are_extracted() {
 #[test]
 fn installs_multiple_verified_parts_and_replaces_previous_engine() {
     let root = tempfile::tempdir().unwrap();
-    let manifest = payload(root.path(), false, false);
     let destination = root.path().join("engine");
-    fs::create_dir(&destination).unwrap();
-    fs::write(destination.join("old.exe"), b"old").unwrap();
+    let previous = payload_files(
+        root.path(),
+        &[("localsr-worker.exe", b"old worker"), ("old.exe", b"old")],
+    );
+    install(&previous, root.path(), &destination).unwrap();
+    let manifest = payload(root.path(), false, false);
     install(&manifest, root.path(), &destination).unwrap();
     assert_eq!(
         fs::read(destination.join("localsr-worker.exe")).unwrap(),
         b"exe"
     );
     assert!(!destination.join("old.exe").exists());
+    assert!(engine_leftovers(root.path()).is_empty());
+}
+
+#[test]
+fn data_loss_cuda_install_keeps_a_foreign_engine_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = payload(root.path(), false, false);
+    let destination = root.path().join("engine");
+    let already_kept = root.path().join("engine.kept-existing");
+    fs::create_dir(&already_kept).unwrap();
+    fs::write(already_kept.join("NOTES.txt"), b"earlier notes").unwrap();
+    fs::create_dir_all(destination.join("src")).unwrap();
+    fs::write(destination.join("NOTES.txt"), b"my notes").unwrap();
+    fs::write(destination.join("src/main.cpp"), b"my code").unwrap();
+
+    install(&manifest, root.path(), &destination).unwrap();
+    assert_eq!(
+        fs::read(destination.join("localsr-worker.exe")).unwrap(),
+        b"exe"
+    );
+    let kept = fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path != &already_kept && path.join("NOTES.txt").is_file())
+        .expect("the user's engine folder contents must survive installation");
+    assert!(kept
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("engine.kept-"));
+    assert_eq!(fs::read(kept.join("NOTES.txt")).unwrap(), b"my notes");
+    assert_eq!(fs::read(kept.join("src/main.cpp")).unwrap(), b"my code");
+    // A later start and another manual install must leave both kept folders intact.
+    recover_install(&destination).unwrap();
+    install(&manifest, root.path(), &destination).unwrap();
+    assert_eq!(fs::read(kept.join("NOTES.txt")).unwrap(), b"my notes");
+    assert_eq!(
+        fs::read(already_kept.join("NOTES.txt")).unwrap(),
+        b"earlier notes"
+    );
 }
 
 /// Two names one volume holds as one file (the composed and decomposed forms of an accent,
@@ -250,6 +293,7 @@ fn the_engine_install_survives_a_failure_or_a_crash_at_every_step() {
             "{steps:?}"
         );
         let installed_at = steps.iter().position(|s| *s == "install-rename").unwrap();
+        let _skip_sync = fault::skip_os_sync();
         for (index, step) in steps.iter().enumerate() {
             for mode in [Mode::Fail, Mode::Crash] {
                 let why = format!("{step} #{index} {mode:?} had_engine={had_engine}");
@@ -319,7 +363,15 @@ fn a_half_removed_backup_is_never_restored_over_a_whole_one() {
         let destination = root.path().join("engine");
         recover_install(&destination).unwrap();
         assert_eq!(engine_content(&destination), Some(b"old".to_vec()));
-        assert_eq!(engine_leftovers(root.path()), Vec::<String>::new());
+        // A worker-less previous folder could be a user's folder moved by an older
+        // installer. Recovery cannot prove that it was a half-removed engine.
+        let leftovers = engine_leftovers(root.path());
+        assert_eq!(leftovers.len(), 1);
+        assert!(leftovers[0].starts_with("engine.kept-"));
+        assert_eq!(
+            fs::read(root.path().join(&leftovers[0]).join("data.bin")).unwrap(),
+            b"x"
+        );
     }
 }
 
@@ -337,16 +389,27 @@ fn recovery_removes_only_what_an_installation_leaves() {
     engine_folder(&parent.join("engine.previous-backup"), Some(b"mine"), &[]);
     fs::write(parent.join("engine.installing-notes.txt"), b"mine").unwrap();
     fs::write(parent.join("engine.previous-7.zip"), b"mine").unwrap();
-    // Left by installations: a plain file, a link to a folder elsewhere, a folder.
+    // An old installer could have moved aside a foreign file as its previous engine.
     fs::write(parent.join("engine.previous-7"), b"stale").unwrap();
+    // Installing/deleting are reserved intermediate names, including a stale link itself.
     let outside = parent.join("outside");
     engine_folder(&outside, Some(b"outside"), &[]);
     std::os::unix::fs::symlink(&outside, parent.join("engine.installing-9")).unwrap();
     engine_folder(&parent.join("engine.installing-10"), None, &["half"]);
     engine_folder(&parent.join("engine.deleting-11"), None, &["half"]);
     recover_install(&destination).unwrap();
+    let leftovers = engine_leftovers(parent);
+    let kept = leftovers
+        .iter()
+        .find(|name| name.starts_with("engine.kept-"))
+        .unwrap();
+    assert_eq!(fs::read(parent.join(kept)).unwrap(), b"stale");
     assert_eq!(
-        engine_leftovers(parent),
+        leftovers
+            .iter()
+            .filter(|name| *name != kept)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         [
             "engine.installing-notes.txt",
             "engine.previous-7.zip",
@@ -426,7 +489,8 @@ fn installs_the_engine_package_of_every_edition() {
         ("CPU", true),
         ("MPS", true),
         ("DIRECTML", true),
-        ("XPU", false),
+        ("XPU", true),
+        ("UNKNOWN", false),
     ] {
         let root = tempfile::tempdir().unwrap();
         let manifest = payload(root.path(), false, false);
@@ -605,7 +669,7 @@ fn a_manifest_that_breaks_one_rule_is_refused_before_anything_is_touched() {
         ("schema_version", 3.into(), true),
         ("schema_version", 0.into(), true),
         ("format", "zip".into(), true),
-        ("backend", "XPU".into(), true),
+        ("backend", "UNKNOWN".into(), true),
         ("backend", "cuda".into(), true),
         ("parts", serde_json::json!([]), true),
         ("parts", many(65).into(), true),

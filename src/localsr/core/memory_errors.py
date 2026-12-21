@@ -12,7 +12,9 @@ import re
 # What PyTorch's MPS, CUDA (also ROCm), HIP and XPU allocators raise when they are full.
 _DEVICE_OUT_OF_MEMORY = re.compile(
     r"(?:MPS backend|CUDA|HIP|XPU) out of memory|PYTORCH_MPS_HIGH_WATERMARK_RATIO"
-    r"|PYTORCH_CUDA_ALLOC_CONF",
+    r"|PYTORCH_CUDA_ALLOC_CONF|\[(?:metal::)?malloc\] unable to allocate"
+    r"|\[metal\] command buffer execution failed"
+    r"(?!.*(?:impacting\s*interactivity|timeout|timed\s*out|not\s*permitted|revoked|blacklisted))",
     re.IGNORECASE,
 )
 # What PyTorch's CPU allocator raises when the system has no memory left for a tensor.

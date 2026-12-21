@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     error::{AppError, AppResult},
@@ -39,10 +39,10 @@ impl SequenceProxyBook {
     pub fn status_for(&self, media_id: &str) -> Option<SequenceProxyStatus> {
         let entry = self.by_media.get(media_id)?;
         if entry.status.state == "ready"
-            && entry
-                .output_path
-                .as_ref()
-                .is_some_and(|path| !path.is_file())
+            && entry.output_path.as_ref().is_some_and(|path| {
+                !fs::symlink_metadata(path)
+                    .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+            })
         {
             return None;
         }
@@ -108,15 +108,93 @@ fn cancel_job_id(request_id: u64) -> String {
     format!("sequence_proxy:{request_id}")
 }
 
-fn proxy_output_path(root: &Path, media_id: &str, media_path: &str) -> PathBuf {
+fn proxy_output_path(
+    root: &Path,
+    media_id: &str,
+    media_path: &str,
+    sequence_fps: Option<f64>,
+) -> PathBuf {
     let mut hash = Sha256::new();
-    hash.update(format!("sequence-proxy-v1:{media_id}:{media_path}"));
+    // v2 also invalidates pre-fix copies whose recorded timing or orientation was lost.
+    hash.update(format!(
+        "sequence-proxy-v2:{sequence_fps:?}:{media_id}:{media_path}"
+    ));
     let hex: String = hash
         .finalize()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
     root.join(format!("{hex}.mp4"))
+}
+
+fn ensure_real_directory(root: &Path) -> AppResult<PathBuf> {
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(AppError::Validation(format!(
+                "Unsafe sequence proxy cache folder: {}",
+                root.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(root)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(fs::canonicalize(root)?)
+}
+
+/// Authorizes the dedicated generated sequence-proxy cache folder nonrecursively so
+/// WebView asset URLs (used on Windows) can read generated MP4 and WebM proxies without
+/// exposing subdirectories or unrelated user files.
+pub(crate) fn authorize_cache_directory(
+    scope: &tauri::scope::fs::Scope,
+    root: &Path,
+) -> AppResult<()> {
+    let _ = ensure_real_directory(root)?;
+    scope.allow_directory(root, false).map_err(|error| {
+        AppError::Config(format!(
+            "could not authorize the sequence proxy cache: {error}"
+        ))
+    })
+}
+
+fn simplify_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                if !stripped.starts_with(r"UNC\") {
+                    return PathBuf::from(stripped);
+                }
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+pub(crate) fn verified_proxy_path(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let root_meta = fs::symlink_metadata(root).ok()?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return None;
+    }
+    let canonical_root = fs::canonicalize(root).ok()?;
+    let file_meta = fs::symlink_metadata(candidate).ok()?;
+    if file_meta.file_type().is_symlink() || !file_meta.is_file() || file_meta.len() == 0 {
+        return None;
+    }
+    if !candidate
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("webm"))
+    {
+        return None;
+    }
+    let canonical_file = fs::canonicalize(candidate).ok()?;
+    if canonical_file.parent() != Some(canonical_root.as_path()) {
+        return None;
+    }
+    Some(simplify_path(&canonical_file))
 }
 
 fn playback_url_for(state: &AppState, output_path: &Path) -> String {
@@ -136,7 +214,7 @@ fn playback_url_for(state: &AppState, output_path: &Path) -> String {
         }
     }
     let _ = state;
-    output_path.to_string_lossy().into_owned()
+    simplify_path(output_path).to_string_lossy().into_owned()
 }
 
 pub(crate) fn make_sequence_proxy_checked(
@@ -171,22 +249,35 @@ pub(crate) fn make_sequence_proxy_checked(
         ));
     }
 
-    let output_path = proxy_output_path(&state.paths.sequence_proxies_root, media_id, &media.path);
+    let output_path = proxy_output_path(
+        &state.paths.sequence_proxies_root,
+        media_id,
+        &media.path,
+        media.sequence_fps,
+    );
     {
         let mut book = lock(&state.sequence_proxies)?;
+        let cached = [&output_path, &output_path.with_extension("webm")]
+            .into_iter()
+            .find_map(|path| verified_proxy_path(&state.paths.sequence_proxies_root, path));
         if let Some(existing) = book.by_media.get(media_id) {
-            if existing.status.state == "making" {
+            if existing.status.state == "making"
+                && existing.output_path.as_ref() == Some(&output_path)
+            {
                 return Ok(existing.status.clone());
             }
-            if existing.status.state == "ready" && output_path.is_file() {
+            if existing.status.state == "ready"
+                && cached.is_some()
+                && cached == existing.output_path
+            {
                 return Ok(existing.status.clone());
             }
         }
-        if output_path.is_file() && output_path.metadata().is_ok_and(|m| m.len() > 0) {
+        if let Some(verified) = cached {
             let status = SequenceProxyStatus {
                 state: "ready".into(),
                 progress: 100.0,
-                url: Some(playback_url_for(state, &output_path)),
+                url: Some(playback_url_for(state, &verified)),
                 message: None,
             };
             book.by_media.insert(
@@ -194,7 +285,7 @@ pub(crate) fn make_sequence_proxy_checked(
                 ProxyEntry {
                     request_id: None,
                     media_path: media.path.clone(),
-                    output_path: Some(output_path),
+                    output_path: Some(verified),
                     status: status.clone(),
                 },
             );
@@ -202,7 +293,7 @@ pub(crate) fn make_sequence_proxy_checked(
         }
     }
 
-    fs::create_dir_all(&state.paths.sequence_proxies_root)?;
+    let _ = ensure_real_directory(&state.paths.sequence_proxies_root)?;
     let external_ffmpeg = {
         let path = lock(&state.settings)?.external_ffmpeg_path.clone();
         (!path.trim().is_empty()).then_some(path)
@@ -271,8 +362,9 @@ pub(crate) fn cancel_sequence_proxy_checked(state: &AppState, media_id: &str) ->
         let Some(entry) = book.by_media.get_mut(media_id) else {
             return Ok(());
         };
+        let request_id = entry.request_id.take();
         let active = if entry.status.state == "making" {
-            entry.request_id.take()
+            request_id
         } else {
             None
         };
@@ -296,13 +388,18 @@ pub(crate) fn cancel_sequence_proxy_checked(state: &AppState, media_id: &str) ->
     Ok(())
 }
 
-/// Start building a low-resolution MP4 playback copy for an image sequence (C16).
+/// Start building a low-resolution playback copy for an image sequence (C16).
 #[tauri::command]
 pub fn make_sequence_proxy(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     media_id: String,
 ) -> AppResult<SequenceProxyStatus> {
+    let _scheduler = lock(&state.scheduler)?;
+    authorize_cache_directory(
+        &app.asset_protocol_scope(),
+        &state.paths.sequence_proxies_root,
+    )?;
     let status = make_sequence_proxy_checked(&state, &media_id)?;
     emit_state_changed(&app);
     Ok(status)
@@ -315,6 +412,7 @@ pub fn cancel_sequence_proxy(
     app: AppHandle,
     media_id: String,
 ) -> AppResult<()> {
+    let _scheduler = lock(&state.scheduler)?;
     cancel_sequence_proxy_checked(&state, &media_id)?;
     emit_state_changed(&app);
     Ok(())
@@ -359,10 +457,7 @@ pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppR
             let pct = if raw <= 1.0 { raw * 100.0 } else { raw }.clamp(0.0, 100.0);
             let mut book = lock(&state.sequence_proxies)?;
             if let Some(entry) = book.by_media.get_mut(&media_id) {
-                if request_id.is_some()
-                    && entry.request_id.is_some()
-                    && entry.request_id != request_id
-                {
+                if entry.request_id != request_id {
                     return Ok(());
                 }
                 entry.status = SequenceProxyStatus {
@@ -393,41 +488,49 @@ pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppR
                 .get("output_path")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("");
-            let output_path = PathBuf::from(output_str);
-            let url = if output_str.is_empty() {
-                None
-            } else {
-                Some(playback_url_for(state, &output_path))
+            let verified = (!output_str.is_empty())
+                .then(|| PathBuf::from(output_str))
+                .and_then(|path| verified_proxy_path(&state.paths.sequence_proxies_root, &path));
+            let (next_output_path, next_status) = match verified {
+                Some(verified_path) => {
+                    let url = Some(playback_url_for(state, &verified_path));
+                    (
+                        Some(verified_path),
+                        SequenceProxyStatus {
+                            state: "ready".into(),
+                            progress: 100.0,
+                            url,
+                            message: None,
+                        },
+                    )
+                }
+                None => (
+                    None,
+                    SequenceProxyStatus {
+                        state: "failed".into(),
+                        progress: 0.0,
+                        url: None,
+                        message: Some("Could not make a playback copy.".into()),
+                    },
+                ),
             };
             let mut book = lock(&state.sequence_proxies)?;
             if let Some(entry) = book.by_media.get_mut(&media_id) {
-                if request_id.is_some()
-                    && entry.request_id.is_some()
-                    && entry.request_id != request_id
-                {
+                if entry.request_id != request_id {
                     return Ok(());
                 }
-                entry.request_id = None;
-                entry.output_path = (!output_str.is_empty()).then_some(output_path);
-                entry.status = SequenceProxyStatus {
-                    state: "ready".into(),
-                    progress: 100.0,
-                    url,
-                    message: None,
-                };
+                // Retain the completed request's identity until invalidation so a
+                // late result from a previous rate cannot replace this ready copy.
+                entry.output_path = next_output_path;
+                entry.status = next_status;
             } else {
                 book.by_media.insert(
                     media_id,
                     ProxyEntry {
                         request_id: None,
                         media_path: media_path.to_owned(),
-                        output_path: (!output_str.is_empty()).then_some(output_path),
-                        status: SequenceProxyStatus {
-                            state: "ready".into(),
-                            progress: 100.0,
-                            url,
-                            message: None,
-                        },
+                        output_path: next_output_path,
+                        status: next_status,
                     },
                 );
             }
@@ -444,10 +547,7 @@ pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppR
                 .to_owned();
             let mut book = lock(&state.sequence_proxies)?;
             if let Some(entry) = book.by_media.get_mut(&media_id) {
-                if request_id.is_some()
-                    && entry.request_id.is_some()
-                    && entry.request_id != request_id
-                {
+                if entry.request_id != request_id {
                     return Ok(());
                 }
                 entry.request_id = None;

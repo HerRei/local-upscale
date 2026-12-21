@@ -2,6 +2,7 @@ import { available } from './comingSoon';
 import { customModels } from './customModels';
 import { fitsFix } from './fixStages';
 import { formatBytes } from './format';
+import { formatNumber, translate, type Translator } from './i18n';
 import { displayName, fitFor, servesStep, type Fit, type PlanStage } from './plan';
 import { PHASES, STEPS, type FixStageKind, type StepDefinition } from './steps';
 import type {
@@ -17,7 +18,7 @@ import type {
 export interface RowChoice {
   /** The parameter it writes and the radiogroup's accessible name. */
   param: 'strength' | 'smoothing';
-  name: 'Strength' | 'Smoothing';
+  name: string;
   options: readonly { value: number | string; label: string; title: string }[];
   /** The value of an entry that does not name the parameter. */
   fallback: number | string;
@@ -30,7 +31,7 @@ export interface RowChoice {
  */
 export interface RowAmount {
   param: string;
-  name: 'Strength';
+  name: string;
   min: number;
   max: number;
   step: number;
@@ -82,10 +83,32 @@ export function withStrength<T extends { params?: Record<string, unknown> }>(
   return (Object.keys(next).length > 0 ? { ...rest, params: next } : rest) as T;
 }
 
+export function strengthStops(
+  tr: Translator = translate,
+): readonly { value: number; label: string; title: string }[] {
+  return [
+    {
+      value: 0.4,
+      label: tr('modelCatalog.variant.light'),
+      title: tr('enhance.fix.strength.stopLightTitle'),
+    },
+    {
+      value: 0.7,
+      label: tr('modelCatalog.variant.medium'),
+      title: tr('enhance.fix.strength.stopMediumTitle'),
+    },
+    {
+      value: 1,
+      label: tr('enhance.fix.full'),
+      title: tr('enhance.fix.strength.stopFullTitle'),
+    },
+  ];
+}
+
 /** `Light`, `Medium`, `Full`; `55%` for an amount more than 0.005 from every stop. */
-export function strengthLabel(value: number): string {
-  const stop = STRENGTH_STOPS.find((entry) => Math.abs(entry.value - value) <= 0.005);
-  return stop ? stop.label : `${Math.round(value * 100)}%`;
+export function strengthLabel(value: number, tr: Translator = translate): string {
+  const stop = strengthStops(tr).find((entry) => Math.abs(entry.value - value) <= 0.005);
+  return stop ? stop.label : `${formatNumber(Math.round(value * 100), { useGrouping: false })}%`;
 }
 
 export const BLUR_AMOUNT_PARAM = 'amount';
@@ -246,10 +269,10 @@ export function lowLightPercent(strength: number): string {
 }
 
 /** `Low light`, or `Low light (80%)` when the strength is more than 0.005 from 0.5. */
-export function lowLightName(strength: number): string {
+export function lowLightName(strength: number, tr: Translator = translate): string {
   return Math.abs(strength - LOWLIGHT_DEFAULT) > 0.005
-    ? `Low light (${lowLightPercent(strength)})`
-    : 'Low light';
+    ? tr('enhance.fix.lowlight.nameWithPercent', { percent: lowLightPercent(strength) })
+    : tr('modelCatalog.step.lowlight');
 }
 
 /** Device ids whose runs put HVI-CIDNet on the CPU (`model_device` in lowlight.py). */
@@ -401,38 +424,50 @@ export function shownFit(
 export function lowLightNeed(
   model: CatalogModel | undefined,
   device: DeviceInfo | undefined,
+  tr: Translator = translate,
 ): { where: string; need: string } {
-  if (device?.type === 'mps')
-    return { where: 'this Mac', need: `${LOWLIGHT_MAC_MEMORY} of memory` };
+  if (device?.type === 'mps') {
+    return {
+      where: tr('modelLibrary.dereflect.whereMac'),
+      need: tr('enhance.fix.lowlight.needMac', { memory: LOWLIGHT_MAC_MEMORY }),
+    };
+  }
   if (device?.type === 'cpu') {
     return {
-      where: 'this device',
-      need: `about ${Math.round(LOWLIGHT_CPU_MEMORY / 1e9)} GB of memory`,
+      where: tr('modelLibrary.device.thisDevice'),
+      need: tr('enhance.fix.lowlight.needAboutCpu', {
+        gb: formatNumber(Math.round(LOWLIGHT_CPU_MEMORY / 1e9), { useGrouping: false }),
+      }),
     };
   }
   if (isDiscreteCudaOrRocm(device)) {
     return {
-      where: 'this device',
-      need: '6 GB of graphics memory',
+      where: tr('modelLibrary.device.thisDevice'),
+      need: tr('enhance.fix.lowlight.needDiscreteGpu'),
     };
   }
   return {
-    where: 'this device',
+    where: tr('modelLibrary.device.thisDevice'),
     need: model?.vram_estimate_mb
-      ? `about ${formatBytes(model.vram_estimate_mb * 1024 * 1024)} of graphics memory`
-      : 'more graphics memory',
+      ? tr('enhance.fix.lowlight.needAboutGpu', {
+          size: formatBytes(model.vram_estimate_mb * 1024 * 1024),
+        })
+      : tr('enhance.fix.lowlight.needMoreGpu'),
   };
 }
 
 /** Refusal wording with next action when Low light cannot run on `device` (SPEC §10). */
-export function lowLightBlockedReason(device: DeviceInfo | undefined): string {
+export function lowLightBlockedReason(
+  device: DeviceInfo | undefined,
+  tr: Translator = translate,
+): string {
   if (device?.type === 'mps') {
-    return `Low light needs ${LOWLIGHT_MAC_MEMORY} of memory on this Mac. Continue without Low light.`;
+    return tr('enhance.fix.lowlight.blockedMac', { memory: LOWLIGHT_MAC_MEMORY });
   }
   if (device?.type === 'cpu') {
-    return 'Low light needs more RAM. Continue without Low light.';
+    return tr('enhance.fix.lowlight.blockedCpu');
   }
-  return 'Low light needs more GPU memory. Continue without Low light.';
+  return tr('enhance.fix.lowlight.blockedGpu');
 }
 
 /** Whether at least one available catalog model for `fix` fits `device` (never `too_heavy`). */
@@ -448,17 +483,24 @@ export function fixRowFits(
 }
 
 /** Refusal copy with next action when no model for `fix` fits `device` (SPEC §11). */
-export function fixRowBlockedReason(fix: FixStageKind, device: DeviceInfo | undefined): string {
-  const memoryKind = device?.type === 'cpu' || device?.type === 'mps' ? 'memory' : 'GPU memory';
+export function fixRowBlockedReason(
+  fix: FixStageKind,
+  device: DeviceInfo | undefined,
+  tr: Translator = translate,
+): string {
+  const memoryKind =
+    device?.type === 'cpu' || device?.type === 'mps'
+      ? tr('enhance.fix.memoryKindSystem')
+      : tr('enhance.fix.memoryKindGpu');
   switch (fix) {
     case 'jpeg':
-      return `Fix JPEG needs more ${memoryKind}. Continue without Fix JPEG.`;
+      return tr('enhance.fix.blocked.jpeg', { memoryKind });
     case 'noise':
-      return `Fix noise needs more ${memoryKind}. Continue without Fix noise.`;
+      return tr('enhance.fix.blocked.noise', { memoryKind });
     case 'blur':
-      return `Fix blur needs more ${memoryKind}. Continue without Fix blur.`;
+      return tr('enhance.fix.blocked.blur', { memoryKind });
     case 'colour':
-      return `Colour needs more ${memoryKind}. Continue without Colour.`;
+      return tr('enhance.fix.blocked.colour', { memoryKind });
   }
 }
 export type Smoothing = 'light' | 'medium' | 'strong';
@@ -491,14 +533,46 @@ export function smoothingOf(entry: { params?: Record<string, unknown> } | undefi
   return value === 'light' || value === 'strong' ? value : 'medium';
 }
 
-export function smoothingStop(smoothing: Smoothing): (typeof SMOOTHING_STOPS)[number] {
-  return SMOOTHING_STOPS.find((stop) => stop.value === smoothing) ?? SMOOTHING_STOPS[1];
+export function smoothingStops(
+  tr: Translator = translate,
+): readonly { value: Smoothing; label: string; title: string; crop: number; cropText: string }[] {
+  return [
+    {
+      value: 'light',
+      label: tr('modelCatalog.variant.light'),
+      title: tr('enhance.fix.smoothing.lightTitle'),
+      crop: 0.03,
+      cropText: tr('enhance.fix.smoothing.cropLight'),
+    },
+    {
+      value: 'medium',
+      label: tr('modelCatalog.variant.medium'),
+      title: tr('enhance.fix.smoothing.mediumTitle'),
+      crop: 0.05,
+      cropText: tr('enhance.fix.smoothing.cropMedium'),
+    },
+    {
+      value: 'strong',
+      label: tr('enhance.fix.smoothing.strong'),
+      title: tr('enhance.fix.smoothing.strongTitle'),
+      crop: 0.08,
+      cropText: tr('enhance.fix.smoothing.cropStrong'),
+    },
+  ];
+}
+
+export function smoothingStop(
+  smoothing: Smoothing,
+  tr: Translator = translate,
+): { value: Smoothing; label: string; title: string; crop: number; cropText: string } {
+  const list = smoothingStops(tr);
+  return list.find((stop) => stop.value === smoothing) ?? list[1];
 }
 
 /** `Medium · cuts 5 % off each edge`: the Plan sheet's note for the step. */
-export function smoothingNote(smoothing: Smoothing): string {
-  const stop = smoothingStop(smoothing);
-  return `${stop.label} · ${stop.title.split(' · ')[1]}`;
+export function smoothingNote(smoothing: Smoothing, tr: Translator = translate): string {
+  const stop = smoothingStop(smoothing, tr);
+  return `${stop.label} · ${stop.cropText}`;
 }
 
 /** What the Dust & scratches row knows of the queue: the open photo's marks and how many are painted. */
@@ -511,34 +585,48 @@ export interface MediaFacts {
 }
 
 /** The value of a ticked Dust & scratches row: `Nothing to fix`, `1 mark`, `3 marks`. */
-export function marksValue(marks: number): string {
-  return marks > 0 ? `${marks} ${marks === 1 ? 'mark' : 'marks'}` : 'Nothing to fix';
+export function marksValue(marks: number, tr: Translator = translate): string {
+  return marks > 0
+    ? tr('enhance.fix.marksCount', {
+        count: marks,
+      })
+    : tr('enhance.fix.nothingToFix');
 }
 
 /** The value's `title`; with several photos it adds how many have marks. */
-export function marksTitle(facts: MediaFacts): string {
+export function marksTitle(facts: MediaFacts, tr: Translator = translate): string {
   const own =
     facts.marks > 0
-      ? `${marksValue(facts.marks)} on this photo. Click to change them.`
-      : 'Paint over the marks on this photo';
+      ? tr('enhance.fix.marksTitleMarked', { marks: marksValue(facts.marks, tr) })
+      : tr('enhance.fix.marksTitleEmpty');
   if (facts.photos < 2) return own;
-  const queue = `${facts.marked} of ${facts.photos} photos ${facts.marked === 1 ? 'has' : 'have'} marks.`;
+  const queue = tr('enhance.fix.queueMarks', {
+    count: facts.marked,
+    marked: formatNumber(facts.marked, { useGrouping: false }),
+    photos: formatNumber(facts.photos, { useGrouping: false }),
+  });
   return facts.marks > 0 ? `${own} ${queue}` : `${own}. ${queue}`;
 }
 
 /** The value of a ticked Remove objects row: `Paint…`, `1 area`, `3 areas`. */
-export function areasValue(areas: number): string {
-  return areas > 0 ? `${areas} ${areas === 1 ? 'area' : 'areas'}` : 'Paint…';
+export function areasValue(areas: number, tr: Translator = translate): string {
+  return areas > 0
+    ? tr('enhance.fix.areasCount', { count: areas })
+    : tr('paint.stepArea.paintEllipsis');
 }
 
 /** The value's `title`; with several photos it adds how many have areas. */
-export function areasTitle(facts: MediaFacts): string {
+export function areasTitle(facts: MediaFacts, tr: Translator = translate): string {
   const own =
     facts.marks > 0
-      ? `${areasValue(facts.marks)} on this photo. Click to change them.`
-      : 'Paint over what should go';
+      ? tr('enhance.fix.areasTitleMarked', { areas: areasValue(facts.marks, tr) })
+      : tr('enhance.fix.areasTitleEmpty');
   if (facts.photos < 2) return own;
-  const queue = `${facts.marked} of ${facts.photos} photos ${facts.marked === 1 ? 'has' : 'have'} areas.`;
+  const queue = tr('enhance.fix.queueAreas', {
+    count: facts.marked,
+    marked: formatNumber(facts.marked, { useGrouping: false }),
+    photos: formatNumber(facts.photos, { useGrouping: false }),
+  });
   return facts.marks > 0 ? `${own} ${queue}` : `${own}. ${queue}`;
 }
 
@@ -577,6 +665,33 @@ export const REMOVE_METHODS: readonly { value: RemoveMethod; label: string; titl
   },
 ];
 
+export function removeMethods(
+  tr: Translator = translate,
+): readonly { value: RemoveMethod; label: string; title: string }[] {
+  return [
+    {
+      value: 'auto',
+      label: tr('settings.general.previewPatch.auto'),
+      title: tr('paint.removeFill.method.autoTitle'),
+    },
+    {
+      value: 'classic',
+      label: tr('paint.removeFill.method.classic'),
+      title: tr('paint.removeFill.method.classicTitle'),
+    },
+    {
+      value: 'gan',
+      label: 'MI-GAN',
+      title: tr('paint.removeFill.method.ganTitle'),
+    },
+    {
+      value: 'generative',
+      label: tr('paint.removeFill.method.generative'),
+      title: tr('paint.removeFill.method.generativeTitle'),
+    },
+  ];
+}
+
 /** The stored method, `auto` when the entry names none or an unknown one. */
 export function removeMethodOf(
   entry: { params?: Record<string, unknown> } | undefined,
@@ -601,10 +716,13 @@ export function generativeLimitPercent(limit: number): number {
 }
 
 /** Tooltip and Start block title when one painted object exceeds the Generative fill limit. */
-export function generativeTooLargeTitle(over: RemoveGenerativeLimit): string {
-  const share = generativeSharePercent(over.share);
-  const limit = generativeLimitPercent(over.limit);
-  return `One painted object covers ${share} % of the photo. Generative fills up to ${limit} %; above that it tends to invent something new. Paint less, or use MI-GAN.`;
+export function generativeTooLargeTitle(
+  over: RemoveGenerativeLimit,
+  tr: Translator = translate,
+): string {
+  const share = formatNumber(generativeSharePercent(over.share), { useGrouping: false });
+  const limit = formatNumber(generativeLimitPercent(over.limit), { useGrouping: false });
+  return tr('paint.removeFill.generativeTooLarge', { share, limit, model: 'MI-GAN' });
 }
 
 /** Why a fill method cannot be chosen, or ''. */
@@ -619,17 +737,20 @@ export function fillBlock(
     /** Set when the open photo's largest painted object exceeds the Generative limit (C12). */
     generativeTooLarge?: RemoveGenerativeLimit | null;
   },
+  tr: Translator = translate,
 ): string {
   if (method === 'gan') {
     return context.features.includes(REMOVE_MODEL_FEATURE) && context.ganModel
       ? ''
-      : 'Not available in this engine.';
+      : tr('enhance.fix.fillBlock.engineUnsupported');
   }
   if (method === 'generative') {
     if (!context.features.includes(REMOVE_GENERATIVE_FEATURE))
-      return 'Not available in this engine.';
-    if (!context.generativeInstalled) return 'Needs a fill model from the library.';
-    return context.generativeTooLarge ? generativeTooLargeTitle(context.generativeTooLarge) : '';
+      return tr('enhance.fix.fillBlock.engineUnsupported');
+    if (!context.generativeInstalled) return tr('enhance.fix.fillBlock.needsLibraryModel');
+    return context.generativeTooLarge
+      ? generativeTooLargeTitle(context.generativeTooLarge, tr)
+      : '';
   }
   return '';
 }
@@ -666,127 +787,121 @@ function copyForRow(
   media: 'image' | 'video',
   modelled: boolean,
   content: ContentKind = 'photo',
+  tr: Translator = translate,
 ): RowCopy {
   switch (step.id) {
     case 'blur':
       if (content === 'astro') {
         return {
-          label: 'Blur',
-          title: 'Sharpens stars and fine detail blurred by the air and by tracking.',
-          tip: 'Takes out the blur of the atmosphere and of tracking errors, so stars get smaller and rounder. High amounts can ring around bright stars.',
+          label: tr('benchmark.role.blur'),
+          title: tr('enhance.fix.blur.astroTitle'),
+          tip: tr('enhance.fix.blur.astroTip'),
         };
       }
       return {
-        label: 'Blur',
-        title:
-          'Reduces straight motion blur. For soft photos or mild defocus, use Natural sharpen.',
-        tip: 'Reduces straight camera motion blur at the original size before enlarging. For soft photos, mild defocus, or mild hand shake, Natural sharpen works better; avoid Blur on sharp photos.',
+        label: tr('benchmark.role.blur'),
+        title: tr('enhance.fix.blur.title'),
+        tip: tr('enhance.fix.blur.tip'),
       };
     case 'jpeg':
       return media === 'video'
         ? {
-            label: 'Compression',
-            title: 'Removes blocks and ringing left by video compression.',
-            tip: 'Cleans blockiness and edge ringing from heavy video compression at the original size before enlarging, and Light or Medium keeps more fine texture.',
+            label: tr('modelCatalog.step.compression'),
+            title: tr('enhance.fix.compression.title'),
+            tip: tr('enhance.fix.compression.tip'),
           }
         : {
-            label: 'JPEG artifacts',
-            title: 'Removes blocks and ringing left by JPEG compression.',
-            tip: 'Cleans 8×8 blocks and edge ringing from JPEG compression at the original size before enlarging, and Light or Medium keeps more fine texture.',
+            label: tr('modelCatalog.fix.jpeg'),
+            title: tr('enhance.fix.jpeg.title'),
+            tip: tr('enhance.fix.jpeg.tip'),
           };
     case 'noise':
       if (content === 'astro') {
         return {
-          label: 'Noise',
-          title: 'Removes the grain of a stacked picture and keeps faint stars.',
-          tip: 'Removes sensor noise and grain at the original size before enlarging. Medium keeps fine texture on light and moderate noise; use Full for heavy noise.',
+          label: tr('benchmark.role.noise'),
+          title: tr('enhance.fix.noise.astroTitle'),
+          tip: tr('enhance.fix.noise.tip'),
         };
       }
       return {
-        label: 'Noise',
-        title: 'Removes grain and sensor noise.',
-        tip: 'Removes sensor noise and grain at the original size before enlarging. Medium keeps fine texture on light and moderate noise; use Full for heavy noise.',
+        label: tr('benchmark.role.noise'),
+        title: tr('enhance.fix.noise.title'),
+        tip: tr('enhance.fix.noise.tip'),
       };
     case 'colour':
       return {
-        label: 'Colour',
-        title: `Adds colour to black-and-white ${media === 'video' ? 'videos' : 'photos'}`,
+        label: tr('benchmark.role.colour'),
+        title:
+          media === 'video'
+            ? tr('enhance.fix.colour.titleVideo')
+            : tr('enhance.fix.colour.titlePhoto'),
         tip:
           media === 'video'
-            ? "Adds colour to black-and-white videos, where the colours are the model's guess and carry from frame to frame so they stay steady."
-            : 'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.',
+            ? tr('enhance.fix.colour.tipVideo')
+            : tr('enhance.fix.colour.notePhoto'),
       };
     case 'stabilise':
       return {
-        label: 'Stabilise',
-        title:
-          'Steadies shaky handheld video. The picture is enlarged a little so its moving edges stay out of view.',
-        tip: 'Steadies shaky handheld video and crops the moving edges out slightly so the frame stays full. Rolling-shutter wobble stays.',
+        label: tr('modelCatalog.step.stabilise'),
+        title: tr('enhance.fix.stabilise.title'),
+        tip: tr('enhance.fix.stabilise.tip'),
       };
     case 'raw_denoise':
       return {
-        label: 'RAW noise',
-        title: 'Cleans the sensor data of a camera RAW file before the photo is developed.',
-        tip: 'Cleans sensor noise before a camera RAW file is developed, helping preserve shadow detail.',
+        label: tr('modelCatalog.step.rawDenoise'),
+        title: tr('enhance.fix.rawDenoise.title'),
+        tip: tr('enhance.fix.rawDenoise.tip'),
       };
     case 'remove':
       return {
-        label: 'Remove objects',
-        title:
-          'Takes out what you paint over, such as a person, a sign or a cable, and fills the place from its surroundings.',
-        tip: 'Removes people, cables, or signs that you paint over and fills the gap from the surroundings, where large objects over detailed backgrounds can look invented.',
+        label: tr('modelCatalog.step.remove'),
+        title: tr('enhance.fix.remove.title'),
+        tip: tr('enhance.fix.remove.tip'),
       };
     case 'repair':
       return {
-        label: 'Dust & scratches',
+        label: tr('modelCatalog.step.repair'),
         // With the model for wider marks the row no longer fails on blotches and stains.
         title: modelled
-          ? 'Repairs marks that you paint over: dust, scratches, spots, stains.'
-          : 'Repairs small marks that you paint over: dust, scratches, spots.',
-        tip: modelled
-          ? 'Fills dust, scratches, spots, and stains that you paint over, or specks found with Find marks. Find marks misses long thin scratches, so paint those by hand.'
-          : 'Fills small dust specks, scratches, and spots that you paint over from the pixels right beside them. Wide marks smear.',
+          ? tr('enhance.fix.repair.titleModelled')
+          : tr('enhance.fix.repair.titleBasic'),
+        tip: modelled ? tr('enhance.fix.repair.tipModelled') : tr('enhance.fix.repair.tipBasic'),
       };
     case 'dereflect':
       return {
-        label: 'Reflections',
-        title:
-          'Removes reflections from a photo taken through glass: a shop window, a car window, a museum case, a picture frame.',
-        tip: 'Removes window or glass reflections from a photo taken through a pane before other fixes run, which can shift brightness a bit. Mirror reflections stay.',
+        label: tr('modelCatalog.step.dereflect'),
+        title: tr('enhance.fix.dereflect.title'),
+        tip: tr('enhance.fix.dereflect.tip'),
       };
     case 'lowlight':
       return {
-        label: 'Low light',
-        title:
-          'Brightens photos taken in too little light. A photo that is already bright changes little.',
-        tip: 'Lifts dark shadows before other fixes run. Keep 50% for night scenes, or raise toward 100% for underexposed daylight photos, and follow with Noise if brightening brings out grain.',
+        label: tr('modelCatalog.step.lowlight'),
+        title: tr('enhance.fix.lowlight.title'),
+        tip: tr('enhance.fix.lowlight.tip'),
       };
     case 'temporal_denoise':
       return {
-        label: 'Temporal denoise',
-        title:
-          'Takes out noise that changes from frame to frame by comparing each frame with its neighbours.',
-        tip: 'Compares each frame with neighbouring frames to remove shifting video noise before other fixes run, following cuts and motion. Works with Noise too.',
+        label: tr('modelCatalog.step.temporalDenoise'),
+        title: tr('enhance.fix.temporalDenoise.title'),
+        tip: tr('enhance.fix.temporalDenoise.tip'),
       };
     case 'analog_cleanup':
       return {
-        label: 'VHS clean-up',
-        title:
-          'Cleans up video from tape and DVD: colour bleeding, drop-out lines, ringing and tape noise.',
-        tip: 'For captures from VHS, Video8 and old DVDs. Reads several frames at once, before the upscaler. Clean digital video needs none of it.',
+        label: tr('modelCatalog.step.analogCleanup'),
+        title: tr('enhance.fix.analogCleanup.title'),
+        tip: tr('enhance.fix.analogCleanup.tip'),
       };
     case 'deflicker':
       return {
-        label: 'De-flicker',
-        title:
-          'Evens out brightness flicker in the original video and the shimmer that frame-by-frame upscaling adds in still areas. It decides from the original, so motion, cuts and real light changes pass through. Adds about 40 ms per frame. Off by default.',
-        tip: 'Evens out brightness flicker and frame-by-frame shimmer in still areas after upscaling, where motion, scene cuts, and real light changes pass through.',
+        label: tr('modelCatalog.step.deflicker'),
+        title: tr('enhance.fix.deflicker.title'),
+        tip: tr('enhance.fix.deflicker.tip'),
       };
     case 'audio_denoise':
       return {
-        label: 'Audio noise',
-        title: 'Removes background hum, wind, and hiss from speech. Music can sound worse.',
-        tip: 'Removes background hum, wind, and hiss from speech. Music can sound worse.',
+        label: tr('modelCatalog.step.audioNoise'),
+        title: tr('enhance.fix.audio.tip'),
+        tip: tr('enhance.fix.audio.tip'),
       };
     default:
       return { label: step.label, title: '', tip: '' };
@@ -831,6 +946,7 @@ export function fixRows(
   /** Steps a catalog model serves in this build: their rows say so (Dust & scratches). */
   modelled: readonly string[] = [],
   content: ContentKind = 'photo',
+  tr: Translator = translate,
 ): FixRow[] {
   const allSteps =
     media === 'video' &&
@@ -840,6 +956,10 @@ export function fixRows(
       : steps;
   const order = fixRowOrder(allSteps, phases);
   const rank = new Map(order.map((id, index) => [id, index]));
+  const localizedStrengthStops = strengthStops(tr);
+  const localizedSmoothingStops = smoothingStops(tr);
+  const strengthName = tr('enhance.fix.strength');
+  const smoothingName = tr('enhance.fix.smoothing');
   return allSteps
     .filter(
       (step) =>
@@ -860,7 +980,7 @@ export function fixRows(
         (rank.get(right.id) ?? Number.MAX_SAFE_INTEGER),
     )
     .map((step) => {
-      const copy = copyForRow(step, media, modelled.includes(step.id), content);
+      const copy = copyForRow(step, media, modelled.includes(step.id), content, tr);
       return {
         id: step.id,
         source: STEP_ROWS.has(step.id)
@@ -879,7 +999,7 @@ export function fixRows(
           ? {
               amount: {
                 param: LOWLIGHT_PARAM,
-                name: 'Strength' as const,
+                name: strengthName,
                 min: 10,
                 max: 100,
                 step: 5,
@@ -892,7 +1012,7 @@ export function fixRows(
           ? {
               amount: {
                 param: 'strength',
-                name: 'Strength' as const,
+                name: strengthName,
                 min: 5,
                 max: 100,
                 step: 5,
@@ -905,8 +1025,8 @@ export function fixRows(
           ? {
               choice: {
                 param: 'smoothing' as const,
-                name: 'Smoothing' as const,
-                options: SMOOTHING_STOPS,
+                name: smoothingName,
+                options: localizedSmoothingStops,
                 fallback: 'medium',
               },
             }
@@ -915,8 +1035,8 @@ export function fixRows(
           ? {
               choice: {
                 param: 'strength' as const,
-                name: 'Strength' as const,
-                options: STRENGTH_STOPS,
+                name: strengthName,
+                options: localizedStrengthStops,
                 fallback: ANALOG_CLEANUP_DEFAULT,
               },
             }
@@ -925,8 +1045,8 @@ export function fixRows(
           ? {
               choice: {
                 param: 'strength' as const,
-                name: 'Strength' as const,
-                options: STRENGTH_STOPS,
+                name: strengthName,
+                options: localizedStrengthStops,
                 fallback: 1,
               },
             }
@@ -959,10 +1079,17 @@ interface FixRowValue {
   strength: string;
   /** The two joined: `RealPLKSR Denoise · Light`. */
   text: string;
+  /** True when the row value signals a missing model or file requiring user attention. */
+  warn?: boolean;
 }
 
-function rowValue(name: string, strength: string): FixRowValue {
-  return { name, strength, text: strength ? `${name} · ${strength}` : name };
+function rowValue(name: string, strength: string, warn = false): FixRowValue {
+  return {
+    name,
+    strength,
+    text: strength ? `${name} · ${strength}` : name,
+    ...(warn ? { warn: true } : {}),
+  };
 }
 
 /** The value of a ticked `fix_stage` row in two parts, so the name can shorten and the strength never does. */
@@ -973,27 +1100,29 @@ export function fixRowValueParts(
   models: readonly CatalogModel[],
   downloadMap: Map<string, ModelDownloadStatus>,
   showChoice = false,
+  tr: Translator = translate,
 ): FixRowValue {
   const rowId = row.id;
   const selection = settings.fix_stages.find((entry) => entry.fix === rowId);
   const strengthText = (name: string) => {
     if (!showChoice || !row.choice || !name) return '';
-    const label = strengthLabel(strengthOf(selection));
+    const value = strengthOf(selection);
     // A stored amount that rounds to the Full stop reads as Full, which a row never prints.
-    return label === 'Full' ? '' : label;
+    if (Math.abs(value - 1) <= 0.005) return '';
+    return strengthLabel(value, tr);
   };
   const stage = plan.find((entry) => entry.fix === rowId);
   if (stage) {
-    if (stage.missing) return rowValue('No model for this fix', '');
+    if (stage.missing) return rowValue(tr('recipes.step.noModelForFix'), '', true);
     const name = stage.model
       ? displayName(stage.model)
       : stage.custom !== undefined
         ? (customModels(settings).find((model) => model.path === settings.custom_model_path)
-            ?.name ?? 'Checkpoint')
+            ?.name ?? tr('enhance.fix.checkpointFallback'))
         : '';
     const stageDownload = stage.model ? downloadMap.get(stage.model.model_id) : undefined;
     if (!stageDownload && stage.needsFile && !stage.installed) {
-      return rowValue('Needs your file', '');
+      return rowValue(tr('recipes.step.needsFile'), '', true);
     }
     if (rowId === 'blur' && takesAmount(stage.model) && name) {
       return rowValue(name, amountLabel(amountOf(selection)));
@@ -1009,7 +1138,7 @@ export function fixRowValueParts(
   const name =
     selection.model_id === '__custom__'
       ? (customModels(settings).find((model) => model.path === settings.custom_model_path)?.name ??
-        'Checkpoint')
+        tr('enhance.fix.checkpointFallback'))
       : resolvedModel
         ? displayName(resolvedModel)
         : '';
@@ -1027,6 +1156,7 @@ export function fixRowValue(
   models: readonly CatalogModel[],
   downloadMap: Map<string, ModelDownloadStatus>,
   showChoice = false,
+  tr: Translator = translate,
 ): string {
-  return fixRowValueParts(row, plan, settings, models, downloadMap, showChoice).text;
+  return fixRowValueParts(row, plan, settings, models, downloadMap, showChoice, tr).text;
 }

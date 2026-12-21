@@ -259,15 +259,16 @@ fn c26_trash_all_results_moves_eligible_and_counts_stayed() {
     // Put out3 in Inputs so it is blocked.
     add_result_as_input(&state, out3.to_str().unwrap()).unwrap();
 
-    let summary = trash_all_results_with(&state, |path| {
-        if path == out1 {
-            fs::remove_file(path).unwrap();
-            TrashOutcome::Moved
-        } else {
-            TrashOutcome::NoTrash
-        }
-    })
-    .unwrap();
+    let summary =
+        trash_all_results_with(&state, &["j1".into(), "j2".into(), "j3".into()], |path| {
+            if path == out1 {
+                fs::remove_file(path).unwrap();
+                TrashOutcome::Moved
+            } else {
+                TrashOutcome::NoTrash
+            }
+        })
+        .unwrap();
     assert_eq!(
         summary,
         TrashAllResult {
@@ -378,7 +379,7 @@ fn c26_trash_all_results_refuses_while_a_job_is_running() {
         db.set_job_status("j_run", "running").unwrap();
     }
     let mut called = false;
-    let err = trash_all_results_with(&state, |_| {
+    let err = trash_all_results_with(&state, &["j1".into()], |_| {
         called = true;
         TrashOutcome::Moved
     })
@@ -406,4 +407,100 @@ fn c26_trash_result_json_contract_uses_snake_case_codes() {
     })
     .unwrap();
     assert_eq!(all, serde_json::json!({ "moved": 3, "stayed": 2 }));
+}
+
+#[test]
+fn c26_trash_all_results_skips_video_section_clips() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&root.join("app"))).unwrap();
+    let normal_out = root.join("clip_4x.mp4");
+    let section_out = root.join("clip_section.mp4");
+    fs::write(&normal_out, b"normal-video").unwrap();
+    fs::write(&section_out, b"section-preview-clip").unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("v1", "/in/clip.mp4", "clip.mp4", "video")
+            .unwrap();
+        db.insert_job(
+            "j_normal",
+            "v1",
+            r#"{"type":"video_job_request","data":{}}"#,
+        )
+        .unwrap();
+        db.finish_job("j_normal", "completed", normal_out.to_str().unwrap(), "")
+            .unwrap();
+        db.insert_job(
+            "j_section",
+            "v1",
+            r#"{"type":"video_job_request","data":{"start_frame":0,"end_frame":30}}"#,
+        )
+        .unwrap();
+        db.finish_job("j_section", "completed", section_out.to_str().unwrap(), "")
+            .unwrap();
+    }
+
+    let mut trashed = Vec::new();
+    let summary =
+        trash_all_results_with(&state, &["j_normal".into(), "j_section".into()], |path| {
+            trashed.push(path.to_path_buf());
+            fs::remove_file(path).unwrap();
+            TrashOutcome::Moved
+        })
+        .unwrap();
+
+    assert_eq!(
+        summary,
+        TrashAllResult {
+            moved: 1,
+            stayed: 0
+        }
+    );
+    assert_eq!(trashed, vec![normal_out.clone()]);
+    assert!(!normal_out.exists());
+    assert_eq!(fs::read(&section_out).unwrap(), b"section-preview-clip");
+}
+
+#[test]
+fn c26_trash_all_results_moves_only_requested_job_ids_with_authorization() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, out1) = completed_output_setup(dir.path(), "j1", "m1", "out1.png", b"one");
+    let out2 = out1.with_file_name("out2.png");
+    fs::write(&out2, b"two").unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_job("j2", "m1", r#"{"type":"job_request","data":{}}"#)
+            .unwrap();
+        db.finish_job("j2", "completed", out2.to_str().unwrap(), "")
+            .unwrap();
+    }
+
+    let mut trashed = Vec::new();
+    let summary = trash_all_results_with(
+        &state,
+        &["j1".into(), "j1".into(), "no-such-job".into()],
+        |path| {
+            trashed.push(path.to_path_buf());
+            fs::remove_file(path).unwrap();
+            TrashOutcome::Moved
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        summary,
+        TrashAllResult {
+            moved: 1,
+            stayed: 0
+        }
+    );
+    assert_eq!(trashed, vec![out1.clone()]);
+    assert!(!out1.exists());
+    assert_eq!(fs::read(&out2).unwrap(), b"two");
+    let listed = lock(&state.database)
+        .unwrap()
+        .list_media_results("m1", 20, None)
+        .unwrap();
+    assert_eq!(listed.results.len(), 1);
+    assert_eq!(listed.results[0].job_id, "j2");
 }

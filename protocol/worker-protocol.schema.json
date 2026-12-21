@@ -15,6 +15,7 @@
     { "$ref": "#/$defs/jobRequest" },
     { "$ref": "#/$defs/imageBatchRequest" },
     { "$ref": "#/$defs/editJobRequest" },
+    { "$ref": "#/$defs/editMemoryPreviewRequest" },
     { "$ref": "#/$defs/videoJobRequest" },
     { "$ref": "#/$defs/benchmarkRequest" },
     { "$ref": "#/$defs/cancelRequest" },
@@ -44,6 +45,25 @@
               "description": "Queued photos sharing one model and every setting; each keeps its own job_id, paths and terminal message. Sent only to engines that list the image_batch_v1 feature.",
               "items": { "$ref": "#/$defs/jobRequest/allOf/1/properties/data" }
             }},
+            "additionalProperties": false
+          }
+        }}
+      ]
+    },
+    "editMemoryPreviewRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        { "properties": {
+          "type": { "const": "edit_memory_preview_request" },
+          "data": {
+            "type": "object",
+            "required": ["request_id", "device", "candidates"],
+            "properties": {
+              "request_id": { "type": "string", "minLength": 1 },
+              "device": { "type": "string", "minLength": 1 },
+              "runtime_path": { "type": ["string", "null"] },
+              "candidates": { "type": "array", "items": { "type": "object" } }
+            },
             "additionalProperties": false
           }
         }}
@@ -94,6 +114,7 @@
               "edit_vram_limit_mb": { "type": "integer", "minimum": 0, "default": 0 },
               "edit_allow_any_size": { "type": "boolean", "default": false },
               "edit_allow_over_minimum": { "type": "boolean", "default": false },
+              "edit_exact_size": { "type": "boolean", "default": false },
               "speed": {
                 "enum": ["full", "lightning"], "default": "full",
                 "description": "lightning applies the model family's 4-step LoRA with its own steps and guidance; sent only to engines that list the edit_lightning feature."
@@ -194,7 +215,11 @@
                 "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },
                 "halo": { "type": "integer", "minimum": 0, "maximum": 256 },
                 "neural_engine": { "type": "boolean" },
-                "approved_checkpoint_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+                "approved_checkpoint_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+                "install_prepare": { "type": "boolean" },
+                "model_id": { "type": ["string", "null"] },
+                "model_kind": { "type": ["string", "null"] },
+                "bundle_dir": { "type": ["string", "null"] }
               },
               "additionalProperties": false
             }
@@ -599,7 +624,8 @@
         "preview_enabled": { "type": "boolean" },
         "preview_max_fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 5 },
         "preview_max_dimension": { "type": "integer", "minimum": 64, "maximum": 1600 },
-        "neural_engine": { "type": "boolean" }
+        "neural_engine": { "type": "boolean" },
+        "automatic_device": { "type": "boolean", "default": false }
       }
     },
     "pipelineStage": {
@@ -766,7 +792,8 @@
                 "model_id": { "type": "string", "minLength": 1 },
                 "model_name": { "type": "string", "minLength": 1 },
                 "device": { "type": "string", "minLength": 1 },
-                "workload": { "enum": ["v1", "v2", "v3"] },
+                "workload": { "enum": ["v1", "v2", "v3", "v4"] },
+                "estimate_all": { "type": "boolean", "description": "v4 only: after the score, time a stand-in of every model architecture LocalSR ships (synthetic weights, nothing downloaded), so every model gets an estimate. Not part of the score." },
                 "skip_model_speeds": { "type": "boolean", "description": "v3 only: leave out the unscored phase that times every installed model." },
                 "include_kandinsky": { "type": "boolean", "description": "v3 only: the model-speeds phase also times installed Kandinsky bundles (about a minute on an M1 Pro)." },
                 "precision": { "enum": ["fp32", "fp16", "bf16", "auto"], "description": "v3 only: the precision the model-speeds phase times at (the score's own phase stays fp32). Default auto." },
@@ -850,6 +877,7 @@
                 "preview_failed",
                 "model_speeds",
                 "photo_plan",
+                "edit_memory_preview",
                 "speed_probe_item",
                 "speed_probe_done",
                 "scan_check",
@@ -886,6 +914,7 @@
                 "log",
                 "warning",
                 "engine_status",
+                "model_prepare_progress",
                 "job_completed",
                 "job_cancelled",
                 "job_failed",

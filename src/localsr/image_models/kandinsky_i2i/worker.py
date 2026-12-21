@@ -8,6 +8,8 @@ import sys
 import threading
 from pathlib import Path
 
+from localsr.core.disk_space import DiskFullError
+
 from .engine import run_two_phase_edit
 
 
@@ -45,6 +47,9 @@ def main(args: list[str] | None = None) -> int:
             stream_text_encoder=bool(spec.get("stream_text_encoder", False)),
             stream_dit_blocks=bool(spec.get("stream_dit_blocks", False)),
             vae_tiling=bool(spec.get("vae_tiling", False)),
+            memory_plan=spec.get("memory_plan"),
+            allocator_budget_bytes=int(spec.get("allocator_budget_bytes", 0)),
+            scratch_dir=spec.get("scratch_dir"),
             use_flash_attention=use_flash,
             cancel_event=cancel,
             on_log=lambda line: print(line, flush=True),
@@ -53,6 +58,9 @@ def main(args: list[str] | None = None) -> int:
         return 0
     except InterruptedError:
         return 130
+    except (MemoryError, DiskFullError) as error:
+        print(f"Editing stopped. {error}", file=sys.stderr, flush=True)
+        return 75
     except BaseException as error:
         print(f"Kandinsky 5.0 I2I Lite error: {error}", file=sys.stderr, flush=True)
         return 1

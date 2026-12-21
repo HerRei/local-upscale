@@ -12,8 +12,10 @@ use serde_json::Value;
 
 use crate::types::MediaItem;
 
-/// The system volume keeps this much free, other volumes less: swap can grow by that much.
+/// The measured swap headroom on non-Windows systems.
 const SYSTEM_RESERVE: u64 = 8_000_000_000;
+/// The Windows floor leaves room for page-file growth and the OS (see disk_space.py).
+const WINDOWS_SYSTEM_RESERVE: u64 = 3_000_000_000;
 const OTHER_RESERVE: u64 = 1_000_000_000;
 /// Headers, an ICC profile and EXIF around the pixels.
 const SLACK: u64 = 1 << 20;
@@ -36,10 +38,11 @@ pub fn reserve(volume: &Volume) -> u64 {
     reserve_with_override(
         volume,
         &std::env::var("LOCALSR_DISK_RESERVE_BYTES").unwrap_or_default(),
+        cfg!(windows),
     )
 }
 
-fn reserve_with_override(volume: &Volume, value: &str) -> u64 {
+fn reserve_with_override(volume: &Volume, value: &str, windows: bool) -> u64 {
     let mut parsed = Some(0_u64);
     let attributes = value.chars().map(decimal_digit).collect::<Option<Vec<_>>>();
     if let Some(digits) = attributes.filter(|digits| !digits.is_empty()) {
@@ -48,10 +51,12 @@ fn reserve_with_override(volume: &Volume, value: &str) -> u64 {
         }
         return parsed.unwrap_or(u64::MAX);
     }
-    if volume.system {
-        SYSTEM_RESERVE
-    } else {
+    if !volume.system {
         OTHER_RESERVE
+    } else if windows {
+        WINDOWS_SYSTEM_RESERVE
+    } else {
+        SYSTEM_RESERVE
     }
 }
 
@@ -396,6 +401,34 @@ pub fn check(folder: &Path, need: u64) -> Option<String> {
     refusal(folder, need, &volume_of(folder).ok()?)
 }
 
+/// Output dimensions of an edit (`edit_dimensions` in `core/image_edit.py`):
+/// a masked edit composites onto the original photo's full size, while an unmasked edit
+/// scales the longer side down to `max_dimension` and rounds each side down to a multiple of 32.
+pub fn edit_output_dimensions(
+    width: u32,
+    height: u32,
+    max_dimension: u32,
+    masked: bool,
+) -> (u32, u32) {
+    if masked || width == 0 || height == 0 || max_dimension == 0 {
+        return (width, height);
+    }
+    let ratio = (f64::from(max_dimension) / f64::from(width.max(height))).min(1.0);
+    let round32 = |side: u32| -> u32 {
+        let pixels = (f64::from(side) * ratio / 32.0).floor() as u32 * 32;
+        pixels.max(32)
+    };
+    (round32(width), round32(height))
+}
+
+/// Output dimensions of an `edit_job_request` for `media`.
+pub fn edit_request_output_dimensions(edit_request: &Value, media: &MediaItem) -> (u32, u32) {
+    let data = &edit_request["data"];
+    let masked = data["mask_path"].is_string();
+    let max_dimension = u32::try_from(data["max_dimension"].as_u64().unwrap_or(0)).unwrap_or(0);
+    edit_output_dimensions(media.width, media.height, max_dimension, masked)
+}
+
 /// The folder a stored request writes into and the bytes it needs there at its peak, from
 /// what the host knows: the source's size in `media` and the model's native scale. None
 /// for a request that writes no large file or whose size cannot be known here.
@@ -513,6 +546,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const SYSTEM_FLOOR: u64 = if cfg!(windows) {
+        3_000_000_000
+    } else {
+        8_000_000_000
+    };
+
     fn cases() -> Value {
         serde_json::from_str(include_str!(
             "../../../tests/fixtures/disk_estimate_cases.json"
@@ -549,7 +588,22 @@ mod tests {
                 total: number(&case["total"]),
                 system: case["system"].as_bool().unwrap(),
             };
-            assert_eq!(reserve(&volume), number(&case["reserve"]), "{case}");
+            assert_eq!(
+                reserve_with_override(&volume, "", false),
+                number(&case["reserve"]),
+                "{case}"
+            );
+            assert_eq!(
+                reserve_with_override(&volume, "", true),
+                number(&case["windows_reserve"]),
+                "{case}"
+            );
+            let expected = if cfg!(windows) {
+                "windows_reserve"
+            } else {
+                "reserve"
+            };
+            assert_eq!(reserve(&volume), number(&case[expected]), "{case}");
         }
         for case in cases["videos"].as_array().unwrap() {
             let bytes = video_bytes(
@@ -618,14 +672,16 @@ mod tests {
             total: 0,
             system: true,
         };
-        assert_eq!(reserve_with_override(&volume, "0"), 0);
-        assert_eq!(reserve_with_override(&volume, "12345"), 12345);
-        assert_eq!(reserve_with_override(&volume, "١٢"), 12);
-        assert_eq!(
-            reserve_with_override(&volume, "18446744073709551616"),
-            u64::MAX
-        );
-        assert_eq!(reserve_with_override(&volume, "garbage"), SYSTEM_RESERVE);
+        for (windows, floor) in [(false, 8_000_000_000), (true, 3_000_000_000)] {
+            assert_eq!(reserve_with_override(&volume, "0", windows), 0);
+            assert_eq!(reserve_with_override(&volume, "12345", windows), 12345);
+            assert_eq!(reserve_with_override(&volume, "١٢", windows), 12);
+            assert_eq!(
+                reserve_with_override(&volume, "18446744073709551616", windows),
+                u64::MAX
+            );
+            assert_eq!(reserve_with_override(&volume, "garbage", windows), floor);
+        }
     }
 
     #[test]
@@ -694,8 +750,8 @@ mod tests {
             total: 500_000_000_000,
             system: true,
         };
-        assert!(refusal(Path::new("/out"), need, &system(need + 8_000_000_000)).is_none());
-        assert!(refusal(Path::new("/out"), need, &system(need + 8_000_000_000 - 1)).is_some());
+        assert!(refusal(Path::new("/out"), need, &system(need + SYSTEM_FLOOR)).is_none());
+        assert!(refusal(Path::new("/out"), need, &system(need + SYSTEM_FLOOR - 1)).is_some());
         let other = Volume {
             free: need + 1_000_000_000,
             total: 4_000_000_000_000,
@@ -707,7 +763,11 @@ mod tests {
     #[test]
     fn the_refusal_is_one_sentence_naming_the_folder_the_need_and_what_is_free() {
         let volume = Volume {
-            free: 4_700_000_000,
+            free: if cfg!(windows) {
+                2_700_000_000
+            } else {
+                4_700_000_000
+            },
             total: 500_000_000_000,
             system: true,
         };
@@ -715,7 +775,35 @@ mod tests {
             Path::new("/Users/a/Pictures/.localsr-job-0b8b2b39-6c1f-4d54-8f0e-5a5f2e2b8c11");
         assert_eq!(
             refusal(folder, 1_173_856_576, &volume).unwrap(),
-            "Not enough free disk space in \"/Users/a/Pictures\": about 1.2 GB is needed, but only 4.7 GB is free, and 8.0 GB must stay free so the computer keeps working."
+            format!("Not enough free disk space in \"/Users/a/Pictures\": about 1.2 GB is needed, but only {:.1} GB is free, and {:.1} GB must stay free so the computer keeps working.", volume.free as f64 / 1e9, SYSTEM_FLOOR as f64 / 1e9)
         );
+    }
+
+    #[test]
+    fn a_laptop_system_volume_fits_a_small_windows_photo_but_not_a_large_video() {
+        let volume = Volume {
+            free: 7_900_000_000,
+            total: 256_000_000_000,
+            system: true,
+        };
+        let folder = Path::new("/out");
+        let photo = image_need(400, 400, 4, 4, "png", false, 8).total();
+        assert_eq!(refusal(folder, photo, &volume).is_none(), cfg!(windows));
+        let video = video_bytes(3840, 2160, 7200, false);
+        assert!(video < volume.free);
+        assert!(refusal(folder, video, &volume).is_some());
+    }
+
+    #[test]
+    fn edit_output_dimensions_match_the_engines_max_dimension_rule() {
+        assert_eq!(edit_output_dimensions(6000, 4000, 512, false), (512, 320));
+        assert_eq!(edit_output_dimensions(6000, 4000, 1024, false), (1024, 672));
+        assert_eq!(edit_output_dimensions(400, 300, 512, false), (384, 288));
+        assert_eq!(edit_output_dimensions(6000, 100, 512, false), (512, 32));
+        // Masked edits composite back onto the original photo's pixels.
+        assert_eq!(edit_output_dimensions(6000, 4000, 512, true), (6000, 4000));
+        // Missing dimensions stay unchanged.
+        assert_eq!(edit_output_dimensions(0, 0, 512, false), (0, 0));
+        assert_eq!(edit_output_dimensions(6000, 4000, 0, false), (6000, 4000));
     }
 }

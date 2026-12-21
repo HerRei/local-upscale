@@ -5,6 +5,10 @@
 # The version comes from pyproject.toml; the tree must be committed. LOCALSR_FEED_NOTES
 # sets the text the update dialog shows for this entry.
 set -euo pipefail
+if [[ -z "${LOCALSR_LEADERBOARD_URL:-}" && "${LOCALSR_NO_LEADERBOARD:-}" != "1" ]]; then
+  echo "Set LOCALSR_LEADERBOARD_URL or explicitly opt out with LOCALSR_NO_LEADERBOARD=1." >&2
+  exit 1
+fi
 cd "$(dirname "$0")/.."
 # Keep the compiler, linker and SDK from the same selected toolchain. An older
 # Command Line Tools linker cannot read a newer macOS SDK's library stubs.
@@ -16,9 +20,11 @@ TEAM_ID="Z2TU844D84"
 IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
 PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION"
+UPGRADE_CARGO_TARGET="$PWD/build/upgrade-check-target"
+UPGRADE_PROBE_CACHE="$PWD/build/upgrade-probe-cache"
 mkdir -p "$OUT"
 cleanup() {
-  rm -rf "$OUT/upgrade-check"
+  rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"
 }
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -54,7 +60,23 @@ HOST_BASE="https://github.com/HerRei/local-upscale/releases/download/v$VERSION"
 step() { printf '\n==> %s (%s)\n' "$1" "$(date +%H:%M:%S)"; }
 
 # The source bundle archives $COMMIT, so everything the app is built from or ships must be committed.
-test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || { echo "uncommitted source changes"; exit 1; }
+test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml uv.lock LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || { echo "uncommitted source changes"; exit 1; }
+python scripts/check_release_version.py
+python scripts/check_beta_readiness.py --require-beta-ready
+python scripts/check_desktop_architecture.py
+python scripts/export_desktop_catalog.py --check
+python scripts/export_desktop_steps.py --check
+python - <<'PYTHON'
+import tomllib
+from importlib.metadata import version
+from pathlib import Path
+
+lock = tomllib.loads(Path("uv.lock").read_text())
+for package in lock["package"]:
+    name = package["name"]
+    if name in {"torch", "torchvision"} and version(name) != package["version"]:
+        raise SystemExit(f"{name} {version(name)} is installed, uv.lock requires {package['version']}")
+PYTHON
 thin_snapshots
 if [[ "${LOCALSR_PLATFORM_SIGNING:-0}" == "1" ]]; then
   require_free_gb 48 "macOS release and platform signing"
@@ -67,7 +89,7 @@ fi
 # The source bundle is the last step but its inputs are built much earlier, so check
 # them now rather than after half an hour of building, signing and notarizing.
 for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/opencv/corresponding-source \
-  build/extra-sources/rawpy-0.27.0.tar.gz build/extra-sources/gcc-11.3.0-2.tar.gz; do
+  build/extra-sources/rawpy-0.28.0.tar.gz build/extra-sources/gcc-11.3.0-2.tar.gz; do
   test -e "$required" || {
     echo "missing corresponding-source input: $required"
     echo "Build the media runtime here (packaging/ffmpeg/install_media_runtime.py) or copy"
@@ -75,6 +97,9 @@ for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/open
     exit 1
   }
 done
+python scripts/fetch_extra_sources.py --platform macos-arm64 --verify-only \
+  --extra-source libraw=build/extra-sources/rawpy-0.28.0.tar.gz \
+  --extra-source gcc-runtime=build/extra-sources/gcc-11.3.0-2.tar.gz >/dev/null
 python -c 'import dmgbuild' 2>/dev/null || { echo "missing dmgbuild: uv pip install --python .venv/bin/python 'dmgbuild>=1.6.7,<2'"; exit 1; }
 # Suggestions plan from a measured table; the unmeasured pilot never ships.
 python scripts/export_autopilot.py --release-check
@@ -100,13 +125,23 @@ python scripts/build_tauri_preview.py --skip-checks --bundles app > "$OUT/build.
 APP="$OUT/$APP_NAME"
 rm -rf "$APP" && ditto "desktop/src-tauri/target/release/bundle/macos/$APP_NAME" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" "$APP/Contents/Info.plist"
-python scripts/verify_codec_allowlist.py --tree "$APP" > "$OUT/app-policy.json"
+python scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
+python scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --output "$OUT/shipped-binaries.json"
 python scripts/verify_macos_deployment.py --tree "$APP" > "$OUT/app-deployment.json"
 
 step "Developer ID signing"
 python scripts/sign_macos_keychain.py "$APP" --identity "$IDENTITY" --report "$OUT/signing-report.json"
 python packaging/smoke_worker.py "$APP/Contents/Resources/engine/localsr-worker"
-"$APP/Contents/MacOS/localsr-next" --headless-smoke-test > "$OUT/host-smoke.json"
+rm -f "$OUT/host-smoke.json"
+HOST_SMOKE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/localsr-host-smoke-home.XXXXXX")
+(
+  trap 'rm -rf "$HOST_SMOKE_HOME"' EXIT
+  HOME="$HOST_SMOKE_HOME" LOCALSR_SMOKE_REPORT="$OUT/host-smoke.json" \
+    "$APP/Contents/MacOS/localsr-next" --headless-smoke-test
+)
+python scripts/smoke_tauri_installer.py --verify-report "$OUT/host-smoke.json" \
+  --app "$APP" --expected-version "$VERSION" \
+  --update-target macos-arm64-mps --commit "$COMMIT"
 
 notarize() {
   local file="$1" report="$2"
@@ -117,6 +152,7 @@ notarize() {
 step "notarize app"
 rm -f "$OUT/notarize-app.zip" && ditto -c -k --keepParent "$APP" "$OUT/notarize-app.zip"
 notarize "$OUT/notarize-app.zip" "$OUT/notary-app.json"
+rm -f "$OUT/notarize-app.zip"
 xcrun stapler staple "$APP" && xcrun stapler validate "$APP"
 spctl --assess --type execute --verbose=2 "$APP"
 
@@ -140,7 +176,8 @@ codesign --force --sign "$IDENTITY" --timestamp "$DMG"
 notarize "$DMG" "$OUT/notary-dmg.json"
 xcrun stapler staple "$DMG" && xcrun stapler validate "$DMG"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
-rm -f "$OUT/notarize-app.zip"
+python scripts/verify_tauri_release_package.py "$DMG" --platform macos --architecture arm64 \
+  --report "$OUT/dmg-architecture.json"
 
 step "signed update archive"
 UPDATE="$OUT/LocalSR-v$VERSION-macOS-arm64.app.tar.gz"
@@ -215,12 +252,15 @@ require_free_gb 25 "update checks"
 UPGRADE_TAGS=$(python -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.OLDER_RELEASES))')
 for tag in $UPGRADE_TAGS; do
   thin_snapshots
-  python scripts/upgrade_check.py --target macos-arm64-mps --payload "$ENGINE_OUT" \
+  CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 \
+    python scripts/upgrade_check.py --target macos-arm64-mps --payload "$ENGINE_OUT" \
     --app-archive "$UPDATE" --fetch-delta-seed --test-engine-delta \
     --from "$tag" --version "$VERSION" --work "$OUT/upgrade-check" \
-    --cargo-target build/upgrade-check-target
+    --cargo-target "$UPGRADE_CARGO_TARGET" \
+    --probe-cache "$UPGRADE_PROBE_CACHE" \
+    --prune-cargo-target
 done
-rm -rf "$OUT/upgrade-check"
+rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"
 
 step "corresponding source and notices"
 rm -rf "$OUT/source"
@@ -228,7 +268,7 @@ python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" 
   --environment "$OUT/mac-environment.txt" \
   --media-source build/lgpl-media/dist/corresponding-source \
   --opencv-source build/lgpl-media/opencv/corresponding-source \
-  --extra-source libraw=build/extra-sources/rawpy-0.27.0.tar.gz \
+  --extra-source libraw=build/extra-sources/rawpy-0.28.0.tar.gz \
   --extra-source gcc-runtime=build/extra-sources/gcc-11.3.0-2.tar.gz > "$OUT/source-bundle.json"
 tar -C "$OUT" -czf "$OUT/LocalSR-v$VERSION-source-and-notices.tar.gz" source
 
@@ -313,5 +353,25 @@ print("feed entry written")
 PY
 # The app trusts the entry's version, channel and identity only as this signed statement says.
 python scripts/beta_update_signing.py statement "$OUT/beta.json"
+
+step "optional macOS B-tier (Labs) targets"
+# B-tier targets never block an A-tier release or hotfix. Set LOCALSR_SKIP_LABS=1 for
+# hotfixes; when enabled, a failure logs a warning and leaves the A-tier release intact.
+if [[ "${LOCALSR_SKIP_LABS:-0}" == "1" ]]; then
+  echo "skipping macOS B-tier (Labs) targets (LOCALSR_SKIP_LABS=1)"
+else
+  MACOS_BTIER_TARGETS=$(python3 scripts/release_targets.py --platform macos --tier B | python3 -c 'import json, sys; print(" ".join(t["id"] for t in json.load(sys.stdin).get("include", [])))')
+  LABS_SCRIPT="${LOCALSR_MACOS_LABS_SCRIPT:-scripts/release_macos_labs.sh}"
+  for btier_id in $MACOS_BTIER_TARGETS; do
+    if [[ -x "$LABS_SCRIPT" ]]; then
+      if ! "$LABS_SCRIPT" "$btier_id" "$OUT"; then
+        echo "warning: macOS B-tier (Labs) target $btier_id failed; continuing with A-tier release" >&2
+      fi
+    else
+      echo "note: macOS B-tier (Labs) target $btier_id configured, but $LABS_SCRIPT is not executable; skipping" >&2
+    fi
+  done
+fi
+
 step "done"
 cat "$OUT/SHA256SUMS"

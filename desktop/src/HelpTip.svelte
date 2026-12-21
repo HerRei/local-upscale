@@ -1,14 +1,29 @@
 <script module lang="ts">
-  let closeActive: (() => void) | null = null;
+  interface ActiveTip {
+    pinned: boolean;
+    close: () => void;
+  }
+
+  let active: ActiveTip | null = null;
+  let lastClosedAt = -Infinity;
+  let lastClosedBy: (() => void) | null = null;
 </script>
 
 <script lang="ts">
   /**
-   * A "?" next to a setting that explains it on hover, click, or "?" while its control has focus;
-   * Escape closes it. It stays out of the Tab order and wires its text as aria-describedby on the
-   * control it explains.
+   * A "?" next to a setting that explains it on hover (after a short delay), click (pinned), or
+   * "?" while its control has focus; Escape closes it. It stays out of the Tab order and wires its
+   * text as aria-describedby on the control it explains.
    */
   import { onDestroy, onMount, tick } from 'svelte';
+  import { t } from './lib/i18n';
+
+  const HOVER_DELAY_MS = 250;
+  const FAST_SCAN_MS = 400;
+  const LEAVE_GRACE_MS = 100;
+  const CLICK_LEAVE_IGNORE_MS = 50;
+  const TRIGGER_GAP_PX = 4;
+  const MIN_INSET_WIDTH_PX = 120;
 
   export let label: string;
   export let text: string;
@@ -17,10 +32,17 @@
   $: paragraphs = text.split('\n\n').filter(Boolean);
 
   let open = false;
+  let pinned = false;
   let above = false;
+  let insetLeft = '';
+  let insetRight = '';
   let trigger: HTMLSpanElement;
   let tip: HTMLSpanElement;
   let controls: HTMLElement[] = [];
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastClickAt = -Infinity;
+  let scrollListening = false;
   const id = `help-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
 
   const NON_TEXT_INPUT_TYPES = new Set([
@@ -99,13 +121,66 @@
     controls = [];
   }
 
-  function clearActive(): void {
-    if (closeActive === closeSelf) closeActive = null;
+  function clearHoverTimer(): void {
+    if (hoverTimer !== null) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
   }
 
-  function closeSelf(): void {
+  function clearGraceTimer(): void {
+    if (graceTimer !== null) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+  }
+
+  function attachScrollListener(): void {
+    if (scrollListening) return;
+    window.addEventListener('scroll', onScroll, true);
+    scrollListening = true;
+  }
+
+  function detachScrollListener(): void {
+    if (!scrollListening) return;
+    window.removeEventListener('scroll', onScroll, true);
+    scrollListening = false;
+  }
+
+  function clearActive(): void {
+    if (active?.close === closeSelf) active = null;
+  }
+
+  function closeSelf(recordClose = true): void {
+    clearHoverTimer();
+    clearGraceTimer();
+    const wasOpen = open;
     open = false;
+    pinned = false;
+    insetLeft = '';
+    insetRight = '';
+    detachScrollListener();
     clearActive();
+    if (wasOpen && recordClose) {
+      lastClosedAt = Date.now();
+      lastClosedBy = closeSelf;
+    }
+  }
+
+  function getClipRect(el: HTMLElement): {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  } {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const overflowY = getComputedStyle(node).overflowY;
+      if (overflowY !== 'visible' && overflowY !== '') {
+        const rect = node.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
+      }
+    }
+    return { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
   }
 
   onMount(() => {
@@ -116,44 +191,152 @@
 
   onDestroy(() => {
     window.removeEventListener('keydown', onWindowKeydown, true);
-    clearActive();
+    closeSelf(false);
+    if (lastClosedBy === closeSelf) {
+      lastClosedAt = -Infinity;
+      lastClosedBy = null;
+    }
     unlinkControls();
   });
 
   /** Opens above its trigger whenever room above >= tip height + 8 px; otherwise below. */
-  async function show(): Promise<void> {
-    if (open) return;
-    if (closeActive && closeActive !== closeSelf) closeActive();
-    closeActive = closeSelf;
+  async function openTip(asPinned: boolean): Promise<void> {
+    clearHoverTimer();
+    clearGraceTimer();
+    if (open) {
+      if (asPinned && !pinned) {
+        pinned = true;
+        if (active?.close === closeSelf) active.pinned = true;
+      }
+      return;
+    }
+    if (active && active.close !== closeSelf) {
+      if (active.pinned && !asPinned) return;
+      active.close();
+    }
+    active = { pinned: asPinned, close: closeSelf };
     open = true;
+    pinned = asPinned;
     above = false;
+    insetLeft = '';
+    insetRight = '';
+    attachScrollListener();
     await tick();
     if (!tip || !open) return;
-    const box = tip.getBoundingClientRect();
-    let clip = { top: 0, bottom: window.innerHeight };
-    for (let node = tip.parentElement; node; node = node.parentElement) {
-      const overflowY = getComputedStyle(node).overflowY;
-      if (overflowY !== 'visible' && overflowY !== '') {
-        clip = node.getBoundingClientRect();
-        break;
-      }
-    }
+
     const anchorEl =
       tip.offsetParent && tip.offsetParent !== document.body ? tip.offsetParent : trigger;
     const anchor = anchorEl?.getBoundingClientRect();
+    const trig = trigger?.getBoundingClientRect();
+    const rawBox = tip.getBoundingClientRect();
+
+    // Inset a row-spanning tip on the trigger's side so moving straight up/down a column of "?"
+    // triggers never crosses an open tip.
+    if (
+      anchor &&
+      trig &&
+      anchor.width > 0 &&
+      trig.width > 0 &&
+      rawBox.left >= anchor.left - 1 &&
+      rawBox.right <= anchor.right + 1 &&
+      Math.abs(rawBox.width - anchor.width) <= 36 &&
+      rawBox.left < trig.right &&
+      rawBox.right > trig.left
+    ) {
+      const leftRoom = trig.left - anchor.left;
+      const rightRoom = anchor.right - trig.right;
+      if (rightRoom >= leftRoom) {
+        if (rightRoom - TRIGGER_GAP_PX >= MIN_INSET_WIDTH_PX) {
+          insetLeft = `${Math.max(0, Math.ceil(trig.right - anchor.left) + TRIGGER_GAP_PX)}px`;
+        }
+      } else if (leftRoom - TRIGGER_GAP_PX >= MIN_INSET_WIDTH_PX) {
+        insetRight = `${Math.max(0, Math.ceil(anchor.right - trig.left) + TRIGGER_GAP_PX)}px`;
+      }
+    }
+
+    if (insetLeft || insetRight) {
+      await tick();
+      if (!tip || !open) return;
+    }
+
+    const box = tip.getBoundingClientRect();
+    const clip = getClipRect(tip);
     const roomAbove = (anchor ? anchor.top : box.top) - clip.top;
     above = roomAbove >= box.height + 8;
   }
 
-  function leave(event: MouseEvent): void {
+  function onTriggerMouseEnter(): void {
+    clearGraceTimer();
+    if (active?.pinned) return;
+    if (open) return;
+    const anotherHoverOpen = Boolean(active && !active.pinned && active.close !== closeSelf);
+    const fastScan = lastClosedBy !== closeSelf && Date.now() - lastClosedAt < FAST_SCAN_MS;
+    if (anotherHoverOpen || fastScan) {
+      void openTip(false);
+      return;
+    }
+    clearHoverTimer();
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null;
+      if (!active?.pinned) void openTip(false);
+    }, HOVER_DELAY_MS);
+  }
+
+  function onTriggerMouseLeave(): void {
+    // A hover tip closes the moment the pointer leaves its "?": it never holds the pointer, so
+    // moving down a column of controls is not blocked (owner, 20 Dec). Click pins a tip instead.
+    clearHoverTimer();
+    if (!open || pinned) return;
+    if (Date.now() - lastClickAt < CLICK_LEAVE_IGNORE_MS) return;
+    clearGraceTimer();
+    closeSelf();
+  }
+
+  function onTipMouseEnter(): void {
+    clearGraceTimer();
+  }
+
+  function onTipMouseLeave(event: MouseEvent): void {
+    if (!open || pinned) return;
+    if (Date.now() - lastClickAt < CLICK_LEAVE_IGNORE_MS) return;
     const next = event.relatedTarget as Node | null;
     if (
       next &&
-      (next === tip || tip?.contains(next) || next === trigger || trigger?.contains(next))
+      (next === trigger || trigger?.contains(next) || next === tip || tip?.contains(next))
     ) {
       return;
     }
     closeSelf();
+  }
+
+  function onTriggerClick(): void {
+    lastClickAt = Date.now();
+    clearHoverTimer();
+    clearGraceTimer();
+    if (open && pinned) {
+      closeSelf();
+    } else {
+      void openTip(true);
+    }
+  }
+
+  function onScroll(): void {
+    if (!open) return;
+    if (!pinned) {
+      closeSelf();
+      return;
+    }
+    if (!trigger) return;
+    const clip = getClipRect(trigger);
+    const rect = trigger.getBoundingClientRect();
+    if (
+      rect.bottom <= clip.top ||
+      rect.top >= clip.bottom ||
+      rect.right <= clip.left ||
+      rect.left >= clip.right
+    ) {
+      closeSelf();
+    }
   }
 
   function onWindowKeydown(event: KeyboardEvent): void {
@@ -166,15 +349,15 @@
     if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       if (isTextField(event.target)) return;
       if (controls.length === 0) linkControls();
-      const active = document.activeElement;
+      const focused = document.activeElement;
       const owned =
-        active === trigger ||
-        (active instanceof Node &&
-          controls.some((ctrl) => ctrl === active || ctrl.contains(active)));
+        focused === trigger ||
+        (focused instanceof Node &&
+          controls.some((ctrl) => ctrl === focused || ctrl.contains(focused)));
       if (owned) {
         event.preventDefault();
-        if (open) closeSelf();
-        else void show();
+        if (open && pinned) closeSelf();
+        else void openTip(true);
       }
     }
   }
@@ -213,26 +396,37 @@
   tabindex="-1"
   class="help-tip"
   class:warning={tone === 'warning'}
-  aria-label={tone === 'warning' ? `Warning: ${label}` : `About ${label}`}
+  class:pinned={open && pinned}
+  aria-label={tone === 'warning'
+    ? $t('common.helpTip.warning', { label })
+    : $t('common.helpTip.about', { label })}
   aria-describedby={id}
-  on:mouseenter={show}
-  on:mouseleave={leave}
-  on:click={show}
+  on:mouseenter={onTriggerMouseEnter}
+  on:mouseleave={onTriggerMouseLeave}
+  on:click={onTriggerClick}
   on:keydown={(event) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      void show();
+      if (open && pinned) closeSelf();
+      else void openTip(true);
     }
-  }}>{tone === 'warning' ? '!' : '?'}</span
-><span
+  }}
+>
+  {tone === 'warning' ? '!' : '?'}
+</span><span
   bind:this={tip}
   class="help-tip-text"
   class:above
+  class:hover-only={open && !pinned}
+  style:left={insetLeft || undefined}
+  style:right={insetRight || undefined}
   role="tooltip"
   {id}
   hidden={!open}
-  on:mouseleave={leave}
-  >{#if paragraphs.length > 1}{#each paragraphs as part, index (index)}<span class="help-tip-para"
-        >{part}</span
-      >{/each}{:else}{text}{/if}</span
+  on:mouseenter={onTipMouseEnter}
+  on:mouseleave={onTipMouseLeave}
 >
+  {#if paragraphs.length > 1}{#each paragraphs as part, index (index)}<span class="help-tip-para">
+        {part}
+      </span>{/each}{:else}{text}{/if}
+</span>
