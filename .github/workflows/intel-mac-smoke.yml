@@ -1,0 +1,227 @@
+name: Intel Mac CPU smoke (Labs)
+
+# B-tier, manual-only smoke test on GitHub's hosted Intel Mac runner (macos-15-intel).
+# Never listed in required.yml or scripts/required_checks.py.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intel-mac-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  intel-mac-smoke:
+    name: Intel Mac CPU smoke (B-tier, Labs)
+    runs-on: macos-15-intel
+    continue-on-error: true
+    timeout-minutes: 45
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - name: Record Intel runner hardware and CPU capabilities
+        run: |
+          mkdir -p build/intel-smoke
+          python - <<'PY'
+          import json
+          import platform
+          import subprocess
+          from pathlib import Path
+
+          def sysctl(name: str) -> str:
+              return subprocess.run(
+                  ["sysctl", "-n", name],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              ).stdout.strip()
+
+          features = sysctl("machdep.cpu.features")
+          leaf7 = sysctl("machdep.cpu.leaf7_features")
+          tokens = set((features + " " + leaf7).upper().split())
+          info = {
+              "machine": platform.machine(),
+              "macos": subprocess.run(
+                  ["sw_vers", "-productVersion"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              ).stdout.strip(),
+              "cpu_brand": sysctl("machdep.cpu.brand_string"),
+              "ncpu": sysctl("hw.ncpu"),
+              "memsize_bytes": sysctl("hw.memsize"),
+              "avx": "AVX" in tokens or "AVX1.0" in tokens,
+              "avx2": "AVX2" in tokens,
+              "features": features,
+              "leaf7_features": leaf7,
+          }
+          Path("build/intel-smoke/host.json").write_text(
+              json.dumps(info, indent=2) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(info, indent=2))
+          PY
+
+      - name: Install locked Intel Mac CPU environment (L2 lock)
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            --require-hashes -r requirements/locks/macos-x86_64-cpu.txt
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            --no-deps -e .
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            "pytest>=9.1.1" "pytest-timeout>=2.4.0" "hypothesis>=6.125.0" "pyyaml"
+          python - <<'PY'
+          import platform
+          import torch
+          import torchvision
+          import numpy
+          import onnxruntime
+          import rawpy
+          import re
+          from pathlib import Path
+
+          expected = {}
+          for line in Path("requirements/locks/macos-x86_64-cpu.txt").read_text(encoding="utf-8").splitlines():
+              m = re.match(r"^([A-Za-z0-9_.-]+)==([^\\\s]+)", line)
+              if m and m.group(1).lower() in {"torch", "torchvision", "numpy", "onnxruntime", "rawpy"}:
+                  expected[m.group(1).lower()] = m.group(2)
+          actual = {
+              "torch": torch.__version__.split("+")[0],
+              "torchvision": torchvision.__version__.split("+")[0],
+              "numpy": numpy.__version__,
+              "onnxruntime": onnxruntime.__version__,
+              "rawpy": rawpy.__version__,
+          }
+          print("machine:", platform.machine())
+          print("versions:", actual)
+          print("torch config:\n", torch.__config__.show())
+          for name, want in expected.items():
+              assert actual[name] == want, f"{name}: got {actual[name]}, expected {want}"
+          PY
+
+      - name: Run Intel Mac engine test subset
+        run: |
+          python -m pytest \
+            tests/test_worker_startup.py \
+            tests/test_dng_output.py \
+            tests/test_faces_job.py \
+            tests/test_hardware.py \
+            tests/test_inference.py \
+            tests/test_lowlight.py \
+            tests/test_sdr_to_hdr.py \
+            tests/test_tiling.py \
+            tests/test_raw_develop.py \
+            tests/test_rife_engine.py \
+            tests/test_vosr.py \
+            -q -ra --tb=short \
+            --junitxml=build/intel-smoke/engine-tests.xml
+
+      - name: Smoke test localsr process on CPU (Quick and Best)
+        env:
+          LOCALSR_MODEL_DIR: ${{ runner.temp }}/localsr-models
+          LOCALSR_WORK_DIR: ${{ runner.temp }}/localsr-work
+        run: |
+          mkdir -p "$LOCALSR_MODEL_DIR" "$LOCALSR_WORK_DIR" build/intel-smoke/out
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          import urllib.request
+          from pathlib import Path
+          from PIL import Image
+
+          sys.path.insert(0, "src")
+          from localsr.core.model_catalog import CATALOG_BY_ID
+
+          model_dir = Path(os.environ["LOCALSR_MODEL_DIR"])
+          sample = Path("build/intel-smoke/sample-256.png")
+          img = Image.effect_noise((256, 256), 40).convert("RGB")
+          img.save(sample)
+
+          timings = {"input": str(sample), "input_size": [256, 256], "runs": {}}
+          for model_id in ("localsr_quick_x4_v1", "localsr_best_x4_v1"):
+              spec = CATALOG_BY_ID[model_id]
+              dest = model_dir / spec.filename
+              if not dest.is_file():
+                  urllib.request.urlretrieve(spec.download_url, dest)
+              actual_sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+              assert actual_sha == spec.sha256, f"{model_id} sha256 mismatch: {actual_sha}"
+              out_dir = Path("build/intel-smoke/out") / model_id
+              out_dir.mkdir(parents=True, exist_ok=True)
+              cmd = [
+                  sys.executable,
+                  "-m",
+                  "localsr",
+                  "process",
+                  "--model",
+                  model_id,
+                  "--device",
+                  "cpu",
+                  "--format",
+                  "png",
+                  "--no-metadata",
+                  "--accept-model-terms",
+                  "--output",
+                  str(out_dir),
+                  "--json",
+                  str(sample),
+              ]
+              print(f"+ localsr process --model {model_id} --device cpu")
+              start = time.perf_counter()
+              proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+              elapsed = round(time.perf_counter() - start, 3)
+              outputs = sorted(out_dir.glob("*.png"))
+              output_size = None
+              if outputs:
+                  with Image.open(outputs[0]) as out_img:
+                      output_size = list(out_img.size)
+              timings["runs"][model_id] = {
+                  "returncode": proc.returncode,
+                  "seconds": elapsed,
+                  "output_size": output_size,
+              }
+              if proc.returncode != 0 or output_size != [1024, 1024]:
+                  print(proc.stdout)
+                  print(proc.stderr)
+                  raise SystemExit(
+                      f"localsr process failed for {model_id}: rc={proc.returncode}, size={output_size}"
+                  )
+          Path("build/intel-smoke/smoke-timings.json").write_text(
+              json.dumps(timings, indent=2) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(timings, indent=2))
+          PY
+
+      - name: Summarize Intel smoke results
+        if: always()
+        run: |
+          for file in build/intel-smoke/host.json build/intel-smoke/smoke-timings.json; do
+            if [ -f "$file" ]; then
+              {
+                echo "### $(basename "$file")"
+                echo '```json'
+                cat "$file"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: Upload Intel smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: intel-mac-smoke
+          path: build/intel-smoke/
+          retention-days: 14
