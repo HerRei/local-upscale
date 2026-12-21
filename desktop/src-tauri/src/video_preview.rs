@@ -262,6 +262,7 @@ impl VideoPreviewControl {
             .is_some())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn convert_compare(
         &self,
         inputs: &[ComparePlaybackInput],
