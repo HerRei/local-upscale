@@ -1,0 +1,342 @@
+"""localsr-media.exe, the Windows Media Foundation helper, against the localsr-media/1 contract.
+
+These tests run the real binary, so they need Windows: on any other system they are
+skipped. On Windows they build the helper with CMake and MSVC first (Windows CI has
+both) and fail, rather than skip, when it cannot be built or Media Foundation is
+missing, because that is exactly what a Windows release must not ship with.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import subprocess
+import sys
+import wave
+from fractions import Fraction
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from localsr.core import system_codecs
+from localsr.core.system_codecs import SystemCodecs, SystemCodecsError
+
+ROOT = Path(__file__).resolve().parents[1]
+FRAME_HEADER = struct.Struct("<qiI")
+STREAM_TAG = "localsr-media/1"
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="localsr-media.exe uses Windows Media Foundation; it runs on Windows only "
+    "(the Python side is covered with a fake helper in test_windows_media_helper.py)",
+)
+
+
+@pytest.fixture(scope="module")
+def win_helper() -> Path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from build_windows_media_helper import DEFAULT_OUTPUT, build
+
+    build()
+    return DEFAULT_OUTPUT
+
+
+def run_json(helper: Path, *arguments: str, stdin: bytes | None = None) -> dict:
+    result = subprocess.run(
+        [str(helper), *arguments], input=stdin, capture_output=True, timeout=300, check=False
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    return json.loads(result.stdout.decode("utf-8").strip().splitlines()[-1])
+
+
+def run_failure(helper: Path, *arguments: str, stdin: bytes | None = None) -> str:
+    result = subprocess.run(
+        [str(helper), *arguments], input=stdin, capture_output=True, timeout=300, check=False
+    )
+    assert result.returncode != 0
+    return result.stderr.decode("utf-8", "replace")
+
+
+def nv12_frame(width: int, height: int, index: int) -> bytes:
+    """A frame whose luma ramps left to right and whose chroma differs per half."""
+    luma = np.tile(np.linspace(32, 220, width, dtype=np.float32), (height, 1))
+    luma = np.clip(luma + index * 2, 16, 235).astype(np.uint8)
+    chroma = np.empty(((height + 1) // 2, ((width + 1) // 2) * 2), dtype=np.uint8)
+    chroma[:, 0::2] = 90  # U
+    chroma[:, 1::2] = 170  # V
+    return luma.tobytes() + chroma.tobytes()
+
+
+def p010_frame(width: int, height: int) -> bytes:
+    luma = np.full((height, width), 512 << 6, dtype="<u2")
+    chroma = np.full(((height + 1) // 2, ((width + 1) // 2) * 2), 512 << 6, dtype="<u2")
+    return luma.tobytes() + chroma.tobytes()
+
+
+def frame_stream(header: dict, frames: list[bytes], ticks: int) -> bytes:
+    parts = [json.dumps(header).encode("utf-8") + b"\n"]
+    for index, payload in enumerate(frames):
+        parts.append(FRAME_HEADER.pack(index * ticks, ticks, len(payload)))
+        parts.append(payload)
+    return b"".join(parts)
+
+
+def header_for(width: int, height: int, *, fmt: str = "nv12") -> dict:
+    return {
+        "stream": STREAM_TAG,
+        "width": width,
+        "height": height,
+        "format": fmt,
+        "timescale": 30000,
+        "full_range": False,
+        "color": {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"},
+        "fps": 30.0,
+    }
+
+
+def write_tone(path: Path, rate: int = 48000, channels: int = 2, seconds: float = 1.0) -> Path:
+    t = np.arange(int(rate * seconds)) / rate
+    mono = (np.sin(2 * np.pi * 440 * t) * 8000).astype("<i2")
+    data = np.repeat(mono[:, None], channels, axis=1)
+    with wave.open(str(path), "wb") as output:
+        output.setnchannels(channels)
+        output.setsampwidth(2)
+        output.setframerate(rate)
+        output.writeframes(data.tobytes())
+    return path
+
+
+def decode_all(helper: Path, path: Path, *extra: str) -> tuple[dict, list[tuple[int, int, bytes]]]:
+    result = subprocess.run(
+        [str(helper), "decode", str(path), *extra], capture_output=True, timeout=300, check=False
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    newline = result.stdout.index(b"\n")
+    header = json.loads(result.stdout[:newline].decode("utf-8"))
+    raw = result.stdout[newline + 1 :]
+    frames = []
+    offset = 0
+    while offset < len(raw):
+        pts, duration, length = FRAME_HEADER.unpack_from(raw, offset)
+        offset += FRAME_HEADER.size
+        frames.append((pts, duration, raw[offset : offset + length]))
+        assert len(frames[-1][2]) == length
+        offset += length
+    return header, frames
+
+
+def test_identity_self_test_and_encoder_probe(win_helper: Path):
+    info = run_json(win_helper, "version")
+    assert info["helper"] == "localsr-media"
+    assert info["platform"] == "Windows"
+    assert info["stream"] == STREAM_TAG
+    assert info["version"] >= 2
+    selftest = run_json(win_helper, "selftest")
+    assert selftest["ok"] is True, selftest
+    assert selftest["decoders"]["h264"] is True
+    caps = run_json(win_helper, "canencode")
+    assert caps["h264"] is True
+    assert isinstance(caps["hevc"], bool)
+    assert caps["prores"] is False
+    assert run_json(win_helper, "canencode", "--audio-rate", "48000")["aac"] is True
+    assert (
+        run_json(win_helper, "canencode", "--audio-rate", "44100", "--audio-channels", "1")["aac"]
+        is True
+    )
+    assert run_json(win_helper, "canencode", "--audio-rate", "32000")["aac"] is False
+
+
+@pytest.mark.parametrize("width,height", [(128, 96), (640, 360), (1920, 1080)])
+def test_h264_round_trip_keeps_size_timing_pixels_and_audio(win_helper, tmp_path, width, height):
+    """640x360 and 1920x1080 are not multiples of 16: decoders pad the coded height,
+    and the helper must still hand back exactly the visible rows and the chroma plane."""
+    output = tmp_path / f"h264_{height}.mp4"
+    wav = write_tone(tmp_path / "tone.wav")
+    frames = [nv12_frame(width, height, index) for index in range(12)]
+    encoded = run_json(
+        win_helper,
+        "encode",
+        "--output",
+        str(output),
+        "--codec",
+        "h264",
+        "--container",
+        "mp4",
+        "--quality",
+        "0.8",
+        "--no-reordering",
+        "--audio",
+        str(wav),
+        stdin=frame_stream({**header_for(width, height), "fps": 30000 / 1001}, frames, 1001),
+    )
+    assert encoded["frames"] == 12 and encoded["codec"] == "h264"
+    probe = run_json(win_helper, "probe", str(output))
+    assert probe["readable"] is True
+    video = probe["video"]
+    assert (video["width"], video["height"]) == (width, height)
+    assert video["decodable"] is True
+    assert abs(video["nominal_fps"] - 30000 / 1001) < 0.05
+    assert video["color"] == {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"}
+    assert probe["audio"]["codec"] == "aac" and probe["audio"]["decodable"] is True
+    assert len(probe["audio_tracks"]) == 1
+
+    header, decoded = decode_all(win_helper, output, "--audio", str(tmp_path / "back.wav"))
+    assert header["stream"] == STREAM_TAG and header["video"] is True
+    assert (header["width"], header["height"], header["format"]) == (width, height, "nv12")
+    assert len(decoded) == 12
+    timescale = header["timescale"]
+    starts = [Fraction(pts, timescale) for pts, _duration, _payload in decoded]
+    steps = {round(float(b - a), 4) for a, b in zip(starts, starts[1:], strict=False)}
+    assert steps == {round(1001 / 30000, 4)}
+    luma_size = width * height
+    for index, (_pts, _duration, payload) in enumerate(decoded):
+        source = np.frombuffer(frames[index], np.uint8).astype(np.int16)
+        back = np.frombuffer(payload, np.uint8).astype(np.int16)
+        assert np.abs(source[:luma_size] - back[:luma_size]).mean() < 4
+        chroma = back[luma_size:]
+        assert abs(chroma[0::2].mean() - 90) < 4 and abs(chroma[1::2].mean() - 170) < 4
+    audio = header["audio"]
+    assert audio["sample_rate"] == 48000 and audio["channels"] == 2
+    with wave.open(audio["path"], "rb") as back:
+        assert abs(back.getnframes() / 48000 - 1.0) < 0.1
+
+
+def test_two_soundtracks_become_two_aac_tracks(win_helper, tmp_path):
+    output = tmp_path / "two.mp4"
+    first = write_tone(tmp_path / "a.wav")
+    second = write_tone(tmp_path / "Ton-第二.wav", rate=44100, channels=1)
+    frames = [nv12_frame(320, 240, index) for index in range(10)]
+    run_json(
+        win_helper,
+        "encode",
+        "--output",
+        str(output),
+        "--codec",
+        "h264",
+        "--audio",
+        str(first),
+        "--audio",
+        str(second),
+        stdin=frame_stream(header_for(320, 240), frames, 1000),
+    )
+    probe = run_json(win_helper, "probe", str(output))
+    assert [track["channels"] for track in probe["audio_tracks"]] == [2, 1]
+    header, decoded = decode_all(win_helper, output, "--audio", str(tmp_path / "out.wav"))
+    assert len(header["audio_tracks"]) == 2 and len(decoded) == 10
+    assert Path(header["audio_tracks"][1]["path"]).name == "out.wav.1.wav"
+
+
+def test_hevc_is_offered_only_with_an_hevc_encoder(win_helper, tmp_path):
+    available = run_json(
+        win_helper, "canencode", "--codec", "hevc", "--width", "640", "--height", "360"
+    )["hevc"]
+    output = tmp_path / "hevc.mp4"
+    stream = frame_stream(header_for(640, 360), [nv12_frame(640, 360, i) for i in range(6)], 1000)
+    arguments = ("encode", "--output", str(output), "--codec", "hevc")
+    if not available:
+        assert "HEVC Video Extensions" in run_failure(win_helper, *arguments, stdin=stream)
+        return
+    assert run_json(win_helper, *arguments, stdin=stream)["frames"] == 6
+    probe = run_json(win_helper, "probe", str(output))
+    assert probe["video"]["codec"] in {"hvc1", "hev1"}
+    _header, decoded = decode_all(win_helper, output, "--no-audio")
+    assert len(decoded) == 6
+
+
+def test_hdr10_export_or_an_actionable_refusal(win_helper, tmp_path):
+    available = run_json(
+        win_helper,
+        "canencode",
+        "--codec",
+        "hevc",
+        "--hdr",
+        "PQ",
+        "--width",
+        "1280",
+        "--height",
+        "720",
+    )["hevc"]
+    output = tmp_path / "pq.mp4"
+    header = header_for(1280, 720, fmt="p010le")
+    header["color"] = {"primaries": "bt2020", "transfer": "smpte2084", "matrix": "bt2020nc"}
+    stream = frame_stream(header, [p010_frame(1280, 720)] * 4, 1000)
+    # H.265 D.2.28: BT.2020 green, blue, red and D65 in 0.00002 units, then 1000 and
+    # 0.005 cd/m2 in 0.0001 units. D.2.35: MaxCLL 1000, MaxFALL 400.
+    mastering = "21349baa199608fc8a4839083d134042" + "00989680" + "00000032"
+    arguments = (
+        "encode",
+        "--output",
+        str(output),
+        "--codec",
+        "hevc",
+        "--hdr",
+        "PQ",
+        "--mastering-display",
+        mastering,
+        "--content-light",
+        "03e80190",
+    )
+    if not available:
+        assert "Main 10" in run_failure(win_helper, *arguments, stdin=stream)
+        return
+    assert run_json(win_helper, *arguments, stdin=stream)["hdr"] == "PQ"
+    video = run_json(win_helper, "probe", str(output))["video"]
+    assert video["hdr"] == "PQ" and video["bit_depth"] == 10
+    assert video["color"]["primaries"] == "bt2020"
+
+
+def test_formats_windows_does_not_write_are_refused(win_helper, tmp_path):
+    stream = frame_stream(header_for(64, 64), [nv12_frame(64, 64, 0)], 1000)
+    assert "ProRes" in run_failure(
+        win_helper, "encode", "--output", str(tmp_path / "a.mov"), "--codec", "prores", stdin=stream
+    )
+    assert "MP4" in run_failure(
+        win_helper,
+        "encode",
+        "--output",
+        str(tmp_path / "b.mov"),
+        "--codec",
+        "hevc",
+        "--container",
+        "mov",
+        stdin=stream,
+    )
+    assert run_json(win_helper, "probe", str(tmp_path / "missing.mp4"))["readable"] is False
+
+
+def test_localsr_drives_the_real_helper_through_system_codecs(win_helper, tmp_path, monkeypatch):
+    from localsr.core.video_io import TimedVideoFrame
+
+    monkeypatch.setenv(system_codecs.ENVIRONMENT_VARIABLE, str(win_helper))
+    system_codecs._detected.clear()
+    found = system_codecs.detect_system_codecs(refresh=True)
+    assert isinstance(found, SystemCodecs) and found.label == "Windows"
+    rgb = np.zeros((180, 320, 3), dtype=np.uint8)
+    rgb[:, :160] = (200, 40, 40)
+    rgb[:, 160:] = (40, 40, 200)
+    base = Fraction(1, 30)
+    frames = [TimedVideoFrame(i, rgb, Fraction(i, 30), Fraction(1, 30), base) for i in range(15)]
+    output = tmp_path / "driven.mp4"
+    assert (
+        found.encode_frames(frames, output, video_codec="h264", container="mp4", crf=18, fps=30.0)
+        == 15
+    )
+    intermediate = tmp_path / "back.mkv"
+    found.convert_source(str(output), intermediate)
+    import av
+
+    with av.open(str(intermediate)) as container:
+        decoded = [frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)]
+    assert len(decoded) == 15
+    assert np.abs(decoded[7].astype(int) - rgb.astype(int)).mean() < 8
+    with pytest.raises(SystemCodecsError, match="MP4"):
+        found.encoder_for("hevc", container="mov")
+
+
+def test_adapter_choice_is_reported(win_helper, monkeypatch):
+    monkeypatch.delenv("LOCALSR_MEDIA_ADAPTER", raising=False)
+    default = run_json(win_helper, "selftest")
+    assert "adapter" in default
+    software = run_json(win_helper, "selftest", "--software")
+    assert software["ok"] is True and software["encode"]["hardware"] is False

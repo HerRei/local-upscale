@@ -279,6 +279,7 @@ def test_tile_queue_and_pinned_transfer_rules_and_switches(monkeypatch):
 
 
 def test_span_onnx_cuda_ep_rule_excludes_pulse_and_respects_availability(monkeypatch):
+    monkeypatch.setenv(SPAN_ORT_SWITCH, "1")
     l4 = _gpu((8, 9), free_gib=20.0)
     t4 = _gpu((7, 5), free_gib=14.0)
 
@@ -403,7 +404,8 @@ def test_inference_queue_backend_defaults_on_for_nvidia_cuda(monkeypatch):
 
 def test_inference_load_model_routes_span_to_ort_cuda_when_available(monkeypatch, tmp_path):
     _mock_nvidia_cuda(monkeypatch, (8, 9), free_gib=20.0)
-    monkeypatch.setattr("localsr.core.onnx_runtime.cuda_ep_available", lambda: True)
+    monkeypatch.setenv(SPAN_ORT_SWITCH, "1")
+    monkeypatch.setattr("localsr.core.onnx_runtime.cuda_ep_available", lambda _index: True)
     seen: list[object] = []
 
     class DummyAdapter:
@@ -522,7 +524,7 @@ def test_flashvsr_engine_selects_turing_fp16_and_ada_lq_batched(monkeypatch, tmp
             self.batched_lq_proj = False
 
         @classmethod
-        def from_pretrained(cls, _dir, *, device, dtype):
+        def from_pretrained(cls, _dir, *, device, dtype, layout="v11"):
             pipe = cls(dtype)
             created.append((dtype, pipe))
             return pipe
@@ -642,3 +644,13 @@ def test_cuda_kit_remeasure_manifests_exist_and_cover_defaults():
         assert data["capability"] == expected_cc
         names = {case["name"] for case in data["cases"]}
         assert expected_cases.issubset(names)
+
+
+def test_span_cuda_requires_explicit_opt_in_until_packaged_quality_is_verified(monkeypatch):
+    monkeypatch.delenv(SPAN_ORT_SWITCH, raising=False)
+    assert select_cuda_onnx_provider("SPAN", info=_gpu((8, 9)), ort_cuda_available=True) is None
+    monkeypatch.setenv(SPAN_ORT_SWITCH, "1")
+    assert (
+        select_cuda_onnx_provider("SPAN", info=_gpu((8, 9)), ort_cuda_available=True)
+        == "CUDAExecutionProvider"
+    )

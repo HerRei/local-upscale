@@ -1023,20 +1023,18 @@ class FlashVSREngine:
             )
             if hasattr(self.pipeline, "batched_lq_proj"):
                 self.pipeline.batched_lq_proj = batched_lq
+            self.tcd_dtype: Any = self.dtype
             tcdecoder = getattr(self.pipeline, "TCDecoder", None)
             if tcdecoder is not None:
                 if self._backend == "rocm" and hasattr(tcdecoder, "set_rocm_cache_release"):
                     tcdecoder.set_rocm_cache_release(rocm_tcd_empty_cache)
-                tcd_dtype_env = os.environ.get("LOCALSR_FLASHVSR_TCD_DTYPE", "same").strip().lower()
-                if tcd_dtype_env in ("float16", "bfloat16"):
-                    target_tcd_dtype = getattr(torch, tcd_dtype_env)
-                    if hasattr(tcdecoder, "to"):
+                from localsr.core.cuda_tuning import select_rocm_flashvsr_tcd_dtype
+
+                target_tcd_dtype = select_rocm_flashvsr_tcd_dtype(self.device, dit_dtype=self.dtype)
+                if target_tcd_dtype is not None:
+                    self.tcd_dtype = target_tcd_dtype
+                    if target_tcd_dtype != self.dtype and hasattr(tcdecoder, "to"):
                         tcdecoder.to(dtype=target_tcd_dtype)
-                elif tcd_dtype_env != "same":
-                    raise ValueError(
-                        "LOCALSR_FLASHVSR_TCD_DTYPE must be 'same', 'float16', or 'bfloat16', "
-                        f"got {tcd_dtype_env!r}"
-                    )
                 if tcd_channels_last and hasattr(tcdecoder, "decoder"):
                     tcdecoder.decoder.to(memory_format=torch.channels_last)
                     if hasattr(self.pipeline, "tcd_channels_last"):

@@ -117,6 +117,10 @@ notice, not a replacement for their license texts.
   bundles Ubuntu 22.04's OpenCL ICD loader
   `libOpenCL.so.1` (ocl-icd 2.2.14, BSD-2-Clause, reproduced below), which finds the system's
   GPU driver; the driver itself comes from the system and is not distributed.
+  CUDA provider candidate builds can use ONNX Runtime GPU 1.32.0 (Microsoft, MIT), with its
+  embedded LICENSE and ThirdPartyNotices.txt. The CUDA provider uses the CUDA 13 and cuDNN 9
+  libraries already supplied by PyTorch. The TensorRT provider and TensorRT runtime are excluded.
+  The standard release locks retain ONNX Runtime CPU until the CUDA quality and speed gates pass.
 - **Intel OpenMP and oneMKL (PyTorch x86-64 builds)** — PyTorch's Windows editions (CPU,
   DirectML and CUDA) bundle the Intel(R) OpenMP* Runtime Library
   (`_internal/torch/lib/libiomp5md.dll` and `_internal/torch/lib/libiompstubs5md.dll`,
@@ -209,6 +213,17 @@ notice, not a replacement for their license texts.
 - **macOS system codecs** — `localsr-media` links Apple's AVFoundation, CoreMedia, CoreVideo and
   VideoToolbox frameworks, which are part of macOS and not distributed by LocalSR. It adds no
   third-party code to the package.
+- **Windows system codecs** — `localsr-media.exe` uses Windows Media Foundation, Direct3D 11,
+  DXGI and COM from the host operating system. Windows and the installed graphics drivers
+  provide the codec transforms. LocalSR distributes its own helper and no Windows codec
+  implementation or HEVC extension.
+- **Media hardware dispatchers** — NVIDIA nv-codec-headers n13.0.19.0, AMD AMF 1.4.36
+  (SDK headers), Intel libvpl 2.16.0, libva 2.23.0 and libdrm 2.4.130 are MIT-licensed.
+  The pinned archive digests and URLs are in `packaging/ffmpeg/sources.json`.
+  The LGPL PyAV/FFmpeg runtime includes header-derived dispatch code and the applicable
+  dispatch libraries. The corresponding-source bundle and wheel licence directory carry
+  the upstream notices. GPU drivers and their codec implementations are supplied by the
+  user's system. Apple's VideoToolbox and Windows D3D11VA are operating-system interfaces.
 - **Spandrel** — MIT license.
 - **Media runtime policy** — LocalSR bundles only royalty-free or patent-expired media formats
   and LGPL-2.1-or-later or permissively licensed media code. The exact allowlist is

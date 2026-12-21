@@ -196,6 +196,14 @@ def test_build_tauri_preview_omits_edit_runtime_on_windows_arm64(
         edit_called = True
         raise AssertionError("build_edit_runtime must not run on Windows ARM64")
 
+    media_helper_calls: list[tuple[Path, str | None, bool]] = []
+
+    def fake_build_windows_media_helper(
+        output: Path, *, arch: str | None = None, force: bool = False
+    ):
+        media_helper_calls.append((output, arch, force))
+        return output
+
     monkeypatch.setattr(build_tauri_preview, "WORKER_DIST", worker_dist)
     monkeypatch.setattr(build_tauri_preview, "WORKER_WORK", worker_work)
     monkeypatch.setattr(build_tauri_preview, "ENGINE_DIR", engine_dir)
@@ -206,10 +214,16 @@ def test_build_tauri_preview_omits_edit_runtime_on_windows_arm64(
     monkeypatch.setitem(
         sys.modules, "build_edit_runtime", SimpleNamespace(build=fail_if_edit_called)
     )
+    monkeypatch.setitem(
+        sys.modules,
+        "build_windows_media_helper",
+        SimpleNamespace(build=fake_build_windows_media_helper),
+    )
 
     build_tauri_preview.build_worker(target="aarch64-pc-windows-msvc", private_preview_media=False)
 
     assert not edit_called
+    assert media_helper_calls == [(engine_dir / "localsr-media.exe", "arm64", True)]
     pyinstaller_calls = [env for cmd, env in recorded_cmds if "PyInstaller" in cmd]
     assert len(pyinstaller_calls) == 1
     assert pyinstaller_calls[0] is not None

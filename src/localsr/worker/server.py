@@ -369,6 +369,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "image_batch_v1",
         "image_batch_pipelined",
         "video_frame",
+        "hardware_video_decode_labs",
         "camera_raw",
         "cancellation",
         "progressive_preview",
@@ -398,6 +399,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         # `target_size` (exact pixels or a print size) and `output_ppi` on a photo job.
         TARGET_SIZE_FEATURE,
     ]
+    if sys.platform != "darwin":
+        features.append("hardware_video_encode_labs")
     for feature in REQUIRED_STEP_FEATURES + (DEV_STEP_FEATURES if dev_steps_enabled() else ()):
         if feature not in features:
             features.append(feature)

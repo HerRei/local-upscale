@@ -1386,6 +1386,11 @@ def resolve_precision(
         if device_type in {"mps", "cuda"} and not coreml_active and half_supported:
             if backend is None:
                 backend = fp16_backend_key(device_type, device_index)
+            if backend and backend.startswith("rocm-"):
+                from .cuda_tuning import rocm_auto_fp16_enabled
+
+                if not rocm_auto_fp16_enabled():
+                    return torch.float32, False
             # NAFNet-SIDD, NAFNet-GoPro and LocalSR Faces produce non-finite output in FP16
             # on Radeon VII (gfx906, 16 Dec 2026 measurements); never auto-select FP16 there.
             if backend == _GFX906_FP16_BACKEND and _is_nafnet_or_faces_arch(architecture):
@@ -1634,7 +1639,9 @@ class InferenceEngine:
                     device_index=cuda_info.device_index,
                     identity=f"cuda:{cuda_info.device_index}:{cuda_info.capability}",
                     label=f"CUDA:{cuda_info.device_index} (ONNX Runtime)",
-                    persist=True,
+                    # Capability alone does not identify the driver or physical card.
+                    # Recheck the model's first tile in every worker.
+                    persist=False,
                     device="",
                 )
         if onnx_route is not None and (
@@ -2655,7 +2662,11 @@ class InferenceEngine:
         from .cuda_tuning import select_cuda_tile_size
 
         configured_tile_size = select_cuda_tile_size(
-            getattr(model_info, "architecture", ""), tile_size, device, workload="video"
+            getattr(model_info, "architecture", ""),
+            tile_size,
+            device,
+            workload="video",
+            safe_memory=safe_memory,
         )
         current_tile_size = configured_tile_size
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
@@ -3068,7 +3079,11 @@ class InferenceEngine:
         from .cuda_tuning import select_cuda_tile_size
 
         current_tile_size = select_cuda_tile_size(
-            getattr(model_info, "architecture", ""), tile_size, device, workload="photo"
+            getattr(model_info, "architecture", ""),
+            tile_size,
+            device,
+            workload="photo",
+            safe_memory=safe_memory,
         )
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
 

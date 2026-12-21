@@ -25,7 +25,7 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-let helperVersion = 2
+let helperVersion = 3
 let streamTag = "localsr-media/1"
 
 // MARK: - Process helpers
@@ -1206,32 +1206,100 @@ func encode(_ arguments: Arguments) throws {
 
 // MARK: - canencode
 
-/// Whether this Mac can write ProRes: some Macs (virtual machines among them) have no
-/// ProRes encoder, and AVAssetWriter refuses the settings there.
+/// Test the same AVAssetWriter configuration as an export, including committing a frame.
 func canEncode(_ arguments: Arguments) throws {
     let width = try arguments.int("width", default: 1920)
     let height = try arguments.int("height", default: 1080)
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("localsr-probe-\(UUID().uuidString).mov")
+    let codecName = arguments.options["codec"] ?? "prores"
+    guard ["h264", "hevc", "prores", "prores_hq"].contains(codecName) else {
+        throw HelperError("unknown video encoder")
+    }
+    let fileType: AVFileType = codecName.hasPrefix("prores") ? .mov : .mp4
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("localsr-probe-\(UUID().uuidString).\(fileType == .mov ? "mov" : "mp4")")
     defer { try? FileManager.default.removeItem(at: url) }
-    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-    let fps = Double(arguments.options["fps"] ?? "") ?? 0
-    // "primaries,transfer,matrix" in FFmpeg's names; the default is the BT.709 SDR
-    // tagging the app writes when the source has none.
-    let names = (arguments.options["color"] ?? "bt709,bt709,bt709").split(separator: ",", omittingEmptySubsequences: false).map(String.init)
-    var tags = ColorTags()
-    if names.count == 3 { (tags.primaries, tags.transfer, tags.matrix) = (names[0], names[1], names[2]) }
-    let codecName = arguments.options["codec"] == "prores_hq" ? "prores_hq" : "prores"
-    let settings = videoOutputSettings(
-        codecName: codecName, width: width, height: height, fps: fps,
-        colors: colorProperties(tags, hdr: ""), quality: 0.7, bitrate: 0)
-    var result: [String: Any] = ["prores": writer.canApply(outputSettings: settings, forMediaType: .video)]
+    let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
     if let audioRate = arguments.options["audio-rate"].flatMap(Double.init), audioRate > 0 {
         let audioChannels = max(1, min(2, try arguments.int("audio-channels", default: 2)))
         let aacBitRate = try arguments.int("aac-bitrate", default: 192_000)
-        result["aac"] = resolvedAACSettings(
-            for: writer, sourceRate: audioRate, channels: audioChannels, aacBitRate: aacBitRate) != nil
+        try printJSON(["aac": resolvedAACSettings(
+            for: writer, sourceRate: audioRate, channels: audioChannels, aacBitRate: aacBitRate) != nil])
+        return
     }
-    try printJSON(result)
+    let fps = Double(arguments.options["fps"] ?? "") ?? 0
+    let names = (arguments.options["color"] ?? "bt709,bt709,bt709").split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+    var tags = ColorTags()
+    if names.count == 3 { (tags.primaries, tags.transfer, tags.matrix) = (names[0], names[1], names[2]) }
+    let hdr = arguments.options["hdr"] ?? ""
+    let main10 = codecName == "hevc" && (!hdr.isEmpty || arguments.options["bit-depth"] == "10")
+    let colors = colorProperties(tags, hdr: hdr)
+    var settings = videoOutputSettings(
+        codecName: codecName, width: width, height: height, fps: fps,
+        colors: colors, quality: 0.7, bitrate: 0, main10: main10)
+    if !writer.canApply(outputSettings: settings, forMediaType: .video) && !codecName.hasPrefix("prores") {
+        settings = videoOutputSettings(
+            codecName: codecName, width: width, height: height, fps: fps,
+            colors: colors, quality: 0.7,
+            bitrate: max(500_000, Int(Double(width * height) * (fps > 0 ? fps : 30) * 0.12)),
+            main10: main10)
+    }
+    let resultKey = codecName.hasPrefix("prores") ? "prores" : codecName
+    func answer(_ ok: Bool) throws { try printJSON([resultKey: ok]) }
+    if codecName == "h264" && (!hdr.isEmpty || arguments.options["bit-depth"] == "10") {
+        try answer(false)
+        return
+    }
+    guard width > 0, height > 0, writer.canApply(outputSettings: settings, forMediaType: .video) else {
+        try answer(false)
+        return
+    }
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+    let pixelFormat = codecName == "prores_hq" ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange :
+        main10 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+        assetWriterInput: input,
+        sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+        ])
+    guard writer.canAdd(input) else { try answer(false); return }
+    writer.add(input)
+    guard writer.startWriting() else { try answer(false); return }
+    writer.startSession(atSourceTime: .zero)
+    var pixel: CVPixelBuffer?
+    guard let pool = adaptor.pixelBufferPool,
+          CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixel) == kCVReturnSuccess,
+          let pixel else {
+        writer.cancelWriting()
+        try answer(false)
+        return
+    }
+    CVPixelBufferLockBaseAddress(pixel, [])
+    for plane in 0..<CVPixelBufferGetPlaneCount(pixel) {
+        if let address = CVPixelBufferGetBaseAddressOfPlane(pixel, plane) {
+            memset(address, plane == 0 ? 64 : 128,
+                   CVPixelBufferGetBytesPerRowOfPlane(pixel, plane) * CVPixelBufferGetHeightOfPlane(pixel, plane))
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, [])
+    let deadline = Date().addingTimeInterval(5)
+    while !input.isReadyForMoreMediaData && writer.status == .writing && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+    guard input.isReadyForMoreMediaData, adaptor.append(pixel, withPresentationTime: .zero) else {
+        writer.cancelWriting()
+        try answer(false)
+        return
+    }
+    input.markAsFinished()
+    writer.endSession(atSourceTime: CMTime(value: 1, timescale: 30))
+    let semaphore = DispatchSemaphore(value: 0)
+    writer.finishWriting { semaphore.signal() }
+    if semaphore.wait(timeout: .now() + 10) == .timedOut {
+        writer.cancelWriting()
+        try answer(false)
+        return
+    }
+    try answer(writer.status == .completed)
 }
 
 // MARK: - main

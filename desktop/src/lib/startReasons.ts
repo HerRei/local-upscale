@@ -129,6 +129,12 @@ export function cudaUnavailableReason({
   return snapshot.engines?.recommendation.cuda_unavailable_reason;
 }
 
+function activeEngineBackend(engines: AppSnapshot['engines']): string {
+  if (!engines) return '';
+  if (engines.active_backend) return engines.active_backend;
+  return engines.installed.find((item) => item.active)?.backend ?? '';
+}
+
 export function hardwareHint(
   {
     snapshot,
@@ -142,7 +148,10 @@ export function hardwareHint(
     settings,
     platform,
   }: {
-    snapshot: Pick<AppSnapshot, 'runtime' | 'capabilities' | 'gpu_download_notice' | 'build'>;
+    snapshot: Pick<
+      AppSnapshot,
+      'runtime' | 'capabilities' | 'gpu_download_notice' | 'build' | 'engines'
+    >;
     activeDownload: string;
     preparing: boolean;
     booting: boolean;
@@ -155,6 +164,7 @@ export function hardwareHint(
   },
   tr: Translator = translate,
 ) {
+  const cudaEngineActive = activeEngineBackend(snapshot.engines) === 'cuda';
   return snapshot.runtime.worker === 'ready' &&
     !snapshot.runtime.active_job_id &&
     !activeDownload &&
@@ -165,7 +175,7 @@ export function hardwareHint(
     snapshot.runtime.status_title !== 'Warning' &&
     snapshot.runtime.status_title !== tr('statusBar.status.warning')
     ? cudaUnavailableReason
-      ? engineOffer || snapshot.gpu_download_notice
+      ? !cudaEngineActive || engineOffer || snapshot.gpu_download_notice
         ? null
         : { text: backendDetail(cudaUnavailableReason, tr), downloads: false }
       : settings.device_id === 'cpu' && Boolean(settings.task) && settings.task !== 'edit'

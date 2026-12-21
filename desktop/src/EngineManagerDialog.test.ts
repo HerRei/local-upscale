@@ -419,3 +419,87 @@ it('asks for inline confirmation before removing an engine, Cancel/Escape abort,
   await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
   expect(onRemove).toHaveBeenCalledWith('windows-x86_64-directml-ok');
 });
+
+it('explains why LocalSR uses the active recommended engine instead of telling the user to switch', () => {
+  const cases: [string, string, string, string][] = [
+    [
+      'directml',
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the DirectML engine on this computer.",
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). LocalSR uses the DirectML engine on this computer.",
+      'DirectML',
+    ],
+    [
+      'directml',
+      "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. Update your NVIDIA driver, or use the DirectML engine on this computer.",
+      "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. LocalSR uses the DirectML engine on this computer; update your NVIDIA driver to use CUDA.",
+      'DirectML',
+    ],
+    [
+      'rocm',
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the ROCm engine on this computer.",
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). LocalSR uses the ROCm engine on this computer.",
+      'AMD ROCm',
+    ],
+    [
+      'cpu',
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the CPU engine (slower than a graphics card) on this computer.",
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). LocalSR uses the CPU engine (slower than a graphics card) on this computer.",
+      'CPU',
+    ],
+    [
+      'cpu',
+      'Your NVIDIA GeForce 8800 GT cannot run DirectML (it needs Direct3D 12). Use the CPU engine (slower than a graphics card) on this computer.',
+      'Your NVIDIA GeForce 8800 GT cannot run DirectML (it needs Direct3D 12). LocalSR uses the CPU engine (slower than a graphics card) on this computer.',
+      'CPU',
+    ],
+  ];
+
+  for (const [backend, reason, expected, label] of cases) {
+    cleanup();
+    const engines = demoSnapshot().engines!;
+    engines.active_backend = backend;
+    engines.installed = [
+      {
+        id: `engine-${backend}`,
+        backend,
+        bundled: true,
+        active: true,
+        path: '',
+      },
+    ];
+    engines.recommendation = { backend, cuda_unavailable_reason: reason };
+    render(EngineManagerDialog, {
+      engines,
+      onClose: vi.fn(),
+      onRefreshCatalog: vi.fn(),
+      onDownload: vi.fn(),
+      onCancelDownload: vi.fn(),
+      onUse: vi.fn(),
+      onRemove: vi.fn(),
+      onImport: vi.fn(),
+    });
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(screen.queryByText(/Use the .* on this computer\./)).toBeNull();
+    const row = screen.getByText(label).closest('li')!;
+    expect(within(row).getByText('Active')).toBeTruthy();
+  }
+});
+
+it('keeps the switch suggestion in the Engine dialog when the recommended engine is not active yet', () => {
+  const engines = demoSnapshot().engines!;
+  const reason =
+    "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the DirectML engine on this computer.";
+  engines.active_backend = 'cpu';
+  engines.recommendation = { backend: 'directml', cuda_unavailable_reason: reason };
+  render(EngineManagerDialog, {
+    engines,
+    onClose: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onDownload: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onUse: vi.fn(),
+    onRemove: vi.fn(),
+    onImport: vi.fn(),
+  });
+  expect(screen.getByText(reason)).toBeTruthy();
+});

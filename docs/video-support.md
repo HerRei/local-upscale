@@ -8,18 +8,18 @@ listed in [Testing](testing.md). [Edge cases](#edge-cases) collects the finer li
 
 ## Media contract
 
-- LocalSR includes only royalty-free or patent-expired media formats; see [media formats and licensing](licensing-media.md). Decode SDR and BT.2020 non-constant-luminance HLG/PQ through PyAV. The desktop defaults to Automatic (hardware HEVC for SDR MP4 on macOS, AV1 otherwise); the Python API defaults to AV1 in MP4. Export AV1 (MP4 or MKV), VP9 (MP4 or MKV) or lossless FFV1 (MKV) as 8-bit YUV420P (the default), or 10-bit YUV420P10LE for preserved HDR and for the 10-bit SDR setting. On macOS, H.264, HEVC and AAC go through the system codecs (`localsr-media`, AVFoundation). Other formats LocalSR does not include (WMV, DivX, FLV, H.263), and every such format on Windows and Linux, use an FFmpeg the user installed, found automatically or selected under **Settings → Storage** (with a shortcut in Advanced settings); otherwise they fail with an actionable message. A queued video uses the FFmpeg selected there when it starts. 10-bit SDR export is described under [10-bit SDR and editing intermediates](#10-bit-sdr-and-editing-intermediates).
+- LocalSR includes only royalty-free or patent-expired media formats; see [media formats and licensing](licensing-media.md). Decode SDR and BT.2020 non-constant-luminance HLG/PQ through PyAV. The desktop defaults to Automatic (probed system HEVC for SDR MP4 on macOS and supported Windows PCs, AV1 otherwise); the Python API defaults to AV1 in MP4. Export AV1 (MP4 or MKV), VP9 (MP4 or MKV) or lossless FFV1 (MKV) as 8-bit YUV420P (the default), or 10-bit YUV420P10LE for preserved HDR and for the 10-bit SDR setting. On macOS and Windows, H.264, HEVC and AAC can go through the probed system codecs (`localsr-media`, AVFoundation or Media Foundation). Windows requires the Media Foundation components and an available HEVC transform for HEVC. Other formats LocalSR does not include (WMV, DivX, FLV, H.263), or formats for which the system codecs are unavailable, use an FFmpeg the user installed, found automatically or selected under **Settings → Storage** (with a shortcut in Advanced settings); otherwise they fail with an actionable message. A queued video uses the FFmpeg selected there when it starts. 10-bit SDR export is described under [10-bit SDR and editing intermediates](#10-bit-sdr-and-editing-intermediates).
 - Preserve each frame's presentation timestamp and interval by default, including variable frame rate. Trims are inclusive frame indices; audio starts at the actual selected timestamp. Unknown/non-increasing timestamps fail explicitly.
 - Normalize 90°, 180°, 270° rotation and orthogonal mirrors before inference, previews, and export. Camera MOV track translations are rebased to the rotated image bounds. Perspective, scaling and non-right-angle transforms still fail explicitly.
 - Decodable audio the output container accepts is copied unchanged (MP4: MP3, Opus, FLAC, ALAC, AC-3; MKV: any decodable track). Other decodable audio is converted to 48 kHz Opus, preserving timing and channel layout. Copied audio has packet-level trim precision; converted audio has sample-level trimming plus Opus encoder padding. Unsupported subtitles and audio that can neither be copied nor decoded produce a warning and are omitted, unless a user-installed FFmpeg converts them.
 - An explicit API/CLI FPS override changes speed by assigning evenly spaced timestamps and omits audio/subtitles. Desktop jobs send no override. They preserve source timing.
-- The HDR control chooses **Preserve HLG/PQ · 10-bit · Labs** or **Convert to SDR · 8-bit** before Start. Preserved HDR exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through a user-installed FFmpeg. The video format setting defaults to Automatic and also offers explicit AV1, VP9, FFV1, H.264 or HEVC; H.264 and HEVC use the macOS codecs or a user-installed FFmpeg. Existing preferences default to conversion. Direct worker/API jobs keep `hdr_mode="reject"` by default; opt into `"tone_map"` or `"preserve"`. The source is unchanged.
+- The HDR control chooses **Preserve HLG/PQ · 10-bit · Labs** or **Convert to SDR · 8-bit** before Start. Preserved HDR exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through a capable system encoder or a user-installed FFmpeg. The video format setting defaults to Automatic and also offers explicit AV1, VP9, FFV1, H.264 or HEVC; H.264 and HEVC use the system codecs or a user-installed FFmpeg. Existing preferences default to conversion. Direct worker/API jobs keep `hdr_mode="reject"` by default; opt into `"tone_map"` or `"preserve"`. The source is unchanged.
 - Selecting SeedVR2 or another incompatible catalog model switches to SDR and disables the HDR preservation option. Custom image checkpoints retain that option; the worker checks that the loaded architecture is compatible with the HAT preservation adapter.
-- Output creation never replaces a file: if one appeared at the name while the job ran, the job fails for that item and the existing file is untouched. The finished result lies next to its final name and is never copied into it. A hard link or, where the file system has none (exFAT/FAT sticks, some network shares), an atomic no-replace rename gives it the name at once. Where neither exists, an empty placeholder holds the name until the result is renamed over it; if the process dies in between, that empty file stays under the final name. When stopped during frame processing, AV1, VP9, direct FFV1 and streamed macOS system encoder exports keep the finished frames as a playable file with a `_partial` duration suffix. Audio is cut to the kept length. H.264 and HEVC exports that use an FFV1 master still discard unfinished output when stopped. A stop during audio preparation or final saving can also leave no output. Once published, a job counts as completed.
+- Output creation never replaces a file: if one appeared at the name while the job ran, the job fails for that item and the existing file is untouched. The finished result lies next to its final name and is never copied into it. A hard link or, where the file system has none (exFAT/FAT sticks, some network shares), an atomic no-replace rename gives it the name at once. Where neither exists, an empty placeholder holds the name until the result is renamed over it; if the process dies in between, that empty file stays under the final name. When stopped during frame processing, AV1, VP9, direct FFV1 and streamed system encoder exports keep the finished frames as a playable file with a `_partial` duration suffix. Audio is cut to the kept length. H.264 and HEVC exports that use an FFV1 master still discard unfinished output when stopped. A stop during audio preparation or final saving can also leave no output. Once published, a job counts as completed.
 
 Packet durations are restored from the source presentation intervals after encoding, so variable frame rate and the last held frame survive AV1, VP9 and FFV1 export. H.264/HEVC exports written by a user-installed FFmpeg use its passthrough timing mode.
 
-Automatic MP4 export tries macOS HEVC first. Rendered frames and their exact
+Automatic MP4 export tries the probed system HEVC encoder first when available. Rendered frames and their exact
 timestamps are cached in private temporary storage up to 256 MiB of frame data.
 If the system encoder refuses while the complete prefix is cached, bundled AV1
 replays it without rerunning the model and the completed job notes identify AV1.
@@ -28,6 +28,12 @@ a later encoder failure asks you to run the job again with AV1. Cancellation and
 a full disk stop the job. Explicit H.264/HEVC choices still fail with guidance
 to choose Automatic or AV1. MOV has no AV1 fallback because that container accepts
 only HEVC or ProRes.
+
+The Labs settings offer opt-in hardware AV1 encoding on Windows/Linux and hardware
+decoding where the media runtime supports it. LocalSR probes the device and the
+actual output size or source before using the accelerated path, and falls back
+to the CPU codec when that probe fails. The settings take effect after restarting
+LocalSR. AV1 and VP9 output quality and decode parity vary with the GPU and driver.
 
 ## MOV, HEVC and Apple ProRes
 
@@ -45,11 +51,10 @@ pipeline keeps floating-point RGB through restoration and resizing, using FP32
 for inference. High-depth export requires de-flicker, interpolation and Colour
 to be off.
 
-HEVC Main 10 uses VideoToolbox on macOS for MP4 and MOV, or `libx265` in an
-installed FFmpeg. For editing, `--video-container mov --video-codec prores_hq`
+HEVC Main 10 uses VideoToolbox on macOS for MP4 and MOV, Media Foundation on Windows for MP4 when its probe passes, or the HEVC encoder in an installed FFmpeg. For editing, `--video-container mov --video-codec prores_hq`
 writes 10-bit ProRes 422 HQ through AVFoundation or `prores_ks` in an installed
 FFmpeg. ProRes 422 HQ needs no quality setting. Both formats use a lossless
-intermediate on the Main 10 and HQ routes. The macOS codec writes AAC audio and
+intermediate on the Main 10 and HQ routes. The system codec writes AAC audio and
 the FFmpeg ProRes route prefers PCM. The original ProRes 422 choice (`prores`)
 continues to use macOS AVFoundation.
 
@@ -134,7 +139,7 @@ scene light (HLG) or display light (PQ). This conservative constraint can introd
 block-boundary texture and is **not perceptual HDR validation or HDR training**.
 The two face forks keep their existing SDR training/selection claims and rights.
 
-Export quantizes once to 10-bit AV1, VP9 or FFV1 (or HEVC Main 10 through macOS's encoder or a user-installed
+Export quantizes once to 10-bit AV1, VP9 or FFV1 (or HEVC Main 10 through a capable system encoder or a user-installed
 FFmpeg with `hvc1` in MP4), tags BT.2020 primaries / non-constant-luminance matrix / limited
 range and the original HLG or PQ transfer. The worker checks for a 10-bit encoder before loading
 the model. No fabricated
@@ -473,7 +478,7 @@ people meet.
   fields that match but drops no frame, and 2:2 or other pulldowns are not undone. A pulldown that
   was field-matched already but kept its repeated frame (one in five) is found as film from that
   repeat. A video LocalSR cannot decode is checked on its first 120 frames, which the system codecs
-  or your FFmpeg convert first; a check stops after 60 s. On macOS, a clip the system decoder opens
+  or your FFmpeg convert first; a check stops after 60 s. A clip the system decoder opens
   carries no field flags, so Double rate there assumes top field first: set the order by hand if
   motion jumps back and forth.
 - **`.mov` files.** The extension says little about compatibility: the codec, colour metadata,
