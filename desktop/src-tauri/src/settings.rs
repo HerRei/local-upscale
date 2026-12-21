@@ -1147,6 +1147,78 @@ mod tests {
     }
 
     #[test]
+    fn custom_accent_migrates_old_files_round_trips_and_falls_back_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+
+        // 1. Old settings file without accent_custom loads unchanged.
+        let old_doc = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "ui": {
+                "appearance": "dark",
+                "accent": "localsr"
+            },
+            "recipes": []
+        });
+        fs::write(
+            &paths.settings,
+            serde_json::to_vec_pretty(&old_doc).unwrap(),
+        )
+        .unwrap();
+        let (loaded_old, _) = load(&paths);
+        assert_eq!(loaded_old.accent, "localsr");
+        let loaded_old_json = serde_json::to_value(&loaded_old).unwrap();
+        assert_eq!(loaded_old_json["accent_custom"], "#2968de");
+
+        // 2. Settings file with custom accent and uppercase hex round-trips cleanly.
+        let custom_doc = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "ui": {
+                "appearance": "black",
+                "accent": "custom",
+                "accent_custom": "#E04890"
+            },
+            "recipes": []
+        });
+        fs::write(
+            &paths.settings,
+            serde_json::to_vec_pretty(&custom_doc).unwrap(),
+        )
+        .unwrap();
+        let (loaded_custom, recipes) = load(&paths);
+        assert_eq!(loaded_custom.accent, "custom");
+        assert_eq!(
+            serde_json::to_value(&loaded_custom).unwrap()["accent_custom"],
+            "#e04890"
+        );
+        save(&paths, &loaded_custom, &recipes).unwrap();
+        let (reloaded, _) = load(&paths);
+        assert_eq!(reloaded.accent, "custom");
+        assert_eq!(
+            serde_json::to_value(&reloaded).unwrap()["accent_custom"],
+            "#e04890"
+        );
+
+        // 3. Unknown future accent and invalid hex fall back safely.
+        let future_unknown: UiSettings =
+            serde_json::from_str(r#"{"accent":"gradient","accent_custom":"not-a-hex"}"#).unwrap();
+        assert_eq!(future_unknown.accent, "system");
+        assert_eq!(
+            serde_json::to_value(&future_unknown).unwrap()["accent_custom"],
+            "#2968de"
+        );
+        let short_hex: UiSettings =
+            serde_json::from_str(r##"{"accent":"custom","accent_custom":"#fff"}"##).unwrap();
+        assert_eq!(short_hex.accent, "custom");
+        assert_eq!(short_hex.accent_custom, "#2968de");
+        let null_hex: UiSettings =
+            serde_json::from_str(r#"{"accent":"custom","accent_custom":null}"#).unwrap();
+        assert_eq!(null_hex.accent, "custom");
+        assert_eq!(null_hex.accent_custom, "#2968de");
+    }
+
+    #[test]
     fn preview_patch_settings_default_for_older_files_and_refuse_unknown_values() {
         let older: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(older.preview_patch, "auto");

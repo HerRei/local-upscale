@@ -208,6 +208,7 @@ const api = vi.hoisted(() => ({
         | NonNullable<UiSettings['viewer_background']>
         | NonNullable<UiSettings['preview_patch']>
         | NonNullable<UiSettings['accent']>
+        | NonNullable<UiSettings['accent_custom']>
         | UiSettings['stopped_job_result']
         | NonNullable<UiSettings['folder_frames']>
         | NonNullable<UiSettings['language']>,
@@ -825,7 +826,7 @@ describe('Appearance from the host', () => {
     });
   });
 
-  it('shows the system accent switch across macOS and Windows user agents', async () => {
+  it('shows the accent colour choice across macOS and Windows user agents', async () => {
     const uaDesc = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
     onTestFinished(() => {
       if (uaDesc) Object.defineProperty(navigator, 'userAgent', uaDesc);
@@ -842,11 +843,9 @@ describe('Appearance from the host', () => {
     await chooseMenuItem('app.settings');
     const dialog = await screen.findByRole('dialog', { name: 'Settings' });
     await user.click(within(dialog).getByRole('tab', { name: 'Appearance' }));
-    const accentSwitch = within(dialog).getByRole('switch', {
-      name: 'Use the system accent colour',
-    }) as HTMLInputElement;
-    expect(accentSwitch.checked).toBe(true);
-    await user.click(accentSwitch);
+    const accentSelect = within(dialog).getByLabelText('Accent colour') as HTMLSelectElement;
+    expect(accentSelect.value).toBe('system');
+    await user.selectOptions(accentSelect, 'localsr');
     await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('accent', 'localsr'), {
       timeout: 4000,
     });
@@ -860,9 +859,7 @@ describe('Appearance from the host', () => {
     await chooseMenuItem('app.settings');
     const winDialog = await screen.findByRole('dialog', { name: 'Settings' });
     await winUser.click(within(winDialog).getByRole('tab', { name: 'Appearance' }));
-    expect(
-      within(winDialog).getByRole('switch', { name: 'Use the system accent colour' }),
-    ).toBeTruthy();
+    expect(within(winDialog).getByLabelText('Accent colour')).toBeTruthy();
   });
 
   it('keeps saved contrast and viewer background during first-run theme preview', async () => {

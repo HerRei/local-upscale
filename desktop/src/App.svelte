@@ -4766,6 +4766,7 @@
       | 'contrast'
       | 'viewer_background'
       | 'accent'
+      | 'accent_custom'
       | 'interface_font'
       | 'interface_scale'
     >,
@@ -6579,6 +6580,7 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
+      | NonNullable<UiSettings['accent_custom']>
       | NonNullable<UiSettings['interface_font']>
       | NonNullable<UiSettings['stopped_job_result']>
       | NonNullable<UiSettings['folder_frames']>
@@ -6594,6 +6596,7 @@
         name === 'contrast' ||
         name === 'viewer_background' ||
         name === 'accent' ||
+        name === 'accent_custom' ||
         name === 'interface_font' ||
         name === 'interface_scale'
       ) {
@@ -6617,6 +6620,7 @@
         name === 'contrast' ||
         name === 'viewer_background' ||
         name === 'accent' ||
+        name === 'accent_custom' ||
         name === 'interface_font' ||
         name === 'interface_scale'
       ) {
