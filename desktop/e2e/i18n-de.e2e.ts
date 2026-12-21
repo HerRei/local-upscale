@@ -301,6 +301,7 @@ for (const theme of ['dark', 'light'] as const) {
 
     for (const [slug, tabName] of [
       ['appearance', 'Erscheinungsbild'],
+      ['accessibility', 'Barrierefreiheit'],
       ['performance', 'Leistung'],
       ['benchmark', 'Benchmark'],
       ['storage', 'Speicher'],

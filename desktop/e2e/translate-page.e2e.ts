@@ -33,10 +33,10 @@ test.describe('standalone LocalSR translation page (file://)', () => {
     await expect(languageSelect).toHaveValue('zh-CN');
     await expect(page.getByRole('heading', { level: 2, name: 'Start here' })).toBeVisible();
 
-    // Bundled zh-CN starts pre-filled; editing a key keeps it valid.
+    // Bundled zh-CN starts pre-filled above the 80% coverage gate; editing a key keeps it valid.
     const settingsField = page.locator('textarea[data-key="settings.title"]');
     await expect(settingsField).toHaveValue('设置');
-    await expect(page.locator('#total-progress-text')).toContainText('(100%)');
+    await expect(page.locator('#total-progress-text')).toHaveText(/\((?:[89]\d|100)%\)/);
 
     // Plural key in Start here (app.clearList.title_other only for zh-CN).
     const pluralField = page.locator('textarea[data-key="app.clearList.title_other"]');

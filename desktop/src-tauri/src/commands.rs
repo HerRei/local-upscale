@@ -3008,6 +3008,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.contrast = current.contrast.clone();
     incoming.viewer_background = current.viewer_background.clone();
     incoming.accent = current.accent.clone();
+    incoming.accent_custom = current.accent_custom.clone();
     incoming.interface_scale = current.interface_scale;
     incoming.interface_font = current.interface_font.clone();
     incoming.folder_frames = current.folder_frames.clone();
@@ -3281,7 +3282,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "interface_font" => {
                 let font = value
                     .as_str()
-                    .filter(|s| matches!(*s, "plex" | "legible"))
+                    .filter(|s| matches!(*s, "plex" | "legible" | "lexend"))
                     .ok_or_else(|| AppError::Validation("unknown interface font".into()))?;
                 settings.interface_font = font.into();
             }
@@ -3316,9 +3317,18 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "accent" => {
                 let accent = value
                     .as_str()
-                    .filter(|s| matches!(*s, "system" | "localsr"))
+                    .filter(|s| matches!(*s, "system" | "localsr" | "custom"))
                     .ok_or_else(|| AppError::Validation("unknown accent".into()))?;
                 settings.accent = accent.into();
+            }
+            "accent_custom" => {
+                let hex = value
+                    .as_str()
+                    .and_then(crate::types::normalize_accent_hex)
+                    .ok_or_else(|| {
+                        AppError::Validation("accent colour must be a #rrggbb hex value".into())
+                    })?;
+                settings.accent_custom = hex;
             }
             "interface_scale" => {
                 let scale = value
@@ -11243,7 +11253,7 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
             "interface scale must be 100, 110, 125, or 150 percent".into(),
         ));
     }
-    if !matches!(settings.interface_font.as_str(), "plex" | "legible") {
+    if !matches!(settings.interface_font.as_str(), "plex" | "legible" | "lexend") {
         return Err(AppError::Validation("unknown interface font".into()));
     }
     if !matches!(

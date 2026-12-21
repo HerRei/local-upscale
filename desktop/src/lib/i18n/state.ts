@@ -21,9 +21,15 @@ function resolvePreference(preference: LocalePreference): {
   return { locale: preference, intlTag: preference };
 }
 
+function documentLang(locale: ActiveLocale): string {
+  if (locale === 'pseudo') return 'en';
+  if (locale === 'zh-CN') return 'zh-Hans';
+  return locale;
+}
+
 function applyDocumentLocale(locale: ActiveLocale): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
-  document.documentElement.lang = locale === 'pseudo' ? 'en' : locale;
+  document.documentElement.lang = documentLang(locale);
   document.documentElement.dir = localeDirection(locale);
 }
 
@@ -31,6 +37,7 @@ const initial = resolvePreference('system');
 let currentPreference: LocalePreference = 'system';
 let currentLocale: ActiveLocale = initial.locale;
 let currentIntlTag: string | undefined = initial.intlTag;
+applyDocumentLocale(initial.locale);
 
 const preferenceStore = writable<LocalePreference>(currentPreference);
 const localeStore = writable<ActiveLocale>(currentLocale);

@@ -2,14 +2,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SystemAccent } from './api';
 import {
+  ACCENT_SWATCHES,
   accentText,
   contrastRatio,
   createAccentController,
   edge,
+  normalizeAccentHex,
   onAccent,
   shade,
   type ThemeMode,
 } from './accent';
+import { smallestCvdDistance } from './cvd';
 
 const SYSTEM_ACCENT_ROWS: {
   name: string;
@@ -192,6 +195,8 @@ const TOKENS = [
   '--on-accent',
   '--accent-text',
   '--accent-edge',
+  '--accent-preview-dark',
+  '--accent-preview-light',
 ];
 
 afterEach(() => {
@@ -298,5 +303,141 @@ describe('createAccentController', () => {
     controller.dispose();
     window.dispatchEvent(new Event('focus'));
     expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('applies custom accent hex with contrast-safe tokens across dark, black, light and falls back on invalid hex', async () => {
+    const read = vi.fn<() => Promise<SystemAccent | null>>(async () => ({
+      light: '#ffc726',
+      dark: '#ffc600',
+    }));
+    const controller = createAccentController(read);
+    const samples = [
+      { label: 'very light', hex: '#f5f5f5' },
+      { label: 'very dark', hex: '#111122' },
+      { label: 'saturated', hex: '#ff0066' },
+    ];
+    const themes = [
+      { theme: 'dark', panel: '#1b1b1b', hover: '#313131' },
+      { theme: 'black', panel: '#0c0c0c', hover: '#222222' },
+      { theme: 'light', panel: '#fafafa', hover: '#e8e8e8' },
+    ] as const;
+
+    document.documentElement.dataset.palette = 'default';
+    document.documentElement.dataset.contrast = 'standard';
+
+    for (const { theme, panel, hover } of themes) {
+      document.documentElement.dataset.theme = theme;
+      for (const { label, hex } of samples) {
+        controller.apply({
+          accent: 'custom',
+          accent_custom: hex,
+          colour_blind_palette: false,
+          contrast: 'system',
+        });
+
+        const style = document.documentElement.style;
+        const accent = style.getPropertyValue('--accent');
+        const hi = style.getPropertyValue('--accent-hi');
+        const press = style.getPropertyValue('--accent-press');
+        const on = style.getPropertyValue('--on-accent');
+        const text = style.getPropertyValue('--accent-text');
+        const edgeColor = style.getPropertyValue('--accent-edge');
+
+        expect(accent, `${label} in ${theme}`).toBe(hex);
+        expect(contrastRatio(on, accent), `${label} on-accent in ${theme}`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        expect(contrastRatio(on, hi), `${label} on-accent-hi in ${theme}`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        expect(
+          contrastRatio(on, press),
+          `${label} on-accent-press in ${theme}`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(text, hover),
+          `${label} accent-text on hover in ${theme}`,
+        ).toBeGreaterThanOrEqual(4.5);
+        if (edgeColor === 'transparent') {
+          expect(contrastRatio(accent, panel), `${label} panel in ${theme}`).toBeGreaterThanOrEqual(
+            3,
+          );
+        } else {
+          expect(
+            contrastRatio(edgeColor, panel),
+            `${label} edge on panel in ${theme}`,
+          ).toBeGreaterThanOrEqual(3);
+        }
+        expect(style.getPropertyValue('--accent-preview-dark')).toBe(hex);
+        expect(style.getPropertyValue('--accent-preview-light')).toBe(hex);
+      }
+    }
+
+    // Switching to Christmas clears the page accent tokens but keeps preview tokens for other themes,
+    // and switching back to dark restores the custom accent.
+    document.documentElement.dataset.theme = 'christmas';
+    await vi.waitFor(() => {
+      expect(document.documentElement.style.getPropertyValue('--accent')).toBe('');
+    });
+    expect(document.documentElement.style.getPropertyValue('--accent-preview-dark')).toBe(
+      '#ff0066',
+    );
+    document.documentElement.dataset.theme = 'dark';
+    await vi.waitFor(() => {
+      expect(document.documentElement.style.getPropertyValue('--accent')).toBe('#ff0066');
+    });
+
+    // Invalid custom hex falls back to LocalSR blue (clears inline overrides).
+    controller.apply({
+      accent: 'custom',
+      accent_custom: 'not-a-hex',
+      colour_blind_palette: false,
+      contrast: 'system',
+    });
+    for (const token of TOKENS) {
+      expect(document.documentElement.style.getPropertyValue(token)).toBe('');
+    }
+    expect(document.documentElement.style.getPropertyValue('--accent-preview-dark')).toBe('');
+
+    // Colour-blind palette and high contrast clear custom accent inline tokens too.
+    controller.apply({
+      accent: 'custom',
+      accent_custom: '#ff0066',
+      colour_blind_palette: false,
+      contrast: 'system',
+    });
+    expect(document.documentElement.style.getPropertyValue('--accent')).toBe('#ff0066');
+    document.documentElement.dataset.palette = 'colour-blind';
+    controller.apply({
+      accent: 'custom',
+      accent_custom: '#ff0066',
+      colour_blind_palette: true,
+      contrast: 'system',
+    });
+    for (const token of TOKENS) {
+      expect(document.documentElement.style.getPropertyValue(token)).toBe('');
+    }
+    document.documentElement.dataset.palette = 'default';
+    document.documentElement.dataset.contrast = 'high';
+    controller.apply({
+      accent: 'custom',
+      accent_custom: '#ff0066',
+      colour_blind_palette: false,
+      contrast: 'high',
+    });
+    for (const token of TOKENS) {
+      expect(document.documentElement.style.getPropertyValue(token)).toBe('');
+    }
+
+    controller.dispose();
+  });
+
+  it('provides 6-8 colour-blind-distinguishable preset swatches and validates hex values', () => {
+    expect(ACCENT_SWATCHES.length).toBeGreaterThanOrEqual(6);
+    expect(ACCENT_SWATCHES.length).toBeLessThanOrEqual(8);
+    expect(smallestCvdDistance(ACCENT_SWATCHES.map((s) => s.hex))).toBeGreaterThanOrEqual(11);
+    expect(normalizeAccentHex('#E04890')).toBe('#e04890');
+    expect(normalizeAccentHex('#fff')).toBeNull();
+    expect(normalizeAccentHex('blue')).toBeNull();
   });
 });

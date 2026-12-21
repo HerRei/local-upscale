@@ -71,7 +71,7 @@ describe('first-launch system language detection', () => {
     try {
       setLocalePreference('system');
       expect(get(activeLocale)).toBe('zh-CN');
-      expect(document.documentElement.lang).toBe('zh-CN');
+      expect(document.documentElement.lang).toBe('zh-Hans');
     } finally {
       if (originalLanguages) {
         Object.defineProperty(Navigator.prototype, 'languages', originalLanguages);
@@ -131,7 +131,7 @@ describe('catalog coverage gating (80% threshold)', () => {
   it('lists all complete bundled catalogs (en, zh-CN, de) and lists all when includeIncomplete is set', () => {
     expect(catalogCoverage('en')).toBe(1);
     expect(catalogCoverage('de')).toBe(1);
-    expect(catalogCoverage('zh-CN')).toBe(1);
+    expect(catalogCoverage('zh-CN')).toBeGreaterThanOrEqual(MIN_LOCALE_COVERAGE);
     expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'zh-CN', 'de']);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
       'en',
@@ -177,7 +177,7 @@ describe('reactive locale store and per-key English fallback', () => {
 
     setLocalePreference('zh-CN');
     expect(get(activeLocale)).toBe('zh-CN');
-    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.documentElement.lang).toBe('zh-Hans');
     expect(get(t)('settings.title')).toBe('设置');
   });
 

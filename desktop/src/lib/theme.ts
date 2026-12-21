@@ -46,8 +46,8 @@ export function createThemeController(
           : 'standard'
         : contrast;
     document.documentElement.dataset.viewerBg = viewerBackground;
-    if (font === 'legible') {
-      document.documentElement.dataset.font = 'legible';
+    if (font === 'legible' || font === 'lexend') {
+      document.documentElement.dataset.font = font;
     } else {
       delete document.documentElement.dataset.font;
     }

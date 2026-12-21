@@ -71,8 +71,10 @@
   import {
     familyOf,
     formatFactMemory,
+    localQuantNote,
     recommendedSizeForFamily,
     type FamilyContext,
+    type LocalQuantContext,
     type SizeLine,
   } from './lib/families';
   import ModelSizes from './ModelSizes.svelte';
@@ -369,6 +371,8 @@
   }
   let termsAccepted = false;
   let showHeavyEdit = false;
+  const COMING_SOON_COLLAPSE_THRESHOLD = 3;
+  let soonOpenByGroup: Partial<Record<GroupId, boolean>> = {};
   let selectedOwnPath = '';
   let trialIds: string[] = [];
   let trialEstimates: TrialEstimate[] = [];
@@ -668,6 +672,10 @@
     members: CatalogVideoModel[];
   }
 
+  function videoFamilyTitle(model: CatalogVideoModel): string {
+    return videoModelShortName(model).replace(/\s+(?:Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)$/i, '');
+  }
+
   $: groupVideoFamilies = (list: CatalogVideoModel[]): VideoFamily[] => {
     const map = new Map<string, CatalogVideoModel[]>();
     for (const model of list) {
@@ -681,16 +689,13 @@
         const only = members[0];
         return {
           id,
-          label: only.name,
+          label: videoModelShortName(only),
           summary: videoModelSummary(only, $t),
           engine_kind: only.engine_kind,
           members,
         };
       }
-      const baseLabel = videoModelShortName(members[0]).replace(
-        /\s+(?:Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)$/i,
-        '',
-      );
+      const baseLabel = videoFamilyTitle(members[0]);
       const summaryMember = members.find((m) => m.summary?.trim());
       const rawSummary = (
         summaryMember
@@ -1410,6 +1415,16 @@
       : rowsHaveTimes && (group === 'photos' || group === 'illustration' || group === 'fix')
         ? timesHead(group, false, $t)
         : '';
+  $: localQuantContext = {
+    deviceId: speedDevice,
+    editDeviceId: editGpu?.id,
+    engine: snapshot.engine,
+    capabilities: snapshot.capabilities,
+    liveAvailableRam: busy ? 0 : snapshot.runtime.live_system_ram_available,
+    precision: settings.precision,
+    buildArch: snapshot.build?.arch,
+    photoPlans,
+  } satisfies LocalQuantContext;
   $: familyContext = {
     onMac,
     imageFit: fitOf,
@@ -1422,6 +1437,7 @@
     reflections: reflectionSizes,
     videoUnavailable,
     photoUnavailable,
+    localQuant: localQuantContext,
   } satisfies FamilyContext;
   $: sizeLines = ((): SizeLine[] => {
     const shown = selectedEdit ?? selectedVideo ?? selectedInterpolation ?? selected;
@@ -2212,12 +2228,12 @@
           on:click={() => selectRow(model)}
         >
           <div>
-            <div class="name">{model.name}</div>
+            <div class="name">{videoModelShortName(model)}</div>
             <div class="role">{videoModelSummary(model, $t)}</div>
             <div class="pills">
               <span class="pill labs">{$t('common.labs')}</span><span class="pill">
                 {bundle ? photoModelLicences(model) : model.license_name}
-              </span>{#if chosen}<span class="pill quick">
+              </span>{#if chosen}<span class="pill chosen">
                   {$t('modelLibrary.pill.chosen')}
                 </span>{/if}{#if unavailable}<span class="pill bad">{unavailable.tag}</span>{/if}
             </div>
@@ -2283,7 +2299,7 @@
               <div class="pills">
                 <span class="pill labs">{$t('common.labs')}</span><span class="pill">
                   {bundle ? photoModelLicences(rep) : rep.license_name}
-                </span>{#if isChosen}<span class="pill quick">
+                </span>{#if isChosen}<span class="pill chosen">
                     {$t('modelLibrary.pill.chosen')}
                   </span>{/if}{#if unavailableTag}<span class="pill bad">
                     {unavailableTag}
@@ -2316,7 +2332,7 @@
           on:click={() => selectRow(model)}
         >
           <div>
-            <div class="name">{model.name}</div>
+            <div class="name">{videoModelShortName(model)}</div>
             <div class="role">{videoModelSummary(model, $t)}</div>
             <div class="pills">
               <span class="pill labs">{$t('common.labs')}</span><span class="pill">
@@ -2422,11 +2438,11 @@
           <div>
             <div class="name">{name}</div>
             {#if role}<div class="role">{role}</div>{/if}
-            <div class="pills">
-              <span class="pill soon">
-                {$t('modelLibrary.pill.soon')}
-              </span>{#if soonLicense(model)}<span class="pill">{soonLicense(model)}</span>{/if}
-            </div>
+            {#if soonLicense(model)}
+              <div class="pills">
+                <span class="pill">{soonLicense(model)}</span>
+              </div>
+            {/if}
           </div>
           <span aria-hidden="true"></span>
           <div class="right"><span>{$t('modelLibrary.comingSoon.heading')}</span></div>
@@ -2434,17 +2450,53 @@
       {/snippet}
       {#snippet soonSection(list: ComingSoonModel[])}
         {#if list.length}
-          <div class="list-head">
+          {@const expanded =
+            soonOpenByGroup[group] ?? list.length <= COMING_SOON_COLLAPSE_THRESHOLD}
+          <div class="list-head soon-head">
             <div class="label-with-tip">
-              {$t('modelLibrary.comingSoon.heading')}<HelpTip
+              <button
+                class="soon-toggle"
+                type="button"
+                aria-expanded={expanded}
+                on:click={() =>
+                  (soonOpenByGroup = {
+                    ...soonOpenByGroup,
+                    [group]: !expanded,
+                  })}
+              >
+                <svg
+                  class="soon-chevron"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 4.5 6 7.5l3-3" />
+                </svg>
+                {$t('modelLibrary.comingSoon.heading')}
+              </button><HelpTip
                 label={$t('modelLibrary.comingSoon.heading')}
                 text={comingSoonTip($t)}
               />
             </div>
+            <span>
+              {$t('modelLibrary.listHead.modelCount', {
+                count: list.length,
+                formatted: fmtInt(list.length),
+              })}
+            </span>
           </div>
-          {#each list as model (model.model_id)}
-            {@render soonRow(model)}
-          {/each}
+          {#if expanded}
+            {#each list as model (model.model_id)}
+              {@render soonRow(model)}
+            {/each}
+          {/if}
         {/if}
       {/snippet}
       {#if context.slot === 'try'}
@@ -2579,6 +2631,7 @@
                 <span class="pill">{model.license_name}</span>
               </div>
             </div>
+            <span aria-hidden="true"></span>
             <div class="right">
               <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
                   class:downloading={dl.status === 'downloading'}
@@ -2637,7 +2690,7 @@
                 </div>
                 {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required || rep.support_tier === 'labs'}
                   <div class="pills">
-                    {#if isChosen}<span class="pill quick">
+                    {#if isChosen}<span class="pill chosen">
                         {$t('modelLibrary.pill.chosen')}
                       </span>{/if}
                     {#if rep.support_tier === 'labs'}<span class="pill labs">
@@ -2704,10 +2757,11 @@
               </div>
               {#if settings.edit_model_id === customEdit.model_id}
                 <div class="pills">
-                  <span class="pill quick">{$t('modelLibrary.pill.chosen')}</span>
+                  <span class="pill chosen">{$t('modelLibrary.pill.chosen')}</span>
                 </div>
               {/if}
             </div>
+            <span aria-hidden="true"></span>
             <div class="right">
               <b>{fmtBytes(customEdit.total_size_bytes)}</b>
               <span class:ok={customEdit.installed} class:error={!customEdit.installed}>
@@ -2905,7 +2959,7 @@
               <div class="pills">
                 <span class="pill labs">{$t('common.labs')}</span><span class="pill">
                   {repRefl.license_name}
-                </span>{#if reflectionChosen}<span class="pill quick">
+                </span>{#if reflectionChosen}<span class="pill chosen">
                     {$t('modelLibrary.pill.chosen')}
                   </span>{/if}
               </div>
@@ -2993,7 +3047,7 @@
               class:selected={selectedVideo?.model_id === model.model_id}
             >
               <button class="row-select" type="button" on:click={() => selectRow(model)}>
-                <div class="name">{model.name}</div>
+                <div class="name">{videoModelShortName(model)}</div>
                 <div class="role">
                   {$t('modelLibrary.video.installedRole', {
                     engine: videoEngineName(model.engine_kind),
@@ -3010,7 +3064,9 @@
                 type="button"
                 disabled={busy || removing || inQueue(model)}
                 title={inQueue(model) ? inQueueTitle : undefined}
-                aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
+                aria-label={$t('modelLibrary.action.removeAria', {
+                  name: videoModelShortName(model),
+                })}
                 on:click={(event) => void askRemove(model, event)}
               >
                 {$t('settings.general.linuxMenu.remove')}
@@ -3023,7 +3079,7 @@
               class:selected={selectedInterpolation?.model_id === model.model_id}
             >
               <button class="row-select" type="button" on:click={() => selectRow(model)}>
-                <div class="name">{model.name}</div>
+                <div class="name">{videoModelShortName(model)}</div>
                 <div class="role">{$t('modelExample.label.frameInterpolation')}</div>
               </button>
               <div class="right">
@@ -3036,7 +3092,9 @@
                 type="button"
                 disabled={busy || removing || inQueue(model)}
                 title={inQueue(model) ? inQueueTitle : undefined}
-                aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
+                aria-label={$t('modelLibrary.action.removeAria', {
+                  name: videoModelShortName(model),
+                })}
                 on:click={(event) => void askRemove(model, event)}
               >
                 {$t('settings.general.linuxMenu.remove')}
@@ -3367,7 +3425,7 @@
         {@const soonLic = soonLicense(selectedSoon)}
         <div class="title-block">
           <div class="title-line">
-            <h3>{soonTitle}</h3>
+            <h3 title={soonTitle}>{soonTitle}</h3>
             <span class="pill soon">{$t('modelLibrary.pill.soon')}</span>
           </div>
           {#if soonRoleText}<div class="role" title={soonRoleText}>{soonRoleText}</div>{/if}
@@ -3401,16 +3459,23 @@
           </div>
         </dl>
       {:else if selectedVideo && group !== 'own'}
-        <div>
-          <h3>{selectedVideo.name}</h3>
-          <div class="role">
-            {selectedVideo.author} · {selectedIsBundle
-              ? $t('modelLibrary.filesCount', {
-                  count: selectedVideo.files.length,
-                  formatted: fmtInt(selectedVideo.files.length),
-                })
-              : selectedVideo.license_name}
+        {@const videoTitle = sizeLines.length
+          ? videoFamilyTitle(selectedVideo)
+          : videoModelShortName(selectedVideo)}
+        {@const videoRole = `${selectedVideo.author} · ${
+          selectedIsBundle
+            ? $t('modelLibrary.filesCount', {
+                count: selectedVideo.files.length,
+                formatted: fmtInt(selectedVideo.files.length),
+              })
+            : selectedVideo.license_name
+        }`}
+        <div class="title-block">
+          <div class="title-line">
+            <h3 title={videoTitle}>{videoTitle}</h3>
+            <span class="pill labs">{$t('common.labs')}</span>
           </div>
+          <div class="role" title={videoRole}>{videoRole}</div>
         </div>
         {@render sizesOfModel()}
         {@render exampleOf(subjectOfVideo(selectedVideo, $t))}
@@ -3713,11 +3778,14 @@
           {/if}
         </div>
       {:else if selectedInterpolation && group !== 'own'}
-        <div>
-          <h3>{selectedInterpolation.name}</h3>
-          <div class="role">
-            {selectedInterpolation.author} · {selectedInterpolation.license_name}
+        {@const interpTitle = videoModelShortName(selectedInterpolation)}
+        {@const interpRole = `${selectedInterpolation.author} · ${selectedInterpolation.license_name}`}
+        <div class="title-block">
+          <div class="title-line">
+            <h3 title={interpTitle}>{interpTitle}</h3>
+            <span class="pill labs">{$t('common.labs')}</span>
           </div>
+          <div class="role" title={interpRole}>{interpRole}</div>
         </div>
         {@render exampleOf(subjectOfVideo(selectedInterpolation, $t))}
         <p class="model-description">{modelDescription(selectedInterpolation, $t)}</p>
@@ -3806,11 +3874,14 @@
           {/if}
         </div>
       {:else if selectedAudio && group !== 'own'}
-        <div>
-          <h3>{selectedAudio.name}</h3>
-          <div class="role">
-            {[selectedAudio.author, modelSummary(selectedAudio, $t)].filter(Boolean).join(' · ')}
+        {@const audioRole = [selectedAudio.author, modelSummary(selectedAudio, $t)]
+          .filter(Boolean)
+          .join(' · ')}
+        <div class="title-block">
+          <div class="title-line">
+            <h3 title={selectedAudio.name}>{selectedAudio.name}</h3>
           </div>
+          <div class="role" title={audioRole}>{audioRole}</div>
         </div>
         <p class="model-description">{modelDescription(selectedAudio, $t)}</p>
         <dl class="facts">
@@ -3889,38 +3960,55 @@
           : isReflection
             ? reflectionEstimate(selectedEdit)
             : editEstimate(selectedEdit, isAddon ? 'lightning' : 'full')}
-        <div>
-          <h3>
-            {isCustomEdit
-              ? editFamilyLabel(selectedEdit.family)
-              : isAddon
-                ? editAddonName(selectedEdit)
-                : selectedEdit.name}
-          </h3>
-          <div class="role">
-            {#if isReflection}{$t('modelLibrary.edit.reflectionRole', {
-                files: $t('modelLibrary.filesCount', {
-                  count: selectedEdit.files.length,
-                  formatted: fmtInt(selectedEdit.files.length),
-                }),
-              })}{:else if isAddon}{$t('modelLibrary.edit.addonRole', {
+        {@const editTitle = isCustomEdit
+          ? editFamilyLabel(selectedEdit.family)
+          : isAddon
+            ? editAddonName(selectedEdit)
+            : sizeLines.length
+              ? isReflection
+                ? DEREFLECT_FAMILY.label
+                : editFamilyLabel(selectedEdit.family)
+              : selectedEdit.name}
+        {@const editRole = isReflection
+          ? $t('modelLibrary.edit.reflectionRole', {
+              files: $t('modelLibrary.filesCount', {
+                count: selectedEdit.files.length,
+                formatted: fmtInt(selectedEdit.files.length),
+              }),
+            })
+          : isAddon
+            ? $t('modelLibrary.edit.addonRole', {
                 family: editFamilyLabel(selectedEdit.family),
-              })}{:else}{$t('modelLibrary.edit.familyComponentsRole', {
+              })
+            : $t('modelLibrary.edit.familyComponentsRole', {
                 family: editFamilyLabel(selectedEdit.family),
                 components: $t('modelLibrary.edit.componentsCount', {
                   count: selectedEdit.files.length,
                   formatted: fmtInt(selectedEdit.files.length),
                 }),
-              })}{/if}
-          </div>
-          {#if isReflection || selectedEdit.support_tier === 'labs'}<div class="pills">
+              })}
+        <div class="title-block">
+          <div class="title-line">
+            <h3 title={editTitle}>{editTitle}</h3>
+            {#if isReflection || selectedEdit.support_tier === 'labs'}
               <span class="pill labs">{$t('common.labs')}</span>
-            </div>{/if}
+            {/if}
+          </div>
+          <div class="role" title={editRole}>{editRole}</div>
         </div>
         {@render sizesOfModel()}
         {#if !isCustomEdit}{@render exampleOf(
             subjectOfEdit(selectedEdit, reflectionSizes, $t),
           )}{/if}
+        {@const editLocalNote =
+          sizeLines.length === 0 && !isReflection && !isAddon && !isCustomEdit
+            ? localQuantNote(
+                selectedEdit.model_id,
+                editCannotUse(selectedEdit) ? 'too_heavy' : fit,
+                localQuantContext,
+                $t,
+              )
+            : ''}
         <p class="model-description">
           {#if isReflection}
             {$t('modelLibrary.edit.reflectionDescription')}
@@ -3940,6 +4028,9 @@
             })}{#if selectedEdit.description}{' '}{modelDescription(selectedEdit, $t)}{/if}
           {/if}
         </p>
+        {#if editLocalNote}
+          <p class="model-local-note">{editLocalNote}</p>
+        {/if}
         <dl class="facts">
           {#if timed}{@render estFact(editEst)}{/if}
           <div>
@@ -4322,7 +4413,7 @@
         {@const total = line?.total_memory ? Math.round(line.total_memory / 1024 ** 3) : 0}
         <div class="title-block">
           <div class="title-line">
-            <h3>{displayName(selected)}</h3>
+            <h3 title={displayName(selected)}>{displayName(selected)}</h3>
             {#if strict}<span class="pill">{$t('modelLibrary.pill.strictFaithful')}</span>{/if}
             {#if leg}<span class="pill legacy">{$t('modelLibrary.pill.legacy')}</span>{/if}
             {#if selected.support_tier === 'labs'}<span class="pill labs">
@@ -4332,14 +4423,16 @@
           <div class="role" title={roleText}>{roleText}</div>
         </div>
         {@render exampleOf(subjectOfCatalog(selected, $t))}
-        <p class="model-description">{modelDescription(selected, $t)}</p>
-        {#if strict}
-          <p class="legacy-note">{strict.summary}</p>
-        {:else if leg}
-          <p class="legacy-note">
-            {$t('modelLibrary.legacy.note', { replacedBy: leg.replacedBy, reason: leg.reason })}
-          </p>
-        {/if}
+        <div class="detail-copy">
+          <p class="model-description">{modelDescription(selected, $t)}</p>
+          {#if strict}
+            <p class="legacy-note">{strict.summary}</p>
+          {:else if leg}
+            <p class="legacy-note">
+              {$t('modelLibrary.legacy.note', { replacedBy: leg.replacedBy, reason: leg.reason })}
+            </p>
+          {/if}
+        </div>
         {@const finderText = stepFinderText(selectedStep)}
         <dl class="facts">
           {#if !selectedStep && fitOf(selected) !== 'too_heavy'}

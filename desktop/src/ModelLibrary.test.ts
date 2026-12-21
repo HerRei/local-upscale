@@ -99,7 +99,8 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     await user.click(
       within(quantisations).getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ }),
     );
-    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B' })).toBeTruthy();
+    expect(within(detail).getByText('Labs')).toBeTruthy();
     expect(within(detail).getByText('Licence')).toBeTruthy();
     expect(within(detail).getByText('Source')).toBeTruthy();
     expect(within(detail).getByText('SHA-256 checked before use')).toBeTruthy();
@@ -140,10 +141,11 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     const { openLicense, openSource } = renderLibrary();
 
     await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
-    await user.click(screen.getByRole('button', { name: /^RIFE 4\.26 — Labs/ }));
+    await user.click(screen.getByRole('button', { name: /^RIFE 4\.26\b/ }));
 
     const detail = screen.getByLabelText('Model details');
-    expect(within(detail).getByRole('heading', { name: 'RIFE 4.26 — Labs' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'RIFE 4.26' })).toBeTruthy();
+    expect(within(detail).getByText('Labs')).toBeTruthy();
     expect(within(detail).getByText('flownet_v4.26.pkl')).toBeTruthy();
     expect(within(detail).getByText('Allowed')).toBeTruthy();
 
@@ -179,7 +181,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
 
     const detail = screen.getByLabelText('Model details');
-    expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B · Q4_0' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B' })).toBeTruthy();
     expect(within(detail).getByText(/8 GB Mac: 512 px when about 5\.5 GB is free\./)).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
 
@@ -202,9 +204,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     await user.click(screen.getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
 
     const detail = screen.getByLabelText('Model details');
-    expect(
-      within(detail).getByRole('heading', { name: 'FLUX.3 Image Klein · Q4_K_M' }),
-    ).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'FLUX.3 Image Klein' })).toBeTruthy();
     expect(
       within(detail).getByText(/IN NO EVENT SHALL BLACK FOREST LABS INC\. BE LIABLE FOR ANY CLAIM/),
     ).toBeTruthy();
@@ -353,7 +353,8 @@ describe('Lightning', () => {
     const smallBox = within(quantisations).getByRole('button', { name: /^Small, Q2_K mix/ });
     expect(smallBox.textContent).toContain('graphics card 8 GB+ · Mac 16 GB+');
     await user.click(smallBox);
-    expect(detail.textContent).toContain('Qwen Image Edit 2511 · Small');
+    expect(within(detail).getByRole('heading', { name: 'Qwen Image Edit 2511' })).toBeTruthy();
+    expect(smallBox.getAttribute('aria-current')).toBe('true');
     expect(detail.textContent).toContain('Apache-2.0');
     expect(within(detail).getByText('16 GB memory')).toBeTruthy();
   });
@@ -808,7 +809,7 @@ describe('WindowSeat', () => {
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
     await user.click(within(quantisations).getByRole('button', { name: /^Large, Q4/ }));
-    expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q4' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'WindowSeat' })).toBeTruthy();
     expect(within(detail).getByText('Removes reflections · 3 files')).toBeTruthy();
     expect(within(detail).getByText('Labs')).toBeTruthy();
     expect(
@@ -993,9 +994,8 @@ describe('Generative', () => {
     const { openLicense } = renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
     await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
     const detail = screen.getByLabelText('Model details');
-    expect(
-      within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
-    ).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeTruthy();
+    expect(within(detail).getByText('Labs')).toBeTruthy();
     expect(text(detail)).toContain('Kandinsky Lab · 2 files');
     // Creativity slider stops (Original | Faithful | Balanced | Creative) are shown on the example.
     const radios = within(
@@ -1039,7 +1039,7 @@ describe('Generative', () => {
     const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     expect(within(row).getByText('Chosen')).toBeTruthy();
     expect(row.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeTruthy();
   });
 
   it('lists an installed variant under Installed only, also without the feature', async () => {
@@ -2140,7 +2140,8 @@ describe('Sizes', () => {
     const full = lines.find((line) => line.textContent?.includes('Full detail'))!;
     expect(full.textContent).toContain('Too heavy');
     await user.click(full);
-    expect(within(detail()).getByRole('heading', { name: /Qwen.*Q8_0/ })).toBeTruthy();
+    expect(within(detail()).getByRole('heading', { name: 'Qwen Image Edit 2511' })).toBeTruthy();
+    expect(full.getAttribute('aria-current')).toBe('true');
     expect(
       within(screen.getByLabelText('Models'))
         .getByRole('button', { name: /^Qwen Image Edit 2511/ })
@@ -2190,7 +2191,7 @@ describe('Sizes', () => {
         { name: /^Compact, SeedVR2-3B FP8/ },
       ),
     );
-    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
+    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-3B' })).toBeTruthy();
     expect(seed3bRow.querySelector('.right:not(.time) b')?.textContent).not.toBe('2.5 GB');
     expect(
       within(within(detail()).getByRole('list', { name: 'Sizes of this model' }))
@@ -2206,7 +2207,7 @@ describe('Sizes', () => {
     await user.click(
       within(screen.getByLabelText('Models')).getByRole('button', { name: /^SeedVR2-7B/ }),
     );
-    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-7B Q4 — Labs' })).toBeTruthy();
+    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-7B' })).toBeTruthy();
     const lines = within(
       within(detail()).getByRole('list', { name: 'Sizes of this model' }),
     ).getAllByRole('button');
@@ -2439,6 +2440,10 @@ describe('Coming soon', () => {
       /^Edit with a prompt/,
     ]) {
       await openGroup(user, groupPattern);
+      const toggle = within(list).getByRole('button', { name: /^Coming soon/ });
+      if (toggle.getAttribute('aria-expanded') === 'false') {
+        await user.click(toggle);
+      }
       const items = [...list.querySelectorAll('.list-head, .row, .list-more')];
       const soonHeadIdx = items.findIndex(
         (node) => node.classList.contains('list-head') && node.textContent?.includes('Coming soon'),
@@ -2460,7 +2465,8 @@ describe('Coming soon', () => {
         expect(row.querySelector('.row-fit')).toBeNull();
         expect(row.querySelector('.right b')).toBeNull();
         expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
-        expect(row.querySelector('.pill.soon')?.textContent?.trim()).toBe('Soon');
+        expect(row.querySelector('.pill.soon')).toBeNull();
+        expect(row.querySelector('.pills .pill')?.textContent?.trim()).toBeTruthy();
         const name = row.querySelector('.name')?.textContent?.trim() ?? '';
         expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
       }
@@ -2538,6 +2544,12 @@ describe('Coming soon', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    const fixSoonToggle = within(screen.getByLabelText('Models')).getByRole('button', {
+      name: /^Coming soon/,
+    });
+    if (fixSoonToggle.getAttribute('aria-expanded') === 'false') {
+      await user.click(fixSoonToggle);
+    }
     const row = screen.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     await user.click(row);
 
@@ -2627,6 +2639,12 @@ describe('Coming soon', () => {
       );
     const beforeCount = fixCount();
     await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    const toggle = within(screen.getByLabelText('Models')).getByRole('button', {
+      name: /^Coming soon/,
+    });
+    if (toggle.getAttribute('aria-expanded') === 'false') {
+      await user.click(toggle);
+    }
     const soonRow = screen.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     expect(soonRow.classList.contains('soon')).toBe(true);
 
@@ -2664,6 +2682,59 @@ describe('Coming soon', () => {
         name: 'Download 240 MB',
       }),
     ).toBeTruthy();
+  });
+
+  it('collapses coming-soon groups with more than 3 models by default, shows count, and expands on click', async () => {
+    const user = userEvent.setup();
+    renderLibrary();
+
+    // Fix has > 3 coming-soon models -> collapsed by default with a count
+    await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    const list = screen.getByLabelText('Models');
+    const fixToggle = within(list).getByRole('button', { name: /^Coming soon/ });
+    expect(fixToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
+    const soonHead = fixToggle.closest('.list-head');
+    expect(soonHead?.textContent).toMatch(/\b\d+\b/);
+
+    // Expanding shows the coming-soon rows in one group at the end of the list
+    await user.click(fixToggle);
+    expect(fixToggle.getAttribute('aria-expanded')).toBe('true');
+    const expandedRows = list.querySelectorAll('.row.soon');
+    expect(expandedRows.length).toBeGreaterThan(3);
+
+    // Every available row comes strictly before the single Coming soon header
+    const items = [...list.querySelectorAll('.list-head, .row')];
+    const soonHeads = items.filter(
+      (node) => node.classList.contains('list-head') && node.textContent?.includes('Coming soon'),
+    );
+    expect(soonHeads).toHaveLength(1);
+    const soonHeadIdx = items.indexOf(soonHeads[0]);
+    for (const row of list.querySelectorAll('.row:not(.soon)')) {
+      expect(items.indexOf(row)).toBeLessThan(soonHeadIdx);
+    }
+    for (const row of expandedRows) {
+      expect(items.indexOf(row)).toBeGreaterThan(soonHeadIdx);
+    }
+
+    // Upscale photos has <= 3 coming-soon models -> expanded by default with a count
+    await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
+    const photoToggle = within(list).getByRole('button', { name: /^Coming soon/ });
+    expect(photoToggle.getAttribute('aria-expanded')).toBe('true');
+    const photoSoonRows = list.querySelectorAll('.row.soon');
+    expect(photoSoonRows.length).toBeGreaterThan(0);
+    expect(photoSoonRows.length).toBeLessThanOrEqual(3);
+
+    // Clicking the expanded header collapses it
+    await user.click(photoToggle);
+    expect(photoToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
+
+    // Video (Labs) has 6 coming-soon models (> 3) -> collapsed by default
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    const videoToggle = within(list).getByRole('button', { name: /^Coming soon/ });
+    expect(videoToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
   });
 });
 
@@ -2895,13 +2966,23 @@ describe('SPEC §5 recommended size defaults on opening a multi-size family', ()
     await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
     await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
     const detail = screen.getByLabelText('Model details');
-    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B' })).toBeTruthy();
+    expect(
+      within(within(detail).getByRole('list', { name: 'Sizes of this model' }))
+        .getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ })
+        .getAttribute('aria-current'),
+    ).toBe('true');
     expect(detail.textContent).toContain('Recommended for this computer');
     expect(detail.textContent).not.toContain('Your choice');
 
     await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
     await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
-    expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q3' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'WindowSeat' })).toBeTruthy();
+    expect(
+      within(within(detail).getByRole('list', { name: 'Sizes of this model' }))
+        .getByRole('button', { name: /^Medium, Q3/ })
+        .getAttribute('aria-current'),
+    ).toBe('true');
     expect(detail.textContent).toContain('Recommended for this computer');
     expect(detail.textContent).not.toContain('Your choice');
     expect(within(detail).getByRole('button', { name: 'Download 10.2 GB' })).toBeTruthy();
@@ -2923,9 +3004,11 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
     expect(document.querySelector('.quant-chip, .quant-strip')).toBeNull();
     expect(text(row)).not.toContain('Pick quantisation');
     await user.click(row);
-    const shown = members.find(
-      (model) => model.name === text(within(detail()).getByRole('heading')),
-    )!;
+    const activeSize = within(within(detail()).getByRole('list', { name: 'Sizes of this model' }))
+      .getAllByRole('button')
+      .find((button) => button.getAttribute('aria-current') === 'true');
+    const activeTag = text(activeSize?.querySelector('.size-tag'));
+    const shown = members.find((model) => model.name.replace(/\s+—\s+Labs$/, '') === activeTag)!;
     expect(shown).toBeTruthy();
     // One size: its download, not a range, and its own state.
     expect(text(row.querySelector('.right:not(.time) b'))).toBe(
@@ -3198,5 +3281,395 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
     }) as HTMLButtonElement;
     expect(offlineBtn.disabled).toBe(true);
     expect(offlineBtn.title).toBe('Connect to the internet to download the required models.');
+  });
+});
+
+describe('ModelLibrary local quant and optimisation notes', () => {
+  const GIB = 1024 ** 3;
+
+  function configureMac(
+    snapshot: AppSnapshot,
+    options: {
+      ramGb?: number;
+      availableGb?: number;
+      mlx?: boolean;
+      precision?: string;
+      arch?: 'arm64' | 'x64';
+      deviceId?: string;
+    } = {},
+  ) {
+    const ramGb = options.ramGb ?? 16;
+    const availableGb = options.availableGb ?? Math.round(ramGb * 0.7);
+    const deviceId = options.deviceId ?? 'mps';
+    snapshot.capabilities.system_ram_total = ramGb * GIB;
+    snapshot.capabilities.system_ram_available = availableGb * GIB;
+    snapshot.capabilities.devices = [
+      {
+        id: 'mps',
+        type: 'mps',
+        name: 'Apple M1 Pro GPU',
+        total_memory: ramGb * GIB,
+        free_memory: availableGb * GIB,
+        supports_fp16: true,
+        is_integrated: true,
+        recommended_tile_sizes: [128, 256, 512],
+      },
+      {
+        id: 'cpu',
+        type: 'cpu',
+        name: 'Apple M1 Pro CPU',
+        total_memory: ramGb * GIB,
+        free_memory: availableGb * GIB,
+        supports_fp16: false,
+        is_integrated: true,
+        recommended_tile_sizes: [128, 256],
+      },
+    ];
+    snapshot.settings.device_id = deviceId;
+    snapshot.settings.precision = options.precision ?? 'auto';
+    if (options.arch) {
+      snapshot.build = { arch: options.arch, labs: false, emulated: false };
+    }
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.8.0',
+      features: ['image', 'image_kandinsky_sr', 'image_edit', 'video_seedvr2'],
+      model_formats: [],
+      video_engines: options.mlx === false ? ['seedvr2'] : ['seedvr2', 'flashvsr'],
+    };
+  }
+
+  function configureCuda(
+    snapshot: AppSnapshot,
+    options: { vramGb?: number; ramGb?: number; videoEngines?: string[] } = {},
+  ) {
+    const vramGb = options.vramGb ?? 16;
+    const ramGb = options.ramGb ?? 32;
+    snapshot.capabilities.system_ram_total = ramGb * GIB;
+    snapshot.capabilities.system_ram_available = Math.round(ramGb * 0.7) * GIB;
+    snapshot.capabilities.devices = [
+      {
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'NVIDIA GeForce RTX 4080',
+        total_memory: vramGb * GIB,
+        free_memory: Math.round(vramGb * 0.85) * GIB,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256, 512],
+      },
+      {
+        id: 'cpu',
+        type: 'cpu',
+        name: 'Desktop CPU',
+        total_memory: ramGb * GIB,
+        free_memory: Math.round(ramGb * 0.7) * GIB,
+        supports_fp16: false,
+        is_integrated: false,
+        recommended_tile_sizes: [128, 256],
+      },
+    ];
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.8.0',
+      features: ['image', 'image_kandinsky_sr', 'image_edit', 'video_seedvr2'],
+      model_formats: [],
+      video_engines: options.videoEngines ?? ['seedvr2', 'flashvsr'],
+    };
+  }
+
+  it('shows the Kandinsky ImageSR Q8 MLX note only when Apple Silicon and MLX conditions hold', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    const activeQ8 = screen
+      .getByRole('list', { name: 'Sizes of this model' })
+      .querySelector<HTMLButtonElement>('button.size-box[aria-current="true"]')!;
+    expect(activeQ8.querySelector('.size-box-local-note')?.textContent).toBe(
+      "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
+    );
+
+    // BF16 does not use the ConvRot Q8 MLX path.
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /BF16/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on Apple Silicon when MLX is not usable.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { mlx: false }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden when precision forces fp16 (engine only uses MLX for bf16).
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { precision: 'fp16' }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden when available RAM is below MLX_MIN_BYTES (8 GiB).
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { availableGb: 7 }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden when authoritative photoPlans says MPS (e.g. LOCALSR_KANDINSKY_MLX=0).
+    cleanup();
+    renderLibrary(
+      (snapshot) => configureMac(snapshot),
+      { slot: 'primary' },
+      {
+        photoPlans: {
+          kandinsky_imagesr_2_q8: {
+            model_id: 'kandinsky_imagesr_2_q8',
+            admitted: true,
+            execution_unit: 'mps',
+            plan: 'stream_whole_vae',
+            runs_in_parts: true,
+            uses_host_ram: false,
+            may_change_seams: false,
+            reason_code: 'ok',
+            pool: 'unified',
+            required_bytes: 7 * GIB,
+            available_bytes: 11 * GIB,
+            host_required_bytes: 0,
+            host_available_bytes: 11 * GIB,
+          },
+        },
+      },
+    );
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Shown when authoritative photoPlans confirms execution_unit === 'mlx'.
+    cleanup();
+    renderLibrary(
+      (snapshot) => configureMac(snapshot),
+      { slot: 'primary' },
+      {
+        photoPlans: {
+          kandinsky_imagesr_2_q8: {
+            model_id: 'kandinsky_imagesr_2_q8',
+            admitted: true,
+            execution_unit: 'mlx',
+            plan: 'mlx',
+            runs_in_parts: false,
+            uses_host_ram: false,
+            may_change_seams: false,
+            reason_code: 'ok',
+            pool: 'unified',
+            required_bytes: 7 * GIB,
+            available_bytes: 11 * GIB,
+            host_required_bytes: 0,
+            host_available_bytes: 11 * GIB,
+          },
+        },
+      },
+    );
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')?.textContent).toBe(
+      "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
+    );
+
+    // Hidden on x64 architecture even if a fixture lists mps.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { arch: 'x64' }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on CUDA/ROCm even when flashvsr is in video_engines.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on CPU on a Mac.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { deviceId: 'cpu' }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
+
+  it('shows the SeedVR2-3B Q4 MLX repack note only on Apple Silicon with MLX', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot), { slot: 'browse' });
+    await user.click(screen.getByRole('button', { name: /^Video/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    const list = screen.getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(list).getByRole('button', { name: /SeedVR2-3B Q4/ }));
+    const activeQ4 = list.querySelector<HTMLButtonElement>('button.size-box[aria-current="true"]')!;
+    expect(activeQ4.querySelector('.size-box-local-note')?.textContent).toBe(
+      'On this Mac LocalSR repacks it for MLX: about 3.8× faster than the standard path.',
+    );
+
+    // Other SeedVR2-3B sizes do not use MLX Q4 repacking.
+    await user.click(within(list).getByRole('button', { name: /Full detail/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on Apple Silicon when MLX is not usable.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { mlx: false }), { slot: 'browse' });
+    await user.click(screen.getByRole('button', { name: /^Video/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /SeedVR2-3B Q4/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on Windows/Linux CUDA/ROCm.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot), { slot: 'browse' });
+    await user.click(screen.getByRole('button', { name: /^Video/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /SeedVR2-3B Q4/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
+
+  it('shows the FLUX.2 klein Q4_0 8 GB Mac note only on 8 GB Apple Silicon Macs', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 8, availableGb: 6 }), {
+      slot: 'edit',
+    });
+    await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
+    const list = screen.getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(list).getByRole('button', { name: /Q4_0/ }));
+    const activeQ4 = list.querySelector<HTMLButtonElement>('button.size-box[aria-current="true"]')!;
+    expect(activeQ4.querySelector('.size-box-local-note')?.textContent).toBe(
+      'On this 8 GB Mac LocalSR uses its staged low-memory setup for 512 px edits.',
+    );
+
+    // Hidden on Q8_0 even on an 8 GB Mac.
+    await user.click(within(list).getByRole('button', { name: /Q8_0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on a 16 GB Mac (where the 8 GB tier does not apply).
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 16 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /Q4_0/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on CUDA.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot, { vramGb: 8, ramGb: 16 }), {
+      slot: 'edit',
+    });
+    await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /Q4_0/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
+
+  it('shows the Kandinsky 5.0 I2I Lite INT8 note only where it fits (24 GB+ Mac or 16 GB+ GPU)', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 24, availableGb: 18 }), {
+      slot: 'edit',
+    });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky 5\.0 I2I Lite/ }));
+    expect(document.body.querySelector('.model-local-note')?.textContent).toBe(
+      'On this Mac LocalSR loads the transformer in its own 8-bit format and streams the text encoder from disk.',
+    );
+
+    // Shown with graphics-card copy on 16 GB CUDA/ROCm.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot, { vramGb: 16 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky 5\.0 I2I Lite/ }));
+    expect(document.body.querySelector('.model-local-note')?.textContent).toBe(
+      'On this graphics card LocalSR loads the transformer in its own 8-bit format and streams the text encoder from disk.',
+    );
+
+    // Hidden on 16 GB Mac where it cannot run (listed under "Show 1 more model that needs more memory").
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 16 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Show \d+ more model/ }));
+    await user.click(screen.getByRole('button', { name: /^Kandinsky 5\.0 I2I Lite/ }));
+    expect(document.body.querySelector('.model-local-note')).toBeNull();
+
+    // Hidden on 12 GB discrete GPU where it cannot run.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot, { vramGb: 12 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Show \d+ more model/ }));
+    await user.click(screen.getByRole('button', { name: /^Kandinsky 5\.0 I2I Lite/ }));
+    expect(document.body.querySelector('.model-local-note')).toBeNull();
+  });
+
+  it('shows the Qwen Image Edit 2511 Small own-quant note only on Small where it fits', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 16 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    const list = screen.getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(list).getByRole('button', { name: /Q2_K mix/ }));
+    const activeSmall = list.querySelector<HTMLButtonElement>(
+      'button.size-box[aria-current="true"]',
+    )!;
+    expect(activeSmall.querySelector('.size-box-local-note')?.textContent).toBe(
+      "LocalSR's own mixed quantisation: smaller download and slightly less memory than standard Q2_K.",
+    );
+
+    // Hidden on standard Q2_K.
+    await user.click(within(list).getByRole('button', { name: /Compact, Q2_K/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on an 8 GB Mac where Qwen Small cannot run.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 8, availableGb: 6 }), {
+      slot: 'edit',
+    });
+    await user.click(screen.getByRole('button', { name: /^Show \d+ more model/ }));
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /Q2_K mix/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
+
+  it('renders German local quant notes with standard ß when locale is de', async () => {
+    const user = userEvent.setup();
+    const { resetLocaleForTests, setLocalePreference } = await import('./lib/i18n');
+    setLocalePreference('de');
+    try {
+      renderLibrary((snapshot) => configureMac(snapshot), { slot: 'primary' });
+      await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+      expect(document.body.querySelector('.size-box-local-note')?.textContent).toBe(
+        'Auf diesem Mac läuft es als LocalSRs eigene 8-Bit-Version, beim ersten Start erstellt: etwa ein Drittel schneller, weniger Speicher.',
+      );
+
+      cleanup();
+      renderLibrary((snapshot) => configureMac(snapshot), { slot: 'browse' });
+      await user.click(screen.getByRole('button', { name: /^Video/ }));
+      await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+      await user.click(
+        within(screen.getByRole('list', { name: 'Größen dieses Modells' })).getByRole('button', {
+          name: /SeedVR2-3B Q4/,
+        }),
+      );
+      expect(document.body.querySelector('.size-box-local-note')?.textContent).toBe(
+        'Auf diesem Mac packt LocalSR es für MLX um: etwa 3,8× schneller als der Standardpfad.',
+      );
+    } finally {
+      resetLocaleForTests();
+    }
   });
 });

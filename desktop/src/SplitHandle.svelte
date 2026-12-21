@@ -11,7 +11,6 @@
   export let ariaLabel: string;
   export let ariaValuetext: string;
   export let hidden = false;
-  export let compact = false;
   export let onKeyDown: (event: KeyboardEvent) => void;
   /** Optional direct pointer handlers; when omitted, pointer events bubble to the parent stage. */
   export let onPointerDown: ((event: PointerEvent) => void) | undefined = undefined;
@@ -40,7 +39,6 @@
 <div
   class="compare-line"
   class:held={hidden}
-  class:compact
   role="slider"
   tabindex={hidden ? -1 : 0}
   aria-hidden={hidden}

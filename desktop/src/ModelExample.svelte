@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import CornerLabels from './CornerLabels.svelte';
   import SplitHandle from './SplitHandle.svelte';
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
@@ -36,7 +37,22 @@
   let splitPercent = 50;
   let draggingDivider = false;
   let frameEl: HTMLDivElement | undefined;
+  let measuredWidth = 0;
+  let measuredHeight = 0;
   let aboutOpen = false;
+
+  onMount(() => {
+    if (!frameEl || typeof ResizeObserver === 'undefined') return;
+    const sync = () => {
+      if (!frameEl) return;
+      measuredWidth = frameEl.clientWidth;
+      measuredHeight = frameEl.clientHeight;
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(frameEl);
+    return () => observer.disconnect();
+  });
   let sourceError = '';
   let lastExampleId = '';
 
@@ -97,8 +113,8 @@
         { id: 'after' as Side, label: ownResultLabel },
         ...(partner ? [{ id: 'partner' as Side, label: partner.label }] : []),
       ];
-  $: frameWidth = frameEl?.clientWidth || FRAME_WIDTH;
-  $: frameHeight = frameEl?.clientHeight || FRAME_HEIGHT;
+  $: frameWidth = measuredWidth || frameEl?.clientWidth || FRAME_WIDTH;
+  $: frameHeight = measuredHeight || frameEl?.clientHeight || FRAME_HEIGHT;
 
   function updateSplit(clientX: number): void {
     const rect = frameEl?.getBoundingClientRect();
@@ -214,7 +230,6 @@
         draggable="false"
       />
       <SplitHandle
-        compact
         x={(frameWidth * splitPercent) / 100}
         top={0}
         bottom={frameHeight}
@@ -229,7 +244,7 @@
         })}
         onKeyDown={dividerKey}
       />
-      <CornerLabels compact left={originalLabel} right={activeLabel} />
+      <CornerLabels left={originalLabel} right={activeLabel} />
     {:else}
       <img
         class="example-after-img"
@@ -240,7 +255,7 @@
         height="195"
         draggable="false"
       />
-      <CornerLabels compact single={originalLabel} />
+      <CornerLabels single={originalLabel} />
     {/if}
   </div>
   <div class="example-bar">
@@ -256,6 +271,7 @@
           aria-checked={shown === segment.id}
           class:active={shown === segment.id}
           tabindex={shown === segment.id ? 0 : -1}
+          title={segment.label}
           on:keydown={(event) =>
             arrows(
               event,

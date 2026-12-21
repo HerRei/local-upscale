@@ -452,7 +452,10 @@
             >
               <div>
                 <div class="name">
-                  <span>{item.name}</span>{#if pinned}<span class="recipe-pin" aria-hidden="true">
+                  <span title={item.name}>{item.name}</span>{#if pinned}<span
+                      class="recipe-pin"
+                      aria-hidden="true"
+                    >
                       <svg
                         xmlns="http://www.w3.org/2000/svg"
                         width="12"
@@ -484,111 +487,113 @@
       </div>
     </section>
 
-    <aside class="detail" aria-label={$t('recipes.detailsAria')}>
+    <aside class="detail recipes-detail" aria-label={$t('recipes.detailsAria')}>
       {#if selectedRecipe && selectedDetails && selectedItem}
-        <div>
-          {#if renaming}
-            <input
-              bind:this={renameInput}
-              class="recipe-rename-input"
-              type="text"
-              aria-label={$t('recipes.nameAria')}
-              maxlength={60}
-              bind:value={renameValue}
-              on:keydown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  void commitRename();
-                } else if (event.key === 'Escape') {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  cancelRename();
-                }
-              }}
-            />
-          {:else}
-            <h3 class="recipe-detail-title">
-              <span>{selectedRecipe.name}</span>{#if selectedPinned}<span
-                  class="recipe-pin"
-                  aria-hidden="true"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.25"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path
-                      d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                    />
-                  </svg>
-                </span>{/if}
-            </h3>
-          {/if}
-          <div class="role">
-            {selectedRecipe.task === 'video'
-              ? $t('recipes.kind.video')
-              : selectedRecipe.task === 'edit'
-                ? $t('recipes.kind.edit')
-                : $t('recipes.kind.photo')}
-          </div>
-        </div>
-
-        {#if selectedRecipe.task === 'edit'}
+        <div class="detail-scroll">
           <div>
-            <div class="role">{$t('recipes.editPromptHeading')}</div>
-            <p class="recipe-prompt">{selectedRecipe.edit_prompt ?? ''}</p>
+            {#if renaming}
+              <input
+                bind:this={renameInput}
+                class="recipe-rename-input"
+                type="text"
+                aria-label={$t('recipes.nameAria')}
+                maxlength={60}
+                bind:value={renameValue}
+                on:keydown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void commitRename();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cancelRename();
+                  }
+                }}
+              />
+            {:else}
+              <h3 class="recipe-detail-title">
+                <span title={selectedRecipe.name}>{selectedRecipe.name}</span
+                >{#if selectedPinned}<span class="recipe-pin" aria-hidden="true">
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2.25"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path
+                        d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+                      />
+                    </svg>
+                  </span>{/if}
+              </h3>
+            {/if}
+            <div class="role">
+              {selectedRecipe.task === 'video'
+                ? $t('recipes.kind.video')
+                : selectedRecipe.task === 'edit'
+                  ? $t('recipes.kind.edit')
+                  : $t('recipes.kind.photo')}
+            </div>
           </div>
-        {/if}
 
-        {#if selectedDetails.steps.length > 0}
-          <div class="recipe-steps" role="list" aria-label={$t('recipes.stepsAria')}>
-            {#each selectedDetails.steps as step, index}
-              <div class="recipe-step" role="listitem">
-                <span class="recipe-step-num">{fmtInt(index + 1)}</span>
-                <span class="recipe-step-name">{step.name}</span>
-                <span class="recipe-step-model">
-                  {step.modelName}
-                  {#if step.needsFile}
-                    <span class="recipe-step-note warn">{$t('recipes.step.needsFile')}</span>
-                  {:else if step.downloadBytes > 0}
-                    <span class="recipe-step-note">{fmtBytes(step.downloadBytes)}</span>
-                  {/if}
-                </span>
+          {#if selectedRecipe.task === 'edit'}
+            <div>
+              <div class="role">{$t('recipes.editPromptHeading')}</div>
+              <p class="recipe-prompt">{selectedRecipe.edit_prompt ?? ''}</p>
+            </div>
+          {/if}
+
+          {#if selectedDetails.steps.length > 0}
+            <div class="recipe-steps" role="list" aria-label={$t('recipes.stepsAria')}>
+              {#each selectedDetails.steps as step, index}
+                <div class="recipe-step" role="listitem">
+                  <span class="recipe-step-head">
+                    <span class="recipe-step-num">{fmtInt(index + 1)}</span>
+                    <span class="recipe-step-name">{step.name}</span>
+                  </span>
+                  <span class="recipe-step-model">
+                    {step.modelName}
+                    {#if step.needsFile}
+                      <span class="recipe-step-note warn">{$t('recipes.step.needsFile')}</span>
+                    {:else if step.downloadBytes > 0}
+                      <span class="recipe-step-note">{fmtBytes(step.downloadBytes)}</span>
+                    {/if}
+                  </span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <dl class="kv recipe-kv">
+            <!-- An edit writes a new PNG in Save to; its recipe has no output to show. -->
+            {#if selectedRecipe.task !== 'edit'}
+              <div>
+                <dt>{$t('recipes.field.output')}</dt>
+                <dd>{selectedDetails.output}</dd>
               </div>
-            {/each}
-          </div>
-        {/if}
-
-        <dl class="kv recipe-kv">
-          <!-- An edit writes a new PNG in Save to; its recipe has no output to show. -->
-          {#if selectedRecipe.task !== 'edit'}
+            {/if}
+            {#if selectedDetails.quality}
+              <div>
+                <dt>{$t('recipes.field.quality')}</dt>
+                <dd>{selectedDetails.quality}</dd>
+              </div>
+            {/if}
             <div>
-              <dt>{$t('recipes.field.output')}</dt>
-              <dd>{selectedDetails.output}</dd>
+              <dt>{$t('recipes.field.thisRun')}</dt>
+              <dd>{selectedDetails.run}</dd>
             </div>
-          {/if}
-          {#if selectedDetails.quality}
-            <div>
-              <dt>{$t('recipes.field.quality')}</dt>
-              <dd>{selectedDetails.quality}</dd>
-            </div>
-          {/if}
-          <div>
-            <dt>{$t('recipes.field.thisRun')}</dt>
-            <dd>{selectedDetails.run}</dd>
-          </div>
-        </dl>
+          </dl>
 
-        <div class="recipe-download">
-          {selectedDetails.downloadBytes > 0
-            ? $t('recipes.downloadSize', { size: fmtBytes(selectedDetails.downloadBytes) })
-            : $t('recipes.nothingToDownload')}
+          <div class="recipe-download">
+            {selectedDetails.downloadBytes > 0
+              ? $t('recipes.downloadSize', { size: fmtBytes(selectedDetails.downloadBytes) })
+              : $t('recipes.nothingToDownload')}
+          </div>
         </div>
 
         <div class="actions">
@@ -679,79 +684,83 @@
       {:else if selectedWorkflow && workflowCard}
         {@const selectedWorkflowTitle = workflowName(selectedWorkflow, $t)}
         {@const selectedWorkflowExtra = workflowDetailExtra(selectedWorkflow, $t)}
-        <div>
-          <h3 class="recipe-detail-title">
-            <span>{selectedWorkflowTitle}</span>{#if selectedPinned}<span
-                class="recipe-pin"
-                aria-hidden="true"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.25"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path
-                    d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                  />
-                </svg>
-              </span>{/if}
-          </h3>
-          <div class="role">{$t('recipes.workflow.subtitle')}</div>
-        </div>
-        {#if workflowCard.example}
-          {#key workflowCard.example.id}
-            <ModelExample
-              example={workflowCard.example}
-              caption={exampleCaption(
-                { example: workflowCard.example, borrowed: false },
-                snapshot.catalog.models,
-                { scale: selectedWorkflow.output_scale },
-                $t,
-              )}
-              modelLabel={selectedWorkflowTitle}
-              openSource={openExampleSource}
-            />
-          {/key}
-        {/if}
-        <p class="model-description">{workflowFor(selectedWorkflow, $t)}</p>
-        <p class="model-description">{workflowNote(selectedWorkflow, $t)}</p>
-        {#if selectedWorkflowExtra}
-          <p class="role">{selectedWorkflowExtra}</p>
-        {/if}
-
-        {#if workflowCard.plan.length > 0}
-          <div class="recipe-steps" role="list" aria-label={$t('recipes.stepsAria')}>
-            {#each workflowCard.plan as step, index}
-              <div class="recipe-step" role="listitem">
-                <span class="recipe-step-num">{fmtInt(index + 1)}</span>
-                <span class="recipe-step-name">{step.step}</span>
-                <span class="recipe-step-model">{step.model}</span>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        <dl class="kv recipe-kv">
+        <div class="detail-scroll">
           <div>
-            <dt>{$t('recipes.field.quality')}</dt>
-            <dd>
-              {selectedWorkflow.quality === 'best'
-                ? $t('benchmark.role.best')
-                : $t('benchmark.role.quick')}
-            </dd>
+            <h3 class="recipe-detail-title">
+              <span title={selectedWorkflowTitle}>{selectedWorkflowTitle}</span
+              >{#if selectedPinned}<span class="recipe-pin" aria-hidden="true">
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.25"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path
+                      d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+                    />
+                  </svg>
+                </span>{/if}
+            </h3>
+            <div class="role">{$t('recipes.workflow.subtitle')}</div>
           </div>
-        </dl>
+          {#if workflowCard.example}
+            {#key workflowCard.example.id}
+              <ModelExample
+                example={workflowCard.example}
+                caption={exampleCaption(
+                  { example: workflowCard.example, borrowed: false },
+                  snapshot.catalog.models,
+                  { scale: selectedWorkflow.output_scale },
+                  $t,
+                )}
+                modelLabel={selectedWorkflowTitle}
+                openSource={openExampleSource}
+              />
+            {/key}
+          {/if}
+          <div class="detail-copy">
+            <p class="model-description">{workflowFor(selectedWorkflow, $t)}</p>
+            <p class="model-description">{workflowNote(selectedWorkflow, $t)}</p>
+            {#if selectedWorkflowExtra}
+              <p class="model-description">{selectedWorkflowExtra}</p>
+            {/if}
+          </div>
 
-        <div class="recipe-download">
-          {workflowCard.download.bytes > 0
-            ? $t('recipes.downloadSize', { size: fmtBytes(workflowCard.download.bytes) })
-            : $t('recipes.nothingToDownload')}
+          {#if workflowCard.plan.length > 0}
+            <div class="recipe-steps" role="list" aria-label={$t('recipes.stepsAria')}>
+              {#each workflowCard.plan as step, index}
+                <div class="recipe-step" role="listitem">
+                  <span class="recipe-step-head">
+                    <span class="recipe-step-num">{fmtInt(index + 1)}</span>
+                    <span class="recipe-step-name">{step.step}</span>
+                  </span>
+                  <span class="recipe-step-model">{step.model}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <dl class="kv recipe-kv">
+            <div>
+              <dt>{$t('recipes.field.quality')}</dt>
+              <dd>
+                {selectedWorkflow.quality === 'best'
+                  ? $t('benchmark.role.best')
+                  : $t('benchmark.role.quick')}
+              </dd>
+            </div>
+          </dl>
+
+          <div class="recipe-download">
+            {workflowCard.download.bytes > 0
+              ? $t('recipes.downloadSize', { size: fmtBytes(workflowCard.download.bytes) })
+              : $t('recipes.nothingToDownload')}
+          </div>
         </div>
 
         <div class="actions">
@@ -790,7 +799,9 @@
           </div>
         </div>
       {:else if recipes.length > 0 || workflows.length > 0}
-        <p class="model-description">{$t('recipes.selectPrompt')}</p>
+        <div class="detail-scroll">
+          <p class="model-description">{$t('recipes.selectPrompt')}</p>
+        </div>
       {/if}
     </aside>
   </div>

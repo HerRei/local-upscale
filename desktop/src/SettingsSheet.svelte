@@ -21,6 +21,7 @@
     backgroundLabel,
     type ViewerBackground,
   } from './lib/viewerBackground';
+  import { ACCENT_SWATCHES, DEFAULT_ACCENT_HEX, normalizeAccentHex, onAccent } from './lib/accent';
   import * as api from './lib/api';
   import { engineDisplayName } from './lib/engines';
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
@@ -104,6 +105,7 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
+      | NonNullable<UiSettings['accent_custom']>
       | NonNullable<UiSettings['interface_font']>
       | NonNullable<UiSettings['stopped_job_result']>
       | NonNullable<UiSettings['folder_frames']>
@@ -156,6 +158,29 @@
 
   $: armLabsBuild = Boolean(snapshot?.build?.labs && snapshot?.build?.arch === 'arm64');
   $: appVersion = snapshot?.about?.version || snapshot?.app_version || '';
+  $: accentMode = (
+    settings.accent === 'localsr' || settings.accent === 'custom' ? settings.accent : 'system'
+  ) as NonNullable<UiSettings['accent']>;
+  $: accentCustomHex = normalizeAccentHex(settings.accent_custom) ?? DEFAULT_ACCENT_HEX;
+  let lastCustomAccentSent: string | null = null;
+  $: {
+    const currentCustom = normalizeAccentHex(settings.accent_custom);
+    if (currentCustom && currentCustom !== lastCustomAccentSent) {
+      lastCustomAccentSent = currentCustom;
+    }
+  }
+
+  function pickCustomAccent(raw: string): void {
+    const hex = normalizeAccentHex(raw);
+    if (!hex) return;
+    if (settings.accent !== 'custom') {
+      setPreference('accent', 'custom');
+    }
+    if (hex !== lastCustomAccentSent) {
+      lastCustomAccentSent = hex;
+      setPreference('accent_custom', hex);
+    }
+  }
 
   let panelEl: HTMLElement | undefined;
   let tabButtons: HTMLButtonElement[] = [];
@@ -177,6 +202,7 @@
   $: sections = [
     { id: 'general' as const, label: $t('settings.section.general') },
     { id: 'appearance' as const, label: $t('settings.section.appearance') },
+    { id: 'accessibility' as const, label: $t('settings.section.accessibility') },
     { id: 'performance' as const, label: $t('settings.section.performance') },
     { id: 'benchmark' as const, label: $t('settings.section.benchmark') },
     { id: 'storage' as const, label: $t('settings.section.storage') },
@@ -767,6 +793,105 @@
           </div>
         {/if}
 
+        <div class="setting-block settings-block">
+          <div class="setting-row">
+            <div class="setting-copy">
+              <span class="label-with-tip">
+                <label class="setting-label" for="settings-accent">
+                  {$t('settings.appearance.accent.label')}
+                </label>
+                <HelpTip
+                  label={$t('settings.appearance.accent.label')}
+                  text={$t('settings.appearance.accent.tip')}
+                />
+              </span>
+              <p class="setting-desc" id="settings-accent-desc">
+                {$t('settings.appearance.accent.desc')}
+              </p>
+            </div>
+            <div class="setting-control">
+              <select
+                id="settings-accent"
+                aria-describedby="settings-accent-desc"
+                value={accentMode}
+                on:change={(event) =>
+                  setPreference(
+                    'accent',
+                    event.currentTarget.value as NonNullable<UiSettings['accent']>,
+                  )}
+              >
+                <option value="system">{$t('settings.appearance.accent.system')}</option>
+                <option value="localsr">{$t('settings.appearance.accent.localsr')}</option>
+                <option value="custom">{$t('settings.appearance.accent.custom')}</option>
+              </select>
+            </div>
+          </div>
+
+          {#if accentMode === 'custom'}
+            <div
+              class="accent-custom-row"
+              role="group"
+              aria-label={$t('settings.appearance.accent.swatchesLabel')}
+            >
+              {#each ACCENT_SWATCHES as swatch}
+                <button
+                  type="button"
+                  class="accent-swatch"
+                  class:active={accentCustomHex === swatch.hex}
+                  aria-label={$t(swatch.labelKey)}
+                  aria-pressed={accentCustomHex === swatch.hex}
+                  title={$t(swatch.labelKey)}
+                  style={`--swatch-color: ${swatch.hex}; --swatch-check: ${onAccent(swatch.hex)}`}
+                  on:click={() => pickCustomAccent(swatch.hex)}
+                >
+                  {#if accentCustomHex === swatch.hex}
+                    <span class="accent-swatch-check" aria-hidden="true"></span>
+                  {/if}
+                </button>
+              {/each}
+              <label class="accent-picker-wrap">
+                <input
+                  id="settings-accent-custom"
+                  class="accent-color-input"
+                  type="color"
+                  aria-label={$t('settings.appearance.accent.pick')}
+                  value={accentCustomHex}
+                  on:input={(event) => pickCustomAccent(event.currentTarget.value)}
+                  on:change={(event) => pickCustomAccent(event.currentTarget.value)}
+                />
+                <span class="accent-hex">{accentCustomHex}</span>
+              </label>
+            </div>
+          {/if}
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="label-with-tip">
+              <label class="setting-label" for="settings-viewer-background">
+                {$t('settings.appearance.viewerBackground.label')}
+              </label>
+              <HelpTip
+                label={$t('settings.appearance.viewerBackground.label')}
+                text={$t('settings.appearance.viewerBackground.tip')}
+              />
+            </span>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-viewer-background"
+              value={settings.viewer_background ?? 'checker'}
+              on:change={(event) =>
+                setPreference('viewer_background', event.currentTarget.value as ViewerBackground)}
+            >
+              {#each VIEWER_BACKGROUNDS as option}
+                <option value={option.id}>{backgroundLabel(option.id, $t)}</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+      {:else if section === 'accessibility'}
+        <h3 class="settings-section-heading">{$t('settings.section.accessibility')}</h3>
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-colour-blind">
@@ -811,27 +936,6 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-accent">
-              {$t('settings.appearance.accent.label')}
-            </label>
-            <p class="setting-desc" id="settings-accent-desc">
-              {$t('settings.appearance.accent.desc')}
-            </p>
-          </div>
-          <input
-            id="settings-accent"
-            class="switch"
-            type="checkbox"
-            role="switch"
-            aria-describedby="settings-accent-desc"
-            checked={(settings.accent ?? 'system') === 'system'}
-            on:change={(event) =>
-              setPreference('accent', event.currentTarget.checked ? 'system' : 'localsr')}
-          />
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-copy">
             <label class="setting-label" for="settings-interface-scale">
               {$t('settings.appearance.scale.label')}
             </label>
@@ -860,17 +964,30 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-interface-font">
-              {$t('settings.appearance.font.label')}
-            </label>
+            <span class="label-with-tip">
+              <label class="setting-label" for="settings-interface-font">
+                {$t('settings.appearance.font.label')}
+              </label>
+              <HelpTip
+                label={$t('settings.appearance.font.label')}
+                text={$t('settings.appearance.font.tip')}
+              />
+            </span>
             <p class="setting-desc" id="settings-interface-font-desc">
               {$t('settings.appearance.font.desc')}
             </p>
+            {#if settings.interface_font === 'lexend'}
+              <p class="setting-desc" id="settings-interface-font-labs-desc">
+                {$t('settings.appearance.font.lexendNote')}
+              </p>
+            {/if}
           </div>
           <div class="setting-control">
             <select
               id="settings-interface-font"
-              aria-describedby="settings-interface-font-desc"
+              aria-describedby={settings.interface_font === 'lexend'
+                ? 'settings-interface-font-desc settings-interface-font-labs-desc'
+                : 'settings-interface-font-desc'}
               value={settings.interface_font ?? 'plex'}
               on:change={(event) =>
                 setPreference(
@@ -880,32 +997,7 @@
             >
               <option value="plex">{$t('settings.appearance.font.plex')}</option>
               <option value="legible">{$t('settings.appearance.font.legible')}</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="label-with-tip">
-              <label class="setting-label" for="settings-viewer-background">
-                {$t('settings.appearance.viewerBackground.label')}
-              </label>
-              <HelpTip
-                label={$t('settings.appearance.viewerBackground.label')}
-                text={$t('settings.appearance.viewerBackground.tip')}
-              />
-            </span>
-          </div>
-          <div class="setting-control">
-            <select
-              id="settings-viewer-background"
-              value={settings.viewer_background ?? 'checker'}
-              on:change={(event) =>
-                setPreference('viewer_background', event.currentTarget.value as ViewerBackground)}
-            >
-              {#each VIEWER_BACKGROUNDS as option}
-                <option value={option.id}>{backgroundLabel(option.id, $t)}</option>
-              {/each}
+              <option value="lexend">{$t('settings.appearance.font.lexend')}</option>
             </select>
           </div>
         </div>

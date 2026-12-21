@@ -25,7 +25,7 @@ function cloneSnapshot(): AppSnapshot {
 }
 
 describe('ModelSizes catalog-derived hardware requirements', () => {
-  it('renders Kandinsky Q8 (4 GB GPU / 16 GB Mac, streamed under 8 GB) from catalog numbers', () => {
+  it('renders Kandinsky Q8 plain-word blurb without repeating requirement numbers', () => {
     const snapshot = cloneSnapshot();
     const lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(false));
     render(ModelSizes, {
@@ -39,15 +39,20 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     const buttons = within(list).getAllByRole('button');
     const q8Btn = buttons[0];
     expect(q8Btn.querySelector('.size-box-blurb')?.textContent).toBe(
-      '8-bit quantized weights; fits 4 GB+ graphics cards and 16 GB+ Macs with near-identical detail (streams weights under 8 GB, slower).',
+      'Smaller download with nearly identical photo detail.',
     );
     expect(q8Btn.querySelector('.size-need')?.textContent).toBe('graphics card 4 GB+ · Mac 16 GB+');
-    expect(q8Btn.textContent).not.toContain('10 GB');
+    expect(q8Btn.querySelector('.size-box-blurb')?.textContent).not.toMatch(/\d+\s*GB/i);
   });
 
-  it('renders Kandinsky BF16 (16 GB GPU / 24 GB Mac) from catalog numbers without a streaming note', () => {
+  it('renders Kandinsky BF16 plain-word blurb and merges duplicate memory status onto the top right', () => {
     const snapshot = cloneSnapshot();
-    const lines = familyOf('kandinsky_imagesr_2_bf16', snapshot, makeContext(false));
+    const lines = familyOf('kandinsky_imagesr_2_bf16', snapshot, {
+      ...makeContext(true),
+      photoUnavailable: {
+        kandinsky_imagesr_2_bf16: { tag: 'Needs 24 GB memory', reason: 'Needs 24 GB memory.' },
+      },
+    });
     render(ModelSizes, {
       props: {
         lines,
@@ -63,11 +68,17 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
       'graphics card 16 GB+ · Mac 24 GB+',
     );
     expect(bf16Btn.querySelector('.size-box-blurb')?.textContent).toBe(
-      'Full 16-bit BF16 weights; original precision for 16 GB+ graphics cards and 24 GB+ Macs.',
+      'Original full precision for maximum fine detail.',
     );
+    expect(bf16Btn.querySelector('.size-status')?.textContent?.trim()).toBe(
+      'Not enough memory here',
+    );
+    expect(bf16Btn.querySelector('.size-download')).toBeNull();
+    expect(bf16Btn.querySelector('.size-end')).toBeNull();
+    expect(bf16Btn.textContent?.match(/24\s*GB/gi)).toHaveLength(1);
   });
 
-  it('follows catalog changes dynamically without hard-coded GB numbers', () => {
+  it('follows catalog changes dynamically in the requirement line while keeping blurbs plain', () => {
     const snapshot = cloneSnapshot();
     const q8 = snapshot.catalog.photo_models!.find(
       (model) => model.model_id === 'kandinsky_imagesr_2_q8',
@@ -93,7 +104,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     )[0];
     expect(q8Btn.querySelector('.size-need')?.textContent).toBe('graphics card 3 GB+ · Mac 12 GB+');
     expect(q8Btn.querySelector('.size-box-blurb')?.textContent).toBe(
-      '8-bit quantized weights; fits 3 GB+ graphics cards and 12 GB+ Macs with near-identical detail (streams weights under 8 GB, slower).',
+      'Smaller download with nearly identical photo detail.',
     );
 
     cleanup();
@@ -112,7 +123,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
       'graphics card 8 GB+ · Mac 16 GB+',
     );
     expect(bf16Btn.querySelector('.size-box-blurb')?.textContent).toBe(
-      'Full 16-bit BF16 weights; original precision for 8 GB+ graphics cards and 16 GB+ Macs (streams weights under 12 GB, slower).',
+      'Original full precision for maximum fine detail.',
     );
   });
 
@@ -137,7 +148,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     ).getAllByRole('button')[0];
     expect(macOnlyBtn.querySelector('.size-need')?.textContent).toBe('Mac 16 GB+');
     expect(macOnlyBtn.querySelector('.size-box-blurb')?.textContent).toBe(
-      '8-bit quantized weights; fits 16 GB+ Macs with near-identical detail.',
+      'Smaller download with nearly identical photo detail.',
     );
     expect(macOnlyBtn.textContent).not.toContain('graphics card');
 
@@ -157,7 +168,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     ).getAllByRole('button')[0];
     expect(neitherBtn.querySelector('.size-need')).toBeNull();
     expect(neitherBtn.querySelector('.size-box-blurb')?.textContent).toBe(
-      '8-bit quantized weights with near-identical detail.',
+      'Smaller download with nearly identical photo detail.',
     );
   });
 
@@ -180,7 +191,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
       .find((button) => button.getAttribute('aria-current') === 'true')!;
     expect(q2Btn.querySelector('.size-need')?.textContent).toBe('graphics card 6 GB+ · Mac 12 GB+');
     expect(q2Btn.querySelector('.size-box-blurb')?.textContent).toBe(
-      '2-bit compact; fits 6 GB+ graphics cards and 12 GB+ Macs with slightly softer fine detail.',
+      'Compact download; fine details are slightly softer.',
     );
 
     cleanup();
@@ -272,5 +283,35 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     expect(
       within(document.body).queryByRole('button', { name: 'About Sizes of this model' }),
     ).toBeNull();
+  });
+
+  it('renders a localNote only on the active size card and includes it in the accessible name', () => {
+    const snapshot = cloneSnapshot();
+    const lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(true)).map((line) =>
+      line.model_id === 'kandinsky_imagesr_2_q8'
+        ? {
+            ...line,
+            localNote:
+              "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
+          }
+        : line,
+    );
+    render(ModelSizes, {
+      props: { lines, current: 'kandinsky_imagesr_2_q8', select: () => {} },
+    });
+    const list = within(document.body).getByRole('list', { name: 'Sizes of this model' });
+    const [q8Btn, bf16Btn] = within(list).getAllByRole('button');
+    expect(q8Btn.querySelector('.size-box-local-note')?.textContent).toBe(
+      "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
+    );
+    expect(q8Btn.getAttribute('aria-label')).toContain("LocalSR's own 8-bit version");
+    expect(bf16Btn.querySelector('.size-box-local-note')).toBeNull();
+
+    // Switching active selection to BF16 hides the inactive Q8 localNote.
+    cleanup();
+    render(ModelSizes, {
+      props: { lines, current: 'kandinsky_imagesr_2_bf16', select: () => {} },
+    });
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
   });
 });
