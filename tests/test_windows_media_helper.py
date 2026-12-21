@@ -295,6 +295,17 @@ def mingw() -> str | None:
     return shutil.which("x86_64-w64-mingw32-g++")
 
 
+def test_windows_url_sink_uses_standard_mp4_finalization():
+    # The URL-only sink writer may open its output write-only. Moving moov before
+    # mdat requires rereading the file during Finalize and failed with E_ACCESSDENIED
+    # on Windows CI. Guard the native configuration even on hosts without MF.
+    source = (ROOT / "packaging/windows/media-helper/src/main.cpp").read_text(encoding="utf-8")
+    assert not re.search(
+        r"SetUINT32\(\s*(?:kMoovBeforeMdat|MF_MPEG4SINK_MOOV_BEFORE_MDAT)\s*,\s*(?:TRUE|true|1)\s*\)",
+        source,
+    )
+
+
 # The Windows DLLs localsr-media.exe may import directly. Media Foundation itself is
 # loaded at run time, so a PC without it (Windows N without the Media Feature Pack,
 # Windows Server without Server Media Foundation) can still start the helper, which

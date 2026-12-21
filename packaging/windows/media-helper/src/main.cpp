@@ -100,9 +100,6 @@ constexpr GUID kMaxMasteringLuminance = {0xd6c6b997, 0x272f, 0x4ca1, {0x8d, 0x00
 constexpr GUID kMinMasteringLuminance = {0x839a4460, 0x4e7e, 0x4b4f, {0xae, 0x79, 0xcc, 0x08, 0x90, 0x5c, 0x7b, 0x27}};
 constexpr GUID kMaxContentLightLevel = {0x50253128, 0xc110, 0x4de4, {0x98, 0xae, 0x46, 0xa3, 0x24, 0xfa, 0xe6, 0xda}};
 constexpr GUID kMaxFrameAverageLightLevel = {0x58d4bf57, 0x6f52, 0x4733, {0xa1, 0x95, 0xa9, 0xe2, 0x9e, 0xcf, 0x9e, 0x27}};
-// The MPEG-4 sink writes the movie header first, like AVAssetWriter's
-// shouldOptimizeForNetworkUse (mfidl.h, Windows 10).
-constexpr GUID kMoovBeforeMdat = {0xf672e3ac, 0xe1e6, 0x4f10, {0xb5, 0xec, 0x5f, 0x3b, 0x30, 0x82, 0x88, 0x16}};
 // Subtitle streams (mfapi.h, Windows 10).
 constexpr GUID kMediaTypeSubtitle = {0xa6d13581, 0xed50, 0x4e65, {0xae, 0x08, 0x26, 0x06, 0x55, 0x76, 0xaa, 0xcc}};
 // ICodecAPI's interface ID (strmif.h; MSVC keeps it in strmiids.lib).
@@ -2058,9 +2055,11 @@ public:
         }
         const std::wstring wide = widen(path);
         DeleteFileW(wide.c_str());
-        ComPtr<IMFAttributes> attrs = attributes(4);
+        ComPtr<IMFAttributes> attrs = attributes(3);
         attrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
-        attrs->SetUINT32(kMoovBeforeMdat, TRUE);
+        // Keep standard MP4 finalization. MF_MPEG4SINK_MOOV_BEFORE_MDAT requires
+        // remuxing during Finalize, which can fail with E_ACCESSDENIED on the
+        // URL-created write-only stream. Finished local previews can seek to moov.
         if (gpu != nullptr) {
             attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
             attrs->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, gpu->manager.Get());
