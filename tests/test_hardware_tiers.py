@@ -77,90 +77,81 @@ def test_catalog_entries_cover_all_models() -> None:
     assert expected == ids
 
 
-def test_audit_drives_real_admission_and_surfaces_known_friction() -> None:
+def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
     ht = _import_audit()
-    profiles = ht.build_machine_profiles()
-    rows = ht.run_audit(profiles)
+    rows = ht.run_audit()
     by_key = {(r.machine_id, r.model_id): r for r in rows}
 
-    # 1. Kandinsky ImageSR Q8 on 4 GB CUDA + 16 GB RAM: offered and admitted with streaming plan.
+    # Published floor, live memory and the actual low-memory plans must agree.
     k_4g = by_key[("cuda-4g-ram16g", "kandinsky_imagesr_2_q8")]
-    assert k_4g.offered is True
-    assert k_4g.admitted is True
+    assert k_4g.offered and k_4g.admitted
     assert "stream" in k_4g.admitted_plan
-
-    # On 3 GB CUDA + 16 GB RAM: UI blocks (min_vram_gb=4) even though lowmem ladder admits savers.
     k_3g = by_key[("cuda-3g-ram16g", "kandinsky_imagesr_2_q8")]
-    assert k_3g.offered is False
-    assert k_3g.admitted is True
-    assert "vae:128" in k_3g.admitted_plan
+    assert not k_3g.offered and not k_3g.admitted
 
-    # 2. VOSR 2.0 on 4 GB CUDA + 8 GB RAM: offered by UI, refused by real vosr_sr.choose_plan().
     v_4g_8r = by_key[("cuda-4g-ram8g", "vosr_2")]
-    assert v_4g_8r.offered is True
-    assert v_4g_8r.admitted is False
-    assert "8 GB" in v_4g_8r.refusal_text
-
-    # On 4 GB CUDA + 16 GB RAM: admitted with CPU offload.
+    assert not v_4g_8r.offered and not v_4g_8r.admitted
+    assert "8.00 GiB" in v_4g_8r.refusal_text
     v_4g_16r = by_key[("cuda-4g-ram16g", "vosr_2")]
-    assert v_4g_16r.offered is True
-    assert v_4g_16r.admitted is True
-    assert "CPU offload" in v_4g_16r.admitted_plan
+    assert v_4g_16r.offered and v_4g_16r.admitted
+    assert "streamed plan" in v_4g_16r.admitted_plan
 
-    # 3. Kandinsky VSR 2.0 on 6 GB CUDA: refused by plans.choose_plan() and blocked by UI.
-    #    On 8 GB CUDA (7.2 GiB free): UI still blocks (min_vram_gb=16) even though staged-small (7.19 GiB) fits.
-    kvsr_6g = by_key[("cuda-6g-ram16g", "kandinsky_vsr_2_q8")]
-    assert kvsr_6g.offered is False
-    assert kvsr_6g.admitted is False
-    assert "Kandinsky VSR 2.0 needs" in kvsr_6g.refusal_text
+    # KVSR's lower experimental plans do not change its published floor.
+    for vram in (6, 8):
+        row = by_key[(f"cuda-{vram}g-ram16g", "kandinsky_vsr_2_q8")]
+        assert not row.offered and not row.admitted
+    kvsr = by_key[("cuda-16g-ram16g", "kandinsky_vsr_2_q8")]
+    assert kvsr.offered and kvsr.admitted
 
-    kvsr_8g = by_key[("cuda-8g-ram16g", "kandinsky_vsr_2_q8")]
-    assert kvsr_8g.offered is False
-    assert kvsr_8g.admitted is True
-    assert "staged-small" in kvsr_8g.admitted_plan
+    for machine in ("cuda-2g-ram16g", "cpu-ram8g", "cuda-8g-ram8g", "mps-8g"):
+        row = by_key[(machine, "seedvr2_3b_q4")]
+        assert not row.offered and not row.admitted and not row.recommended
+    assert not by_key[("mps-32g", "seedvr2_3b_fp8")].offered
 
-    # 4. SeedVR2 3B Q4 on 2 GB CUDA and CPU-only 8 GB RAM: UI offers it without VRAM/RAM gate.
-    sv_2g = by_key[("cuda-2g-ram16g", "seedvr2_3b_q4")]
-    assert sv_2g.offered is True
-    sv_cpu = by_key[("cpu-ram8g", "seedvr2_3b_q4")]
-    assert sv_cpu.offered is True
-
-    # 5. Edit model Qwen 2511 Q2_K on 8 GB CUDA + 16 GB RAM: recommended by UI, admitted by plan_edit.
     qwen_8g = by_key[("cuda-8g-ram16g", "qwen_edit_2511_q2_k")]
-    assert qwen_8g.recommended is True
-    assert qwen_8g.admitted is True
+    assert not qwen_8g.recommended and not qwen_8g.admitted
+    qwen_large_host = by_key[("cuda-8g-ram32g", "qwen_edit_2511_q2_k")]
+    assert qwen_large_host.offered and qwen_large_host.admitted
+    assert qwen_large_host.host_ram_need_gb > 12
 
-    # 6. CPU-only edit model Mage-Flow on CPU-only 16 GB RAM: blocked by editing device check.
     mage_cpu = by_key[("cpu-ram16g", "mage_flow_edit_turbo_q6_k")]
-    assert mage_cpu.offered is False
-    assert mage_cpu.admitted is False
-    assert "CUDA/ROCm" in mage_cpu.refusal_text
+    assert mage_cpu.offered and mage_cpu.admitted
 
-    # 7. WindowSeat Q2 on 16 GB Mac: admitted by dereflect.plan_dereflect.
     ws_mac16 = by_key[("mps-16g", "windowseat_q2")]
-    assert ws_mac16.offered is True
-    assert ws_mac16.admitted is True
-
-    # 8. Audio models run on CPU everywhere.
+    assert ws_mac16.offered and ws_mac16.admitted
     df3_cpu8 = by_key[("cpu-ram8g", "deepfilternet3")]
-    assert df3_cpu8.offered is True
-    assert df3_cpu8.admitted is True
+    assert df3_cpu8.offered and df3_cpu8.admitted
 
 
-def test_drift_checks_flag_stale_text_and_mismatches() -> None:
+def test_drift_checks_flag_stale_text_and_mismatches(tmp_path, monkeypatch) -> None:
+    from dataclasses import replace
+
     ht = _import_audit()
-    profiles = ht.build_machine_profiles()
-    rows = ht.run_audit(profiles)
-    findings = ht.collect_findings(rows)
+    rows = ht.run_audit(
+        [p for p in ht.build_machine_profiles() if p.machine_id == "cuda-4g-ram16g"]
+    )
+    # Deliberately introduce a UI/worker disagreement and stale copy so the
+    # detector remains exercised after the original regressions are fixed.
+    row = next(r for r in rows if r.model_id == "kandinsky_imagesr_2_q8")
+    model_sizes = tmp_path / "desktop" / "src" / "ModelSizes.svelte"
+    model_sizes.parent.mkdir(parents=True)
+    model_sizes.write_text("fits 16 GB Macs and 10 GB GPUs")
+    monkeypatch.setattr(ht, "ROOT", tmp_path)
+    findings = ht.collect_findings(
+        [
+            replace(row, offered=True, admitted=False),
+            replace(row, offered=False, admitted=True),
+        ]
+    )
     kinds = {f.kind for f in findings}
+    assert {"offered_but_refused", "hidden_but_admitted", "stale_requirement_text"} <= kinds
+    assert any("ModelSizes.svelte" in f.location and "10 GB" in f.detail for f in findings)
 
-    assert "offered_but_refused" in kinds
-    assert "hidden_but_admitted" in kinds
-    assert "stale_requirement_text" in kinds
-    assert "measured_peak_mismatch" in kinds
 
-    stale = [f for f in findings if f.kind == "stale_requirement_text"]
-    assert any("ModelSizes.svelte" in f.location and "10 GB" in f.detail for f in stale)
+def test_hardware_tier_check_is_clean(tmp_path) -> None:
+    ht = _import_audit()
+    output = tmp_path / "matrix.json"
+    assert ht.main(["--check", "--format", "json", "--output", str(output)]) == 0
 
 
 def test_cli_formats_csv_json_and_markdown() -> None:

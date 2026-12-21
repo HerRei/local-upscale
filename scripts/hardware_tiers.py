@@ -19,12 +19,12 @@ import argparse
 import csv
 import io
 import json
-import math
 import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT / "src"
@@ -37,13 +37,12 @@ from localsr.core.hardware import _recommended_tiles  # noqa: E402
 from localsr.core.image_edit import (  # noqa: E402
     edit_catalog,
     plan_or_suggest_alternative,
+    preview_edits,
     speed_addon,
     step_models,
 )
 from localsr.core.inference import (  # noqa: E402
     CPU_ONLY_ON_OTHER_BACKENDS,
-    gpu_memory_headroom,
-    mps_memory_fraction,
 )
 from localsr.core.model_catalog import (  # noqa: E402
     AUDIO_MODEL_CATALOG,
@@ -62,12 +61,13 @@ from localsr.core.presets import (  # noqa: E402
     PresetMode,
     rank_models_for_preset,
 )
-from localsr.core.video_memory import seed_memory_plan  # noqa: E402
-from localsr.video_models.flashvsr.engine import (  # noqa: E402
-    BUDGET_FRACTION as FLASHVSR_MPS_FRACTION,
-)
+from localsr.core.video_memory import choose_video_bundle_from_preview, preview_video_bundle  # noqa: E402
 from localsr.video_models.flashvsr.engine import (  # noqa: E402
     DISCRETE_BUDGET_FRACTION as FLASHVSR_DISCRETE_FRACTION,
+)
+from localsr.video_models.flashvsr.engine import (  # noqa: E402
+    MAC_COMPACT_TILE,
+    plan_mac_memory,
 )
 from localsr.video_models.flashvsr.engine import plan_tiles as flashvsr_plan_tiles  # noqa: E402
 from localsr.video_models.kandinsky_vsr import plans as kvsr_plans  # noqa: E402
@@ -266,8 +266,8 @@ def build_machine_profiles() -> list[MachineProfile]:
                 machine_id=f"mps-{ram}g",
                 backend="mps",
                 device_id="mps",
-                # Exact device name reported by hardware.py:495 on every Apple Silicon Mac.
-                device_name="Apple GPU (Metal)",
+                # Representative chip metadata from current hardware detection.
+                device_name="Apple M1 Pro (Metal)",
                 vram_gb=rec,
                 free_vram_gb=free_mps,
                 ram_gb=ram,
@@ -451,7 +451,7 @@ def classify_hardware_ui(profile: MachineProfile) -> HardwareTier:
     if profile.backend == "npu":
         return HardwareTier.NPU
     if profile.backend == "mps" or profile.is_integrated:
-        if 0 < profile.vram_gb < 15.0:
+        if 0 < (profile.ram_gb if profile.unified else profile.vram_gb) < 15.0:
             return HardwareTier.IGPU_SMALL
         return HardwareTier.IGPU_LARGE
     return HardwareTier.DGPU
@@ -504,17 +504,18 @@ def hardware_duration_multiplier(profile: MachineProfile) -> float:
     if profile.is_integrated:
         return 2.2
     vram_gb = profile.vram_gb
+    backend_factor = 1.5 if kind in ("directml", "openvino") else 1.0
     if vram_gb >= 20:
-        return 0.24
+        return 0.24 * backend_factor
     if vram_gb >= 14:
-        return 0.38
+        return 0.38 * backend_factor
     if vram_gb >= 10:
-        return 0.52
+        return 0.52 * backend_factor
     if vram_gb >= 7:
-        return 0.76
+        return 0.76 * backend_factor
     if vram_gb > 0:
-        return 1.15
-    return 0.75
+        return 1.15 * backend_factor
+    return 0.75 * backend_factor
 
 
 def estimate_classic_time(model: CatalogModel, profile: MachineProfile) -> tuple[float | None, str]:
@@ -553,7 +554,7 @@ def estimate_bundle_time(
         if mid == "kandinsky_vsr_2_q8":
             return None, ""
         if "flashvsr" in mid:
-            base = 42.0
+            base = 25.0
         elif "7b" in mid:
             base = 68.0 if "q4" in mid else 82.0
         elif "3b" in mid:
@@ -566,11 +567,13 @@ def estimate_bundle_time(
         secs = round(max(0.05, 0.38 * mult), 2)
         return secs, f"~{secs:g} s/frame (1080p)"
     if kind == "photo_bundle":
-        base = 115.0 if "bf16" in mid else 80.0
+        base = 25 * 3.65 if "vosr" in mid else 900.0 if "bf16" in mid else 650.0
+        if "vosr" not in mid and profile.device_id.startswith("cuda") and profile.vram_gb < 8:
+            base *= 1.6
         secs = round(max(5.0, base * mult), 1)
         return secs, f"~{secs:g} s (1 MP->16 MP)"
     if kind == "reflection":
-        base = 125.0 if "q4" in mid else 105.0 if "q3" in mid else 85.0
+        base = 400.0 if "q4" in mid else 320.0 if "q3" in mid else 300.0
         secs = round(max(5.0, base * mult), 1)
         return secs, f"~{secs:g} s (12 MP)"
     if kind == "edit":
@@ -627,6 +630,8 @@ def _desktop_upscaler_picks(profile: MachineProfile) -> dict[str, str]:
         m for m in top_matched if not m.vram_estimate_mb or m.vram_estimate_mb * MIB <= mem_bytes
     ]
     pool = within or top_matched
+    if tier == HardwareTier.NPU:
+        pool = [m for m in pool if m.architecture in NPU_ARCHITECTURES] or pool
 
     # Quick
     if tier == HardwareTier.DGPU and mem_gb >= 5.5:
@@ -722,7 +727,9 @@ def _desktop_fix_picks(profile: MachineProfile) -> dict[str, str]:
         within = [
             m for m in candidates if not m.vram_estimate_mb or m.vram_estimate_mb * MIB <= mem_bytes
         ]
-        pool = within or candidates
+        pool = within
+        if not pool:
+            continue
         quick_sorted = sorted(
             pool,
             key=lambda m: (
@@ -747,195 +754,79 @@ def _desktop_fix_picks(profile: MachineProfile) -> dict[str, str]:
     return picks
 
 
-def _photo_bundle_unavailable(
-    model: CatalogPhotoModel, profile: MachineProfile
-) -> tuple[str, str] | None:
-    """Mirror desktop/src/lib/photoBundles.ts::photoModelUnavailable."""
-    name = model.name.split(" — ")[0]
-    if not profile.has_torch_25 or (
-        model.engine_kind == "kandinsky_sr" and not profile.has_diffusers_42
+def _photo_previews(profile: MachineProfile) -> dict[str, dict]:
+    # The hardware and installed runtime are inputs of the simulation. All
+    # admission and memory calculations below are production implementations.
+    with (
+        patch.object(
+            kandinsky_sr,
+            "runtime_issue",
+            return_value=None
+            if profile.has_torch_25 and profile.has_diffusers_42
+            else "missing runtime",
+        ),
+        patch.object(
+            vosr_sr,
+            "runtime_issue",
+            return_value=None if profile.has_torch_25 else "missing runtime",
+        ),
+        patch.object(vosr_sr, "backend_for", return_value=profile.backend),
+        patch.object(kandinsky_sr, "_apple_silicon", return_value=profile.unified),
+        patch.object(kandinsky_sr, "_mlx_available", return_value=profile.has_mlx),
+        patch("torch.cuda.is_available", return_value=False),
     ):
-        return (
-            f"This installation cannot run {name}. Update LocalSR or choose another model.",
-            "Unavailable",
+        previews = kandinsky_sr.preview_photo_plans(
+            profile.device_id,
+            total_ram=profile.total_ram_bytes,
+            ram_free=profile.free_ram_bytes,
+            device_total=profile.total_memory_bytes,
+            device_free=profile.free_memory_bytes,
         )
-    installed_ram = profile.ram_gb
-    dev = profile.device_id
-    is_cuda = bool(re.fullmatch(r"cuda(?::\d+)?", dev))
-    if model.engine_kind == "vosr":
-        if dev == "cpu":
-            return (
-                "VOSR 2.0 is too slow on the CPU. Choose an Apple, NVIDIA or AMD graphics device.",
-                "Not on the CPU",
-            )
-        if not is_cuda and dev != "mps":
-            return ("VOSR 2.0 runs on Apple, NVIDIA and AMD graphics.", "Not on this device")
-        gpu_gb = round(profile.vram_gb)
-        if is_cuda and 0 < gpu_gb < 6 and 0 < installed_ram < 8:
-            return (
-                "VOSR 2.0 needs 8 GB of system memory to offload weights on this GPU.",
-                "Needs 8 GB RAM",
-            )
-    if dev == "mps":
-        needed = model.min_unified_memory_gb
-        if installed_ram < needed:
-            return (
-                f"{name} needs {needed} GB of memory. This Mac has {installed_ram} GB.",
-                f"Needs {needed} GB",
-            )
-        return None
-    if is_cuda:
-        needed = model.min_vram_gb
-        gpu_gb = round(profile.vram_gb)
-        if needed > 0 and gpu_gb < needed:
-            return (
-                f"{name} needs {needed} GB of GPU memory. This GPU has {gpu_gb} GB.",
-                f"Needs {needed} GB",
-            )
-        return None
-    if dev == "cpu" and model.gpu_only:
-        return (
-            f"{name} is too slow on the CPU to run there. Choose an Apple, NVIDIA or AMD graphics device.",
-            "Not on the CPU",
-        )
-    if dev == "cpu":
-        needed = math.ceil((model.peak_memory_bytes + 2 * GIB) / GIB)
-        if installed_ram < needed:
-            return (
-                f"{name} needs about {needed} GB of memory on the CPU. This computer has {installed_ram} GB.",
-                f"Needs {needed} GB",
-            )
-        return None
-    return (
-        f"{name} runs on Apple, NVIDIA and AMD graphics or on the CPU. Choose one of those devices, or another model.",
-        "Not on this device",
+    return {entry["model_id"]: entry for entry in previews}
+
+
+def _video_preview(model: CatalogVideoModel, profile: MachineProfile):
+    engines = []
+    if profile.has_torch_25:
+        engines.append("seedvr2")
+        if profile.has_diffusers_42:
+            engines.append("kandinsky_vsr")
+        if profile.device_id.startswith("cuda") or profile.has_mlx:
+            engines.append("flashvsr")
+    return preview_video_bundle(
+        model,
+        device_id=profile.device_id,
+        video_engines=engines,
+        total_gpu_bytes=profile.total_memory_bytes,
+        free_gpu_bytes=profile.free_memory_bytes,
+        total_ram_bytes=profile.total_ram_bytes,
+        free_ram_bytes=profile.free_ram_bytes,
     )
 
 
-def _video_bundle_unavailable(
-    model: CatalogVideoModel, profile: MachineProfile
-) -> tuple[str, str] | None:
-    """Mirror desktop/src/lib/videoEngines.ts::videoModelUnavailable."""
-    dev = profile.device_id
-    is_cuda = bool(re.fullmatch(r"cuda(?::\d+)?", dev))
-    if model.engine_kind == "seedvr2":
-        if not profile.has_torch_25:
-            return (
-                "This installation supports frame-by-frame models. SeedVR2 requires a compatible CUDA, ROCm or Metal engine.",
-                "Unavailable",
-            )
-        if re.match(r"^(directml|xpu|openvino)(:|$)", dev):
-            return (
-                "SeedVR2 cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.",
-                "Unavailable",
-            )
-        return None
-    if model.engine_kind == "flashvsr":
-        listed = (dev == "mps" and profile.has_mlx) or (is_cuda and profile.has_torch_25)
-        if not listed:
-            if dev == "mps" and profile.ram_gb < model.min_unified_memory_gb:
-                return (
-                    f"FlashVSR needs {model.min_unified_memory_gb} GB of memory. This Mac has {profile.ram_gb} GB.",
-                    f"Needs {model.min_unified_memory_gb} GB",
-                )
-            return (
-                "This installation supports frame-by-frame models. FlashVSR requires a compatible CUDA, ROCm or Metal engine.",
-                "Unavailable",
-            )
-        if dev == "mps":
-            if profile.ram_gb < model.min_unified_memory_gb:
-                return (
-                    f"FlashVSR needs {model.min_unified_memory_gb} GB of memory. This Mac has {profile.ram_gb} GB.",
-                    f"Needs {model.min_unified_memory_gb} GB",
-                )
-            return None
-        if is_cuda:
-            if model.min_vram_gb > 0 and round(profile.vram_gb) < model.min_vram_gb:
-                return (
-                    f"FlashVSR needs {model.min_vram_gb} GB of GPU memory. This GPU has {round(profile.vram_gb)} GB.",
-                    f"Needs {model.min_vram_gb} GB",
-                )
-            return None
-        return (
-            "FlashVSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.",
-            "Unavailable",
+def _desktop_bundle_picks(profile: MachineProfile, photos: dict[str, dict]) -> dict[str, str]:
+    picks = {}
+    avail_photo = [m for m in PHOTO_MODEL_CATALOG if photos[m.model_id]["admitted"]]
+    for quality in ("quick", "best"):
+        prefer_bf16 = quality == "best" and (
+            (profile.unified and profile.ram_gb >= 30)
+            or (not profile.unified and profile.vram_gb >= 22)
         )
-    if model.engine_kind == "kandinsky_vsr":
-        listed = profile.has_torch_25 and profile.has_diffusers_42
-        if not listed:
-            return (
-                "This installation supports frame-by-frame models. Kandinsky VSR requires a compatible CUDA, ROCm or Metal engine.",
-                "Unavailable",
+        order = ("bf16", "q8") if prefer_bf16 else ("q8", "bf16")
+        if avail_photo:
+            chosen = next(
+                (m for quant in order for m in avail_photo if quant in m.model_id), avail_photo[0]
             )
-        if dev == "mps":
-            if profile.ram_gb < model.min_unified_memory_gb:
-                return (
-                    f"Kandinsky VSR needs {model.min_unified_memory_gb} GB of memory. This Mac has {profile.ram_gb} GB.",
-                    f"Needs {model.min_unified_memory_gb} GB",
-                )
-            return None
-        if is_cuda:
-            if model.min_vram_gb > 0 and round(profile.vram_gb) < model.min_vram_gb:
-                return (
-                    f"Kandinsky VSR needs {model.min_vram_gb} GB of GPU memory. This GPU has {round(profile.vram_gb)} GB.",
-                    f"Needs {model.min_vram_gb} GB",
-                )
-            return None
-        return (
-            "Kandinsky VSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.",
-            "Unavailable",
+            picks[f"{quality}_photo_bundle"] = chosen.model_id
+        video = choose_video_bundle_from_preview(
+            [_video_preview(m, profile) for m in VIDEO_MODEL_CATALOG],
+            quality,
+            device_id=profile.device_id,
+            total_gpu_bytes=profile.total_memory_bytes,
+            total_ram_bytes=profile.total_ram_bytes,
         )
-    return None
-
-
-def _desktop_bundle_picks(profile: MachineProfile) -> dict[str, str]:
-    """Mirror choosePhotoBundleForPreset and chooseVideoBundleForPreset."""
-    tier = classify_hardware_ui(profile)
-    mem_gb = profile.vram_gb
-    picks: dict[str, str] = {}
-
-    avail_photo = [m for m in PHOTO_MODEL_CATALOG if _photo_bundle_unavailable(m, profile) is None]
-    if avail_photo:
-        for q in ("quick", "best"):
-            prefer_bf16 = q == "best" and (
-                (tier == HardwareTier.DGPU and mem_gb >= 22)
-                or (tier == HardwareTier.IGPU_LARGE and mem_gb >= 30)
-            )
-            chosen = None
-            if prefer_bf16:
-                chosen = next((b for b in avail_photo if "bf16" in b.model_id), None)
-            if chosen is None:
-                chosen = next((b for b in avail_photo if "q8" in b.model_id), None)
-            if chosen is None:
-                chosen = avail_photo[0]
-            picks[f"{q}_photo_bundle"] = chosen.model_id
-
-    avail_video = [m for m in VIDEO_MODEL_CATALOG if _video_bundle_unavailable(m, profile) is None]
-    if avail_video:
-        flash = next((b for b in avail_video if b.engine_kind == "flashvsr"), None)
-        q_pick = (
-            flash
-            or next((b for b in avail_video if b.model_id == "seedvr2_3b_q4"), None)
-            or avail_video[0]
-        )
-        picks["quick_video_ai"] = q_pick.model_id
-        if (tier == HardwareTier.DGPU and mem_gb >= 22) or (
-            tier == HardwareTier.IGPU_LARGE and mem_gb >= 30
-        ):
-            order = ("seedvr2_3b", "seedvr2_3b_fp8", "seedvr2_7b_sharp_q4", "seedvr2_3b_q4")
-        elif (tier == HardwareTier.DGPU and mem_gb >= 14) or (
-            tier == HardwareTier.IGPU_LARGE and mem_gb >= 16
-        ):
-            order = ("seedvr2_3b_fp8", "seedvr2_7b_sharp_q4", "seedvr2_3b_q4", "seedvr2_3b")
-        else:
-            order = ("seedvr2_3b_q4", "seedvr2_7b_sharp_q4", "seedvr2_3b_fp8", "seedvr2_3b")
-        b_pick = next(
-            (b for mid in order for b in avail_video if b.model_id == mid),
-            next((b for b in avail_video if b.engine_kind == "seedvr2"), None)
-            or flash
-            or avail_video[0],
-        )
-        picks["best_video_ai"] = b_pick.model_id
+        if video:
+            picks[f"{quality}_video_ai"] = video.model_id
     return picks
 
 
@@ -1035,81 +926,30 @@ def _edit_fit_ui(
     return "runs"
 
 
-def _edit_recommended_size_ui(
-    model: dict, profile: MachineProfile, addon: dict | None = None
-) -> int:
-    """Mirror desktop/src/lib/editing.ts::editRecommendedSize."""
-    if not _can_edit_device(profile):
-        return 512
-    if profile.unified:
-        if profile.ram_gb < 36:
-            return 512
-        if profile.ram_gb < 48:
-            return 768
-        return 1024
-    if model.get("cpu_only"):
-        for cand in (1024, 768):
-            req = edit_memory.estimate_edit_memory(model, True, cand)
-            total = req + edit_memory.reserve_for(profile.total_ram_bytes, False)
-            if total <= profile.total_ram_bytes * HEAVY_SHARE:
-                return cand
-        return 512
-    total_gpu = profile.total_memory_bytes
-    free_gpu = profile.free_memory_bytes
-    gpu_reserve = max(GIB, int(total_gpu * 0.08))
-    budget = min(int(total_gpu * 0.90), free_gpu - gpu_reserve)
-    if edit_memory.is_kandinsky_i2i(model):
-        if total_gpu + GIB // 4 >= int(model.get("min_vram_gb", 16)) * GIB and budget >= 11 * GIB:
-            return 1024
-        return 512
-    diff = _edit_role_bytes(model, "diffusion") + (
-        sum(f["size_bytes"] for f in addon["files"]) if addon else 0
-    )
-    for cand in (1024, 768):
-        working = edit_memory.activation_memory(False, cand)
-        if (
-            total_gpu + GIB // 4 >= int(model.get("min_vram_gb", 0)) * GIB
-            and diff + working <= budget
-        ):
-            return cand
-    return 512
-
-
-def _recommend_edit_model_ui(profile: MachineProfile) -> str:
-    """Mirror desktop/src/lib/editing.ts::recommendAnyEditModel."""
-    if not _can_edit_device(profile):
-        return ""
-    eligible = [
-        m
-        for m in edit_catalog()
-        if not m.get("kind")
-        and not m.get("alternative_to")
-        and not m.get("terms_acceptance_required")
-        and m.get("support_tier") != "labs"
+def _edit_previews(profile: MachineProfile) -> dict[str, dict]:
+    candidates = [
+        {
+            "model_id": model["model_id"],
+            "max_dimension": 0,
+            "speed": "lightning" if speed_addon(model["family"], "lightning") else "full",
+        }
+        for model in edit_catalog()
     ]
-    if profile.unified:
-        budget = profile.total_ram_bytes * MAC_DEFAULT_EDIT_SHARE
-        for family in EDIT_FAMILY_ORDER:
-            matches = []
-            for m in eligible:
-                if m["family"] != family or m.get("quantization") == "Q2_K":
-                    continue
-                if not _edit_model_fits_ui(m, profile):
-                    continue
-                addon = speed_addon(m["family"], "lightning")
-                peak = (
-                    m.get("peak_unified_quick_bytes") if addon else m.get("peak_unified_bytes")
-                ) or m.get("peak_unified_bytes", 0)
-                if peak <= budget:
-                    matches.append(m)
-            if matches:
-                return matches[-1]["model_id"]
-    for family in EDIT_FAMILY_ORDER:
-        matches = [m for m in eligible if m["family"] == family and _edit_model_fits_ui(m, profile)]
-        if matches:
-            return matches[-1]["model_id"]
-    smallest = sorted(eligible, key=lambda m: sum(f["size_bytes"] for f in m["files"]))
-    return smallest[0]["model_id"] if smallest else ""
+    memory = _make_edit_memory(profile)
+    from dataclasses import replace
+
+    def sample(device: str):
+        if device == "cpu":
+            return replace(memory, gpu_total=0, gpu_free=0)
+        return memory
+
+    # CUDA and ROCm use the same PyTorch device IDs but different memory budgets.
+    backend = profile.backend if profile.backend in ("cuda", "rocm") else "cuda"
+    with patch.object(edit_memory, "default_discrete_backend", return_value=backend):
+        return {
+            entry["model_id"]: entry
+            for entry in preview_edits(profile.device_id, candidates, sampler=sample)
+        }
 
 
 def _dereflect_default_ui(profile: MachineProfile) -> str:
@@ -1145,7 +985,7 @@ def _make_edit_memory(profile: MachineProfile) -> edit_memory.EditMemory:
         gpu_free=0 if profile.unified or profile.backend == "cpu" else profile.free_memory_bytes,
         unified=profile.unified,
         pressure="low",
-        obtainable_ram=profile.free_ram_bytes if profile.unified else 0,
+        obtainable_ram=profile.free_ram_bytes if profile.unified else None,
     )
 
 
@@ -1173,11 +1013,14 @@ def _eval_classic_model(
 
     # Fit label mirroring fixRows.ts::shownFit + neuralEngine.ts::fitLine.
     if ModelPurpose.LOWLIGHT in model.purposes:
-        if profile.backend == "cpu" or on_cpu_fallback:
-            fit = "runs" if profile.total_ram_bytes >= LOWLIGHT_CPU_MEMORY_BYTES else "too_heavy"
-        else:
-            raw_fit = fit_for_classic(model.vram_estimate_mb, profile.total_memory_bytes)
-            fit = "runs" if raw_fit == "heavy" else raw_fit
+        low_plan = lowlight.plan_lowlight(
+            profile.device_id,
+            profile.total_memory_bytes,
+            free_bytes=profile.free_memory_bytes,
+            host_total_bytes=profile.total_ram_bytes,
+            host_free_bytes=profile.free_ram_bytes,
+        )
+        fit = "runs" if low_plan.admitted else "too_heavy"
     else:
         mem_for_fit = profile.total_ram_bytes if on_cpu_fallback else profile.total_memory_bytes
         fit = fit_for_classic(model.vram_estimate_mb, mem_for_fit)
@@ -1202,19 +1045,10 @@ def _eval_classic_model(
 
     # Real runtime plan: tiles, memory cap, Core ML / Lowlight budget.
     if ModelPurpose.LOWLIGHT in model.purposes:
-        if profile.backend == "mps":
-            budget = int(profile.total_memory_bytes * mps_memory_fraction(False))
-        elif profile.backend in ("cuda", "rocm", "xpu") and not profile.is_integrated:
-            budget = int(profile.total_memory_bytes * gpu_memory_headroom(False))
-        else:
-            budget = int(profile.total_ram_bytes * lowlight.CPU_MEMORY_SHARE)
-        px = lowlight.pixels_for(budget)
-        admitted_plan = f"lowlight {'full 1600x1200' if px == lowlight.ANALYSIS_PIXELS else 'small 1333x1000'} (budget {budget / GIB:.2f} GiB)"
-        plan_need = round(4.5 if not (profile.backend == "cpu" or on_cpu_fallback) else 4.9, 2)
-        admitted = True  # lowlight.py has no upfront hard refusal; retries small analysis on OOM
-        refusal = ""
-        if budget < int(4.5 * GIB):
-            notes.append(f"budget {budget / GIB:.2f} GiB < measured 4.5 GiB min (OOM risk)")
+        admitted_plan = f"lowlight {low_plan.pixels} pixels on {low_plan.execution_device}"
+        plan_need = low_plan.required_bytes / GIB
+        admitted = low_plan.admitted
+        refusal = low_plan.reason
     else:
         tiles = _recommended_tiles(
             profile.free_ram_bytes if on_cpu_fallback else profile.free_memory_bytes
@@ -1280,91 +1114,64 @@ def _eval_classic_model(
 
 
 def _eval_photo_bundle(
-    entry: CatalogEntry, profile: MachineProfile, bundle_picks: dict[str, str]
+    entry: CatalogEntry,
+    profile: MachineProfile,
+    bundle_picks: dict[str, str],
+    preview: dict,
 ) -> AuditRow:
     model: CatalogPhotoModel = entry.raw
-    unavail = _photo_bundle_unavailable(model, profile)
-    offered = unavail is None
-    fit_label = unavail[1] if unavail else "Runs well here"
+    offered = preview["admitted"]
+    fit_label = "Runs well here" if offered else preview["reason_code"]
     roles = [
         k
         for k, mid in bundle_picks.items()
         if k.endswith("_photo_bundle") and mid == model.model_id
     ]
-    notes: list[str] = []
+    notes = []
     admitted = False
-    admitted_plan = ""
-    plan_need: float | None = None
-    host_need: float | None = None
-    refusal = ""
-
-    if model.engine_kind == "kandinsky_sr":
-        if not profile.has_torch_25 or not profile.has_diffusers_42:
-            refusal = (
-                "Kandinsky ImageSR needs PyTorch 2.5 and Diffusers 0.38 or newer in the engine."
+    admitted_plan = preview["plan"]
+    plan_need = round(preview["required_bytes"] / GIB, 2)
+    host_need = round(preview["host_required_bytes"] / GIB, 2)
+    refusal = preview["reason_code"]
+    budget = profile.free_memory_bytes
+    if profile.unified:
+        budget = min(budget, profile.free_ram_bytes)
+    if not profile.has_torch_25 or (
+        model.engine_kind == "kandinsky_sr" and not profile.has_diffusers_42
+    ):
+        refusal = "runtime_unavailable"
+    elif model.engine_kind == "kandinsky_sr":
+        try:
+            kandinsky_sr.admit(
+                model,
+                profile.device_id,
+                "auto",
+                total_ram=profile.total_ram_bytes,
+                cuda_total=profile.total_memory_bytes,
+                cuda_free=profile.free_memory_bytes,
+                cuda_bf16=True,
+                ram_free=profile.free_ram_bytes,
+                mps_free=budget,
             )
-        else:
-            try:
-                kandinsky_sr.admit(
-                    model,
-                    profile.device_id,
-                    "auto",
-                    total_ram=profile.total_ram_bytes,
-                    cuda_free=profile.free_memory_bytes,
-                    cuda_bf16=True,
-                )
-                # Real memory_reading() on MPS uses recommended_max_memory - driver_allocated
-                # (ignores other apps' RAM usage!). On CUDA it uses free VRAM.
-                budget = (
-                    profile.total_memory_bytes
-                    if profile.device_id == "mps"
-                    else profile.free_memory_bytes
-                )
-                choice = kandinsky_sr.choose_memory_plan(
-                    model, profile.device_id, budget, f"{budget / GIB:.1f} GB"
-                )
-                admitted = True
-                admitted_plan = str(choice.plan) + (" (short)" if choice.short else "")
-                plan_need = round(choice.need_bytes / GIB, 2)
-                if choice.plan.stream_blocks and not profile.unified:
-                    weights_gib = round(sum(f.size_bytes for f in model.files) / GIB, 2)
-                    host_need = round(weights_gib + 2.5, 2)
-                    if host_need > profile.free_ram_gb:
-                        notes.append(
-                            f"pinned host weights ~{weights_gib} GiB + runtime > {profile.free_ram_gb} GiB free RAM (no RAM gate)"
-                        )
-                if profile.device_id == "mps" and plan_need > profile.free_ram_gb:
-                    notes.append(
-                        f"memory_reading uses Metal working set ({profile.vram_gb} GiB) ignoring free RAM ({profile.free_ram_gb} GiB)"
-                    )
-            except kandinsky_sr.KandinskyRefused as exc:
-                refusal = str(exc)
+            admitted = True
+        except kandinsky_sr.KandinskyRefused as exc:
+            refusal = str(exc)
     elif model.engine_kind == "vosr":
-        if not profile.has_torch_25:
-            refusal = "VOSR 2.0 needs PyTorch 2.5 or newer in the engine."
+        # VOSR's published minimum is enforced before the load planner.
+        if profile.device_id.startswith("cuda") and profile.vram_gb < model.min_vram_gb:
+            refusal = "installed_gpu_too_small"
         else:
             try:
-                # Real vosr_sr.load() passes kandinsky_sr.memory_reading() as gpu_free.
-                gpu_free = (
-                    profile.total_memory_bytes
-                    if profile.device_id == "mps"
-                    else profile.free_memory_bytes
-                )
                 plan = vosr_sr.choose_plan(
                     profile.device_id,
-                    gpu_free,
+                    budget,
                     profile.free_ram_bytes,
-                    vae_tile=vosr_sr.DEFAULT_VAE_TILE,
                     total_ram=profile.total_ram_bytes,
+                    min_unified_memory_gb=model.min_unified_memory_gb,
+                    backend=profile.backend,
                 )
                 admitted = True
                 admitted_plan = plan.sentence()
-                plan_need = round(plan.need_bytes / GIB, 2)
-                host_need = 8.15 if plan.offload else 4.7
-                if profile.device_id == "mps" and profile.ram_gb == 16:
-                    notes.append(
-                        "58-vosr probe peaked at 5.91 GiB physical footprint and was killed by Mac memory guard (swap > 2 GB/60s)"
-                    )
             except vosr_sr.VosrRefused as exc:
                 refusal = str(exc)
 
@@ -1389,7 +1196,7 @@ def _eval_photo_bundle(
         admitted_plan=admitted_plan,
         plan_need_gb=plan_need,
         host_ram_need_gb=host_need,
-        refusal_text=refusal or (unavail[0] if unavail else ""),
+        refusal_text="" if admitted else refusal,
         estimated_time_s=est_s,
         estimated_time_label=est_label,
         notes="; ".join(notes),
@@ -1400,9 +1207,9 @@ def _eval_video_model(
     entry: CatalogEntry, profile: MachineProfile, bundle_picks: dict[str, str]
 ) -> AuditRow:
     model: CatalogVideoModel = entry.raw
-    unavail = _video_bundle_unavailable(model, profile)
-    offered = unavail is None
-    fit_label = unavail[1] if unavail else "Runs well here"
+    preview = _video_preview(model, profile)
+    offered = preview.admitted
+    fit_label = "Runs well here" if offered else preview.reason_code
     roles = [
         k for k, mid in bundle_picks.items() if k.endswith("_video_ai") and mid == model.model_id
     ]
@@ -1413,7 +1220,9 @@ def _eval_video_model(
     host_need: float | None = None
     refusal = ""
 
-    if model.engine_kind == "kandinsky_vsr":
+    if not offered:
+        refusal = preview.reason
+    elif model.engine_kind == "kandinsky_vsr":
         if not profile.has_torch_25 or not profile.has_diffusers_42:
             refusal = (
                 "Kandinsky VSR 2.0 is unavailable with this engine's PyTorch or Diffusers version."
@@ -1431,8 +1240,12 @@ def _eval_video_model(
                 plan_need = round(need / GIB, 2)
         elif profile.device_id.startswith("cuda"):
             free_b = profile.free_memory_bytes
-            plan2, need2 = kvsr_plans.choose_plan(free_b, "cuda", 2.0)
-            plan4, need4 = kvsr_plans.choose_plan(free_b, "cuda", 4.0)
+            plan2, need2 = kvsr_plans.choose_plan(
+                free_b, "cuda", 2.0, host_free_bytes=profile.free_ram_bytes
+            )
+            plan4, need4 = kvsr_plans.choose_plan(
+                free_b, "cuda", 4.0, host_free_bytes=profile.free_ram_bytes
+            )
             if plan2 is not None:
                 admitted = True
                 p4_desc = (
@@ -1443,7 +1256,7 @@ def _eval_video_model(
                 admitted_plan = f"2x={plan2.name} ({need2 / GIB:.1f} GiB); {p4_desc}"
                 plan_need = round(need2 / GIB, 2)
                 if plan2.staged:
-                    host_need = 9.0
+                    host_need = kvsr_plans.plan_host_need_bytes(plan2, "cuda", 2.0) / GIB
                     if host_need > profile.free_ram_gb:
                         notes.append("staged host cache may exceed 8 GB RAM")
             else:
@@ -1453,10 +1266,22 @@ def _eval_video_model(
             refusal = "Kandinsky VSR 2.0 runs on Apple Metal, NVIDIA CUDA or AMD ROCm."
     elif model.engine_kind == "flashvsr":
         if profile.device_id == "mps" and profile.has_mlx:
-            budget = int(profile.total_memory_bytes * FLASHVSR_MPS_FRACTION)
+            budget = 0
             try:
+                mac_plan = plan_mac_memory(
+                    "mps",
+                    available_bytes=profile.free_ram_bytes,
+                    working_set_bytes=profile.total_memory_bytes,
+                )
+                budget = mac_plan.budget_bytes
                 tile_plan = flashvsr_plan_tiles(
-                    1920, 1080, n_frames=37, backend="mps", device="mps", budget_bytes=budget
+                    1920,
+                    1080,
+                    n_frames=min(model.temporal_window, mac_plan.max_temporal_window),
+                    backend="mps",
+                    device="mps",
+                    budget_bytes=budget,
+                    tile_size_override=MAC_COMPACT_TILE if mac_plan.quantization_bits else None,
                 )
                 admitted = True
                 admitted_plan = (
@@ -1491,36 +1316,10 @@ def _eval_video_model(
         else:
             refusal = "FlashVSR requires Apple Silicon (macOS arm64), NVIDIA CUDA, or AMD ROCm."
     elif model.engine_kind == "seedvr2":
-        if not profile.has_torch_25 or profile.backend in ("directml", "xpu", "openvino", "npu"):
-            refusal = "SeedVR2 requires a compatible CUDA, ROCm or Metal engine."
-        else:
-            splan = seed_memory_plan(profile.device_id, low_memory=True)
-            admitted = True  # SeedVR2 has NO upfront memory admission check!
-            admitted_plan = (
-                f"no admission check · clip={splan.clip_frames} vae_tile={splan.vae_tile_size} "
-                f"swap_blocks={splan.blocks_to_swap} offload={splan.offload_tensors}"
-            )
-            plan_need = float(model.min_unified_memory_gb if profile.unified else model.min_vram_gb)
-            if model.model_id.startswith("seedvr2_7b"):
-                host_need = 11.3
-            elif model.model_id == "seedvr2_3b_q4":
-                host_need = 7.1
-            if profile.backend == "cpu":
-                notes.append("NO VRAM/RAM/CPU admission gate: UI & engine allow SeedVR2 on CPU")
-            elif profile.unified and profile.ram_gb < model.min_unified_memory_gb:
-                notes.append(
-                    f"NO Mac RAM gate: {profile.ram_gb} GB < min_unified {model.min_unified_memory_gb} GB (OOM risk)"
-                )
-            elif not profile.unified and profile.vram_gb < model.min_vram_gb:
-                notes.append(
-                    f"NO VRAM gate: {profile.vram_gb:g} GB < min_vram {model.min_vram_gb} GB (OOM risk)"
-                )
-            if host_need and host_need > profile.free_ram_gb and not profile.unified:
-                notes.append(
-                    f"measured host RAM {host_need} GiB > {profile.free_ram_gb} GiB free RAM"
-                )
-            if model.model_id == "seedvr2_3b_fp8" and profile.unified:
-                notes.append("FP8 description targets CUDA/ROCm; Best picks it on 24-36 GB Macs")
+        admitted = preview.admitted
+        admitted_plan = preview.plan
+        plan_need = preview.required_gpu_bytes / GIB
+        host_need = preview.required_host_bytes / GIB
 
     est_s, est_label = estimate_bundle_time("video", model.model_id, profile)
     return AuditRow(
@@ -1543,7 +1342,7 @@ def _eval_video_model(
         admitted_plan=admitted_plan,
         plan_need_gb=plan_need,
         host_ram_need_gb=host_need,
-        refusal_text=refusal or (unavail[0] if unavail else ""),
+        refusal_text=refusal,
         estimated_time_s=est_s,
         estimated_time_label=est_label,
         notes="; ".join(notes),
@@ -1613,85 +1412,61 @@ def _eval_interp_or_audio(entry: CatalogEntry, profile: MachineProfile) -> Audit
 
 
 def _eval_edit_model(
-    entry: CatalogEntry, profile: MachineProfile, default_edit_id: str
+    entry: CatalogEntry,
+    profile: MachineProfile,
+    default_edit_id: str,
+    preview: dict,
 ) -> AuditRow:
     model: dict = entry.raw
     addon = speed_addon(model["family"], "lightning")
     quick = addon is not None
-    notes: list[str] = []
-
-    if not _can_edit_device(profile):
-        offered = False
-        fit_label = "No editing GPU (CUDA/ROCm/Metal required)"
-        admitted = False
-        admitted_plan = ""
-        plan_need = None
-        host_need = None
-        refusal = "Editing requires Apple Silicon Metal or a CUDA/ROCm GPU."
+    offered = preview["plan"] is not None
+    fit_label = "Fits this computer" if offered else preview["reason"]
+    notes = []
+    admitted = False
+    admitted_plan = ""
+    plan_need = None
+    host_need = None
+    refusal = preview["message"]
+    if _can_edit_device(profile) or model.get("cpu_only"):
+        memory = _make_edit_memory(profile)
         if model.get("cpu_only"):
-            notes.append("cpu_only model blocked on non-CUDA/MPS hardware")
-    else:
-        fit = _edit_fit_ui(model, profile, quick=quick, addon=addon)
-        offered = fit != "too_heavy"
-        fit_label = {
-            "runs": "Fits this computer",
-            "heavy": "Needs most of the memory",
-            "too_heavy": "Too heavy for this computer",
-            "unknown": "",
-        }[fit]
-        rec_size = _edit_recommended_size_ui(model, profile, addon if quick else None)
-        mem = _make_edit_memory(profile)
-        try:
-            plan = plan_or_suggest_alternative(
-                model,
-                addon if quick else None,
-                mem,
-                {"max_dimension": rec_size},
-            )
-            admitted = True
-            flags = []
-            if plan.vae_tiling:
-                flags.append("vae_tiling")
-            if plan.stream_text_encoder:
-                flags.append("stream_te")
-            if plan.stream_dit_blocks:
-                flags.append("stream_dit")
-            flag_str = f" [{','.join(flags)}]" if flags else ""
-            admitted_plan = (
-                f"{plan.max_dimension}px te={plan.text_encoder} vae={plan.vae} "
-                f"offload={plan.offload} gpu_budget={plan.gpu_budget / GIB:.2f}GiB{flag_str}"
-            )
-            plan_need = (
-                round(plan.gpu_budget / GIB, 2)
-                if not profile.unified
-                else round(plan.required_ram / GIB, 2)
-            )
-            host_need = round(plan.required_ram / GIB, 2)
-            refusal = ""
+            from dataclasses import replace
 
-            # Flag discrete GPU budget < diffusion weight size (hidden offload without host RAM accounting).
+            memory = replace(memory, gpu_total=0, gpu_free=0)
+        planned = edit_memory.with_addon(model, addon) if addon else model
+        size = (
+            preview["plan"]["max_dimension"]
+            if offered
+            else edit_memory.edit_ceiling(planned, memory)
+        )
+        backend = profile.backend if profile.backend in ("cuda", "rocm") else "cuda"
+        try:
+            with patch.object(edit_memory, "default_discrete_backend", return_value=backend):
+                plan = plan_or_suggest_alternative(
+                    model, addon, memory, {"max_dimension": size, "edit_exact_size": offered}
+                )
+            admitted = True
+            admitted_plan = f"{plan.max_dimension}px te={plan.text_encoder} vae={plan.vae} offload={plan.offload}"
+            plan_need = plan.gpu_budget / GIB
+            host_need = (plan.required_ram + plan.reserve_ram) / GIB
+            if host_need > profile.free_ram_gb + 0.001:
+                notes.append("host memory over budget")
             if (
                 not profile.unified
                 and not model.get("cpu_only")
                 and not edit_memory.is_kandinsky_i2i(model)
             ):
-                diff_bytes = _edit_role_bytes(model, "diffusion") + (
-                    edit_memory.lora_size(edit_memory.with_addon(model, addon))
-                    if quick and addon
-                    else 0
+                diffusion = _edit_role_bytes(model, "diffusion") + edit_memory.lora_footprint(
+                    planned, False
                 )
-                if diff_bytes > plan.gpu_budget:
-                    notes.append(
-                        f"diffusion {diff_bytes / GIB:.2f} GiB > gpu_budget {plan.gpu_budget / GIB:.2f} GiB "
-                        f"(streams from RAM, host RAM need undercounted at {host_need:.2f} GiB)"
-                    )
+                if (
+                    diffusion + edit_memory.activation_memory(False, plan.max_dimension)
+                    > plan.gpu_budget
+                ):
+                    if not plan.offload or plan.required_ram < diffusion:
+                        notes.append("diffusion weights exceed gpu_budget without host accounting")
         except (MemoryError, ValueError) as exc:
-            admitted = False
-            admitted_plan = ""
-            plan_need = float(
-                model.get("min_unified_memory_gb" if profile.unified else "min_vram_gb", 0)
-            )
-            host_need = None
             refusal = str(exc)
 
     est_s, est_label = estimate_bundle_time(
@@ -1812,21 +1587,28 @@ def run_audit(profiles: list[MachineProfile] | None = None) -> list[AuditRow]:
         desktop_up = _desktop_upscaler_picks(profile)
         python_up = _python_upscaler_picks(profile)
         desktop_fix = _desktop_fix_picks(profile)
-        bundle_picks = _desktop_bundle_picks(profile)
-        default_edit = _recommend_edit_model_ui(profile)
+        photos = _photo_previews(profile)
+        bundle_picks = _desktop_bundle_picks(profile, photos)
+        edits = _edit_previews(profile)
+        default_edit = next(
+            (entry["model_id"] for entry in edits.values() if entry["automatic"] and entry["plan"]),
+            "",
+        )
         default_dereflect = _dereflect_default_ui(profile)
 
         for entry in entries:
             if entry.category in ("upscale", "fix", "step"):
                 rows.append(_eval_classic_model(entry, profile, desktop_up, python_up, desktop_fix))
             elif entry.category == "photo_bundle":
-                rows.append(_eval_photo_bundle(entry, profile, bundle_picks))
+                rows.append(
+                    _eval_photo_bundle(entry, profile, bundle_picks, photos[entry.model_id])
+                )
             elif entry.category == "video":
                 rows.append(_eval_video_model(entry, profile, bundle_picks))
             elif entry.category in ("interpolation", "audio"):
                 rows.append(_eval_interp_or_audio(entry, profile))
             elif entry.category == "edit":
-                rows.append(_eval_edit_model(entry, profile, default_edit))
+                rows.append(_eval_edit_model(entry, profile, default_edit, edits[entry.model_id]))
             elif entry.category == "reflection":
                 rows.append(_eval_reflection_model(entry, profile, default_dereflect))
     return rows
@@ -1885,61 +1667,9 @@ def _check_measured_peaks(rows: list[AuditRow]) -> list[Finding]:
     findings: list[Finding] = []
     by_key = {(r.machine_id, r.model_id): r for r in rows}
 
-    # 1. VOSR 2.0 resident vs tables.txt measured peaks (4.871 GiB alloc at 4096 px, vt=512;
-    #    5.349-5.888 GiB alloc untiled at 1024 px; offload 2.890 GiB alloc + 8.15 GiB host RAM).
-    if ("cuda-6g-ram16g", "vosr_2") in by_key:
-        r = by_key[("cuda-6g-ram16g", "vosr_2")]
-        if r.admitted and "GPU resident" in r.admitted_plan:
-            findings.append(
-                Finding(
-                    kind="measured_peak_mismatch",
-                    severity="high",
-                    model_id="vosr_2",
-                    machine_id="cuda-6g-ram16g",
-                    location="src/localsr/core/vosr_sr.py:89-91",
-                    detail=(
-                        "Admits GPU resident at 5.0 GiB free (6 GB card has 5.4 GiB free), "
-                        "but tables.txt:399 measured 4.871 GiB allocated at 4096 px (vt=512), "
-                        "leaving < 0.55 GiB for PyTorch allocator reserve (~10-17% -> OOM risk)."
-                    ),
-                )
-            )
-    if ("mps-16g", "vosr_2") in by_key:
-        r = by_key[("mps-16g", "vosr_2")]
-        if r.admitted:
-            findings.append(
-                Finding(
-                    kind="measured_peak_mismatch",
-                    severity="high",
-                    model_id="vosr_2",
-                    machine_id="mps-16g",
-                    location="src/localsr/core/vosr_sr.py:70-84",
-                    detail=(
-                        "Admits on 16 GB Mac (needs 5.0 GiB Metal working set), but 58-vosr/REPORT.md:36 "
-                        "peaked at 5.58-5.91 GiB physical footprint and was killed by the Mac memory guard "
-                        "(swap grew 2.1 GB in 60 s)."
-                    ),
-                )
-            )
-
-    # 2. Kandinsky ImageSR Q8 on 4 GB GPU vs KLM measurements.
-    if ("cuda-4g-ram16g", "kandinsky_imagesr_2_q8") in by_key:
-        r = by_key[("cuda-4g-ram16g", "kandinsky_imagesr_2_q8")]
-        if r.admitted and r.plan_need_gb is not None and r.plan_need_gb >= 3.3:
-            findings.append(
-                Finding(
-                    kind="measured_peak_mismatch",
-                    severity="medium",
-                    model_id="kandinsky_imagesr_2_q8",
-                    machine_id="cuda-4g-ram16g",
-                    location="src/localsr/image_models/kandinsky_sr/lowmem.py:590,614",
-                    detail=(
-                        f"Admits whole_vae plan ({r.plan_need_gb} GiB) on 4 GB card (3.5 GiB free); "
-                        "only 0.19 GiB margin before banded savers (2.15 GiB). On 3 GB cards, "
-                        "savers (2.15 GiB) and small (1.85 GiB) fit KLM 3 GB/2 GB caps yet UI hides Q8."
-                    ),
-                )
-            )
+    # VOSR and Kandinsky admission now use measured per-backend ladders
+    # and host-memory checks at both preview and load. Their drift is checked
+    # by comparing those decisions in collect_findings.
 
     # 3. FlashVSR v1.1 on 12 GB discrete GPU: catalog min_vram_gb=12, but 0.70 * 10.8 GiB = 7.56 GiB.
     if ("cuda-12g-ram16g", "flashvsr_v11") in by_key:
@@ -1991,7 +1721,7 @@ def _check_measured_peaks(rows: list[AuditRow]) -> list[Finding]:
                     detail=(
                         f"Cold-start estimate is {r.estimated_time_s:.0f} s for 1 MP->16 MP (4x), "
                         "but docs/models/kandinsky-imagesr.md:129 measured 13-14 min (~800 s) on M1 Pro (~7x off); "
-                        "also hardwareDurationMultiplier regexes never match 'Apple GPU (Metal)'."
+                        "the current MLX path measured 20–21 s per tile."
                     ),
                 )
             )
@@ -2085,7 +1815,7 @@ def collect_findings(rows: list[AuditRow]) -> list[Finding]:
                     detail=r.notes,
                 )
             )
-        if "diffusion " in r.notes and "> gpu_budget" in r.notes:
+        if "diffusion weights exceed gpu_budget" in r.notes or "host memory over budget" in r.notes:
             findings.append(
                 Finding(
                     kind="over_budget_admission",
