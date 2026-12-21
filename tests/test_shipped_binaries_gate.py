@@ -1356,3 +1356,176 @@ def test_unreviewed_amdgpu_device_code_fails_closed(tmp_path: Path) -> None:
     )
     assert not report["passed"]
     assert sorted(report["unmatched"]) == ["unreviewed.aks2", "unreviewed.co", "unreviewed.hsaco"]
+
+
+def test_linux_gstreamer_scanner_and_cuda_rdma_libnl_entries(tmp_path: Path, monkeypatch) -> None:
+    import verify_shipped_binaries as gate
+
+    host_groups = {
+        "libgstreamer1.0-0": ["usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"],
+        "libnl-3-200": ["engine/_internal/libnl-3.so.200"],
+        "libnl-route-3-200": ["engine/_internal/libnl-route-3.so.200"],
+        "librdmacm1": ["engine/_internal/librdmacm.so.1"],
+    }
+    owners: dict[str, str] = {}
+    for package, paths in host_groups.items():
+        for rel in paths:
+            owners[rel] = package
+            _write(tmp_path / rel, ELF_MAGIC)
+        _write(tmp_path / f"engine/_internal/ubuntu-notices/{package}/copyright", b"package notice")
+
+    monkeypatch.setattr(gate, "dpkg_owner", owners.get)
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=manifest,
+        verify_dpkg=True,
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert report["passed"], report
+    assert report["native_files_checked"] == 4
+
+    # gst-ptp-helper must remain excluded and fail closed if ever bundled.
+    ptp_rel = "usr/lib/gstreamer1.0/gstreamer-1.0/gst-ptp-helper"
+    _write(tmp_path / ptp_rel, ELF_MAGIC)
+    owners[ptp_rel] = "libgstreamer1.0-0"
+    ptp_report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=manifest,
+        verify_dpkg=True,
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert not ptp_report["passed"]
+    assert ptp_report["unmatched"] == [ptp_rel]
+    (tmp_path / ptp_rel).unlink()
+    del owners[ptp_rel]
+
+    # Wrong package owner must fail closed.
+    owners["engine/_internal/librdmacm.so.1"] = "unreviewed-package"
+    wrong_owner = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=manifest,
+        verify_dpkg=True,
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert not wrong_owner["passed"]
+    assert wrong_owner["unmatched"] == ["engine/_internal/librdmacm.so.1"]
+    owners["engine/_internal/librdmacm.so.1"] = "librdmacm1"
+
+    # Missing Ubuntu copyright notice must fail closed.
+    (tmp_path / "engine/_internal/ubuntu-notices/libnl-3-200/copyright").unlink()
+    missing_notice = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=manifest,
+        verify_dpkg=True,
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert not missing_notice["passed"]
+    assert missing_notice["missing_notices"] == [
+        {
+            "entry": "linux-libnl-3",
+            "notice": "engine/_internal/ubuntu-notices/libnl-3-200/copyright",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("canonical_path", "host_path", "package"),
+    [
+        (
+            "usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner",
+            "/usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner",
+            "libgstreamer1.0-0",
+        ),
+        (
+            "engine/_internal/libnl-3.so.200",
+            "/lib/x86_64-linux-gnu/libnl-3.so.200",
+            "libnl-3-200",
+        ),
+        (
+            "engine/_internal/libnl-route-3.so.200",
+            "/usr/lib/x86_64-linux-gnu/libnl-route-3.so.200",
+            "libnl-route-3-200",
+        ),
+        (
+            "engine/_internal/librdmacm.so.1",
+            "/usr/lib/x86_64-linux-gnu/librdmacm.so.1",
+            "librdmacm1",
+        ),
+    ],
+)
+def test_linux_dpkg_owner_resolves_gstreamer_scanner_and_cuda_rdma_libs(
+    canonical_path: str, host_path: str, package: str, monkeypatch
+) -> None:
+    import verify_shipped_binaries as gate
+
+    def fake_run(command, **kwargs):
+        if command == ["dpkg", "-S", host_path]:
+            return gate.subprocess.CompletedProcess(
+                command, 0, f"{package}:amd64: {host_path}\n", ""
+            )
+        return gate.subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.dpkg_owner(canonical_path) == package
+
+
+def test_linux_xpu_libopencl_dist_info_parent_record_distinguishes_ocl_icd_from_intel(
+    tmp_path: Path,
+) -> None:
+    import verify_shipped_binaries as gate
+
+    tree, _ = _linux_xpu_tree(tmp_path)
+    internal = tree / "usr/lib/LocalSR/engine/_internal"
+    intel_opencl_bytes = ELF_MAGIC + b":intel-opencl-rt:libOpenCL.so.1"
+    ubuntu_ocl_icd_bytes = ELF_MAGIC + b":ubuntu-ocl-icd:libOpenCL.so.1"
+
+    # copy_metadata("torch", recursive=True) on Linux XPU copies intel_opencl_rt's
+    # dist-info/RECORD, whose data/lib/libOpenCL.so.1 entry is recorded relative to
+    # site-packages as "../../libOpenCL.so.1".
+    _write(
+        internal / "intel_opencl_rt-2026.1.2.dist-info/RECORD",
+        (
+            f"../../libOpenCL.so.1,{_b64_sha256(intel_opencl_bytes)},{len(intel_opencl_bytes)}\n"
+        ).encode("utf-8"),
+    )
+
+    # Case 1: tauri_worker.spec swapped in Ubuntu's BSD-2-Clause ocl-icd libOpenCL.so.1.
+    # Its bytes do not match intel_opencl_rt's RECORD, so it must pass under ocl-icd-opencl.
+    _write(internal / "libOpenCL.so.1", ubuntu_ocl_icd_bytes)
+    report_ubuntu = gate.verify_trees(
+        [tree],
+        platform_name="linux",
+        manifest=gate.load_manifest(MANIFEST_PATH),
+        check_notices=True,
+    )
+    assert report_ubuntu["passed"], report_ubuntu
+    assert report_ubuntu["vendor_mismatches"] == []
+
+    # Case 2: If Intel's intel_opencl_rt libOpenCL.so.1 bytes ever slip into the bundle,
+    # the gate must still detect Intel provenance and fail closed against ocl-icd-opencl.
+    _write(internal / "libOpenCL.so.1", intel_opencl_bytes)
+    report_intel = gate.verify_trees(
+        [tree],
+        platform_name="linux",
+        manifest=gate.load_manifest(MANIFEST_PATH),
+        check_notices=True,
+    )
+    assert not report_intel["passed"]
+    assert report_intel["vendor_mismatches"] == [
+        {
+            "file": "engine/_internal/libOpenCL.so.1",
+            "entry": "ocl-icd-opencl",
+            "detected_vendor": "Intel",
+            "manifest_vendor": "ocl-icd",
+            "evidence": "dist-info=intel_opencl_rt",
+        }
+    ]

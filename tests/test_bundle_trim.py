@@ -267,3 +267,49 @@ def test_tauri_worker_spec_drops_torch_bin_tests_on_all_platforms():
     namespace = {"analysis": analysis, "_is_unused_bundle_entry": unused}
     exec(spec_text[start:end], namespace)
     assert namespace["kept_analysis_datas"] == [(dest, dest, "DATA") for dest in kept]
+
+
+def test_tauri_worker_spec_xpu_rewrites_venv_libopencl_to_system_ocl_icd(tmp_path: Path):
+    """On Linux XPU builds, tauri_worker.spec must swap the venv's intel-opencl-rt
+    libOpenCL.so.1 for Ubuntu's /usr/lib/x86_64-linux-gnu/libOpenCL.so.1."""
+    venv_root = tmp_path / "venv"
+    venv_opencl = venv_root / "lib" / "libOpenCL.so.1"
+    venv_opencl.parent.mkdir(parents=True)
+    venv_opencl.write_bytes(b"\x7fELFintel-opencl")
+
+    system_opencl_real = tmp_path / "usr" / "lib" / "x86_64-linux-gnu" / "libOpenCL.so.1.0.0"
+    system_opencl_real.parent.mkdir(parents=True)
+    system_opencl_real.write_bytes(b"\x7fELFubuntu-ocl-icd")
+    system_opencl = system_opencl_real.with_name("libOpenCL.so.1")
+    system_opencl.symlink_to(system_opencl_real.name)
+
+    spec_text = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    start = spec_text.index("# OpenCV's Windows wheel loads FFmpeg")
+    end = spec_text.index("pyz = PYZ(analysis.pure)", start)
+
+    def _mapped_path(raw):
+        text = str(raw)
+        if text == "/usr/lib/x86_64-linux-gnu/libOpenCL.so.1":
+            return system_opencl
+        return Path(raw)
+
+    analysis = SimpleNamespace(
+        binaries=[
+            ("libOpenCL.so.1", str(venv_opencl), "BINARY"),
+            ("libsycl.so.9", str(venv_root / "lib" / "libsycl.so.9"), "BINARY"),
+        ]
+    )
+    namespace = {
+        "Path": _mapped_path,
+        "TOC": list,
+        "analysis": analysis,
+        "metadata": SimpleNamespace(version=lambda name: "2.15.0+xpu"),
+        "separate_mlx": False,
+        "sys": SimpleNamespace(platform="linux", prefix=str(venv_root)),
+    }
+    exec(spec_text[start:end], namespace)
+
+    assert analysis.binaries == [
+        ("libOpenCL.so.1", str(system_opencl_real.resolve()), "BINARY"),
+        ("libsycl.so.9", str(venv_root / "lib" / "libsycl.so.9"), "BINARY"),
+    ]

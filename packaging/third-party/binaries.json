@@ -1172,6 +1172,19 @@
       "reviewed": "2026-12-20"
     },
     {
+      "id": "linux-gstreamer-plugin-scanner",
+      "glob": "usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner",
+      "platforms": ["linux"],
+      "component": "GStreamer 1.0 plugin scanner helper",
+      "licence": "LGPL-2.1-or-later",
+      "vendor": "Ubuntu 22.04",
+      "basis": "Ubuntu Jammy libgstreamer1.0-0, /usr/share/doc/libgstreamer1.0-0/copyright: libs/gst/helpers/gst-plugin-scanner.c is LGPL-2+ and GStreamer 1.0 ships under LGPL-2.1-or-later; gst-ptp-helper is excluded; matching Ubuntu source ships via --apt-sources (https://packages.ubuntu.com/jammy/libgstreamer1.0-0).",
+      "notice": "engine/_internal/ubuntu-notices/libgstreamer1.0-0/copyright",
+      "source": "ubuntu-src",
+      "reviewed": "2026-12-21",
+      "require_dpkg_owner": "libgstreamer1.0-0"
+    },
+    {
       "id": "linux-ubuntu-host-libraries",
       "glob": "{usr/lib/lib*.so*,usr/lib/x86_64-linux-gnu/**,usr/lib/gio/**,usr/lib/gdk-pixbuf-2.0/**,usr/lib/gtk-3.0/**,usr/lib/pango/**,usr/lib/girepository-1.0/**}",
       "platforms": ["linux"],
@@ -1294,6 +1307,45 @@
       "source": "ubuntu-src",
       "reviewed": "2026-12-21",
       "require_dpkg_owner": "ibverbs-providers"
+    },
+    {
+      "id": "linux-rdma-librdmacm",
+      "glob": "engine/_internal/librdmacm.so.1",
+      "platforms": ["linux"],
+      "component": "rdma-core librdmacm",
+      "licence": "Linux-OpenIB OR GPL-2.0-only",
+      "vendor": "Ubuntu 22.04",
+      "basis": "Ubuntu Jammy librdmacm1, /usr/share/doc/librdmacm1/copyright: librdmacm/* BSD-MIT (OpenIB.org BSD licence, MIT variant, selected) or GPL-2; matching Ubuntu source ships via --apt-sources (https://packages.ubuntu.com/jammy/librdmacm1).",
+      "notice": "engine/_internal/ubuntu-notices/librdmacm1/copyright",
+      "source": "ubuntu-src",
+      "reviewed": "2026-12-21",
+      "require_dpkg_owner": "librdmacm1"
+    },
+    {
+      "id": "linux-libnl-3",
+      "glob": "engine/_internal/libnl-3.so.200",
+      "platforms": ["linux"],
+      "component": "libnl3 core netlink library",
+      "licence": "LGPL-2.1-only",
+      "vendor": "Ubuntu 22.04",
+      "basis": "Ubuntu Jammy libnl-3-200, /usr/share/doc/libnl-3-200/copyright: LGPL-2.1 for the core netlink library; matching Ubuntu source ships via --apt-sources (https://packages.ubuntu.com/jammy/libnl-3-200).",
+      "notice": "engine/_internal/ubuntu-notices/libnl-3-200/copyright",
+      "source": "ubuntu-src",
+      "reviewed": "2026-12-21",
+      "require_dpkg_owner": "libnl-3-200"
+    },
+    {
+      "id": "linux-libnl-route-3",
+      "glob": "engine/_internal/libnl-route-3.so.200",
+      "platforms": ["linux"],
+      "component": "libnl3 routing netlink library",
+      "licence": "LGPL-2.1-only",
+      "vendor": "Ubuntu 22.04",
+      "basis": "Ubuntu Jammy libnl-route-3-200, /usr/share/doc/libnl-route-3-200/copyright: LGPL-2.1 for the routing netlink library; matching Ubuntu source ships via --apt-sources (https://packages.ubuntu.com/jammy/libnl-route-3-200).",
+      "notice": "engine/_internal/ubuntu-notices/libnl-route-3-200/copyright",
+      "source": "ubuntu-src",
+      "reviewed": "2026-12-21",
+      "require_dpkg_owner": "libnl-route-3-200"
     },
     {
       "id": "linux-appimage-vision-jpeg",

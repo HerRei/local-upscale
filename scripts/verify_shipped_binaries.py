@@ -558,11 +558,48 @@ def parse_dist_info_owners(tree: Path) -> dict[str, str]:
                 for row in csv.reader(handle):
                     if not row:
                         continue
-                    member = row[0].replace("\\", "/").lstrip("./")
-                    if not member or member.startswith(".."):
+                    member = row[0].replace("\\", "/")
+                    while member.startswith("./"):
+                        member = member[2:]
+                    if not member or member == ".." or member.startswith(("../", "/")):
                         continue
                     joined = f"{site_rel}/{member}" if site_rel != "." else member
                     owners[normalize_relpath(joined)] = dist_name
+        except OSError:
+            continue
+    return owners
+
+
+def parse_relocated_dist_info_owners(tree: Path) -> dict[tuple[str, str], str]:
+    """Map ``(basename, sha256_hex)`` for ``../`` PEP 376 RECORD entries to their dist name.
+
+    Files installed outside ``site-packages`` (such as wheel ``.data/data/lib/...``
+    libraries recorded as ``../../libFoo.so``) cannot be attributed by path alone
+    because a build may swap in a system copy under the same basename. Matching by
+    content SHA-256 attributes a wheel copy only when its bytes match the RECORD.
+    """
+    owners: dict[tuple[str, str], str] = {}
+    if not tree.is_dir():
+        return owners
+    for record in sorted(tree.rglob("*.dist-info/RECORD")):
+        dist_dir = record.parent
+        dist_name = dist_dir.name.removesuffix(".dist-info").split("-", 1)[0].lower()
+        try:
+            with record.open("r", encoding="utf-8", errors="replace", newline="") as handle:
+                for row in csv.reader(handle):
+                    if len(row) < 2 or not row[0]:
+                        continue
+                    member = row[0].replace("\\", "/")
+                    while member.startswith("./"):
+                        member = member[2:]
+                    if not (member == ".." or member.startswith(("../", "/"))):
+                        continue
+                    digest = _decode_record_sha256(row[1].strip())
+                    if digest is None:
+                        continue
+                    basename = Path(member).name
+                    if basename:
+                        owners[(basename, digest)] = dist_name
         except OSError:
             continue
     return owners
@@ -1023,9 +1060,26 @@ def verify_trees(
     ]
 
     dist_owners: dict[str, str] = {}
+    relocated_dist_owners: dict[tuple[str, str], str] = {}
     for tree in trees:
         if tree.is_dir():
             dist_owners.update(parse_dist_info_owners(tree))
+            relocated_dist_owners.update(parse_relocated_dist_info_owners(tree))
+    relocated_basenames = {basename for basename, _ in relocated_dist_owners}
+
+    def _owning_dist(canonical: str, full_path: Path) -> str | None:
+        owner = dist_owners.get(canonical)
+        if owner is not None:
+            return owner
+        basename = full_path.name
+        if basename not in relocated_basenames or full_path.is_symlink() or not full_path.is_file():
+            return None
+        try:
+            with full_path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError:
+            return None
+        return relocated_dist_owners.get((basename, digest))
 
     native_files: list[tuple[str, str, Path, str | None]] = []
     seen_canonical: set[str] = set()
@@ -1080,7 +1134,7 @@ def verify_trees(
     for _rel, canonical, full_path, fmt in native_files:
         if platform_name == "windows" and is_windows_system_dll(canonical):
             detected_vendor, evidence = detect_tracked_vendor(
-                canonical, full_path, fmt, dist_owners.get(canonical)
+                canonical, full_path, fmt, _owning_dist(canonical, full_path)
             )
             forbidden_system_dlls.append(
                 {
@@ -1124,7 +1178,7 @@ def verify_trees(
             xpu_matched_files.append((canonical, full_path, entry_id))
 
         detected_vendor, evidence = detect_tracked_vendor(
-            canonical, full_path, fmt, dist_owners.get(canonical)
+            canonical, full_path, fmt, _owning_dist(canonical, full_path)
         )
         if detected_vendor in TRACKED_VENDORS:
             if entry["vendor"].strip().lower() != detected_vendor.lower():

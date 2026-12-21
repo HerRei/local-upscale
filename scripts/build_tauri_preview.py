@@ -554,6 +554,16 @@ LINUX_GSTREAMER_REQUIRED_PLUGINS = (
 )
 
 
+def remove_unused_gstreamer_helpers(appdir: Path) -> list[Path]:
+    """Remove unused GStreamer helper executables (such as the PTP network-clock helper)."""
+    removed: list[Path] = []
+    for helper in sorted(appdir.rglob("gst-ptp-helper")):
+        if helper.is_file() or helper.is_symlink():
+            helper.unlink()
+            removed.append(helper)
+    return removed
+
+
 def verify_linux_gstreamer_bundle(appdir: Path) -> None:
     """Fail unless the AppDir plays video with its own GStreamer plugins only."""
     plugin_dir = appdir / "usr" / "lib" / "gstreamer-1.0"
@@ -569,6 +579,8 @@ def verify_linux_gstreamer_bundle(appdir: Path) -> None:
         problems.append(f"GStreamer plugins missing from {plugin_dir}: {', '.join(missing)}")
     if not any(path.is_file() for path in appdir.rglob("gst-plugin-scanner")):
         problems.append("gst-plugin-scanner is missing")
+    if any(path.is_file() or path.is_symlink() for path in appdir.rglob("gst-ptp-helper")):
+        problems.append("gst-ptp-helper must be excluded from the AppDir")
     hooks = sorted((appdir / "apprun-hooks").glob("*gstreamer*"))
     apprun = appdir / "AppRun"
     apprun_text = apprun.read_text(errors="replace") if apprun.is_file() else ""
@@ -1069,6 +1081,11 @@ def _repack_linux_appimages_with_system_mksquashfs(
     if removed:
         print(
             f"Removed {len(removed)} patent-encumbered media plugin/library files from the AppDir.",
+            flush=True,
+        )
+    for helper in remove_unused_gstreamer_helpers(appdir):
+        print(
+            f"Removed unused GStreamer helper {helper.relative_to(appdir)} from the AppDir.",
             flush=True,
         )
     verify_linux_gstreamer_bundle(appdir)
