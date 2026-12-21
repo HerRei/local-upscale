@@ -782,7 +782,7 @@ test.describe('Model library layout & consistency guard', () => {
       settings: {
         ...(fullMacScenario.settings ?? {}),
         appearance: 'light',
-        high_contrast: true,
+        contrast: 'high',
       },
     };
     await openApp(page, scenario);
@@ -796,5 +796,88 @@ test.describe('Model library layout & consistency guard', () => {
     await maybeShot(page, `${testInfo.project.name}-hc-light-kandinsky-error`);
     const violations = await auditLibraryLayout(page, 'hc-light-kandinsky-error');
     expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);
+  });
+
+  test('Model library detail pane: full-width pinned footer and even vertical rhythm', async ({
+    page,
+  }) => {
+    await openApp(page, localized(fullMacScenario, 'en', 'light'));
+    await showEnhance(page, 'en');
+    const dialog = await openLibrary(page, 'en');
+
+    // Check a legacy model (has .legacy-note + .example + .facts + .kv + .pinned)
+    await dialog.locator('.list .row.legacy-row').first().click();
+    const legacyMetrics = await dialog.evaluate((root) => {
+      const detail = root.querySelector<HTMLElement>('.detail')!;
+      const detailRect = detail.getBoundingClientRect();
+      const pinned = detail.querySelector<HTMLElement>('.pinned')!;
+      const pinnedRect = pinned.getBoundingClientRect();
+      const example = detail.querySelector<HTMLElement>('.example');
+      const exampleGaps: number[] = [];
+      if (example) {
+        const kids = [...example.children].filter((el) => el.getBoundingClientRect().height > 0);
+        for (let i = 1; i < kids.length; i++) {
+          exampleGaps.push(
+            Math.round(
+              (kids[i].getBoundingClientRect().top - kids[i - 1].getBoundingClientRect().bottom) *
+                10,
+            ) / 10,
+          );
+        }
+      }
+      // Measure gaps between direct visible children of .detail (excluding display:contents wrapper)
+      const flowItems: HTMLElement[] = [];
+      for (const child of detail.children) {
+        if (getComputedStyle(child).display === 'contents') {
+          for (const grand of child.children) {
+            if (grand instanceof HTMLElement && grand.getBoundingClientRect().height > 0) {
+              flowItems.push(grand);
+            }
+          }
+        } else if (child instanceof HTMLElement && child.getBoundingClientRect().height > 0) {
+          flowItems.push(child);
+        }
+      }
+      // Measure gaps between normal-flow blocks above .pinned (stop before .pinned)
+      const blockGaps: { between: string; gap: number }[] = [];
+      for (let i = 1; i < flowItems.length; i++) {
+        if (flowItems[i].classList.contains('pinned')) break;
+        const prev = flowItems[i - 1];
+        const next = flowItems[i];
+        blockGaps.push({
+          between: `${prev.className || prev.tagName} -> ${next.className || next.tagName}`,
+          gap:
+            Math.round(
+              (next.getBoundingClientRect().top - prev.getBoundingClientRect().bottom) * 10,
+            ) / 10,
+        });
+      }
+      return {
+        pinnedLeftDelta: Math.abs(pinnedRect.left - detailRect.left),
+        pinnedRightDelta: Math.abs(pinnedRect.right - detailRect.right),
+        exampleGaps,
+        blockGaps,
+      };
+    });
+
+    expect(
+      legacyMetrics.pinnedLeftDelta,
+      'Model library pinned footer must span .detail left edge',
+    ).toBeLessThanOrEqual(1.5);
+    expect(
+      legacyMetrics.pinnedRightDelta,
+      'Model library pinned footer must span .detail right edge',
+    ).toBeLessThanOrEqual(1.5);
+    if (legacyMetrics.exampleGaps.length === 2) {
+      expect(
+        Math.abs(legacyMetrics.exampleGaps[0] - legacyMetrics.exampleGaps[1]),
+        `Model library example internal gaps differ: ${JSON.stringify(legacyMetrics.exampleGaps)}`,
+      ).toBeLessThanOrEqual(1.5);
+    }
+    const gaps = legacyMetrics.blockGaps.map((g) => g.gap);
+    expect(
+      Math.max(...gaps) - Math.min(...gaps),
+      `Model library detail inter-block gaps uneven: ${JSON.stringify(legacyMetrics.blockGaps)}`,
+    ).toBeLessThanOrEqual(1.5);
   });
 });
