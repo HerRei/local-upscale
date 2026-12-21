@@ -6033,6 +6033,12 @@ fn first_run_device(devices: &[DeviceInfo]) -> Option<String> {
                 })
                 .max_by_key(|device| (!device.is_integrated, device.total_memory))
         })
+        .or_else(|| {
+            devices
+                .iter()
+                .filter(|device| device.device_type == "npu" && device.id.starts_with("openvino:"))
+                .max_by_key(|device| device.total_memory)
+        })
         .map(|device| device.id.clone())
 }
 
