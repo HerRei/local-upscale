@@ -1383,8 +1383,8 @@ test('@visual settings-appearance-font', async ({ page }) => {
   await expect(page.locator('html')).toHaveAttribute('data-font', 'legible');
   await emit(page, 'native-menu-action', 'app.settings');
   const dialog = page.getByRole('dialog', { name: 'Settings' });
-  await dialog.getByRole('tab', { name: 'Appearance' }).click();
-  const fontSelect = dialog.getByLabel('Font');
+  await dialog.getByRole('tab', { name: 'Accessibility' }).click();
+  const fontSelect = dialog.getByLabel('Font', { exact: true });
   await expect(fontSelect).toHaveValue('legible');
   await fontSelect.scrollIntoViewIfNeeded();
   await page.evaluate(() => document.fonts.ready);

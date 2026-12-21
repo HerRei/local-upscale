@@ -807,7 +807,7 @@ describe('Appearance from the host', () => {
 
     await chooseMenuItem('app.settings');
     const dialog = await screen.findByRole('dialog', { name: 'Settings' });
-    await user.click(within(dialog).getByRole('tab', { name: 'Appearance' }));
+    await user.click(within(dialog).getByRole('tab', { name: 'Accessibility' }));
     await user.click(within(dialog).getByRole('switch', { name: 'High contrast' }));
     await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('contrast', 'high'), {
       timeout: 4000,
@@ -4567,7 +4567,7 @@ describe('LocalSR desktop interface', () => {
     await chooseTask(user, /^Upscale & restore$/);
     await chooseMenuItem('app.settings');
     const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
-    await user.click(within(settingsDialog).getByRole('tab', { name: 'Appearance' }));
+    await user.click(within(settingsDialog).getByRole('tab', { name: 'Accessibility' }));
     // The saved scale is a number; the menu must still show the matching option.
     expect(
       (within(settingsDialog).getByLabelText('Interface text') as HTMLSelectElement).selectedIndex,

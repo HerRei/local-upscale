@@ -1,1 +1,16 @@
-{}
+{
+  "settings.appearance.colourBlind.desc": "使用色觉障碍人士也能清晰区分的颜色。",
+  "settings.appearance.colourBlind.label": "色盲友好配色",
+  "settings.appearance.contrast.desc": "增强文字、边框和焦点轮廓。当系统请求更高对比度时也会自动开启。",
+  "settings.appearance.contrast.label": "高对比度",
+  "settings.appearance.font.desc": "Atkinson Hyperlegible 的字母形态更不易混淆；Lexend 的字距更宽，适合阅读障碍用户。",
+  "settings.appearance.font.label": "字体",
+  "settings.appearance.font.legible": "Atkinson Hyperlegible · 更易阅读",
+  "settings.appearance.font.lexend": "Lexend · 阅读障碍友好 · 实验",
+  "settings.appearance.font.lexendNote": "尚未完全测试：部分界面排版可能出现偏移。",
+  "settings.appearance.font.plex": "IBM Plex Sans",
+  "settings.appearance.font.tip": "Atkinson Hyperlegible 让相似字母更易区分，适合低视力用户。Lexend 加大了字距，适合阅读障碍用户，目前作为实验功能尚未完全测试。",
+  "settings.appearance.scale.desc": "放大应用的文字和控件。图片不受影响。",
+  "settings.appearance.scale.label": "界面文字",
+  "settings.section.accessibility": "辅助功能"
+}

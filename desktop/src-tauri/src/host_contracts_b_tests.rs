@@ -249,6 +249,10 @@ fn c22_k3_interface_font_black_theme_and_150_scale() {
     let saved_json = serde_json::to_value(&saved).unwrap();
     assert_eq!(saved_json["interface_font"], "legible");
 
+    commands::apply_preference(&state, "interface_font", &json!("lexend")).unwrap();
+    let saved_lexend = settings::load(&state.paths).0;
+    assert_eq!(saved_lexend.interface_font, "lexend");
+
     assert!(commands::apply_preference(&state, "interface_font", &json!("comic")).is_err());
     assert!(commands::apply_preference(&state, "interface_scale", &json!(200)).is_err());
 }
