@@ -85,7 +85,7 @@ export const STATES: StateSpec[] = [
       await showPane(page, 'preview');
       await page.getByTestId('patch-frame').waitFor({ state: 'visible' });
       await page.waitForFunction(() => {
-        const el = document.querySelector<HTMLButtonElement>('.patch-view-btn');
+        const el = document.querySelector<HTMLButtonElement>('.patch-toggle-btn');
         return Boolean(el && !el.disabled);
       });
     },

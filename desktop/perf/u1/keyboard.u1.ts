@@ -240,7 +240,7 @@ test('keyboard list navigation and start without the pointer', async ({ page, br
   const afterShiftF6 = await focusInfo(page);
   const shiftF6Presses = 1;
 
-  // 3) F6 x3 (3 presses): Viewer (Fit button) -> Enhance (checked Task radio) -> Actions (Start),
+  // 3) F6 x3 (3 presses): Viewer (Preview tab) -> Enhance (checked Task radio) -> Actions (Start),
   //    then 4th F6 wraps back to the selected Media row.
   await selectedRow.focus();
   await page.keyboard.press('F6');
@@ -332,7 +332,7 @@ test('keyboard list navigation and start without the pointer', async ({ page, br
   expect(shiftF6Presses, 'Shift+F6 path budget <= 3').toBeLessThanOrEqual(3);
 
   expect(f6Viewer?.region, 'F6 1 lands in Viewer').toBe('viewer');
-  expect(f6Viewer?.label, 'F6 1 lands on Fit button').toBe('Fit');
+  expect(f6Viewer?.label, 'F6 1 lands on Preview tab').toBe('Preview');
   expect(f6Enhance?.region, 'F6 2 lands in Enhance').toBe('enhance');
   expect(f6Enhance?.role, 'F6 2 lands on checked Task radio').toBe('radio');
   expect(f6Actions?.region, 'F6 3 lands in Actions').toBe('status');
