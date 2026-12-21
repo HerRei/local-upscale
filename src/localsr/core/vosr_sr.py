@@ -221,12 +221,12 @@ def choose_plan(
     if gpu_free < minimum:
         raise VosrRefused(
             f"VOSR 2.0 needs at least {minimum / GIB:.2f} GiB of free graphics memory. "
-            f"This GPU has {gpu_free / GIB:.2f} GiB free. Close other programs that use the GPU."
+            f"This GPU has {gpu_free / GIB:.2f} GiB free. Close other programs that use the GPU or use Faithful."
         )
     raise VosrRefused(
         f"VOSR 2.0 has {gpu_free / GIB:.2f} GiB of free graphics memory. "
         f"The plans that fit need about {host_need / GIB:.2f} GiB of available system memory. "
-        f"This computer has {ram_free / GIB:.2f} GiB available. Close other programs."
+        f"This computer has {ram_free / GIB:.2f} GiB available. Close other programs or use Faithful."
     )
 
 

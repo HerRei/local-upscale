@@ -789,13 +789,13 @@ def refusal(
             f"Kandinsky VSR 2.0 needs about {need_bytes / 1e9:.1f} GB of memory for "
             f"{scale:g}x with {label} (windows of {requested.window} frames), exceeding "
             f"the fixed {MAC_BUDGET_BYTES / 1e9:g} GB Apple GPU memory budget. "
-            "Choose a smaller output size or another video model."
+            "Choose a smaller output size or use Per frame."
         )
     return (
         f"Kandinsky VSR 2.0 needs about {need_bytes / _GIB:.1f} GB of free {memory} for "
         f"{scale:g}x with {label} (windows of {requested.window} "
         f"frames); {free_bytes / _GIB:.1f} GB is free ({where}). Close other programs that "
-        "use it, or choose another video model."
+        "use it, or use Per frame."
     )
 
 
@@ -809,6 +809,5 @@ def host_refusal(
     return (
         f"Kandinsky VSR 2.0 needs about {host_need_bytes / _GIB:.1f} GB of available system "
         f"memory for {scale:g}x with the {plan.name} plan (windows of {plan.window} frames); "
-        f"{host_free_bytes / _GIB:.1f} GB is available. Close other programs, or choose another "
-        "video model."
+        f"{host_free_bytes / _GIB:.1f} GB is available. Close other programs, or use Per frame."
     )

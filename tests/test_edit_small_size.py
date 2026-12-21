@@ -163,13 +163,13 @@ def test_nothing_changes_for_a_q2_k_user_with_enough_memory(total_gb):
 
 
 @pytest.mark.parametrize("model_id", [SMALL, "qwen_edit_2511_q4_k_m", "flux2_klein_4b_q4_0"])
-def test_a_size_without_an_alternative_is_refused_with_the_plain_message(model_id):
+def test_a_size_without_an_alternative_names_fix(model_id):
     memory = mac(4 * GIB)
     with pytest.raises(MemoryError) as plain:
         plan_edit(entry(model_id), memory)
     with pytest.raises(MemoryError) as asked:
         suggest(memory, model_id=model_id)
-    assert str(asked.value) == str(plain.value)
+    assert str(asked.value) == f"{plain.value} Use Fix."
 
 
 def test_a_card_that_is_too_busy_for_q2_k_is_too_busy_for_small_too():
@@ -206,3 +206,8 @@ def test_a_job_that_starts_in_the_gap_is_refused_with_the_suggestion(monkeypatch
             sampler=lambda _: replace(memory, available_ram=4 * GIB, obtainable_ram=4 * GIB),
         )
     assert "Small" not in str(plain.value)
+
+
+def test_heavier_edit_refusal_names_a_fitting_model():
+    with pytest.raises(MemoryError, match="Qwen Image Edit 2511.*would fit"):
+        suggest(mac(int(11.2 * GIB)), model_id="qwen_edit_2511_q4_k_m")
