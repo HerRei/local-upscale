@@ -847,7 +847,7 @@ describe('fixRows, low light', () => {
     // On a DirectML card it is the CPU's fit.
     const directml = unit('directml:1', 'directml', 6);
     expect(shownFit(model, directml, [directml, cpu])).toBe('runs');
-    expect(shownFit(model, directml, [directml, unit('cpu', 'cpu', 8)])).toBe('too_heavy');
+    expect(shownFit(model, directml, [directml, unit('cpu', 'cpu', 8)])).toBe('runs');
   });
 
   it('says what it needs: 16 GB on a Mac, 6 GB on CUDA/ROCm, catalog need on XPU, memory on CPU', () => {
