@@ -853,7 +853,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.15,
       "variant": "",
-      "vram_estimate_mb": 2500
+      "vram_estimate_mb": 1500
     },
     {
       "architecture": "NAFNet",
@@ -1378,7 +1378,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 5500
     },
     {
       "architecture": "MI-GAN",
@@ -1427,7 +1427,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 1500
     },
     {
       "architecture": "HVI-CIDNet",
@@ -1574,7 +1574,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 1600
     },
     {
       "architecture": "TreeNet",
@@ -1623,7 +1623,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 1400
     },
     {
       "architecture": "LocalSR Diagnosis v2",
@@ -1672,7 +1672,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 768
     },
     {
       "architecture": "U-Net / DINOv2-Dust",

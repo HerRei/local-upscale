@@ -1083,7 +1083,7 @@ def _eval_classic_model(
             and profile.backend in ("cuda", "rocm", "xpu")
             and profile.vram_gb < 4
         ):
-            notes.append("batch=4 needs 3.2 GB; batch=1 measured at 1.18 GB")
+            notes.append("single-crop batches on tight GPUs; measured 1123 MiB peak")
 
     est_s, est_label = estimate_classic_time(model, profile)
     return AuditRow(
@@ -1750,6 +1750,19 @@ def collect_findings(rows: list[AuditRow]) -> list[Finding]:
     findings: list[Finding] = []
     findings.extend(_check_stale_requirement_text())
     findings.extend(_check_measured_peaks(rows))
+
+    for model in MODEL_CATALOG:
+        if model.availability == "available" and model.vram_estimate_mb <= 0:
+            findings.append(
+                Finding(
+                    kind="missing_memory_estimate",
+                    severity="medium",
+                    model_id=model.model_id,
+                    machine_id="all",
+                    location="src/localsr/core/model_catalog.py",
+                    detail="Available model has no measured or conservative memory estimate.",
+                )
+            )
 
     for r in rows:
         if r.offered and not r.admitted:

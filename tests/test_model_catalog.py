@@ -1220,3 +1220,18 @@ def test_model_store_bundle_missing_bytes_fresh_and_partial_shared_family_files(
     (dir_3b / "dit_3b_q4.gguf").write_bytes(dit_a)
     assert store.bundle_missing_bytes(bundle_3b_q4) == 0
     assert store.is_bundle_installed(bundle_3b_q4) is True
+
+
+def test_measured_untiled_steps_have_memory_estimates():
+    for model_id in (
+        "birefnet_general",
+        "migan",
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
+        "localsr_diagnosis_v2",
+    ):
+        assert CATALOG_BY_ID[model_id].vram_estimate_mb > 0, model_id
+
+
+def test_measured_fbcnn_fits_a_two_gib_card():
+    assert 0 < CATALOG_BY_ID["fbcnn_color"].vram_estimate_mb <= 1500

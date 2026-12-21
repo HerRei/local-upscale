@@ -136,6 +136,7 @@ def test_drift_checks_flag_stale_text_and_mismatches(tmp_path, monkeypatch) -> N
     model_sizes.parent.mkdir(parents=True)
     model_sizes.write_text("fits 16 GB Macs and 10 GB GPUs")
     monkeypatch.setattr(ht, "ROOT", tmp_path)
+    monkeypatch.setattr(ht, "MODEL_CATALOG", (replace(MODEL_CATALOG[0], vram_estimate_mb=0),))
     findings = ht.collect_findings(
         [
             replace(row, offered=True, admitted=False),
@@ -143,7 +144,12 @@ def test_drift_checks_flag_stale_text_and_mismatches(tmp_path, monkeypatch) -> N
         ]
     )
     kinds = {f.kind for f in findings}
-    assert {"offered_but_refused", "hidden_but_admitted", "stale_requirement_text"} <= kinds
+    assert {
+        "offered_but_refused",
+        "hidden_but_admitted",
+        "stale_requirement_text",
+        "missing_memory_estimate",
+    } <= kinds
     assert any("ModelSizes.svelte" in f.location and "10 GB" in f.detail for f in findings)
 
 

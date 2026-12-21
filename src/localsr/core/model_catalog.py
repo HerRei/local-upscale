@@ -774,7 +774,9 @@ MODEL_CATALOG = (
         time_factor=1.15,
         speed_factor=0.45,
         relative_time=3,
-        vram_estimate_mb=2500,
+        # RX 9060 XT, app worker FP32 256 px tiles: 0.5 GiB allocated.
+        # Lane 135 CPU probe: 919 MiB RSS. Keep a 1500 MiB allowance.
+        vram_estimate_mb=1500,
     ),
     CatalogModel(
         model_id="nafnet_gopro_deblur",
@@ -1098,6 +1100,8 @@ MODEL_CATALOG = (
         source_url="https://huggingface.co/ZhengPeng7/BiRefNet",
         license_name="MIT",
         author="ZhengPeng et al.",
+        # RX 9060 XT, app worker peak 3.0–4.6 GiB at 1–12 MP.
+        vram_estimate_mb=5500,
         preset_eligible=False,
     ),
     CatalogModel(
@@ -1125,6 +1129,9 @@ MODEL_CATALOG = (
         source_url="https://huggingface.co/andraniksargsyan/migan",
         license_name="MIT",
         author="Andranik Sargsyan et al. · Picsart AI Research",
+        # The 512 px ONNX CPU path peaked at 0.9 GB before arena tuning;
+        # whole 24 MP repair about 1.1 GB. Allow 1500 MiB.
+        vram_estimate_mb=1500,
         preset_eligible=False,
     ),
     CatalogModel(
@@ -1233,6 +1240,8 @@ MODEL_CATALOG = (
         source_url=_RAWFORGE_URL,
         license_name="MIT",
         author=_RAWFORGE_AUTHOR,
+        # Lane 36: 1240 MiB peak RSS at 24.2 MP; allow 1600 MiB.
+        vram_estimate_mb=1600,
         preset_eligible=False,
     ),
     CatalogModel(
@@ -1259,6 +1268,8 @@ MODEL_CATALOG = (
         source_url=_RAWFORGE_URL,
         license_name="MIT",
         author=_RAWFORGE_AUTHOR,
+        # Lane 36: 904 MiB peak RSS on X-Trans; allow 1400 MiB.
+        vram_estimate_mb=1400,
         preset_eligible=False,
     ),
 )
@@ -1292,6 +1303,8 @@ PENDING_DIAGNOSIS_MODEL = CatalogModel(
     source_url="https://github.com/HerRei/localsr-app-models",
     license_name="PolyForm-Shield-1.0.0",
     author="Hermes Reisner",
+    # Lane 44: 522 MB peak for the CPU photo check; allow 768 MiB.
+    vram_estimate_mb=768,
     preset_eligible=False,
 )
 

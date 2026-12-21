@@ -924,12 +924,13 @@ describe('fixRows, low light', () => {
       'Low light needs more GPU memory. Continue without Low light.',
     );
 
-    // Fix JPEG is blocked on 2 GB GPUs (FBCNN 2500 MiB > 2048 MiB) and fits on 3 GB GPUs.
+    // FBCNN now has a measured 1500 MiB allowance, so both 2 and 3 GB cards fit.
     const catalog = demoSnapshot().catalog.models;
-    expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 2))).toBe(false);
+    expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 1))).toBe(false);
+    expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 2))).toBe(true);
     expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 3))).toBe(true);
     expect(fixRowFits('noise', catalog, unit('cuda:0', 'cuda', 2))).toBe(true);
-    expect(fixRowBlockedReason('jpeg', unit('cuda:0', 'cuda', 2))).toBe(
+    expect(fixRowBlockedReason('jpeg', unit('cuda:0', 'cuda', 1))).toBe(
       'Fix JPEG needs more GPU memory. Continue without Fix JPEG.',
     );
   });
