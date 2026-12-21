@@ -109,13 +109,20 @@ notice, not a replacement for their license texts.
 - **Intel OpenMP and oneMKL (PyTorch x86-64 builds)** — PyTorch's Windows editions (CPU,
   DirectML and CUDA) bundle the Intel(R) OpenMP* Runtime Library
   (`_internal/torch/lib/libiomp5md.dll` and `_internal/torch/lib/libiompstubs5md.dll`,
-  Copyright (C) 1997-2025, Intel Corporation) under the Intel End User License Agreement for
-  Developer Tools ([`intel-openmp`](https://pypi.org/project/intel-openmp/)); those files are
-  distributed in object form only as part of LocalSR, are for use by LocalSR only, and may not
-  be reverse engineered, decompiled or disassembled. PyTorch's x86-64 CPU library (`torch_cpu`)
-  also statically links Intel oneAPI Math Kernel Library (oneMKL, Copyright (C) Intel
-  Corporation) under the Intel Simplified Software License (Version October 2022), reproduced
-  below.
+  Copyright (C) 1997-2025, Intel Corporation) under the
+  [Intel End User License Agreement for Developer Tools](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html)
+  (Version August 2024; [`intel-openmp`](https://pypi.org/project/intel-openmp/)). Under
+  Section 2.1.D(2) of that agreement (*"Any Redistributables provided to You by Intel in
+  Executable Code can only be distributed (i) in Executable Code, and (ii) subject to a
+  license agreement that prohibits reverse engineering, decompiling or disassembly of those
+  Redistributables"*), those two files remain under Intel's terms (covered for AGPL
+  combination by `LICENSE-EXCEPTIONS`): they are distributed in executable/object form only
+  and solely as incorporated in LocalSR, may not be separated for stand-alone use, may not
+  be reverse engineered, decompiled or disassembled, and Intel's copyright notices must not
+  be removed or altered; LocalSR is not certified, guaranteed or endorsed by Intel. PyTorch's
+  x86-64 CPU library (`torch_cpu`) also statically links Intel oneAPI Math Kernel Library
+  (oneMKL, Copyright (C) Intel Corporation) under the Intel Simplified Software License
+  (Version October 2022), reproduced below.
 - **macOS system codecs** — `localsr-media` links Apple's AVFoundation, CoreMedia, CoreVideo and
   VideoToolbox frameworks, which are part of macOS and not distributed by LocalSR. It adds no
   third-party code to the package.

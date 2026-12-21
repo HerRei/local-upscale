@@ -207,30 +207,135 @@ def test_unknown_file_under_nvidia_fails(tmp_path: Path) -> None:
     assert any("libnvfuture.so.1" in item for item in report["unmatched"])
 
 
-def test_intel_libiomp_fails_in_release_and_warns_in_preview(tmp_path: Path) -> None:
+def test_intel_libiomp_passes_in_release_mode_with_notices(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path)
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(
+        tree / "THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    for dll_name in ("libiomp5md.dll", "libiompstubs5md.dll"):
+        _write(
+            tree / "engine/_internal/torch/lib" / dll_name,
+            build_minimal_pe(company_name="Intel Corporation"),
+        )
+    release_report = tmp_path / "release.json"
+    rc = gate.main(
+        [
+            str(tree),
+            "--platform",
+            "windows",
+            "--check-notices",
+            "--output",
+            str(release_report),
+        ]
+    )
+    assert rc == 0
+    rel = json.loads(release_report.read_text(encoding="utf-8"))
+    assert rel["passed"] is True
+    assert rel["pending_owner"] == []
+    assert rel["warnings"] == []
+    assert rel["missing_notices"] == []
+
+
+def test_unknown_intel_dll_fails_in_release_and_preview(tmp_path: Path) -> None:
     import verify_shipped_binaries as gate
 
     tree = _clean_windows_tree(tmp_path)
     _write(
-        tree / "engine/_internal/torch/lib/libiomp5md.dll",
+        tree / "engine/_internal/torch/lib/mkl_rt.2.dll",
+        build_minimal_pe(company_name="Intel Corporation"),
+    )
+    for mode_args, label in (([], "release"), (["--preview"], "preview")):
+        report_file = tmp_path / f"unknown-intel-{label}.json"
+        rc = gate.main(
+            [str(tree), "--platform", "windows", *mode_args, "--output", str(report_file)]
+        )
+        assert rc == 1
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert not report["passed"]
+        assert any("mkl_rt.2.dll" in item for item in report["unmatched"])
+
+    # An Intel-signed DLL cannot hide behind a non-Intel manifest entry either.
+    spoof_tree = _clean_windows_tree(tmp_path / "spoof")
+    _write(
+        spoof_tree / "engine/_internal/torch/lib/torch_cpu.dll",
+        build_minimal_pe(company_name="Intel Corporation"),
+    )
+    spoof_report = tmp_path / "spoof.json"
+    assert gate.main([str(spoof_tree), "--platform", "windows", "--output", str(spoof_report)]) == 1
+    spoof = json.loads(spoof_report.read_text(encoding="utf-8"))
+    assert not spoof["passed"]
+    assert any("torch_cpu.dll" in item["file"] for item in spoof["vendor_mismatches"])
+
+
+def test_pending_owner_entry_fails_in_release_and_warns_in_preview(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = {
+        "schema_version": 1,
+        "entries": [
+            {
+                "id": "pending-vendor-lib",
+                "glob": "engine/_internal/torch/lib/pending_vendor.dll",
+                "platforms": ["windows"],
+                "component": "Pending Vendor Runtime",
+                "licence": "PENDING-OWNER",
+                "vendor": "Intel",
+                "basis": "PENDING-OWNER: awaiting owner decision.",
+                "notice": "none",
+                "source": "none",
+                "reviewed": "2026-12-20",
+            }
+        ],
+    }
+    manifest_path = tmp_path / "pending-manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    tree = tmp_path / "pending-tree"
+    _write(
+        tree / "engine/_internal/torch/lib/pending_vendor.dll",
         build_minimal_pe(company_name="Intel Corporation"),
     )
     release_report = tmp_path / "release.json"
-    assert gate.main([str(tree), "--platform", "windows", "--output", str(release_report)]) == 1
+    assert (
+        gate.main(
+            [
+                str(tree),
+                "--platform",
+                "windows",
+                "--manifest",
+                str(manifest_path),
+                "--output",
+                str(release_report),
+            ]
+        )
+        == 1
+    )
     rel = json.loads(release_report.read_text(encoding="utf-8"))
     assert not rel["passed"]
-    assert any("libiomp5md.dll" in item["file"] for item in rel["pending_owner"])
+    assert any("pending_vendor.dll" in item["file"] for item in rel["pending_owner"])
 
     preview_report = tmp_path / "preview.json"
     assert (
         gate.main(
-            [str(tree), "--platform", "windows", "--preview", "--output", str(preview_report)]
+            [
+                str(tree),
+                "--platform",
+                "windows",
+                "--manifest",
+                str(manifest_path),
+                "--preview",
+                "--output",
+                str(preview_report),
+            ]
         )
         == 0
     )
     prev = json.loads(preview_report.read_text(encoding="utf-8"))
     assert prev["passed"] is True
-    assert any("libiomp5md.dll" in item["file"] for item in prev["warnings"])
+    assert any("pending_vendor.dll" in item["file"] for item in prev["warnings"])
 
 
 @pytest.mark.parametrize(
@@ -609,6 +714,22 @@ def test_real_manifest_passes_schema_validation_and_has_no_unapproved_unknowns()
     pending_ids = {
         entry["id"] for entry in manifest["entries"] if entry["licence"] == "PENDING-OWNER"
     }
-    assert pending_ids == {"intel-openmp-runtime"}
+    assert pending_ids == set()
+    intel_omp = next(e for e in manifest["entries"] if e["id"] == "intel-openmp-runtime")
+    assert intel_omp["vendor"] == "Intel"
+    assert intel_omp["licence"] == "LicenseRef-Intel-Developer-Tools-EULA"
+    assert "2.1.D" in intel_omp["basis"]
+    assert (
+        "prohibits reverse engineering, decompiling or disassembly of those Redistributables"
+        in intel_omp["basis"]
+    )
+    assert (
+        "https://www.intel.com/content/www/us/en/developer/articles/license/"
+        "end-user-license-agreement.html"
+    ) in intel_omp["basis"]
+    assert (
+        intel_omp["notice"]
+        == "THIRD_PARTY_NOTICES.md#Intel OpenMP and oneMKL (PyTorch x86-64 builds)"
+    )
     unknown_ids = [entry["id"] for entry in manifest["entries"] if entry["licence"] == "UNKNOWN"]
     assert unknown_ids == []
