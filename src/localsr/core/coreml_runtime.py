@@ -94,11 +94,11 @@ WHOLE_FRAME_ARCHITECTURES = {"SPAN"}
 COMPILE_BYTES_PER_PIXEL = 1600
 COMPILE_FREE_HEADROOM = 3 * 1024**3
 SIDE_ALIGNMENT = 16
-# RRDBNet uses convolutions, activations, elementwise ops, scale-factor nearest
-# upsampling and aligned pixel-unshuffle, so tracing at a small aligned side
-# produces the identical MIL program without running the 23-block CPU forward
-# pass at full tile resolution.
-SMALL_TRACE_ARCHITECTURES = frozenset({"ESRGAN", "RealESRGAN"})
+# RRDBNet and SPAN use convolutions, activations, elementwise ops, scale-factor
+# nearest upsampling, aligned pixel-unshuffle and pixel-shuffle, so tracing at a
+# small aligned side produces the identical MIL program without running the CPU
+# forward pass at full tile or whole-frame resolution.
+SMALL_TRACE_ARCHITECTURES = frozenset({"ESRGAN", "RealESRGAN", "SPAN"})
 SMALL_TRACE_SIDE = 16
 # One budget for everything a job waits for before Core ML runs its first tile:
 # converting, compiling and loading, across all compute units together. When it is
@@ -109,15 +109,30 @@ PREPARE_BUDGET_SECONDS = 120.0
 # A week lets a one-off slow compile on a busy Mac try again, but spares every
 # job the wait for a program that never compiles.
 TIMEOUT_RETRY_SECONDS = 7 * 86400
+# A speed rejection can reflect a busy Neural Engine or GPU during the probe, so
+# re-probe once after a week or after this many uses, whichever comes first.
+SPEED_REJECTION_RETRY_SECONDS = 7 * 86400
+SPEED_REJECTION_MAX_USES = 20
+SPEED_REJECTION_REASON = "slower than PyTorch"
 # A load after a late finish that takes no longer than this came from the system's
 # compile cache, so the next job can use the program at once.
 CACHED_LOAD_SECONDS = 15.0
 COREML_SLOT = "coreml"
 # Bump when the conversion recipe changes so stale programs are not reused.
 RECIPE_VERSION = 1
-GATE_VERSION = 1
+GATE_VERSION = 2
 CACHE_ENV = "LOCALSR_COREML_CACHE"
 DISABLE_ENV = "LOCALSR_DISABLE_COREML"
+FORCE_ENV = "LOCALSR_FORCE_COREML"
+# Measured sustained 1080p RealESRGAN Compact ANE auto-route scope on M1 Pro 16 GiB:
+# 40 full 320x320 tiles avoid the small-image edge-padding penalty (0.618x at 320x320)
+# and run 1.24x faster at ~3.0x lower net energy per frame; 60 frames amortizes the
+# ~5.4 s cold compile (~16-frame break-even).
+COMPACT_AUTO_SCALE = 4
+COMPACT_AUTO_TILE_SIZE = 256
+COMPACT_AUTO_HALO = 32
+COMPACT_AUTO_MIN_PIXELS = 1920 * 1080
+COMPACT_AUTO_MIN_FRAMES = 60
 
 UNIT_LABELS = {NEURAL_ENGINE: "the Neural Engine", CORE_ML_GPU: "the GPU (Core ML)"}
 
@@ -151,6 +166,81 @@ def _coreml_disabled() -> bool:
     return os.environ.get(DISABLE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _coreml_forced() -> bool:
+    return not _coreml_disabled() and os.environ.get(FORCE_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+_RUNTIME_PATCH_MARKERS = (
+    "_lsr_orig_forward",
+    "_lsr_rrdb_wrapped",
+    "_fused_from",
+    "_localsr_accel",
+)
+_RUNTIME_PATCH_ATTRS = (
+    "forward",
+    "calculate_mask",
+    "_lsr_orig_forward",
+    "_lsr_orig_calc_mask",
+    "_lsr_rrdb_wrapped",
+    "_lsr_rrdb_scratch",
+    "_lsr_fft_cache",
+    "_lsr_rpb_cache",
+    "_lsr_mask_cache",
+    "_lsr_cat_weights",
+    "_fused_from",
+    "_localsr_accel",
+)
+
+
+def _optimize_torch_fallback(module: torch.nn.Module, architecture: str) -> None:
+    """Apply LocalSR's inference-only PyTorch optimizations to the Core ML fallback."""
+    from types import SimpleNamespace
+
+    from . import fast_cnn
+    from .inference import _fuse_span_once
+    from .restore_kernels import accelerate_restoration_model
+
+    # Some architectures (e.g. RRDBNet) expose an inner ``.model`` Sequential; wrap
+    # the root module so helpers that unwrap descriptors target ``module`` itself.
+    wrapper = SimpleNamespace(model=module)
+    if architecture == "SPAN":
+        _fuse_span_once(wrapper)
+    else:
+        accelerate_restoration_model(module, architecture)
+    fast_cnn.optimize_model(wrapper, architecture)
+
+
+@contextlib.contextmanager
+def _without_runtime_patches(root: torch.nn.Module):
+    """Temporarily strip instance-level runtime forward patches before deepcopy/tracing."""
+    saved: list[tuple[torch.nn.Module, dict[str, object]]] = []
+    saved_inplace: list[torch.nn.Module] = []
+    for module in root.modules():
+        if isinstance(module, torch.nn.Mish) and module.inplace:
+            saved_inplace.append(module)
+            module.inplace = False
+        if not any(marker in module.__dict__ for marker in _RUNTIME_PATCH_MARKERS):
+            continue
+        stashed: dict[str, object] = {}
+        for attr in _RUNTIME_PATCH_ATTRS:
+            if attr in module.__dict__:
+                stashed[attr] = module.__dict__.pop(attr)
+        if stashed:
+            saved.append((module, stashed))
+    try:
+        yield
+    finally:
+        for module, stashed in saved:
+            module.__dict__.update(stashed)
+        for module in saved_inplace:
+            module.inplace = True
+
+
 def coreml_units_for(architecture: str) -> tuple[str, ...]:
     """Return the Core ML compute units to try for an architecture, if any."""
     if _coreml_disabled():
@@ -158,13 +248,31 @@ def coreml_units_for(architecture: str) -> tuple[str, ...]:
     if (
         COREML_UNITS_OVERRIDE is None
         and architecture == "RealESRGAN Compact"
-        and os.environ.get("LOCALSR_COREML_COMPACT") == "1"
+        and os.environ.get("LOCALSR_COREML_COMPACT", "").strip() == "1"
     ):
         return (NEURAL_ENGINE, CORE_ML_GPU) if coreml_available() else ()
     units = COREML_UNITS_OVERRIDE if COREML_UNITS_OVERRIDE is not None else COMPUTE_UNITS
     if not units.get(architecture) or not coreml_available():
         return ()
     return units[architecture]
+
+
+def compact_sustained_auto_load_eligible(architecture: str, scale: int) -> bool:
+    """Whether RealESRGAN Compact may wrap in Core ML for scoped sustained-video ANE auto."""
+    if (
+        _coreml_disabled()
+        or COREML_UNITS_OVERRIDE is not None
+        or architecture != "RealESRGAN Compact"
+        or scale != COMPACT_AUTO_SCALE
+        or os.environ.get("LOCALSR_COREML_COMPACT", "auto").strip().lower() != "auto"
+        or os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
+        or not coreml_available()
+        or _chip_name() != "Apple M1 Pro"
+    ):
+        return False
+    import psutil
+
+    return psutil.virtual_memory().total >= 16 * 1024**3
 
 
 def coreml_units_for_checkpoint(
@@ -224,7 +332,19 @@ def _chip_name() -> str:
 
 
 def _psnr(first: np.ndarray, second: np.ndarray) -> float:
-    error = float(np.mean((np.clip(first, 0, 1) - np.clip(second, 0, 1)) ** 2))
+    first_flat = first.reshape(-1)
+    second_flat = second.reshape(-1)
+    total = first_flat.size
+    if total == 0:
+        return math.inf
+    chunk = 1 << 20
+    sse = 0.0
+    for start in range(0, total, chunk):
+        a = np.clip(first_flat[start : start + chunk].astype(np.float32, copy=False), 0.0, 1.0)
+        b = np.clip(second_flat[start : start + chunk].astype(np.float32, copy=False), 0.0, 1.0)
+        diff = a - b
+        sse += float(np.dot(diff, diff))
+    error = sse / total
     return math.inf if error == 0 else 10 * math.log10(1 / error)
 
 
@@ -369,6 +489,21 @@ def _timeout_holds(value: dict) -> bool:
     return value.get("app") == APP_VERSION and _now() < retry_after
 
 
+def _is_speed_rejection(value: dict) -> bool:
+    return not value.get("accepted") and value.get("reason") == SPEED_REJECTION_REASON
+
+
+def _speed_rejection_holds(value: dict) -> bool:
+    uses = value.get("uses", 0)
+    if not isinstance(uses, int) or isinstance(uses, bool) or uses >= SPEED_REJECTION_MAX_USES:
+        return False
+    try:
+        recorded = datetime.fromisoformat(str(value["recorded"]))
+    except (KeyError, ValueError):
+        return False
+    return _now() < recorded + timedelta(seconds=SPEED_REJECTION_RETRY_SECONDS)
+
+
 def _load_compiled(path: Path, unit: str):
     """Load a compiled program; the Neural Engine compiles it on first load.
 
@@ -411,6 +546,7 @@ class _Program:
         self.verdicts_path = self.directory / "verdicts.json"
         self.fp16_io = os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
         self.trace_shape: tuple[int, int] | None = None
+        self.torch_tag: str = ""
 
     def _trace_shape(self) -> tuple[int, int]:
         if self.architecture not in SMALL_TRACE_ARCHITECTURES:
@@ -423,8 +559,14 @@ class _Program:
     def _verdict_key(self, unit: str) -> str:
         key = f"{unit}|{self.chip}|{self.macos}"
         if self.fp16_io:
-            key += "|fp16-io"
-        return key if _benchmark_floor is None else f"{key}|benchmark-{_benchmark_floor:g}"
+            key = f"{key}|fp16-io"
+        if self.torch_tag:
+            key = f"{key}|{self.torch_tag}"
+        if _benchmark_floor is not None:
+            return f"{key}|benchmark-{_benchmark_floor:g}"
+        if _coreml_forced():
+            return f"{key}|forced"
+        return key
 
     def verdict(self, unit: str) -> dict | None:
         try:
@@ -439,6 +581,8 @@ class _Program:
         # Rejections stored by older builds for a resource failure are not trusted.
         if not value.get("accepted") and _is_resource_failure(str(value.get("reason", ""))):
             return None
+        if _is_speed_rejection(value):
+            return value if _speed_rejection_holds(value) else None
         return value
 
     def store_verdict(self, unit: str, verdict: dict) -> None:
@@ -448,15 +592,18 @@ class _Program:
                 verdicts = {}
         except (OSError, ValueError):
             verdicts = {}
-        verdicts[self._verdict_key(unit)] = {
+        entry = {
             **verdict,
             "gate_version": GATE_VERSION,
             "unit": unit,
             "shape": list(self.shape),
             "chip": self.chip,
             "macos": self.macos,
-            "recorded": datetime.now(UTC).isoformat(timespec="seconds"),
+            "recorded": _now().isoformat(timespec="seconds"),
         }
+        if _is_speed_rejection(entry):
+            entry.setdefault("uses", 0)
+        verdicts[self._verdict_key(unit)] = entry
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             temporary = self.verdicts_path.with_suffix(".tmp")
@@ -464,6 +611,34 @@ class _Program:
             os.replace(temporary, self.verdicts_path)
         except OSError:
             logger.warning("Could not store the Core ML verdict", exc_info=True)
+
+    def record_verdict_use(self, unit: str) -> int | None:
+        """Increment the use count of a stored speed-rejection verdict."""
+        try:
+            verdicts = json.loads(self.verdicts_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(verdicts, dict):
+            return None
+        value = verdicts.get(self._verdict_key(unit))
+        if (
+            not isinstance(value, dict)
+            or value.get("gate_version") != GATE_VERSION
+            or not _is_speed_rejection(value)
+        ):
+            return None
+        uses = value.get("uses", 0)
+        if not isinstance(uses, int) or isinstance(uses, bool):
+            uses = 0
+        uses += 1
+        value["uses"] = uses
+        try:
+            temporary = self.verdicts_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(verdicts, indent=2), encoding="utf-8")
+            os.replace(temporary, self.verdicts_path)
+        except OSError:
+            logger.warning("Could not update the Core ML verdict use count", exc_info=True)
+        return uses
 
     def clear_timeouts(self, units) -> None:
         """Forget stored timeouts of these units, after the program finished late."""
@@ -593,16 +768,29 @@ class _Program:
 class _CoreMLImage(torch.nn.Module):
     """Run a Spandrel model through Core ML at one fixed, padded input shape."""
 
-    def __init__(self, descriptor, units: tuple[str, ...], identity: str):
+    def __init__(
+        self,
+        descriptor,
+        units: tuple[str, ...],
+        identity: str,
+        *,
+        fallback_fast_dtype: torch.dtype | None = None,
+        scoped_compact_auto: bool = False,
+    ):
         super().__init__()
         self.fallback = descriptor.model
         self.fallback_call = descriptor._call_fn
         reference = next(descriptor.model.parameters())
         self.fallback_device, self.fallback_dtype = reference.device, reference.dtype
+        self.fallback_fast_dtype = (
+            fallback_fast_dtype if fallback_fast_dtype is not None else self.fallback_dtype
+        )
         # The fallback is the gate's reference and the path for anything Core ML cannot run.
         # Once Core ML is accepted it waits on the CPU and returns to fallback_device on demand.
         self._fallback_parked = False
+        self._fast_fallback: torch.nn.Module | None = None
         self.architecture = descriptor.architecture.name
+        _optimize_torch_fallback(self.fallback, self.architecture)
         factor = getattr(descriptor.model, "shuffle_factor", None)
         self.window_phase = factor if isinstance(factor, int) and factor > 0 else 1
         self.scale = descriptor.scale
@@ -614,7 +802,12 @@ class _CoreMLImage(torch.nn.Module):
         self.maximum_pixels = MAXIMUM_PIXELS_BY_ARCHITECTURE.get(self.architecture, MAXIMUM_PIXELS)
         self.units = units
         self.identity = identity
+        self.scoped_compact_auto = scoped_compact_auto
+        self._scoped_active = not scoped_compact_auto
         self._pulse_whole_chip = _chip_name() if self.architecture == "PULSE" else None
+        self._compact_auto_chip = (
+            _chip_name() if self.architecture == "RealESRGAN Compact" else None
+        )
         self.source_descriptor = descriptor
         # (height, width) of the one input shape Core ML runs at.
         self.shape: tuple[int, int] | None = None
@@ -641,9 +834,15 @@ class _CoreMLImage(torch.nn.Module):
             "shape": self.shape,
             "batch_shape": self.batch_shape,
             "batch_runners": self.batch_runners,
+            "fallback_fast_dtype": self.fallback_fast_dtype,
         }
 
     def restore_state(self, saved: dict) -> None:
+        if (
+            "fallback_fast_dtype" in saved
+            and saved["fallback_fast_dtype"] != self.fallback_fast_dtype
+        ):
+            return
         self.states = saved["states"]
         self.active_unit = saved["active_unit"]
         self.unit_message = saved.get("unit_message")
@@ -677,28 +876,70 @@ class _CoreMLImage(torch.nn.Module):
         for state in self.states.values():
             if state.pop("retry", False) and state["runner"] is None:
                 state["remaining"] = list(self.units)
+                skipped = state.get("skipped_speed_units")
+                if isinstance(skipped, list):
+                    skipped.clear()
         current = self.shape
         # Keep a larger existing program for smaller tiles (the OOM retry), but not
         # one so much larger that padding would waste most of the work.
         if (
             current is None
+            or not self._usable(current)
             or shape[0] > current[0]
             or shape[1] > current[1]
             or current[0] * current[1] > 1.5 * shape[0] * shape[1]
         ):
             self.shape = shape
+        active = self.states.get(self.shape) if self.shape is not None else None
+        if self._scoped_active and active is not None and active["runner"] is not None:
+            skipped = active.get("skipped_speed_units")
+            program: _Program | None = active["program"]
+            if skipped and program is not None:
+                expired = False
+                for unit in list(skipped):
+                    verdict = program.verdict(unit)
+                    if verdict is None:
+                        expired = True
+                        break
+                    if _is_speed_rejection(verdict):
+                        record_use = getattr(program, "record_verdict_use", None)
+                        if callable(record_use):
+                            record_use(unit)
+                if expired:
+                    active["runner"] = None
+                    active["unit"] = None
+                    active["pending"] = False
+                    active["remaining"] = list(self.units)
+                    skipped.clear()
+                    if self.batch_shape == self.shape:
+                        self.batch_runners.clear()
+
+    def prepare_whole_frame(self) -> bool:
+        """Convert and load the prepared whole-frame program; False when unavailable."""
+        self._check_cancelled()
+        if not self._scoped_active:
+            return False
+        shape = self.shape
+        if shape is None or shape[0] * shape[1] > self.maximum_pixels:
+            return False
+        state = self._state(shape)
+        if state["runner"] is None and state["remaining"]:
+            self._next_runner(state)
+        return state["runner"] is not None
 
     def load_program(self) -> None:
         """Convert or read and load the program for the prepared shape, as the first tile
         would, without running one (a prepare_request: worker/prepare.py). A program not yet
         checked against PyTorch keeps that check for the first real tile."""
+        if not self._scoped_active:
+            return
         shape = self.shape
         if shape is None or shape[0] * shape[1] > self.maximum_pixels:
             return
         state = self._state(shape)
         if state["runner"] is None and state["remaining"]:
             try:
-                self._next_runner(state)
+                self._next_runner(state, count_use=False)
             except InterruptedError:
                 # The prepare was stopped: the job tries the units again (prepare()).
                 state["retry"] = True
@@ -806,8 +1047,59 @@ class _CoreMLImage(torch.nn.Module):
             for unit in state["remaining"]
         )
 
+    def configure_video_scope(
+        self,
+        *,
+        height: int,
+        width: int,
+        tile_size: int,
+        halo: int,
+        safe_memory: bool,
+        float_output: bool,
+        expected_frames: int | None,
+    ) -> bool:
+        """Enable or disable a scoped-auto Core ML wrapper for the current job/frame."""
+        if not self.scoped_compact_auto:
+            return True
+        setting = os.environ.get("LOCALSR_COREML_COMPACT", "auto").strip().lower()
+        if (
+            _coreml_disabled()
+            or setting not in ("auto", "1")
+            or os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
+            or self.scale != COMPACT_AUTO_SCALE
+            or self._compact_auto_chip != "Apple M1 Pro"
+            or self.fallback_device.type != "mps"
+            or NEURAL_ENGINE not in self.units
+            or safe_memory
+            or float_output
+            or tile_size != COMPACT_AUTO_TILE_SIZE
+            or halo != COMPACT_AUTO_HALO
+            or height * width < COMPACT_AUTO_MIN_PIXELS
+        ):
+            self._scoped_active = False
+            return False
+        import psutil
+
+        memory = psutil.virtual_memory()
+        if memory.total < 16 * 1024**3 or memory.available < 4 * 1024**3:
+            self._scoped_active = False
+            return False
+        side = tile_size + 2 * halo
+        shape = self._shape_for(side, side)
+        state = self._state(shape)
+        if state["program"] is None or state["unit"] not in (None, NEURAL_ENGINE):
+            self._scoped_active = False
+            return False
+        resident = state["runner"] is not None and not state["pending"]
+        minimum = 1 if resident else COMPACT_AUTO_MIN_FRAMES
+        eligible = expected_frames is not None and expected_frames >= minimum
+        self._scoped_active = eligible
+        return eligible
+
     def fixed_shape(self) -> tuple[int, int] | None:
         """The input shape Core ML runs at, or None once it is ruled out."""
+        if not self._scoped_active:
+            return None
         shape = self.shape
         return shape if shape is not None and self._usable(shape) else None
 
@@ -841,6 +1133,100 @@ class _CoreMLImage(torch.nn.Module):
         self._unpark_fallback()
         image = image.to(self.fallback_device, self.fallback_dtype)
         return self.fallback_call(self.fallback, image)
+
+    def _run_fast_fallback(self, image: torch.Tensor) -> torch.Tensor:
+        if self.fallback_fast_dtype == self.fallback_dtype or self.fallback_device.type == "cpu":
+            return self._run_fallback(image)
+        if self._fast_fallback is None:
+            self._unpark_fallback()
+            with _without_runtime_patches(self.fallback):
+                fast_model = copy.deepcopy(self.fallback)
+            self._fast_fallback = fast_model.to(
+                self.fallback_device, self.fallback_fast_dtype
+            ).eval()
+            _optimize_torch_fallback(self._fast_fallback, self.architecture)
+            self._park_fallback()
+        image = image.to(self.fallback_device, self.fallback_fast_dtype)
+        return self.fallback_call(self._fast_fallback, image)
+
+    def _run_fallback_tiled(
+        self,
+        image: torch.Tensor,
+        runner: Callable[[torch.Tensor], torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Run a PyTorch fallback path in tiles for whole-frame inputs larger than a tile.
+
+        A 1080p FP32 MPS pass for SPAN exceeds the 16 GB allocator cap, so whole-frame
+        gating and fallback tile the reference while keeping outer boundaries exact.
+        """
+        run_tile = self._run_fallback if runner is None else runner
+        _, _, height, width = image.shape
+        max_side = max(int(math.isqrt(MAXIMUM_PIXELS)), 1)
+        halo = min(32, max_side // 4)
+        tile = max(min(256, max_side - 2 * halo), 1)
+        requirements = self.source_descriptor.size_requirements
+        multiple = int(getattr(requirements, "multiple_of", 1) or 1)
+        scale = self.scale
+        output: torch.Tensor | None = None
+        with torch.no_grad():
+            for cy in range(0, height, tile):
+                ch = min(tile, height - cy)
+                y0, y1 = max(0, cy - halo), min(height, cy + ch + halo)
+                for cx in range(0, width, tile):
+                    self._check_cancelled()
+                    cw = min(tile, width - cx)
+                    x0, x1 = max(0, cx - halo), min(width, cx + cw + halo)
+                    chunk = image[:, :, y0:y1, x0:x1]
+                    ch_in, cw_in = chunk.shape[-2:]
+                    pad_h = _align(max(ch_in, self.minimum), multiple) - ch_in
+                    pad_w = _align(max(cw_in, self.minimum), multiple) - cw_in
+                    if pad_h > 0 or pad_w > 0:
+                        chunk = F.pad(chunk, (0, pad_w, 0, pad_h), mode="replicate")
+                    piece = run_tile(chunk).detach().to("cpu", torch.float32)
+                    if output is None:
+                        output = torch.empty(
+                            (1, piece.shape[1], height * scale, width * scale),
+                            dtype=torch.float32,
+                        )
+                    output[:, :, cy * scale : (cy + ch) * scale, cx * scale : (cx + cw) * scale] = (
+                        piece[
+                            :,
+                            :,
+                            (cy - y0) * scale : (cy - y0 + ch) * scale,
+                            (cx - x0) * scale : (cx - x0 + cw) * scale,
+                        ]
+                    )
+                    del chunk, piece
+        if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        assert output is not None
+        return output
+
+    def _drop_fast_fallback(self) -> None:
+        if self._fast_fallback is not None:
+            self._fast_fallback = None
+            if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            elif self.fallback_device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    def set_fallback_fast_dtype(self, dtype: torch.dtype) -> None:
+        if self.fallback_fast_dtype != dtype:
+            self.fallback_fast_dtype = dtype
+            self._drop_fast_fallback()
+            self.states.clear()
+            self.active_unit = None
+            self.unit_message = None
+
+    def _torch_tag(self) -> str:
+        from . import fast_cnn, restore_kernels
+
+        tags: list[str] = []
+        if self.fallback_fast_dtype != torch.float32:
+            tags.append(str(self.fallback_fast_dtype).removeprefix("torch."))
+        if fast_cnn._disabled() or restore_kernels.accel_disabled():
+            tags.append("nofast")
+        return "-".join(tags)
 
     def _park_fallback(self) -> None:
         """Move the PyTorch fallback to the CPU while Core ML runs the tiles.
@@ -886,6 +1272,7 @@ class _CoreMLImage(torch.nn.Module):
             return state
         try:
             program = _Program(cache_directory(), self.architecture, self.identity, shape)
+            program.torch_tag = self._torch_tag()
             if self.architecture in SMALL_TRACE_ARCHITECTURES:
                 program.trace_shape = self._shape_for(SMALL_TRACE_SIDE, SMALL_TRACE_SIDE)
         except Exception:  # noqa: BLE001
@@ -972,7 +1359,9 @@ class _CoreMLImage(torch.nn.Module):
         from .onnx_runtime import _RawImage
 
         def convert() -> None:
-            program.ensure_compiled(_RawImage(self.source_descriptor).eval(), self.input_channels)
+            with _without_runtime_patches(self.source_descriptor.model):
+                raw = _RawImage(self.source_descriptor).eval()
+            program.ensure_compiled(raw, self.input_channels)
 
         def finished_late(kind: str, _value) -> None:
             if kind == "ok":
@@ -999,17 +1388,30 @@ class _CoreMLImage(torch.nn.Module):
         logger.warning("Core ML: %s, for %s: %s", reason, self.architecture, error)
         self._note(f"Running on the standard path: {reason}.")
 
-    def _next_runner(self, state: dict) -> None:
+    def _next_runner(self, state: dict, *, count_use: bool = True) -> None:
         """Load the next candidate unit, honouring stored verdicts."""
         program: _Program = state["program"]
         state["runner"], state["unit"], state["pending"] = None, None, False
         skipped_for_timeout = False
+        skipped_for_speed = False
         while state["remaining"]:
             unit = state["remaining"].pop(0)
             verdict = program.verdict(unit)
             if verdict is not None and not verdict.get("accepted"):
-                skipped_for_timeout |= bool(verdict.get("timed_out"))
-                continue
+                if _coreml_forced() and _is_speed_rejection(verdict):
+                    verdict = None
+                else:
+                    skipped_for_timeout |= bool(verdict.get("timed_out"))
+                    if _is_speed_rejection(verdict):
+                        skipped_for_speed = True
+                        skipped = state.setdefault("skipped_speed_units", [])
+                        if unit not in skipped:
+                            skipped.append(unit)
+                        if count_use:
+                            record_use = getattr(program, "record_verdict_use", None)
+                            if callable(record_use):
+                                record_use(unit)
+                    continue
             if not (program.compiled / "coremldata.bin").exists():
                 try:
                     self._convert(state, unit)
@@ -1047,6 +1449,8 @@ class _CoreMLImage(torch.nn.Module):
             if not state["pending"]:
                 self._announce(unit)
             return
+        if skipped_for_speed:
+            state["retry"] = True
         if skipped_for_timeout:
             # Every later job looks again: the stored timeout may have expired or been lifted,
             # and each result that ran without Core ML for this reason says so.
@@ -1069,6 +1473,8 @@ class _CoreMLImage(torch.nn.Module):
         result is empty and photos keep the normal path. Only native runners
         release the GIL, so the coremltools fallback never runs lanes.
         """
+        if not self._scoped_active:
+            return []
         if NEURAL_ENGINE not in self.units or shape != self._shape_for(*shape):
             return []
         if shape[0] * shape[1] > self.maximum_pixels or self.normal_path_gave_up(shape):
@@ -1089,7 +1495,7 @@ class _CoreMLImage(torch.nn.Module):
                     program=program, runner=None, unit=None, pending=False, remaining=[unit]
                 )
                 try:
-                    self._next_runner(state)
+                    self._next_runner(state, count_use=unit != NEURAL_ENGINE)
                     if state["runner"] is not None and state["pending"]:
                         self._gate(state, sample)
                     runner = state["runner"]
@@ -1143,7 +1549,9 @@ class _CoreMLImage(torch.nn.Module):
         repeats the gate.
         """
         unit, runner, program = state["unit"], state["runner"], state["program"]
-        reference = self._run_fallback(padded)
+        large = padded.shape[-2] * padded.shape[-1] > MAXIMUM_PIXELS
+        fallback = self._run_fallback_tiled if large else self._run_fallback
+        reference = fallback(padded)
         if (
             float(padded.detach().float().std(dim=(-2, -1), unbiased=False).max())
             < MINIMUM_GATE_DETAIL
@@ -1163,22 +1571,26 @@ class _CoreMLImage(torch.nn.Module):
             self._give_up(state, error, [unit])
             return None
         psnr = _psnr(candidate.numpy(), reference_cpu.numpy())
+        del reference, reference_cpu
         floor = _benchmark_floor
+        forced = _coreml_forced()
         accepted = bool(np.isfinite(candidate.numpy()).all()) and psnr >= (
             MINIMUM_PSNR if floor is None else floor
         )
         coreml_ms = torch_ms = None
-        if accepted and floor is None:
+        if accepted and floor is None and not forced:
             coreml_ms = self._time(lambda: self._predict(runner, padded))
-            torch_ms = self._time(
-                lambda: self._run_fallback(padded), synchronize=self.fallback_device
-            )
+            torch_ms = self._time_torch_path(padded)
             margin = NEURAL_ENGINE_SPEED_MARGIN if unit == NEURAL_ENGINE else 1.0
             accepted = coreml_ms <= torch_ms * margin
         reason = (
-            ("matched" if floor is not None else "matched and fast enough")
+            (
+                "matched"
+                if floor is not None
+                else ("matched (forced)" if forced else "matched and fast enough")
+            )
             if accepted
-            else ("slower than PyTorch" if coreml_ms is not None else "did not match PyTorch")
+            else (SPEED_REJECTION_REASON if coreml_ms is not None else "did not match PyTorch")
         )
         program.store_verdict(
             unit,
@@ -1202,26 +1614,74 @@ class _CoreMLImage(torch.nn.Module):
         if accepted:
             state["pending"] = False
             self._announce(unit)
+            self._drop_fast_fallback()
             self._park_fallback()
             return candidate
+        if reason == SPEED_REJECTION_REASON:
+            state["retry"] = True
+            skipped = state.setdefault("skipped_speed_units", [])
+            if unit not in skipped:
+                skipped.append(unit)
         self._next_runner(state)
         return None
 
+    def _time_torch_path(self, padded: torch.Tensor) -> float:
+        """Time the PyTorch path production would run for this tile shape."""
+        large = padded.shape[-2] * padded.shape[-1] > MAXIMUM_PIXELS
+        if self.fallback_fast_dtype == self.fallback_dtype or self.fallback_device.type == "cpu":
+            if large:
+                return self._time(
+                    lambda: self._run_fallback_tiled(padded),
+                    synchronize=self.fallback_device,
+                    repeats=1,
+                )
+            return self._time(lambda: self._run_fallback(padded), synchronize=self.fallback_device)
+        self._unpark_fallback()
+        with _without_runtime_patches(self.fallback):
+            fast_model = copy.deepcopy(self.fallback)
+        try:
+            fast_model = fast_model.to(self.fallback_device, self.fallback_fast_dtype).eval()
+            _optimize_torch_fallback(fast_model, self.architecture)
+
+            def run_fast(tensor, _model=fast_model):
+                return self.fallback_call(
+                    _model, tensor.to(self.fallback_device, self.fallback_fast_dtype)
+                )
+
+            if large:
+                return self._time(
+                    lambda: self._run_fallback_tiled(padded, run_fast),
+                    synchronize=self.fallback_device,
+                    repeats=1,
+                )
+            return self._time(lambda: run_fast(padded), synchronize=self.fallback_device)
+        finally:
+            del fast_model
+            if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            elif self.fallback_device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
     @staticmethod
-    def _time(function, *, synchronize: torch.device | None = None, repeats: int = 2) -> float:
+    def _time(function, *, synchronize: torch.device | None = None, repeats: int = 3) -> float:
         def run():
             function()
             if synchronize is not None and synchronize.type == "mps":
                 torch.mps.synchronize()
 
         run()
-        started = time.perf_counter()
+        samples = []
         for _ in range(repeats):
+            started = time.perf_counter()
             run()
-        return (time.perf_counter() - started) / repeats * 1000
+            samples.append((time.perf_counter() - started) * 1000)
+        samples.sort()
+        return samples[len(samples) // 2]
 
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         self._check_cancelled()
+        if not self._scoped_active:
+            return self._run_fast_fallback(image)
         height, width = image.shape[-2:]
         shape = self.shape
         if shape is None:
@@ -1267,16 +1727,35 @@ class _CoreMLImage(torch.nn.Module):
                 self._status(f"{self.architecture} runs on the GPU, not the Neural Engine.")
             else:
                 self._status(f"{self.architecture} runs on the GPU.")
-        return self._run_fallback(image)
+        if image.shape[-2] * image.shape[-1] > MAXIMUM_PIXELS:
+            return self._run_fallback_tiled(image, self._run_fast_fallback)
+        return self._run_fast_fallback(image)
 
 
 class CoreMLImageDescriptor:
     """A Spandrel descriptor whose network runs through Core ML when it can."""
 
-    def __init__(self, descriptor, *, units: tuple[str, ...], identity: str):
+    def __init__(
+        self,
+        descriptor,
+        *,
+        units: tuple[str, ...],
+        identity: str,
+        fallback_fast_dtype: torch.dtype | None = None,
+        scoped_compact_auto: bool = False,
+    ):
         self.descriptor = copy.copy(descriptor)
-        self.descriptor._model = _CoreMLImage(descriptor, units, identity).eval()
+        self.descriptor._model = _CoreMLImage(
+            descriptor,
+            units,
+            identity,
+            fallback_fast_dtype=fallback_fast_dtype,
+            scoped_compact_auto=scoped_compact_auto,
+        ).eval()
         self.descriptor._call_fn = lambda model, image: model(image)
+
+    def set_fallback_fast_dtype(self, dtype: torch.dtype) -> None:
+        self.model.set_fallback_fast_dtype(dtype)
 
     def __getattr__(self, name):
         return getattr(self.descriptor, name)
@@ -1305,6 +1784,9 @@ class CoreMLImageDescriptor:
     def prepare_tiles(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None):
         self.model.prepare(tile_size, halo, frame)
 
+    def prepare_whole_frame(self) -> bool:
+        return self.model.prepare_whole_frame()
+
     def load_program(self) -> None:
         self.model.load_program()
 
@@ -1313,9 +1795,32 @@ class CoreMLImageDescriptor:
     ) -> tuple[int, int] | None:
         return self.model.whole_frame_shape(height, width, halo, expected_frames=expected_frames)
 
+    def configure_video_scope(
+        self,
+        *,
+        height: int,
+        width: int,
+        tile_size: int,
+        halo: int,
+        safe_memory: bool,
+        float_output: bool,
+        expected_frames: int | None,
+    ) -> bool:
+        return self.model.configure_video_scope(
+            height=height,
+            width=width,
+            tile_size=tile_size,
+            halo=halo,
+            safe_memory=safe_memory,
+            float_output=float_output,
+            expected_frames=expected_frames,
+        )
+
     def checked_tile_runner(self) -> object | None:
         """The current fixed-shape runner after it passed its gate and produced a tile."""
         runtime = self.model
+        if not runtime._scoped_active:
+            return None
         state = runtime.states.get(runtime.shape)
         if state is not None and not state["pending"] and runtime._fallback_parked:
             return state["runner"]
