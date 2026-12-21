@@ -768,6 +768,7 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
                             safe_memory=ctx.config.safe_memory,
                             tile_callback=_tile,
                             whole_frame=True,
+                            expected_video_frames=ctx.total_frames,
                             **float_options,
                         )
 
@@ -787,6 +788,7 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
                         safe_memory=ctx.config.safe_memory,
                         tile_callback=_tile,
                         whole_frame=True,
+                        expected_video_frames=ctx.total_frames,
                         **float_options,
                     )
 

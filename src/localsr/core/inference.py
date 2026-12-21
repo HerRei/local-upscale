@@ -958,6 +958,13 @@ WHOLE_FRAME_MEASURED = {("PULSE", 64, 8, 4): 1536, ("SPAN", 48, 6, 4): 3072}
 WHOLE_FRAME_CAP_SHARE = 0.5
 
 
+@functools.cache
+def _cpu_pulse_m1_pro() -> bool:
+    from .hardware import _apple_chip_name
+
+    return _apple_chip_name() == "Apple M1 Pro"
+
+
 def _out_of_memory(error: BaseException) -> bool:
     if is_out_of_memory(error):
         return True
@@ -2174,6 +2181,65 @@ class InferenceEngine:
             and (self._active_path, height, width) not in self._whole_frames_too_large
         )
 
+    def _whole_frame_on_cpu(
+        self,
+        model,
+        model_info,
+        device,
+        height: int,
+        width: int,
+        tile_size: int,
+        halo: int,
+        precision: torch.dtype,
+        safe_memory: bool,
+        *,
+        expected_frames: int | None = None,
+    ) -> bool:
+        """PULSE whole frames, bounded memory and the same byte probe as MPS."""
+        setting = os.environ.get("LOCALSR_CPU_PULSE_WHOLE", "auto")
+        if (
+            setting not in ("1", "auto")
+            or safe_memory
+            or device.type != "cpu"
+            or precision != torch.float32
+            or height * width > 1280 * 720
+            or max(height, width) > 1280
+            or tile_size % 8 != 0
+            or hasattr(model, "fixed_input_shape")
+            or hasattr(model, "whole_frame_shape")
+            or (self._active_path, height, width) in self._whole_frames_too_large
+        ):
+            return False
+        architecture = str(getattr(model_info, "architecture", ""))
+        if _network_config(model, architecture, model_info.scale) != ("PULSE", 64, 8, 4):
+            return False
+        radius = _receptive_radius(model, architecture)
+        if radius is None or radius > halo:
+            return False
+        import psutil
+
+        memory = psutil.virtual_memory()
+        if setting == "auto":
+            # Real PULSE Photo S, 640x360, FP32 on M1 Pro: 1.195 -> 1.053s at
+            # 4 threads, 0.842 -> 0.809s at 8, both byte-identical. The initial
+            # equality probe costs ~2.17/1.70s, so amortize over a known clip.
+            minimum_frames = {4: 30, 8: 120}.get(torch.get_num_threads())
+            if (
+                (height, width) != (360, 640)
+                or tile_size != 256
+                or self._active_path is None
+                or os.path.basename(self._active_path) != "4xLocalSRPhoto_PULSE-64x8.safetensors"
+                or expected_frames is None
+                or minimum_frames is None
+                or expected_frames < minimum_frames
+                or not _cpu_pulse_m1_pro()
+                or memory.total < 16 * 1024**3
+            ):
+                return False
+        # The 720p candidate reached 3.9 GiB process footprint; leave headroom.
+        need = max(4 * 1024**3, (height + 2 * halo) * (width + 2 * halo) * 6144)
+        return memory.available >= need
+
     def _whole_frames_match_tiles(
         self,
         model,
@@ -2597,6 +2663,7 @@ class InferenceEngine:
         float_output: bool = False,
         whole_frame: bool = False,
         frame_cache: VideoFixTileCache | None = None,
+        expected_video_frames: int | None = None,
     ) -> np.ndarray:
         """Process a single frame using the already-loaded model.
 
@@ -2660,12 +2727,47 @@ class InferenceEngine:
         current_tile_size = configured_tile_size
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
         frame_shape = getattr(model, "whole_frame_shape", None)
-        whole = bool(whole_frame and callable(frame_shape) and frame_shape(h, w, halo))
-        whole_on_gpu = (
+        whole = False
+        pulse_whole_auto = False
+        if whole_frame and callable(frame_shape):
+            from .coreml_runtime import NEURAL_ENGINE, CoreMLImageDescriptor
+
+            if isinstance(model, CoreMLImageDescriptor):
+                measured_frames = (
+                    expected_video_frames
+                    if tile_size == 256 and not safe_memory and not float_output
+                    else None
+                )
+                whole = bool(frame_shape(h, w, halo, expected_frames=measured_frames))
+                pulse_whole_auto = (
+                    whole
+                    and model_info.architecture == "PULSE"
+                    and os.environ.get("LOCALSR_COREML_PULSE_WHOLE", "auto") == "auto"
+                )
+            else:
+                whole = bool(frame_shape(h, w, halo))
+        whole_on_device = (
             whole_frame
             and not whole
-            and self._whole_frame_on_gpu(
-                model, model_info, device, h, w, tile_size, halo, precision, safe_memory
+            and (
+                self._whole_frame_on_gpu(
+                    model, model_info, device, h, w, tile_size, halo, precision, safe_memory
+                )
+                or (
+                    not float_output
+                    and self._whole_frame_on_cpu(
+                        model,
+                        model_info,
+                        device,
+                        h,
+                        w,
+                        tile_size,
+                        halo,
+                        precision,
+                        safe_memory,
+                        expected_frames=expected_video_frames,
+                    )
+                )
             )
             and self._whole_frames_match_tiles(
                 model,
@@ -2679,7 +2781,7 @@ class InferenceEngine:
                 cancel_event,
             )
         )
-        if whole or whole_on_gpu:
+        if whole or whole_on_device:
             current_tile_size = max(w, h)
         elif self._torch_route and getattr(model, "fixed_input_shape", None) is None:
             halo = _effective_halo(
@@ -2688,7 +2790,7 @@ class InferenceEngine:
 
         ahead: _GpuAhead | _NeuralEngineAhead | None = None
         try:
-            while whole or whole_on_gpu or current_tile_size >= min_tile_size:
+            while whole or whole_on_device or current_tile_size >= min_tile_size:
                 try:
                     tiles = list(generate_tiles(w, h, current_tile_size, halo, scale))
                     total_tiles = len(tiles)
@@ -2762,7 +2864,7 @@ class InferenceEngine:
                         if reused is not None and checked_runner() is runner:
                             coreml_outputs[i] = reused
                             out_core_np = reused.copy()
-                        if out_core_np is None and whole_on_gpu:
+                        if out_core_np is None and whole_on_device:
                             try:
                                 out_core_np = self._run_tile_once(
                                     t,
@@ -2805,6 +2907,15 @@ class InferenceEngine:
                                     else {}
                                 ),
                             )
+
+                        if (
+                            whole
+                            and pulse_whole_auto
+                            and getattr(model.checked_tile_runner(), "unit", None) != NEURAL_ENGINE
+                        ):
+                            # A rejected or unavailable whole-frame ANE program must
+                            # use the ordinary tiled route for this frame.
+                            raise _TilesInstead
 
                         if out_core_np.ndim == 3 and out_core_np.shape[0] == out_channels:
                             core_hwc = out_core_np.transpose(1, 2, 0)
@@ -2849,7 +2960,7 @@ class InferenceEngine:
 
                 except _TilesInstead:
                     whole = False
-                    whole_on_gpu = False
+                    whole_on_device = False
                     current_tile_size = configured_tile_size
                     if tile_callback is not None:
                         tile_callback(
@@ -2870,13 +2981,13 @@ class InferenceEngine:
                             self._drop_prepared_backends(self._active_path)
                         self._cleared_after_out_of_memory(device)
 
-                        was_whole = whole or whole_on_gpu
+                        was_whole = whole or whole_on_device
                         if was_whole:
-                            if whole_on_gpu:
+                            if whole_on_device:
                                 # Remembered: later frames of this size go straight to tiles.
                                 self._whole_frames_too_large.add((self._active_path, h, w))
                             whole = False
-                            whole_on_gpu = False
+                            whole_on_device = False
                             current_tile_size = configured_tile_size
                         else:
                             previous_tile_size = current_tile_size

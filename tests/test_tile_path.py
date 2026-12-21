@@ -1664,3 +1664,76 @@ def test_neural_engine_lanes_align_edge_windows_with_window_phase(tmp_path):
         if lanes:
             assert sum(runner.calls for runner in model.runners) == 4
     assert np.array_equal(results[0], results[1])
+
+
+def test_cpu_pulse_whole_frame_requires_opt_in_and_memory(monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+
+    from localsr.image_models.pulse.arch import PULSE
+
+    engine = InferenceEngine(_Adapter())
+    network = PULSE(dim=64, scale=4, n_blocks=8).eval()
+    info = SimpleNamespace(architecture="PULSE", scale=4)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=6 * 1024**3))
+    monkeypatch.delenv("LOCALSR_CPU_PULSE_WHOLE", raising=False)
+
+    def select(h=360, w=640, safe=False):
+        return engine._whole_frame_on_cpu(
+            network, info, torch.device("cpu"), h, w, 256, 32, torch.float32, safe
+        )
+
+    assert not select()
+    monkeypatch.setenv("LOCALSR_CPU_PULSE_WHOLE", "1")
+    assert select()
+    assert not select(1080, 1920)
+    assert not select(safe=True)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=2 * 1024**3))
+    assert not select()
+
+
+def test_cpu_pulse_auto_only_for_measured_video_and_thread_count(monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+
+    from localsr.image_models.pulse.arch import PULSE
+
+    engine = InferenceEngine(_Adapter())
+    engine._active_path = "4xLocalSRPhoto_PULSE-64x8.safetensors"
+    model = PULSE(dim=64, scale=4, n_blocks=8).eval()
+    info = SimpleNamespace(architecture="PULSE", scale=4)
+    monkeypatch.delenv("LOCALSR_CPU_PULSE_WHOLE", raising=False)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3)
+    )
+    monkeypatch.setattr(inference, "_cpu_pulse_m1_pro", lambda: True)
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
+
+    def select(h=360, w=640, frames=30):
+        return engine._whole_frame_on_cpu(
+            model,
+            info,
+            torch.device("cpu"),
+            h,
+            w,
+            256,
+            32,
+            torch.float32,
+            False,
+            expected_frames=frames,
+        )
+
+    assert select()
+    assert not select(180, 320)
+    assert not select(frames=10)
+    assert not select(720, 1280)
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 8)
+    assert not select()
+    assert select(frames=120)
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
+    assert not select()
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
+    monkeypatch.setenv("LOCALSR_CPU_PULSE_WHOLE", "0")
+    assert not select()

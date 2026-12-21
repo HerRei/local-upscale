@@ -155,6 +155,12 @@ def coreml_units_for(architecture: str) -> tuple[str, ...]:
     """Return the Core ML compute units to try for an architecture, if any."""
     if _coreml_disabled():
         return ()
+    if (
+        COREML_UNITS_OVERRIDE is None
+        and architecture == "RealESRGAN Compact"
+        and os.environ.get("LOCALSR_COREML_COMPACT") == "1"
+    ):
+        return (NEURAL_ENGINE, CORE_ML_GPU) if coreml_available() else ()
     units = COREML_UNITS_OVERRIDE if COREML_UNITS_OVERRIDE is not None else COMPUTE_UNITS
     if not units.get(architecture) or not coreml_available():
         return ()
@@ -265,8 +271,15 @@ class _NativeRunner:
             raise RuntimeError(str(error))
         constraint = model.modelDescription().inputDescriptionsByName()["image"]
         shape = [int(value) for value in constraint.multiArrayConstraint().shape()]
+        half_input = (
+            os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
+            and int(constraint.multiArrayConstraint().dataType()) == 65552
+        )
+        input_type = (
+            CoreML.MLMultiArrayDataTypeFloat16 if half_input else CoreML.MLMultiArrayDataTypeFloat32
+        )
         array, error = CoreML.MLMultiArray.alloc().initWithShape_dataType_error_(
-            shape, CoreML.MLMultiArrayDataTypeFloat32, None
+            shape, input_type, None
         )
         if array is None:
             raise RuntimeError(str(error))
@@ -277,7 +290,7 @@ class _NativeRunner:
             raise RuntimeError(str(error))
         self.unit = unit
         self.model, self.array, self.features = model, array, features
-        self.input = self._view(array, np.float32)
+        self.input = self._view(array, np.float16 if half_input else np.float32)
 
     @staticmethod
     def _view(array, dtype) -> np.ndarray:
@@ -396,6 +409,7 @@ class _Program:
         self.directory = root / name
         self.compiled = self.directory / "model.mlmodelc"
         self.verdicts_path = self.directory / "verdicts.json"
+        self.fp16_io = os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
         self.trace_shape: tuple[int, int] | None = None
 
     def _trace_shape(self) -> tuple[int, int]:
@@ -408,6 +422,8 @@ class _Program:
 
     def _verdict_key(self, unit: str) -> str:
         key = f"{unit}|{self.chip}|{self.macos}"
+        if self.fp16_io:
+            key += "|fp16-io"
         return key if _benchmark_floor is None else f"{key}|benchmark-{_benchmark_floor:g}"
 
     def verdict(self, unit: str) -> dict | None:
@@ -598,6 +614,7 @@ class _CoreMLImage(torch.nn.Module):
         self.maximum_pixels = MAXIMUM_PIXELS_BY_ARCHITECTURE.get(self.architecture, MAXIMUM_PIXELS)
         self.units = units
         self.identity = identity
+        self._pulse_whole_chip = _chip_name() if self.architecture == "PULSE" else None
         self.source_descriptor = descriptor
         # (height, width) of the one input shape Core ML runs at.
         self.shape: tuple[int, int] | None = None
@@ -643,6 +660,12 @@ class _CoreMLImage(torch.nn.Module):
 
     def prepare(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None) -> None:
         """Choose the input shape: a square tile, or a whole (height, width) frame."""
+        if self.architecture == "PULSE":
+            self.maximum_pixels = (
+                1_100_000
+                if frame is not None and os.environ.get("LOCALSR_COREML_PULSE_WHOLE") == "1"
+                else MAXIMUM_PIXELS_BY_ARCHITECTURE.get(self.architecture, MAXIMUM_PIXELS)
+            )
         if frame is not None:
             shape = self._shape_for(frame[0] + 2 * halo, frame[1] + 2 * halo)
         else:
@@ -690,11 +713,55 @@ class _CoreMLImage(torch.nn.Module):
         # The job's own budget starts with the job.
         self.deadline = None
 
-    def whole_frame_shape(self, height: int, width: int, halo: int) -> tuple[int, int] | None:
+    def whole_frame_shape(
+        self, height: int, width: int, halo: int, *, expected_frames: int | None = None
+    ) -> tuple[int, int] | None:
         """The program shape for one whole frame, if this model can run it."""
-        if self.architecture not in WHOLE_FRAME_ARCHITECTURES:
-            return None
         shape = self._shape_for(height + 2 * halo, width + 2 * halo)
+        if self.architecture == "PULSE":
+            setting = os.environ.get("LOCALSR_COREML_PULSE_WHOLE", "auto")
+            if setting not in ("1", "auto"):
+                return None
+            import psutil
+
+            memory = psutil.virtual_memory()
+            if memory.available < 4 * 1024**3:
+                return None
+            if setting == "1":
+                return (
+                    shape
+                    if self._usable(shape, 1_100_000) and self._room_to_compile(shape)
+                    else None
+                )
+
+            from .model_catalog import CATALOG_BY_ID
+
+            # RC2 Photo S at 640x360: 154.85 -> 90.14ms/frame, byte-identical.
+            # Four to five seconds to compile, so allow at least 100 frames cold.
+            if (
+                self.identity != CATALOG_BY_ID["localsr_quick_x4_v1"].sha256
+                or os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
+                or self._pulse_whole_chip != "Apple M1 Pro"
+                or memory.total < 16 * 1024**3
+                or self.fallback_device.type != "mps"
+                or NEURAL_ENGINE not in self.units
+                or shape != (432, 704)
+            ):
+                return None
+            state = self._state(shape)
+            program = state["program"]
+            if program is None or state["unit"] not in (None, NEURAL_ENGINE):
+                return None
+            minimum = 1 if state["runner"] is not None and not state["pending"] else 100
+            if expected_frames is None or expected_frames < minimum:
+                return None
+            # Only the measured Neural Engine route is automatic for this program.
+            if state.pop("retry", False) and state["runner"] is None:
+                state["remaining"] = [NEURAL_ENGINE]
+            else:
+                state["remaining"] = [unit for unit in state["remaining"] if unit == NEURAL_ENGINE]
+        elif self.architecture not in WHOLE_FRAME_ARCHITECTURES:
+            return None
         return shape if self._usable(shape) and self._room_to_compile(shape) else None
 
     def _room_to_compile(self, shape: tuple[int, int]) -> bool:
@@ -723,8 +790,10 @@ class _CoreMLImage(torch.nn.Module):
             )
         return False
 
-    def _usable(self, shape: tuple[int, int]) -> bool:
-        if shape[0] * shape[1] > self.maximum_pixels:
+    def _usable(self, shape: tuple[int, int], maximum_pixels: int | None = None) -> bool:
+        if shape[0] * shape[1] > (
+            self.maximum_pixels if maximum_pixels is None else maximum_pixels
+        ):
             return False
         state = self._state(shape)
         if state["program"] is None:
@@ -1239,8 +1308,10 @@ class CoreMLImageDescriptor:
     def load_program(self) -> None:
         self.model.load_program()
 
-    def whole_frame_shape(self, height: int, width: int, halo: int) -> tuple[int, int] | None:
-        return self.model.whole_frame_shape(height, width, halo)
+    def whole_frame_shape(
+        self, height: int, width: int, halo: int, *, expected_frames: int | None = None
+    ) -> tuple[int, int] | None:
+        return self.model.whole_frame_shape(height, width, halo, expected_frames=expected_frames)
 
     def checked_tile_runner(self) -> object | None:
         """The current fixed-shape runner after it passed its gate and produced a tile."""
