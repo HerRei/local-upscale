@@ -11,6 +11,7 @@ import sys
 import tomllib
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -233,3 +234,36 @@ def test_tauri_worker_spec_excludes_windows_system_dlls_on_synthetic_toc():
     for dest, _, _ in excluded:
         assert dest not in filtered_names, f"Windows system DLL was not excluded: {dest}"
     assert filtered_names == [dest for dest, _, _ in kept]
+
+
+def test_tauri_worker_spec_drops_torch_bin_tests_on_all_platforms():
+    # Native executables may enter Analysis as BINARY or DATA. The shared rule
+    # is applied to both TOCs, independent of the build platform.
+    unused = _unused_bundle_entry_rule()
+    excluded = (
+        "torch/bin/FileStoreTest",
+        "torch/bin/TCPStoreTest",
+        "torch/test/basic",
+        "torch/test/ActivityProfilerControllerTest",
+        r"torch\test\c10_ArrayRef_test.exe",
+        "torch/bin/test_api",
+        r"torch\bin\FileStoreTest.exe",
+        r"torch\bin\test_api.exe",
+    )
+    for dest in excluded:
+        assert unused(dest), dest
+        assert not _run_spec_binary_filters([(dest, dest, "BINARY")]), dest
+    kept = ("torch/bin/torch_shm_manager", r"torch\bin\torch_shm_manager.exe")
+    for dest in kept:
+        assert not unused(dest)
+        assert _run_spec_binary_filters([(dest, dest, "BINARY")])
+
+    # Exercise the data TOC too: the PyInstaller torch hook collects extensionless
+    # test executables via collect_data_files, then Analysis classifies the entries.
+    spec_text = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    start = spec_text.index("kept_analysis_datas = [")
+    end = spec_text.index("analysis.datas = TOC(", start)
+    analysis = SimpleNamespace(datas=[(dest, dest, "DATA") for dest in excluded + kept])
+    namespace = {"analysis": analysis, "_is_unused_bundle_entry": unused}
+    exec(spec_text[start:end], namespace)
+    assert namespace["kept_analysis_datas"] == [(dest, dest, "DATA") for dest in kept]

@@ -80,7 +80,7 @@ DISTRIBUTION_ONLY_CANDIDATE = re.compile(r"^lib(numa|elf|dw)([.\-][^/]*)?\.so")
 # WebKitGTK/GTK stack with dozens of LGPL dependencies (cairo, pango, gnutls, libsoup,
 # GStreamer, ...), so rather than naming a subset, every library Debian packages provided
 # gets its source package; libraries no package owns (those inside wheels) are skipped.
-HOST_SHARED_LIBRARY = re.compile(r"(^|/)lib[^/]*\.so(\.[0-9]+)*$")
+HOST_SHARED_LIBRARY = re.compile(r"(^|/)(?:lib|im-)[^/]*\.so(\.[0-9]+)*$")
 
 
 def sha256(path: Path) -> str:

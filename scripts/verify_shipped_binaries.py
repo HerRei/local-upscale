@@ -56,6 +56,9 @@ NATIVE_EXTENSIONS = frozenset(
         ".cubin",
         ".fatbin",
         ".metallib",
+        ".hsaco",
+        ".co",  # ROCm compressed code object (CCOB)
+        ".aks2",  # AOTriton kernel image
     }
 )
 VERSIONED_SO_RE = re.compile(r"\.so(\.[0-9][0-9A-Za-z._-]*)?$")
@@ -848,6 +851,16 @@ def dpkg_owner(canonical_path: str) -> str | None:
     ):
         candidates.append(f"/usr/lib/x86_64-linux-gnu/{canonical_path[len('usr/lib/') :]}")
     candidates.extend([f"/usr/lib/x86_64-linux-gnu/{name}", f"/lib/x86_64-linux-gnu/{name}"])
+    # linuxdeploy's GTK plugin flattens these package-owned modules into usr/lib.
+    if canonical_path == f"usr/lib/{name}":
+        for prefix, directory in (
+            ("im-", "gtk-3.0/3.0.0/immodules"),
+            ("libprintbackend-", "gtk-3.0/3.0.0/printbackends"),
+            ("libpixbufloader-", "gdk-pixbuf-2.0/2.10.0/loaders"),
+            ("libpulsecommon-", "pulseaudio"),
+        ):
+            if name.startswith(prefix):
+                candidates.append(f"/usr/lib/x86_64-linux-gnu/{directory}/{name}")
     for candidate in candidates:
         try:
             proc = subprocess.run(
@@ -901,6 +914,14 @@ def validate_manifest(manifest: dict) -> list[str]:
             bad = sorted(set(platforms) - VALID_PLATFORMS)
             if bad:
                 errors.append(f"entry[{index}] ({entry_id}) invalid platforms: {bad}")
+        exclusions = entry.get("exclude_globs", [])
+        if not isinstance(exclusions, list) or any(
+            not isinstance(pattern, str) or not pattern for pattern in exclusions
+        ):
+            errors.append(f"entry[{index}] ({entry_id}) exclude_globs must contain glob strings")
+        owner = entry.get("require_dpkg_owner", False)
+        if not isinstance(owner, (bool, str)) or owner == "":
+            errors.append(f"entry[{index}] ({entry_id}) invalid require_dpkg_owner")
         licence = str(entry.get("licence", ""))
         basis = str(entry.get("basis", ""))
         if (
@@ -988,8 +1009,15 @@ def verify_trees(
 ) -> dict:
     """Scan ``trees`` and verify every native file against ``manifest``."""
     case_insensitive = platform_name == "windows"
-    compiled_entries: list[tuple[dict, re.Pattern[str]]] = [
-        (entry, compile_glob(entry["glob"], case_insensitive=case_insensitive))
+    compiled_entries: list[tuple[dict, re.Pattern[str], list[re.Pattern[str]]]] = [
+        (
+            entry,
+            compile_glob(entry["glob"], case_insensitive=case_insensitive),
+            [
+                compile_glob(pattern, case_insensitive=case_insensitive)
+                for pattern in entry.get("exclude_globs", [])
+            ],
+        )
         for entry in manifest["entries"]
         if platform_name in entry["platforms"]
     ]
@@ -1068,14 +1096,17 @@ def verify_trees(
             continue
 
         hits: list[dict] = []
-        for entry, regex in compiled_entries:
-            if not regex.match(canonical):
+        for entry, regex, exclusions in compiled_entries:
+            if not regex.match(canonical) or any(
+                pattern.match(canonical) for pattern in exclusions
+            ):
                 continue
-            if entry.get("require_dpkg_owner"):
+            owner = entry.get("require_dpkg_owner")
+            if owner:
                 if not verify_dpkg:
                     continue
                 pkg = dpkg_owner(canonical)
-                if pkg is None:
+                if pkg is None or (isinstance(owner, str) and pkg != owner):
                     continue
             hits.append(entry)
 
@@ -1318,7 +1349,7 @@ def main(argv: list[str] | None = None) -> int:
             items = report[key]
             if items:
                 print(f"  {label} ({len(items)}):", file=sys.stderr)
-                for item in items[:40]:
+                for item in items:
                     print(f"    - {item}", file=sys.stderr)
         return 1
     return 0

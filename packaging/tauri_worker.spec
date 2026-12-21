@@ -135,12 +135,35 @@ datas += copy_metadata("torch", recursive=True) + copy_metadata("torchvision", r
 for distribution in (
     "av", "opencv-python-headless", "rawpy", "psutil", "tifffile",
     "spandrel", "einops", "rotary-embedding-torch", "omegaconf", "gguf",
+    "pillow",
+    "numpy",
 ):
     datas += copy_metadata(distribution, recursive=True)
 datas += collect_data_files(
     "cv2",
     includes=["data/haarcascade_frontalface_default.xml", "data/haarcascade_frontalface_alt2.xml"],
 )
+# These Ubuntu native libraries and flattened GTK modules are shipped in the
+# AppImage. Include the build host's exact package copyright files (which may
+# be symlinks into a common -base package) and the referenced LGPL texts.
+if sys.platform == "linux":
+    for package in (
+        "libgtk-3-0",
+        "libgdk-pixbuf-2.0-0",
+        "librsvg2-common",
+        "libpulse0",
+        "libdeflate0",
+        "libquadmath0",
+        "libibverbs1",
+        "ibverbs-providers",
+    ):
+        copyright_file = Path("/usr/share/doc") / package / "copyright"
+        if copyright_file.is_file():
+            datas.append((str(copyright_file.resolve()), f"ubuntu-notices/{package}"))
+    for licence in ("LGPL-2", "LGPL-2.1"):
+        licence_file = Path("/usr/share/common-licenses") / licence
+        if licence_file.is_file():
+            datas.append((str(licence_file.resolve()), "ubuntu-notices"))
 # CUDA 13 Linux wheels use nvidia/cu13/lib, and some dependencies still use
 # component directories. Keep each native library where Torch's loader looks.
 # PyInstaller's torch hook only infers the older nvidia.<component> imports.
@@ -434,13 +457,19 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
 # The CUDA wheels contain optional profiling libraries and alternate builds outside
 # the redistribution list in the CUDA Toolkit EULA's Attachment A, plus the unused
 # NVBLAS drop-in (listed in Attachment A, excluded because LocalSR does not load it).
-# PyTorch wheels also bundle standalone C++ protoc binaries (~8 MB in torch/bin/protoc*)
-# that are never invoked at runtime (torch_shm_manager stays), and hf_xet/dSYM artifacts
-# are excluded from release bundles.
+# PyTorch wheels also bundle C++ test executables (torch/test and torch/bin)
+# and build tools (torch/bin/protoc*) that are never invoked at runtime.
+# Only torch_shm_manager is needed from torch/bin.
+# hf_xet/dSYM artifacts are excluded from release bundles.
 def _is_unused_bundle_entry(dest_name: str) -> bool:
     normalized = dest_name.replace("\\", "/")
     lower = normalized.lower()
-    if normalized.startswith("torch/bin/protoc"):
+    if lower.startswith("torch/test/"):
+        return True
+    if lower.startswith("torch/bin/") and lower not in (
+        "torch/bin/torch_shm_manager",
+        "torch/bin/torch_shm_manager.exe",
+    ):
         return True
     # NVSHMEM's multi-node network transports (InfiniBand, libfabric, UCX) and its bootstrap
     # plugins (MPI, PMIx, OpenSHMEM, PMI, UID) come with torch 2.15's CUDA wheels. They only
