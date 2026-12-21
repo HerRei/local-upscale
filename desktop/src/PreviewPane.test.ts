@@ -2469,7 +2469,6 @@ describe('Patch', () => {
       setPatchShown,
       patchMoved,
       updatePatch,
-      downloadPatchModel,
       ...props,
     });
     await waitFor(() =>
