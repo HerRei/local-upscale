@@ -52,6 +52,33 @@
         "windows-x86_64"
       ],
       "evidence": "numpy-1.26.4-cp311-cp311-win_amd64.whl ships numpy.libs/libopenblas64__v0.3.23-293-gc2f4bdbb-gcc_10_3_0-*.dll, whose objects carry 'GCC: (Built by Jeroen for the R-project) 10.3.0' and quadmath symbols; that toolchain builds GCC 10.3.0."
+    },
+    "appimage-runtime": {
+      "component": "AppImage type2-runtime 20251108 (MIT, commit dd6cebedcbddde9c82f89b011e8e1d40b6e43868), including patches/libfuse/mount.c.diff and build scripts",
+      "url": "https://github.com/AppImage/type2-runtime/archive/refs/tags/20251108.tar.gz",
+      "sha256": "4c4f6df4647c9f01f871d7edd3716d8aeeffda9d22ffbebe3fccd95a6ab52c95",
+      "platforms": [
+        "linux-x86_64"
+      ],
+      "evidence": "Pinned in packaging/linux/appimage-runtime.json and embedded into every Linux AppImage by scripts/build_tauri_preview.py."
+    },
+    "libfuse": {
+      "component": "libfuse 3.15.0 (LGPL-2.1), statically linked into AppImage type2-runtime 20251108",
+      "url": "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz",
+      "sha256": "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0",
+      "platforms": [
+        "linux-x86_64"
+      ],
+      "evidence": "AppImage/type2-runtime 20251108 scripts/common/install-dependencies.sh downloads fuse-3.15.0.tar.xz with this SHA-256, applies patches/libfuse/mount.c.diff, and statically links libfuse3 into runtime-x86_64."
+    },
+    "squashfuse": {
+      "component": "squashfuse 0.5.2 (BSD-2-Clause), statically linked into AppImage type2-runtime 20251108",
+      "url": "https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz",
+      "sha256": "db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3",
+      "platforms": [
+        "linux-x86_64"
+      ],
+      "evidence": "AppImage/type2-runtime 20251108 scripts/common/install-dependencies.sh downloads squashfuse 0.5.2 with this SHA-256 and statically links it into runtime-x86_64."
     }
   }
 }

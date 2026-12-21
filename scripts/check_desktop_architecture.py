@@ -24,6 +24,7 @@ RELEASE_PACKAGE_GATES = {
     "package architecture check": "verify_tauri_release_package.py",
     "codec allowlist": "verify_codec_allowlist.py",
     "NVIDIA redistribution policy": "verify_nvidia_redistributables.py",
+    "shipped binaries licence gate": "verify_shipped_binaries.py",
     "release environment consistency check": "python -m pip check",
     "corresponding source bundle": "build_source_bundle.py",
 }
@@ -65,6 +66,7 @@ MACOS_RELEASE_GATES = {
     "stapled tickets": "xcrun stapler staple",
     "Gatekeeper assessment": "spctl --assess",
     "codec allowlist": "verify_codec_allowlist.py",
+    "shipped binaries licence gate": "verify_shipped_binaries.py",
     "minimum macOS of native files": "verify_macos_deployment.py",
     "worker smoke": "packaging/smoke_worker.py",
     "host smoke": "--headless-smoke-test",

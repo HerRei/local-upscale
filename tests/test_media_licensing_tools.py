@@ -110,16 +110,50 @@ def test_nvidia_policy_allows_attachment_a_and_rejects_unlisted_libraries():
     }
     assert set(blocked["unknown"]) == {
         "_internal/nvidia/cu13/lib/libnvblas.so.13",
+        "_internal/nvidia/unknown/lib/libnvfuture.so.1",
         "_internal/torch/lib/cusolverMg64_11.dll",
         "_internal/torch/lib/nvrtc64_120_0.alt.dll",
     }
 
 
+def test_nvidia_policy_rejects_unlisted_nvidia_libraries_and_paths():
+    policy = json.loads((ROOT / "packaging/nvidia/redistributables.json").read_text())
+    unlisted = [
+        "_internal/nvidia/unknown/lib/libnvfuture.so.1",
+        "_internal/nvidia/cu13/lib/libnvfatbin.so.13",
+        "_internal/torch/lib/nvfatbin_120_0.dll",
+        "_internal/torch/lib/cudla64_1.dll",
+        "_internal/nvidia/cu13/lib/libnvptxcompiler_static.a",
+        "_internal/nvidia/cu13/lib/libdevice.10.bc",
+        "_internal/nvidia/cu13/lib/libcuobjclient.so.13",
+    ]
+    report = nvidia.classify(unlisted, policy)
+    assert not report["ok"]
+    assert set(report["unknown"]) == set(unlisted)
+
+    # PyTorch's own CUDA bridge libraries under torch/lib are not NVIDIA SDK libraries.
+    pytorch_cuda = [
+        "_internal/torch/lib/torch_cuda.dll",
+        "_internal/torch/lib/c10_cuda.dll",
+        "_internal/torch/lib/caffe2_nvrtc.dll",
+        "_internal/torch/lib/libtorch_cuda.so",
+        "_internal/torch/lib/libc10_cuda.so",
+        "_internal/torch/lib/libcaffe2_nvrtc.so",
+    ]
+    clean = nvidia.classify(pytorch_cuda, policy)
+    assert clean["ok"]
+    assert clean["forbidden"] == []
+    assert clean["unknown"] == []
+
+
 def test_nvidia_verifier_cli_exit_status(tmp_path: Path, capsys):
     _touch(tmp_path / "engine/nvidia/cufft/lib/libcufft.so.11")
-    assert nvidia.main([str(tmp_path)]) == 0
+    report_path = tmp_path / "nvidia.json"
+    assert nvidia.main([str(tmp_path), "--output", str(report_path)]) == 0
+    assert json.loads(report_path.read_text(encoding="utf-8"))["ok"] is True
     _touch(tmp_path / "engine/torch/lib/cusolverMg64_11.dll")
-    assert nvidia.main([str(tmp_path)]) == 1
+    assert nvidia.main([str(tmp_path), "--output", str(report_path)]) == 1
+    assert json.loads(report_path.read_text(encoding="utf-8"))["ok"] is False
     assert "redistribution check failed" in capsys.readouterr().err
 
 
@@ -468,7 +502,7 @@ def test_every_platform_registers_its_extra_sources():
     registry = json.loads((ROOT / "packaging/extra-sources.json").read_text())
     expected = {
         "macos-arm64": ["gcc-runtime", "libraw"],
-        "linux-x86_64": ["gcc-runtime", "libraw"],
+        "linux-x86_64": ["appimage-runtime", "gcc-runtime", "libfuse", "libraw", "squashfuse"],
         "windows-x86_64": ["gcc-runtime", "libraw"],
         "windows-arm64": ["libraw"],
     }
@@ -890,3 +924,336 @@ def test_fetch_extra_sources_verify_only_rejects_mismatched_bytes_without_downlo
             {"libraw": tmp_path / "missing-rawpy-0.28.0.tar.gz", "gcc-runtime": gcc_path},
             registry,
         )
+
+
+def test_l1_intel_notices_and_xpu_withholding_wording():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed = " ".join(notices.split())
+    # L-1: Intel OpenMP and oneMKL notices must be present with verbatim ISSL text.
+    for snippet in (
+        "libiomp5md.dll",
+        "libiompstubs5md.dll",
+        "Intel End User License Agreement for Developer Tools",
+        "reverse engineered",
+        "torch_cpu",
+        "Intel Simplified Software License (Version October 2022)",
+        "Redistributions must reproduce the above copyright notice and these terms of use",
+        "No reverse engineering, decompilation, or disassembly of the Software is permitted",
+    ):
+        assert snippet in collapsed, f"THIRD_PARTY_NOTICES.md missing L-1 notice text: {snippet!r}"
+
+    # XPU withholding wording must not contradict Windows torch shipping Intel OpenMP/MKL.
+    targets = json.loads((ROOT / "ci/tauri-targets.json").read_text(encoding="utf-8"))
+    xpu = next(t for t in targets["withheld_targets"] if t["id"] == "linux-x86_64-xpu")
+    assert "conflicts with LGPL relinking" not in xpu["reason"]
+    assert "indemnify Intel" not in xpu["reason"]
+    assert "oneAPI" in xpu["reason"]
+
+    licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
+    xpu_doc = licensing_doc.split("**Intel XPU (Linux)**", 1)[1].split("- **Windows ARM64", 1)[0]
+    assert "indemnify Intel" not in xpu_doc
+    assert "oneAPI" in xpu_doc
+
+    platforms_doc = (ROOT / "docs/platforms.md").read_text(encoding="utf-8")
+    xpu_plat = platforms_doc.split("**Intel XPU on Linux**", 1)[1].split("- **Windows ARM64", 1)[0]
+    assert "indemnify Intel" not in xpu_plat
+    assert "oneAPI" in xpu_plat
+
+
+def test_l1_intel_openmp_owner_acceptance_and_passthrough_terms():
+    eula_url = (
+        "https://www.intel.com/content/www/us/en/developer/articles/license/"
+        "end-user-license-agreement.html"
+    )
+    passthrough_quote = (
+        "Any Redistributables provided to You by Intel in Executable Code can only be "
+        "distributed (i) in Executable Code, and (ii) subject to a license agreement that "
+        "prohibits reverse engineering, decompiling or disassembly of those Redistributables"
+    )
+    indemnity_quote = (
+        "indemnify, hold harmless, and defend Intel and its suppliers from and against any "
+        "claims or lawsuits, costs, damages, and expenses, including attorney fees"
+    )
+
+    licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
+    collapsed_doc = " ".join(licensing_doc.split())
+    assert "(such as Intel OpenMP)" not in collapsed_doc
+    assessment = collapsed_doc.split("## Legal assessment", 1)[1]
+    for snippet in (
+        "20 December 2026",
+        "Hermes Reisner",
+        "libiomp5md.dll",
+        "libiompstubs5md.dll",
+        "Intel End User License Agreement for Developer Tools",
+        "2.1.D",
+        eula_url,
+        passthrough_quote,
+        indemnity_quote,
+        "0.8.1",
+    ):
+        assert snippet in assessment, f"docs/licensing-media.md missing L-1 acceptance: {snippet!r}"
+
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed_notices = " ".join(notices.split())
+    intel_section = collapsed_notices.split(
+        "**Intel OpenMP and oneMKL (PyTorch x86-64 builds)**", 1
+    )[1].split("- **macOS system codecs**", 1)[0]
+    for snippet in (
+        "libiomp5md.dll",
+        "libiompstubs5md.dll",
+        "Intel End User License Agreement for Developer Tools",
+        "2.1.D",
+        eula_url,
+        passthrough_quote,
+        "reverse engineered, decompiled or disassembled",
+    ):
+        assert snippet in intel_section, (
+            f"THIRD_PARTY_NOTICES.md missing Intel EULA pass-through clause: {snippet!r}"
+        )
+
+
+def test_intel_openmp_eula_section_7_3_passthrough_terms():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed_notices = " ".join(notices.split())
+    intel_section = collapsed_notices.split(
+        "**Intel OpenMP and oneMKL (PyTorch x86-64 builds)**", 1
+    )[1].split("- **macOS system codecs**", 1)[0]
+
+    for snippet in (
+        "Section 7",
+        "7.3",
+        "binding",
+        "loss of revenue",
+        "actual or anticipated profits",
+        "loss of, damage to, or corruption of data",
+        "indirect, incidental, special or consequential",
+        "$100",
+        "Section 6.1",
+        "merchantability",
+        "fitness for any particular purpose",
+        "non-infringement",
+        "U.S. Government",
+    ):
+        assert snippet in intel_section, (
+            f"THIRD_PARTY_NOTICES.md Intel OpenMP notice missing §7.3/end-user term: {snippet!r}"
+        )
+
+    manifest = json.loads(
+        (ROOT / "packaging/third-party/binaries.json").read_text(encoding="utf-8")
+    )
+    intel_omp = next(e for e in manifest["entries"] if e["id"] == "intel-openmp-runtime")
+    assert "7.3" in intel_omp["basis"]
+
+
+def test_l2_worker_spec_keeps_torch_third_party_licences_and_source_bundle_collects_them(
+    tmp_path: Path,
+):
+    import importlib.metadata  # noqa: PLC0415
+
+    import dist_info_licenses  # noqa: PLC0415
+
+    spec_text = (ROOT / "packaging/tauri_worker.spec").read_text(encoding="utf-8")
+    assert 'if "/licenses/third_party" in normalized_dst' not in spec_text
+    assert 'if "/licenses/third_party" in dest_name' not in spec_text
+    assert "dist_info_licenses.flatten_dist_info_license_entries" in spec_text
+
+    # Test against both the real installed torch wheel's license files (if present) and
+    # synthetic deeply nested torch 2.15 third-party license paths.
+    torch_dist = importlib.metadata.distribution("torch")
+    torch_root = Path(torch_dist._path)
+    real_entries = [
+        (
+            f"{torch_root.name}/{path.relative_to(torch_root).as_posix()}",
+            str(path),
+            "DATA",
+        )
+        for path in sorted(torch_root.rglob("*"))
+        if path.is_file() and "licenses" in path.relative_to(torch_root).parts
+    ]
+    assert len(real_entries) >= 50, f"expected ~60 torch license files, got {len(real_entries)}"
+
+    synthetic_deep = [
+        (
+            "torch-2.15.0.dist-info/licenses/third_party/kineto/libkineto/third_party/"
+            "dynolog/third_party/civetweb/LICENSE.md",
+            "/src/civetweb",
+            "DATA",
+        ),
+        (
+            "torch-2.15.0.dist-info/licenses/third_party/cudnn_frontend/python/cudnn/"
+            "moe_ep/_megamoe_backend/cutedsl_src/LICENSE.Apache-2.0",
+            "/src/cutedsl",
+            "DATA",
+        ),
+    ]
+    all_entries = real_entries + synthetic_deep
+    remapped = dist_info_licenses.flatten_dist_info_license_entries(all_entries)
+    assert len(remapped) == len(all_entries)
+    dests = [dest for dest, _src, _kind in remapped]
+    assert len({d.lower() for d in dests}) == len(all_entries), (
+        "flattened license paths must be case-insensitively unique"
+    )
+    for dest in dests:
+        assert len(dest) <= 105, f"path too long for Win32 MAX_PATH safety: {dest!r}"
+        assert dest.startswith(f"{torch_root.name}/licenses/") or dest.startswith(
+            "torch-2.15.0.dist-info/licenses/"
+        )
+
+    # Materialize into a synthetic frozen worker tree and confirm build_source_bundle collects all.
+    inventory = tmp_path / "engine"
+    for dest, src, _kind in remapped:
+        _touch(inventory / "_internal" / dest, f"license text for {src}")
+    output = tmp_path / "bundle"
+    report = build_source_bundle.build(_bundle_arguments(inventory, output))
+    assert report["components"]["python-distribution-licenses"] == len(all_entries)
+    collected = sorted(
+        p.relative_to(output / "licenses").as_posix()
+        for p in (output / "licenses").rglob("*")
+        if p.is_file()
+    )
+    assert len(collected) == len(all_entries)
+
+
+def test_l3_appimage_runtime_pinned_with_libfuse_notice_and_sources(tmp_path: Path):
+    pin_file = ROOT / "packaging/linux/appimage-runtime.json"
+    assert pin_file.is_file(), "packaging/linux/appimage-runtime.json must pin the AppImage runtime"
+    pin = json.loads(pin_file.read_text(encoding="utf-8"))
+    assert pin["release_tag"] != "continuous"
+    assert len(pin["commit"]) == 40
+    x64 = pin["binaries"]["x86_64"]
+    assert x64["url"].startswith("https://github.com/AppImage/type2-runtime/releases/download/")
+    assert "/continuous/" not in x64["url"]
+    assert len(x64["sha256"]) == 64
+
+    registry = json.loads((ROOT / "packaging/extra-sources.json").read_text(encoding="utf-8"))
+    linux_entries = dict(fetch_extra_sources.entries_for("linux-x86_64", registry))
+    for key in ("appimage-runtime", "libfuse", "squashfuse"):
+        assert key in linux_entries, f"linux-x86_64 missing {key} in packaging/extra-sources.json"
+        assert len(linux_entries[key]["sha256"]) == 64
+
+    # An AppImage AppDir (contains AppRun) must require appimage-runtime, libfuse and squashfuse.
+    appdir = tmp_path / "LocalSR.AppDir"
+    _touch(appdir / "AppRun", "#!/bin/sh\n")
+    with pytest.raises(SystemExit, match="appimage-runtime"):
+        build_source_bundle.build(_bundle_arguments(appdir, tmp_path / "out-missing"))
+
+    rt_src = _touch(tmp_path / "20251108.tar.gz", "runtime src")
+    fuse_src = _touch(tmp_path / "fuse-3.15.0.tar.xz", "libfuse src")
+    sq_src = _touch(tmp_path / "0.5.2.tar.gz", "squashfuse src")
+    output = tmp_path / "out-ok"
+    report = build_source_bundle.build(
+        _bundle_arguments(
+            appdir,
+            output,
+            extra_source=[
+                f"appimage-runtime={rt_src}",
+                f"libfuse={fuse_src}",
+                f"squashfuse={sq_src}",
+            ],
+        )
+    )
+    assert {"appimage-runtime", "libfuse", "squashfuse"} <= set(report["components"])
+    assert (output / "extra-sources/libfuse/fuse-3.15.0.tar.xz").is_file()
+    assert "extra-sources/libfuse/" in (output / "README.md").read_text(encoding="utf-8")
+
+    # A non-AppImage Linux tree (such as a .deb extract without AppRun) must not require them.
+    deb_tree = tmp_path / "deb-extract"
+    _touch(deb_tree / "usr/bin/localsr-next", "elf")
+    deb_out = tmp_path / "out-deb"
+    deb_report = build_source_bundle.build(_bundle_arguments(deb_tree, deb_out))
+    assert "libfuse" not in deb_report["components"]
+
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for snippet in (
+        "type2-runtime",
+        pin["release_tag"],
+        "libfuse",
+        "LGPL-2.1",
+        "squashfuse",
+        "extra-sources/libfuse",
+    ):
+        assert snippet in notices, f"THIRD_PARTY_NOTICES.md missing L-3 snippet: {snippet!r}"
+
+
+def test_l4_bundled_native_and_rust_crate_notices(tmp_path: Path):
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed = " ".join(notices.split())
+    for snippet in (
+        "CPython",
+        "PSF-2.0",
+        "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2",
+        "OpenSSL",
+        "libcrypto-3",
+        "libffi",
+        "libffi-8",
+        "WebView2Loader",
+        "1.0.3800.47",
+        "libwebp",
+        "libwebm",
+        "RUST_CRATES_NOTICES.md",
+    ):
+        assert snippet in collapsed, f"THIRD_PARTY_NOTICES.md missing L-4 snippet: {snippet!r}"
+
+    crates_doc = ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md"
+    assert crates_doc.is_file(), "Generated Rust crates licence appendix is missing"
+    crates_text = crates_doc.read_text(encoding="utf-8")
+    lock = tomllib.loads((ROOT / "desktop/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+    external_crates = [
+        (pkg["name"], pkg["version"]) for pkg in lock["package"] if pkg.get("source") is not None
+    ]
+    assert len(external_crates) >= 500
+    for name, version in external_crates:
+        assert f"| `{name}` | `{version}` |" in crates_text, (
+            f"RUST_CRATES_NOTICES.md missing crate {name} {version}"
+        )
+    # Every MPL-2.0 crate in Cargo.lock must be named in both the appendix and THIRD_PARTY_NOTICES.md
+    # with an upstream source pointer.
+    for mpl_crate in ("cssparser", "cssparser-macros", "dtoa-short", "option-ext", "selectors"):
+        assert mpl_crate in crates_text
+        assert f"https://crates.io/crates/{mpl_crate}" in crates_text
+        assert mpl_crate in notices
+        assert f"https://crates.io/crates/{mpl_crate}" in notices
+
+    # Source bundle includes RUST_CRATES_NOTICES.md alongside THIRD_PARTY_NOTICES.md.
+    inventory = tmp_path / "engine"
+    _touch(inventory / "localsr-worker")
+    output = tmp_path / "bundle"
+    build_source_bundle.build(_bundle_arguments(inventory, output))
+    assert (output / "RUST_CRATES_NOTICES.md").read_bytes() == crates_doc.read_bytes()
+
+
+def test_small_licence_report_fixes():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed = " ".join(notices.split())
+
+    # Stale Linux CPU ONNX / ONNX Runtime versions corrected to match locks.
+    linux_cpu_lock = (ROOT / "requirements/locks/linux-x86_64-cpu.txt").read_text(encoding="utf-8")
+    assert "onnx==1.23.2" in linux_cpu_lock
+    assert "onnxruntime==1.31.1" in linux_cpu_lock
+    assert "Linux CPU edition also ships ONNX 1.22.0" not in collapsed
+    assert "ONNX 1.23.2 (Apache-2.0) and ONNX Runtime 1.31.1 (MIT)" in collapsed
+
+    # ROCm torch/torchvision versions noted.
+    rocm_lock = (ROOT / "requirements/locks/linux-x86_64-rocm.txt").read_text(encoding="utf-8")
+    assert "torch==2.13.0+rocm7.2" in rocm_lock
+    assert "torchvision==0.28.0+rocm7.2" in rocm_lock
+    assert "2.13.0+rocm7.2" in collapsed and "0.28.0" in collapsed
+
+    # LibRaw licence is "LGPL-2.1 or CDDL-1.0", never "LGPL-2.1-or-later".
+    raw_section = collapsed.split("**RAW images**", 1)[1].split("**DNG output**", 1)[0]
+    assert "LGPL-2.1-or-later" not in raw_section
+    assert "LGPL-2.1 or CDDL-1.0" in raw_section
+
+    # Docs must not overclaim that the current NVIDIA gate fails closed for every NVIDIA file.
+    policy = json.loads(
+        (ROOT / "packaging/nvidia/redistributables.json").read_text(encoding="utf-8")
+    )
+    assert "Anything NVIDIA-named that is not matched here fails the build" not in policy["summary"]
+    assert "nvidia_name_pattern" in policy["summary"]
+
+    licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
+    nvidia_gate_section = licensing_doc.split("## Release gates", 1)[1].split(
+        "## Withheld packages", 1
+    )[0]
+    assert "nvidia_name_pattern" in nvidia_gate_section
+    assert "Release builds fail closed when:" not in licensing_doc
