@@ -2371,6 +2371,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="flashvsr_plus_turbo",
+        detail=ModelDetail.GENERATIVE,
         name="FlashVSR+ Turbo — Labs",
         description=(
             "Experimental one-step diffusion video upscaling that invents fine detail. Turbo "
@@ -2389,16 +2390,18 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="Ruchang Yao et al. · OpenImagingLab",
         source_url="https://github.com/OpenImagingLab/FlashVSR_Plus",
-        min_unified_memory_gb=16,
+        min_unified_memory_gb=0,
         min_vram_gb=12,
         # 45 frames + 4 repeated = 49 = 16*3 + 1: the stream yields exactly 45 frames.
         temporal_window=45,
         temporal_overlap=8,
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.SLOW,
+        unsupported_backends=("mps",),
     ),
     CatalogVideoModel(
         model_id="flashvsr_plus_base",
+        detail=ModelDetail.GENERATIVE,
         name="FlashVSR+ Base — Labs",
         description=(
             "Experimental one-step diffusion video upscaling that invents fine detail, with "
@@ -2416,12 +2419,13 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="Ruchang Yao et al. · OpenImagingLab",
         source_url="https://github.com/OpenImagingLab/FlashVSR_Plus",
-        min_unified_memory_gb=16,
+        min_unified_memory_gb=0,
         min_vram_gb=12,
         temporal_window=45,
         temporal_overlap=8,
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.SLOW,
+        unsupported_backends=("mps",),
     ),
 )
 VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}

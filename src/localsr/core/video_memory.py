@@ -164,10 +164,16 @@ def preview_video_bundle(
             "Redraw isn't available on this device. Use Per frame.",
         )
 
-    if is_mps and ("mps" in model.unsupported_backends or "fp8" in model.model_id.lower()):
+    if is_mps and "fp8" in model.model_id.lower():
         return blocked(
             "fp8_unsupported_on_mac",
             "FP8 needs an NVIDIA or AMD graphics card. Use SeedVR2-3B Q4.",
+        )
+
+    if is_mps and "mps" in model.unsupported_backends:
+        return blocked(
+            "unsupported_on_mac",
+            f"{model.name} needs an NVIDIA or AMD graphics card.",
         )
 
     if is_cuda and "cuda" in model.unsupported_backends:

@@ -3234,7 +3234,7 @@
       "availability": "available",
       "commercial_use_allowed": true,
       "description": "Experimental one-step diffusion video upscaling that invents fine detail. Turbo uses local attention in most layers, so large frames run faster than with Base. NVIDIA CUDA and AMD ROCm only. Tiles large frames, so jobs can take hours. Needs 12 GB GPU memory. SDR output only.",
-      "detail": "texture",
+      "detail": "generative",
       "engine_id": "localsr.video.flashvsr",
       "engine_kind": "flashvsr",
       "family": "flashvsr_plus_turbo",
@@ -3263,7 +3263,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
-      "min_unified_memory_gb": 16,
+      "min_unified_memory_gb": 0,
       "min_vram_gb": 12,
       "model_id": "flashvsr_plus_turbo",
       "name": "FlashVSR+ Turbo \u2014 Labs",
@@ -3277,7 +3277,9 @@
       "temporal_overlap": 8,
       "temporal_window": 45,
       "terms_acceptance_required": false,
-      "unsupported_backends": [],
+      "unsupported_backends": [
+        "mps"
+      ],
       "variant": ""
     },
     {
@@ -3288,7 +3290,7 @@
       "availability": "available",
       "commercial_use_allowed": true,
       "description": "Experimental one-step diffusion video upscaling that invents fine detail, with global attention in every layer. NVIDIA CUDA and AMD ROCm only. Tiles large frames, so jobs can take hours. Needs 12 GB GPU memory. SDR output only.",
-      "detail": "texture",
+      "detail": "generative",
       "engine_id": "localsr.video.flashvsr",
       "engine_kind": "flashvsr",
       "family": "flashvsr_plus_base",
@@ -3317,7 +3319,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
-      "min_unified_memory_gb": 16,
+      "min_unified_memory_gb": 0,
       "min_vram_gb": 12,
       "model_id": "flashvsr_plus_base",
       "name": "FlashVSR+ Base \u2014 Labs",
@@ -3331,7 +3333,9 @@
       "temporal_overlap": 8,
       "temporal_window": 45,
       "terms_acceptance_required": false,
-      "unsupported_backends": [],
+      "unsupported_backends": [
+        "mps"
+      ],
       "variant": ""
     },
     {
