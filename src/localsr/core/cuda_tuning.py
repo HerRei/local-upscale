@@ -280,7 +280,11 @@ ROCM_TUNING_TABLE: tuple[RocmTuningRule, ...] = (
         model="flashvsr_v11",
         setting="tcd_dtype",
         value="float16",
-        arches=("gfx1200",),
+        # No architecture by default: the RX 9060 (gfx1200) speed-up is measured, but the
+        # quality of BF16 DiT + FP16 TCDecoder on ROCm is not (lane 137 REPORT.md:131 asks for
+        # that real-weight PSNR run; the whole-FP16 run was 42.9 dB at 1080p). Add "gfx1200"
+        # here once that run passes. Until then LOCALSR_FLASHVSR_TCD_DTYPE=float16 opts in.
+        arches=(),
         min_free_vram_mib=0,
         switch=FLASHVSR_TCD_DTYPE_ENV,
         measured_gain="RX9060 2.13+rocm7.2 TCDecoder 2.35-2.41x (0.469->0.195 s/f 1080p), finite",
@@ -662,10 +666,11 @@ def select_rocm_flashvsr_tcd_dtype(
 ) -> torch.dtype | None:
     """Resolve ``LOCALSR_FLASHVSR_TCD_DTYPE`` for FlashVSR's Torch TCDecoder.
 
-    Accepts ``auto`` (default), ``same``, ``float16``, or ``bfloat16``. Under ``auto``,
-    AMD RDNA4 (``gfx1200``) selects ``torch.float16`` when DiT runs in ``torch.bfloat16``
-    (measured 2.35-2.41x faster TCDecoder on RX 9060 XT, finite; mixed BF16 DiT + FP16 TCD
-    verified at 48.1-60.1 dB). Returns ``None`` when TCDecoder should stay in ``dit_dtype``.
+    Accepts ``auto`` (default), ``same``, ``float16``, or ``bfloat16``. Under ``auto``, an
+    architecture listed in the ``tcd_dtype`` rule selects ``torch.float16`` when DiT runs in
+    ``torch.bfloat16``. The list is empty until the RX 9060 XT quality run passes (the 2.35-2.41x
+    TCDecoder speed-up is measured, its PSNR is not). Returns ``None`` when TCDecoder should stay
+    in ``dit_dtype``.
     """
     raw = os.environ.get(FLASHVSR_TCD_DTYPE_ENV, "auto").strip().lower()
     if raw == "same":
