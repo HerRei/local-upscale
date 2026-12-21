@@ -156,6 +156,10 @@ if sys.platform == "linux":
         "libquadmath0",
         "libibverbs1",
         "ibverbs-providers",
+        "libgstreamer1.0-0",
+        "libnl-3-200",
+        "libnl-route-3-200",
+        "librdmacm1",
     ):
         copyright_file = Path("/usr/share/doc") / package / "copyright"
         if copyright_file.is_file():
