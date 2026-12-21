@@ -327,7 +327,7 @@ def _libdeflate_zlib_compress(data: bytes, level: int) -> bytes:
 def zlib_compress(data: bytes, level: int = 6) -> bytes:
     """Standard zlib-wrapped deflate using libdeflate (when available for TIFF strips),
     falling back to Pillow's zlib-ng and then Python's stdlib zlib."""
-    if fast_export_enabled("LOCALSR_LIBDEFLATE") and _libdeflate() is not None:
+    if fast_export_enabled("LOCALSR_LIBDEFLATE") and libdeflate_available():
         # libdeflate level 1 matches zlib-ng level 2-3 file sizes at 1.58-2.14x higher speed
         # on 8-bit and 16-bit predictor=2 TIFF strips.
         ld_level = 1 if level <= 3 else min(12, max(1, int(level)))
@@ -850,6 +850,8 @@ class StripPrecompressor:
             self._next_strip_idx += 1
 
     def take_future(self, strip_index: int) -> Any | None:
+        if self.submitted_strips == 0:
+            return None
         return self._futures.pop(strip_index, None)
 
     def reset(self) -> None:

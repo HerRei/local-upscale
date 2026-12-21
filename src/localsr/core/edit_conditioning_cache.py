@@ -226,7 +226,7 @@ class EditConditioningCache:
             if max_bytes is not None
             else _int_env(EDIT_COND_CACHE_MAX_BYTES_ENV, DEFAULT_MAX_BYTES)
         )
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def _entry_path(self, key: str) -> Path:
         return self.directory / f"{key}.sdcond"
@@ -237,10 +237,7 @@ class EditConditioningCache:
             if not path.is_file():
                 return None
             if not validate_sdcond1_file(path):
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                self.invalidate(key)
                 return None
             try:
                 os.utime(path, None)
