@@ -4300,14 +4300,16 @@
           <div class="role" title={roleText}>{roleText}</div>
         </div>
         {@render exampleOf(subjectOfCatalog(selected, $t))}
-        <p class="model-description">{modelDescription(selected, $t)}</p>
-        {#if strict}
-          <p class="legacy-note">{strict.summary}</p>
-        {:else if leg}
-          <p class="legacy-note">
-            {$t('modelLibrary.legacy.note', { replacedBy: leg.replacedBy, reason: leg.reason })}
-          </p>
-        {/if}
+        <div class="detail-copy">
+          <p class="model-description">{modelDescription(selected, $t)}</p>
+          {#if strict}
+            <p class="legacy-note">{strict.summary}</p>
+          {:else if leg}
+            <p class="legacy-note">
+              {$t('modelLibrary.legacy.note', { replacedBy: leg.replacedBy, reason: leg.reason })}
+            </p>
+          {/if}
+        </div>
         {@const finderText = stepFinderText(selectedStep)}
         <dl class="facts">
           {#if !selectedStep && fitOf(selected) !== 'too_heavy'}
