@@ -51,27 +51,16 @@ describe('SectionBar', () => {
     expect(screen.getByText('Frame 0 of 125')).toBeTruthy();
   });
 
-  it('done: Showing with Original, Split and Result, Split pressed, and a view per press', async () => {
-    const user = userEvent.setup();
-    const { onView } = bar({ kind: 'done', stale: false, seconds: 40 }, { view: 'split' });
-    const group = screen.getByRole('group', { name: 'Showing' });
-    expect(
-      ['Original', 'Split', 'Result'].map((name) =>
-        screen.getByRole('button', { name }).getAttribute('aria-pressed'),
-      ),
-    ).toEqual(['false', 'true', 'false']);
-    expect(group).toBeTruthy();
+  it('done: omits the duplicated view switch (moved to the canvas pill) and keeps no Preview action', () => {
+    bar({ kind: 'done', stale: false, seconds: 40 });
+    expect(screen.queryByRole('group', { name: 'Showing' })).toBeNull();
     expect(screen.queryByText('Out of date')).toBeNull();
     expect(screen.queryByRole('button', { name: /^Preview/ })).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Result' }));
-    expect(onView).toHaveBeenCalledWith('enhanced');
-    await user.click(screen.getByRole('button', { name: 'Original' }));
-    expect(onView).toHaveBeenCalledWith('original');
   });
 
-  it('done and out of date: the chips stay without a Preview again action', () => {
+  it('done and out of date: shows Out of date without a Preview again action', () => {
     bar({ kind: 'done', stale: true, seconds: null });
-    expect(screen.getByRole('group', { name: 'Showing' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Showing' })).toBeNull();
     expect(screen.getByText('Out of date')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Preview again' })).toBeNull();
   });

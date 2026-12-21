@@ -3436,6 +3436,8 @@ function hostScript(scenario: Scenario): void {
           generation: ++compareGeneration,
           slots: compareSlots(args.picks),
         };
+        return compareGeneration;
+      case 'set_compare_menu_mode':
         return null;
       case 'request_preview_regions': {
         if (!snapshot.engine?.features?.includes('preview_regions')) return null;

@@ -6756,15 +6756,21 @@ pub fn list_all_media_results(state: State<'_, Arc<AppState>>) -> AppResult<Vec<
 }
 
 /// Replace the Compare tab's picks in slot order, using only host-owned files.
+/// Returns the new Compare generation so video preparation can wait for it.
 #[tauri::command]
 pub fn request_compare(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     picks: Vec<crate::compare::ComparePick>,
-) -> AppResult<()> {
-    request_compare_checked(&state, &picks)?;
+) -> AppResult<u64> {
+    let generation = request_compare_checked(&state, &picks)?;
     emit_state_changed(&app);
-    Ok(())
+    Ok(generation)
+}
+
+#[tauri::command]
+pub fn set_compare_menu_mode(app: AppHandle, active: bool) {
+    native_menu::set_compare_mode(&app, active);
 }
 
 /// Refuse a Compare original whose file is not a granted media input (one that became
@@ -6794,10 +6800,10 @@ fn authorize_compare_originals(
 pub(crate) fn request_compare_checked(
     state: &AppState,
     picks: &[crate::compare::ComparePick],
-) -> AppResult<()> {
+) -> AppResult<u64> {
     let _scheduler = lock(&state.scheduler)?;
     authorize_compare_originals(state, picks)?;
-    let (requests, stale) = {
+    let (requests, stale, generation) = {
         let database = lock(&state.database)?;
         let mut runtime = lock(&state.runtime)?;
         let mut stale: Vec<String> = runtime
@@ -6808,7 +6814,8 @@ pub(crate) fn request_compare_checked(
             .collect();
         stale.extend(crate::compare::compare_region_urls(&runtime.compare));
         let requests = crate::compare::plan(&database, &mut runtime.compare, picks)?;
-        (requests, stale)
+        let generation = runtime.compare.generation;
+        (requests, stale, generation)
     };
     if !stale.is_empty() {
         let database = lock(&state.database)?;
@@ -6843,7 +6850,7 @@ pub(crate) fn request_compare_checked(
             )?;
         }
     }
-    Ok(())
+    Ok(generation)
 }
 
 fn has_engine_feature(state: &AppState, name: &str) -> AppResult<bool> {

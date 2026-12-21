@@ -41,7 +41,10 @@
   export let showResult: (pick: ComparePick) => void;
   export let openCompare: () => void;
   export let compareActive: boolean;
+  export let pickNote = '';
   export let error = '';
+  let localPickNote = '';
+  $: displayedPickNote = pickNote || localPickNote;
   export let revealResult: ((path: string) => Promise<void>) | undefined = undefined;
   export let revealTrashFolder: ((path: string) => Promise<void>) | undefined = undefined;
   export let openResult: ((path: string) => Promise<void>) | undefined = undefined;
@@ -303,6 +306,21 @@
     }
   }
 
+  function attemptTogglePick(pick: ComparePick, unavailable: boolean): void {
+    if (unavailable) return;
+    const blocked = kindBlock(pick);
+    if (blocked) {
+      localPickNote = blocked;
+      return;
+    }
+    if (!slot(pick) && picks.length >= MAX_SLOTS) {
+      localPickNote = $t('outputs.maxSlotsTitle');
+      return;
+    }
+    localPickNote = '';
+    togglePick(pick);
+  }
+
   /** Space on a focused row picks it; Enter and a click show it; ⌘⌫ / Delete moves a result to Trash. */
   function rowKey(
     event: KeyboardEvent,
@@ -318,8 +336,7 @@
     }
     if (event.key !== ' ') return;
     event.preventDefault();
-    if (!unavailable && !kindBlock(pick) && (slot(pick) || picks.length < MAX_SLOTS))
-      togglePick(pick);
+    attemptTogglePick(pick, unavailable);
   }
 
   function rowControlKey(
@@ -479,7 +496,11 @@
               on:focus={() => (activeKey = key)}
               on:click={() => {
                 activeKey = key;
-                showResult(entry.pick);
+                if (compareActive) {
+                  attemptTogglePick(entry.pick, !n && entry.result?.available === false);
+                } else {
+                  showResult(entry.pick);
+                }
               }}
               on:keydown={(event) =>
                 rowKey(
@@ -595,6 +616,7 @@
               on:keydown={(event) => rowControlKey(event, group.media.id, entry.result)}
               on:click={() => {
                 activeKey = key;
+                localPickNote = '';
                 togglePick(entry.pick);
               }}
             >
@@ -648,10 +670,19 @@
       {/if}
     {/each}
   </div>
-  <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
-    {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}>
-        {$t('outputs.compareThese', { count: fmtInt(picks.length) })}
-      </button>{/if}<MoreMenu label={$t('outputs.moreMenu.aria')} items={outputMoreItems} />
+  {#if displayedPickNote}
+    <p class="compare-pick-note" role="status">{displayedPickNote}</p>
+  {/if}
+  <div
+    class="media-actions compare-bar"
+    class:comparing={picks.length >= 2 && !compareActive}
+    class:compare-active={compareActive}
+  >
+    {#if !compareActive}
+      {#if picks.length >= 2}<button class="button" on:click={openCompare}>
+          {$t('outputs.compareThese', { count: fmtInt(picks.length) })}
+        </button>{:else}<span class="compare-hint">{$t('outputs.tickTwoToCompare')}</span>{/if}
+    {/if}<MoreMenu label={$t('outputs.moreMenu.aria')} items={outputMoreItems} />
     {#if picks.length}<span>
         {$t('outputs.chosenOf', { count: fmtInt(picks.length) })} ·
         <button class="link-button" on:click={clearPicks}>{$t('outputs.unpickAll')}</button>
@@ -821,9 +852,9 @@
     opacity: 0.45;
     cursor: default;
   }
-  /* Keep Compare in column 1 when offered and the More icon button flush right in column 2,
-     matching MediaQueue's foot. The count line spans both columns under Compare, and shares
-     row 1 beside More when Compare is absent. */
+  /* Keep Compare (or its hint) in column 1 when offered and the More icon button flush right in
+     column 2, matching MediaQueue's foot. The count line spans both columns under Compare or its
+     hint, and shares row 1 beside More while Compare is open. */
   .compare-bar {
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -836,7 +867,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .compare-bar span {
+  .compare-bar .compare-hint {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+    min-width: 0;
+    color: var(--secondary);
+    font-size: var(--text-md);
+    overflow-wrap: anywhere;
+  }
+  .compare-bar span:not(.compare-hint) {
     grid-column: 1 / -1;
     min-width: 0;
     color: var(--secondary);
@@ -848,9 +888,16 @@
   .compare-bar:not(.comparing) :global(.more-menu) {
     grid-row: 1;
   }
-  .compare-bar:not(.comparing) span {
+  .compare-bar.compare-active span:not(.compare-hint) {
     grid-column: 1;
     grid-row: 1;
     overflow-wrap: anywhere;
+  }
+  .compare-pick-note {
+    margin: 0;
+    padding: var(--space-2) var(--space-6) 0;
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    line-height: 1.35;
   }
 </style>

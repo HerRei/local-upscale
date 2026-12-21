@@ -93,12 +93,14 @@
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
   import {
+    disambiguateCompareLabels,
     outputGroups,
     resultDetails,
     pickKey,
-    toggleSlot,
+    toggleSlotOutcome,
     swapSlots,
     type CompareItem,
+    type CompareViewState,
   } from './lib/compareOutputs';
   import { keptTilesText, unfinishedMark } from './lib/unfinished';
   import {
@@ -531,13 +533,25 @@
   $: if (mainTab !== lastMainTab) {
     if (mainTab === 'compare') {
       compareMediaHidden = windowWidth > 0 && windowWidth < 1100 && comparePicks.length >= 3;
+      compareLeftNote = '';
+      compareEnteredWithPair = comparePicks.length >= 2;
     } else {
       compareMediaHidden = false;
+      compareEnteredWithPair = false;
     }
+    if (api.isTauri()) void api.setCompareMenuMode?.(mainTab === 'compare').catch(() => {});
     lastMainTab = mainTab;
+  }
+  $: if (mainTab === 'compare' && comparePicks.length >= 2 && !compareEnteredWithPair) {
+    compareEnteredWithPair = true;
   }
   $: if (compactLayout && page !== 'preview' && photoFocus) photoFocus = false;
   let mediaQueue: MediaQueue | undefined;
+  let comparePane: ComparePane | undefined;
+  let compareViewState: CompareViewState | null = null;
+  let compareEnteredWithPair = false;
+  let compareLeftNote = '';
+  let compareLeftNoteTimer: ReturnType<typeof setTimeout> | undefined;
   let compareLayout: 'slider' | 'boxes' = 'slider';
   let comparePicks: ComparePick[] = [];
   let bulkHistories: MediaResults[] = [];
@@ -548,8 +562,12 @@
   let bulkLoadedKey = '';
   let bulkRequest = 0;
   let compareRequestError: unknown = '';
+  let comparePickNote = '';
   let comparePending = false;
   let compareRevision = 0;
+  let compareAckRevision = 0;
+  let compareReturnedGeneration = 0;
+  let lastCompareWorkerState = '';
   $: desiredBulkKey = JSON.stringify([
     snapshot.media.map((m) => m.id),
     snapshot.jobs.map((j) => [j.id, j.status]),
@@ -565,80 +583,103 @@
         }));
   $: compareGroups = outputGroups(snapshot.media, filteredBulkHistories);
   $: compareHardware = groupedHardware(hardwareChoices(snapshot.capabilities));
-  $: compareItems = comparePicks.map((pick, index): CompareItem => {
-    const group = compareGroups.find((entry) => entry.media.id === pick.media_id);
-    const media = snapshot.media.find((entry) => entry.id === pick.media_id);
-    const result =
-      pick.kind === 'output'
-        ? group?.outputs.find((entry) => pickKey(entry.pick) === pickKey(pick))?.result
-        : undefined;
-    const candidate = snapshot.runtime.compare?.slots[index];
-    const slot = candidate && pickKey(candidate.pick) === pickKey(pick) ? candidate : undefined;
-    return {
-      key: pickKey(pick),
-      media_kind: media?.kind,
-      fps: result?.output_fps || media?.fps || 30,
-      has_audio: media?.has_audio,
-      framing_rounding: framingRounding(result),
-      pick,
-      media_name: media?.name ?? $t('app.compare.imageFallback'),
-      label:
-        pick.kind === 'original'
-          ? $t('modelExample.original')
-          : result?.model_label || $t('app.compare.earlierResult'),
-      meta: result
-        ? [
-            result.partial ? $t('unfinished.label') : '',
-            result.ui?.quality,
-            result.scale ? `${result.scale}×` : '',
-            result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : `${media?.width ?? 0} × ${media?.height ?? 0}`,
-      details: result
-        ? resultDetails(result, slot?.width, slot?.height, compareHardware)
-        : media?.width && media?.height
-          ? [$t('app.compare.sizeDetail', { width: media.width, height: media.height })]
-          : [],
-      unfinished: unfinishedMark(result, {
-        duration: media?.duration_seconds,
-        fps: media?.fps,
-        decoded: slot,
-        source: media,
-      }),
-      width: slot?.width || media?.width || 1,
-      height: slot?.height || media?.height || 1,
-      preview_data_url: slot?.preview_data_url ?? '',
-      preview_width: slot?.preview_width ?? 0,
-      preview_height: slot?.preview_height ?? 0,
-      region: slot?.region,
-      status: slot?.status ?? 'loading',
-      error: slot?.error ?? '',
-    };
-  });
-  let mainTabs: HTMLElement | undefined;
+  $: compareItems = disambiguateCompareLabels(
+    comparePicks.map((pick): CompareItem => {
+      const group = compareGroups.find((entry) => entry.media.id === pick.media_id);
+      const media = snapshot.media.find((entry) => entry.id === pick.media_id);
+      const key = pickKey(pick);
+      const result =
+        pick.kind === 'output'
+          ? (group?.outputs.find((entry) => pickKey(entry.pick) === key)?.result ??
+            bulkHistories
+              .find((history) => history.media_id === pick.media_id)
+              ?.results.find((row) => row.job_id === pick.job_id))
+          : undefined;
+      const slot = snapshot.runtime.compare?.slots.find(
+        (candidate) => pickKey(candidate.pick) === key,
+      );
+      return {
+        key,
+        media_kind: media?.kind,
+        fps: result?.output_fps || media?.fps || 30,
+        has_audio: media?.has_audio,
+        framing_rounding: framingRounding(result),
+        pick,
+        media_name: media?.name ?? $t('app.compare.imageFallback'),
+        label:
+          pick.kind === 'original'
+            ? $t('modelExample.original')
+            : result?.model_label || $t('app.compare.earlierResult'),
+        meta: result
+          ? [
+              result.partial ? $t('unfinished.label') : '',
+              result.ui?.quality,
+              result.scale ? `${result.scale}×` : '',
+              result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : `${media?.width ?? 0} × ${media?.height ?? 0}`,
+        details: result
+          ? resultDetails(result, slot?.width, slot?.height, compareHardware)
+          : media?.width && media?.height
+            ? [$t('app.compare.sizeDetail', { width: media.width, height: media.height })]
+            : [],
+        unfinished: unfinishedMark(result, {
+          duration: media?.duration_seconds,
+          fps: media?.fps,
+          decoded: slot,
+          source: media,
+        }),
+        width: slot?.width || media?.width || 1,
+        height: slot?.height || media?.height || 1,
+        preview_data_url: slot?.preview_data_url ?? '',
+        preview_width: slot?.preview_width ?? 0,
+        preview_height: slot?.preview_height ?? 0,
+        region: slot?.region,
+        status: slot?.status ?? 'loading',
+        error: slot?.error ?? '',
+      };
+    }),
+  );
   // The update notice docks over the bottom of the stage; what sits there moves up by this.
 
-  async function switchMainTab(next: 'preview' | 'compare', focusTab = false): Promise<void> {
-    if (next === 'compare' && comparePicks.length < 2) return;
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const shouldRestoreFocus = focusTab || Boolean(active && mainTabs?.contains(active));
-    mainTab = next;
-    if (shouldRestoreFocus) {
-      await tick();
-      mainTabs
-        ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-        [next === 'preview' ? 0 : 1]?.focus();
+  function showCompareLeftNote(text: string): void {
+    compareLeftNote = text;
+    if (compareLeftNoteTimer) clearTimeout(compareLeftNoteTimer);
+    compareLeftNoteTimer = setTimeout(() => {
+      compareLeftNote = '';
+      compareLeftNoteTimer = undefined;
+    }, 5000);
+  }
+
+  function enterCompare(selectFirstPick = true): void {
+    compareLeftNote = '';
+    compareEnteredWithPair = comparePicks.length >= 2;
+    mainTab = 'compare';
+    page = 'preview';
+    if (selectFirstPick && comparePicks.length > 0) {
+      const first = comparePicks[0].media_id;
+      if (selectedMedia?.id !== first) void selectQueueMedia(first, false);
     }
   }
 
-  async function mainTabKey(event: KeyboardEvent): Promise<void> {
-    const next = tabFromKey(event.key, mainTab === 'preview' ? 0 : 1, 2);
-    if (next === null) return;
-    if (next === 1 && comparePicks.length < 2) return;
-    event.preventDefault();
-    await switchMainTab(next === 0 ? 'preview' : 'compare', true);
+  async function leaveCompare(restoreFocus = false, note = ''): Promise<void> {
+    if (mainTab !== 'compare') return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadCompareFocus = Boolean(active?.closest?.('.compare-pane'));
+    mainTab = 'preview';
+    if (note) showCompareLeftNote(note);
+    if (restoreFocus || hadCompareFocus) {
+      await tick();
+      const current = document.activeElement;
+      if (!current || current === document.body) {
+        (
+          document.querySelector<HTMLElement>('.preview-pane button:not(:disabled)') ??
+          document.querySelector<HTMLElement>('.preview-pane .canvas-well')
+        )?.focus();
+      }
+    }
   }
 
   function exitPhotoFocus(): void {
@@ -724,14 +765,15 @@
         page = 'preview';
         await tick();
       }
-      const previewTab = mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)');
-      if (previewTab) {
-        previewTab.focus();
-        return true;
-      }
-      const fallback = document.querySelector<HTMLElement>('.main-area button:not(:disabled)');
-      if (fallback) {
-        fallback.focus();
+      const target =
+        mainTab === 'compare'
+          ? (document.querySelector<HTMLElement>('.compare-pane button.done:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.compare-pane button:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.compare-pane .compare-well'))
+          : (document.querySelector<HTMLElement>('.preview-pane button:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.main-area button:not(:disabled)'));
+      if (target) {
+        target.focus();
         return true;
       }
       return false;
@@ -839,12 +881,13 @@
     setComparePicks(
       comparePicks.filter((pick) => snapshot.media.some((media) => media.id === pick.media_id)),
     );
-  // A pick whose result has left the list has nothing to show either.
+  // A pick whose result has left the list has nothing to show either; keep a result while it is saving.
   $: if (
     bulkHistories.length &&
     comparePicks.some(
       (pick) =>
         pick.kind === 'output' &&
+        !savingJobIdSet.has(pick.job_id) &&
         bulkHistories.some((history) => history.media_id === pick.media_id) &&
         !compareGroups.some((group) =>
           group.outputs.some((output) => pickKey(output.pick) === pickKey(pick)),
@@ -855,44 +898,56 @@
       comparePicks.filter(
         (pick) =>
           pick.kind === 'original' ||
+          savingJobIdSet.has(pick.job_id) ||
           compareGroups.some((group) =>
             group.outputs.some((output) => pickKey(output.pick) === pickKey(pick)),
           ),
       ),
     );
-  // Compare is open only while there is something to compare; keep focus on Preview when Compare closes.
-  $: if (mainTab === 'compare' && comparePicks.length < 2) {
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const hadCompareFocus = Boolean(
-      active && (mainTabs?.contains(active) || active.closest?.('.compare-pane')),
-    );
-    mainTab = 'preview';
-    if (hadCompareFocus) {
-      void tick().then(() => {
-        const current = document.activeElement;
-        if (!current || current === document.body) {
-          mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
-        }
-      });
+  // When an active Compare session drops below two picks, leave Compare with a short note.
+  $: if (mainTab === 'compare' && compareEnteredWithPair && comparePicks.length < 2) {
+    void leaveCompare(false, $t('compare.leftFewerThanTwo'));
+  }
+  function toggleComparePick(pick: ComparePick): void {
+    const outcome = toggleSlotOutcome(comparePicks, pick, snapshot.media, $t);
+    if (outcome.reason) {
+      comparePickNote = outcome.reason;
+      return;
     }
+    comparePickNote = '';
+    setComparePicks(outcome.picks);
   }
   function setComparePicks(picks: ComparePick[]): void {
+    comparePickNote = '';
     if (picks.length >= 3 && comparePicks.length < 3) compareLayout = 'boxes';
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const compareTabFocused = Boolean(
-      picks.length < 2 &&
-      active &&
-      mainTabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1] === active,
-    );
     comparePicks = picks;
     compareRevision++;
     void sendComparePicks();
-    if (compareTabFocused) {
-      void tick().then(() => {
-        mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
-      });
-    }
   }
+  function retryComparePicks(): void {
+    compareRequestError = '';
+    compareRevision++;
+    void sendComparePicks();
+  }
+  $: {
+    const workerNow = snapshot.runtime.worker;
+    if (
+      workerNow === 'ready' &&
+      lastCompareWorkerState !== '' &&
+      lastCompareWorkerState !== 'ready' &&
+      comparePicks.length > 0 &&
+      (Boolean(compareRequestError) ||
+        (snapshot.runtime.compare?.slots ?? []).some((slot) => slot.status === 'error'))
+    ) {
+      retryComparePicks();
+    }
+    lastCompareWorkerState = workerNow;
+  }
+  $: compareGenerationPending = compareRevision !== compareAckRevision;
+  $: effectiveCompareGeneration = Math.max(
+    snapshot.runtime.compare?.generation ?? 0,
+    compareReturnedGeneration,
+  );
   async function sendComparePicks(): Promise<void> {
     if (comparePending || !api.isTauri()) return;
     comparePending = true;
@@ -900,11 +955,18 @@
     do {
       sent = compareRevision;
       try {
-        await api.requestCompare(comparePicks);
-        if (sent === compareRevision) compareRequestError = '';
+        const nextGeneration = await api.requestCompare(comparePicks);
+        if (typeof nextGeneration === 'number' && nextGeneration > compareReturnedGeneration) {
+          compareReturnedGeneration = nextGeneration;
+        }
+        if (sent === compareRevision) {
+          compareRequestError = '';
+          compareAckRevision = sent;
+        }
       } catch (error) {
         if (sent === compareRevision) {
           compareRequestError = error || $t('errors.plain.unknownFailure');
+          compareAckRevision = sent;
         }
       }
     } while (sent !== compareRevision);
@@ -6873,7 +6935,6 @@
     await refresh();
     if (selecting?.id === id) selecting = undefined;
     ensureTaskMatchesSelection();
-    if (restoreLive) mainTab = 'preview';
     page = 'preview';
   }
 
@@ -7073,7 +7134,6 @@
     }
     if (filePaths.length || addedFromFolders) {
       if (!duringRun && !runBusy) {
-        mainTab = 'preview';
         page = 'preview';
       }
       await refresh();
@@ -7099,7 +7159,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7172,7 +7231,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7230,7 +7288,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7252,7 +7309,6 @@
       reportError($t('app.error.openSequence'), error);
       return;
     }
-    mainTab = 'preview';
     page = 'preview';
     await refresh();
     ensureTaskMatchesSelection();
@@ -7844,13 +7900,13 @@
     Boolean(snapshot.runtime.active_job_id) ||
     startingJob ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
-  // A job that starts or waits, a task without the preview, painting and the Compare tab end
-  // it. It does not come back when the job is done.
+  // A job that starts or waits, removing the owner, a task without the preview, or painting ends
+  // it. Opening Compare keeps the square state so returning to Preview restores it.
   $: if (
     patchOwnerId &&
     (patchJobBusy ||
       !snapshot.media.some((media) => media.id === patchOwnerId) ||
-      (patchOn && (!patchAvailable || paintingRepair || mainTab === 'compare')))
+      (patchOn && (!patchAvailable || paintingRepair)))
   ) {
     closePatch();
   }
@@ -7860,7 +7916,7 @@
   // that opened the preview, even when the viewer shows another file.
   let sectionOwnerId = '';
   $: sectionOwnerSelected = Boolean(sectionOwnerId && sectionOwnerId === selectedMedia?.id);
-  $: sectionOn = sectionOwnerSelected && sectionOffered && !otherJobBusy && mainTab !== 'compare';
+  $: sectionOn = sectionOwnerSelected && sectionOffered && !otherJobBusy;
   let sectionRanges: Record<string, SectionRange> = {};
   let sectionRun: SectionRun | null = null;
   /** The clip on show: made by `jobId` from the settings and range of `key`, starting `offset` seconds into the video. */
@@ -8010,7 +8066,7 @@
     sectionOwnerId &&
     (!snapshot.media.some((media) => media.id === sectionOwnerId) ||
       otherJobBusy ||
-      (sectionOwnerSelected && mediaMatchesTask && (!sectionOffered || mainTab === 'compare')) ||
+      (sectionOwnerSelected && mediaMatchesTask && !sectionOffered) ||
       (!sectionOwnerSelected && !sectionRun))
   ) {
     closeSection();
@@ -8203,7 +8259,7 @@
       patchBInstalledSeen = false;
       if (slotRemoved) patchCompareEnded = $t('app.patch.compareEnded');
     }
-  } else {
+  } else if (!patchBPick) {
     patchBInstalledSeen = false;
   }
   $: if (
@@ -9246,7 +9302,6 @@
         unpinResults(ids);
         // An add during a run never moves the view or the selected file (EQ-2).
         if (!adding) {
-          mainTab = 'preview';
           page = 'preview';
         }
         rememberQueued(ids, key);
@@ -9404,7 +9459,6 @@
       }
       unpinResults(ids);
       if (!adding) {
-        mainTab = 'preview';
         page = 'preview';
       }
       rememberQueued(ids, key);
@@ -10024,25 +10078,30 @@
           applyPreset('best');
           break;
         case 'view.fit':
-          previewPane?.fitView();
+          if (mainTab === 'compare') comparePane?.fitView();
+          else previewPane?.fitView();
           break;
         case 'view.actual':
-          previewPane?.actualSize();
+          if (mainTab === 'compare') comparePane?.actualSize();
+          else previewPane?.actualSize();
+          break;
+        case 'view.compare':
+          enterCompare();
           break;
         case 'view.compare-original':
-          previewPane?.setComparisonView('original');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('original');
           break;
         case 'view.compare-split':
-          previewPane?.setComparisonView('split');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('split');
           break;
         case 'view.compare-enhanced':
-          previewPane?.setComparisonView('enhanced');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('enhanced');
           break;
         case 'view.previous-result':
-          stepResult('older');
+          if (mainTab !== 'compare') stepResult('older');
           break;
         case 'view.next-result':
-          stepResult('newer');
+          if (mainTab !== 'compare') stepResult('newer');
           break;
         case 'view.refresh-hardware':
           await api.refreshCapabilities();
@@ -10459,7 +10518,6 @@
     }
     await refresh();
     ensureTaskMatchesSelection();
-    mainTab = 'preview';
     await mediaQueue?.showInput(id);
   }
 
@@ -10634,7 +10692,6 @@
         ...pairChoices,
         [mediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
       };
-      if (selectedMedia?.id === mediaId) mainTab = 'preview';
     }
   }
 
@@ -10843,7 +10900,6 @@
               ...pairChoices,
               [shownMediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
             };
-            mainTab = 'preview';
           }
           const line = trashMoveAllStatus(summary.moved, summary.stayed, trashWord);
           if (line) showTrashNote(line);
@@ -11544,7 +11600,7 @@
         !snapshot.runtime.active_job_id}
       {requestThumbnail}
       picks={comparePicks}
-      togglePick={(pick) => setComparePicks(toggleSlot(comparePicks, pick, snapshot.media))}
+      togglePick={toggleComparePick}
       clearPicks={() => setComparePicks([])}
       clearOutputs={askClearOutputs}
       trashResult={(mediaId, result) => askTrashSingleResult(mediaId, result, 'outputs')}
@@ -11561,14 +11617,10 @@
       {showResult}
       openCompare={() => {
         if (comparePicks.length < 2) return;
-        mainTab = 'compare';
-        page = 'preview';
-        // The panel, the header and Start describe the selected file, so it must be the
-        // one being compared.
-        const first = comparePicks[0].media_id;
-        if (selectedMedia?.id !== first) void selectQueueMedia(first, false);
+        enterCompare();
       }}
       compareActive={mainTab === 'compare'}
+      {comparePickNote}
       historyError={bulkHistoryError}
       openerError={resultOpenerError}
       items={snapshot.media}
@@ -11587,7 +11639,13 @@
       {scopeHint}
       {benchmarkRunning}
       {inflightMediaIds}
-      {selectQueueMedia}
+      selectQueueMedia={(id) => {
+        if (mainTab === 'compare') {
+          toggleComparePick({ kind: 'original', media_id: id });
+          return Promise.resolve();
+        }
+        return selectQueueMedia(id);
+      }}
       {addFiles}
       {addFolder}
       locked={settingsLocked}
@@ -11606,45 +11664,17 @@
       aria-label={$t('shell.viewer.paneAria')}
       class:compact-hidden={page !== 'preview'}
     >
-      {#snippet paneTabs()}
-        <div
-          bind:this={mainTabs}
-          class="view-switch pane-tabs"
-          role="tablist"
-          tabindex="-1"
-          aria-label={$t('shell.mainTabs.aria')}
-          on:keydown={mainTabKey}
-        >
-          <button
-            role="tab"
-            aria-selected={mainTab === 'preview'}
-            tabindex={mainTab === 'preview' ? 0 : -1}
-            class:active={mainTab === 'preview'}
-            on:click={() => void switchMainTab('preview')}
-          >
-            {$t('shell.mainTabs.preview')}
-          </button>
-          <button
-            role="tab"
-            aria-selected={mainTab === 'compare'}
-            tabindex={mainTab === 'compare' ? 0 : -1}
-            class:active={mainTab === 'compare'}
-            disabled={comparePicks.length < 2}
-            title={comparePicks.length < 2 ? $t('shell.mainTabs.compareDisabledTitle') : undefined}
-            on:click={() => void switchMainTab('compare')}
-          >
-            {$t('shell.mainTabs.compare')}
-          </button>
-        </div>
-      {/snippet}
       {#if mainTab === 'compare'}
         {#if compareRequestError}<div class="compare-request-error">
-            <InlineMessage raw={compareRequestError} />
+            <InlineMessage raw={compareRequestError} onTryAgain={retryComparePicks} />
           </div>{/if}
         <ComparePane
+          bind:this={comparePane}
           items={compareItems}
           engineBusy={videoEngineBusy}
-          generation={snapshot.runtime.compare?.generation ?? 0}
+          generation={effectiveCompareGeneration}
+          generationPending={compareGenerationPending}
+          onRetry={retryComparePicks}
           requestRegions={(generation, regions) =>
             api.isTauri() ? api.requestCompareRegions(generation, regions) : Promise.resolve()}
           clearRegions={() => (api.isTauri() ? api.clearCompareRegions() : Promise.resolve())}
@@ -11653,7 +11683,9 @@
           swapItems={(first, second) => setComparePicks(swapSlots(comparePicks, first, second))}
           removeItem={(key) =>
             setComparePicks(comparePicks.filter((pick) => pickKey(pick) !== key))}
-          close={() => void switchMainTab('preview', true)}
+          close={() => void leaveCompare(true)}
+          savedState={compareViewState}
+          onSaveState={(next) => (compareViewState = next)}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
@@ -11675,11 +11707,11 @@
             mediaQueue?.showOutputs();
             if (compactLayout) page = 'media';
           }}
-          asTab
-        >
-          <svelte:fragment slot="tabs">{@render paneTabs()}</svelte:fragment>
-        </ComparePane>
+        />
       {:else}
+        {#if compareLeftNote}
+          <p class="viewer-note compare-left-note" role="status">{compareLeftNote}</p>
+        {/if}
         <PreviewPane
           bind:this={previewPane}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
@@ -11866,7 +11898,6 @@
           hideSectionToggle={!compactLayout}
           {photoFocus}
           onExitPhotoFocus={exitPhotoFocus}
-          tabs={paneTabs}
         />
       {/if}
     </div>
