@@ -7,7 +7,6 @@
   import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
   import HelpTip from './HelpTip.svelte';
-  import ImproveEstimate from './ImproveEstimate.svelte';
   import InlineMessage from './InlineMessage.svelte';
   import ModelCredit from './ModelCredit.svelte';
   import ModelPicker from './ModelPicker.svelte';
@@ -71,7 +70,7 @@
   } from './lib/enhancePanel';
   import { timeText } from './lib/timeText';
   import { modelDisplayName } from './lib/modelNames';
-  import { measurement, measurementOutcome, partialMeasurement } from './lib/improveEstimate';
+  import { measurementOutcome, partialMeasurement } from './lib/improveEstimate';
   import {
     bitDepthState,
     colourOutputValue,
@@ -824,25 +823,23 @@
       fast: formatNumber(editAddon?.default_steps ?? 4, { useGrouping: false }),
       default: formatNumber(editModel?.default_steps ?? 40, { useGrouping: false }),
     }),
-    editingDevice?.id === 'mps'
-      ? $t('enhance.panel.edit.lightningTipMac')
-      : editingDevice && !editingDevice.is_integrated
-        ? $t('enhance.panel.edit.lightningTipGpu')
-        : '',
-    $t('enhance.panel.edit.lightningTipCaveat'),
     addonDownload ? $t('enhance.panel.edit.lightningTipDownload', { size: addonDownload }) : '',
   ]
     .filter(Boolean)
     .join(' ');
+  $: costBenchmarkRunning =
+    snapshot.runtime.active_job_id.startsWith('benchmark-') ||
+    startAnswer?.improve?.blocked === 'benchmark_running';
   $: costTime = timeText(
     startAnswer,
     {
-      form: 'line',
+      form: 'foot',
       count: costCount,
       kind:
         settings.task === 'edit' ? $t('estimate.time.kindEdits') : $t('estimate.time.kindPhotos'),
       deviceName: activeDevice?.name,
       modelName: (id) => modelDisplayName(snapshot, id, true, $t),
+      benchmarkRunning: costBenchmarkRunning,
     },
     $t,
   );
@@ -854,26 +851,7 @@
           $t,
         ) || costTime.title
       : costTime.title;
-  $: ownsProbe = Boolean(
-    estimateScope &&
-    $measurement?.scope === JSON.stringify(estimateScope) &&
-    ($measurement.pending ||
-      (snapshot.runtime.speed_probe?.state === 'running' &&
-        snapshot.runtime.speed_probe.scope_key === $measurement.id)),
-  );
   let footCost: HTMLDivElement | undefined;
-  let reservedCostHeight = 0;
-  let previousCostScope = '';
-  let previouslyOwnedProbe = false;
-  $: costScopeKey = JSON.stringify(estimateScope);
-  $: if (costScopeKey !== previousCostScope) {
-    previousCostScope = costScopeKey;
-    reservedCostHeight = 0;
-  }
-  $: if (ownsProbe !== previouslyOwnedProbe) {
-    if (ownsProbe && footCost) reservedCostHeight = footCost.getBoundingClientRect().height;
-    previouslyOwnedProbe = ownsProbe;
-  }
   // The Time row keeps its place while the plan and then the estimate refresh for the same
   // files and task (GUI check 18 Dec, item 4): it says "…" instead of the old time, so an open
   // popover above it does not jump when the row would otherwise go and come back.
@@ -3679,7 +3657,7 @@
           placement="sheet"
           label={$t('recipes.field.output')}
           triggerClass="foot-line foot-output foot-trigger"
-          triggerTitle={outputLineTitle}
+          triggerTitle={outputLineTitle !== outputLineText ? outputLineTitle : undefined}
           let:close
         >
           <svelte:fragment slot="trigger">
@@ -3722,35 +3700,34 @@
         <div
           class="foot-line foot-cost"
           bind:this={footCost}
-          style:min-height={reservedCostHeight || costHoldHeight
-            ? `${Math.max(reservedCostHeight, costHoldHeight)}px`
-            : undefined}
-          class:has-improve={!costHolding &&
-            Boolean(
-              estimateScope && (engineFeatures.includes('speed_probe_v1') || startAnswer?.improve),
-            )}
+          style:min-height={costHoldHeight ? `${costHoldHeight}px` : undefined}
           aria-busy={costHolding ? 'true' : undefined}
         >
           <span class="foot-output-key">{$t('enhance.panel.foot.time')}</span>
           {#if costHolding}<span class="foot-cost-time">…</span>
-          {:else}{#if !ownsProbe}<span
-                class="foot-cost-time"
-                title={costTitle}
-                aria-describedby="start-estimate-description"
-              >
-                <span aria-hidden="true">
-                  {costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}
-                </span><span class="visually-hidden">{costTime.spoken}</span>
-              </span><span id="start-estimate-description" class="visually-hidden">
-                {costTitle}
-              </span>{/if}
-            {#if engineFeatures.includes('speed_probe_v1') || startAnswer?.improve}<ImproveEstimate
-                estimate={startAnswer}
-                scope={estimateScope}
-                progress={snapshot.runtime.speed_probe}
-                busy={runBusy}
-                modelName={(id) => modelDisplayName(snapshot, id, true)}
-              />{/if}{/if}
+          {:else}<span
+              class="foot-cost-time"
+              title={costTitle}
+              aria-describedby="start-estimate-description"
+            >
+              {#if costTime.action === 'benchmark'}<span class="foot-cost-value" aria-hidden="true">
+                  {costTime.text}
+                </span><span class="visually-hidden">{costTime.spoken}</span><button
+                  type="button"
+                  class="foot-cost-link"
+                  title={costTitle}
+                  aria-describedby="start-estimate-description"
+                  on:click={() => openSettings('benchmark')}
+                >
+                  {costTime.label}
+                </button>{:else}<span class="foot-cost-visual" aria-hidden="true">
+                  <span class="foot-cost-value">{costTime.text}</span>{#if costTime.label}
+                    {' '}<span class="foot-cost-word">{costTime.label}</span>
+                  {/if}
+                </span><span class="visually-hidden">{costTime.spoken}</span>{/if}
+            </span><span id="start-estimate-description" class="visually-hidden">
+              {costTitle}
+            </span>{/if}
         </div>
       {/if}
     </div>
@@ -3875,6 +3852,13 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-3);
+    /* Optical centre: the icon is lighter than the word, so the pair moves left by about half
+       the icon's share and the word reads as centred (owner, 20 Dec). */
+    padding-inline: calc(var(--space-4) + var(--space-1) / 2)
+      calc(
+        var(--space-4) + var(--space-1) / 2 +
+          (var(--space-5) + var(--space-1) / 2 + var(--space-3)) / 2
+      );
     border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
     background: color-mix(in srgb, var(--accent) 13%, var(--raised));
     color: var(--text);

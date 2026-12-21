@@ -113,3 +113,160 @@ it.each<{ phase: SectionPhase; label: string; action: 'start' | 'stop' | 'close'
 ])('offers $label for a section in phase $phase.kind', ({ phase, label, action }) => {
   expect(sectionActionFor(phase, translate)).toEqual({ label, action });
 });
+
+it('drives the foot preview button state machine and square menu item across all states', async () => {
+  const mod = (await import('./statusBar')) as Record<string, unknown>;
+  expect(typeof mod.footPreviewButtonFor).toBe('function');
+  expect(typeof mod.squareMenuItemFor).toBe('function');
+
+  const footPreviewButtonFor = mod.footPreviewButtonFor as (
+    view: Record<string, unknown>,
+    tr: typeof translate,
+  ) => {
+    label: string;
+    active: boolean;
+    ariaPressed: boolean | undefined;
+    disabled: boolean;
+    title: string;
+    action: string | null;
+    isMenu: boolean;
+  };
+  const squareMenuItemFor = mod.squareMenuItemFor as (
+    view: Record<string, unknown>,
+    tr: typeof translate,
+  ) => {
+    label: string;
+    disabled: boolean;
+    title: string | undefined;
+  };
+
+  const base = {
+    sectionOn: false,
+    sectionState: { kind: 'ready' as const, seconds: null },
+    preparing: false,
+    anyPreviewOn: false,
+    patchOn: false,
+    bothPreviewsOffered: false,
+    squareOffered: true,
+    patchNeedsDownload: false,
+    patchDownloadSize: '',
+    offline: false,
+    footPreviewDisabled: false,
+    footPreviewTitle: 'Drag or place one square on this photo to preview the final output (P)',
+  };
+
+  // Closed, installed
+  expect(footPreviewButtonFor(base, translate)).toMatchObject({
+    label: 'Preview',
+    active: false,
+    ariaPressed: false,
+    disabled: false,
+    action: 'toggle',
+  });
+
+  // Closed, download needed
+  expect(
+    footPreviewButtonFor(
+      { ...base, patchNeedsDownload: true, patchDownloadSize: '120 MB' },
+      translate,
+    ),
+  ).toMatchObject({
+    label: 'Download 120 MB, then preview',
+    active: false,
+    ariaPressed: undefined,
+    disabled: false,
+    action: 'download',
+  });
+
+  // Closed, download needed, unknown size
+  expect(
+    footPreviewButtonFor({ ...base, patchNeedsDownload: true, patchDownloadSize: '' }, translate),
+  ).toMatchObject({
+    label: 'Download, then preview',
+    active: false,
+    ariaPressed: undefined,
+    action: 'download',
+  });
+
+  // Square open and healthy
+  expect(
+    footPreviewButtonFor({ ...base, anyPreviewOn: true, patchOn: true }, translate),
+  ).toMatchObject({
+    label: 'Preview on',
+    active: true,
+    ariaPressed: true,
+    action: 'toggle',
+  });
+
+  // Square open but blocked on a missing model -> unpressed, no aria-pressed
+  expect(
+    footPreviewButtonFor(
+      {
+        ...base,
+        anyPreviewOn: true,
+        patchOn: true,
+        patchNeedsDownload: true,
+        patchDownloadSize: '45 MB',
+      },
+      translate,
+    ),
+  ).toMatchObject({
+    label: 'Download 45 MB, then preview',
+    active: false,
+    ariaPressed: undefined,
+    disabled: false,
+    action: 'download',
+  });
+
+  // Both previews offered: foot stays menu, square menu item carries download size
+  expect(
+    footPreviewButtonFor(
+      {
+        ...base,
+        bothPreviewsOffered: true,
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+      },
+      translate,
+    ),
+  ).toMatchObject({
+    label: 'Preview',
+    isMenu: true,
+    ariaPressed: undefined,
+    action: 'menu',
+  });
+  expect(
+    squareMenuItemFor(
+      {
+        squareDisabled: false,
+        squareDisabledReason: '',
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+        offline: false,
+      },
+      translate,
+    ),
+  ).toEqual({
+    label: 'Square on this frame · 120 MB download',
+    disabled: false,
+    title: undefined,
+  });
+
+  // Offline disables download-dependent square menu item with explanation
+  expect(
+    squareMenuItemFor(
+      {
+        squareDisabled: false,
+        squareDisabledReason: '',
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+        offline: true,
+      },
+      translate,
+    ),
+  ).toEqual({
+    label: 'Square on this frame · 120 MB download',
+    disabled: true,
+    title: 'Connect to the internet to download the required models.',
+  });
+});

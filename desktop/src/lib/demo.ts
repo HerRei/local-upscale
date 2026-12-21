@@ -254,6 +254,7 @@ export function demoSnapshot(scenario?: DemoScenario): AppSnapshot {
       auto_cache_cleanup: true,
       keep_awake: true,
       stopped_job_result: 'ask',
+      confirm_trash_output: true,
     },
     recipes: [],
     capabilities: {

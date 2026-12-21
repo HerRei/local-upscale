@@ -913,6 +913,9 @@ pub struct UiSettings {
         deserialize_with = "deserialize_stopped_job_result"
     )]
     pub stopped_job_result: String,
+    // Ask before moving a single output to the system Trash / Recycle Bin.
+    #[serde(default = "default_true")]
+    pub confirm_trash_output: bool,
     // Recipe and workflow ids in pin order; the Presets menu gives the first seven Cmd+3 to
     // Cmd+9. Always written, even empty: a file without the field is from before pins and
     // gets its first seven recipes pinned on load (`settings.rs`).
@@ -1266,6 +1269,7 @@ impl Default for UiSettings {
             auto_cache_cleanup: true,
             keep_awake: true,
             stopped_job_result: default_stopped_job_result(),
+            confirm_trash_output: true,
             recipe_pins: Vec::new(),
             recipe_recent: Vec::new(),
             preview_patch: default_preview_patch(),

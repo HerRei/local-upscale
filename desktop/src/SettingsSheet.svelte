@@ -8,7 +8,9 @@
   import ThemePicker from './ThemePicker.svelte';
   import {
     activeLocale,
+    isMachineTranslatedLocale,
     isPseudoLocaleEnabled,
+    localeOptionLabel,
     selectableLocales,
     setLocalePreference,
     t,
@@ -38,6 +40,7 @@
   import { plainError } from './lib/plainError';
   import { hardwareChoices, hardwarePreferencePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
+  import { trashName } from './lib/outputFormats';
   import { privacyCopy } from './lib/privacyCopy';
   import type {
     AppSnapshot,
@@ -125,11 +128,13 @@
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   const platform = detectPlatform();
   $: fileManager = fileManagerName(systemPlatform(), $t);
+  $: trashWord = trashName(systemPlatform(), $t);
   $: revealLabel = $t('settings.storage.dataFolder.revealAria', { fileManager });
   $: privacy = privacyCopy(isMac ? 'LocalSR' : 'Help', $t);
   $: labsBuildTitle = $t('common.labsBuildTitle');
   const pseudoAvailable = isPseudoLocaleEnabled();
   const languageOptions = selectableLocales({ includeIncomplete: pseudoAvailable });
+  $: activeLanguageMachineTranslated = isMachineTranslatedLocale($activeLocale);
   $: languageValue =
     $activeLocale === 'pseudo' && pseudoAvailable
       ? 'pseudo'
@@ -375,17 +380,24 @@
             <p class="setting-desc" id="settings-language-desc">
               {$t('settings.general.language.desc')}
             </p>
+            {#if activeLanguageMachineTranslated}
+              <p class="setting-desc" id="settings-language-machine-note">
+                {$t('settings.general.language.machineNote')}
+              </p>
+            {/if}
           </div>
           <div class="setting-control">
             <select
               id="settings-language"
-              aria-describedby="settings-language-desc"
+              aria-describedby={activeLanguageMachineTranslated
+                ? 'settings-language-desc settings-language-machine-note'
+                : 'settings-language-desc'}
               value={languageValue}
               on:change={onLanguageChange}
             >
               <option value="system">{$t('settings.general.language.system')}</option>
               {#each languageOptions as option (option.id)}
-                <option value={option.id}>{option.nativeName}</option>
+                <option value={option.id}>{localeOptionLabel(option)}</option>
               {/each}
               {#if pseudoAvailable}
                 <option value="pseudo">Pseudo [Þšëüðö]</option>
@@ -623,6 +635,27 @@
               <option value="discard">{$t('settings.general.stoppedJob.discard')}</option>
             </select>
           </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-confirm-trash-output">
+              {$t('settings.general.confirmTrashOutput.label', { trash: trashWord })}
+            </label>
+            <p class="setting-desc" id="settings-confirm-trash-output-desc">
+              {$t('settings.general.confirmTrashOutput.desc')}
+            </p>
+          </div>
+          <input
+            id="settings-confirm-trash-output"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            aria-describedby="settings-confirm-trash-output-desc"
+            checked={settings.confirm_trash_output ?? true}
+            on:change={(event) =>
+              setPreference('confirm_trash_output', event.currentTarget.checked)}
+          />
         </div>
 
         <div class="setting-row">

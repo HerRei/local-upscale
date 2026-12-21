@@ -481,44 +481,9 @@ export function splitFinishRows<T extends Pick<FinishRow, 'id'>>(
   return { shown: expanded ? [...rows] : rows.filter(isTicked), hiddenCount };
 }
 
-function tipSentence(step: FinishStep, tr: Translator): string {
-  switch (step) {
-    case 'faces':
-      return tr('enhance.finish.tip.faces');
-    case 'text':
-      return tr('enhance.finish.tip.text', { model: 'HAT' });
-    case 'dehalo':
-      return tr('enhance.finish.tip.dehalo');
-    case 'sharpen':
-      return tr('enhance.finish.tip.sharpen');
-    case 'grain':
-      return tr('enhance.finish.tip.grain');
-  }
-}
-
-/** The Finish `?`: one sentence for each row that is offered, so it never names a missing step. */
-export function finishTip(
-  media: 'image' | 'video',
-  offered: readonly FinishStep[],
-  textMask = false,
-  tr: Translator = translate,
-): string {
-  const lines = FINISH_STEPS.filter((step) => offered.includes(step)).map((step) =>
-    step === TEXT_STEP && textMask
-      ? `${tipSentence(step, tr)} ${tr('enhance.finish.tip.textMaskExtra')}`
-      : tipSentence(step, tr),
-  );
-  const extra =
-    media === 'video'
-      ? [
-          ...(offered.includes('grain') ? [tr('enhance.finish.tip.grainVideoExtra')] : []),
-          tr('enhance.finish.tip.hdrVideoExtra'),
-        ]
-      : [];
-  return [
-    media === 'video' ? tr('enhance.finish.tip.introVideo') : tr('enhance.finish.tip.introPhoto'),
-    ...lines,
-    ...extra,
-    tr('enhance.finish.tip.notSavedInRecipe'),
-  ].join(' ');
+/** The Finish `?`: one sentence about the section; every row explains itself in its own `?`. */
+export function finishTip(media: 'image' | 'video', tr: Translator = translate): string {
+  return media === 'video'
+    ? tr('enhance.finish.sectionTipVideo')
+    : tr('enhance.finish.sectionTipPhoto');
 }

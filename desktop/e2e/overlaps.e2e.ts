@@ -206,6 +206,56 @@ test('an open tip in the Clean up list does not cover the row below its ?', asyn
   expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(belowBox.y + 1);
 });
 
+test('moving straight down a column of ? triggers switches from A to B without entering A’s tip', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1380, height: 860 });
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  const later = page.getByRole('button', { name: 'Not now' });
+  if (await later.isVisible()) await later.click();
+
+  // Left "?" column in Enhance top rows: Task tip opens below, right beside Applies to's "?".
+  const panelRows = page.locator('.top-section .panel-row');
+  await expect(panelRows.nth(1)).toBeVisible();
+  const trigA = panelRows.nth(0).locator('.help-tip');
+  const trigB = panelRows.nth(1).locator('.help-tip');
+  const tipA = panelRows.nth(0).locator('.help-tip-text');
+  const tipB = panelRows.nth(1).locator('.help-tip-text');
+
+  await trigA.hover();
+  await expect(tipA).toBeVisible();
+  const boxA = (await trigA.boundingBox())!;
+  const boxB = (await trigB.boundingBox())!;
+  const tipABox = (await tipA.boundingBox())!;
+  expect(tipABox.x).toBeGreaterThanOrEqual(boxA.x + boxA.width);
+
+  await page.mouse.move(boxB.x + boxB.width / 2, boxB.y + boxB.height / 2, { steps: 10 });
+  await expect(tipB).toBeVisible();
+  await expect(tipA).toBeHidden();
+
+  // Right "?" column in Clean up rows: moving straight down from first fix "?" to second switches.
+  const fixRows = page.locator('.fix-list .fix-row');
+  await expect(fixRows.nth(1)).toBeVisible();
+  const fixTrigA = fixRows.nth(0).locator('.help-tip');
+  const fixTrigB = fixRows.nth(1).locator('.help-tip');
+  const fixTipA = fixRows.nth(0).locator('.help-tip-text');
+  const fixTipB = fixRows.nth(1).locator('.help-tip-text');
+
+  await fixTrigA.hover();
+  await expect(fixTipA).toBeVisible();
+  const fixBoxA = (await fixTrigA.boundingBox())!;
+  const fixBoxB = (await fixTrigB.boundingBox())!;
+  const fixTipABox = (await fixTipA.boundingBox())!;
+  expect(fixTipABox.x + fixTipABox.width).toBeLessThanOrEqual(fixBoxA.x);
+
+  await page.mouse.move(fixBoxB.x + fixBoxB.width / 2, fixBoxB.y + fixBoxB.height / 2, {
+    steps: 10,
+  });
+  await expect(fixTipB).toBeVisible();
+  await expect(fixTipA).toBeHidden();
+});
+
 test('no overlaps at 1024 × 700 and 1280 × 800 with the legible font', async ({ page }) => {
   for (const [width, height] of [
     [1024, 700],

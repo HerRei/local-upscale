@@ -37,7 +37,9 @@ from release_targets import (
     engine_id,
     expected_update_identity,
     feed_targets,
+    platform_key,
     protocol_version,
+    target_tier,
     update_files,
     version,
 )
@@ -506,15 +508,30 @@ def platform_entries(
     *,
     host: str,
     sign: Callable[[Path], None],
+    existing_platforms: set[str] | None = None,
+    skipped_optional: list[str] | None = None,
 ) -> tuple[dict[str, dict], list[Path]]:
-    """Check every Windows and Linux edition, then sign copies of exactly those bytes."""
+    """Check every Windows and Linux edition, then sign copies of exactly those bytes.
+
+    Tier A targets must be present (either in `downloads` or already in `existing_platforms`
+    for late B-tier publishing). Tier B (Labs) targets whose download directory is absent are
+    skipped and recorded in `skipped_optional`; present Tier B folders still face every gate.
+    """
     protocol = protocol_version()
-    checked = [
-        _check_target(downloads, target, release_version, commit)
-        # The .deb has no feed entry: apt installs its updates (release_targets.py).
-        for target in feed_targets()
-        if target["platform"] != "macos"
-    ]
+    checked = []
+    # The .deb has no feed entry: apt installs its updates (release_targets.py).
+    for target in feed_targets():
+        if target["platform"] == "macos":
+            continue
+        directory = downloads / target["id"]
+        if not directory.is_dir():
+            if target_tier(target) == "B":
+                if skipped_optional is not None:
+                    skipped_optional.append(target["id"])
+                continue
+            if existing_platforms is not None and platform_key(target) in existing_platforms:
+                continue
+        checked.append(_check_target(downloads, target, release_version, commit))
     entries: dict[str, dict] = {}
     signatures: list[Path] = []
 
@@ -646,6 +663,7 @@ def add_platforms(
     release_version: str | None = None,
     host: str | None = None,
     sign: Callable[[Path], None] = sign_artifact,
+    skipped_optional: list[str] | None = None,
 ) -> list[Path]:
     """Add the Windows and Linux entries to the Mac build's feed; returns the signatures."""
     release_version = release_version or version()
@@ -662,6 +680,8 @@ def add_platforms(
         commit,
         host=host or RELEASE_HOST.format(version=release_version),
         sign=sign,
+        existing_platforms=set(data["platforms"]),
+        skipped_optional=skipped_optional,
     )
     data["platforms"].update(entries)
     _write_feed(feed, data)
@@ -709,12 +729,16 @@ def main() -> None:
     if args.action == "platforms":
         if args.artifact is None or not args.artifact.is_dir() or not args.feed or not args.commit:
             parser.error("platforms requires the downloads folder, --feed and --commit")
-        signatures = add_platforms(args.artifact, args.feed, args.commit, host=args.host)
+        skipped: list[str] = []
+        signatures = add_platforms(
+            args.artifact, args.feed, args.commit, host=args.host, skipped_optional=skipped
+        )
         print(
             json.dumps(
                 {
                     "feed": str(args.feed),
                     "upload": [str(path) for path in signatures],
+                    "skipped_optional": skipped,
                 },
                 indent=2,
             )

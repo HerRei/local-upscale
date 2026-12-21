@@ -411,7 +411,11 @@ test.describe('screens @visual', () => {
     await page.mouse.move(0, 0);
     await shootStill(page, 'section-ready');
     await previewButton.click();
-    await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+    await expect(
+      page
+        .getByRole('radiogroup', { name: 'Comparison view' })
+        .getByRole('radio', { name: 'Split' }),
+    ).toBeEnabled();
     await expect(page.locator('.video-loading')).toHaveCount(0);
     // A still frame: pause the loop and look at the same moment of both videos.
     await page.getByRole('button', { name: 'Pause comparison' }).click();
@@ -981,6 +985,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: /^Advanced/ }).click();
     await page.locator('#edit-expert').click();
     await page.locator('#edit-expert-reset').scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
     await shoot(page, 'edit-expert-windows');
   });
 
@@ -1178,7 +1183,7 @@ test.describe('screens @visual', () => {
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText(
-      'about 28 min for 12 edits',
+      '28 min for 12 edits measured',
     );
     await page.mouse.move(0, 0);
     await shoot(page, 'edit-batch-ready');
@@ -1231,7 +1236,7 @@ test.describe('screens @visual', () => {
     );
     await page.mouse.move(0, 0);
     // Wait for the debounced estimate before capturing the footer.
-    await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
+    await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('2 min measured');
     await shoot(page, 'recipes-menu-edit');
   });
 
@@ -1326,6 +1331,7 @@ test.describe('screens @visual', () => {
   }) => {
     await openApp(page, {
       ...stepsScenario,
+      installed: ['localsr_quick_x4_v1', 'fbcnn_color', 'ddcolor_modelscope', 'span_photo_x4'],
       features: [...(ready.features ?? []), 'patch_preview'],
       finished: true,
       outputs: { 1: [{ id: 'job-steps', label: 'SPAN ×4', quality: 'Quick', seconds: 40 }] },
@@ -1462,7 +1468,11 @@ test.describe('screens @visual', () => {
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Preview square controls' })).toBeVisible();
     await expect(page.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Download 464 MB' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
+    await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+      'is not downloaded.',
+    );
+    await expect(page.locator('.foot-preview-btn')).toHaveText(/^Download .+, then preview$/);
     await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Use B' })).toHaveCount(0);
     await page.mouse.move(0, 0);

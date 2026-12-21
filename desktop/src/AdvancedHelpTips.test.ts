@@ -224,7 +224,7 @@ describe('the Seed tip', () => {
   it('ends with the sentence about batches', async () => {
     const root = await open(variants[0]);
     const tip = root.querySelector('#edit-seed')!.parentElement!.querySelector('[role=tooltip]');
-    expect(tip?.textContent ?? '').toMatch(/ A batch uses this seed for every photo\.$/);
+    expect(tip?.textContent ?? '').toMatch(/; a batch uses it for every photo\.$/);
   });
 });
 

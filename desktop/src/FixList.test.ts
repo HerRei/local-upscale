@@ -134,12 +134,12 @@ describe('FixList', () => {
       expect(button.textContent?.trim()).toBe('SCUNet Color');
     });
 
-    it('the Fix tip says a row lets you change its model or strength', async () => {
+    it('the Fix tip says a click on a ticked row adjusts it', async () => {
       const user = userEvent.setup();
       render(FixList, props('image', {}, ['fix_strength']));
       await user.click(screen.getByRole('button', { name: 'About Fix' }));
       const tip = screen.getByRole('tooltip').textContent ?? '';
-      expect(tip).toContain('Click a ticked row to change its model, strength, or painted area');
+      expect(tip).toContain('click a ticked row to adjust it.');
       expect(tip).not.toContain('remembers');
     });
   });

@@ -500,6 +500,9 @@ function hostScript(scenario: Scenario): void {
   if (scenario.platform) {
     Object.defineProperty(navigator, 'platform', { get: () => scenario.platform });
   }
+  // Fake-host downloads do not use the network; isolated CI containers without a non-loopback
+  // interface report navigator.onLine === false, which would disable download-then-preview actions.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
 
   // A fixed picture per hue; shapes only, so every browser draws the same thing.
   // Another pixel size shows the same picture filling its frame, as an edit of the
@@ -1145,8 +1148,12 @@ function hostScript(scenario: Scenario): void {
     probe.state = 'stopped';
     if (probe.items[probe.done]) probe.items[probe.done].state = 'stopped';
     snapshot.runtime.active_job_id = '';
-    if (probe.done > 0 && scenario.speedProbe?.measured)
+    if (probe.done > 0 && scenario.speedProbe?.measured) {
       scenario.startEstimate = scenario.speedProbe.measured;
+      if (scenario.suggestions && scenario.suggestions.estimate !== undefined)
+        scenario.suggestions.estimate = scenario.speedProbe.measured;
+    }
+    refreshAutopilot();
     snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
     emit('state-changed', null);
   }
@@ -1165,6 +1172,12 @@ function hostScript(scenario: Scenario): void {
       if (probe.done === probe.total) {
         probe.state = 'done';
         scenario.startEstimate = scenario.speedProbe?.measured;
+        if (
+          scenario.suggestions &&
+          scenario.suggestions.estimate !== undefined &&
+          scenario.speedProbe?.measured
+        )
+          scenario.suggestions.estimate = scenario.speedProbe.measured;
         if (scenario.modelTimes)
           scenario.modelTimes = scenario.modelTimes.map((row) =>
             probe.items.some((entry: Json) => entry.model_id === row.model_id)
@@ -1178,6 +1191,7 @@ function hostScript(scenario: Scenario): void {
     }
     if (probe.state !== 'running') {
       snapshot.runtime.active_job_id = '';
+      refreshAutopilot();
       snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
     }
     emit('state-changed', null);
@@ -3359,6 +3373,8 @@ function hostScript(scenario: Scenario): void {
           generation: ++compareGeneration,
           slots: compareSlots(args.picks),
         };
+        return compareGeneration;
+      case 'set_compare_menu_mode':
         return null;
       case 'request_preview_regions': {
         if (!snapshot.engine?.features?.includes('preview_regions')) return null;
@@ -3523,6 +3539,10 @@ function hostScript(scenario: Scenario): void {
                 ...step,
                 state:
                   scenario.patch?.missing === index ||
+                  (scenario.concurrentDownloads &&
+                    snapshot.catalog.models.some(
+                      (model: Json) => model.model_id === step.model_id && !model.installed,
+                    )) ||
                   (step.kind === 'remove' &&
                     hasPatchRemove &&
                     step.model_id === 'migan' &&

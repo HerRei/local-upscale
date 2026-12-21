@@ -183,11 +183,17 @@ export function sameRange(a: SectionRange | null, b: SectionRange | null): boole
 /** What the bar of the section preview says between the range and the help. */
 export type SectionPhase =
   /** Nothing run yet: `seconds` is the estimate for this part, or null. */
-  | { kind: 'ready'; seconds: number | null; download?: string }
+  | { kind: 'ready'; seconds: number | null; download?: string; downloadNeeded?: boolean }
   | { kind: 'running'; frame: number; frames: number; seconds: number | null }
   /** A clip is on show; `stale` when the plan or the range changed after it was made. */
-  | { kind: 'done'; stale: boolean; seconds: number | null }
-  | { kind: 'failed'; error: string }
+  | {
+      kind: 'done';
+      stale: boolean;
+      seconds: number | null;
+      download?: string;
+      downloadNeeded?: boolean;
+    }
+  | { kind: 'failed'; error: string; download?: string; downloadNeeded?: boolean }
   /** The panel's own line: there is nothing to run. */
   | { kind: 'empty'; reason: string };
 
@@ -205,6 +211,8 @@ export interface SectionPhaseInput {
   estimate: number | null;
   /** The size of the models still to download, as text, when the run has to fetch them first. */
   download?: string;
+  /** True when missing models must be downloaded even if their combined size is unknown. */
+  downloadNeeded?: boolean;
 }
 
 /** The state of the bar: a run that goes on, nothing to run, a failure, a clip, or ready. */
@@ -218,12 +226,22 @@ export function sectionPhase(input: SectionPhaseInput): SectionPhase {
     };
   }
   if (input.emptyReason) return { kind: 'empty', reason: input.emptyReason };
+  const dlFields = input.download
+    ? { download: input.download, ...(input.downloadNeeded ? { downloadNeeded: true } : {}) }
+    : input.downloadNeeded
+      ? { downloadNeeded: true }
+      : {};
   if (input.failure && !isCancelledSectionError(input.failure))
-    return { kind: 'failed', error: input.failure };
-  if (input.clip) return { kind: 'done', stale: input.stale, seconds: input.estimate };
-  return input.download
-    ? { kind: 'ready', seconds: input.estimate, download: input.download }
-    : { kind: 'ready', seconds: input.estimate };
+    return { kind: 'failed', error: input.failure, ...dlFields };
+  if (input.clip) {
+    return {
+      kind: 'done',
+      stale: input.stale,
+      seconds: input.estimate,
+      ...(input.stale ? dlFields : {}),
+    };
+  }
+  return { kind: 'ready', seconds: input.estimate, ...dlFields };
 }
 
 /**
