@@ -10,6 +10,8 @@ from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from typing import Any
+
     import numpy as np
 
 
@@ -101,6 +103,7 @@ class OutputWriter:
         self._dir_identity = expected_dir_identity
         self._file_identity: dict[str, int] | None = None
         self._handle = None
+        self.strip_precompressor: Any = None
 
         work_directory = (
             Path(temporary_directory)
@@ -202,6 +205,10 @@ class OutputWriter:
                 underlying_mmap.close()
 
     def cleanup(self):
+        pre = self.strip_precompressor
+        self.strip_precompressor = None
+        if pre is not None:
+            pre.close(cancel=True)
         self.close()
         handle = self._handle
         self._handle = None

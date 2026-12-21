@@ -68,6 +68,21 @@ impl GrantedPrograms {
     }
 }
 
+const COMMON_UNIX_FFMPEG_DIRECTORIES: &[&str] = &[
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/snap/bin",
+];
+
+fn common_ffmpeg_directories() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &[]
+    } else {
+        COMMON_UNIX_FFMPEG_DIRECTORIES
+    }
+}
+
 /// The FFmpeg programs the host itself finds in the usual places: the `PATH` and the
 /// folders package managers and installers use. The engine searches the same ones.
 pub fn find_ffmpeg() -> Vec<String> {
@@ -116,13 +131,7 @@ pub fn find_ffmpeg() -> Vec<String> {
             consider(directory.join(name));
         }
     }
-    for directory in [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/snap/bin",
-        "C:\\ffmpeg\\bin",
-    ] {
+    for directory in common_ffmpeg_directories() {
         consider(PathBuf::from(directory).join(name));
     }
     found
@@ -206,8 +215,14 @@ fn windows_ffmpeg_candidates(
             }) {
                 return None;
             }
-            let candidate = canonicalize(&directory.join("ffmpeg.exe"))?;
-            is_file(&candidate).then_some(candidate)
+            for filename in ["ffmpeg.exe", "ffmpeg.com"] {
+                if let Some(candidate) = canonicalize(&directory.join(filename)) {
+                    if is_file(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+            None
         })
         .collect()
 }
@@ -257,6 +272,36 @@ mod tests {
             |_| true,
         );
         assert_eq!(found, vec![PathBuf::from(r"C:\actual\real.exe")]);
+    }
+
+    #[test]
+    fn common_ffmpeg_directories_exclude_c_ffmpeg_bin() {
+        assert!(!COMMON_UNIX_FFMPEG_DIRECTORIES
+            .iter()
+            .any(|dir| dir.to_ascii_lowercase().starts_with(r"c:\ffmpeg")));
+        assert!(!common_ffmpeg_directories()
+            .iter()
+            .any(|dir| dir.to_ascii_lowercase().starts_with(r"c:\ffmpeg")));
+    }
+
+    #[test]
+    fn windows_search_accepts_exe_and_com_and_ignores_batch_scripts() {
+        let directories = vec![r"C:\batch".to_owned(), r"C:\com".to_owned()];
+        let found = windows_ffmpeg_candidates(
+            &directories,
+            Some(Path::new(r"C:\current")),
+            |path| Some(PathBuf::from(path.to_string_lossy().replace('/', "\\"))),
+            |path| {
+                let s = path
+                    .to_string_lossy()
+                    .replace('/', "\\")
+                    .to_ascii_lowercase();
+                s == r"c:\batch\ffmpeg.bat"
+                    || s == r"c:\batch\ffmpeg.cmd"
+                    || s == r"c:\com\ffmpeg.com"
+            },
+        );
+        assert_eq!(found, vec![PathBuf::from(r"C:\com\ffmpeg.com")]);
     }
 
     #[test]

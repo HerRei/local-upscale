@@ -49,6 +49,10 @@ SYSTEM_ENCODERS = {
     "prores": "prores_videotoolbox",
     "prores_hq": "prores_videotoolbox",
 }
+WINDOWS_SYSTEM_ENCODERS = {
+    "h264": "h264_mf",
+    "hevc": "hevc_mf",
+}
 
 # FFmpeg's names for colour tags, as the helper reports them, to AVCOL_* values.
 _PRIMARIES = {
@@ -95,28 +99,36 @@ class SystemCodecsError(ExternalFFmpegError):
     """A failed or unavailable system-codec conversion."""
 
 
+def _helper_executable_name() -> str:
+    return f"{HELPER_NAME}.exe" if sys.platform == "win32" else HELPER_NAME
+
+
 def helper_candidates() -> list[Path]:
     """Where the helper lives: next to the frozen worker, or in a source checkout's build tree."""
     override = os.environ.get(ENVIRONMENT_VARIABLE, "").strip()
     if override:
         return [Path(override).expanduser()]
+    binary_name = _helper_executable_name()
     candidates: list[Path] = []
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / HELPER_NAME)
+        candidates.append(Path(sys.executable).resolve().parent / binary_name)
     root = Path(__file__).resolve().parents[3]
-    candidates.append(root / "build" / "media-helper" / HELPER_NAME)
+    candidates.append(root / "build" / "media-helper" / binary_name)
     return candidates
 
 
-def _helper_version(path: Path) -> int | None:
+def _helper_identity(path: Path) -> SystemCodecs | None:
     try:
         result = subprocess.run(
             [str(path), "version"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
+            creationflags=_creation_flags(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -126,38 +138,71 @@ def _helper_version(path: Path) -> int | None:
         info = json.loads(result.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return None
-    if info.get("helper") != HELPER_NAME or info.get("stream") != STREAM_TAG:
+    if (
+        not isinstance(info, dict)
+        or info.get("helper") != HELPER_NAME
+        or info.get("stream") != STREAM_TAG
+    ):
         return None
-    return int(info.get("version") or 0) or None
+    try:
+        version = int(info.get("version") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not version:
+        return None
+    default_label = "Windows" if sys.platform == "win32" else "macOS"
+    label = str(info.get("platform") or default_label)
+    system = SystemCodecs(str(path), version, label)
+    if sys.platform == "win32":
+        if label != "Windows":
+            return None
+        try:
+            result = system._run(["selftest"], timeout=60)
+            if result.get("ok") is not True:
+                return None
+            decoders = result.get("decoders") or {}
+            if not isinstance(decoders, dict):
+                return None
+            return SystemCodecs(
+                str(path),
+                version,
+                label,
+                tuple(codec for codec in ("h264", "hevc", "aac") if decoders.get(codec) is True),
+            )
+        except SystemCodecsError:
+            return None
+    return system
 
 
 _detected: dict[str, SystemCodecs | None] = {}
 _detect_lock = threading.Lock()
-_encode_probe: dict[tuple[str, str, int, int, float, str], bool] = {}
+_encode_probe: dict[tuple[str, str, int, int, float, str, bool, int], bool] = {}
 _audio_encode_probe: dict[tuple[str, int, int], bool] = {}
 
 
-def _aac_sample_rate(rate: int | None) -> int:
+def _aac_sample_rate(rate: int | None, *, windows: bool = False) -> int:
     """Sample rate for macOS system AAC: clamp rates above 48 kHz to 48 kHz."""
     actual = int(rate or MAX_SYSTEM_AAC_RATE)
-    if actual <= 0 or actual > MAX_SYSTEM_AAC_RATE:
+    if (windows and actual not in {44100, 48000}) or actual <= 0 or actual > MAX_SYSTEM_AAC_RATE:
         return MAX_SYSTEM_AAC_RATE
     return actual
 
 
 def detect_system_codecs(*, refresh: bool = False) -> SystemCodecs | None:
     """This platform's system-codec helper, or ``None``. Cached for the process."""
-    if sys.platform != "darwin" and not os.environ.get(ENVIRONMENT_VARIABLE):
+    if sys.platform not in {"darwin", "win32"} and not os.environ.get(ENVIRONMENT_VARIABLE):
         return None
     with _detect_lock:
         if not refresh and "helper" in _detected:
             return _detected["helper"]
+        if refresh:
+            _encode_probe.clear()
+            _audio_encode_probe.clear()
         found = None
         for candidate in helper_candidates():
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                version = _helper_version(candidate)
-                if version:
-                    found = SystemCodecs(str(candidate), version)
+            if candidate.is_file() and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
+                found = _helper_identity(candidate)
+                if found is not None:
                     break
         _detected["helper"] = found
         return found
@@ -456,6 +501,7 @@ class SystemCodecs:
     path: str
     version: int
     label: str = "macOS"
+    decoders: tuple[str, ...] = ("h264", "hevc", "aac")
 
     @property
     def name(self) -> str:
@@ -468,6 +514,8 @@ class SystemCodecs:
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 check=False,
                 creationflags=_creation_flags(),
@@ -478,7 +526,10 @@ class SystemCodecs:
             detail = result.stderr.strip().splitlines()[-1:] or [f"exit {result.returncode}"]
             raise SystemCodecsError(detail[0])
         try:
-            return json.loads(result.stdout.strip().splitlines()[-1])
+            response = json.loads(result.stdout.strip().splitlines()[-1])
+            if not isinstance(response, dict):
+                raise ValueError("expected a JSON object")
+            return response
         except (ValueError, IndexError) as error:
             raise SystemCodecsError("The system codec helper returned no result.") from error
 
@@ -490,38 +541,67 @@ class SystemCodecs:
         *,
         fps: float = 0.0,
         color: str = "",
+        hdr: bool = False,
+        video_bit_depth: int = 8,
     ) -> bool:
-        """Whether this computer can write ``video_codec`` at this frame size. Only ProRes
-        is in doubt: some Macs (virtual machines) lack its encoder or refuse some sizes.
-        ``fps`` and ``color`` ("primaries,transfer,matrix" in FFmpeg names) are what the
-        export will send, because the encoder judges the full settings; empty means the
-        helper's defaults (no fps hint, BT.709 SDR). Asked once per combination and run."""
-        if video_codec not in {"prores", "prores_hq"}:
+        """Whether this computer can write the codec at the requested size and format.
+
+        The probe uses the export's fps, colour tags, and bit depth; results are cached
+        for the process. Older macOS helpers only probe ProRes.
+        """
+        windows = self.label == "Windows"
+        probes_video = windows or self.version >= 3
+        if probes_video:
+            if video_codec == "aac":
+                return self.can_encode_audio(48000)
+            if video_codec not in (WINDOWS_SYSTEM_ENCODERS if windows else SYSTEM_ENCODERS):
+                return False
+        elif video_codec not in {"prores", "prores_hq"}:
             return True
         if video_codec == "prores_hq" and self.version < 2:
             return False
-        key = (self.path, video_codec, int(width), int(height), float(fps), color)
+        key = (
+            self.path,
+            video_codec,
+            int(width),
+            int(height),
+            float(fps),
+            color,
+            hdr,
+            video_bit_depth,
+        )
         with _detect_lock:
             if key in _encode_probe:
                 return _encode_probe[key]
         try:
             command = ["canencode", "--width", str(int(width)), "--height", str(int(height))]
-            if video_codec == "prores_hq":
+            if probes_video or video_codec == "prores_hq":
                 command += ["--codec", video_codec]
+            if probes_video:
+                if hdr:
+                    command += ["--hdr", "PQ"]
+                if video_bit_depth == 10:
+                    command += ["--bit-depth", "10"]
             if fps > 0:
                 command += ["--fps", repr(float(fps))]
             if color:
                 command += ["--color", color]
-            answer = bool(self._run(command, timeout=30).get("prores", True))
+            answer = bool(
+                self._run(command, timeout=30).get(
+                    video_codec if video_codec in {"h264", "hevc"} else "prores", not probes_video
+                )
+            )
         except SystemCodecsError:
-            answer = True  # an older helper cannot say; the export reports the failure
+            answer = not probes_video  # Older Mac helpers cannot say.
         with _detect_lock:
             _encode_probe[key] = answer
         return answer
 
     def can_encode_audio(self, sample_rate: int, channels: int = 2) -> bool:
         """Whether this computer's AAC encoder accepts this audio rate and channel count."""
-        rate = _aac_sample_rate(sample_rate)
+        windows = self.label == "Windows"
+        strict = windows or self.version >= 3
+        rate = _aac_sample_rate(sample_rate, windows=windows)
         ch = 1 if int(channels or 0) == 1 else 2
         key = (self.path, rate, ch)
         with _detect_lock:
@@ -532,10 +612,10 @@ class SystemCodecs:
                 self._run(
                     ["canencode", "--audio-rate", str(rate), "--audio-channels", str(ch)],
                     timeout=30,
-                ).get("aac", True)
+                ).get("aac", not strict)
             )
         except SystemCodecsError:
-            answer = True  # an older helper cannot say; the export reports the failure
+            answer = not strict
         with _detect_lock:
             _audio_encode_probe[key] = answer
         return answer
@@ -571,12 +651,41 @@ class SystemCodecs:
         container: str = "mp4",
         video_bit_depth: int = 8,
     ) -> str:
+        is_windows = self.label.lower() == "windows"
+        encoders = WINDOWS_SYSTEM_ENCODERS if is_windows else SYSTEM_ENCODERS
+        if is_windows and video_codec in {"prores", "prores_hq"}:
+            raise SystemCodecsError(
+                "Apple ProRes is not provided by Windows system codecs. Choose HEVC, H.264 or AV1."
+            )
         if self.version < 2 and (video_codec == "prores_hq" or (video_bit_depth == 10 and not hdr)):
-            raise SystemCodecsError("High-bit-depth SDR requires an updated macOS media helper.")
-        if video_codec not in SYSTEM_ENCODERS:
+            raise SystemCodecsError(
+                f"High-bit-depth SDR requires an updated {self.label} media helper."
+            )
+        if video_codec not in encoders:
             raise SystemCodecsError(f"{self.name} do not encode {video_codec}.")
         if hdr and video_codec != "hevc":
             raise SystemCodecsError("HDR export needs HEVC.")
+        if is_windows:
+            if container != "mp4":
+                raise SystemCodecsError(
+                    "Windows system codecs write H.264 and HEVC into MP4. Choose MP4, "
+                    "or select an FFmpeg you installed for MKV or MOV."
+                )
+            if not self.can_encode(video_codec, hdr=hdr, video_bit_depth=video_bit_depth):
+                if hdr or video_bit_depth == 10:
+                    raise SystemCodecsError(
+                        "Windows needs a HEVC Main 10 encoder for 10-bit export. "
+                        "Install the HEVC Video Extensions or choose AV1."
+                    )
+                if video_codec == "hevc":
+                    raise SystemCodecsError(
+                        "Windows has no usable HEVC encoder. Install the HEVC Video Extensions "
+                        "from the Microsoft Store, or choose H.264 or AV1."
+                    )
+                raise SystemCodecsError(
+                    "Windows has no usable H.264 encoder. Install the Media Feature Pack or choose AV1."
+                )
+            return encoders[video_codec]
         if container == "mov":
             if video_codec not in MOV_CODECS:
                 raise SystemCodecsError(f"MOV holds HEVC or Apple ProRes, not {video_codec}.")
@@ -587,7 +696,15 @@ class SystemCodecs:
                 f"{self.name} write H.264 into MP4 and HEVC into MP4 or MOV. Choose MP4, or select an "
                 "FFmpeg you installed for MKV."
             )
-        return SYSTEM_ENCODERS[video_codec]
+        if (
+            self.version >= 3
+            and video_codec in {"h264", "hevc"}
+            and not self.can_encode(video_codec, hdr=hdr, video_bit_depth=video_bit_depth)
+        ):
+            raise SystemCodecsError(
+                f"macOS cannot encode {video_codec.upper()} with these settings. Choose AV1."
+            )
+        return encoders[video_codec]
 
     @contextmanager
     def _process(
@@ -861,7 +978,9 @@ class SystemCodecs:
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=Path(destination).parent
         ) as scratch:
-            wavs = self._master_audios(source, Path(scratch) / "audio.wav", cancel_event)
+            wavs = self._master_audios(
+                source, Path(scratch) / "audio.wav", cancel_event, windows=self.label == "Windows"
+            )
             arguments = [
                 "encode",
                 "--output",
@@ -1074,7 +1193,7 @@ class SystemCodecs:
         self, source: Path, wav: Path, cancel_event: threading.Event | None
     ) -> Path | list[Path] | None:
         """Decode a source's audio tracks to PCM WAV aligned to its video, for ``encode_frames``."""
-        paths = self._master_audios(source, wav, cancel_event)
+        paths = self._master_audios(source, wav, cancel_event, windows=self.label == "Windows")
         if not paths:
             return None
         return paths[0] if len(paths) == 1 else paths
@@ -1096,6 +1215,7 @@ class SystemCodecs:
         cancel_event: threading.Event | None,
         *,
         limit: int = 0,
+        windows: bool = False,
     ) -> list[Path]:
         """Decode the master's decodable audio tracks to 16-bit PCM WAV files, aligned to
         the video's start."""
@@ -1124,7 +1244,9 @@ class SystemCodecs:
                 if not written_paths
                 else wav.with_name(f"{wav.stem}.{len(written_paths)}{wav.suffix}")
             )
-            out = cls._decode_audio_stream(source, index, target, video_start, cancel_event)
+            out = cls._decode_audio_stream(
+                source, index, target, video_start, cancel_event, windows=windows
+            )
             if out is not None:
                 written_paths.append(out)
         return written_paths
@@ -1136,13 +1258,15 @@ class SystemCodecs:
         wav: Path,
         video_start: Fraction,
         cancel_event: threading.Event | None,
+        *,
+        windows: bool = False,
     ) -> Path | None:
         import av
 
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
             audio = master.streams[stream_index]
             channels = 1 if audio.codec_context.layout.nb_channels == 1 else 2
-            rate = _aac_sample_rate(audio.rate)
+            rate = _aac_sample_rate(audio.rate, windows=windows)
             sample_bytes = channels * 2
             resampler = av.AudioResampler(
                 format="s16", layout="mono" if channels == 1 else "stereo", rate=rate

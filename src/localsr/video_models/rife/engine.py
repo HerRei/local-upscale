@@ -203,12 +203,14 @@ class RifeSynthesizer:
                 self.device.type == "mps" and os.environ.get("LOCALSR_RIFE_MPS_FP16", "0") == "1"
             )
         self._coreml_runner: Any = None
+        self._checkpoint = Path(checkpoint)
+        self._coreml_decisions: dict[tuple[tuple[int, int], int], bool] = {}
         self._mlx_model: Any = None
         self._mlx_dtype: Any = None
         self._mlx_cached_second: tuple[tuple[int, int], np.ndarray, Any, Any] | None = None
         if self.device.type == "mps":
             if os.environ.get("LOCALSR_RIFE_COREML", "0") == "1":
-                self._coreml_runner = self._try_build_coreml(model)
+                self._coreml_runner = self._try_build_coreml(model, self._checkpoint)
             if self._coreml_runner is None and os.environ.get("LOCALSR_RIFE_MLX", "1") != "0":
                 self._mlx_model, self._mlx_dtype = self._try_build_mlx(model)
         # Keep PyTorch weights on CPU (~22 MB) while Core ML/MLX handles MPS so Metal doesn't hold two copies.
@@ -223,13 +225,13 @@ class RifeSynthesizer:
         ) = None
 
     @staticmethod
-    def _try_build_coreml(model: IFNet) -> Any:
+    def _try_build_coreml(model: IFNet, checkpoint: Path) -> Any:
         try:
             from .coreml_rife import CoreMLRifeRunner, coreml_rife_enabled
 
             if not coreml_rife_enabled():
                 return None
-            return CoreMLRifeRunner(model)
+            return CoreMLRifeRunner(model, checkpoint)
         except Exception as exc:
             logger.warning("RIFE Core ML load fell back: %s", exc)
             return None
@@ -320,6 +322,9 @@ class RifeSynthesizer:
     def configure_for_job(self, expected_frames: int | None) -> None:
         """Record the current job's expected synthesized frame count for compile thresholding."""
         self._expected_frames = expected_frames
+        self._coreml_decisions.clear()
+        if self._coreml_runner is not None:
+            self._coreml_runner.clear()
         self._vectorized = None
         self._vectorized_signature = None
         self._vectorized_oom_disabled = False
@@ -584,7 +589,9 @@ class RifeSynthesizer:
         timesteps: Sequence[float],
         cancel_event: threading.Event | None = None,
     ) -> list[np.ndarray]:
-        if self._coreml_runner is not None and os.environ.get("LOCALSR_RIFE_COREML", "0") == "1":
+        if self.device.type == "mps":
+            from .coreml_rife import auto_route_for_job, cold_compile_allowed
+
             height, width = first.shape[:2]
             scale = flow_scale_for(height, width)
             multiple = max(_MODULO, int(_MODULO / scale))
@@ -592,10 +599,35 @@ class RifeSynthesizer:
                 math.ceil(height / multiple) * multiple,
                 math.ceil(width / multiple) * multiple,
             )
-            scales = [level / scale for level in _SCALE_LIST]
-            return self._coreml_runner.synthesize_pair(
-                first, second, padded, scales, timesteps, cancel_event
-            )
+            key = (padded, len(timesteps))
+            if key not in self._coreml_decisions:
+                self._coreml_decisions[key] = auto_route_for_job(
+                    padded, self._expected_frames, len(timesteps), self._checkpoint
+                )
+            if self._coreml_decisions[key]:
+                if self._coreml_runner is None:
+                    self._coreml_runner = self._try_build_coreml(self.model, self._checkpoint)
+                try:
+                    if self._coreml_runner is not None:
+                        scales = [level / scale for level in _SCALE_LIST]
+                        return self._coreml_runner.synthesize_pair(
+                            first,
+                            second,
+                            padded,
+                            scales,
+                            timesteps,
+                            cancel_event,
+                            allow_compile=cold_compile_allowed(padded, self._expected_frames),
+                        )
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    logger.warning("RIFE Core ML execution fell back: %s", exc)
+                    self._coreml_runner.clear()
+                    self._coreml_runner = None
+                self._coreml_decisions[key] = False
+                if self._mlx_model is None and os.environ.get("LOCALSR_RIFE_MLX", "1") != "0":
+                    self._mlx_model, self._mlx_dtype = self._try_build_mlx(self.model)
         if self._mlx_model is not None and os.environ.get("LOCALSR_RIFE_MLX", "1") != "0":
             return self._synthesize_mlx(first, second, timesteps, cancel_event)
         if next(self.model.parameters()).device != self.device:

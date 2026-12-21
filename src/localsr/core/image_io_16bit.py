@@ -161,6 +161,7 @@ def write_png_16_strips(
     ppi: int | None = None,
     level: int = 2,
     cancelled: Callable[[], bool] | None = None,
+    precompressed: png_writer.StripPrecompressor | None = None,
 ) -> None:
     """Write a 16-bit PNG in strips on several cores with Pillow's zlib-ng (or Python zlib)."""
     extra = _build_png_ancillary_chunks(icc_profile=icc_profile, exif_bytes=exif_bytes, ppi=ppi)
@@ -176,6 +177,7 @@ def write_png_16_strips(
             filter_mode="sub",
             raw_chunks=extra,
             cancelled=cancelled,
+            precompressed=precompressed,
         )
 
     if hasattr(destination, "write"):
@@ -554,8 +556,9 @@ def write_tiff_strips(
     rowsperstrip: int = 64,
     threads: int | None = None,
     cancelled: Callable[[], bool] | None = None,
+    precompressed: png_writer.StripPrecompressor | None = None,
 ) -> None:
-    """Write an 8- or 16-bit RGB/RGBA deflated TIFF in parallel strips using zlib-ng."""
+    """Write an 8- or 16-bit RGB/RGBA deflated TIFF in parallel strips."""
     width, height = size
     has_alpha = channels == 4
     extratags = _tiff_extratags(exif_dict)
@@ -598,47 +601,61 @@ def write_tiff_strips(
             **({"resolution": (ppi, ppi), "resolutionunit": "INCH"} if ppi is not None else {}),
         )
 
-    if len(tops) <= 1 or worker_count <= 1:
+    try:
+        if len(tops) <= 1 or worker_count <= 1:
 
-        def _inline_strips():
-            for top in tops:
-                if cancelled is not None and cancelled():
-                    raise InterruptedError("Cancelled during image export.")
-                yield _tiff_compress_strip(
-                    rows, top, min(height, top + rowsperstrip), dtype, predictor, level
-                )
-
-        _write_with_iter(_inline_strips())
-        return
-
-    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="tiff") as pool:
-        in_flight: deque = deque()
-
-        def _parallel_strips():
-            try:
-                for top in tops:
+            def _inline_strips():
+                for index, top in enumerate(tops):
                     if cancelled is not None and cancelled():
                         raise InterruptedError("Cancelled during image export.")
-                    in_flight.append(
-                        pool.submit(
-                            _tiff_compress_strip,
-                            rows,
-                            top,
-                            min(height, top + rowsperstrip),
-                            dtype,
-                            predictor,
-                            level,
-                        )
+                    pre = precompressed.take_future(index) if precompressed is not None else None
+                    if pre is not None:
+                        yield pre.result()
+                        continue
+                    yield _tiff_compress_strip(
+                        rows, top, min(height, top + rowsperstrip), dtype, predictor, level
                     )
-                    while len(in_flight) > 2 * worker_count:
-                        yield in_flight.popleft().result()
-                while in_flight:
-                    yield in_flight.popleft().result()
-            finally:
-                for future in in_flight:
-                    future.cancel()
 
-        _write_with_iter(_parallel_strips())
+            _write_with_iter(_inline_strips())
+            return
+
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="tiff") as pool:
+            in_flight: deque = deque()
+
+            def _parallel_strips():
+                try:
+                    for index, top in enumerate(tops):
+                        if cancelled is not None and cancelled():
+                            raise InterruptedError("Cancelled during image export.")
+                        pre = (
+                            precompressed.take_future(index) if precompressed is not None else None
+                        )
+                        if pre is not None:
+                            in_flight.append(pre)
+                        else:
+                            in_flight.append(
+                                pool.submit(
+                                    _tiff_compress_strip,
+                                    rows,
+                                    top,
+                                    min(height, top + rowsperstrip),
+                                    dtype,
+                                    predictor,
+                                    level,
+                                )
+                            )
+                        while len(in_flight) > 2 * worker_count:
+                            yield in_flight.popleft().result()
+                    while in_flight:
+                        yield in_flight.popleft().result()
+                finally:
+                    for future in in_flight:
+                        future.cancel()
+
+            _write_with_iter(_parallel_strips())
+    finally:
+        if precompressed is not None:
+            precompressed.close(cancel=True)
 
 
 def write_tiff_16(

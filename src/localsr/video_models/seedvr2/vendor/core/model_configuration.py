@@ -909,6 +909,7 @@ def _configure_runner_settings(
     runner._tensor_offload_device = ctx['tensor_offload_device']
     runner._compute_dtype = ctx['compute_dtype']
     runner._vae_fp16_autocast = ctx.get('vae_fp16_autocast', False)
+    runner._vae_direct_fp16 = ctx.get('vae_direct_fp16', False)
     runner._dit_fp16_gemm = ctx.get('dit_fp16_gemm', False)
 
     runner.debug = debug
@@ -1134,6 +1135,8 @@ def _setup_vae_model(
             torch.float32 if runner._vae_fp16_autocast
             else getattr(runner, '_compute_dtype', torch.bfloat16)
         )
+        if getattr(runner, '_vae_direct_fp16', False):
+            vae_dtype = torch.float16
         runner.config.vae.dtype = str(vae_dtype).split('.')[-1]
         runner._vae_dtype_override = vae_dtype
         
@@ -1285,6 +1288,8 @@ def apply_model_specific_config(model: torch.nn.Module, runner: VideoDiffusionIn
         # Propagate debug and tensor_offload_device to submodules
         model.debug = debug
         model.tensor_offload_device = runner._tensor_offload_device
+        # Experimental, memory-bounded temporal tile blending.
+        model._localsr_stream_decode = os.getenv("LSR_SEEDVR2_VAE_STREAM") == "1"
         _propagate_debug_to_modules(model, debug)
         runner.vae = model
         

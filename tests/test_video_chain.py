@@ -246,6 +246,7 @@ class _DeterministicTraceEngine:
         tile_callback=None,
         whole_frame=True,
         float_output=False,
+        expected_video_frames=None,
     ):
         self.trace.append(
             [

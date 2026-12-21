@@ -172,7 +172,7 @@ def test_custom_stage_start_failure_uses_plain_sentence_and_keeps_raw_details_in
     missing_st = tmp_path / "vanished_model.safetensors"
 
     for model_path, allow_pickle, expected_raw in (
-        (garbage_pth, True, "invalid load key"),
+        (garbage_pth, True, "Unsupported operand 121"),
         (text_st, False, "header too large"),
         (missing_st, False, "Model file not found"),
     ):
@@ -246,3 +246,69 @@ def test_a_custom_model_that_fails_while_running_keeps_its_own_error_text():
             raise PipelineStageError(stage, str(error)) from error
     except PipelineStageError as wrapped:
         assert str(wrapped) == "4xFoo.pth is not a model file LocalSR can read."
+
+
+def test_pth_loader_uses_weights_only_and_refuses_reduce_and_torchscript(tmp_path, monkeypatch):
+    import pickle
+    from pathlib import Path
+
+    import torch
+
+    from localsr.core.model_adapter import _SingleReadLoader
+
+    marker = tmp_path / "pwned.txt"
+
+    class ReducePayload:
+        def __reduce__(self):
+            return (Path.write_text, (marker, "executed"))
+
+    raw_payload = tmp_path / "reduce_raw.pth"
+    with raw_payload.open("wb") as handle:
+        pickle.dump(ReducePayload(), handle)
+
+    zip_payload = tmp_path / "reduce_zip.pth"
+    torch.save(ReducePayload(), zip_payload, _use_new_zipfile_serialization=True)
+
+    class TinyModule(torch.nn.Module):
+        def forward(self, x):
+            return x + 1
+
+    torchscript_pth = tmp_path / "torchscript_bypass.pth"
+    torch.jit.save(torch.jit.trace(TinyModule(), torch.zeros(1)), torchscript_pth)
+
+    loader = _SingleReadLoader()
+
+    # Crafted __reduce__ payloads must be refused without executing.
+    for path in (zip_payload, raw_payload):
+        with pytest.raises((pickle.UnpicklingError, RuntimeError)):
+            loader._load_pth(path)
+        assert not marker.exists()
+
+    # TorchScript archives must be refused rather than bypassing the unpickler via torch.jit.load.
+    with pytest.raises(RuntimeError, match="weights_only"):
+        loader._load_pth(torchscript_pth)
+
+    # Normal zip and legacy state dicts still load with weights_only=True (keeping mmap fast path).
+    zip_state = tmp_path / "weights_zip.pth"
+    legacy_state = tmp_path / "weights_legacy.pth"
+    expected = {"weight": torch.tensor([1.0, 2.0])}
+    torch.save(expected, zip_state, _use_new_zipfile_serialization=True)
+    torch.save(expected, legacy_state, _use_new_zipfile_serialization=False)
+
+    calls: list[dict] = []
+    real_load = torch.load
+
+    def spy_load(*args, **kwargs):
+        calls.append(dict(kwargs))
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", spy_load)
+    loaded_zip = loader._load_pth(zip_state)
+    assert torch.equal(loaded_zip["weight"], expected["weight"])
+    assert calls[-1].get("weights_only") is True
+    assert calls[-1].get("mmap") is True
+
+    calls.clear()
+    loaded_legacy = loader._load_pth(legacy_state)
+    assert torch.equal(loaded_legacy["weight"], expected["weight"])
+    assert all(call.get("weights_only") is True for call in calls)

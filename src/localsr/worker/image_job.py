@@ -2817,9 +2817,18 @@ class ImageJobRunner:
             )
         # Before any memmap exists: a photo that cannot be written must not start.
         require_image_room(data, width, height, info.scale, image.get("alpha_image") is not None)
+        strip_precompressor = self._build_strip_precompressor(
+            image, pipeline, primary, info, data, width, height, fmt, bit_depth, has_alpha
+        )
         try:
             writer = self._process_image(
-                image, primary, info, data, progress, keep_partial=self.keep_partial
+                image,
+                primary,
+                info,
+                data,
+                progress,
+                keep_partial=self.keep_partial,
+                strip_precompressor=strip_precompressor,
             )
             self._register_writer(resources, writer, kept_writer)
             self._mix_primary(primary, image, writer)
@@ -3087,6 +3096,94 @@ class ImageJobRunner:
         except Exception as error:  # noqa: BLE001
             raise PipelineStageError(stage, str(error)) from error
 
+    @staticmethod
+    def _build_strip_precompressor(
+        image: Mapping[str, Any],
+        pipeline: ImagePipeline,
+        primary: PipelineStage,
+        info: NormalizedModelInfo,
+        data: Mapping[str, Any],
+        width: int,
+        height: int,
+        fmt: str,
+        bit_depth: int,
+        has_alpha: bool,
+    ) -> Any:
+        """Create a background strip pre-compressor when the final tiled stage streams PNG/TIFF."""
+        from localsr.core import png_writer
+
+        if not png_writer.overlap_export_enabled():
+            return None
+        if pipeline.postprocess_stages or has_alpha:
+            return None
+        if primary.mask_path or stage_strength(primary) < 1.0:
+            return None
+        if info.architecture == "DDColor" or info.out_channels != 3:
+            return None
+        native_w, native_h = width * info.scale, height * info.scale
+        target_pixels = data.get("target_pixels")
+        if target_pixels is not None and tuple(int(v) for v in target_pixels) != (
+            native_w,
+            native_h,
+        ):
+            return None
+        output_scale = int(data.get("output_scale") or info.scale)
+        if target_pixels is None and output_scale != info.scale:
+            return None
+        fmt_lower = fmt.lower()
+        grayscale = bool(image.get("grayscale", False)) and (
+            primary.step_id not in _PRIMARY_GRAYSCALE_CLEARING_STEPS
+        )
+        if bit_depth == 8:
+            if fmt_lower == "png":
+                if native_w * native_h < png_writer.effective_min_pixels():
+                    return None
+                filter_mode = (
+                    "average" if png_writer.fast_export_enabled("LOCALSR_PNG_FAST") else "adaptive"
+                )
+                return png_writer.StripPrecompressor(
+                    fmt="png",
+                    size=(native_w, native_h),
+                    bit_depth=8,
+                    channels=3,
+                    grayscale=grayscale,
+                    filter_mode=filter_mode,
+                    level=6,
+                )
+            if fmt_lower in ("tif", "tiff") and png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
+                return png_writer.StripPrecompressor(
+                    fmt="tiff",
+                    size=(native_w, native_h),
+                    bit_depth=8,
+                    channels=3,
+                    grayscale=grayscale,
+                    filter_mode="",
+                    level=3,
+                )
+            return None
+        if bit_depth == 16 and not grayscale:
+            if fmt_lower == "png" and png_writer.fast_export_enabled("LOCALSR_PNG16_FAST"):
+                return png_writer.StripPrecompressor(
+                    fmt="png",
+                    size=(native_w, native_h),
+                    bit_depth=16,
+                    channels=3,
+                    grayscale=False,
+                    filter_mode="sub",
+                    level=2,
+                )
+            if fmt_lower in ("tif", "tiff") and png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
+                return png_writer.StripPrecompressor(
+                    fmt="tiff",
+                    size=(native_w, native_h),
+                    bit_depth=16,
+                    channels=3,
+                    grayscale=False,
+                    filter_mode="",
+                    level=2,
+                )
+        return None
+
     def _process_image(
         self,
         image: dict[str, Any],
@@ -3096,6 +3193,7 @@ class ImageJobRunner:
         progress: ImageJobProgress,
         halo: int | None = None,
         keep_partial: Callable[[], bool] | None = None,
+        strip_precompressor: Any = None,
     ) -> OutputWriter:
         bit_depth = int(data.get("output_bit_depth") or 8)
         return self.engine.process_image(
@@ -3118,6 +3216,11 @@ class ImageJobRunner:
             ),
             **({"keep_partial": keep_partial} if keep_partial is not None else {}),
             **({"output_bit_depth": 16} if bit_depth == 16 else {}),
+            **(
+                {"strip_precompressor": strip_precompressor}
+                if strip_precompressor is not None
+                else {}
+            ),
         )
 
     def _save_finished_part(

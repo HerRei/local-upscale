@@ -208,6 +208,26 @@ cases(
 
 const gpuSuggestion = { name: 'AMD Radeon', download: 'ROCm' } as const;
 const cuda = 'CUDA is unavailable.';
+const gtx850mReason =
+  "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the DirectML engine on this computer.";
+const oldDriverReason =
+  "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. Update your NVIDIA driver, or use the DirectML engine on this computer.";
+const runtimeWithEngine = (backend: string, patch: Partial<RuntimeStatus> = {}) => ({
+  ...runtime(patch),
+  engines: {
+    ...base.engines!,
+    active_backend: backend,
+    installed: [
+      {
+        id: `engine-${backend}`,
+        backend,
+        bundled: true,
+        active: true,
+        path: '',
+      },
+    ],
+  },
+});
 const cpuSnapshot = {
   ...runtime(),
   capabilities: { ...base.capabilities, gpu_suggestion: gpuSuggestion },
@@ -263,18 +283,61 @@ cases(
       null,
     ],
     [
-      'shows the CUDA reason when there is no download notice',
-      { cudaUnavailableReason: cuda },
+      'shows the CUDA reason when the CUDA engine is active and there is no download notice',
+      { snapshot: runtimeWithEngine('cuda'), cudaUnavailableReason: cuda },
       { text: cuda, downloads: false },
     ],
     [
+      'shows the CUDA reason when an installed CUDA engine is active even if active_backend is empty',
+      {
+        snapshot: {
+          ...runtimeWithEngine('cuda'),
+          engines: { ...runtimeWithEngine('cuda').engines, active_backend: '' },
+        },
+        cudaUnavailableReason: gtx850mReason,
+      },
+      { text: gtx850mReason, downloads: false },
+    ],
+    [
+      'shows the old-driver CUDA reason when the CUDA engine is active',
+      { snapshot: runtimeWithEngine('cuda'), cudaUnavailableReason: oldDriverReason },
+      { text: oldDriverReason, downloads: false },
+    ],
+    [
+      'omits the CUDA reason when the DirectML engine is already active',
+      { snapshot: runtimeWithEngine('directml'), cudaUnavailableReason: gtx850mReason },
+      null,
+    ],
+    [
+      'omits the old-driver CUDA reason when the DirectML engine is already active',
+      { snapshot: runtimeWithEngine('directml'), cudaUnavailableReason: oldDriverReason },
+      null,
+    ],
+    [
+      'omits the CUDA reason when the CPU engine is active',
+      { snapshot: runtimeWithEngine('cpu'), cudaUnavailableReason: gtx850mReason },
+      null,
+    ],
+    [
+      'omits the CUDA reason when the ROCm engine is active',
+      { snapshot: runtimeWithEngine('rocm'), cudaUnavailableReason: gtx850mReason },
+      null,
+    ],
+    [
       'uses the existing engine offer instead of adding a CUDA hint',
-      { cudaUnavailableReason: cuda, engineOffer: { backend: 'cuda' } },
+      {
+        snapshot: runtimeWithEngine('cuda'),
+        cudaUnavailableReason: cuda,
+        engineOffer: { backend: 'cuda' },
+      },
       null,
     ],
     [
       'uses the existing GPU notice instead of adding a CUDA hint',
-      { cudaUnavailableReason: cuda, snapshot: { ...runtime(), gpu_download_notice: 'Offer' } },
+      {
+        cudaUnavailableReason: cuda,
+        snapshot: { ...runtimeWithEngine('cuda'), gpu_download_notice: 'Offer' },
+      },
       null,
     ],
     [

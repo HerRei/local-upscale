@@ -3,6 +3,8 @@ Fast GGUF dequantization functions
 Adapted from ComfyUI-GGUF
 Optimized for SeedVR2 with proper debug logging and error handling
 """
+import functools
+import os
 import torch
 import traceback
 from typing import Optional, Tuple, List
@@ -17,12 +19,35 @@ else:
     gguf = None
     TORCH_COMPATIBLE_QTYPES = (None,)
 
-# Modified for LocalSR: suppress GGUF tensor warnings once at import and cache
-# per-device constant shift tensors when FAST_GGUF_DEQUANT is enabled
-# (off by default in Phase 1 pending AMD/ROCm measurements; 3.1% on MPS).
+# Modified for LocalSR: explicitly true/false is the existing benchmark override.
+# Auto only caches the Q4_K shifts for the three measured block counts on M1 Pro.
+# The weighted real Q4_K checkpoint shapes were 2.269 -> 2.206s on torch 2.15,
+# ratio CI 1.016-1.035, bit-exact. Other quantization/dtype/device paths stay as before.
 suppress_tensor_warnings()
-FAST_GGUF_DEQUANT = False
+FAST_GGUF_DEQUANT: bool | None = None
 _SHIFT_CACHE: dict[tuple[str, torch.device], torch.Tensor] = {}
+
+
+@functools.cache
+def _m1_pro_q4() -> bool:
+    from localsr.core.hardware import _apple_chip_name
+
+    return _apple_chip_name() == "Apple M1 Pro"
+
+
+def _cache_q4_shift(blocks: torch.Tensor, dtype: torch.dtype | None) -> bool:
+    if FAST_GGUF_DEQUANT is not None:
+        return FAST_GGUF_DEQUANT
+    setting = os.environ.get("LOCALSR_SEEDVR2_FAST_GGUF_DEQUANT", "auto")
+    if setting in ("0", "1"):
+        return setting == "1"
+    return (
+        setting == "auto"
+        and blocks.device.type == "mps"
+        and dtype == torch.float16
+        and blocks.shape[0] in (25600, 69120, 76800)
+        and _m1_pro_q4()
+    )
 
 
 def _shift_tensor(kind: str, device: torch.device) -> torch.Tensor:
@@ -211,7 +236,11 @@ def dequantize_blocks_Q4_K(blocks: torch.Tensor, block_size: int, type_size: int
     sc, m = get_scale_min(scales)
     d = (d * sc).reshape((n_blocks, -1, 1))
     dm = (dmin * m).reshape((n_blocks, -1, 1))
-    shift = _shift_tensor("u8_04", d.device) if FAST_GGUF_DEQUANT else torch.tensor([0, 4], device=d.device, dtype=torch.uint8).reshape((1, 1, 2, 1))
+    shift = (
+        _shift_tensor("u8_04", d.device)
+        if _cache_q4_shift(blocks, dtype)
+        else torch.tensor([0, 4], device=d.device, dtype=torch.uint8).reshape((1, 1, 2, 1))
+    )
     qs = qs.reshape((n_blocks, -1, 1, 32)) >> shift
     qs = (qs & 0x0F).reshape((n_blocks, -1, 32))
     return (d * qs - dm).reshape((n_blocks, QK_K))

@@ -20,6 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -36,6 +37,9 @@ MODEL_FILENAMES = {
     "seedvr2_3b": "seedvr2_ema_3b_fp16.safetensors",
     "seedvr2_3b_fp8": "seedvr2_ema_3b_fp8_e4m3fn.safetensors",
     "seedvr2_3b_q4": "seedvr2_ema_3b-Q4_K_M.gguf",
+    # Comfy-Org/SeedVR2's INT8 ConvRot repack of the earlier 3B weights.
+    # The benchmark uses an original-host checkpoint in a dedicated bundle.
+    "seedvr2_3b_int8": "seedvr2_3b_old_int8_convrot.safetensors",
     "seedvr2_7b_q4": "seedvr2_ema_7b-Q4_K_M.gguf",
     "seedvr2_7b_sharp_q4": "seedvr2_ema_7b_sharp-Q4_K_M.gguf",
     "seedvr2_1_4b": "seedvr2_distill_6L_1.4B_sharp_fp16.safetensors",
@@ -68,6 +72,10 @@ ALL_VARIANTS = [
     "fp16_vae_only",
     "fp16_gemm_fp16_vae",
     "rocm_all_safe",
+    "int8_mm_off",
+    "int8_mm",
+    "direct_fp16_vae",
+    "stream_vae",
 ]
 
 MPS_ONLY_VARIANTS = {"vae_mps_conv2d", "mlx_dit_bf16"}
@@ -88,6 +96,8 @@ CUDA_ONLY_VARIANTS = {
     "fp16_vae_only",
     "fp16_gemm_fp16_vae",
     "rocm_all_safe",
+    "int8_mm_off",
+    "int8_mm",
 }
 
 
@@ -342,7 +352,7 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
         "text_embed_load_s": 0.0,
     }
     dit_breakdown: dict[str, float] = {}
-    vae_probe: dict[str, Any] = {}
+    vae_probe: dict[str, Any] = {"dit_nonfinite": 0}
     cleanups: list[Any] = []
 
     def _wrap_attr(obj: Any, attr: str, key: str):
@@ -361,6 +371,19 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
 
     _wrap_attr(seedvr2_engine, "encode_all_batches", "phase1_encode_s")
     _wrap_attr(seedvr2_engine, "upscale_all_batches", "phase2_dit_s")
+    original_upscale = seedvr2_engine.upscale_all_batches
+
+    def check_dit(*args, **kwargs):
+        ctx = original_upscale(*args, **kwargs)
+        vae_probe["dit_nonfinite"] += sum(
+            int((~torch.isfinite(latent)).sum().item())
+            for latent in ctx["all_upscaled_latents"]
+            if latent is not None
+        )
+        return ctx
+
+    seedvr2_engine.upscale_all_batches = check_dit
+    cleanups.append((seedvr2_engine, "upscale_all_batches", original_upscale))
     _wrap_attr(seedvr2_engine, "decode_all_batches", "phase3_decode_s")
     _wrap_attr(seedvr2_engine, "postprocess_all_batches", "phase4_postprocess_s")
     _wrap_attr(seedvr2_engine, "load_text_embeddings", "text_embed_load_s")
@@ -427,7 +450,7 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
         cleanups.append((runner, attr, run_stage))
 
     # The round-five CUDA traces capture VAE runtime dtypes and non-finite clips.
-    if device.startswith("cuda"):
+    if device.startswith("cuda") or device == "mps":
         _watch_vae("encode", "encoder")
         _watch_vae("decode", "decoder")
 
@@ -566,6 +589,12 @@ def _variant_context(variant: str, device: str):
             saved[key] = getattr(obj, attr)
         setattr(obj, attr, value)
 
+    saved_env: dict[str, str | None] = {}
+
+    def _setenv(name: str, value: str) -> None:
+        saved_env.setdefault(name, os.environ.get(name))
+        os.environ[name] = value
+
     orig_cudnn_bench = torch.backends.cudnn.benchmark
     orig_flash = torch.backends.cuda.flash_sdp_enabled() if device.startswith("cuda") else None
     orig_mem = (
@@ -586,8 +615,9 @@ def _variant_context(variant: str, device: str):
         "fp16_gemm": False,
     }
 
+    rc2 = variant in {"default_opt", "int8_mm", "int8_mm_off", "direct_fp16_vae", "stream_vae"}
     try:
-        if variant != "default_opt":
+        if not rc2:
             # Reset every opt-in toggle to exact RC2 baseline first.
             _set(vae_conv_lib, "MPS_CONV3D_AS_CONV2D", False)
             _set(color_fix, "FAST_COLOR_FIX", False)
@@ -643,6 +673,12 @@ def _variant_context(variant: str, device: str):
             overrides["vae_tile"] = 512
         if variant in ("miopen_fast", "rocm_all_safe"):
             torch.backends.cudnn.benchmark = True
+        if variant in ("int8_mm_off", "int8_mm"):
+            _setenv("LSR_SEEDVR2_INT8_MM", "1" if variant == "int8_mm" else "0")
+        if variant == "direct_fp16_vae":
+            _setenv("LSR_SEEDVR2_VAE_FP16", "1")
+        if variant == "stream_vae":
+            _setenv("LSR_SEEDVR2_VAE_STREAM", "1")
         if variant in {"sdpa_flash", "sdpa_efficient", "sdpa_math"} and device.startswith("cuda"):
             # Some shapes and dtypes (including T4's fp32 fallback) lack a
             # fused kernel. Keep math available for those calls.
@@ -708,12 +744,12 @@ def _variant_context(variant: str, device: str):
             )
 
         def wrapped_prepare(*a, **kw):
-            if variant != "default_opt":
+            if not rc2:
                 kw["ctx"]["dit_fp16_gemm"] = overrides["fp16_gemm"]
                 kw["ctx"]["vae_fp16_autocast"] = overrides["fp16_vae_autocast"]
             if overrides["keep_resident"]:
                 kw["ctx"]["vae_offload_device"] = None
-            if variant != "default_opt":
+            if not rc2:
                 ts = int(overrides["vae_tile"] or kw["encode_tile_size"][0])
                 ov = ts // 8
                 kw["encode_tile_size"] = (ts, ts)
@@ -740,7 +776,7 @@ def _variant_context(variant: str, device: str):
                 }
             return orig_prepare(*a, **kw)
 
-        if variant != "default_opt":
+        if not rc2:
             _set(seedvr2_engine, "seed_memory_plan", wrapped_plan)
         _set(seedvr2_engine, "setup_generation_context", wrapped_setup)
         _set(seedvr2_engine, "prepare_runner", wrapped_prepare)
@@ -749,6 +785,11 @@ def _variant_context(variant: str, device: str):
     finally:
         for (obj, attr), old_val in reversed(list(saved.items())):
             setattr(obj, attr, old_val)
+        for name, old_env in saved_env.items():
+            if old_env is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = old_env
         torch.backends.cudnn.benchmark = orig_cudnn_bench
         if device.startswith("cuda") and orig_flash is not None:
             torch.backends.cuda.enable_flash_sdp(orig_flash)
@@ -798,6 +839,17 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         bundle_ctx as (bundle_dir, _dit_filename),
         contextlib.ExitStack() as cleanup,
     ):
+        if args.cap_gib and device.startswith("cuda"):
+            original_read_memory = seedvr2_engine.read_memory
+
+            def capped_memory(selected):
+                memory = original_read_memory(selected)
+                memory["device_free_memory"] = min(
+                    memory.get("device_free_memory", 0), int(args.cap_gib * 2**30)
+                )
+                return memory
+
+            cleanup.enter_context(patch.object(seedvr2_engine, "read_memory", capped_memory))
         t_init0 = time.perf_counter()
         eng = seedvr2_engine.SeedVR2Engine(
             str(bundle_dir),
@@ -813,6 +865,9 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
             ),
         )
         cleanup.callback(eng.close)
+        checkpoint_name = eng.dit_model
+        if args.model == "seedvr2_3b_int8" and checkpoint_name != MODEL_FILENAMES[args.model]:
+            raise ValueError("Use a dedicated INT8 benchmark bundle with the old 3B ConvRot file.")
         if overrides["use_mlx_vae"] is not None:
             eng._mlx_vae_enabled = bool(overrides["use_mlx_vae"])
             eng.ctx["use_mlx_vae"] = bool(overrides["use_mlx_vae"])
@@ -841,23 +896,30 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
                 # Mirror WorkerServer._run_temporal_video_job_frames streaming chunks.
                 idx = 0
                 prev_tail: list[np.ndarray] = []
+                recent: list[np.ndarray] = []
                 while idx < len(frames):
                     step = window - len(prev_tail) if prev_tail else window
                     chunk = frames[idx : idx + step]
                     idx += len(chunk)
+                    context = (
+                        recent[-min(len(recent), window - len(chunk)) :]
+                        if len(chunk) < step and recent
+                        else prev_tail
+                    )
                     t_p0 = time.perf_counter()
-                    prepared = [eng.prepare_frame(f, resolution) for f in (prev_tail + chunk)]
+                    prepared = [eng.prepare_frame(f, resolution) for f in (context + chunk)]
                     prep_s += time.perf_counter() - t_p0
                     res = eng.process_frames(
                         prepared,
                         resolution=resolution,
                         batch_size=window,
-                        temporal_overlap=overlap,
+                        temporal_overlap=len(context),
                         seed=42,
                         tile_callback=(lambda *a: None) if args.simulate_preview_cb else None,
                     )
-                    out_frames.extend(res[len(prev_tail) :])
-                    prev_tail = chunk[-overlap:] if overlap > 0 else []
+                    out_frames.extend(res[len(context) :])
+                    prev_tail = (context + chunk)[-overlap:] if overlap > 0 else []
+                    recent = (recent + chunk)[-(window - 1) :] if window > 1 else []
                     chunk_count += 1
                     a, r = _device_memory_gib(device)
                     peak_alloc = max(peak_alloc, a)
@@ -887,6 +949,12 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         if args.with_video_io:
             video_decode_s, video_encode_s = _run_video_io_timing(frames, out_frames, width, height)
 
+        from localsr.video_models.seedvr2.int8_convrot import _int8_mm_probe
+
+        int8_mm_probed = (
+            _int8_mm_probe.get(str(torch.device(device)), False) if variant == "int8_mm" else False
+        )
+        direct_fp16_vae = bool(eng.ctx.get("vae_direct_fp16"))
         del eng
         gc.collect()
         if device == "mps" and torch.backends.mps.is_available():
@@ -917,6 +985,7 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
     record: dict[str, Any] = {
         "variant": variant,
         "model": args.model,
+        "checkpoint": checkpoint_name,
         "device": device,
         "weights": "random" if use_random else str(args.weights),
         "frames": n_frames,
@@ -935,6 +1004,8 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         "peak_reserved_gib": round(peak_resv, 3),
         "peak_rss_gib": round(_process_max_rss_gib(), 3),
         "output_hash": _output_sha256(out_frames),
+        "int8_mm_probed": int8_mm_probed,
+        "direct_fp16_vae": direct_fp16_vae,
         "psnr_vs_baseline": None,
         "max_abs_diff_vs_baseline": None,
         "localsr_file": localsr.__file__,
@@ -980,6 +1051,8 @@ def main() -> int:
     )
     parser.add_argument("--crop-dir", type=Path, help="Save center crops of reference and output")
     args = parser.parse_args()
+    if args.model == "seedvr2_3b_int8" and args.weights == "random":
+        parser.error("seedvr2_3b_int8 needs the real INT8 ConvRot checkpoint: --weights <bundle>")
 
     worktree_src = str(Path(__file__).resolve().parents[1] / "src")
     assert Path(localsr.__file__).resolve().is_relative_to(Path(worktree_src).resolve()), (
@@ -1014,6 +1087,8 @@ def main() -> int:
     if args.variant == "all":
         variants = []
         for v in ALL_VARIANTS:
+            if v in ("int8_mm_off", "int8_mm") and args.model != "seedvr2_3b_int8":
+                continue
             if resolved_device == "mps" and v in CUDA_ONLY_VARIANTS:
                 continue
             if resolved_device.startswith("cuda") and v in MPS_ONLY_VARIANTS:
@@ -1045,14 +1120,16 @@ def main() -> int:
                 run_recs.append(rec_i)
             rec = dict(run_recs[0])
             if "vae_probe" in rec:
+                rec["dit_nonfinite_total"] = sum(r["vae_probe"]["dit_nonfinite"] for r in run_recs)
                 for suffix in ("nonfinite", "fp32_retries"):
                     rec[f"vae_{suffix}_total"] = sum(
-                        r["vae_probe"][f"{stage}_{suffix}"]
+                        r["vae_probe"].get(f"{stage}_{suffix}", 0)
                         for r in run_recs
                         for stage in ("encode", "decode")
                     )
             rec["repeats"] = len(run_recs)
             rec["runs_total_s"] = [r["seconds_total"] for r in run_recs]
+            rec["output_hashes"] = [r.get("output_hash") for r in run_recs]
             if len(run_recs) > 1:
                 rec["seconds_total"] = round(
                     statistics.median(r["seconds_total"] for r in run_recs), 4
@@ -1077,6 +1154,29 @@ def main() -> int:
                 psnr, max_diff = _compute_psnr(baseline_frames, out_frames)
                 rec["psnr_vs_baseline"] = None if math.isinf(psnr) else round(psnr, 3)
                 rec["max_abs_diff_vs_baseline"] = round(max_diff, 4)
+                frame_psnr = min(
+                    _compute_psnr([a], [b])[0]
+                    for a, b in zip(baseline_frames, out_frames, strict=True)
+                )
+                rec["min_frame_psnr_vs_baseline"] = (
+                    None if math.isinf(frame_psnr) else round(frame_psnr, 3)
+                )
+                # Adjacent-frame differences expose flicker hidden by clip-average PSNR.
+                temporal_mse = [
+                    float(
+                        np.mean(((b1.astype(np.float32) - b0) - (a1.astype(np.float32) - a0)) ** 2)
+                    )
+                    for a0, a1, b0, b1 in zip(
+                        baseline_frames[:-1],
+                        baseline_frames[1:],
+                        out_frames[:-1],
+                        out_frames[1:],
+                        strict=True,
+                    )
+                ]
+                rec["temporal_delta_rmse_vs_baseline"] = (
+                    round(math.sqrt(statistics.mean(temporal_mse)), 4) if temporal_mse else 0.0
+                )
             if args.reference_images is not None:
                 reference = [
                     np.asarray(

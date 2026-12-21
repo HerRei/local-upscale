@@ -180,3 +180,28 @@ def test_triton_kernels_safe_cpu_fallback(monkeypatch):
 def test_worker_cli_configures_triton_cache():
     cli_src = (Path(__file__).parents[1] / "src/localsr/worker/cli.py").read_text(encoding="utf-8")
     assert "configure_triton_cache" in cli_src
+
+
+def test_frozen_cuda_external_runtime_requires_explicit_matching_wheel(monkeypatch, tmp_path):
+    import sys
+
+    from localsr.core import triton_runtime
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(triton_runtime, "_installed_torch_version", lambda: "2.15.0+cu132")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("TORCHINDUCTOR_COMPILE_THREADS", "1")
+    monkeypatch.delenv("LOCALSR_TRITON_RUNTIME_DIR", raising=False)
+    assert not triton_runtime.configure_external_triton_runtime()
+    monkeypatch.setenv("LOCALSR_TRITON_RUNTIME_DIR", str(tmp_path))
+    (tmp_path / "triton").mkdir()
+    (tmp_path / "triton" / "__init__.py").write_text("", encoding="utf-8")
+    assert not triton_runtime.configure_external_triton_runtime()
+    assert str(tmp_path) not in sys.path
+
+    metadata = tmp_path / "triton-3.9.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: triton\nVersion: 3.9.0\n", encoding="utf-8")
+    assert triton_runtime.configure_external_triton_runtime()
+    assert sys.path[-1] == str(tmp_path)

@@ -263,8 +263,14 @@ class SeedVR2Engine:
         if self.ctx.get("dit_fp16_gemm"):
             self.ctx["dit_fp16_gemm"] = "3b-q4" in self.dit_model.lower()
         dit_bytes = checkpoint.stat().st_size
+        # FP32 compute widens dense FP16/FP8 storage; packed codes stay packed.
         if self.ctx["compute_dtype"] == torch.float32 and checkpoint.suffix != ".gguf":
-            dit_bytes *= 4 if "fp8" in checkpoint.name else 2
+            if "int8" in checkpoint.name:
+                from .int8_convrot import fp32_checkpoint_bytes
+
+                dit_bytes = fp32_checkpoint_bytes(checkpoint)
+            else:
+                dit_bytes *= 4 if "fp8" in checkpoint.name else 2
 
         from localsr.core.cuda_tuning import SEEDVR2_FP8_RESIDENT_SWITCH
 
@@ -283,6 +289,36 @@ class SeedVR2Engine:
             output_size=frame_size,
             total_frames=total_frames,
         )
+        # Test the original-host INT8 checkpoint alongside a catalog Q4 bundle.
+        # The explicit switch never changes a low-memory Q4 job into a larger
+        # streamed checkpoint; retain Q4 when the candidate cannot stay resident.
+        if model_id == "seedvr2_3b_q4" and self.device.startswith("cuda"):
+            from .int8_convrot import INT8_3B_FILENAME, INT8_MM_ENV, int8_mm_available
+
+            candidate = self.bundle_dir / INT8_3B_FILENAME
+            if (
+                os.getenv(INT8_MM_ENV) == "1"
+                and candidate.is_file()
+                and int8_mm_available(torch.device(self.device))
+            ):
+                candidate_bytes = candidate.stat().st_size
+                if self.ctx["compute_dtype"] == torch.float32:
+                    from .int8_convrot import fp32_checkpoint_bytes
+
+                    candidate_bytes = fp32_checkpoint_bytes(candidate)
+                candidate_plan = seed_memory_plan(
+                    self.device,
+                    low_memory,
+                    free_bytes=memory.get("device_free_memory", 0),
+                    dit_bytes=candidate_bytes,
+                    output_size=frame_size,
+                    total_frames=total_frames,
+                )
+                if candidate_plan.keep_dit_resident:
+                    self.dit_model = candidate.name
+                    checkpoint = candidate
+                    self.ctx["dit_fp16_gemm"] = False
+                    plan = candidate_plan
         self.memory_plan = plan
         self.max_temporal_window = plan.clip_frames
         if plan.keep_dit_resident:
@@ -322,8 +358,12 @@ class SeedVR2Engine:
             torch_compile_args_vae=None,
         )
         self.runner = runner
-        self._mlx_dit_enabled = _should_use_mlx_dit(self.device, checkpoint, frame_size)
-        self._mlx_vae_enabled = _should_use_mlx_vae(self.device, model_id)
+        self._mlx_dit_enabled = not self.ctx.get("vae_direct_fp16") and _should_use_mlx_dit(
+            self.device, checkpoint, frame_size
+        )
+        self._mlx_vae_enabled = not self.ctx.get("vae_direct_fp16") and _should_use_mlx_vae(
+            self.device, model_id
+        )
         self.ctx["use_mlx_vae"] = self._mlx_vae_enabled
         self.ctx["use_mlx_dit"] = self._mlx_dit_enabled and not self._mlx_vae_enabled
         self.ctx["cache_context"] = cache_context

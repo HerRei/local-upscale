@@ -95,6 +95,23 @@ pub(crate) fn set_helper_overrides(command: &mut Command) -> std::io::Result<()>
     Ok(())
 }
 
+/// Labs preferences apply to the next engine process. An explicit environment override
+/// wins so the coordinator can select a specific adapter/backend for measurement.
+fn set_hardware_video_environment(
+    command: &mut Command,
+    settings: &crate::types::UiSettings,
+    user_set: impl Fn(&str) -> bool,
+) {
+    for (name, enabled) in [
+        ("LOCALSR_HW_AV1_ENCODE", settings.hardware_video_encode),
+        ("LOCALSR_HW_DECODE", settings.hardware_video_decode),
+    ] {
+        if enabled && !user_set(name) {
+            command.env(name, "auto");
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct WorkerCommand {
     program: PathBuf,
@@ -613,6 +630,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     let mut command = Command::new(&specification.program);
     command.args(&specification.arguments);
     set_helper_overrides(&mut command)?;
+    {
+        let settings = lock(&state.settings)?;
+        set_hardware_video_environment(&mut command, &settings, |name| {
+            env::var_os(name).is_some_and(|value| !value.is_empty())
+        });
+    }
     crate::process_priority::configure_command(&mut command, low_priority);
     command
         .stdin(Stdio::piped())
@@ -4704,6 +4727,9 @@ pub(crate) fn codec_helper_command(state: &AppState, _app: &AppHandle) -> AppRes
     command.args(specification.arguments);
     set_helper_overrides(&mut command)?;
     let low_priority = if let Ok(settings) = state.settings.lock() {
+        set_hardware_video_environment(&mut command, &settings, |name| {
+            env::var_os(name).is_some_and(|value| !value.is_empty())
+        });
         if !settings.external_ffmpeg_path.is_empty() {
             let path = helper_override_path(
                 std::ffi::OsStr::new(&settings.external_ffmpeg_path),

@@ -48,6 +48,20 @@ derive from the HuggingFace diffusers library.
   for the community SeedVR2-1.4B distillation of the 7B "sharp" model
   (https://huggingface.co/lvladikov/SeedVR2-1.4B, Apache-2.0, a derivative of
   ByteDance-Seed/SeedVR2-7B). It builds exactly that checkpoint's 198 tensors.
+- `../int8_convrot.py` (LocalSR) reads the INT8 ConvRot checkpoints of
+  https://huggingface.co/Comfy-Org/SeedVR2 (Apache-2.0, converted with
+  Comfy-Org/comfy-model-tools `seedvr2_convert.py`): int8 codes of Hadamard-rotated
+  weights, FP32 per-row scales and a `comfy_quant` tag per linear.
+  `core/model_loader.py` swaps the tagged linears in at load and
+  `optimization/compatibility.py` keeps the scales in FP32. NVIDIA GPUs from sm_75 on
+  can multiply with `torch._int_mm` after a probe (`LSR_SEEDVR2_INT8_MM=1` opt-in);
+  other devices dequantize. An opt-in 3B Q4 bundle can use the original-host old INT8
+  checkpoint if it is present and the CUDA memory-fit plan can keep it resident.
+  The rotation and quantization math follows the Apache-2.0 `comfy_kitchen` eager backend.
+- `../vae_precision.py` (LocalSR) adds a probe-gated direct FP16 VAE opt-in
+  (`LSR_SEEDVR2_VAE_FP16=1`) with stage retry in the regular VAE precision.
+  Tiled decode can consume the causal temporal slices directly into the weighted
+  output accumulator (`LSR_SEEDVR2_VAE_STREAM=1`). Both are experimental switches.
 - The ComfyUI interface layer (`src/interfaces/`) of the upstream project is
   not vendored. `pos_emb.safetensors` / `neg_emb.safetensors` are byte-for-byte
   tensor conversions of the precomputed text conditioning embeddings from the

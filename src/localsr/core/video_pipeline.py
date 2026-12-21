@@ -55,6 +55,7 @@ from .video_io import (
     probe_video,
     selected_frame_count,
     streams_to_system,
+    streams_to_user,
     validate_hdr_encoder,
     written_seconds,
 )
@@ -603,9 +604,7 @@ def _run_video_job(
         else ""
     )
     whole_clip = config.start_frame is None and config.end_frame is None and rate_unchanged
-    needs_master = config.video_codec in (
-        EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS
-    ) and not streams_to_system(
+    stream_args = (
         config.external_ffmpeg,
         config.video_codec,
         config.container,
@@ -614,6 +613,9 @@ def _run_video_job(
         output_width,
         output_height,
         whole_clip,
+    )
+    needs_master = config.video_codec in (EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS) and not (
+        streams_to_system(*stream_args) or streams_to_user(*stream_args)
     )
     require_video_room(
         {
@@ -1355,6 +1357,9 @@ def _run_video_frames(
             )
         )
     )
+    from .external_ffmpeg import _HARDWARE_FALLBACK_NOTE, StreamingEncoderError
+    from .media_bridge import as_bridge
+
     max_restarts = len(config.preprocess_stages) + 2
     restarts = 0
     while True:
@@ -1410,10 +1415,11 @@ def _run_video_frames(
                     temporary_directory=config.temporary_directory,
                     external_ffmpeg=config.external_ffmpeg,
                     stage_callback=stage_cb,
-                    # A whole clip can stream into the system's hardware encoder; trims keep
-                    # the lossless master, which carries their trimmed audio.
+                    # A whole compatible clip can stream to its encoder; trims keep the
+                    # lossless master, which carries their trimmed audio.
                     stream_to_system=config.start_frame is None and config.end_frame is None,
                     keep_partial=encode_keep_partial,
+                    compute_device=config.device_str,
                 )
                 break
             except InterruptedError:
@@ -1429,6 +1435,32 @@ def _run_video_frames(
                 # Ends the decoder now, also on a failure or fallback restart: a streamed
                 # source's helper stops with it instead of waiting for the garbage collector.
                 output_frames.close()
+        except VideoStageError as error:
+            failure = error.__cause__
+            if (
+                not isinstance(failure, StreamingEncoderError)
+                or not failure.retryable
+                or cancel_event.is_set()
+            ):
+                raise
+            # Exclude the failed encoder for this job; the next clip may have a size
+            # the same hardware supports. Restart inference without a replay file.
+            bridge = as_bridge(config.external_ffmpeg)
+            assert bridge is not None and bridge.user is not None
+            config = replace(
+                config,
+                external_ffmpeg=replace(
+                    bridge,
+                    user=replace(bridge.user, encoders=bridge.user.encoders - {failure.encoder}),
+                ),
+            )
+            _emit_clip_notice(engine, warning_callback, _HARDWARE_FALLBACK_NOTE)
+            fresh_remaining = RemainingTime(total_frames) if total_frames > 0 else None
+            ctx = _build_context(config, model_info, skip_primary_sr, fresh_remaining)
+            stages = build_video_stages(ctx)
+            load_video_models(ctx)
+            if stage_cb is not None:
+                stage_cb("reading_frames")
         except ClipStageFallback as fallback_event:
             if restarts >= max_restarts:
                 raise VideoStageError("encode", str(fallback_event.error)) from fallback_event.error

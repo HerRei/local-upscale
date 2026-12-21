@@ -835,6 +835,33 @@ describe('SettingsSheet', () => {
       expect(screen.queryByRole('tab', { name: 'Labs' })).toBeNull();
     });
 
+    it('offers opt-in hardware video preferences on a supporting engine', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['hardware_video_encode_labs', 'hardware_video_decode_labs'],
+        model_formats: [],
+        video_engines: [],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      const encoder = screen.getByRole('switch', {
+        name: 'Hardware AV1 encoding',
+      }) as HTMLInputElement;
+      const decoder = screen.getByRole('switch', {
+        name: 'Hardware video decoding',
+      }) as HTMLInputElement;
+      expect(encoder.checked).toBe(false);
+      expect(decoder.checked).toBe(false);
+      await user.click(encoder);
+      await user.click(decoder);
+      expect(props.setPreference).toHaveBeenCalledWith('hardware_video_encode', true);
+      expect(props.setPreference).toHaveBeenCalledWith('hardware_video_decode', true);
+    });
+
     it('offers Suggestions, off by default, and saves the switch as a host preference', async () => {
       const user = userEvent.setup();
       const { props } = renderSheet({ section: 'labs', suggestionsAvailable: true });
