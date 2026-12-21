@@ -225,6 +225,10 @@ const VIDEO_ONLY_KINDS: ReadonlySet<PlanStage['kind']> = new Set([
   'temporal_denoise',
 ]);
 
+export function isPatchPlanStage(stage: Pick<PlanStage, 'kind'>): boolean {
+  return !VIDEO_ONLY_KINDS.has(stage.kind);
+}
+
 /**
  * The plan line as the tab names it: the steps a photo goes through, the upscale named by its size.
  * Missing models and models only a panel step can fix are marked for the chips and the button.
@@ -236,7 +240,7 @@ export function patchPlanEntries(
     'task' | 'output_scale' | 'video_target_resolution' | 'video_interpolation'
   >,
 ): PatchPlanEntry[] {
-  const kept = stages.filter((stage) => !VIDEO_ONLY_KINDS.has(stage.kind));
+  const kept = stages.filter(isPatchPlanStage);
   const names = planLine(kept, settings, { kind: 'image' }, { amounts: false });
   return kept.map((stage, index) => ({
     name: names[index].replace(/^Upscale (?=\d)/, ''),

@@ -207,6 +207,7 @@
     photoModel,
     photoModelRunsAt1x,
     type PlanStage,
+    type StageTarget,
   } from './lib/plan';
   import {
     allReady,
@@ -361,14 +362,10 @@
     patchBModelFor,
     patchBNameFor,
     patchCompareFor,
-    patchDownloadSizeFor,
     patchDragReadyFor,
     patchEstimateSecondsFor,
     patchInputFor,
-    patchMissingModelFor,
-    patchMissingStageFor,
-    patchMissingStepIdFor,
-    patchMissingTargetFor,
+    patchPendingDownloads,
     patchRowLabel,
     patchSlotStageFor,
     patchStageLimitFor,
@@ -4108,8 +4105,7 @@
   }
   $: neededDownloadModelIds = new Set<string>([
     ...downloads.stages.flatMap((stage) => stageTargets(stage).map((target) => target.model_id)),
-    ...(patchOn && patchMissingStepId ? [patchMissingStepId] : []),
-    ...(patchOn && patchMissingTarget ? [patchMissingTarget.model_id] : []),
+    ...patchDownloads.targets.map((target) => target.model_id),
     ...(snapshot.runtime.autopilot?.reason?.code === 'model_missing' &&
     typeof snapshot.runtime.autopilot.reason.args?.model_id === 'string'
       ? [snapshot.runtime.autopilot.reason.args.model_id]
@@ -7959,7 +7955,10 @@
     startSeconds: $startSeconds,
   });
 
-  const startSection = (): Promise<void> => sectionPreview.start();
+  const startSection = (): Promise<void> =>
+    offline && canPrepare && downloads.stages.length > 0
+      ? Promise.resolve()
+      : sectionPreview.start();
   const stopSection = (): Promise<void> => sectionPreview.stop();
   function closeSection(): void {
     sectionOwnerId = '';
@@ -8003,20 +8002,77 @@
   ) {
     closeSection();
   }
+  let offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  let patchDownloadToken = 0;
+  let patchPreparing = false;
+  let patchPreparingIds: string[] = [];
+  let patchDownloadArmed = false;
+  let patchDownloadArmedKey = '';
   $: patchPlan = patchPlanEntries(plan, settings);
-  // A step's own bundle (Reflections' size) is the missing model of its chip too.
-  $: patchMissingStage = patchMissingStageFor(plan);
-  $: patchActiveAnswer = patchActiveAnswerFor({
+  $: patchDownloads = patchPendingDownloads({
+    plan,
+    snapshot,
     patchBPick,
     suggestionPick,
-    patchSide,
     patchAnswerA,
     patchAnswerB,
+    kept: $keptDownloadBytes,
+    termsAccepted,
   });
-  $: patchMissingStepId = patchMissingStepIdFor(patchActiveAnswer);
-  $: patchMissingModel = patchMissingModelFor(snapshot, patchMissingStepId);
-  $: patchMissingTarget = patchMissingTargetFor(patchMissingModel, patchMissingStage);
-  $: patchDownloadSize = patchDownloadSizeFor(patchMissingModel, patchMissingStage);
+  $: patchNeedsDownload =
+    patchDownloads.targets.length > 0 && !patchDownloads.hasManualOrTermsMissing;
+  $: patchDownloadSize = patchDownloads.sizeLabel;
+  $: patchDownloadRequestKey = JSON.stringify({
+    mediaId: patchMedia?.id ?? '',
+    task: settings.task,
+    plan: patchPlan.map((entry) => [entry.key, entry.modelId]),
+    b: patchBPick ? `${patchBPick.fix}|${patchBPick.model_id}` : '',
+    s: suggestionPick ? `${suggestionPick.planId}|${(suggestionPick.offers ?? []).join(',')}` : '',
+  });
+  $: if (patchDownloadArmed && patchDownloadRequestKey !== patchDownloadArmedKey) {
+    patchDownloadArmed = false;
+    previewSquare.patchForceNext = false;
+  }
+  $: patchDownloadProgress = (() => {
+    if (!patchOn) return null;
+    const relevantIds = new Set<string>([
+      ...patchDownloads.targets.map((target) => target.model_id),
+      ...patchPreparingIds,
+    ]);
+    const matching = activeDownloads.filter((item) => relevantIds.has(item.model_id));
+    if (!matching.length && !patchPreparing) return null;
+    const source = matching.length ? matching : activeDownloads;
+    const verifying = source.length > 0 && source.every((item) => item.phase === 'verifying');
+    const preparingOnly = source.length > 0 && source.every((item) => item.phase === 'preparing');
+    let percent = 0;
+    if (patchPreparing && downloadStatus) {
+      percent = downloadStatus.percent;
+    } else if (source.length > 0) {
+      let done = 0;
+      let total = 0;
+      let pctSum = 0;
+      let unknown = false;
+      for (const item of source) {
+        const size = item.total_bytes || modelDownloadSize(snapshot, item.model_id) || 0;
+        if (size > 0) {
+          total += size;
+          done += Math.min(size, item.downloaded_bytes ?? (size * item.progress) / 100);
+        } else {
+          unknown = true;
+        }
+        pctSum += item.progress;
+      }
+      percent = !unknown && total > 0 ? (done / total) * 100 : pctSum / source.length;
+    }
+    return {
+      phase: verifying
+        ? ('verifying' as const)
+        : preparingOnly
+          ? ('preparing' as const)
+          : ('downloading' as const),
+      percent: Math.max(0, Math.min(100, Math.round(percent))),
+    };
+  })();
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchFrame = patchMedia?.kind === 'video' ? (patchFrames[patchMedia.id] ?? 0) : -1;
   $: patchActive = isPatchActive({
@@ -8108,29 +8164,34 @@
   $: patchBName = patchBNameFor(patchBModel, patchBBundle);
   let patchCompareEnded = '';
   let usingSuggestion = false;
-  // The candidate ends with the plan slot it replaces, its download, or the patch being off.
-  $: if (
-    patchBPick &&
-    (!patchOwnerId || patchOn) &&
-    (!patchAvailable ||
-      !(
-        snapshot.catalog.models.some(
-          (model) => model.model_id === patchBPick?.model_id && model.installed,
-        ) ||
-        (patchBPick.fix === 'upscale' &&
-          (snapshot.catalog.photo_models ?? []).some(
-            (model) => model.model_id === patchBPick?.model_id && model.installed,
-          ))
+  let patchBInstalledSeen = false;
+  // The candidate ends with the plan slot it replaces, its removal after install, or the patch being off.
+  $: if (patchBPick && (!patchOwnerId || patchOn)) {
+    const installedNow =
+      snapshot.catalog.models.some(
+        (model) => model.model_id === patchBPick?.model_id && model.installed,
       ) ||
-      ($planState.status !== 'loading' && !patchSlotStage(patchBPick.fix)))
-  ) {
-    const slotRemoved =
-      patchOn &&
-      patchAvailable &&
-      $planState.status !== 'loading' &&
-      !patchSlotStage(patchBPick.fix);
-    patchBPick = null;
-    if (slotRemoved) patchCompareEnded = $t('app.patch.compareEnded');
+      (patchBPick.fix === 'upscale' &&
+        (snapshot.catalog.photo_models ?? []).some(
+          (model) => model.model_id === patchBPick?.model_id && model.installed,
+        ));
+    if (installedNow) patchBInstalledSeen = true;
+    if (
+      !patchAvailable ||
+      (patchBInstalledSeen && !installedNow) ||
+      ($planState.status !== 'loading' && !patchSlotStage(patchBPick.fix))
+    ) {
+      const slotRemoved =
+        patchOn &&
+        patchAvailable &&
+        $planState.status !== 'loading' &&
+        !patchSlotStage(patchBPick.fix);
+      patchBPick = null;
+      patchBInstalledSeen = false;
+      if (slotRemoved) patchCompareEnded = $t('app.patch.compareEnded');
+    }
+  } else {
+    patchBInstalledSeen = false;
   }
   $: if (
     suggestionPick &&
@@ -8276,6 +8337,7 @@
   });
   $: footPreviewDisabled = isFootPreviewDisabled({
     anyPreviewOn,
+    patchOn,
     bothPreviewsOffered,
     patchJobBusy,
     otherJobBusy,
@@ -8283,6 +8345,8 @@
     squareOffered,
     squareDisabled,
     sectionDisabled,
+    patchNeedsDownload,
+    offline,
   });
   $: footPreviewTitle = footPreviewTitleFor({
     anyPreviewOn,
@@ -8300,6 +8364,9 @@
     sectionOffer,
     sectionDisabled,
     sectionDisabledReason,
+    patchNeedsDownload,
+    patchDownloadSize,
+    offline,
   });
   $: if (previewMenuOpen && (!bothPreviewsOffered || anyPreviewOn)) previewMenuOpen = false;
 
@@ -8313,8 +8380,15 @@
 
   async function openSquarePreview(): Promise<void> {
     if (!squareOffered || squareDisabled) return;
+    if (patchNeedsDownload && offline) return;
+    const shouldDownload = patchNeedsDownload;
+    const targets = shouldDownload ? [...patchDownloads.targets] : [];
     await ensurePreviewVisible();
     previewPane?.showPatch();
+    await tick();
+    if (shouldDownload && targets.length > 0) {
+      await downloadPatchTargets(targets);
+    }
   }
 
   async function openSectionPreview(): Promise<void> {
@@ -8325,6 +8399,11 @@
 
   async function clickFootPreview(): Promise<void> {
     if (anyPreviewOn) {
+      if (patchOn && patchNeedsDownload) {
+        if (offline) return;
+        await downloadPatchTargets();
+        return;
+      }
       if (patchOn) closePatch();
       if (sectionOn) {
         if (previewPane) previewPane.toggleSection();
@@ -8363,10 +8442,15 @@
 
   function closePatch(): void {
     const wasOn = Boolean(patchOwnerId);
+    patchDownloadToken += 1;
+    patchDownloadArmed = false;
+    patchPreparing = false;
+    patchPreparingIds = [];
     patchOwnerId = '';
     patchSuspended = false;
     patchOpener = '';
     patchBPick = null;
+    patchBInstalledSeen = false;
     suggestionPick = null;
     patchCompareEnded = '';
     previewSquare.patchForceNext = false;
@@ -8424,18 +8508,35 @@
   }
 
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
-  async function tryOnPhoto(model: { model_id: string }, fix: string): Promise<void> {
+  async function tryOnPhoto(model: StageTarget, fix: string, accepted?: boolean): Promise<void> {
     if (!patchMedia || !patchAvailable) return;
+    const target = findDownloadModel(snapshot, model.model_id) ?? model;
+    if (!target.installed) {
+      if (offline || !target.automated_download_allowed) return;
+      if (target.terms_acceptance_required) {
+        if (accepted) {
+          termsAccepted = { ...termsAccepted, [target.model_id]: true };
+        } else if (!termsAccepted[target.model_id]) {
+          return;
+        }
+      }
+    }
     if (patchOwnerId && patchOwnerId !== patchMedia.id) closePatch();
     patchCompareEnded = '';
     suggestionPick = null;
-    patchBPick = { slot: 'b', fix, model_id: model.model_id };
+    patchBInstalledSeen = Boolean(target.installed);
+    patchBPick = { slot: 'b', fix, model_id: target.model_id };
     patchSide = 'b';
     libraryOpen = false;
     page = 'preview';
     await tick();
     previewPane?.showPatch();
     if (isPatchOnNow()) patchOpener = fix;
+    await tick();
+    if (!target.installed) {
+      const targets = patchDownloads.targets.length > 0 ? [...patchDownloads.targets] : [target];
+      await downloadPatchTargets(targets);
+    }
   }
 
   /** Suggestions' `Preview`: opens slot b with the suggested plan on the strongest place. */
@@ -8556,13 +8657,46 @@
     void tick().then(() => previewSquare.updatePatch());
   }
 
-  async function downloadPatchModel(): Promise<void> {
-    const target = patchMissingTarget;
-    if (!target) return;
-    previewSquare.patchForceNext = true;
-    await runDownload(target);
-    if (!findDownloadModel(snapshot, target.model_id)?.installed)
+  async function downloadPatchTargets(explicitTargets?: StageTarget[]): Promise<void> {
+    if (offline || preparing) return;
+    const targets = explicitTargets ?? patchDownloads.targets;
+    if (!targets.length) return;
+    const token = ++patchDownloadToken;
+    patchDownloadArmedKey = patchDownloadRequestKey;
+    patchDownloadArmed = true;
+    patchPreparing = true;
+    patchPreparingIds = targets.map((target) => target.model_id);
+    let ok = false;
+    try {
+      ok = await downloadModels(targets, $t('startReasons.verbPreview'));
+    } finally {
+      if (token === patchDownloadToken) {
+        patchPreparing = false;
+        patchPreparingIds = [];
+      }
+    }
+    if (!ok || token !== patchDownloadToken || !patchDownloadArmed || !patchOn) {
+      if (token === patchDownloadToken) {
+        patchDownloadArmed = false;
+        previewSquare.patchForceNext = false;
+      }
+      return;
+    }
+    await planClient.settled();
+    await tick();
+    if (
+      token !== patchDownloadToken ||
+      !patchDownloadArmed ||
+      !patchOn ||
+      patchDownloadRequestKey !== patchDownloadArmedKey
+    ) {
+      patchDownloadArmed = false;
       previewSquare.patchForceNext = false;
+      return;
+    }
+    patchDownloadArmed = false;
+    previewSquare.patchForceNext = true;
+    previewSquare.updatePatch();
   }
 
   const {
@@ -11149,7 +11283,12 @@
   };
 </script>
 
-<svelte:window on:pointerdown={previewMenuPointerDown} on:keydown={previewMenuKeyDown} />
+<svelte:window
+  on:pointerdown={previewMenuPointerDown}
+  on:keydown={previewMenuKeyDown}
+  on:online={() => (offline = false)}
+  on:offline={() => (offline = true)}
+/>
 
 {#snippet statusBar()}
   {@const statusBarView = {
@@ -11237,6 +11376,10 @@
     sectionOn,
     sectionState,
     anyPreviewOn,
+    patchOn,
+    patchNeedsDownload,
+    patchDownloadSize,
+    offline,
     bothPreviewsOffered,
     footPreviewDisabled,
     footPreviewTitle,
@@ -11639,7 +11782,10 @@
           bind:patchSide
           {useCandidate}
           {patchPlan}
+          {patchNeedsDownload}
           {patchDownloadSize}
+          {patchDownloadProgress}
+          {offline}
           {patchEstimateSeconds}
           patchEmptyReason={nothingToRunReason}
           {patchBackTo}
@@ -11652,7 +11798,8 @@
           patchFrameChanged={(mediaId, frame) =>
             (patchFrames = { ...patchFrames, [mediaId]: frame })}
           {updatePatch}
-          downloadPatchModel={() => void downloadPatchModel()}
+          onPatchDownloadAndPreview={() =>
+            void (patchOn ? downloadPatchTargets() : openSquarePreview())}
           hidePatchToggle={!compactLayout}
           hideSectionToggle={!compactLayout}
           {photoFocus}
@@ -11716,6 +11863,8 @@
       ? $t('app.tryOnFrame')
       : $t('modelLibrary.action.tryOnPhoto')}
     tryOnPhotoOpen={Boolean(patchMedia)}
+    keptDownloadBytes={$keptDownloadBytes}
+    {offline}
     useVideoForJob={useVideoModelForJob}
     usePhotoForJob={usePhotoModelForJob}
     rememberFix={rememberFixModel}

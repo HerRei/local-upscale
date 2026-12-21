@@ -196,7 +196,13 @@
   export let useCandidate: () => void = () => {};
   /** The plan line's names, one per step; empty when nothing would run. */
   export let patchPlan: PatchPlanEntry[] = [];
+  export let patchNeedsDownload = false;
   export let patchDownloadSize = '';
+  export let patchDownloadProgress: {
+    phase: 'downloading' | 'verifying' | 'preparing';
+    percent: number;
+  } | null = null;
+  export let offline = false;
   export let patchEstimateSeconds = 0;
   /** The panel's line for a plan with nothing in it. */
   export let patchEmptyReason = '';
@@ -212,7 +218,7 @@
   export let patchFrame = -1;
   export let patchFrameChanged: (mediaId: string, frame: number) => void = () => {};
   export let updatePatch: () => void = () => {};
-  export let downloadPatchModel: () => void = () => {};
+  export let onPatchDownloadAndPreview: (() => void) | null = null;
   /** Hide the viewer-header Preview toggle when the Enhance panel foot already owns it. */
   export let hidePatchToggle = false;
   export let hideSectionToggle = false;
@@ -2397,7 +2403,9 @@
     }
     if (!patchPressed && !patchOffered) return false;
     if (patchPressed) closeByUser();
-    else showPatch();
+    else if (patchNeedsDownload && onPatchDownloadAndPreview) {
+      if (!offline) onPatchDownloadAndPreview();
+    } else showPatch();
     event.preventDefault();
     return true;
   }
@@ -2792,7 +2800,7 @@
         spacePanning={spaceHeld}
         painting={paintsHere}
         keyInViewer={focusInViewer}
-        downloadSize={patchDownloadSize}
+        downloadProgress={patchDownloadProgress}
         expectedSeconds={patchEstimateSeconds}
         emptyReason={patchEmptyReason || undefined}
         backTo={patchBackTo}
@@ -2802,7 +2810,6 @@
         onOpenEnhance={patchOpenEnhance}
         onMove={movePatchTo}
         onUpdate={updatePatch}
-        onDownload={downloadPatchModel}
         onRetry={updatePatch}
         onClose={closeByUser}
       />
@@ -2811,19 +2818,34 @@
 
   {#snippet patchButton()}
     {#if patchOffered && !hidePatchToggle}
+      {@const dlAction = patchNeedsDownload && !patchBlocked}
       <button
         type="button"
         class="patch-toggle"
-        aria-pressed={patchPressed}
+        aria-pressed={dlAction ? undefined : patchPressed}
         disabled={patchBlocked ||
           (Boolean(patchUnreadyReason) && !patchPressed) ||
-          (patchEmpty && !patchPressed)}
-        title={patchButtonTitle}
-        on:click={togglePatch}
+          (patchEmpty && !patchPressed) ||
+          Boolean(dlAction && offline)}
+        title={dlAction
+          ? offline
+            ? $t('viewer.patch.offline')
+            : patchDownloadSize
+              ? $t('viewer.patch.downloadThenPreviewTitle', { size: patchDownloadSize })
+              : $t('viewer.patch.downloadThenPreviewUnknownTitle')
+          : patchButtonTitle}
+        on:click={() => {
+          if (dlAction && onPatchDownloadAndPreview) onPatchDownloadAndPreview();
+          else togglePatch();
+        }}
       >
-        {selectedMedia?.kind === 'video'
-          ? $t('viewer.patch.buttonVideo')
-          : $t('settings.general.previewPatch.label')}
+        {dlAction
+          ? patchDownloadSize
+            ? $t('statusBar.downloadThenPreview', { size: patchDownloadSize })
+            : $t('statusBar.downloadThenPreviewUnknown')
+          : selectedMedia?.kind === 'video'
+            ? $t('viewer.patch.buttonVideo')
+            : $t('settings.general.previewPatch.label')}
       </button>
     {/if}
   {/snippet}

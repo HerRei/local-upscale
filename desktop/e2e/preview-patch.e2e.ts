@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { layoutFor } from '../src/lib/layoutMode';
 import { openApp, showPane } from './app';
-import { emit, hostCalls } from './fake-host';
+import { emit, finishDownload, hostCalls, progressDownload } from './fake-host';
 import { dim, glass, kandinsky, ready, scratchedModel, video } from './fixtures';
 
 // The preview patch against the fake host: the Preview button, the request the app sends,
@@ -29,9 +29,7 @@ const patchScenario = {
 
 const isCompact = (page: Page) => layoutFor(page.viewportSize()?.width ?? 1024, 100).compact;
 const previewButton = (page: Page) =>
-  isCompact(page)
-    ? page.getByRole('button', { name: 'Preview on photo', exact: true })
-    : page.locator('.foot-preview-btn');
+  isCompact(page) ? page.locator('.patch-toggle') : page.locator('.foot-preview-btn');
 const squareControls = (page: Page) => page.getByRole('group', { name: 'Preview square controls' });
 const moveHandle = (page: Page) =>
   squareControls(page).getByRole('button', { name: 'Drag handle to move preview square' });
@@ -272,7 +270,7 @@ test.describe('preview patch', () => {
     await expect(frame(page).locator('img')).toHaveCount(1);
   });
 
-  test('Dust & scratches without its model offers download under the square, also in a comparison', async ({
+  test('Dust & scratches without its model shows Download then preview and no in-square pill, also in a comparison', async ({
     page,
   }) => {
     await openApp(page, {
@@ -281,25 +279,19 @@ test.describe('preview patch', () => {
       features: [...FEATURES, ...scratchedModel.features!],
       marks: scratchedModel.marks,
       settings: { ...patchScenario.settings, step_stages: [{ step: 'repair' }] },
-      patch: { missing: 0 },
+      concurrentDownloads: true,
     });
-    await turnOn(page);
-    await expect(
-      page.getByRole('group', { name: 'Model download' }).getByRole('button', {
-        name: /^Download /,
-      }),
-    ).toBeVisible();
-    const sent = (await requests(page)).at(-1)!;
-    expect((sent.input as unknown as { step_stages: { step: string }[] }).step_stages).toEqual([
-      { step: 'repair' },
-    ]);
+    await showPane(page, 'preview');
+    await expect(previewButton(page)).toHaveText(/^Download .+, then preview$/);
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
 
     await openNoiseCompareB(page);
-    await expect(
-      page.getByRole('group', { name: 'Model download' }).getByRole('button', {
-        name: /^Download /,
-      }),
-    ).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
+    await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+      'is not downloaded.',
+    );
+    await expect(previewButton(page)).toHaveText(/^Download .+, then preview$/);
+    await expect(previewButton(page)).not.toHaveAttribute('aria-pressed');
     await expect(squareControls(page).getByRole('button', { name: 'Use B' })).toBeDisabled();
   });
 
@@ -377,22 +369,87 @@ test.describe('preview patch', () => {
     await expect(frame(page)).not.toHaveClass(/dashed/);
   });
 
-  test('a missing model shows the Download pill', async ({ page }) => {
+  test('clicking Download N, then preview once downloads and finishes the preview (even in manual mode)', async ({
+    page,
+  }) => {
     await openApp(page, {
       ...patchScenario,
       installed: [QUICK],
-      patch: { missing: 0 },
+      settings: { ...patchScenario.settings, preview_patch: 'manual' },
+      concurrentDownloads: true,
     });
-    await turnOn(page);
+    await showPane(page, 'preview');
+    const btn = previewButton(page);
+    await expect(btn).toHaveText(/^Download .+, then preview$/);
+    await expect(btn).not.toHaveAttribute('aria-pressed');
+
+    await btn.click();
+    await expect(squareControls(page)).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
     await expect(toggleSwitch(page)).toBeDisabled();
-    const download = page
-      .getByRole('group', { name: 'Model download' })
-      .getByRole('button', { name: /^Download / });
-    await expect(download).toBeVisible();
-    await download.click();
+
+    await progressDownload(page, NOISE, 40);
+    await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+      'Downloading · 40%',
+    );
+    await expect(frame(page).locator('img')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Cancel download' })).toBeVisible();
+
+    await finishDownload(page, NOISE);
     await expect
       .poll(async () => (await hostCalls(page, 'download_model')).map((call) => call.args))
       .toEqual([expect.objectContaining({ modelId: NOISE })]);
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    if (!isCompact(page)) {
+      await expect(previewButton(page)).toHaveText('Preview on');
+      await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
+    }
+  });
+
+  test('cancelling mid-download disarms auto-run, keeps resumable bytes, and resumes on next click', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...patchScenario,
+      installed: [QUICK],
+      concurrentDownloads: true,
+    });
+    await showPane(page, 'preview');
+    const btn = previewButton(page);
+    const initialLabel = (await btn.textContent())?.trim() ?? '';
+    expect(initialLabel).toMatch(/^Download .+, then preview$/);
+
+    await btn.click();
+    await progressDownload(page, NOISE, 50);
+    await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+      'Downloading · 50%',
+    );
+
+    await page.getByRole('button', { name: 'Cancel download' }).click();
+    await expect(page.getByRole('button', { name: 'Cancel download' })).toHaveCount(0);
+    // Square stays open with status text (no download pill), foot button returns with remaining size.
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
+    await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+      'is not downloaded.',
+    );
+    await expect(btn).toHaveText(/^Download .+, then preview$/);
+    await expect(btn).not.toHaveAttribute('aria-pressed');
+    const resumedLabel = (await btn.textContent())?.trim() ?? '';
+    expect(resumedLabel).not.toBe(initialLabel);
+    await expect(frame(page).locator('img')).toHaveCount(0);
+
+    // Clicking the button again resumes the download and runs the preview to completion.
+    await btn.click();
+    await progressDownload(page, NOISE, 80);
+    await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+      'Downloading · 80%',
+    );
+    await finishDownload(page, NOISE);
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    await expect(frame(page)).not.toHaveClass(/dashed/);
   });
 
   test('a failed preview says so and Retry asks once more', async ({ page }) => {
@@ -982,6 +1039,13 @@ test.describe('preview patch, lifecycle', () => {
       photos: 1,
       running: true,
       pairs: true,
+      installed: [
+        ...(ready.installed ?? []),
+        QUICK,
+        'fbcnn_color',
+        'ddcolor_modelscope',
+        'span_photo_x4',
+      ],
       features: [...FEATURES, 'stage_results'],
       settings: {
         ...ready.settings,
@@ -1107,19 +1171,15 @@ const lowStage = (strength: number) => ({
 });
 
 test.describe('preview patch, Low light', () => {
-  test('Low light with a missing model offers its download', async ({ page }) => {
+  test('Low light with a missing model shows Download 8 MB, then preview', async ({ page }) => {
     await openApp(page, {
       ...dim,
       settings: { ...dim.settings, output_scale: 4, step_stages: [lowStage(0.5)] },
-      patch: { missing: 0 },
+      concurrentDownloads: true,
     });
-    await turnOn(page);
-    await expect(toggleSwitch(page)).toBeDisabled();
-    await expect(
-      page
-        .getByRole('group', { name: 'Model download' })
-        .getByRole('button', { name: 'Download 8 MB' }),
-    ).toBeVisible();
+    await showPane(page, 'preview');
+    await expect(previewButton(page)).toHaveText('Download 8 MB, then preview');
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
   });
 
   test('the patch follows the strength slider', async ({ page }) => {
@@ -1289,14 +1349,15 @@ test.describe('preview patch, Reflections', () => {
     await expect(frame(page)).toHaveClass(/dashed/);
   });
 
-  test('a missing size offers its download', async ({ page }) => {
-    await openApp(page, glassPatch);
-    await turnOn(page);
-    const download = page
-      .getByRole('group', { name: 'Model download' })
-      .getByRole('button', { name: 'Download 10.2 GB' });
-    await expect(download).toBeVisible();
-    await download.click();
+  test('a missing size offers Download 10.2 GB, then preview and downloads on click', async ({
+    page,
+  }) => {
+    await openApp(page, { ...glassPatch, concurrentDownloads: true });
+    await showPane(page, 'preview');
+    const btn = previewButton(page);
+    await expect(btn).toHaveText('Download 10.2 GB, then preview');
+    await btn.click();
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
     await expect
       .poll(async () => (await hostCalls(page, 'download_model')).map((call) => call.args))
       .toEqual([expect.objectContaining({ modelId: WINDOWSEAT })]);
@@ -1400,14 +1461,11 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
     ).toHaveText(/^Update preview \(~\d+s\)$/);
   });
 
-  test('a missing model offers its download', async ({ page }) => {
-    await openApp(page, kandinsky);
-    await turnOn(page);
-    await expect(
-      page
-        .getByRole('group', { name: 'Model download' })
-        .getByRole('button', { name: 'Download 4.4 GB' }),
-    ).toBeVisible();
+  test('a missing model offers Download 4.4 GB, then preview', async ({ page }) => {
+    await openApp(page, { ...kandinsky, concurrentDownloads: true });
+    await showPane(page, 'preview');
+    await expect(previewButton(page)).toHaveText('Download 4.4 GB, then preview');
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
   });
 });
 

@@ -248,9 +248,10 @@ describe('PreviewPatch', () => {
         { ...inBetween.steps[2], state: 'missing' },
       ],
     };
-    await rerender({ plan: multiPlan, patch: stoppedOnMissing, downloadSize: '5 MB' });
+    await rerender({ plan: multiPlan, patch: stoppedOnMissing });
     expect(frame.querySelector('img')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Download 5 MB' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
 
     // Once all steps complete, the progress bar is gone and only the final step image is shown.
     const finished: PatchState = {
@@ -1004,5 +1005,53 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     } finally {
       setLocalePreference('en');
     }
+  });
+
+  it('shows status text instead of a download pill when a model is missing, and shows download progress over the original', async () => {
+    const missingPatch: PatchState = {
+      media_id: 'm1',
+      state: 'ready',
+      region: REGION,
+      estimate_seconds: 0,
+      error: '',
+      steps: [
+        {
+          kind: 'upscale',
+          fix: '',
+          model_id: 'localsr_quick_x4_v1',
+          state: 'missing',
+          url: '',
+          width: 0,
+          height: 0,
+          seconds: 0,
+          note: '',
+        },
+      ],
+    };
+    const plan = [
+      { key: 'upscale', name: '4×', modelId: 'localsr_quick_x4_v1', modelName: 'Quick ×4' },
+    ];
+    const { rerender } = renderPatch({ plan, patch: missingPatch });
+
+    // No download pill button in the square; reuses sideNotDownloaded status text.
+    expect(screen.queryByRole('button', { name: /Download/i })).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Quick ×4 is not downloaded.');
+
+    // While downloading, shows "Downloading · {{percent}}%" over the original.
+    await rerender({
+      plan,
+      patch: donePatch(),
+      downloadProgress: { phase: 'downloading', percent: 42 },
+    });
+    expect(screen.getByTestId('patch-frame').querySelector('img')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Downloading · 42%');
+
+    // During verification, shows existing verification text.
+    await rerender({
+      plan,
+      patch: missingPatch,
+      downloadProgress: { phase: 'verifying', percent: 100 },
+    });
+    expect(screen.getByRole('status').textContent).toContain('Verifying…');
   });
 });
