@@ -375,6 +375,30 @@ def test_the_import_check_names_every_module_that_is_missing(capsys):
     assert report["failed"]["no_such_package"].startswith("ModuleNotFoundError")
 
 
+def test_model_imports_skips_torch25_only_modules_on_older_torch(monkeypatch):
+    import importlib.metadata
+
+    from localsr.worker import server
+
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "2.2.2")
+    legacy = server._model_imports()
+    assert "diffusers.models.autoencoders.autoencoder_kl" not in legacy
+    assert "localsr.image_models.kandinsky_sr" not in legacy
+    assert "localsr.image_models.vosr.engine" not in legacy
+    assert {
+        "gguf",
+        "localsr.core.diagnosis",
+        "localsr.core.diagnosis_measures",
+        "safetensors",
+    } <= set(legacy)
+
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "2.15.0")
+    modern = server._model_imports()
+    assert "diffusers.models.autoencoders.autoencoder_kl" in modern
+    assert "localsr.image_models.kandinsky_sr" in modern
+    assert "localsr.image_models.vosr.engine" in modern
+
+
 def test_the_media_runtime_answer_is_kept_per_build(monkeypatch):
     import av.filter
 
