@@ -208,3 +208,14 @@ def test_cli_formats_csv_json_and_markdown() -> None:
     md_text = ht.format_markdown(rows, ht.collect_findings(rows))
     assert "# Hardware Tiers Audit Matrix" in md_text
     assert "cuda-4g-ram16g" in md_text
+
+
+def test_m5_uses_m4_duration_multiplier_standin() -> None:
+    ht = _import_audit()
+    from dataclasses import replace
+
+    m4_pro = next(p for p in ht.build_machine_profiles() if p.machine_id == "mps-16g")
+    m4 = replace(m4_pro, device_name="Apple M4 Pro")
+    m5 = replace(m4_pro, device_name="Apple M5 Pro")
+    assert ht.hardware_duration_multiplier(m5) == ht.hardware_duration_multiplier(m4)
+    assert ht.hardware_duration_multiplier(m5) == 0.72

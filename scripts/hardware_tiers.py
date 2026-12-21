@@ -476,9 +476,10 @@ def hardware_duration_multiplier(profile: MachineProfile) -> float:
     if kind == "cpu":
         return 6.5
     if kind == "mps":
+        # M5 uses M4's multiplier as a stand-in until measured.
         gen_boost = (
             0.72
-            if re.search(r"\bm4\b", name)
+            if re.search(r"\bm[45]\b", name)
             else 0.84
             if re.search(r"\bm3\b", name)
             else 0.92
