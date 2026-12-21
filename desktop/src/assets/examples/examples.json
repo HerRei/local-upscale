@@ -1281,6 +1281,42 @@
     }
   },
   {
+    "id": "flux3_image_klein_q4_k_m",
+    "kind": "edit",
+    "model_id": "flux3_image_klein_q4_k_m",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "flux3-image-klein-q4-k-m-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with FLUX.3 Image Klein \u00b7 Q4_K_M",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.8.0",
+      "settings": "Edit \u00b7 FLUX.3 Image Klein \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 16 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "flux3_image_klein_q4_k_m",
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 156.5
+    }
+  },
+  {
     "id": "qwen_edit_2511_lightning_4step",
     "kind": "edit",
     "model_id": "qwen_edit_2511_lightning_4step",

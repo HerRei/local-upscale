@@ -889,6 +889,7 @@ class Run:
     timeout: float
     edit_runtime: str
     worker: Worker | None = None
+    accept_terms: bool = False
 
 
 def image_job(
@@ -1168,7 +1169,7 @@ def edit_job(run: Run, input_path: Path, output_path: Path) -> dict[str, Any]:
         "max_dimension": int(job.get("max_dimension", 512)),
         "steps": int(model.model.get("default_steps", 40)),
         "seed": int(job.get("seed", 42)),
-        "accepted_terms": False,
+        "accepted_terms": run.accept_terms,
         "scratch_directory": str(run.work / "caches" / "work"),
     }
     if lora_path is not None:
@@ -1806,6 +1807,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--include-heavy", action="store_true", help="run heavy and no-download recipes too"
     )
+    parser.add_argument(
+        "--accept-terms",
+        action="store_true",
+        help="confirm acceptance of model terms for models with terms_acceptance_required",
+    )
     parser.add_argument("--sheet", type=Path, help="also write a contact sheet PNG")
     args = parser.parse_args(argv)
 
@@ -1873,6 +1879,7 @@ def main(argv: list[str] | None = None) -> int:
                 device,
                 args.timeout,
                 args.edit_runtime,
+                accept_terms=args.accept_terms,
             )
             try:
                 needed = [item.model_id] + [
