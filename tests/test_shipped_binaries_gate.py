@@ -1025,3 +1025,38 @@ def test_linux_appimage_labs_job_wires_shipped_binaries_and_runtime_pin_gates() 
     assert "--check-notices" in labs_run
     assert "--verify-dpkg" in labs_run
     assert "verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output" in labs_run
+
+
+@pytest.mark.parametrize("platform", ["linux", "windows"])
+def test_cuda_candidate_only_allows_application_cubin_and_cuda_ep(tmp_path, platform):
+    import verify_shipped_binaries as gate
+
+    internal = tmp_path / "engine/_internal"
+    aot = internal / "localsr/video_models/flashvsr/torch_flashvsr/aot"
+    _write(aot / "sm89-bf16-d128-tail0.cubin", ELF_MAGIC)
+    providers = internal / "onnxruntime/capi"
+    if platform == "windows":
+        _write(
+            providers / "onnxruntime_providers_cuda.dll",
+            build_minimal_pe(company_name="Microsoft Corporation"),
+        )
+    else:
+        _write(providers / "libonnxruntime_providers_cuda.so", ELF_MAGIC)
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    report = gate.verify_trees([tmp_path], platform_name=platform, manifest=manifest)
+    assert report["passed"], report
+
+    # Neither the NVIDIA toolkit compiler nor the unused TensorRT EP is in scope.
+    _write(aot / ("ptxas.exe" if platform == "windows" else "ptxas"), ELF_MAGIC)
+    _write(
+        providers
+        / (
+            "onnxruntime_providers_tensorrt.dll"
+            if platform == "windows"
+            else "libonnxruntime_providers_tensorrt.so"
+        ),
+        ELF_MAGIC,
+    )
+    report = gate.verify_trees([tmp_path], platform_name=platform, manifest=manifest)
+    assert not report["passed"]
+    assert len(report["unmatched"]) == 2

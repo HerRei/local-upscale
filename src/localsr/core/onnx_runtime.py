@@ -20,6 +20,7 @@ from collections import OrderedDict
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -43,18 +44,48 @@ def directml_available() -> bool:
         return False
 
 
-def cuda_ep_available() -> bool:
-    """Whether ONNX Runtime with ``CUDAExecutionProvider`` and the ``onnx`` exporter are importable."""
-    from importlib.util import find_spec
-
-    if find_spec("onnx") is None:
-        return False
+@lru_cache(maxsize=8)
+def cuda_ep_available(device_index: int = 0) -> bool:
+    """Check that the installed CUDA EP can load Torch's CUDA libraries and run a Conv."""
     try:
+        import onnx
         import onnxruntime as ort
 
         ort.disable_telemetry_events()
-        return "CUDAExecutionProvider" in ort.get_available_providers()
-    except (ImportError, OSError, RuntimeError):
+        if "CUDAExecutionProvider" not in ort.get_available_providers():
+            return False
+        # Importing torch (above) preloads its CUDA/cuDNN libraries. Do not
+        # install the ORT [cuda,cudnn] extras, which would duplicate them.
+        helper = onnx.helper
+        graph = helper.make_graph(
+            [helper.make_node("Conv", ["x", "weight"], ["y"])],
+            "cuda_provider_probe",
+            [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [1, 1, 4, 4])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [1, 1, 4, 4])],
+            [onnx.numpy_helper.from_array(np.ones((1, 1, 1, 1), np.float32), "weight")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 20)], ir_version=9)
+        options = ort.SessionOptions()
+        options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+        session = ort.InferenceSession(
+            model.SerializeToString(),
+            sess_options=options,
+            providers=[
+                ("CUDAExecutionProvider", {"device_id": str(device_index), "use_tf32": "0"})
+            ],
+        )
+        session.disable_fallback()
+        if "CUDAExecutionProvider" not in session.get_providers():
+            return False
+        image = np.arange(16, dtype=np.float32).reshape(1, 1, 4, 4)
+        if not np.array_equal(session.run(None, {"x": image})[0], image):
+            return False
+        from .triton_runtime import log_cuda_path
+
+        log_cuda_path(logger, "CUDA ONNX Runtime provider probe: %s", "CUDAExecutionProvider")
+        return True
+    except Exception as error:  # noqa: BLE001 - ORT native exceptions do not derive from RuntimeError
+        logger.warning("CUDA ONNX Runtime provider unavailable: %s", error)
         return False
 
 
@@ -104,6 +135,8 @@ class _RawImage(torch.nn.Module):
 # Every LocalSR GPU route through ONNX runs FP32, so a correct route lands far above
 # this (OpenVINO FP32 on an Intel iGPU: 128 dB); FP16 arithmetic lands near 50 dB.
 MINIMUM_PSNR = 50.0
+# An isolated false pixel can pass PSNR on a large SPAN tile. Require one 8-bit code at most.
+CUDA_MAX_ERROR = 1 / 255
 # An Intel NPU computes in FP16 whatever it is asked, so it is held to the bar the Neural
 # Engine's FP16 check uses on a Mac (coreml_runtime), measured on real tiles there.
 NPU_MINIMUM_PSNR = 45.0
@@ -189,7 +222,7 @@ ROUTE_CONFIGS = {
         ("fp32-accuracy-basic", {"load_config": _OPENVINO_ACCURACY}, "basic"),
     ),
     "QNNExecutionProvider": (("npu-fp16", {}, "all"),),
-    "CUDAExecutionProvider": (("default", {}, "all"),),
+    "CUDAExecutionProvider": (("fp32-no-tf32", {"use_tf32": "0"}, "all"),),
     "CPUExecutionProvider": (("default", {}, "all"),),
 }
 # The NPU has one precision; its compiled programs are kept in the check cache, because
@@ -1310,6 +1343,8 @@ class _OnnxImage(torch.nn.Module):
             results.append(tile)
         psnr = min(result[0] for result in results)
         accepted = psnr >= self.minimum_psnr
+        if self.provider == "CUDAExecutionProvider":
+            accepted = accepted and all(result[1] <= CUDA_MAX_ERROR for result in results)
         cpu_ms = (tile or pattern)[2]
         gpu_ms = None
         if accepted:
@@ -1346,6 +1381,15 @@ class _OnnxImage(torch.nn.Module):
             gpu_ms,
             cpu_ms,
         )
+        if self.provider == "CUDAExecutionProvider":
+            from .triton_runtime import log_cuda_path
+
+            log_cuda_path(
+                logger,
+                "CUDA ONNX Runtime tile gate: %s",
+                f"{'accepted' if accepted else 'rejected'}, PSNR {psnr:.2f} dB, "
+                f"max error {max(result[1] for result in results):.6f}",
+            )
         if not accepted:
             return "rejected", reference if tile is not None and self.automatic_device else None
         state["timing"] = (gpu_ms, cpu_ms)

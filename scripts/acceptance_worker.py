@@ -25,8 +25,16 @@ from localsr.protocol.messages import JobRequest, VideoJobRequest
 
 
 class Worker:
-    def __init__(self, executable: Path, root: Path, *, source_root: Path | None = None):
-        env = dict(os.environ, LOCALSR_WORK_DIR=str(root / "scratch"), PYTHONUTF8="1")
+    def __init__(
+        self,
+        executable: Path,
+        root: Path,
+        *,
+        source_root: Path | None = None,
+        environment: dict[str, str] | None = None,
+    ):
+        parent_env = os.environ if environment is None else environment
+        env = dict(parent_env, LOCALSR_WORK_DIR=str(root / "scratch"), PYTHONUTF8="1")
         env.pop("PYTHONPATH", None)
         env.pop("PYTHONHOME", None)
         command = [str(executable.resolve())]

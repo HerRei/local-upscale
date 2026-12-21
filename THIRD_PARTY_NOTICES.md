@@ -117,6 +117,10 @@ notice, not a replacement for their license texts.
   bundles Ubuntu 22.04's OpenCL ICD loader
   `libOpenCL.so.1` (ocl-icd 2.2.14, BSD-2-Clause, reproduced below), which finds the system's
   GPU driver; the driver itself comes from the system and is not distributed.
+  CUDA provider candidate builds can use ONNX Runtime GPU 1.32.0 (Microsoft, MIT), with its
+  embedded LICENSE and ThirdPartyNotices.txt. The CUDA provider uses the CUDA 13 and cuDNN 9
+  libraries already supplied by PyTorch. The TensorRT provider and TensorRT runtime are excluded.
+  The standard release locks retain ONNX Runtime CPU until the CUDA quality and speed gates pass.
 - **Intel OpenMP and oneMKL (PyTorch x86-64 builds)** — PyTorch's Windows editions (CPU,
   DirectML and CUDA) bundle the Intel(R) OpenMP* Runtime Library
   (`_internal/torch/lib/libiomp5md.dll` and `_internal/torch/lib/libiompstubs5md.dll`,

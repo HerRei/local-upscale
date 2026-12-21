@@ -38,7 +38,7 @@ import time
 from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distributions, version
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
@@ -59,6 +59,7 @@ ENABLE_COMPILE_ENV = "LOCALSR_TRITON_COMPILE"
 ENABLE_TRITON_KERNELS_ENV = "LOCALSR_ENABLE_TRITON_KERNELS"
 TRITON_CACHE_ROOT_ENV = "LOCALSR_TRITON_CACHE_ROOT"
 PREPOPULATED_CACHE_ENV = "LOCALSR_PREPOPULATED_TRITON_CACHE"
+EXTERNAL_RUNTIME_ENV = "LOCALSR_TRITON_RUNTIME_DIR"
 
 TRITON_CACHE_DIR_ENV = "TRITON_CACHE_DIR"
 INDUCTOR_CACHE_DIR_ENV = "TORCHINDUCTOR_CACHE_DIR"
@@ -190,6 +191,46 @@ def _installed_torch_version(torch_module: Any = None) -> str:
         return "unknown"
 
 
+def configure_external_triton_runtime() -> bool:
+    """Opt in to a separately installed matching Triton wheel for a frozen CUDA worker.
+
+    The application never downloads or redistributes the external wheel or its
+    compiler tools. Append only the explicitly supplied directory, before Torch
+    is imported, so packaged dependencies retain priority.
+    """
+    raw = os.environ.get(EXTERNAL_RUNTIME_ENV, "").strip()
+    if (
+        not raw
+        or not getattr(sys, "frozen", False)
+        or sys.platform not in ("linux", "win32")
+        or _installed_torch_version() != "2.15.0+cu132"
+        or compile_disabled_reason() is not None
+    ):
+        return False
+    root = Path(raw).expanduser()
+    if not root.is_absolute() or not (root / "triton" / "__init__.py").is_file():
+        logger.warning("External Triton runtime is missing: %s", root)
+        return False
+    package, expected = (
+        ("triton-windows", "3.9.0.post30") if sys.platform == "win32" else ("triton", "3.9.0")
+    )
+    root = root.resolve()
+    if not any(
+        (dist.metadata.get("Name") or "").lower().replace("_", "-") == package
+        and dist.version == expected
+        for dist in distributions(path=[str(root)])
+    ):
+        logger.warning("External Triton runtime needs %s==%s", package, expected)
+        return False
+    if str(root) not in sys.path:
+        sys.path.append(str(root))
+    # Inductor's compile workers run Python subprocesses. The frozen executable
+    # is the LocalSR worker, not a general Python interpreter.
+    os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
+    log_cuda_path(logger, "External CUDA Triton runtime: %s", f"{package}=={expected}")
+    return True
+
+
 def rocm_arch_supports_triton(arch: str | None) -> bool:
     """Return True when a ROCm ``gfx*`` architecture is supported by Triton 3.x."""
     norm = normalize_rocm_arch(arch)
@@ -226,6 +267,9 @@ def find_c_compiler(
     cc_env = target_env.get("CC", "").strip()
     candidates: list[str] = []
     if cc_env:
+        # A Windows compiler path commonly contains spaces and backslashes.
+        if Path(cc_env.strip('"')).is_file():
+            return cc_env.strip('"')
         try:
             parts = shlex.split(cc_env)
         except ValueError:
@@ -233,6 +277,8 @@ def find_c_compiler(
         if parts:
             candidates.append(parts[0])
     candidates.extend(("cc", "gcc", "clang"))
+    if sys.platform == "win32":
+        candidates.extend(("cl", "tcc", "clang-cl"))
     for name in candidates:
         resolved = which(name)
         if resolved:

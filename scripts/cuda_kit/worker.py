@@ -174,7 +174,11 @@ def run_trial(
     torch.backends.cudnn.benchmark = options.get("benchmark", False)
     # Explicit ORT and other product defaults are left alone. TF32 changes
     # both FP32 matmul and convolution; the named option measures both.
-    if precision in {"fp32", "tf32"}:
+    if case.engine == "ort" and case.model == "span_photo_x4":
+        # Match the frozen FP32 reference and ORT CUDA provider options for SPAN.
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+    elif precision in {"fp32", "tf32"}:
         torch.backends.cuda.matmul.allow_tf32 = precision == "tf32"
         torch.backends.cudnn.allow_tf32 = precision == "tf32"
     if options.get("graph") and not policy.cuda_graphs:

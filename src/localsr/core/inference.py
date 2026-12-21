@@ -1634,7 +1634,9 @@ class InferenceEngine:
                     device_index=cuda_info.device_index,
                     identity=f"cuda:{cuda_info.device_index}:{cuda_info.capability}",
                     label=f"CUDA:{cuda_info.device_index} (ONNX Runtime)",
-                    persist=True,
+                    # Capability alone does not identify the driver or physical card.
+                    # Recheck the model's first tile in every worker.
+                    persist=False,
                     device="",
                 )
         if onnx_route is not None and (

@@ -211,7 +211,7 @@ CUDA_TUNING_TABLE: tuple[CudaTuningRule, ...] = (
         arch_classes=("turing", "ampere", "ada", "hopper_blackwell"),
         min_free_vram_mib=0,
         switch=SPAN_ORT_SWITCH,
-        measured_gain="L4 2.15 +73.78% (+79.53% binding); T4 2.15 R3b +35.63%, -132 MiB",
+        measured_gain="L4 2.15 +73.78% (+79.53% binding), later max-error failure; T4 +35.63%, confirmation pending",
     ),
 )
 
@@ -425,7 +425,7 @@ def select_cuda_flashvsr_sparse_attention(
 ) -> str:
     """Select the measured CUDA attention policy before FlashVSR checks runtime eligibility."""
     explicit = os.environ.get("FLASHVSR_ATTENTION", "").strip()
-    if explicit:
+    if explicit and explicit != "auto":
         return explicit
     rule = _find_rule("flashvsr_v11", "sparse_attention")
     resolved = _resolve_info(device, info)
@@ -589,10 +589,11 @@ def select_cuda_onnx_provider(
 ) -> str | None:
     """Select ONNX Runtime ``CUDAExecutionProvider`` for SPAN when ``onnxruntime-gpu`` is present.
 
-    PULSE stays on PyTorch (ORT CUDA was a -22.6% loss on L4). When only CPU
-    ``onnxruntime`` is installed, returns ``None`` so SPAN stays on PyTorch CUDA.
+    Requires explicit opt-in until the packaged real-photo quality and speed gate passes.
+    PULSE stays on PyTorch (ORT CUDA was a -22.6% loss on L4); unavailable CUDA EP also
+    keeps SPAN on PyTorch CUDA.
     """
-    if architecture.strip().upper() != "SPAN":
+    if architecture.strip().upper() != "SPAN" or _env_flag(SPAN_ORT_SWITCH) is not True:
         return None
     if precision.strip().lower() not in {"auto", "fp32", "float32"}:
         return None
@@ -600,12 +601,12 @@ def select_cuda_onnx_provider(
     resolved = _resolve_info(device, info)
     if not _rule_matches(rule, resolved):
         return None
+    assert resolved is not None
     if ort_cuda_available is None:
         from .onnx_runtime import cuda_ep_available
 
-        ort_cuda_available = cuda_ep_available()
+        ort_cuda_available = cuda_ep_available(resolved.device_index)
     if ort_cuda_available:
-        assert resolved is not None
         _log_rule(rule, resolved)
         return str(rule.value)
     return None

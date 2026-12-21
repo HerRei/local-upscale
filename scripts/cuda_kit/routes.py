@@ -47,7 +47,13 @@ def onnx(case, options, bundle, device, image, temp, cache):
     route = options.get("provider", "torch")
     cpu_tensor = image_tensor(image).unsqueeze(0).contiguous()
     if route == "torch":
-        model, _ = adapter.load(path, device, torch.float32)
+        if info.architecture == "SPAN":
+            model, _ = adapter.load(path, torch.device("cpu"), torch.float32)
+            # Compare the exact fused FP32 inference weights exported to ORT,
+            # avoiding CUDA's per-forward Conv3XC reparameterization.
+            model = _RawImage(model).to(device).eval()
+        else:
+            model, _ = adapter.load(path, device, torch.float32)
 
         def run(clock):
             clock.mark("torch_cuda")
@@ -96,6 +102,8 @@ def onnx(case, options, bundle, device, image, temp, cache):
     onnx_checker.checker.check_model(str(graph))
     stream = torch.cuda.current_stream(device)
     provider_options = {"device_id": str(device.index or 0)}
+    if info.architecture == "SPAN":
+        provider_options["use_tf32"] = "0"
     bound = route != "cuda"
     if bound:
         provider_options["user_compute_stream"] = str(stream.cuda_stream)
