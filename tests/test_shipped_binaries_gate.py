@@ -6,6 +6,7 @@ import json
 import struct
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -1060,3 +1061,298 @@ def test_cuda_candidate_only_allows_application_cubin_and_cuda_ep(tmp_path, plat
     report = gate.verify_trees([tmp_path], platform_name=platform, manifest=manifest)
     assert not report["passed"]
     assert len(report["unmatched"]) == 2
+
+
+def test_gate_reports_every_unmatched_native_file(tmp_path: Path, capsys) -> None:
+    import verify_shipped_binaries as gate
+
+    names = [f"unreviewed-{index:03}.so" for index in range(186)]
+    for name in names:
+        _write(tmp_path / name, ELF_MAGIC)
+    assert (
+        gate.main([str(tmp_path), "--platform", "linux", "--output", str(tmp_path / "report.json")])
+        == 1
+    )
+    diagnostic = capsys.readouterr().err
+    assert "unmatched native files (186):" in diagnostic
+    assert all(f"    - {name}\n" in diagnostic for name in names)
+
+
+def test_linux_appimage_rc2_native_groups(tmp_path: Path, monkeypatch) -> None:
+    import verify_shipped_binaries as gate
+
+    host_groups = {
+        "libgtk-3-0": [
+            f"usr/lib/im-{module}.so"
+            for module in (
+                "am-et",
+                "broadway",
+                "cedilla",
+                "cyrillic-translit",
+                "inuktitut",
+                "ipa",
+                "multipress",
+                "thai",
+                "ti-er",
+                "ti-et",
+                "viqr",
+                "wayland",
+                "waylandgtk",
+                "xim",
+            )
+        ]
+        + [f"usr/lib/libprintbackend-{backend}.so" for backend in ("cups", "file", "lpr", "test")],
+        "libgdk-pixbuf-2.0-0": [
+            f"usr/lib/libpixbufloader-{loader}.so"
+            for loader in (
+                "ani",
+                "bmp",
+                "gif",
+                "icns",
+                "ico",
+                "pnm",
+                "qtif",
+                "tga",
+                "tiff",
+                "xbm",
+                "xpm",
+            )
+        ],
+        "librsvg2-common": ["usr/lib/libpixbufloader-svg.so"],
+        "libpulse0": ["usr/lib/libpulsecommon-15.99.so"],
+        "libdeflate0": ["engine/_internal/libdeflate.so.0"],
+        "libquadmath0": ["engine/_internal/libquadmath.so.0"],
+        "libibverbs1": ["engine/_internal/libibverbs.so.1"],
+        "ibverbs-providers": ["engine/_internal/libmlx5.so.1"],
+    }
+    # The GTK plugin also retains the original module paths and links the
+    # flat names to them. Both paths must resolve to the same reviewed entry.
+    host_groups["libgtk-3-0"] += [
+        "usr/lib/gtk-3.0/3.0.0/immodules/im-am-et.so",
+        "usr/lib/gtk-3.0/3.0.0/printbackends/libprintbackend-cups.so",
+    ]
+    host_groups["libgdk-pixbuf-2.0-0"].append(
+        "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-ani.so"
+    )
+    host_groups["librsvg2-common"].append(
+        "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
+    )
+    wheel_libraries = [
+        "usr/lib/libjpeg.d33e0c76.so.8",
+        "usr/lib/libpng16.86585de4.so.16",
+        "usr/lib/libsharpyuv.cfcb7faf.so.0",
+        "usr/lib/libwebp.d0e018c7.so.7",
+        "usr/lib/libz.def23b81.so.1",
+        # The ROCm wheel uses different auditwheel hashes.
+        "usr/lib/libjpeg.5980e1e3.so.8",
+        "usr/lib/libpng16.1c0b398e.so.16",
+        "usr/lib/libsharpyuv.5a6b5d87.so.0",
+        "usr/lib/libwebp.4fcc8f97.so.7",
+        "usr/lib/libz.b9a71669.so.1",
+    ]
+    other_libraries = [
+        "AppRun.wrapped",
+        "engine/_internal/PIL/_imagingmorph.cpython-311-x86_64-linux-gnu.so",
+        "engine/_internal/rawpy/libraw_r.so",
+        "engine/_internal/onnxruntime/capi/libonnxruntime.so.1.31.1",
+        "engine/_internal/onnxruntime_ep_openvino/libhwloc.so.15",
+        "engine/_internal/onnxruntime_ep_openvino/libonnxruntime_providers_openvino_plugin.so.1",
+        "engine/_internal/onnxruntime_ep_openvino/libonnxruntime_providers_openvino_plugin.so.1.8.1",
+        "engine/_internal/onnxruntime_ep_openvino/libopenvino_ir_frontend.so.2641",
+        "engine/_internal/onnxruntime_ep_openvino/libtbbbind_2_5.so.3",
+        "engine/_internal/onnxruntime_ep_openvino/libtbbmalloc.so.2",
+        "engine/_internal/onnxruntime_ep_openvino/libtbbmalloc_proxy.so.2",
+    ]
+    owners = {}
+    for package, paths in host_groups.items():
+        for path in paths:
+            owners[path] = package
+            _write(tmp_path / path, ELF_MAGIC)
+        _write(tmp_path / f"engine/_internal/ubuntu-notices/{package}/copyright", b"package notice")
+    for name in wheel_libraries + other_libraries:
+        _write(tmp_path / name, ELF_MAGIC)
+    _write(
+        tmp_path / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    _write(tmp_path / "engine/_internal/onnxruntime/ThirdPartyNotices.txt", b"ONNX Runtime notice")
+    _write(
+        tmp_path / "engine/_internal/onnxruntime_ep_openvino/third-party-programs.txt",
+        b"OpenVINO notice",
+    )
+    _write(
+        tmp_path / "engine/_internal/pillow-13.0.0.dist-info/licenses/LICENSE",
+        b"Pillow wheel licence",
+    )
+    # Even if dpkg happened to know a matching basename, the explicit codec
+    # entries must not also match the generic Ubuntu host-library rule.
+    owners.update(dict.fromkeys(wheel_libraries, "libjpeg8"))
+    monkeypatch.setattr(gate, "dpkg_owner", owners.get)
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=manifest,
+        verify_dpkg=True,
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert report["passed"], report
+    assert report["native_files_checked"] == len(owners) + len(other_libraries)
+
+    # A reviewed flat module cannot fall back to the generic host rule if
+    # its actual package is wrong, and unknown wheel codecs remain unmatched.
+    owners["usr/lib/libpixbufloader-ani.so"] = "unreviewed-package"
+    unknown = "usr/lib/libnewcodec.01234567.so.1"
+    unknown_loader = "usr/lib/libpixbufloader-unreviewed.so"
+    _write(tmp_path / unknown, ELF_MAGIC)
+    _write(tmp_path / unknown_loader, ELF_MAGIC)
+    owners[unknown_loader] = "libgdk-pixbuf-2.0-0"
+    report = gate.verify_trees(
+        [tmp_path], platform_name="linux", manifest=manifest, verify_dpkg=True
+    )
+    assert sorted(report["unmatched"]) == sorted(
+        [unknown, unknown_loader, "usr/lib/libpixbufloader-ani.so"]
+    )
+    assert not report["passed"]
+
+    owners["usr/lib/libpixbufloader-ani.so"] = "libgdk-pixbuf-2.0-0"
+    (tmp_path / unknown).unlink()
+    (tmp_path / unknown_loader).unlink()
+    (tmp_path / "engine/_internal/ubuntu-notices/libpulse0/copyright").unlink()
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=manifest,
+        verify_dpkg=True,
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert not report["passed"]
+    assert report["missing_notices"] == [
+        {
+            "entry": "linux-pulse-common",
+            "notice": "engine/_internal/ubuntu-notices/libpulse0/copyright",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "actual_path", "package"),
+    [
+        ("im-am-et.so", "gtk-3.0/3.0.0/immodules/im-am-et.so", "libgtk-3-0"),
+        (
+            "libprintbackend-file.so",
+            "gtk-3.0/3.0.0/printbackends/libprintbackend-file.so",
+            "libgtk-3-0",
+        ),
+        (
+            "libpixbufloader-svg.so",
+            "gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so",
+            "librsvg2-common",
+        ),
+        ("libpulsecommon-15.99.so", "pulseaudio/libpulsecommon-15.99.so", "libpulse0"),
+    ],
+)
+def test_linuxdeploy_flattened_module_dpkg_owner(name, actual_path, package, monkeypatch):
+    import verify_shipped_binaries as gate
+
+    actual = f"/usr/lib/x86_64-linux-gnu/{actual_path}"
+
+    def fake_run(command, **kwargs):
+        if command == ["dpkg", "-S", actual]:
+            return gate.subprocess.CompletedProcess(command, 0, f"{package}:amd64: {actual}\n", "")
+        return gate.subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.dpkg_owner(f"usr/lib/{name}") == package
+
+
+def test_linux_worker_spec_stages_matching_package_notices(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    # Simulate the installed Ubuntu docs, including libquadmath0's symlink to
+    # gcc-<version>-base (the actual source file must be copied).
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    packages = {
+        entry["require_dpkg_owner"]
+        for entry in manifest["entries"]
+        if isinstance(entry.get("require_dpkg_owner"), str)
+    }
+    for package in packages - {"libquadmath0"}:
+        _write(tmp_path / "usr/share/doc" / package / "copyright", b"package notice")
+    _write(tmp_path / "usr/share/doc/gcc-12-base/copyright", b"GCC package notice")
+    (tmp_path / "usr/share/doc/libquadmath0").symlink_to("gcc-12-base", target_is_directory=True)
+    for licence in ("LGPL-2", "LGPL-2.1"):
+        _write(tmp_path / "usr/share/common-licenses" / licence, b"LGPL text")
+
+    spec_text = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    start = spec_text.index(
+        'if sys.platform == "linux":', spec_text.index("# These Ubuntu native libraries")
+    )
+    end = spec_text.index("# CUDA 13 Linux wheels", start)
+    namespace = {
+        "Path": lambda path: tmp_path / path.lstrip("/"),
+        "sys": SimpleNamespace(platform="linux"),
+        "datas": [],
+    }
+    exec(spec_text[start:end], namespace)
+    staged = {f"{dest}/{Path(source).name}": Path(source) for source, dest in namespace["datas"]}
+    for package in packages:
+        assert staged[f"ubuntu-notices/{package}/copyright"].is_file()
+    assert staged["ubuntu-notices/libquadmath0/copyright"].read_bytes() == b"GCC package notice"
+    assert staged["ubuntu-notices/LGPL-2"].is_file()
+    assert staged["ubuntu-notices/LGPL-2.1"].is_file()
+
+
+def test_linux_accelerator_wheel_native_payloads(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    for name in (
+        "engine/_internal/torch/lib/hipblaslt/library/Kernels.so-000-gfx1100.hsaco",
+        "engine/_internal/torch/lib/hipblaslt/library/hipblasltTransform.hsaco",
+        "engine/_internal/torch/lib/rocblas/library/Kernels.so-000-gfx1030.hsaco",
+        "engine/_internal/torch/lib/rocblas/library/TensileLibrary_Type_ZZ_Contraction_l_Alik_Bljk_Cijk_Dijk_fallback_gfx1100.hsaco",
+        "engine/_internal/torch/lib/hipsparselt/library/Kernels.so-000-gfx942.hsaco",
+        "engine/_internal/torch/lib/hipsparselt/library/hipblasltTransform.hsaco",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_engines_tensor_ir.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_ext.so.9",
+    ):
+        _write(tmp_path / name, ELF_MAGIC)
+    _write(
+        tmp_path
+        / "engine/_internal/torch/lib/rocblas/library/TensileLibrary_Type_ZZ_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx950.co",
+        b"CCOB\x03\x00\x01\x00",
+    )
+    _write(
+        tmp_path
+        / "engine/_internal/torch/lib/aotriton.images/amd-gfx110x/flash/attn_fwd/FONLY__＊bf16@16_128_F_F_0_0___gfx110x.aks2",
+        b"AKS2\x00\x00\x00\x00",
+    )
+    _write(
+        tmp_path / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    _write(
+        tmp_path / "engine/_internal/nvidia_cudnn_cu13-9.26.0.51.dist-info/licenses/License.txt",
+        b"cuDNN runtime license",
+    )
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    report = gate.verify_trees(
+        [tmp_path], platform_name="linux", manifest=manifest, check_notices=True, repo_root=tmp_path
+    )
+    assert report["passed"], report
+    assert report["native_files_checked"] == 10
+
+
+def test_unreviewed_amdgpu_device_code_fails_closed(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    _write(tmp_path / "unreviewed.co", b"CCOB\x03\x00\x01\x00")
+    _write(tmp_path / "unreviewed.aks2", b"AKS2\x00\x00\x00\x00")
+    _write(tmp_path / "unreviewed.hsaco", ELF_MAGIC)
+    report = gate.verify_trees(
+        [tmp_path], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH)
+    )
+    assert not report["passed"]
+    assert sorted(report["unmatched"]) == ["unreviewed.aks2", "unreviewed.co", "unreviewed.hsaco"]

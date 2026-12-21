@@ -308,6 +308,16 @@ def test_source_bundle_requires_ubuntu_sources_for_every_host_library(tmp_path: 
     assert build_source_bundle.host_libraries(files) == sorted(files[:4])
 
 
+def test_flattened_gtk_input_modules_are_in_ubuntu_source_inventory():
+    files = [
+        "usr/lib/im-am-et.so",
+        "usr/lib/libpixbufloader-ani.so",
+        "usr/lib/libprintbackend-cups.so",
+        "usr/lib/im-settings.txt",
+    ]
+    assert build_source_bundle.host_libraries(files) == sorted(files[:3])
+
+
 def test_bundled_libnuma_must_be_the_hosts_ubuntu_copy(tmp_path: Path, monkeypatch):
     host = tmp_path / "host/libnuma.so.1"
     _touch(host, "ubuntu build")
