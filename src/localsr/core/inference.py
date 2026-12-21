@@ -1688,8 +1688,13 @@ class InferenceEngine:
             model=architecture,
         )
         coreml_units: tuple[str, ...] = ()
+        scoped_compact_auto = False
         if onnx_route is None and device.type == "mps" and self.neural_engine_enabled:
-            from .coreml_runtime import coreml_units_for_checkpoint
+            from .coreml_runtime import (
+                NEURAL_ENGINE,
+                compact_sustained_auto_load_eligible,
+                coreml_units_for_checkpoint,
+            )
             from .model_catalog import CATALOG_BY_FILENAME
 
             # A model that shares the photo's statistics runs on PyTorch: a compiled program
@@ -1702,6 +1707,15 @@ class InferenceEngine:
                     getattr(catalog_entry, "model_id", None), architecture
                 )
             )
+            if (
+                not coreml_units
+                and not getattr(model_info, "shared_tile_statistics", False)
+                and compact_sustained_auto_load_eligible(
+                    architecture, int(getattr(model_info, "scale", 0) or 0)
+                )
+            ):
+                coreml_units = (NEURAL_ENGINE,)
+                scoped_compact_auto = True
             if not coreml_units and architecture == "DDColor" and self.status_callback is not None:
                 self.status_callback(
                     "DDColor does not run on the Neural Engine, so it runs on the Apple GPU."
@@ -1729,7 +1743,11 @@ class InferenceEngine:
         backend_id = (
             f"{device_str}+ort-cuda"
             if (onnx_route is not None and onnx_route.provider == "CUDAExecutionProvider")
-            else (f"{device_str}+coreml" if coreml_units else device_str)
+            else (
+                f"{device_str}+coreml-auto"
+                if scoped_compact_auto
+                else (f"{device_str}+coreml" if coreml_units else device_str)
+            )
         )
 
         # Apply the memory cap once per device, shared by its cached models, and again
@@ -1776,9 +1794,10 @@ class InferenceEngine:
         if onnx_route is not None:
             model, _ = self.model_adapter.load(model_path, device, precision, onnx_route=onnx_route)
         elif coreml_units:
-            model, _ = self.model_adapter.load(
-                model_path, device, precision, coreml_units=coreml_units
-            )
+            load_kwargs = {"coreml_units": coreml_units}
+            if scoped_compact_auto:
+                load_kwargs["scoped_compact_auto"] = True
+            model, _ = self.model_adapter.load(model_path, device, precision, **load_kwargs)
             setter = getattr(model, "set_fallback_fast_dtype", None)
             if callable(setter):
                 setter(torch_precision)
@@ -2824,6 +2843,17 @@ class InferenceEngine:
                 try:
                     tiles = list(generate_tiles(w, h, current_tile_size, halo, scale))
                     total_tiles = len(tiles)
+                    configure_scope = getattr(model, "configure_video_scope", None)
+                    if callable(configure_scope):
+                        configure_scope(
+                            height=h,
+                            width=w,
+                            tile_size=current_tile_size,
+                            halo=halo,
+                            safe_memory=safe_memory,
+                            float_output=float_output,
+                            expected_frames=expected_video_frames,
+                        )
                     self.prepare_tiles(current_tile_size, halo, frame=(h, w) if whole else None)
                     _assign_tile_work(tiles, model_info, self.active_model or model)
                     checked_runner = (
@@ -3236,6 +3266,17 @@ class InferenceEngine:
                 try:
                     tiles = list(generate_tiles(w, h, current_tile_size, halo, scale))
                     total_tiles = len(tiles)
+                    configure_scope = getattr(model, "configure_video_scope", None)
+                    if callable(configure_scope):
+                        configure_scope(
+                            height=h,
+                            width=w,
+                            tile_size=current_tile_size,
+                            halo=halo,
+                            safe_memory=safe_memory,
+                            float_output=bool(out_dtype == np.float32),
+                            expected_frames=None,
+                        )
                     self.prepare_tiles(current_tile_size, halo)
                     _assign_tile_work(tiles, model_info, self.active_model or model)
                     run_model = model

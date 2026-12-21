@@ -2429,3 +2429,501 @@ def test_coreml_reprobes_once_after_speed_rejection_expires_by_uses_or_age(tmp_p
     for _ in range(25):
         run(bad)
     assert loads == []
+
+
+def test_compact_sustained_auto_load_eligible_is_hardware_and_opt_out_gated(monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M1 Pro")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3),
+    )
+    monkeypatch.delenv("LOCALSR_COREML_COMPACT", raising=False)
+    monkeypatch.delenv("LOCALSR_DISABLE_COREML", raising=False)
+    monkeypatch.delenv("LOCALSR_COREML_FP16_IO", raising=False)
+
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is True
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "auto")
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is True
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "0")
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+    monkeypatch.delenv("LOCALSR_COREML_COMPACT")
+    monkeypatch.setenv("LOCALSR_DISABLE_COREML", "1")
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+    monkeypatch.delenv("LOCALSR_DISABLE_COREML")
+    monkeypatch.setenv("LOCALSR_COREML_FP16_IO", "1")
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+    monkeypatch.delenv("LOCALSR_COREML_FP16_IO")
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 2) is False
+    assert coreml_runtime.compact_sustained_auto_load_eligible("HAT", 4) is False
+
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M3 Max")
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M1 Pro")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=4 * 1024**3, total=8 * 1024**3),
+    )
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+
+
+def test_compact_scoped_auto_requires_sustained_1080p_video_and_stays_off_for_photos(
+    fake_coreml, monkeypatch
+):
+    import psutil
+
+    monkeypatch.delenv("LOCALSR_COREML_COMPACT", raising=False)
+    monkeypatch.delenv("LOCALSR_COREML_FP16_IO", raising=False)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M1 Pro")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3),
+    )
+    descriptor = tiny_descriptor("RealESRGAN Compact")
+    descriptor.scale = 4
+    converted = CoreMLImageDescriptor(
+        descriptor, units=(NEURAL_ENGINE,), identity="compact", scoped_compact_auto=True
+    )
+    converted.model.fallback_device = torch.device("mps")
+
+    # Inactive by default so photo prepare / load_program never compiles or loads Compact.
+    converted.prepare_tiles(256, 32)
+    assert converted.fixed_input_shape is None
+    assert converted.input_device is None
+    converted.load_program()
+    assert fake_coreml.loads == []
+
+    # Small photos, short videos, sub-1080p, safe memory, float output, or non-measured tile sizes stay off.
+    assert not converted.configure_video_scope(
+        height=320,
+        width=320,
+        tile_size=256,
+        halo=32,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=None,
+    )
+    assert not converted.configure_video_scope(
+        height=1080,
+        width=1920,
+        tile_size=256,
+        halo=32,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=30,
+    )
+    assert not converted.configure_video_scope(
+        height=720,
+        width=1280,
+        tile_size=256,
+        halo=32,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=100,
+    )
+    assert not converted.configure_video_scope(
+        height=1080,
+        width=1920,
+        tile_size=256,
+        halo=32,
+        safe_memory=True,
+        float_output=False,
+        expected_frames=100,
+    )
+    assert not converted.configure_video_scope(
+        height=1080,
+        width=1920,
+        tile_size=256,
+        halo=32,
+        safe_memory=False,
+        float_output=True,
+        expected_frames=100,
+    )
+    assert not converted.configure_video_scope(
+        height=1080,
+        width=1920,
+        tile_size=128,
+        halo=32,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=100,
+    )
+    assert converted.fixed_input_shape is None
+
+    # Measured sustained 1080p video enables ANE (320x320 tiles).
+    assert converted.configure_video_scope(
+        height=1080,
+        width=1920,
+        tile_size=256,
+        halo=32,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=60,
+    )
+    converted.prepare_tiles(256, 32)
+    assert converted.fixed_input_shape == (320, 320)
+    assert converted.input_device == torch.device("cpu")
+
+    # Explicit opt-out turns it back off, and a subsequent photo call resets scope to off.
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "0")
+    assert not converted.configure_video_scope(
+        height=1080,
+        width=1920,
+        tile_size=256,
+        halo=32,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=100,
+    )
+    assert converted.fixed_input_shape is None
+    monkeypatch.delenv("LOCALSR_COREML_COMPACT")
+    assert converted.configure_video_scope(
+        height=1080,
+        width=1920,
+        tile_size=256,
+        halo=32,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=60,
+    )
+    assert not converted.configure_video_scope(
+        height=1080,
+        width=1920,
+        tile_size=256,
+        halo=32,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=None,
+    )
+    assert converted.fixed_input_shape is None
+
+
+def test_compact_scoped_auto_runs_fallback_for_short_jobs_and_ane_for_sustained_video(
+    fake_coreml, monkeypatch
+):
+    import psutil
+
+    monkeypatch.delenv("LOCALSR_COREML_COMPACT", raising=False)
+    monkeypatch.delenv("LOCALSR_COREML_FP16_IO", raising=False)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M1 Pro")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3),
+    )
+    descriptor = tiny_descriptor("RealESRGAN Compact")
+    converted = CoreMLImageDescriptor(
+        descriptor, units=(NEURAL_ENGINE,), identity="compact-video", scoped_compact_auto=True
+    )
+    converted.model.fallback_device = torch.device("mps")
+    # Keep unit test fast on CPU while exercising the real InferenceEngine routing hook.
+    monkeypatch.setattr(converted.model, "_run_fallback", lambda x: descriptor(x))
+
+    engine = InferenceEngine(model_adapter=None)
+    engine._loaded_models["compact"] = (converted, torch.device("cpu"), torch.float32)
+    engine._active_path = "compact"
+    engine._sync_legacy_fields()
+    info = SimpleNamespace(
+        architecture="RealESRGAN Compact",
+        scale=2,
+        out_channels=3,
+        size_requirements_mult=1,
+        size_requirements_min=0,
+    )
+
+    # Short job (10 frames) must stay on PyTorch fallback with zero Core ML loads.
+    engine.process_frame(
+        image(24, 24),
+        info,
+        tile_size=16,
+        halo=4,
+        cancel_event=threading.Event(),
+        progress_callback=lambda *_a: None,
+        safe_memory=False,
+        whole_frame=True,
+        expected_video_frames=10,
+    )
+    assert fake_coreml.loads == []
+    assert converted.checked_tile_runner() is None
+
+    # When scope matches a sustained 1080p video, InferenceEngine activates the ANE runner.
+    monkeypatch.setattr(coreml_runtime, "COMPACT_AUTO_MIN_PIXELS", 24 * 24)
+    monkeypatch.setattr(coreml_runtime, "COMPACT_AUTO_TILE_SIZE", 16)
+    monkeypatch.setattr(coreml_runtime, "COMPACT_AUTO_HALO", 4)
+    monkeypatch.setattr(coreml_runtime, "COMPACT_AUTO_SCALE", 2)
+    engine.process_frame(
+        image(24, 24),
+        info,
+        tile_size=16,
+        halo=4,
+        cancel_event=threading.Event(),
+        progress_callback=lambda *_a: None,
+        safe_memory=False,
+        whole_frame=True,
+        expected_video_frames=60,
+    )
+    assert fake_coreml.loads == [NEURAL_ENGINE]
+    assert converted.checked_tile_runner() is not None
+    assert converted.checked_tile_runner().unit == NEURAL_ENGINE
+
+    # Turning the switch off routes the next frame back to PyTorch fallback.
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "0")
+    engine.process_frame(
+        image(24, 24),
+        info,
+        tile_size=16,
+        halo=4,
+        cancel_event=threading.Event(),
+        progress_callback=lambda *_a: None,
+        safe_memory=False,
+        whole_frame=True,
+        expected_video_frames=60,
+    )
+    assert converted.checked_tile_runner() is None
+
+
+def test_load_model_wires_compact_scoped_auto_and_honors_opt_out(tmp_path, monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M1 Pro")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3),
+    )
+    monkeypatch.delenv("LOCALSR_COREML_COMPACT", raising=False)
+    monkeypatch.delenv("LOCALSR_DISABLE_COREML", raising=False)
+    monkeypatch.delenv("LOCALSR_COREML_FP16_IO", raising=False)
+    monkeypatch.setattr(
+        "localsr.core.inference._resolve_torch_device", lambda _d: torch.device("mps")
+    )
+    monkeypatch.setattr("localsr.core.inference._apply_gpu_memory_limit", lambda _d, _s: 0.75)
+
+    weight_path = tmp_path / "compact.safetensors"
+    weight_path.write_bytes(b"compact")
+    calls = []
+
+    class RecordingAdapter:
+        def load(self, path, device, precision, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(eval=lambda: None), None
+
+    info = SimpleNamespace(
+        architecture="RealESRGAN Compact",
+        scale=4,
+        half_supported=True,
+        shared_tile_statistics=False,
+        safe_memory=False,
+    )
+
+    engine = InferenceEngine(RecordingAdapter())
+    engine.neural_engine_enabled = True
+    engine.load_model(str(weight_path), "mps", "auto", info, safe_memory=False)
+    assert calls[-1] == {"coreml_units": (NEURAL_ENGINE,), "scoped_compact_auto": True}
+
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "0")
+    engine.load_model(str(weight_path), "mps", "auto", info, safe_memory=False)
+    assert calls[-1] == {}
+
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "1")
+    engine.load_model(str(weight_path), "mps", "auto", info, safe_memory=False)
+    assert calls[-1] == {"coreml_units": (NEURAL_ENGINE, CORE_ML_GPU)}
+
+
+def test_compact_switch_precedence_and_scoped_verdict_expiry(tmp_path, monkeypatch):
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    import psutil
+
+    monkeypatch.setitem(
+        __import__("sys").modules, "coremltools", SimpleNamespace(__version__="test")
+    )
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(coreml_runtime.FORCE_ENV, raising=False)
+    monkeypatch.delenv("LOCALSR_COREML_COMPACT", raising=False)
+    monkeypatch.delenv("LOCALSR_COREML_FP16_IO", raising=False)
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M1 Pro")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3),
+    )
+    monkeypatch.setattr(
+        "localsr.core.inference._resolve_torch_device", lambda _d: torch.device("mps")
+    )
+    monkeypatch.setattr("localsr.core.inference._apply_gpu_memory_limit", lambda _d, _s: 0.75)
+
+    weight_path = tmp_path / "compact.safetensors"
+    weight_path.write_bytes(b"compact")
+    calls = []
+
+    class RecordingAdapter:
+        def load(self, path, device, precision, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(eval=lambda: None), None
+
+    info = SimpleNamespace(
+        architecture="RealESRGAN Compact",
+        scale=4,
+        half_supported=True,
+        shared_tile_statistics=False,
+        safe_memory=False,
+    )
+    engine = InferenceEngine(RecordingAdapter())
+    engine.neural_engine_enabled = True
+
+    # 1. LOCALSR_DISABLE_COREML wins over LOCALSR_FORCE_COREML and LOCALSR_COREML_COMPACT=1/auto.
+    monkeypatch.setenv(coreml_runtime.DISABLE_ENV, "1")
+    monkeypatch.setenv(coreml_runtime.FORCE_ENV, "1")
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "1")
+    assert coreml_runtime._coreml_forced() is False
+    assert coreml_runtime.coreml_units_for("RealESRGAN Compact") == ()
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+    engine.load_model(str(weight_path), "mps", "auto", info, safe_memory=False)
+    assert calls[-1] == {}
+
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "auto")
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+    engine.load_model(str(weight_path), "mps", "auto", info, safe_memory=False)
+    assert calls[-1] == {}
+
+    # 2. Explicit LOCALSR_COREML_COMPACT=0 wins over auto and LOCALSR_FORCE_COREML=1.
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV)
+    monkeypatch.setenv(coreml_runtime.FORCE_ENV, "1")
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "0")
+    assert coreml_runtime.coreml_units_for("RealESRGAN Compact") == ()
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+    engine.load_model(str(weight_path), "mps", "auto", info, safe_memory=False)
+    assert calls[-1] == {}
+
+    # 3. Explicit LOCALSR_COREML_COMPACT=1 takes unconditional Core ML even with FORCE;
+    # auto + LOCALSR_FORCE_COREML=1 still wires scoped auto (not unconditional Core ML).
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "1")
+    assert coreml_runtime._coreml_forced() is True
+    assert coreml_runtime.coreml_units_for("RealESRGAN Compact") == (NEURAL_ENGINE, CORE_ML_GPU)
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is False
+    engine.load_model(str(weight_path), "mps", "auto", info, safe_memory=False)
+    assert calls[-1] == {"coreml_units": (NEURAL_ENGINE, CORE_ML_GPU)}
+
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "auto")
+    assert coreml_runtime.compact_sustained_auto_load_eligible("RealESRGAN Compact", 4) is True
+    engine.load_model(str(weight_path), "mps", "auto", info, safe_memory=False)
+    assert calls[-1] == {"coreml_units": (NEURAL_ENGINE,), "scoped_compact_auto": True}
+
+    # 4. Scoped Compact uses 374's verdict keys (GATE_VERSION=2, torch_tag, forced) and 374b expiry.
+    monkeypatch.delenv(coreml_runtime.FORCE_ENV)
+    current_time = [datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC)]
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: current_time[0])
+    monkeypatch.setattr(coreml_runtime, "COMPACT_AUTO_MIN_PIXELS", 24 * 24)
+    monkeypatch.setattr(coreml_runtime, "COMPACT_AUTO_TILE_SIZE", 16)
+    monkeypatch.setattr(coreml_runtime, "COMPACT_AUTO_HALO", 8)
+    monkeypatch.setattr(coreml_runtime, "COMPACT_AUTO_SCALE", 2)
+
+    original = tiny_descriptor("RealESRGAN Compact")
+    prog = coreml_runtime._Program(tmp_path, "RealESRGAN Compact", "compact-scoped", (32, 32))
+    prog.compiled.mkdir(parents=True, exist_ok=True)
+    (prog.compiled / "coremldata.bin").write_bytes(b"ok")
+
+    loads: list[str] = []
+    monkeypatch.setattr(
+        coreml_runtime,
+        "_load_compiled",
+        lambda _path, unit: (loads.append(unit), FakeRunner(unit, "match", original))[1],
+    )
+    timings = iter([45.0, 25.0])  # ANE initially slower than PyTorch
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=3: next(timings)),
+    )
+
+    def make_scoped():
+        desc = CoreMLImageDescriptor(
+            original,
+            units=(NEURAL_ENGINE,),
+            identity="compact-scoped",
+            fallback_fast_dtype=torch.float16,
+            scoped_compact_auto=True,
+        )
+        desc.model.fallback_device = torch.device("mps")
+        monkeypatch.setattr(desc.model, "_run_fallback", lambda x: original(x))
+        monkeypatch.setattr(desc.model, "_run_fast_fallback", lambda x: original(x))
+        monkeypatch.setattr(
+            desc.model,
+            "_time_torch_path",
+            lambda padded: coreml_runtime._CoreMLImage._time(lambda: original(padded)),
+        )
+        return desc
+
+    scoped = make_scoped()
+    scope_kwargs = dict(
+        height=24,
+        width=24,
+        tile_size=16,
+        halo=8,
+        safe_memory=False,
+        float_output=False,
+        expected_frames=60,
+    )
+    assert scoped.configure_video_scope(**scope_kwargs) is True
+    scoped.prepare_tiles(16, 8)
+    scoped(image(20, 20)[None])
+    assert scoped.model.active_unit is None
+    assert loads == [NEURAL_ENGINE]
+
+    verdicts = json.loads(prog.verdicts_path.read_text(encoding="utf-8"))
+    non_forced_keys = [k for k in verdicts if "|float16" in k and not k.endswith("|forced")]
+    assert len(non_forced_keys) == 1
+    assert verdicts[non_forced_keys[0]]["gate_version"] == coreml_runtime.GATE_VERSION
+    assert verdicts[non_forced_keys[0]]["reason"] == coreml_runtime.SPEED_REJECTION_REASON
+
+    # Still within 7 days: skipped without re-probing and increments use count.
+    loads.clear()
+    current_time[0] += timedelta(days=2)
+    assert scoped.configure_video_scope(**scope_kwargs) is True
+    scoped.prepare_tiles(16, 8)
+    scoped(image(20, 20)[None])
+    assert loads == []
+    verdicts = json.loads(prog.verdicts_path.read_text(encoding="utf-8"))
+    assert verdicts[non_forced_keys[0]]["uses"] == 1
+
+    # LOCALSR_FORCE_COREML=1 bypasses the speed rejection under its own |forced key,
+    # while explicit LOCALSR_COREML_COMPACT=0 or LOCALSR_DISABLE_COREML=1 still shuts it off.
+    monkeypatch.setenv(coreml_runtime.FORCE_ENV, "1")
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "0")
+    assert scoped.configure_video_scope(**scope_kwargs) is False
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "auto")
+    monkeypatch.setenv(coreml_runtime.DISABLE_ENV, "1")
+    assert scoped.configure_video_scope(**scope_kwargs) is False
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV)
+
+    assert scoped.configure_video_scope(**scope_kwargs) is True
+    scoped.prepare_tiles(16, 8)
+    scoped(image(20, 20)[None])
+    assert scoped.model.active_unit == NEURAL_ENGINE
+    assert loads == [NEURAL_ENGINE]
+    verdicts = json.loads(prog.verdicts_path.read_text(encoding="utf-8"))
+    forced_keys = [k for k in verdicts if k.endswith("|float16|forced")]
+    assert len(forced_keys) == 1
+    assert verdicts[forced_keys[0]]["accepted"] is True
+
+    # Past 7 days (non-forced): speed rejection expires and fresh scoped descriptor re-probes once.
+    monkeypatch.delenv(coreml_runtime.FORCE_ENV)
+    loads.clear()
+    current_time[0] += timedelta(days=6)
+    timings = iter([14.0, 25.0])  # ANE now faster
+    fresh = make_scoped()
+    assert fresh.configure_video_scope(**scope_kwargs) is True
+    fresh.prepare_tiles(16, 8)
+    fresh(image(20, 20)[None])
+    assert fresh.model.active_unit == NEURAL_ENGINE
+    assert loads == [NEURAL_ENGINE]
