@@ -148,9 +148,11 @@ Release builds run the following checks:
    files against the previous release's list (`--previous-files`). On Linux,
    AppImage host libraries under `usr/lib/` only pass when `--verify-dpkg`
    confirms ownership by an allowed Ubuntu package. Entries marked `UNKNOWN`
-   fail in every mode; entries marked `PENDING-OWNER` (open review items such as
-   Intel OpenMP and non-redistributable Windows OS stubs) fail in release builds
-   and warn in `--preview` non-release CI runs. Both gates write their JSON
+   fail in every mode; non-redistributable Windows OS system DLLs (such as
+   `WINTRUST.dll`, `CRYPT32.dll`, `ucrtbase.dll`, `api-ms-win-*`, and
+   `ext-ms-win-*`) are excluded in `packaging/tauri_worker.spec` and fail the
+   gate in every mode; entries marked `PENDING-OWNER`
+   fail in release builds and warn in `--preview` non-release CI runs. Both gates write their JSON
    reports directly via `--output` rather than through shell pipes so a non-zero
    exit status cannot be hidden. This gate checks the shipped file inventory,
    vendor provenance, and declared notice presence; it does not inspect
@@ -226,7 +228,8 @@ and comes with no warranty.
 No lawyer was consulted. This is the maintainer's assessment for a free,
 non-commercial project, recorded on 17 September 2026; it is not legal advice.
 Where a question stays open, the affected packages are withheld rather than
-shipped on a guess. Updated on 18 September 2026 for the GPU packages.
+shipped on a guess. Updated on 18 September 2026 for the GPU packages and on
+20 December 2026 for Intel OpenMP on Windows.
 
 1. **Reading MP4/Matroska without decoding H.264/HEVC/AAC.** Codec patents claim
    encoding and decoding methods, not parsing the container around the streams.
@@ -239,7 +242,8 @@ shipped on a guess. Updated on 18 September 2026 for the GPU packages.
    Fedora, whose legal review is conservative, has shipped both since. Settled.
 4. **Proprietary GPU runtimes next to AGPL LocalSR and LGPL FFmpeg.** Since 0.7.0
    LocalSR's own code is under the GNU AGPL v3. The NVIDIA CUDA and cuDNN
-   libraries, Intel's MKL (which PyTorch links into its x86 CPU builds), DirectML
+   libraries, Intel's OpenMP runtime and MKL (which PyTorch bundles or links
+   into its x86 CPU builds), DirectML
    and parts of ROCm are not System Libraries in the AGPL's sense when a package
    carries them, so the AGPL alone would not allow conveying them with LocalSR.
    The section 7 additional permission in `LICENSE-EXCEPTIONS` allows it for the
@@ -263,3 +267,31 @@ shipped on a guess. Updated on 18 September 2026 for the GPU packages.
    for use through their public APIs, which every video application on those
    systems relies on. The same holds for HEIC/HEIF photos decoded and written by
    macOS ImageIO, and for ProRes written by AVFoundation. Settled.
+7. **Intel OpenMP runtime on Windows (`libiomp5md.dll`, `libiompstubs5md.dll`).**
+   Recorded on 20 December 2026 by Hermes Reisner (project owner) for 0.8.0
+   licence-review finding L-1. PyTorch's Windows wheels (CPU, DirectML and CUDA
+   editions) bundle `_internal/torch/lib/libiomp5md.dll` and
+   `_internal/torch/lib/libiompstubs5md.dll` under the
+   [Intel End User License Agreement for Developer Tools](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html)
+   (Version August 2024; PyPI package [`intel-openmp`](https://pypi.org/project/intel-openmp/)).
+   Section 2.1.D permits redistributing Intel's Redistributables subject to:
+   - §2.1.D(1)–(2): *"Any distribution of the Redistributables must only be as
+     part of Your Product"* and *"Any Redistributables provided to You by Intel
+     in Executable Code can only be distributed (i) in Executable Code, and (ii)
+     subject to a license agreement that prohibits reverse engineering,
+     decompiling or disassembly of those Redistributables"*;
+   - §2.1.D(4)(i)–(v): sole responsibility for product support and updates, no
+     claim of Intel certification or performance guarantee, no use of Intel's
+     names or trademarks to market the product, compliance with Section 3
+     restrictions, and agreeing that you *"will indemnify, hold harmless, and
+     defend Intel and its suppliers from and against any claims or lawsuits,
+     costs, damages, and expenses, including attorney fees, that arise or result
+     from (a) Your modifications or Derivative Works of the Materials or (b)
+     Your distribution of Your Product"*.
+
+   Decision: Hermes Reisner accepts Intel's §2.1.D redistribution terms on
+   record so LocalSR keeps shipping PyTorch's Windows editions with these two
+   DLLs in 0.8.0, covered for AGPL combination by `LICENSE-EXCEPTIONS` section 7
+   and with the required end-user terms passed on in `THIRD_PARTY_NOTICES.md`.
+   Replacing Intel OpenMP with an open-source OpenMP runtime is to be checked
+   for 0.8.1. Settled for 0.8.0.

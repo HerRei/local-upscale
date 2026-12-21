@@ -291,6 +291,7 @@ test('browsing a photo leaves a section running on its video', async ({ page }) 
   ).toHaveCount(0);
   await page.getByRole('button', { name: /^Alpine lake\.mp4/ }).click();
   await showPane(page, 'preview');
+  await expect(bar).toBeVisible();
   await expect(previewButton(page)).toHaveText('Stop');
   expect(await hostCalls(page, 'start_jobs')).toHaveLength(1);
   await previewButton(page).click();

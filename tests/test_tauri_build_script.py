@@ -1147,7 +1147,7 @@ def test_appimage_zsync_update_info_is_only_enabled_for_cpu_variant(
 
     workflow = (ROOT / ".github" / "workflows" / "linux-appimages.yml").read_text(encoding="utf-8")
     assert "zsyncmake" in workflow
-    assert "assets/*.AppImage.zsync" in workflow
+    assert 'files+=("$pkg.zsync")' in workflow
     assert 'if [ "${{ matrix.backend }}" = CPU ]' in workflow
 
 

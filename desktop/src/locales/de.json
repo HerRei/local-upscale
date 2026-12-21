@@ -292,6 +292,7 @@
   "backend.detail.updateCancelled": "Update-Download abgebrochen",
   "backend.detail.updateCurrent": "In diesem Kanal ist keine neuere kompatible Version verfügbar.",
   "backend.detail.updateDeb": "Diese LocalSR-Kopie wurde als .deb-Paket installiert. Lade die neue .deb-Datei von der Download-Seite herunter und installiere sie mit apt.",
+  "backend.detail.updateEditionNotReady": "Eine neuere Version von LocalSR ist erschienen, aber der Build für diese Edition ist noch nicht fertig.",
   "backend.detail.updateInstalling": "Daten werden gesichert und das geprüfte Update wird vorbereitet …",
   "backend.detail.updatePreview": "Für diese Vorschau wurden noch keine Updates veröffentlicht. Diese Version benötigt einen signierten Update-Feed und ein passendes Backend-Paket.",
   "backend.detail.updatePreviewShort": "Für diese Vorschau wurden noch keine Updates veröffentlicht.",

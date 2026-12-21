@@ -282,32 +282,6 @@
       "review_on_new": true
     },
     {
-      "id": "microsoft-ucrt-redist",
-      "glob": "engine/_internal/{ucrtbase.dll,api-ms-win-crt-{conio,convert,environment,filesystem,heap,locale,math,private,process,runtime,stdio,string,time,utility}-l1-1-0.dll,api-ms-win-core-{console,datetime,debug,errorhandling,fibers,file,handle,heap,interlocked,libraryloader,memory,namedpipe,processenvironment,processthreads,profile,rtlsupport,string,synch,sysinfo,timezone,util}-l1-1-0.dll,api-ms-win-core-{file,localization,synch}-l1-2-0.dll,api-ms-win-core-file-l2-1-0.dll,api-ms-win-core-processthreads-l1-1-1.dll}",
-      "platforms": ["windows"],
-      "component": "Microsoft Universal C Runtime (UCRT) Redistributable",
-      "licence": "LicenseRef-Microsoft-UCRT-Redistributable",
-      "vendor": "Microsoft",
-      "basis": "Windows 10 SDK Redist/ucrt/DLLs/x64 redistributable UCRT DLLs (https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment).",
-      "notice": "THIRD_PARTY_NOTICES.md",
-      "source": "none",
-      "reviewed": "2026-12-20",
-      "review_on_new": true
-    },
-    {
-      "id": "microsoft-nonredist-os-stubs",
-      "glob": "engine/_internal/{WINTRUST.dll,api-ms-win-core-fibers-l1-1-1.dll,api-ms-win-core-kernel32-legacy-l1-1-1.dll,api-ms-win-core-sysinfo-l1-2-0.dll,api-ms-win-eventing-provider-l1-1-0.dll}",
-      "platforms": ["windows"],
-      "component": "Windows OS System DLLs (non-redistributable; L-6)",
-      "licence": "PENDING-OWNER",
-      "vendor": "Microsoft",
-      "basis": "PENDING-OWNER (review finding L-6): Windows system files not listed in UCRT or Windows SDK redist.txt; planned to exclude in tauri_worker.spec.",
-      "notice": "none",
-      "source": "none",
-      "reviewed": "2026-12-20",
-      "review_on_new": true
-    },
-    {
       "id": "microsoft-directml",
       "glob": "engine/_internal/onnxruntime/capi/DirectML.dll",
       "platforms": ["windows"],
@@ -324,11 +298,11 @@
       "id": "intel-openmp-runtime",
       "glob": "engine/_internal/torch/lib/{libiomp5md.dll,libiompstubs5md.dll}",
       "platforms": ["windows"],
-      "component": "Intel OpenMP Runtime Library (bundled by PyTorch Windows wheels; L-1)",
-      "licence": "PENDING-OWNER",
+      "component": "Intel OpenMP Runtime Library (bundled by PyTorch Windows wheels)",
+      "licence": "LicenseRef-Intel-Developer-Tools-EULA",
       "vendor": "Intel",
-      "basis": "PENDING-OWNER (review finding L-1): Intel EULA for Developer Tools section 2.1.D requires no-reverse-engineering license terms and distributor indemnity; awaits owner decision and THIRD_PARTY_NOTICES.md update.",
-      "notice": "LICENSE-EXCEPTIONS",
+      "basis": "Intel End User License Agreement for Developer Tools (Version August 2024) section 2.1.D (accepted on record by owner Hermes Reisner on 2026-12-20 in docs/licensing-media.md): \"Any distribution of the Redistributables must only be as part of Your Product\" and \"Any Redistributables provided to You by Intel in Executable Code can only be distributed (i) in Executable Code, and (ii) subject to a license agreement that prohibits reverse engineering, decompiling or disassembly of those Redistributables\" (https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html; https://pypi.org/project/intel-openmp/).",
+      "notice": "THIRD_PARTY_NOTICES.md#Intel OpenMP and oneMKL (PyTorch x86-64 builds)",
       "source": "none",
       "reviewed": "2026-12-20",
       "review_on_new": true

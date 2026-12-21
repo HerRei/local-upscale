@@ -292,6 +292,7 @@
   "backend.detail.updateCancelled": "Update download cancelled",
   "backend.detail.updateCurrent": "No newer compatible release is available in this channel.",
   "backend.detail.updateDeb": "This copy of LocalSR was installed as a .deb package. Download the new .deb from the download page and install it with apt.",
+  "backend.detail.updateEditionNotReady": "A newer LocalSR is out, but the build for this edition isn't ready yet.",
   "backend.detail.updateInstalling": "Backing up data and preparing the verified update…",
   "backend.detail.updatePreview": "Updates are not published for this preview yet. This build needs a signed update feed and a matching backend package.",
   "backend.detail.updatePreviewShort": "Updates are not published for this preview yet.",

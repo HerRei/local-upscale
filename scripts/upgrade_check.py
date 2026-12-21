@@ -37,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -49,6 +50,7 @@ from release_targets import (
     expected_update_identity,
     protocol_version,
     target,
+    target_tier,
     update_files,
     version,
 )
@@ -72,6 +74,10 @@ OLDER_RELEASES = (
     "v0.7.3-beta",
     "v0.7.4-beta",
 )
+# CUDA downloads (Windows and Linux) of releases before v0.7.0-beta were withdrawn from
+# GitHub Releases because they contained NVIDIA profiling libraries that may not be
+# redistributed. Releases from v0.7.0-beta onward carry clean CUDA assets.
+CUDA_MIN_RELEASE = "v0.7.0-beta"
 NEW_HOST_TEST = (
     "updates::tests::"
     "upgrade_check_the_new_host_records_and_starts_the_engine_an_older_updater_installed"
@@ -710,6 +716,8 @@ def fetch_release_seed(
     include_app: bool = False,
 ) -> tuple[Path, Path, Path | None]:
     """Download and unpack `tag`'s published engine (and optional macOS `.app`) into `dest`."""
+    if _cuda_assets_withdrawn(tag, target_id):
+        raise ValueError(f"{tag} ({target_id}): CUDA assets withdrawn before {CUDA_MIN_RELEASE}")
     entry = target(target_id)
     rel_version = tag.removeprefix("v")
     files = update_files(entry, rel_version)
@@ -744,6 +752,24 @@ def fetch_release_seed(
             raise RuntimeError(f"Expected 1 .app bundle in {app_url}, found {len(bundles)}")
         app_bundle = bundles[0]
     return engine_dir, files_path, app_bundle
+
+
+def fetch_release_seed_if_present(
+    tag: str,
+    target_id: str,
+    dest: Path,
+    *,
+    include_app: bool = False,
+) -> tuple[Path, Path, Path | None] | None:
+    """Like `fetch_release_seed`, returning None on HTTP 404 for optional B-tier targets."""
+    entry = target(target_id)
+    try:
+        return fetch_release_seed(tag, target_id, dest, include_app=include_app)
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and target_tier(entry) == "B":
+            shutil.rmtree(dest, ignore_errors=True)
+            return None
+        raise
 
 
 def check_delta_from(
@@ -890,6 +916,21 @@ def _has_chunks(tag: str) -> bool:
     return not _older(tag, "0.7.0-beta")
 
 
+def _is_cuda_target(target_id: str) -> bool:
+    return target(target_id)["update"]["backend"] == "cuda"
+
+
+def _cuda_assets_withdrawn(tag: str, target_id: str) -> bool:
+    return _is_cuda_target(target_id) and _older(tag, CUDA_MIN_RELEASE)
+
+
+def older_releases_for(
+    target_id: str, releases: tuple[str, ...] | list[str] = OLDER_RELEASES
+) -> tuple[str, ...]:
+    """Older releases to check for `target_id` (excludes withdrawn pre-0.7 CUDA releases)."""
+    return tuple(tag for tag in releases if not _cuda_assets_withdrawn(tag, target_id))
+
+
 def _format_delta_summary(metrics: dict) -> list[str]:
     lines: list[str] = []
     for key, label in (("engine_delta", "engine delta"), ("app_delta", "macOS app delta")):
@@ -1019,6 +1060,11 @@ def main() -> int:
         if not _older(tag, release_version):
             print(f"skip update {tag} -> {release_version}: not an older release")
             continue
+        if _cuda_assets_withdrawn(tag, args.target):
+            print(
+                f"update {tag} -> {release_version} ({args.target}): skipped: CUDA assets withdrawn"
+            )
+            continue
         try:
             if args.skip_parts_check:
                 pass
@@ -1064,9 +1110,16 @@ def main() -> int:
                 if seed_engine is None:
                     fetched_dir = work / f"fetched-seed-{tag}"
                     include_app = bool(args.app_archive and entry["platform"] == "macos")
-                    seed_engine, seed_files, fetched_app = fetch_release_seed(
+                    fetched = fetch_release_seed_if_present(
                         tag, args.target, fetched_dir, include_app=include_app
                     )
+                    if fetched is None:
+                        print(
+                            f"skip delta  {tag} -> {release_version} ({args.target}): "
+                            f"B-tier target was not published in {tag}"
+                        )
+                        continue
+                    seed_engine, seed_files, fetched_app = fetched
                     if seed_app is None:
                         seed_app = fetched_app
                 try:

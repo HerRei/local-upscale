@@ -254,9 +254,18 @@ test.describe('keyboard navigation, the preview on the photo', () => {
       },
     });
     const compact = await isCompactLayout(page);
-    const headLead = compact
-      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
-      : page.locator('.preview-header button:visible:not(:disabled)').last();
+    const focusLead = async () => {
+      if (compact) {
+        await page.getByRole('button', { name: 'Preview on photo', exact: true }).focus();
+        return;
+      }
+      const headerButtons = page.locator('.preview-header button:visible:not(:disabled)');
+      const lead =
+        (await headerButtons.count()) > 0
+          ? headerButtons.last()
+          : page.locator('.media-pane button:visible:not(:disabled)').last();
+      await lead.focus();
+    };
 
     // Single-square preview: floating square controls and status pill in reading order.
     await showPane(page, 'preview');
@@ -275,7 +284,7 @@ test.describe('keyboard navigation, the preview on the photo', () => {
       .getByRole('group', { name: 'Preview update' })
       .getByRole('button', { name: /^Update preview/ });
     await expect(updatePill).toBeVisible();
-    await headLead.focus();
+    await focusLead();
     for (const stop of [
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
       controls.getByRole('button', { name: 'Close preview' }),
@@ -310,7 +319,7 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     await expect(controls.getByRole('button', { name: 'Use B' })).toBeEnabled();
     const viewGroup = controls.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
     await expect(viewGroup.getByRole('radio', { name: 'Result' })).toBeEnabled();
-    await headLead.focus();
+    await focusLead();
     const order = [
       ...(compact ? [controls.getByRole('button', { name: 'Back to Noise' })] : []),
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),

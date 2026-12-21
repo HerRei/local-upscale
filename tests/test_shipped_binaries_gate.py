@@ -207,61 +207,272 @@ def test_unknown_file_under_nvidia_fails(tmp_path: Path) -> None:
     assert any("libnvfuture.so.1" in item for item in report["unmatched"])
 
 
-def test_intel_libiomp_fails_in_release_and_warns_in_preview(tmp_path: Path) -> None:
+def test_intel_libiomp_passes_in_release_mode_with_notices(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path)
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(
+        tree / "THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    for dll_name in ("libiomp5md.dll", "libiompstubs5md.dll"):
+        _write(
+            tree / "engine/_internal/torch/lib" / dll_name,
+            build_minimal_pe(company_name="Intel Corporation"),
+        )
+    release_report = tmp_path / "release.json"
+    rc = gate.main(
+        [
+            str(tree),
+            "--platform",
+            "windows",
+            "--check-notices",
+            "--output",
+            str(release_report),
+        ]
+    )
+    assert rc == 0
+    rel = json.loads(release_report.read_text(encoding="utf-8"))
+    assert rel["passed"] is True
+    assert rel["pending_owner"] == []
+    assert rel["warnings"] == []
+    assert rel["missing_notices"] == []
+
+
+def test_unknown_intel_dll_fails_in_release_and_preview(tmp_path: Path) -> None:
     import verify_shipped_binaries as gate
 
     tree = _clean_windows_tree(tmp_path)
     _write(
-        tree / "engine/_internal/torch/lib/libiomp5md.dll",
+        tree / "engine/_internal/torch/lib/mkl_rt.2.dll",
+        build_minimal_pe(company_name="Intel Corporation"),
+    )
+    for mode_args, label in (([], "release"), (["--preview"], "preview")):
+        report_file = tmp_path / f"unknown-intel-{label}.json"
+        rc = gate.main(
+            [str(tree), "--platform", "windows", *mode_args, "--output", str(report_file)]
+        )
+        assert rc == 1
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert not report["passed"]
+        assert any("mkl_rt.2.dll" in item for item in report["unmatched"])
+
+    # An Intel-signed DLL cannot hide behind a non-Intel manifest entry either.
+    spoof_tree = _clean_windows_tree(tmp_path / "spoof")
+    _write(
+        spoof_tree / "engine/_internal/torch/lib/torch_cpu.dll",
+        build_minimal_pe(company_name="Intel Corporation"),
+    )
+    spoof_report = tmp_path / "spoof.json"
+    assert gate.main([str(spoof_tree), "--platform", "windows", "--output", str(spoof_report)]) == 1
+    spoof = json.loads(spoof_report.read_text(encoding="utf-8"))
+    assert not spoof["passed"]
+    assert any("torch_cpu.dll" in item["file"] for item in spoof["vendor_mismatches"])
+
+
+def test_pending_owner_entry_fails_in_release_and_warns_in_preview(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = {
+        "schema_version": 1,
+        "entries": [
+            {
+                "id": "pending-vendor-lib",
+                "glob": "engine/_internal/torch/lib/pending_vendor.dll",
+                "platforms": ["windows"],
+                "component": "Pending Vendor Runtime",
+                "licence": "PENDING-OWNER",
+                "vendor": "Intel",
+                "basis": "PENDING-OWNER: awaiting owner decision.",
+                "notice": "none",
+                "source": "none",
+                "reviewed": "2026-12-20",
+            }
+        ],
+    }
+    manifest_path = tmp_path / "pending-manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    tree = tmp_path / "pending-tree"
+    _write(
+        tree / "engine/_internal/torch/lib/pending_vendor.dll",
         build_minimal_pe(company_name="Intel Corporation"),
     )
     release_report = tmp_path / "release.json"
-    assert gate.main([str(tree), "--platform", "windows", "--output", str(release_report)]) == 1
+    assert (
+        gate.main(
+            [
+                str(tree),
+                "--platform",
+                "windows",
+                "--manifest",
+                str(manifest_path),
+                "--output",
+                str(release_report),
+            ]
+        )
+        == 1
+    )
     rel = json.loads(release_report.read_text(encoding="utf-8"))
     assert not rel["passed"]
-    assert any("libiomp5md.dll" in item["file"] for item in rel["pending_owner"])
+    assert any("pending_vendor.dll" in item["file"] for item in rel["pending_owner"])
 
     preview_report = tmp_path / "preview.json"
     assert (
         gate.main(
-            [str(tree), "--platform", "windows", "--preview", "--output", str(preview_report)]
+            [
+                str(tree),
+                "--platform",
+                "windows",
+                "--manifest",
+                str(manifest_path),
+                "--preview",
+                "--output",
+                str(preview_report),
+            ]
         )
         == 0
     )
     prev = json.loads(preview_report.read_text(encoding="utf-8"))
     assert prev["passed"] is True
-    assert any("libiomp5md.dll" in item["file"] for item in prev["warnings"])
+    assert any("pending_vendor.dll" in item["file"] for item in prev["warnings"])
 
 
-def test_wintrust_and_nonredist_api_ms_win_fail_in_release_and_warn_in_preview(
-    tmp_path: Path,
-) -> None:
+@pytest.mark.parametrize(
+    "dll_name",
+    [
+        "WINTRUST.dll",
+        "CRYPT32.dll",
+        "ucrtbase.dll",
+        "api-ms-win-core-fibers-l1-1-1.dll",
+        "api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+        "api-ms-win-core-sysinfo-l1-2-0.dll",
+        "api-ms-win-eventing-provider-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "ext-ms-win-ntuser-window-l1-1-0.dll",
+    ],
+)
+def test_microsoft_system_dlls_fail_in_release_and_preview(tmp_path: Path, dll_name: str) -> None:
     import verify_shipped_binaries as gate
 
     tree = _clean_windows_tree(tmp_path)
     _write(
+        tree / "engine/_internal" / dll_name,
+        build_minimal_pe(company_name="Microsoft Corporation"),
+    )
+    for mode_args, label in (([], "release"), (["--preview"], "preview")):
+        report_file = tmp_path / f"{label}.json"
+        rc = gate.main(
+            [str(tree), "--platform", "windows", *mode_args, "--output", str(report_file)]
+        )
+        assert rc == 1, f"{dll_name} must fail in {label} mode"
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert not report["passed"]
+        flagged = {item["file"] for item in report["forbidden_system_dlls"]}
+        assert any(dll_name.lower() in f.lower() for f in flagged), report
+
+
+def test_microsoft_system_dll_fails_even_if_custom_manifest_matches_it(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = {
+        "schema_version": 1,
+        "entries": [
+            {
+                "id": "overbroad-ms",
+                "glob": "engine/_internal/*.dll",
+                "platforms": ["windows"],
+                "component": "Attempted override",
+                "licence": "LicenseRef-Test",
+                "vendor": "Microsoft",
+                "basis": "Test (https://example.invalid)",
+                "notice": "none",
+                "source": "none",
+                "reviewed": "2026-12-20",
+            }
+        ],
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    tree = tmp_path / "tree"
+    _write(
         tree / "engine/_internal/WINTRUST.dll",
         build_minimal_pe(company_name="Microsoft Corporation"),
     )
+    report_file = tmp_path / "report.json"
+    rc = gate.main(
+        [
+            str(tree),
+            "--platform",
+            "windows",
+            "--manifest",
+            str(manifest_path),
+            "--preview",
+            "--output",
+            str(report_file),
+        ]
+    )
+    assert rc == 1
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert not report["passed"]
+    assert any("WINTRUST.dll" in item["file"] for item in report["forbidden_system_dlls"])
+
+
+def test_unlisted_microsoft_vendor_system_dll_fails_gate(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path)
+    # NETUTILS.dll is a Windows System32 DLL not enumerated in WINDOWS_SYSTEM_DLLS;
+    # the fail-closed allowlist still rejects any unlisted Microsoft-vendor DLL.
     _write(
-        tree / "engine/_internal/api-ms-win-core-fibers-l1-1-1.dll",
+        tree / "engine/_internal/NETUTILS.dll",
         build_minimal_pe(company_name="Microsoft Corporation"),
     )
-    release_report = tmp_path / "release.json"
-    assert gate.main([str(tree), "--platform", "windows", "--output", str(release_report)]) == 1
-    rel = json.loads(release_report.read_text(encoding="utf-8"))
-    assert not rel["passed"]
-    flagged = {item["file"] for item in rel["pending_owner"]}
-    assert any("WINTRUST.dll" in f for f in flagged)
-    assert any("api-ms-win-core-fibers-l1-1-1.dll" in f for f in flagged)
-
-    preview_report = tmp_path / "preview.json"
-    assert (
-        gate.main(
-            [str(tree), "--platform", "windows", "--preview", "--output", str(preview_report)]
+    for mode_args, label in (([], "release"), (["--preview"], "preview")):
+        report_file = tmp_path / f"{label}.json"
+        rc = gate.main(
+            [str(tree), "--platform", "windows", *mode_args, "--output", str(report_file)]
         )
-        == 0
-    )
+        assert rc == 1, f"unlisted Microsoft DLL must fail in {label} mode"
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert not report["passed"]
+        assert any("NETUTILS.dll" in f for f in report["unmatched"])
+
+
+def test_spec_and_gate_windows_system_dll_lists_match() -> None:
+    import verify_shipped_binaries as gate
+
+    spec_text = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    start = spec_text.index("_WINDOWS_SYSTEM_DLL_PREFIXES =")
+    end = spec_text.index("def _is_windows_system_dll(", start)
+    namespace: dict = {}
+    exec(spec_text[start:end], namespace)
+    assert namespace["_WINDOWS_SYSTEM_DLL_PREFIXES"] == gate.WINDOWS_SYSTEM_DLL_PREFIXES
+    assert namespace["_WINDOWS_SYSTEM_DLLS"] == gate.WINDOWS_SYSTEM_DLLS
+
+
+def test_redistributable_microsoft_dlls_still_pass(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path)
+    for rel in (
+        "WebView2Loader.dll",
+        "engine/_internal/vcruntime140.dll",
+        "engine/_internal/vcruntime140_1.dll",
+        "engine/_internal/msvcp140.dll",
+        "engine/_internal/MSVCP140_1.dll",
+        "engine/_internal/VCOMP140.DLL",
+        "engine/_internal/concrt140.dll",
+        "engine/_internal/dbghelp.dll",
+        "engine/_internal/onnxruntime/capi/DirectML.dll",
+    ):
+        _write(tree / rel, build_minimal_pe(company_name="Microsoft Corporation"))
+    report_file = tmp_path / "report.json"
+    rc = gate.main([str(tree), "--platform", "windows", "--output", str(report_file)])
+    assert rc == 0, report_file.read_text(encoding="utf-8")
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["passed"] is True
+    assert report["forbidden_system_dlls"] == []
 
 
 @pytest.mark.parametrize(
@@ -466,9 +677,15 @@ def test_workflows_and_release_scripts_wire_shipped_binaries_gate_without_pipes(
     assert "--output" in mac_sh
     assert "verify_shipped_binaries.py" in preview_py
 
-    # Valid YAML after edits.
-    assert isinstance(yaml.safe_load(win), dict)
-    assert isinstance(yaml.safe_load(linux), dict)
+    # Valid YAML after edits, and B-tier Labs jobs wire the shipped-binaries gate too.
+    win_doc = yaml.safe_load(win)
+    linux_doc = yaml.safe_load(linux)
+    assert isinstance(win_doc, dict)
+    assert isinstance(linux_doc, dict)
+    for job_name, doc in (("installer-labs", win_doc), ("appimage-labs", linux_doc)):
+        job = doc["jobs"][job_name]
+        steps_text = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+        assert "verify_shipped_binaries.py" in steps_text, job_name
 
 
 def test_linux_dpkg_host_library_verification_fails_closed(tmp_path: Path, monkeypatch) -> None:
@@ -497,9 +714,28 @@ def test_real_manifest_passes_schema_validation_and_has_no_unapproved_unknowns()
     import verify_shipped_binaries as gate
 
     manifest = gate.load_manifest(MANIFEST_PATH)
+    entry_ids = {entry["id"] for entry in manifest["entries"]}
+    assert "microsoft-nonredist-os-stubs" not in entry_ids
+    assert "microsoft-ucrt-redist" not in entry_ids
     pending_ids = {
         entry["id"] for entry in manifest["entries"] if entry["licence"] == "PENDING-OWNER"
     }
-    assert pending_ids == {"intel-openmp-runtime", "microsoft-nonredist-os-stubs"}
+    assert pending_ids == set()
+    intel_omp = next(e for e in manifest["entries"] if e["id"] == "intel-openmp-runtime")
+    assert intel_omp["vendor"] == "Intel"
+    assert intel_omp["licence"] == "LicenseRef-Intel-Developer-Tools-EULA"
+    assert "2.1.D" in intel_omp["basis"]
+    assert (
+        "prohibits reverse engineering, decompiling or disassembly of those Redistributables"
+        in intel_omp["basis"]
+    )
+    assert (
+        "https://www.intel.com/content/www/us/en/developer/articles/license/"
+        "end-user-license-agreement.html"
+    ) in intel_omp["basis"]
+    assert (
+        intel_omp["notice"]
+        == "THIRD_PARTY_NOTICES.md#Intel OpenMP and oneMKL (PyTorch x86-64 builds)"
+    )
     unknown_ids = [entry["id"] for entry in manifest["entries"] if entry["licence"] == "UNKNOWN"]
     assert unknown_ids == []

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { resetHoldMHint, resetPatchKeysHint } from './lib/holdMHint';
+import { resetHoldMHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
 import { pickPatchRegion } from './lib/previewPatch';
 import { COMPARE_PATCH, dragMoveHandle, moveHandle, patchControls } from './testing/green3';
@@ -12,7 +12,6 @@ import type { MediaItem, WorkerEnvelope } from './lib/types';
 
 beforeEach(() => {
   resetHoldMHint();
-  resetPatchKeysHint();
 });
 
 afterEach(() => {
@@ -783,7 +782,7 @@ describe('image comparison', () => {
     expect(clip()).toBe(50);
   });
 
-  it('gives the preview square and main preview separate once-per-session hint claims', async () => {
+  it('gives the preview square Space+M hint its own once-per-session claim separate from main preview hold-M', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 800,
       height: 600,
@@ -840,6 +839,11 @@ describe('image comparison', () => {
     expect(
       second.container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim(),
     ).toBe('Hold M for the original');
+    second.unmount();
+
+    const third = await renderComparison();
+    await fireEvent.pointerEnter(third.container.querySelector('.canvas-well') as HTMLElement);
+    expect(third.container.querySelector('.hold-m-hint')).toBeNull();
   });
 
   it('keeps reference view titles equal to the Spec A table', async () => {
@@ -4814,8 +4818,8 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
     expect(bar).toBeTruthy();
     const tipButton = view.container.querySelector('.paint-bar .help-tip') as HTMLElement | null;
     expect(tipButton).toBeTruthy();
-    await fireEvent.mouseEnter(tipButton!);
-    expect((await view.findByRole('tooltip')).textContent).toContain(
+    await fireEvent.click(tipButton!);
+    expect(view.getByRole('tooltip').textContent).toContain(
       'Paint where the edit applies; everything else stays exactly as it is.',
     );
     expect(view.getByRole('button', { name: 'Invert' })).toBeTruthy();
@@ -5397,5 +5401,29 @@ describe('Viewer header and floating comparison pill (315)', () => {
     });
     expect(radios().every((b) => b.disabled)).toBe(true);
     expect(radios()[0].title).toMatch(/square/i);
+  });
+
+  it('keeps Result checked when mounting with a slow-motion video result', () => {
+    render(PreviewPane, {
+      selectedMedia: {
+        ...samplePhoto,
+        id: 'video-slow',
+        name: 'clip.mp4',
+        kind: 'video',
+        fps: 24,
+        duration_seconds: 4,
+      },
+      resultPreview: 'data:image/png;base64,res',
+      completedVideoOutput: '/out/clip_slow.mp4',
+      slowResult: true,
+    });
+    const pill = screen.getByRole('radiogroup', { name: 'Comparison view' });
+    expect(pill.querySelector('[role="radio"][aria-checked="true"]')?.textContent?.trim()).toBe(
+      'Result',
+    );
+    expect((screen.getByRole('radio', { name: 'Original' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((screen.getByRole('radio', { name: 'Split' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
