@@ -4382,3 +4382,12 @@ fn mlx_component_install_and_remove_propagate_restart_failures() {
         .contains("simulated remove restart timeout"));
     assert!(!paths.next_root.join("components/mlx").exists());
 }
+
+#[test]
+fn nvidia_pack_actions_require_the_current_licence_consent() {
+    assert!(validate_nvidia_pack_action("install", None).is_err());
+    assert!(validate_nvidia_pack_action("install", Some("old-version")).is_err());
+    assert!(validate_nvidia_pack_action("install", Some("TensorRT-SLA-10.16.1.11")).is_ok());
+    assert!(validate_nvidia_pack_action("remove", None).is_ok());
+    assert!(validate_nvidia_pack_action("status", None).is_err());
+}

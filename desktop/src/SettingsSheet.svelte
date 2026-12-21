@@ -271,6 +271,52 @@
     loadCacheSize();
   }
 
+  let nvidiaStatus: api.NvidiaPackStatus | null = null;
+  let nvidiaStatusRequested = false;
+  let nvidiaPrevious = false;
+  let nvidiaConsent = false;
+  let nvidiaBusy = false;
+  let nvidiaError = false;
+  $: nvidiaAvailable = capabilities.devices.some(
+    (device) => device.type === 'cuda' && device.supports_fp16,
+  );
+  $: if (
+    section === 'performance' &&
+    !nvidiaBusy &&
+    (!nvidiaStatusRequested || nvidiaPrevious !== nvidiaAvailable)
+  ) {
+    nvidiaPrevious = nvidiaAvailable;
+    nvidiaStatusRequested = true;
+    void loadNvidiaStatus();
+  } else if (section !== 'performance') {
+    nvidiaStatusRequested = false;
+    nvidiaConsent = false;
+  }
+
+  async function loadNvidiaStatus(): Promise<void> {
+    try {
+      nvidiaStatus = await api.nvidiaPackStatus();
+    } catch {
+      nvidiaStatus = null;
+    }
+  }
+
+  async function changeNvidiaPack(action: 'install' | 'remove'): Promise<void> {
+    if (nvidiaBusy || settingsLocked || !nvidiaStatus || (action === 'install' && !nvidiaConsent))
+      return;
+    nvidiaBusy = true;
+    nvidiaError = false;
+    try {
+      await api.changeNvidiaPack(action, action === 'install' ? nvidiaStatus.consent : undefined);
+    } catch {
+      nvidiaError = true;
+    } finally {
+      nvidiaConsent = false;
+      await loadNvidiaStatus();
+      nvidiaBusy = false;
+    }
+  }
+
   onMount(() => {
     if (!updateStatus) {
       void refreshUpdateStatus().catch(() => undefined);
@@ -1086,6 +1132,70 @@
             <p class="settings-note">{cpuFaster}</p>
           {/if}
         </div>
+
+        {#if nvidiaStatus && ((nvidiaStatus.supported && nvidiaAvailable) || nvidiaStatus.present || nvidiaBusy)}
+          <div class="setting-block settings-block">
+            <div class="setting-row">
+              <div class="setting-copy">
+                <span class="setting-label">{$t('settings.performance.nvidia.label')}</span>
+                <p class="setting-desc">
+                  {$t('settings.performance.nvidia.desc', { size: formatBytes(nvidiaStatus.size) })}
+                </p>
+                <button
+                  type="button"
+                  class="link-button"
+                  on:click={() => void api.openNvidiaLicence(false)}
+                >
+                  {$t('settings.performance.nvidia.licence')}
+                </button>
+                <button
+                  type="button"
+                  class="link-button"
+                  on:click={() => void api.openNvidiaLicence(true)}
+                >
+                  {$t('settings.performance.nvidia.wheelLicence')}
+                </button>
+              </div>
+              <div class="setting-control">
+                {#if nvidiaStatus.present || nvidiaStatus.installed}
+                  <button
+                    type="button"
+                    class="button"
+                    disabled={settingsLocked || nvidiaBusy}
+                    on:click={() => void changeNvidiaPack('remove')}
+                  >
+                    {$t('settings.performance.nvidia.remove')}
+                  </button>
+                {/if}
+                {#if !nvidiaStatus.installed && nvidiaStatus.supported && nvidiaAvailable}
+                  <button
+                    type="button"
+                    class="button"
+                    disabled={settingsLocked || nvidiaBusy || !nvidiaConsent}
+                    on:click={() => void changeNvidiaPack('install')}
+                  >
+                    {$t('settings.performance.nvidia.install')}
+                  </button>
+                {/if}
+              </div>
+            </div>
+            {#if !nvidiaStatus.installed && nvidiaStatus.supported && nvidiaAvailable}
+              <label class="setting-desc">
+                <input
+                  type="checkbox"
+                  bind:checked={nvidiaConsent}
+                  disabled={settingsLocked || nvidiaBusy}
+                />
+                {$t('settings.performance.nvidia.consent')}
+              </label>
+            {/if}
+            {#if nvidiaBusy}
+              <p class="settings-note" role="status">{$t('settings.performance.nvidia.busy')}</p>
+            {:else if nvidiaError}
+              <p class="settings-note" role="alert">{$t('settings.performance.nvidia.error')}</p>
+            {/if}
+          </div>
+        {/if}
 
         {#if engines?.supported && !engines.managed_by_store}
           <div class="setting-row">

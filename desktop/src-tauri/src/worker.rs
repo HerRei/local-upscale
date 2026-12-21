@@ -653,6 +653,10 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     }
     command.env("PYTHONUNBUFFERED", "1");
     command.env("LOCALSR_MODEL_DIR", state.model_root());
+    command.env(
+        "LOCALSR_NVIDIA_PACK_DIR",
+        state.paths.next_root.join("nvidia-pack"),
+    );
     if let Some(mlx_dir) = crate::engine_manager::installed_mlx_runtime_dir(&state.paths.next_root)
     {
         command.env("LOCALSR_MLX_DIR", mlx_dir);

@@ -1,0 +1,202 @@
+"""The optional NVIDIA runtime must require consent and fail closed offline."""
+
+import hashlib
+import io
+import zipfile
+
+import pytest
+import torch
+
+from localsr.core import nvidia_pack
+
+
+@pytest.fixture
+def fake_index(monkeypatch):
+    contents = io.BytesIO()
+    with zipfile.ZipFile(contents, "w") as wheel:
+        wheel.writestr("tensorrt_bindings/__init__.py", "# test binding")
+        wheel.writestr("tensorrt_libs/libnvinfer.so.10", b"test library")
+    payload = contents.getvalue()
+    pin = nvidia_pack.Wheel(
+        "tensorrt-cu13-libs", "test.whl", hashlib.sha256(payload).hexdigest(), len(payload)
+    )
+    monkeypatch.setattr(nvidia_pack, "platform_wheels", lambda: (pin,))
+    requests = []
+
+    def download(url, **kwargs):
+        requests.append(url)
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(nvidia_pack, "urlopen", download)
+    return requests
+
+
+def test_consent_required_before_any_download(tmp_path, fake_index):
+    with pytest.raises(ValueError, match="licence"):
+        nvidia_pack.install(tmp_path, "")
+    assert not fake_index
+    assert not nvidia_pack.installed(tmp_path)
+
+
+def test_install_detect_remove_offline(tmp_path, fake_index):
+    assert not nvidia_pack.installed(tmp_path)
+    nvidia_pack.install(tmp_path, nvidia_pack.CONSENT)
+    assert len(fake_index) == 1
+    assert fake_index[0].startswith("https://pypi.nvidia.com/")
+    assert nvidia_pack.installed(tmp_path)
+    assert nvidia_pack.installed(tmp_path)  # no network
+    assert len(fake_index) == 1
+    library = tmp_path / "runtime" / "tensorrt_libs" / "libnvinfer.so.10"
+    # A same-size write after installation must also invalidate the receipt.
+    import os
+
+    original = library.stat()
+    library.write_bytes(b"bad! library")
+    os.utime(library, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000_000))
+    assert not nvidia_pack.installed(tmp_path)
+    library.unlink()
+    assert not nvidia_pack.installed(tmp_path)
+    nvidia_pack.remove(tmp_path)
+    assert not (tmp_path / "runtime").exists()
+
+
+def test_bad_hash_never_activates(tmp_path, fake_index, monkeypatch):
+    size = nvidia_pack.platform_wheels()[0].size
+    monkeypatch.setattr(nvidia_pack, "urlopen", lambda *a, **kw: io.BytesIO(b"x" * size))
+    with pytest.raises(ValueError, match="hash|size"):
+        nvidia_pack.install(tmp_path, nvidia_pack.CONSENT)
+    assert not nvidia_pack.installed(tmp_path)
+    assert not (tmp_path / "runtime").exists()
+
+
+def test_cpu_never_activates_pack(tmp_path, monkeypatch):
+    from localsr.core import pulse_tensorrt
+
+    monkeypatch.setenv("LOCALSR_NVIDIA_PACK_DIR", str(tmp_path))
+    monkeypatch.setattr(nvidia_pack, "installed", lambda _: pytest.fail("CPU probed pack"))
+    assert not pulse_tensorrt.eligible("PULSE", torch.device("cpu"), "auto")
+
+
+def test_broken_runtime_falls_back_to_descriptor(tmp_path, monkeypatch):
+    from localsr.core import pulse_tensorrt
+
+    class Descriptor:
+        def __call__(self, image):
+            return image + 1
+
+    def broken(*args):
+        raise RuntimeError("missing native runtime")
+
+    wrapper = pulse_tensorrt.PulseTensorRT(Descriptor(), tmp_path)
+    monkeypatch.setattr(wrapper, "_open", broken)
+    image = torch.zeros(1, 3, 4, 4)
+    torch.testing.assert_close(wrapper(image), image + 1)
+    torch.testing.assert_close(wrapper(image), image + 1)
+    assert not wrapper.last_tile_used_tensorrt
+
+
+def test_cache_keys_include_gpu_driver_version_graph_and_shape():
+    from localsr.core.pulse_tensorrt import cache_key
+
+    key = cache_key("gpu1", "driver1", "version1", "graph1", (1, 3, 16, 16))
+    assert key != cache_key("gpu2", "driver1", "version1", "graph1", (1, 3, 16, 16))
+    assert key != cache_key("gpu1", "driver2", "version1", "graph1", (1, 3, 16, 16))
+    assert key != cache_key("gpu1", "driver1", "version2", "graph1", (1, 3, 16, 16))
+    assert key != cache_key("gpu1", "driver1", "version1", "graph2", (1, 3, 16, 16))
+    assert key != cache_key("gpu1", "driver1", "version1", "graph1", (1, 3, 32, 32))
+
+
+def test_receipt_and_interrupted_install_are_not_active(tmp_path, fake_index):
+    import json
+
+    nvidia_pack.install(tmp_path, nvidia_pack.CONSENT)
+    marker = tmp_path / "runtime" / "consent.json"
+    receipt = json.loads(marker.read_text())
+    receipt["consent"] = "old-licence"
+    marker.write_text(json.dumps(receipt))
+    assert not nvidia_pack.installed(tmp_path)
+    stage = tmp_path / "install-interrupted"
+    stage.mkdir()
+    (stage / "partial.whl").write_bytes(b"partial")
+    nvidia_pack.remove(tmp_path)
+    assert not stage.exists()
+    assert not nvidia_pack.installed(tmp_path)
+
+
+def test_engine_cache_reused_and_corrupt_cache_rebuilt(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from localsr.core import pulse_tensorrt
+
+    engine = SimpleNamespace(
+        create_execution_context=lambda: object(), get_tensor_dtype=lambda _: "float32"
+    )
+
+    class Logger:
+        WARNING = 1
+
+        def __init__(self, level):
+            assert level == self.WARNING
+
+    trt = SimpleNamespace(
+        Logger=Logger,
+        float32="float32",
+        Runtime=lambda _: SimpleNamespace(
+            deserialize_cuda_engine=lambda data: engine if data == b"engine" else None
+        ),
+    )
+    builds = []
+
+    def build(root, graph, device):
+        builds.append((root, graph, device))
+        return b"engine"
+
+    monkeypatch.setattr(pulse_tensorrt, "_load_runtime", lambda _: trt)
+    monkeypatch.setattr(pulse_tensorrt, "_build_in_child", build)
+    path = tmp_path / "engines" / "cache.engine"
+    device = torch.device("cuda:0")
+    pulse_tensorrt._Session(tmp_path, b"graph", path, device)
+    assert path.read_bytes() == b"engine"
+    pulse_tensorrt._Session(tmp_path, b"graph", path, device)
+    assert len(builds) == 1
+    path.write_bytes(b"corrupt")
+    pulse_tensorrt._Session(tmp_path, b"graph", path, device)
+    assert len(builds) == 2
+    assert path.read_bytes() == b"engine"
+
+
+def test_quality_mismatch_rejects_acceleration(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from localsr.core import pulse_tensorrt
+
+    wrapper = pulse_tensorrt.PulseTensorRT(lambda image: image + 1, tmp_path)
+    monkeypatch.setattr(wrapper, "_open", lambda _: SimpleNamespace(run=lambda image: image))
+    monkeypatch.setattr(wrapper._notes, "watch", lambda _: nullcontext())
+    monkeypatch.setattr(torch.cuda, "device", lambda _: nullcontext())
+    image = torch.zeros(1, 3, 4, 4)
+    torch.testing.assert_close(wrapper(image), image + 1)
+    assert not wrapper.last_tile_used_tensorrt
+    assert wrapper._session is None
+
+
+def test_cuda_eligibility_requires_installed_pack_and_supported_precision(
+    tmp_path, fake_index, monkeypatch
+):
+    from localsr.core import pulse_tensorrt
+
+    monkeypatch.setenv("LOCALSR_NVIDIA_PACK_DIR", str(tmp_path))
+    monkeypatch.delenv("LOCALSR_DISABLE_CUDA_TUNING", raising=False)
+    monkeypatch.setattr(torch.version, "cuda", "13.2")
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _: (7, 5))
+    device = torch.device("cuda:0")
+    assert not pulse_tensorrt.eligible("PULSE", device, "auto")
+    nvidia_pack.install(tmp_path, nvidia_pack.CONSENT)
+    assert pulse_tensorrt.eligible("PULSE", device, "auto")
+    assert pulse_tensorrt.eligible("PULSE", device, "fp16")
+    assert not pulse_tensorrt.eligible("PULSE", device, "fp32")
+    assert not pulse_tensorrt.eligible("SPAN", device, "auto")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _: (7, 0))
+    assert not pulse_tensorrt.eligible("PULSE", device, "auto")

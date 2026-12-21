@@ -10792,6 +10792,16 @@ pub fn open_licences_page() -> AppResult<()> {
     )
 }
 
+#[tauri::command]
+pub fn open_nvidia_licence(wheel: bool) -> AppResult<()> {
+    let url = if wheel {
+        "https://github.com/NVIDIA/TensorRT/blob/d0faf303ba766f20cd9fd8c413a112fc2e5a397b/python/packaging/libs_wheel/LICENSE.txt"
+    } else {
+        "https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/reference/sla.html"
+    };
+    open_detached_coded(url, url, "could not open the NVIDIA licence")
+}
+
 pub(crate) const SOURCE_CODE_URL: &str = "https://github.com/HerRei/local-upscale";
 
 #[tauri::command]
