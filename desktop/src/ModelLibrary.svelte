@@ -668,6 +668,10 @@
     members: CatalogVideoModel[];
   }
 
+  function videoFamilyTitle(model: CatalogVideoModel): string {
+    return videoModelShortName(model).replace(/\s+(?:Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)$/i, '');
+  }
+
   $: groupVideoFamilies = (list: CatalogVideoModel[]): VideoFamily[] => {
     const map = new Map<string, CatalogVideoModel[]>();
     for (const model of list) {
@@ -681,16 +685,13 @@
         const only = members[0];
         return {
           id,
-          label: only.name,
+          label: videoModelShortName(only),
           summary: videoModelSummary(only, $t),
           engine_kind: only.engine_kind,
           members,
         };
       }
-      const baseLabel = videoModelShortName(members[0]).replace(
-        /\s+(?:Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)$/i,
-        '',
-      );
+      const baseLabel = videoFamilyTitle(members[0]);
       const summaryMember = members.find((m) => m.summary?.trim());
       const rawSummary = (
         summaryMember
@@ -2212,12 +2213,12 @@
           on:click={() => selectRow(model)}
         >
           <div>
-            <div class="name">{model.name}</div>
+            <div class="name">{videoModelShortName(model)}</div>
             <div class="role">{videoModelSummary(model, $t)}</div>
             <div class="pills">
               <span class="pill labs">{$t('common.labs')}</span><span class="pill">
                 {bundle ? photoModelLicences(model) : model.license_name}
-              </span>{#if chosen}<span class="pill quick">
+              </span>{#if chosen}<span class="pill chosen">
                   {$t('modelLibrary.pill.chosen')}
                 </span>{/if}{#if unavailable}<span class="pill bad">{unavailable.tag}</span>{/if}
             </div>
@@ -2283,7 +2284,7 @@
               <div class="pills">
                 <span class="pill labs">{$t('common.labs')}</span><span class="pill">
                   {bundle ? photoModelLicences(rep) : rep.license_name}
-                </span>{#if isChosen}<span class="pill quick">
+                </span>{#if isChosen}<span class="pill chosen">
                     {$t('modelLibrary.pill.chosen')}
                   </span>{/if}{#if unavailableTag}<span class="pill bad">
                     {unavailableTag}
@@ -2316,7 +2317,7 @@
           on:click={() => selectRow(model)}
         >
           <div>
-            <div class="name">{model.name}</div>
+            <div class="name">{videoModelShortName(model)}</div>
             <div class="role">{videoModelSummary(model, $t)}</div>
             <div class="pills">
               <span class="pill labs">{$t('common.labs')}</span><span class="pill">
@@ -2579,6 +2580,7 @@
                 <span class="pill">{model.license_name}</span>
               </div>
             </div>
+            <span aria-hidden="true"></span>
             <div class="right">
               <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
                   class:downloading={dl.status === 'downloading'}
@@ -2637,7 +2639,7 @@
                 </div>
                 {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required || rep.support_tier === 'labs'}
                   <div class="pills">
-                    {#if isChosen}<span class="pill quick">
+                    {#if isChosen}<span class="pill chosen">
                         {$t('modelLibrary.pill.chosen')}
                       </span>{/if}
                     {#if rep.support_tier === 'labs'}<span class="pill labs">
@@ -2704,10 +2706,11 @@
               </div>
               {#if settings.edit_model_id === customEdit.model_id}
                 <div class="pills">
-                  <span class="pill quick">{$t('modelLibrary.pill.chosen')}</span>
+                  <span class="pill chosen">{$t('modelLibrary.pill.chosen')}</span>
                 </div>
               {/if}
             </div>
+            <span aria-hidden="true"></span>
             <div class="right">
               <b>{fmtBytes(customEdit.total_size_bytes)}</b>
               <span class:ok={customEdit.installed} class:error={!customEdit.installed}>
@@ -2905,7 +2908,7 @@
               <div class="pills">
                 <span class="pill labs">{$t('common.labs')}</span><span class="pill">
                   {repRefl.license_name}
-                </span>{#if reflectionChosen}<span class="pill quick">
+                </span>{#if reflectionChosen}<span class="pill chosen">
                     {$t('modelLibrary.pill.chosen')}
                   </span>{/if}
               </div>
@@ -2993,7 +2996,7 @@
               class:selected={selectedVideo?.model_id === model.model_id}
             >
               <button class="row-select" type="button" on:click={() => selectRow(model)}>
-                <div class="name">{model.name}</div>
+                <div class="name">{videoModelShortName(model)}</div>
                 <div class="role">
                   {$t('modelLibrary.video.installedRole', {
                     engine: videoEngineName(model.engine_kind),
@@ -3010,7 +3013,9 @@
                 type="button"
                 disabled={busy || removing || inQueue(model)}
                 title={inQueue(model) ? inQueueTitle : undefined}
-                aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
+                aria-label={$t('modelLibrary.action.removeAria', {
+                  name: videoModelShortName(model),
+                })}
                 on:click={(event) => void askRemove(model, event)}
               >
                 {$t('settings.general.linuxMenu.remove')}
@@ -3023,7 +3028,7 @@
               class:selected={selectedInterpolation?.model_id === model.model_id}
             >
               <button class="row-select" type="button" on:click={() => selectRow(model)}>
-                <div class="name">{model.name}</div>
+                <div class="name">{videoModelShortName(model)}</div>
                 <div class="role">{$t('modelExample.label.frameInterpolation')}</div>
               </button>
               <div class="right">
@@ -3036,7 +3041,9 @@
                 type="button"
                 disabled={busy || removing || inQueue(model)}
                 title={inQueue(model) ? inQueueTitle : undefined}
-                aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
+                aria-label={$t('modelLibrary.action.removeAria', {
+                  name: videoModelShortName(model),
+                })}
                 on:click={(event) => void askRemove(model, event)}
               >
                 {$t('settings.general.linuxMenu.remove')}
@@ -3367,7 +3374,7 @@
         {@const soonLic = soonLicense(selectedSoon)}
         <div class="title-block">
           <div class="title-line">
-            <h3>{soonTitle}</h3>
+            <h3 title={soonTitle}>{soonTitle}</h3>
             <span class="pill soon">{$t('modelLibrary.pill.soon')}</span>
           </div>
           {#if soonRoleText}<div class="role" title={soonRoleText}>{soonRoleText}</div>{/if}
@@ -3401,16 +3408,23 @@
           </div>
         </dl>
       {:else if selectedVideo && group !== 'own'}
-        <div>
-          <h3>{selectedVideo.name}</h3>
-          <div class="role">
-            {selectedVideo.author} · {selectedIsBundle
-              ? $t('modelLibrary.filesCount', {
-                  count: selectedVideo.files.length,
-                  formatted: fmtInt(selectedVideo.files.length),
-                })
-              : selectedVideo.license_name}
+        {@const videoTitle = sizeLines.length
+          ? videoFamilyTitle(selectedVideo)
+          : videoModelShortName(selectedVideo)}
+        {@const videoRole = `${selectedVideo.author} · ${
+          selectedIsBundle
+            ? $t('modelLibrary.filesCount', {
+                count: selectedVideo.files.length,
+                formatted: fmtInt(selectedVideo.files.length),
+              })
+            : selectedVideo.license_name
+        }`}
+        <div class="title-block">
+          <div class="title-line">
+            <h3 title={videoTitle}>{videoTitle}</h3>
+            <span class="pill labs">{$t('common.labs')}</span>
           </div>
+          <div class="role" title={videoRole}>{videoRole}</div>
         </div>
         {@render sizesOfModel()}
         {@render exampleOf(subjectOfVideo(selectedVideo, $t))}
@@ -3713,11 +3727,14 @@
           {/if}
         </div>
       {:else if selectedInterpolation && group !== 'own'}
-        <div>
-          <h3>{selectedInterpolation.name}</h3>
-          <div class="role">
-            {selectedInterpolation.author} · {selectedInterpolation.license_name}
+        {@const interpTitle = videoModelShortName(selectedInterpolation)}
+        {@const interpRole = `${selectedInterpolation.author} · ${selectedInterpolation.license_name}`}
+        <div class="title-block">
+          <div class="title-line">
+            <h3 title={interpTitle}>{interpTitle}</h3>
+            <span class="pill labs">{$t('common.labs')}</span>
           </div>
+          <div class="role" title={interpRole}>{interpRole}</div>
         </div>
         {@render exampleOf(subjectOfVideo(selectedInterpolation, $t))}
         <p class="model-description">{modelDescription(selectedInterpolation, $t)}</p>
@@ -3806,11 +3823,14 @@
           {/if}
         </div>
       {:else if selectedAudio && group !== 'own'}
-        <div>
-          <h3>{selectedAudio.name}</h3>
-          <div class="role">
-            {[selectedAudio.author, modelSummary(selectedAudio, $t)].filter(Boolean).join(' · ')}
+        {@const audioRole = [selectedAudio.author, modelSummary(selectedAudio, $t)]
+          .filter(Boolean)
+          .join(' · ')}
+        <div class="title-block">
+          <div class="title-line">
+            <h3 title={selectedAudio.name}>{selectedAudio.name}</h3>
           </div>
+          <div class="role" title={audioRole}>{audioRole}</div>
         </div>
         <p class="model-description">{modelDescription(selectedAudio, $t)}</p>
         <dl class="facts">
@@ -3889,33 +3909,41 @@
           : isReflection
             ? reflectionEstimate(selectedEdit)
             : editEstimate(selectedEdit, isAddon ? 'lightning' : 'full')}
-        <div>
-          <h3>
-            {isCustomEdit
-              ? editFamilyLabel(selectedEdit.family)
-              : isAddon
-                ? editAddonName(selectedEdit)
-                : selectedEdit.name}
-          </h3>
-          <div class="role">
-            {#if isReflection}{$t('modelLibrary.edit.reflectionRole', {
-                files: $t('modelLibrary.filesCount', {
-                  count: selectedEdit.files.length,
-                  formatted: fmtInt(selectedEdit.files.length),
-                }),
-              })}{:else if isAddon}{$t('modelLibrary.edit.addonRole', {
+        {@const editTitle = isCustomEdit
+          ? editFamilyLabel(selectedEdit.family)
+          : isAddon
+            ? editAddonName(selectedEdit)
+            : sizeLines.length
+              ? isReflection
+                ? DEREFLECT_FAMILY.label
+                : editFamilyLabel(selectedEdit.family)
+              : selectedEdit.name}
+        {@const editRole = isReflection
+          ? $t('modelLibrary.edit.reflectionRole', {
+              files: $t('modelLibrary.filesCount', {
+                count: selectedEdit.files.length,
+                formatted: fmtInt(selectedEdit.files.length),
+              }),
+            })
+          : isAddon
+            ? $t('modelLibrary.edit.addonRole', {
                 family: editFamilyLabel(selectedEdit.family),
-              })}{:else}{$t('modelLibrary.edit.familyComponentsRole', {
+              })
+            : $t('modelLibrary.edit.familyComponentsRole', {
                 family: editFamilyLabel(selectedEdit.family),
                 components: $t('modelLibrary.edit.componentsCount', {
                   count: selectedEdit.files.length,
                   formatted: fmtInt(selectedEdit.files.length),
                 }),
-              })}{/if}
-          </div>
-          {#if isReflection || selectedEdit.support_tier === 'labs'}<div class="pills">
+              })}
+        <div class="title-block">
+          <div class="title-line">
+            <h3 title={editTitle}>{editTitle}</h3>
+            {#if isReflection || selectedEdit.support_tier === 'labs'}
               <span class="pill labs">{$t('common.labs')}</span>
-            </div>{/if}
+            {/if}
+          </div>
+          <div class="role" title={editRole}>{editRole}</div>
         </div>
         {@render sizesOfModel()}
         {#if !isCustomEdit}{@render exampleOf(
@@ -4322,7 +4350,7 @@
         {@const total = line?.total_memory ? Math.round(line.total_memory / 1024 ** 3) : 0}
         <div class="title-block">
           <div class="title-line">
-            <h3>{displayName(selected)}</h3>
+            <h3 title={displayName(selected)}>{displayName(selected)}</h3>
             {#if strict}<span class="pill">{$t('modelLibrary.pill.strictFaithful')}</span>{/if}
             {#if leg}<span class="pill legacy">{$t('modelLibrary.pill.legacy')}</span>{/if}
             {#if selected.support_tier === 'labs'}<span class="pill labs">

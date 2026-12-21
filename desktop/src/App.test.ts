@@ -4075,7 +4075,7 @@ describe('LocalSR desktop interface', () => {
     expect(document.querySelectorAll('.model-output-note')).toHaveLength(0);
 
     const library = await openUpscalerLibrary(user);
-    await user.click(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ }));
+    await user.click(within(library).getByRole('button', { name: /^FlashVSR v1\.1\b/ }));
     expect(
       (within(library).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
         .disabled,
@@ -4112,7 +4112,7 @@ describe('LocalSR desktop interface', () => {
     );
     expect(screen.getByText(/Smaller output needs less time and memory/)).toBeTruthy();
 
-    await pickUpscaler(user, /^FlashVSR v1\.1 — Labs/);
+    await pickUpscaler(user, /^FlashVSR v1\.1\b/);
     await user.click(screen.getByRole('button', { name: 'Upscale' }));
     await waitFor(() =>
       expect(api.startJobs).toHaveBeenCalledWith(
@@ -4178,7 +4178,7 @@ describe('LocalSR desktop interface', () => {
       expect(screen.queryByLabelText('FlashVSR memory')).toBeNull();
 
       const library = await openGreen2UpscalerLibrary(user);
-      const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+      const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1\b/ });
       expect(within(flashRow).getByText(tag)).toBeTruthy();
       expect(within(library).getByText(reason)).toBeTruthy();
       expect(
@@ -4243,7 +4243,7 @@ describe('LocalSR desktop interface', () => {
     });
     const user = await mountWith(flashJob);
     const library = await openUpscalerLibrary(user);
-    const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+    const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1\b/ });
     expect(flashRow.getAttribute('aria-pressed')).toBe('true');
     expect(within(flashRow).getByText('Chosen')).toBeTruthy();
     await waitFor(() => expect(flashRow.textContent).toContain('≈ 1.4 s'));
@@ -4266,7 +4266,7 @@ describe('LocalSR desktop interface', () => {
     const restoreLib = await openRestoreLibrary(user);
     expect(within(restoreLib).queryByText('Several frames at once · Labs')).toBeNull();
     await user.click(within(restoreLib).getByRole('button', { name: /Video \(Labs\)/ }));
-    await user.click(within(restoreLib).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ }));
+    await user.click(within(restoreLib).getByRole('button', { name: /^FlashVSR v1\.1\b/ }));
     expect(within(restoreLib).queryByRole('button', { name: 'Use for this job' })).toBeNull();
   });
 
@@ -4290,10 +4290,8 @@ describe('LocalSR desktop interface', () => {
     const user = await mountWith(snapshot);
     const library = await openGreen2UpscalerLibrary(user);
     expect(within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ })).toBeTruthy();
-    expect(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toBeTruthy();
-    expect(
-      within(library).getByRole('button', { name: /^Kandinsky VSR 2\.0 — Labs/ }),
-    ).toBeTruthy();
+    expect(within(library).getByRole('button', { name: /^FlashVSR v1\.1\b/ })).toBeTruthy();
+    expect(within(library).getByRole('button', { name: /^Kandinsky VSR 2\.0\b/ })).toBeTruthy();
   });
 
   it('marks an unavailable video model in the library and says why', async () => {
@@ -4307,11 +4305,11 @@ describe('LocalSR desktop interface', () => {
     // FlashVSR has a head of its own now, and SeedVR2 counts its families (3B and 7B).
     expect(within(library).getByText('2 models · multi-frame detail')).toBeTruthy();
     expect(within(library).queryByText('SeedVR2 engines')).toBeNull();
-    const row = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+    const row = within(library).getByRole('button', { name: /^FlashVSR v1\.1\b/ });
     const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B/ });
     const seed7bRow = within(library).getByRole('button', { name: /^SeedVR2-7B/ });
     const kandinskyRow = within(library).getByRole('button', {
-      name: /^Kandinsky VSR 2\.0 — Labs/,
+      name: /^Kandinsky VSR 2\.0\b/,
     });
     expect(within(row).getByText('Needs 8 GB memory')).toBeTruthy();
     expect(within(seed3bRow).getByText('Needs 16 GB memory')).toBeTruthy();
@@ -4355,7 +4353,7 @@ describe('LocalSR desktop interface', () => {
     const library = await openGreen2UpscalerLibrary(user);
     const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ });
     expect(within(seed3bRow).getByText('Needs 8 GB GPU')).toBeTruthy();
-    const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+    const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1\b/ });
     expect(within(flashRow).getByText('Needs 12 GB GPU')).toBeTruthy();
   });
 
@@ -21429,7 +21427,7 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
     const bf16Btn = within(quants).getByRole('button', {
-      name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 24 gb memory/i,
+      name: /^Full detail, BF16, Installed, graphics card 16 GB\+ · Mac 24 GB\+, not enough memory here/i,
     });
     expect(bf16Btn).toBeTruthy();
     expect(
@@ -21470,7 +21468,7 @@ describe('Kandinsky ImageSR', () => {
     expect(q8Btn.getAttribute('aria-label')).not.toContain('too heavy');
     expect(
       within(quants).getByRole('button', {
-        name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 16 gb gpu/i,
+        name: /^Full detail, BF16, Not enough memory here, graphics card 16 GB\+ · Mac 24 GB\+/i,
       }),
     ).toBeTruthy();
   });

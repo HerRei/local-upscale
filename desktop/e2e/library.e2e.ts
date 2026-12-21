@@ -520,9 +520,10 @@ test.describe('the WindowSeat sizes', () => {
         );
     for (const size of sizes) {
       await size.click();
-      await expect(library.getByLabel('Model details').getByRole('heading')).toContainText(
-        'WindowSeat · Q',
+      await expect(library.getByLabel('Model details').getByRole('heading')).toHaveText(
+        'WindowSeat',
       );
+      await expect(size).toHaveAttribute('aria-current', 'true');
       expect(await cutIn(library.locator('.row').filter({ hasText: 'Labs' }))).toEqual([]);
       expect(await cutIn(library.getByLabel('Model details'))).toEqual([]);
     }
@@ -645,7 +646,7 @@ test.describe('Model library examples', () => {
       .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Full detail/ })
       .click();
-    await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
+    await expect(library.getByRole('heading', { name: 'SeedVR2-3B' })).toBeVisible();
     await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /seedvr2-3b-after/,

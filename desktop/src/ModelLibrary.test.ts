@@ -99,7 +99,8 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     await user.click(
       within(quantisations).getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ }),
     );
-    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B' })).toBeTruthy();
+    expect(within(detail).getByText('Labs')).toBeTruthy();
     expect(within(detail).getByText('Licence')).toBeTruthy();
     expect(within(detail).getByText('Source')).toBeTruthy();
     expect(within(detail).getByText('SHA-256 checked before use')).toBeTruthy();
@@ -140,10 +141,11 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     const { openLicense, openSource } = renderLibrary();
 
     await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
-    await user.click(screen.getByRole('button', { name: /^RIFE 4\.26 — Labs/ }));
+    await user.click(screen.getByRole('button', { name: /^RIFE 4\.26\b/ }));
 
     const detail = screen.getByLabelText('Model details');
-    expect(within(detail).getByRole('heading', { name: 'RIFE 4.26 — Labs' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'RIFE 4.26' })).toBeTruthy();
+    expect(within(detail).getByText('Labs')).toBeTruthy();
     expect(within(detail).getByText('flownet_v4.26.pkl')).toBeTruthy();
     expect(within(detail).getByText('Allowed')).toBeTruthy();
 
@@ -179,7 +181,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
 
     const detail = screen.getByLabelText('Model details');
-    expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B · Q4_0' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B' })).toBeTruthy();
     expect(within(detail).getByText(/8 GB Mac: 512 px when about 5\.5 GB is free\./)).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
 
@@ -202,9 +204,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     await user.click(screen.getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
 
     const detail = screen.getByLabelText('Model details');
-    expect(
-      within(detail).getByRole('heading', { name: 'FLUX.3 Image Klein · Q4_K_M' }),
-    ).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'FLUX.3 Image Klein' })).toBeTruthy();
     expect(
       within(detail).getByText(/IN NO EVENT SHALL BLACK FOREST LABS INC\. BE LIABLE FOR ANY CLAIM/),
     ).toBeTruthy();
@@ -353,7 +353,8 @@ describe('Lightning', () => {
     const smallBox = within(quantisations).getByRole('button', { name: /^Small, Q2_K mix/ });
     expect(smallBox.textContent).toContain('graphics card 8 GB+ · Mac 16 GB+');
     await user.click(smallBox);
-    expect(detail.textContent).toContain('Qwen Image Edit 2511 · Small');
+    expect(within(detail).getByRole('heading', { name: 'Qwen Image Edit 2511' })).toBeTruthy();
+    expect(smallBox.getAttribute('aria-current')).toBe('true');
     expect(detail.textContent).toContain('Apache-2.0');
     expect(within(detail).getByText('16 GB memory')).toBeTruthy();
   });
@@ -808,7 +809,7 @@ describe('WindowSeat', () => {
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
     await user.click(within(quantisations).getByRole('button', { name: /^Large, Q4/ }));
-    expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q4' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'WindowSeat' })).toBeTruthy();
     expect(within(detail).getByText('Removes reflections · 3 files')).toBeTruthy();
     expect(within(detail).getByText('Labs')).toBeTruthy();
     expect(
@@ -993,9 +994,8 @@ describe('Generative', () => {
     const { openLicense } = renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
     await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
     const detail = screen.getByLabelText('Model details');
-    expect(
-      within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
-    ).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeTruthy();
+    expect(within(detail).getByText('Labs')).toBeTruthy();
     expect(text(detail)).toContain('Kandinsky Lab · 2 files');
     // Creativity slider stops (Original | Faithful | Balanced | Creative) are shown on the example.
     const radios = within(
@@ -1039,7 +1039,7 @@ describe('Generative', () => {
     const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     expect(within(row).getByText('Chosen')).toBeTruthy();
     expect(row.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeTruthy();
   });
 
   it('lists an installed variant under Installed only, also without the feature', async () => {
@@ -2140,7 +2140,8 @@ describe('Sizes', () => {
     const full = lines.find((line) => line.textContent?.includes('Full detail'))!;
     expect(full.textContent).toContain('Too heavy');
     await user.click(full);
-    expect(within(detail()).getByRole('heading', { name: /Qwen.*Q8_0/ })).toBeTruthy();
+    expect(within(detail()).getByRole('heading', { name: 'Qwen Image Edit 2511' })).toBeTruthy();
+    expect(full.getAttribute('aria-current')).toBe('true');
     expect(
       within(screen.getByLabelText('Models'))
         .getByRole('button', { name: /^Qwen Image Edit 2511/ })
@@ -2190,7 +2191,7 @@ describe('Sizes', () => {
         { name: /^Compact, SeedVR2-3B FP8/ },
       ),
     );
-    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
+    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-3B' })).toBeTruthy();
     expect(seed3bRow.querySelector('.right:not(.time) b')?.textContent).not.toBe('2.5 GB');
     expect(
       within(within(detail()).getByRole('list', { name: 'Sizes of this model' }))
@@ -2206,7 +2207,7 @@ describe('Sizes', () => {
     await user.click(
       within(screen.getByLabelText('Models')).getByRole('button', { name: /^SeedVR2-7B/ }),
     );
-    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-7B Q4 — Labs' })).toBeTruthy();
+    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-7B' })).toBeTruthy();
     const lines = within(
       within(detail()).getByRole('list', { name: 'Sizes of this model' }),
     ).getAllByRole('button');
@@ -2895,13 +2896,23 @@ describe('SPEC §5 recommended size defaults on opening a multi-size family', ()
     await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
     await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
     const detail = screen.getByLabelText('Model details');
-    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B' })).toBeTruthy();
+    expect(
+      within(within(detail).getByRole('list', { name: 'Sizes of this model' }))
+        .getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ })
+        .getAttribute('aria-current'),
+    ).toBe('true');
     expect(detail.textContent).toContain('Recommended for this computer');
     expect(detail.textContent).not.toContain('Your choice');
 
     await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
     await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
-    expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q3' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: 'WindowSeat' })).toBeTruthy();
+    expect(
+      within(within(detail).getByRole('list', { name: 'Sizes of this model' }))
+        .getByRole('button', { name: /^Medium, Q3/ })
+        .getAttribute('aria-current'),
+    ).toBe('true');
     expect(detail.textContent).toContain('Recommended for this computer');
     expect(detail.textContent).not.toContain('Your choice');
     expect(within(detail).getByRole('button', { name: 'Download 10.2 GB' })).toBeTruthy();
@@ -2923,9 +2934,11 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
     expect(document.querySelector('.quant-chip, .quant-strip')).toBeNull();
     expect(text(row)).not.toContain('Pick quantisation');
     await user.click(row);
-    const shown = members.find(
-      (model) => model.name === text(within(detail()).getByRole('heading')),
-    )!;
+    const activeSize = within(within(detail()).getByRole('list', { name: 'Sizes of this model' }))
+      .getAllByRole('button')
+      .find((button) => button.getAttribute('aria-current') === 'true');
+    const activeTag = text(activeSize?.querySelector('.size-tag'));
+    const shown = members.find((model) => model.name.replace(/\s+—\s+Labs$/, '') === activeTag)!;
     expect(shown).toBeTruthy();
     // One size: its download, not a range, and its own state.
     expect(text(row.querySelector('.right:not(.time) b'))).toBe(
