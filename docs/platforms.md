@@ -14,7 +14,7 @@ fetched on demand.
 | Linux · x86-64 | CPU | Published (v0.7.4-beta) | Fedora 44 |
 | Linux · x86-64 | AMD ROCm | Published (v0.7.4-beta) | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
 | Linux · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) | GeForce RTX 5080 (#185) |
-| Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux download (CPU, CUDA and ROCm from v0.7.0-beta; CPU only before) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
+| Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux Tier A download (CPU, CUDA and ROCm; not the Intel XPU Labs edition) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU (Intel Arc and Core Ultra GPUs, Labs) | Labs (Tier B, untested) | — |
 | Windows · ARM64 | Qualcomm QNN (Snapdragon NPU, Labs) | Withheld | — |
 
@@ -68,9 +68,10 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   bundles an explicit runtime allowlist of Intel oneAPI libraries (`scripts/collect_xpu_runtime.py`)
   verified byte-identical against their wheel `RECORD` SHA-256 hashes, and excludes Intel's
   CPU OpenCL runtime (`intel-opencl-rt`). Running on the Intel GPU requires the user's
-  Linux Intel graphics compute driver and Level Zero loader (`libze_loader.so.1`); without
-  them LocalSR falls back to CPU or OpenVINO. It has not been tested on physical Intel GPU
-  hardware yet. LocalSR is not certified, guaranteed or endorsed by Intel.
+  Linux Intel graphics compute driver and Level Zero loader (`libze_loader.so.1`); this
+  edition does not ship OpenVINO, so without them LocalSR falls back to the CPU. It has not
+  been tested on physical Intel GPU hardware yet. LocalSR is not certified, guaranteed or
+  endorsed by Intel.
 - **Windows ARM64 (Qualcomm QNN, Labs)** is withheld because Qualcomm's QTI AI Stack
   License (in `onnxruntime-qnn`) can be terminated at will, asks the distributor to
   indemnify Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU
@@ -88,11 +89,16 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   never sit in unified memory at once. SeedVR2 3B FP16 runs on MPS; FP8 needs
   CUDA or ROCm. H.264, HEVC and AAC decode and encode through the system codecs
   ([media formats](licensing-media.md)).
-- **Neural Engine (Core ML).** On Apple Silicon, SPAN, Real-ESRGAN (RRDBNet) and
-  FBCNN run through Core ML on the Neural Engine, and the RealPLKSR upscalers run on the GPU
-  through Core ML, whose program is faster than MPS for them. The RealPLKSR denoiser keeps
-  MPS, because its tiles share the whole photo's group-norm statistics, which a compiled
-  program cannot take. Every other model keeps MPS: HAT, SwinIR and NAFNet produce broken FP16 output and SCUNet does not convert.
+- **Neural Engine (Core ML).** On Apple Silicon, SPAN, Real-ESRGAN (RRDBNet),
+  FBCNN and PULSE run through Core ML on the Neural Engine, along with the
+  `localsr_faces_x1` checkpoint exception. On Apple M1 Pro with at least 16 GiB of memory,
+  `RealESRGAN Compact` at 4× also auto-routes to the Neural Engine for sustained video
+  (frames at least 1920×1080, clips of at least 60 frames, 256 px tiles with a 32 px halo).
+  The RealPLKSR upscalers run on the GPU through Core ML, whose program is faster than MPS
+  for them. The RealPLKSR denoiser keeps MPS, because its tiles share the whole photo's
+  group-norm statistics, which a compiled program cannot take. Every other model keeps MPS:
+  HAT, SwinIR and general NAFNet checkpoints produce broken FP16 output and SCUNet does not
+  convert.
   The first job with a model and tile size converts the checkpoint into an FP16 Core
   ML program (1 to 40 seconds and up to about 4 GB of memory for RealPLKSR on an M1
   Pro), compiles it and caches it in
@@ -150,8 +156,9 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   matches, stops with a message to use the CPU. The result is stored per model, tile
   shape, device, driver and version, so the check repeats only after an update. A GPU
   the driver resets fails that job, and the engine restarts with a fresh device.
-- **OpenVINO.** Intel GPUs also appear as "(OpenVINO)" devices in the Windows
-  DirectML and the Linux CPU downloads, through ONNX Runtime's OpenVINO plugin. They
+- **OpenVINO.** Intel GPUs also appear as "(OpenVINO)" devices in every x86-64
+  download except `linux-x86_64-xpu` (Windows CPU, DirectML and CUDA; Linux CPU, CUDA and
+  ROCm), through ONNX Runtime's OpenVINO plugin. They
   need Intel's graphics compute driver (Linux: the `intel-opencl-icd` package); without
   it the device does not appear. On the Arrow Lake GPU (Linux), whole photos matched the
   CPU for every model tried, at most 1/255 apart: SPAN 91 dB, RealPLKSR 95 dB, HAT-S
@@ -169,7 +176,9 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
 - **ROCm.** PyTorch addresses the GPU as `cuda:0`; that is normal. On gfx1200 a
   tall `[N,3] @ [3,3]` matrix multiply returned wrong values after row 524,288,
   which corrupted colour conversion; LocalSR uses per-channel arithmetic there
-  instead (mean absolute error below 1e-6 against the CPU).
+  instead (mean absolute error below 1e-6 against the CPU). RDNA 2 cards (`gfx103x`)
+  outside ROCm 7.2's native target list can be run with
+  `HSA_OVERRIDE_GFX_VERSION=10.3.0` (parsed by LocalSR's ROCm environment setup).
 - **CPU.** Every package can run on the CPU. On the i7-8550U the CPU benchmark
   was faster than the integrated GPU. On Windows, the CPU edition checks for a
   DirectX 12 graphics card (AMD, Intel, or NVIDIA) and shows a dismissable
@@ -198,7 +207,7 @@ Direct builds can also install and switch engines inside the app instead of
 downloading a separate edition:
 
 - **Windows (x86-64):** `cpu`, `directml` and `cuda`.
-- **Linux (x86-64):** `cpu`, `cuda` and `rocm`.
+- **Linux (x86-64):** `cpu`, `cuda`, `rocm` and `xpu` (Labs).
 - **macOS (Apple Silicon):** `mps` only (unchanged).
 
 The bundled CPU engine stays installed as a fallback if a downloaded or imported
