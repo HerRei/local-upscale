@@ -326,6 +326,48 @@ def test_an_appdir_without_the_gstreamer_hook_fails(tmp_path: Path) -> None:
         build.verify_linux_gstreamer_bundle(missing_vpx)
 
 
+def test_repack_excludes_gst_ptp_helper_and_keeps_gst_plugin_scanner(
+    monkeypatch, tmp_path: Path
+) -> None:
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    (appdir / "usr" / "lib" / "LocalSR" / "engine").mkdir(parents=True)
+    _playable_gstreamer(appdir)
+    ptp_helper = appdir / "usr" / "lib" / "gstreamer1.0" / "gstreamer-1.0" / "gst-ptp-helper"
+    ptp_helper.write_bytes(b"\x7fELFptp-helper")
+    scanner = appdir / "usr" / "lib" / "gstreamer1.0" / "gstreamer-1.0" / "gst-plugin-scanner"
+
+    # verify_linux_gstreamer_bundle must fail closed if gst-ptp-helper is still present.
+    with pytest.raises(SystemExit, match="gst-ptp-helper"):
+        build.verify_linux_gstreamer_bundle(appdir)
+
+    image = appimage_dir / "LocalSR.AppImage"
+    runtime = b"ELF-runtime-prefix"
+    image.write_bytes(runtime + b"hsqs-old-zstd-payload")
+
+    def fake_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime)}\n")
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+
+    repacked = build._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle")
+
+    assert repacked == [image]
+    assert not ptp_helper.exists()
+    assert scanner.is_file()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
 def test_repacks_linux_appimage_payload_with_system_gzip(monkeypatch, tmp_path: Path) -> None:
     appimage_dir = tmp_path / "bundle" / "appimage"
