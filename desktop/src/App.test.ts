@@ -4138,7 +4138,7 @@ describe('LocalSR desktop interface', () => {
       'cuda:0',
       16,
       true,
-      'Needs 12 GB GPU',
+      'Needs 10 GB GPU',
       /^FlashVSR needs 10 GB of GPU memory\. This GPU has 8 GB\.$/,
       true,
     ],
@@ -4169,6 +4169,7 @@ describe('LocalSR desktop interface', () => {
         snapshot.capabilities.devices.push({
           ...gpu('cuda:0', 'cuda', 'GPU'),
           total_memory: 8 * 1024 ** 3,
+          free_memory: Math.floor(7.2 * 1024 ** 3),
         });
       }
       snapshot.settings.device_id = deviceId;
@@ -4360,7 +4361,7 @@ describe('LocalSR desktop interface', () => {
     const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ });
     expect(within(seed3bRow).getByText('Needs 8 GB GPU')).toBeTruthy();
     const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
-    expect(within(flashRow).getByText('Needs 12 GB GPU')).toBeTruthy();
+    expect(within(flashRow).getByText('Needs 10 GB GPU')).toBeTruthy();
   });
 
   it('shows the precision of the CPU for a model the selected NPU does not run', async () => {
@@ -20286,15 +20287,15 @@ describe('Low light', () => {
       );
     });
 
-    it('a 6 GB DirectML card runs it on the CPU: 16 GB of RAM can, 8 GB cannot', async () => {
+    it('a 6 GB DirectML card runs it on the CPU: both 16 GB and 8 GB of RAM can', async () => {
       const directml = { id: 'directml:1', type: 'directml', name: 'Radeon', total_memory: gib(6) };
       await mountWith(on(dimSnapshot(true), directml, 16));
       expect(box()!.disabled).toBe(false);
       expect(rowOf().getAttribute('title')).toBe(TITLE);
       cleanup();
       await mountWith(on(dimSnapshot(true), directml, 8));
-      expect(box()!.disabled).toBe(true);
-      expect(rowOf().getAttribute('title')).toBe(CPU_REASON);
+      expect(box()!.disabled).toBe(false);
+      expect(rowOf().getAttribute('title')).toBe(TITLE);
     });
 
     it('the Plan sheet marks it only as too heavy, never as heavy', async () => {
