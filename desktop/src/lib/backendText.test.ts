@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { backendDetail, backendTitle, editProgressDetail, outputFallbackText } from './backendText';
+import {
+  backendDetail,
+  backendTitle,
+  cudaUnavailableText,
+  editProgressDetail,
+  outputFallbackText,
+} from './backendText';
 import { resetLocaleForTests, setLocalePreference } from './i18n';
 import { plainError } from './plainError';
 import { downloadFailureText } from './downloadProgress';
@@ -94,5 +100,42 @@ describe('backend text in German', () => {
     expect(backendDetail(null)).toBe('');
     expect(backendTitle(undefined)).toBe('');
     expect(backendTitle(null)).toBe('');
+    expect(cudaUnavailableText(undefined, true)).toBe('');
+    expect(cudaUnavailableText(null, true)).toBe('');
+  });
+
+  it.each([
+    [
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the DirectML engine on this computer.",
+      true,
+      'Deine NVIDIA GeForce GTX 850M liegt unter Compute Capability 7.5, die LocalSRs CUDA-Engine benötigt (Turing einschließlich der RTX-20-Serie oder neuer). LocalSR verwendet auf diesem Computer die DirectML-Engine.',
+    ],
+    [
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the DirectML engine on this computer.",
+      false,
+      'Deine NVIDIA GeForce GTX 850M liegt unter Compute Capability 7.5, die LocalSRs CUDA-Engine benötigt (Turing einschließlich der RTX-20-Serie oder neuer). Verwende auf diesem Computer die DirectML-Engine.',
+    ],
+    [
+      "Your NVIDIA GeForce GTX 850M and NVIDIA GeForce GTX 960 are below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the ROCm engine on this computer.",
+      true,
+      'Deine NVIDIA GeForce GTX 850M and NVIDIA GeForce GTX 960 liegen unter Compute Capability 7.5, die LocalSRs CUDA-Engine benötigt (Turing einschließlich der RTX-20-Serie oder neuer). LocalSR verwendet auf diesem Computer die ROCm-Engine.',
+    ],
+    [
+      "Your NVIDIA GeForce GTX 460 is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer), and cannot run DirectML (it needs Direct3D 12). Use the CPU engine (slower than a graphics card) on this computer.",
+      true,
+      'Deine NVIDIA GeForce GTX 460 liegt unter Compute Capability 7.5, die LocalSRs CUDA-Engine benötigt (Turing einschließlich der RTX-20-Serie oder neuer), und DirectML kann nicht ausgeführt werden (Direct3D 12 wird benötigt). LocalSR verwendet auf diesem Computer die CPU-Engine (langsamer als eine Grafikkarte).',
+    ],
+    [
+      "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. Update your NVIDIA driver, or use the DirectML engine on this computer.",
+      true,
+      'Dein NVIDIA-Treiber (550.54) ist älter als 580, den LocalSRs CUDA-Engine für deine NVIDIA GeForce RTX 3060 benötigt. LocalSR verwendet auf diesem Computer die DirectML-Engine; aktualisiere deinen NVIDIA-Treiber, um CUDA zu verwenden.',
+    ],
+    [
+      'Your NVIDIA GeForce 8800 GT cannot run DirectML (it needs Direct3D 12). Use the CPU engine (slower than a graphics card) on this computer.',
+      true,
+      'Deine NVIDIA GeForce 8800 GT kann DirectML nicht ausführen (Direct3D 12 wird benötigt). LocalSR verwendet auf diesem Computer die CPU-Engine (langsamer als eine Grafikkarte).',
+    ],
+  ])('formats CUDA unavailability in German (active=%s)', (raw, active, expected) => {
+    expect(cudaUnavailableText(raw, active)).toBe(expected);
   });
 });
