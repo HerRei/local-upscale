@@ -228,8 +228,11 @@ def test_ci_build_identity_uses_the_production_key_and_a_content_engine_id() -> 
     }
     with pytest.raises(ValueError, match="commit"):
         release_targets.update_environment("linux-x86_64-rocm", "HEAD")
-    with pytest.raises(ValueError, match="unknown release target"):
-        release_targets.update_environment("linux-x86_64-xpu", COMMIT)
+    xpu_env = release_targets.update_environment("linux-x86_64-xpu", COMMIT)
+    assert xpu_env["LOCALSR_UPDATE_BACKEND"] == "xpu"
+    assert xpu_env["LOCALSR_UPDATE_KIND"] == "native"
+    assert xpu_env["LOCALSR_BUILD_LABS"] == "1"
+    assert xpu_env["LOCALSR_ENGINE_ID"].startswith("linux-x86_64-xpu-")
     with pytest.raises(ValueError, match="unknown release target"):
         release_targets.update_environment("windows-arm64-qnn", COMMIT)
 
@@ -1170,7 +1173,7 @@ def test_feed_contract_enforces_every_edition(tmp_path: Path, failure: str) -> N
     if failure == "missing-target":
         del platforms["linux-x86_64-cuda-native"]
     elif failure == "unknown-target":
-        platforms["linux-x86_64-xpu-native"] = cpu
+        platforms["windows-aarch64-qnn-native"] = cpu
     elif failure == "backend":
         cpu["localsr"]["backend"] = "cuda"
     elif failure == "engine-id":
@@ -1239,7 +1242,7 @@ def test_feed_contract_cli(tmp_path: Path) -> None:
     ]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
-    assert "7 update targets and their signatures" in result.stdout
+    assert f"{len(release_targets.feed_targets())} update targets and their signatures" in result.stdout
     for changed in (command[:-1] + ["1.2.4-beta"], command[:4] + command[-2:]):
         result = subprocess.run(changed, capture_output=True, text=True, check=False)
         assert result.returncode != 0
@@ -3136,12 +3139,16 @@ def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
 def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Default registry targets are all tier A.
-    for entry in release_targets.targets():
-        assert release_targets.target_tier(entry) == "A"
-    assert [t["id"] for t in release_targets.required_targets()] == [
-        t["id"] for t in release_targets.targets()
+    # Default registry has Tier A targets plus linux-x86_64-xpu as Tier B (Labs).
+    assert [t["id"] for t in release_targets.optional_targets()] == ["linux-x86_64-xpu"]
+    assert "linux-x86_64-xpu" not in [t["id"] for t in release_targets.required_targets()]
+    assert [
+        t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="B")["include"]
+    ] == ["linux-x86_64-xpu"]
+    assert "linux-x86_64-xpu" not in [
+        t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="A")["include"]
     ]
+    assert "XPU" in engine_payload.BACKENDS
 
     path = _registry_with_btier_target(tmp_path, monkeypatch)
     all_ids = [t["id"] for t in release_targets.targets()]

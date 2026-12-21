@@ -79,12 +79,16 @@ def test_registry_covers_all_backends():
         ("linux", "CPU"),
         ("linux", "CUDA"),
         ("linux", "AMD-ROCm"),
+        ("linux", "Intel-XPU"),
         ("macos", "MPS"),
     }
-    # Intel XPU and Windows ARM64 QNN stay in the source but are not distributed
-    # until their runtime redistribution terms are cleared.
+    xpu = next(t for t in entries if t["id"] == "linux-x86_64-xpu")
+    assert xpu["tier"] == "B"
+    assert xpu["labs"] is True
+    assert xpu["update"] == {"backend": "xpu", "kind": "native"}
+    # Windows ARM64 QNN stays in the source while its runtime terms remain withheld.
     registry = json.loads((ROOT / "ci" / "tauri-targets.json").read_text())
-    assert [t["backend"] for t in registry["withheld_targets"]] == ["Intel-XPU", "QNN"]
+    assert [t["backend"] for t in registry["withheld_targets"]] == ["QNN"]
     manifest = json.loads((ROOT / "ci" / "tauri-release-artifacts.json").read_text())
     validate_manifest(manifest)
     manifest["artifacts"].pop()
@@ -124,11 +128,8 @@ def test_backend_locks_satisfy_kandinsky_vsr_runtime(lock_path, monkeypatch):
 
 def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
     release_targets = targets()
-    release_targets.extend(
-        [
-            {"id": "linux-x86_64-xpu", "platform": "linux", "backend": "Intel-XPU", "index": "xpu"},
-            {"id": "windows-arm64-qnn", "platform": "windows", "backend": "QNN", "index": "cpu"},
-        ]
+    release_targets.append(
+        {"id": "windows-arm64-qnn", "platform": "windows", "backend": "QNN", "index": "cpu"}
     )
     for target in release_targets:
         if target["platform"] == "macos" or target.get("engine_target"):
