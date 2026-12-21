@@ -15,6 +15,8 @@ interface LayoutViolation {
     | 'sibling-overlap'
     | 'clipped-control'
     | 'sheet-overlap'
+    | 'sheet-gap'
+    | 'row-column-shift'
     | 'outside-viewport';
   selector: string;
   text: string;
@@ -141,7 +143,8 @@ async function auditLibraryLayout(page: Page, state: string): Promise<LayoutViol
       });
     }
 
-    // 1. Direct children of .sheet (head, error banner, downloads, body) must never overlap vertically.
+    // 1. Direct children of .sheet (head, error banner, downloads, body) must never overlap
+    //    or leave an unexpected vertical gap, and .sheet-body must fill the remaining height.
     const sheetChildren = [...dialog.children].filter(isVisible);
     for (let i = 0; i < sheetChildren.length; i++) {
       const a = sheetChildren[i];
@@ -157,6 +160,31 @@ async function auditLibraryLayout(page: Page, state: string): Promise<LayoutViol
           aVisualBottom = cr.bottom;
         }
       }
+      if (a.classList.contains('sheet-action-error')) {
+        const inner = a.firstElementChild?.getBoundingClientRect();
+        if (inner && ar.bottom - inner.bottom > 24) {
+          add({
+            state: stateName,
+            kind: 'sheet-gap',
+            selector: describe(a),
+            text: textOf(a).slice(0, 80),
+            detail: `error banner stretched ${Math.round(ar.bottom - inner.bottom)}px past its content`,
+          });
+        }
+      }
+      if (i + 1 < sheetChildren.length) {
+        const next = sheetChildren[i + 1];
+        const nextRect = next.getBoundingClientRect();
+        if (nextRect.top - ar.bottom > 2) {
+          add({
+            state: stateName,
+            kind: 'sheet-gap',
+            selector: `${describe(a)} -> ${describe(next)}`,
+            text: textOf(a).slice(0, 80),
+            detail: `vertical gap=${Math.round(nextRect.top - ar.bottom)}px between bottom=${Math.round(ar.bottom)} and top=${Math.round(nextRect.top)}`,
+          });
+        }
+      }
       for (let j = i + 1; j < sheetChildren.length; j++) {
         const b = sheetChildren[j];
         const br = b.getBoundingClientRect();
@@ -169,6 +197,39 @@ async function auditLibraryLayout(page: Page, state: string): Promise<LayoutViol
             detail: `bottom=${Math.round(aVisualBottom)} overlaps top=${Math.round(br.top)}`,
           });
         }
+      }
+    }
+    const sheetBody = dialog.querySelector<HTMLElement>('.sheet-body');
+    if (sheetBody && isVisible(sheetBody)) {
+      const br = sheetBody.getBoundingClientRect();
+      if (dialogRect.bottom - br.bottom > 4) {
+        add({
+          state: stateName,
+          kind: 'sheet-gap',
+          selector: '.sheet-body',
+          text: '',
+          detail: `sheet-body bottom=${Math.round(br.bottom)} stops ${Math.round(dialogRect.bottom - br.bottom)}px short of sheet bottom=${Math.round(dialogRect.bottom)}`,
+        });
+      }
+    }
+
+    // 1b. Non-installed list rows must align their .right column flush with the row's right padding edge.
+    for (const row of dialog.querySelectorAll<HTMLElement>('.list .row:not(.installed-row)')) {
+      if (!isVisible(row)) continue;
+      const right = row.querySelector<HTMLElement>(':scope > .right:not(.time)');
+      if (!right || !isVisible(right)) continue;
+      const rowRect = row.getBoundingClientRect();
+      const rightRect = right.getBoundingClientRect();
+      const padRight = Number.parseFloat(getComputedStyle(row).paddingRight) || 0;
+      const expectedRight = rowRect.right - padRight;
+      if (expectedRight - rightRect.right > 4) {
+        add({
+          state: stateName,
+          kind: 'row-column-shift',
+          selector: describe(row),
+          text: textOf(row).slice(0, 80),
+          detail: `.right ends at ${Math.round(rightRect.right)}, ${Math.round(expectedRight - rightRect.right)}px left of row content edge ${Math.round(expectedRight)}`,
+        });
       }
     }
 
@@ -435,7 +496,7 @@ test.describe('Model library layout & consistency guard', () => {
     });
   }
 
-  test('app-level error banner while library is open never overlaps sidebar or list header', async ({
+  test('app-level error banner while library is open keeps every tab aligned with no vertical gap', async ({
     page,
   }, testInfo) => {
     const scenario: Scenario = {
@@ -463,8 +524,26 @@ test.describe('Model library layout & consistency guard', () => {
     );
     await maybeShot(page, `${testInfo.project.name}-error-banner-open`);
 
-    const violations = await auditLibraryLayout(page, 'error-banner-open');
-    expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);
+    const allViolations: LayoutViolation[] = [];
+    allViolations.push(...(await auditLibraryLayout(page, 'error-banner:default')));
+
+    // Sweep every sidebar tab with the banner present, including short lists like Audio (2 models).
+    const railButtons = dialog.locator('.rail .rail-item');
+    const railCount = await railButtons.count();
+    let sawAudio = false;
+    for (let i = 0; i < railCount; i++) {
+      const btn = railButtons.nth(i);
+      const label = (await btn.innerText()).replace(/\s+/g, ' ').trim();
+      await btn.click();
+      if (/^Audio\b/.test(label)) {
+        sawAudio = true;
+        await expect(dialog.locator('.list .row:not(.soon)')).toHaveCount(2);
+        await maybeShot(page, `${testInfo.project.name}-error-banner-audio`);
+      }
+      allViolations.push(...(await auditLibraryLayout(page, `error-banner:${label}`)));
+    }
+    expect(sawAudio, 'Audio tab must be checked with error banner').toBe(true);
+    expect(allViolations, JSON.stringify(allViolations, null, 2)).toEqual([]);
   });
 
   test('downloads in progress, failed download, and missing model folder fit without overlap', async ({
