@@ -469,7 +469,9 @@ def _effective_codec_threads(requested: int, width: int, height: int) -> int:
 
 
 @contextmanager
-def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int = 0):
+def _video_decoder(
+    path: str, *, frame_threads: bool = False, thread_count: int = 0, allow_hwaccel: bool = True
+):
     open_options = {"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
     with av.open(path, options=open_options) as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
@@ -491,10 +493,11 @@ def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int 
             except (KeyError, ValueError):
                 pass
         hwaccel = None
-        try:
-            hwaccel = make_decode_hwaccel(str(stream.codec_context.name or ""))
-        except (av.FFmpegError, ValueError, RuntimeError, NotImplementedError):
-            pass
+        if allow_hwaccel:
+            try:
+                hwaccel = make_decode_hwaccel(str(stream.codec_context.name or ""))
+            except (av.FFmpegError, ValueError, RuntimeError, NotImplementedError):
+                pass
         try:
             yield (
                 HardwareDecodedInput(container, path, hwaccel, open_options)
@@ -924,12 +927,14 @@ def decode_timed_frames(
     image_sequence: bool = False,
     sequence_fps: float | None = None,
     note_callback: Callable[[str], None] | None = None,
+    time_window: tuple[float, float] | None = None,
 ):
     """Decode oriented SDR frames with exact source times and one-frame lookahead.
 
     ``deinterlace`` runs a job's deinterlace step on the decoder's frames. In field mode
     both frames of a source frame keep its index, so trims still count source frames.
     A :class:`StreamedVideo` is read from the system codecs as they decode it.
+    ``time_window`` selects a bounded absolute PTS interval from a seekable file.
     """
     if hdr_mode not in {"reject", "tone_map", "preserve"}:
         raise ValueError("HDR mode must be reject, tone_map or preserve.")
@@ -970,13 +975,43 @@ def decode_timed_frames(
             sequence, start, end_frame, cancel_event, high_depth, note_callback
         )
         return
-    with _video_decoder(path, frame_threads=True, thread_count=decoder_threads) as (
+    with _video_decoder(
+        path,
+        frame_threads=True,
+        thread_count=decoder_threads,
+        allow_hwaccel=time_window is None,
+    ) as (
         container,
         stream,
     ):
         stream_tags = _capture_stream_color(stream)
+        decoded = None
+        if time_window is not None:
+            start_time, length = time_window
+            rate = stream.average_rate or stream.guessed_rate or Fraction(25)
+            tolerance = min(0.002, 0.25 / float(rate))
+            lower = start_time - tolerance
+            upper = start_time + length - tolerance
+            # Seek to a keyframe before the requested interval. Decode only the
+            # GOP preroll and the window; never walk a long clip from frame zero.
+            if stream.time_base and lower > 0:
+                container.seek(int(lower / float(stream.time_base)), stream=stream)
+
+            def window_frames():
+                for frame in container.decode(stream):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("video job cancelled")
+                    if frame.pts is None or frame.time_base is None:
+                        continue
+                    timestamp = float(frame.pts * frame.time_base)
+                    if timestamp >= upper:
+                        break
+                    if timestamp >= lower:
+                        yield frame
+
+            decoded = window_frames()
         yield from _timed_frames(
-            display_frames(container, stream, cancel_event, deinterlace),
+            display_frames(container, stream, cancel_event, deinterlace, decoded=decoded),
             stream,
             start,
             end_frame,

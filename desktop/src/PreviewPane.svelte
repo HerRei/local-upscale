@@ -1376,7 +1376,11 @@
     videoWasBusy = videoEngineBusy;
     if (videoEngineBusy) previewRetryMediaId = '';
     if (!videoEngineBusy && videoComparisonKey && videoWaiting)
-      void loadVideoComparison(videoComparisonKey, playbackFallbackUsed);
+      void loadVideoComparison(
+        videoComparisonKey,
+        playbackFallbackUsed,
+        previewWindowPosition ?? undefined,
+      );
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
@@ -2477,13 +2481,20 @@
     if (canCompare && !(slowResult && view !== 'enhanced')) comparisonView = view;
   }
 
-  async function loadVideoComparison(key: string, forceCompatible = false): Promise<void> {
+  let previewWindowPosition: { time: number; rate: number } | null = null;
+
+  async function loadVideoComparison(
+    key: string,
+    forceCompatible = false,
+    windowPosition?: { time: number; rate: number },
+  ): Promise<void> {
     const oldRequest = videoRequestId;
     videoRequestId = '';
     if (oldRequest && api.isTauri()) void api.cancelVideoComparison(oldRequest).catch(() => {});
     const wasSection = videoComparisonKey.includes(':section:');
+    previewWindowPosition = windowPosition ?? null;
     videoComparisonKey = key;
-    if (key && !key.includes(':section:')) {
+    if (!windowPosition && key && !key.includes(':section:')) {
       comparisonView = patchShown
         ? 'original'
         : completedVideoOutput
@@ -2499,7 +2510,7 @@
     videoComparisonErrorRaw = '';
     videoPreparationProgress = null;
     videoPreparation = false;
-    if (!forceCompatible) playbackFallbackUsed = false;
+    if (!forceCompatible && !windowPosition) playbackFallbackUsed = false;
     if (!key || !selectedMedia) return;
     if (
       key.includes(':seq-source:') &&
@@ -2550,12 +2561,17 @@
         throw error;
       });
       if (disposed || requestId !== videoRequestId) return;
+      const playbackArgs: [boolean?, number?] = windowPosition
+        ? [videoEngineBusy, windowPosition.time]
+        : videoEngineBusy
+          ? [true]
+          : [];
       const sources = await api.prepareVideoComparison(
         mediaId,
         requestId,
         forceCompatible,
         key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
-        ...(videoEngineBusy ? ([true] as const) : []),
+        ...playbackArgs,
       );
       if (disposed || requestId !== videoRequestId || mediaId !== selectedMedia?.id) return;
       videoComparison = sources;
@@ -2577,7 +2593,12 @@
   function compatiblePlayback(): void {
     if (playbackFallbackUsed || !videoComparisonKey || !api.isTauri()) return;
     playbackFallbackUsed = true;
-    void loadVideoComparison(videoComparisonKey, true);
+    const position = videoPlayer?.playerState();
+    void loadVideoComparison(
+      videoComparisonKey,
+      true,
+      position && position.time > 0 ? position : undefined,
+    );
   }
 
   function cancelPlaybackPreparation(): void {
@@ -3054,6 +3075,7 @@
             sourceHeight={selectedMedia.height}
             enhancedSrc={hasVideoResult ? videoComparison.enhanced_url : ''}
             combined={videoComparison.combined}
+            frameMatched={!!videoComparison.enhanced_url && !playableSequence}
             cropGuide={processing ? null : cropGuide}
             fps={sectionClipShown
               ? sequenceFps(selectedMedia)
@@ -3072,8 +3094,12 @@
             section={sectionPressed && !sectionClipShown ? sectionRange : null}
             sectionFps={sequenceFps(selectedMedia)}
             onSectionChange={setRange}
-            startTime={returnTo?.time ?? 0}
-            startRate={returnTo?.rate ?? 1}
+            startTime={previewWindowPosition?.time ?? returnTo?.time ?? 0}
+            startRate={previewWindowPosition?.rate ?? returnTo?.rate ?? 1}
+            windowStart={videoComparison.window_start}
+            fullDuration={videoComparison.full_duration}
+            onWindowSeek={(time, rate) =>
+              void loadVideoComparison(videoComparisonKey, playbackFallbackUsed, { time, rate })}
             originalOffset={sectionClipShown ? (sectionClip?.offset ?? 0) : 0}
             loops={sectionClipShown}
             view={sectionClipShown
@@ -3540,7 +3566,9 @@
           </button>
         </div>
       {/if}
-      {#if videoComparison?.playback_note}
+      {#if videoComparison?.window_start !== undefined}
+        <p class="viewer-note playback-note" role="status">{$t('viewer.video.playbackWindow')}</p>
+      {:else if videoComparison?.playback_note}
         <p class="viewer-note playback-note" role="status">{videoComparison.playback_note}</p>
       {/if}
       {#if videoWaiting}

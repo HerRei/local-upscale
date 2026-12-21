@@ -3932,6 +3932,7 @@
   "viewer.video.playbackSpeed": "Wiedergabegeschwindigkeit",
   "viewer.video.playbackStartError": "Wiedergabe konnte nicht gestartet werden. Vergleich erneut versuchen oder die gespeicherte Datei öffnen: {{error}}",
   "viewer.video.playbackUnavailable": "Videowiedergabe nicht verfügbar.",
+  "viewer.video.playbackWindow": "Kompatible Wiedergabeschleife (bis zu 1280 px pro Seite) · Verschiebe den Abspielkopf, um einen anderen Ausschnitt zu sehen.",
   "viewer.video.positionScrubberAria": "Videoposition",
   "viewer.video.prepElapsed": "{{stage}} · {{seconds}} s",
   "viewer.video.prepFrames": "{{frame}} Frames",

@@ -1172,3 +1172,104 @@ describe('video comparison slider', () => {
     expect(viewport.classList.contains('panning')).toBe(false);
   });
 });
+
+describe('finished video playback windows', () => {
+  it('keeps a long shared timeline while seeking locally and requests another window outside it', async () => {
+    const onWindowSeek = vi.fn();
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: {
+        video_url: 'asset://localhost/window.webm',
+        width: 128,
+        height: 64,
+        duration: 10,
+        slots: [
+          { x: 0, y: 0, width: 64, height: 64, fps: 30, frames: 300, duration: 10, audio_url: '' },
+          { x: 64, y: 0, width: 64, height: 64, fps: 30, frames: 300, duration: 10, audio_url: '' },
+        ],
+      },
+      windowStart: 1200,
+      fullDuration: 1860,
+      startTime: 1205,
+      onWindowSeek,
+      useWebgl: false,
+    });
+    const video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(scrubber.max).toBe('1860');
+    expect(video.currentTime).toBe(5);
+    await fireEvent.input(scrubber, { target: { value: '1207' } });
+    expect(video.currentTime).toBe(7);
+    expect(onWindowSeek).not.toHaveBeenCalled();
+    // Natural end of the temporary file loops in this window, even though
+    // the shared timeline continues for another ten minutes.
+    await fireEvent.play(video);
+    video.currentTime = 10;
+    await fireEvent.ended(video);
+    expect(video.currentTime).toBe(0);
+    expect(onWindowSeek).not.toHaveBeenCalled();
+    await fireEvent.input(scrubber, { target: { value: '1500' } });
+    expect(onWindowSeek).toHaveBeenCalledWith(1500, 1);
+  });
+
+  it('presents only matching frame indices from the two real files', async () => {
+    const callbacks = new Map<HTMLVideoElement, VideoFrameRequestCallback>();
+    const callback = vi.fn(function (this: HTMLVideoElement, cb: VideoFrameRequestCallback) {
+      callbacks.set(this, cb);
+      return 1;
+    });
+    Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', {
+      value: callback,
+      configurable: true,
+    });
+    Object.defineProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback', {
+      value: vi.fn(),
+      configurable: true,
+    });
+    const drawImage = vi.fn();
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    try {
+      const rendered = render(VideoComparison, {
+        originalSrc: 'asset://localhost/original.mp4',
+        enhancedSrc: 'asset://localhost/enhanced.mp4',
+        fps: 30,
+        frameMatched: true,
+      });
+      const videos = Array.from(rendered.container.querySelectorAll('video'));
+      const visibleCanvases = Array.from(rendered.container.querySelectorAll('canvas'));
+      expect(visibleCanvases).toHaveLength(2);
+      for (const video of videos) {
+        Object.defineProperties(video, {
+          duration: { value: 1860, configurable: true },
+          videoWidth: { value: 1920, configurable: true },
+          videoHeight: { value: 1080, configurable: true },
+          readyState: { value: 2, configurable: true },
+        });
+        await fireEvent.loadedMetadata(video);
+      }
+      const frame = (side: number, index: number) => {
+        const video = videos[side];
+        callbacks.get(video)!(0, { mediaTime: index / 30 } as VideoFrameCallbackMetadata);
+      };
+      frame(0, 0);
+      frame(1, 1);
+      // Only the two scratch buffers were painted. The visible pair waits.
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      frame(0, 1);
+      // A matched pair is committed to both visible canvases together.
+      expect(drawImage).toHaveBeenCalledTimes(5);
+      expect(drawImage.mock.calls[3][0]).toBeInstanceOf(HTMLCanvasElement);
+      expect(drawImage.mock.calls[4][0]).toBeInstanceOf(HTMLCanvasElement);
+      rendered.unmount();
+    } finally {
+      canvas.mockRestore();
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback');
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback');
+    }
+  });
+});

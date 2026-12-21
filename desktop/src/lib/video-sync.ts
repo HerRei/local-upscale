@@ -13,16 +13,19 @@ export function synchronizationDecision(
   secondaryTime: number,
   paused: boolean,
   basePlaybackRate: number,
+  fps = 0,
 ): SyncDecision {
   const base = Math.max(0.25, Math.min(4, basePlaybackRate));
   const drift = primaryTime - secondaryTime;
-  if (!Number.isFinite(drift) || Math.abs(drift) > 0.09) {
+  const seekThreshold = fps > 0 ? Math.min(0.09, 1.5 / fps) : 0.09;
+  if (!Number.isFinite(drift) || Math.abs(drift) > seekThreshold) {
     return {
       seekTo: Number.isFinite(primaryTime) ? Math.max(0, primaryTime) : 0,
       playbackRate: base,
     };
   }
-  if (paused || Math.abs(drift) < 0.025) return { seekTo: null, playbackRate: base };
+  if (paused || Math.abs(drift) < (fps > 0 ? Math.min(0.025, 0.25 / fps) : 0.025))
+    return { seekTo: null, playbackRate: base };
   // A small one-way rate correction avoids visible seek oscillation. Once
   // drift falls inside the dead band the exact user-selected rate is restored.
   return {

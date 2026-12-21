@@ -2554,3 +2554,31 @@ def test_system_audio_validation_fails_before_inference(tmp_path, bridge, monkey
             threading.Event(),
         )
     assert calls == 0
+
+
+def test_system_preview_decodes_only_requested_pts_window(tmp_path, helper):
+    from test_video_compare_playback import _make_solid_clip
+
+    # Native H.264 output, via the same hardware encoder used on macOS.
+    clip = _make_solid_clip(tmp_path / "source.webm", width=32, height=32, fps=10, frames=300)
+    output = tmp_path / "source.mp4"
+    encode_video(
+        decode_timed_frames(str(clip)),
+        str(output),
+        fps=10,
+        width=32,
+        height=32,
+        video_codec="h264",
+        container_format="mp4",
+        external_ffmpeg=MediaBridge(system=helper),
+    )
+    intermediate = tmp_path / "window.mkv"
+    helper.convert_source(str(output), intermediate, time_window=(20, 10))
+    # AVAssetReader may return the frame that overlaps the padded start of
+    # the range. The preview decoder discards this single preroll frame.
+    intermediate_frames = list(decode_timed_frames(str(intermediate)))
+    assert 100 <= len(intermediate_frames) <= 101
+    frames = list(decode_timed_frames(str(intermediate), time_window=(20, 10)))
+    assert len(frames) == 100
+    assert float(frames[0].timestamp) == pytest.approx(20, abs=0.002)
+    assert float(frames[-1].timestamp) == pytest.approx(29.9, abs=0.002)

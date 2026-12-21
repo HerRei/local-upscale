@@ -7935,6 +7935,8 @@ pub async fn prepare_video_comparison(
     force_compatible: bool,
     result_id: Option<String>,
     defer_conversion: Option<bool>,
+    playback_codecs: Option<Vec<String>>,
+    playhead: Option<f64>,
 ) -> AppResult<VideoComparisonSources> {
     let cancel = state.video_preview.begin(&request_id)?;
     let state = Arc::clone(state.inner());
@@ -7947,6 +7949,8 @@ pub async fn prepare_video_comparison(
             force_compatible,
             result_id.as_deref(),
             defer_conversion.unwrap_or(false),
+            playback_codecs.unwrap_or_default(),
+            playhead.unwrap_or(0.0),
             cancel,
         )
     })
@@ -8084,6 +8088,8 @@ fn video_comparison_sources(
     force_compatible: bool,
     result_id: Option<&str>,
     defer_conversion: bool,
+    playback_codecs: Vec<String>,
+    playhead: f64,
     cancel: Arc<std::sync::atomic::AtomicBool>,
 ) -> AppResult<VideoComparisonSources> {
     let target = resolve_video_comparison_target(state, media_id, result_id)?;
@@ -8092,10 +8098,37 @@ fn video_comparison_sources(
     let enhanced_recorded = target.enhanced_recorded;
     let prefer_mp4 = cfg!(target_os = "macos") && !force_compatible;
 
-    // When comparing original + enhanced in Preview, pair both streams into one
-    // frame-exact combined playback video (reusing Compare's content-addressed cache)
-    // so VFR sources, edit lists, and section previews never drift out of sync.
-    if let Some(enhanced_path) = enhanced.as_ref() {
+    // A finished pair can use the real files when both are supported by this
+    // webview. Section clips retain the compositor's exact source-frame trim.
+    let mut both_supported = false;
+    if let Some(path) = enhanced.as_ref() {
+        if !force_compatible && target.start_frame.is_none() && target.end_frame.is_none() {
+            let inputs = [original.as_path(), path.as_path()];
+            if let Ok(info) = state.video_preview.probe_finished_pair(
+                &inputs,
+                &state.paths.work_root,
+                worker::codec_helper_command(state, app)?,
+                Arc::clone(&cancel),
+            ) {
+                both_supported = info.len() == 2
+                    && (info[0].fps - info[1].fps).abs() < 0.001
+                    && (info[0].frames == info[1].frames
+                        || target
+                            .kept_frames
+                            .is_some_and(|kept| kept <= info[0].frames && kept == info[1].frames))
+                    && inputs.iter().zip(&info).all(|(path, info)| {
+                        crate::video_preview::supports_direct_playback(path, info, &playback_codecs)
+                    });
+            }
+        }
+    }
+    // The request uses the result's timeline, including a section's relative time.
+    let window_start = (playhead.max(0.0) / 10.0).floor() as u64;
+    let window_start = Some(window_start.saturating_mul(10));
+    if let Some(enhanced_path) = enhanced
+        .as_ref()
+        .filter(|_| crate::video_preview::finished_preview_needs_combined(true, both_supported))
+    {
         let compare_inputs = vec![
             crate::video_preview::ComparePlaybackInput {
                 path: original.clone(),
@@ -8115,6 +8148,7 @@ fn video_comparison_sources(
                 &compare_inputs,
                 &state.paths.work_root,
                 prefer_mp4,
+                window_start,
             )?
         {
             return Err(AppError::Validation(
@@ -8129,6 +8163,7 @@ fn video_comparison_sources(
             &compare_inputs,
             &state.paths.work_root,
             prefer_mp4,
+            window_start,
             || worker::codec_helper_command(state, app),
             Arc::clone(&cancel),
             move |mut data| {
@@ -8232,6 +8267,8 @@ fn video_comparison_sources(
                     enhanced_path: enhanced_path.to_string_lossy().into_owned(),
                     original_url,
                     enhanced_url,
+                    window_start: prepared.window_start,
+                    full_duration: prepared.full_duration,
                     combined: Some(CompareVideoSources {
                         playback_note: note.into(),
                         video_path: prepared.video_path.to_string_lossy().into_owned(),
@@ -8243,23 +8280,13 @@ fn video_comparison_sources(
                     }),
                 });
             }
-            Err(error) => {
-                let text = error.to_string();
-                if text.contains("cancelled")
-                    || text == crate::video_preview::PLAYBACK_CANCELLED_MESSAGE
-                {
-                    return Err(error);
-                }
-                eprintln!(
-                    "LocalSR: combined preview conversion failed, falling back to dual video sources: {error}"
-                );
-            }
+            Err(error) => return Err(error),
         }
     }
 
     let mut converted = false;
     let mut playback = |path: PathBuf| -> AppResult<PathBuf> {
-        if force_compatible || crate::video_preview::needs_conversion(&path) {
+        if !both_supported && (force_compatible || crate::video_preview::needs_conversion(&path)) {
             if defer_conversion {
                 return Err(AppError::Validation(
                     "This video needs a playback conversion. It will load when the current video is done.".into(),
@@ -8294,6 +8321,14 @@ fn video_comparison_sources(
         ));
     }
     if let Some(recorded) = enhanced_recorded.as_deref() {
+        if both_supported
+            && canonical_result_video(recorded.to_path_buf())?
+                != *enhanced.as_ref().expect("finished pair")
+        {
+            return Err(AppError::Validation(
+                "this result's file is no longer available".into(),
+            ));
+        }
         let _ = canonical_result_video(recorded.to_path_buf())?;
     }
     if let Some(enhanced_path) = enhanced.as_deref() {
@@ -8364,6 +8399,7 @@ fn compare_video_sources(
             &compare_inputs,
             &state.paths.work_root,
             prefer_mp4,
+            None,
         )?
     {
         return Err(AppError::Validation(
@@ -8377,6 +8413,7 @@ fn compare_video_sources(
         &compare_inputs,
         &state.paths.work_root,
         prefer_mp4,
+        None,
         || worker::codec_helper_command(state, app),
         Arc::clone(&cancel),
         move |mut data| {

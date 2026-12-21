@@ -303,3 +303,72 @@ def test_combined_playback_declares_no_fixed_frame_duration(tmp_path):
             if packet.pts is not None
         ]
     assert pts[:4] == [0, 33, 42, 67]
+
+
+def test_finished_preview_window_is_bounded_and_frame_aligned(tmp_path):
+    # A 31-minute result and original, with identical frame indices but differently encoded.
+    source = _make_solid_clip(tmp_path / "original.webm", width=16, height=16, fps=1, frames=1860)
+    result = _make_solid_clip(tmp_path / "result.webm", width=32, height=32, fps=1, frames=1860)
+    destination = tmp_path / "combined.webm"
+    manifest_path = tmp_path / "manifest.json"
+    request = tmp_path / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "sources": [{"path": str(source)}, {"path": str(result)}],
+                "output_video": str(destination),
+                "output_manifest": str(manifest_path),
+                "window_start": 1200,
+            }
+        )
+    )
+    from localsr.core.video_playback import compare_main
+
+    assert compare_main([str(request)]) == 0
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["duration"] == pytest.approx(10, abs=0.01)
+    assert manifest["window_start"] == 1200
+    assert [slot["frames"] for slot in manifest["slots"]] == [10, 10]
+    assert [slot["start_pts"] for slot in manifest["slots"]] == [1200, 1200]
+    frames = list(decode_timed_frames(str(destination)))
+    assert len(frames) == 10
+    assert frames[0].timestamp == 0
+    for offset in (0, 9):
+        for slot in manifest["slots"]:
+            patch = frames[offset].rgb[
+                slot["y"] : slot["y"] + slot["height"],
+                slot["x"] : slot["x"] + slot["width"],
+            ]
+            assert np.allclose(
+                patch.mean(axis=(0, 1)), (((1200 + offset) * 37) % 256, 80, 160), atol=15
+            )
+
+
+def test_preview_window_preserves_exact_section_start_on_variable_rate_source(tmp_path):
+    from test_video_timing import make_vfr
+
+    original = make_vfr(tmp_path / "original.mp4")
+    # Frames 4 through 7 of the original start at 480ms and hold for 360ms each.
+    result = make_vfr(tmp_path / "result.mp4", times=(0, 360, 720, 1080))
+    destination = tmp_path / "window.webm"
+    manifest = prepare_compare_playback(
+        [CompareSource(original, start_frame=4, end_frame=7), CompareSource(result)],
+        destination,
+        window_start=0,
+    )
+    assert manifest["slots"][0]["start_pts"] == pytest.approx(0.48)
+    assert manifest["slots"][1]["start_pts"] == 0
+    assert [slot["frames"] for slot in manifest["slots"]] == [4, 4]
+    frames = list(decode_timed_frames(str(destination)))
+    assert frames[0].timestamp == 0
+
+
+def test_time_window_decode_works_when_hardware_decode_is_enabled(tmp_path, monkeypatch):
+    from localsr.core import video_io
+
+    clip = _make_solid_clip(tmp_path / "clip.webm", width=32, height=32, fps=10, frames=50)
+    monkeypatch.setattr(video_io, "make_decode_hwaccel", lambda _codec: object())
+    frames = list(decode_timed_frames(str(clip), time_window=(2.0, 1.0)))
+    assert len(frames) == 10
+    assert float(frames[0].timestamp) == pytest.approx(2.0, abs=0.002)
+    assert float(frames[-1].timestamp) == pytest.approx(2.9, abs=0.002)

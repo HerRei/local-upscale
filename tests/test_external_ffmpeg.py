@@ -848,6 +848,37 @@ def test_load_external_ffmpeg_checks_hevc_10bit_pixel_format_capability(tmp_path
         ff_8.encoder_for("hevc", video_bit_depth=10)
 
 
+def test_preview_external_decode_limits_intermediate_to_pts_window(
+    tmp_path, user_ffmpeg, monkeypatch
+):
+    source = tmp_path / "source.mp4"
+    subprocess.run(
+        [
+            user_ffmpeg.path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=12:duration=30",
+            "-c:v",
+            "libx264",
+            str(source),
+        ],
+        check=True,
+    )
+    # Exercise the same provider path when the shipped PyAV lacks H.264.
+    monkeypatch.setattr(external_ffmpeg, "plan_source", lambda *_a, **_kw: SourcePlan(False, False))
+    with decodable_source(
+        str(source), ffmpeg=user_ffmpeg, temporary_directory=str(tmp_path), time_window=(20, 10)
+    ) as (picture_path, _):
+        frames = list(decode_timed_frames(picture_path))
+        assert len(frames) == 120
+        assert float(frames[0].timestamp) == pytest.approx(20, abs=0.002)
+        assert float(frames[-1].timestamp) == pytest.approx(30 - 1 / 12, abs=0.002)
+    assert not list(tmp_path.glob("localsr-external-*"))
+
+
 def test_whole_user_clip_streams_without_master(tmp_path, user_ffmpeg, monkeypatch):
     from localsr.core import video_io
 

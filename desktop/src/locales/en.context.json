@@ -3932,6 +3932,7 @@
   "viewer.video.playbackSpeed": "Tooltip and accessible label for the video playback rate button (e.g. 1×, 2×).",
   "viewer.video.playbackStartError": "Error message when video playback fails to start; {{error}} is the player error.",
   "viewer.video.playbackUnavailable": "Plain error summary when preparing single-video playback fails; the raw error stays available via Copy details.",
+  "viewer.video.playbackWindow": "Status note for a bounded, temporary original/result video playback copy. The video loops within the current window; scrubbing loads other windows.",
   "viewer.video.positionScrubberAria": "Accessible label for the video timeline scrubber input.",
   "viewer.video.prepElapsed": "Progress banner text while preparing a video comparison; {{stage}} is the stage text and {{seconds}} is elapsed seconds.",
   "viewer.video.prepFrames": "Frame count appended to the video comparison preparation banner when total frames are unknown; {{frame}} is processed frames.",

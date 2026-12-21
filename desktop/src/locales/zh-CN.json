@@ -3772,6 +3772,7 @@
   "viewer.video.playbackSpeed": "播放速度",
   "viewer.video.playbackStartError": "无法开始播放。请重试对比或直接打开已保存的文件：{{error}}",
   "viewer.video.playbackUnavailable": "无法播放视频。",
+  "viewer.video.playbackWindow": "兼容播放循环（每侧最多 1280 像素） · 拖动播放头预览视频的其他部分。",
   "viewer.video.positionScrubberAria": "视频进度",
   "viewer.video.prepElapsed": "{{stage}} · {{seconds}} 秒",
   "viewer.video.prepFrames": "{{frame}} 帧",
