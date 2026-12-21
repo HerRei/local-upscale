@@ -155,12 +155,22 @@ if find_spec("onnxruntime") is not None:
     if len(runtime_notices) != 2:
         raise RuntimeError("The ONNX Runtime license and third-party notices must be bundled")
     datas += runtime_notices
-    for distribution in ("onnxruntime-directml", "onnxruntime"):
+    for distribution in ("onnxruntime-directml", "onnxruntime", "onnxruntime-gpu"):
         try:
             datas += copy_metadata(distribution)
         except PackageNotFoundError:
             continue
     onnx_hidden += ["onnxruntime"]
+    try:
+        metadata.version("onnxruntime-gpu")
+    except PackageNotFoundError:
+        pass
+    else:
+        if "+cu132" not in metadata.version("torch"):
+            raise RuntimeError("ONNX Runtime GPU candidate requires the CUDA release torch wheel")
+        providers = collect_dynamic_libs("onnxruntime")
+        if not any("providers_cuda" in Path(src).name for src, _ in providers):
+            raise RuntimeError("Missing ONNX Runtime CUDA provider binary")
 openvino_package_libraries: set[str] = set()
 if find_spec("onnxruntime_ep_openvino") is not None:
     # Intel GPUs and NPUs: the OpenVINO plugin and its own OpenVINO runtime, loaded by
