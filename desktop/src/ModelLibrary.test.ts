@@ -2153,7 +2153,7 @@ describe('Sizes', () => {
     const user = userEvent.setup();
     renderLibrary(timedMac);
     const videoRail = screen.getByRole('button', { name: /^Video \(Labs\)/ });
-    expect(videoRail.textContent).toBe('Video (Labs)5');
+    expect(videoRail.textContent).toBe('Video (Labs)7');
     await user.click(videoRail);
     const list = within(screen.getByLabelText('Models'));
     expect(list.getAllByRole('button', { name: /^Kandinsky VSR 2\.0/ })).toHaveLength(1);

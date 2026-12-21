@@ -4982,6 +4982,12 @@ class WorkerServer:
                     model_id=video_model_id,
                     cancel_event=self.cancel_event,
                 )
+            elif model_kind == "flashvsr":
+                from functools import partial
+
+                engine_factory = partial(
+                    engine_factory, model_id=str(data.get("video_model_id") or "")
+                )
             self._run_temporal_video_job(job_id, data, engine_factory)
             return
 

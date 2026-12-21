@@ -305,6 +305,11 @@ export function videoModelUnavailable(
     if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('FlashVSR', tr), defaultTag);
     const appleGpu = capabilities.devices.some((device) => device.id === 'mps');
     const isCuda = /^cuda(?::\d+)?$/.test(deviceId);
+    // The MLX engine has v1.1 only.
+    if (appleGpu && model.model_id.startsWith('flashvsr_plus'))
+      return unavailable(
+        'FlashVSR+ runs on NVIDIA and AMD GPUs only. On a Mac, choose FlashVSR v1.1.',
+      );
     if (!listed) {
       if (appleGpu) {
         // The Apple GPU's own total is the share PyTorch recommends, not what the Mac has: the
