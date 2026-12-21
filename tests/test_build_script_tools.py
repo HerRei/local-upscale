@@ -28,7 +28,7 @@ def test_engine_library_links_are_removed_when_the_linuxdeploy_wrapper_cannot_be
     link.symlink_to(tmp_path)
     commands: list[list[str]] = []
     monkeypatch.setattr(
-        sys, "argv", ["build", "--skip-worker", "--skip-checks", "--bundles", "appimage"]
+        sys, "argv", ["build", "--skip-worker", "--skip-checks", "--bundles", "deb,appimage"]
     )
     monkeypatch.setattr(build, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(build, "write_bundle_overlay", lambda **kwargs: None)

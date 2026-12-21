@@ -672,6 +672,96 @@ def remove_engine_library_copies(appdir: Path) -> list[Path]:
     return removed
 
 
+def appimage_product_name(root: Path | None = None) -> str:
+    """Return the Tauri productName used under AppDir/usr/lib/<productName>."""
+    base = ROOT if root is None else root
+    tauri_conf = base / "desktop" / "src-tauri" / "tauri.conf.json"
+    if tauri_conf.is_file():
+        name = json.loads(tauri_conf.read_text(encoding="utf-8")).get("productName")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return APPIMAGE_NAME
+
+
+def _requested_bundle_formats(bundles: str | None) -> list[str]:
+    if not bundles:
+        return []
+    return [part.strip().lower() for part in bundles.split(",") if part.strip()]
+
+
+def _is_linux_appimage_only_bundle(bundles: str | None) -> bool:
+    return sys.platform.startswith("linux") and _requested_bundle_formats(bundles) == ["appimage"]
+
+
+def _includes_linux_appimage_bundle(bundles: str | None, *, no_bundle: bool = False) -> bool:
+    if not sys.platform.startswith("linux") or no_bundle:
+        return False
+    requested = _requested_bundle_formats(bundles)
+    return not requested or "all" in requested or "appimage" in requested
+
+
+def stage_engine_into_appdir(
+    appdir: Path,
+    engine_dir: Path,
+    *,
+    product_name: str | None = None,
+) -> Path:
+    """Copy the frozen worker engine into an AppDir after linuxdeploy finishes.
+
+    linuxdeploy walks every ELF under usr/lib and rewrites RPATH with patchelf,
+    which overwrites wheel RPATHs (even injecting build-host paths) and mutates
+    Intel XPU runtime libraries so their SHA-256 no longer matches wheel RECORD
+    hashes. Staging the self-contained PyInstaller engine after linuxdeploy keeps
+    every engine binary byte-identical to its PyInstaller output.
+    """
+    source = engine_dir.resolve()
+    if not source.is_dir():
+        raise RuntimeError(f"missing worker engine directory: {engine_dir}")
+    resolved_product = appimage_product_name() if product_name is None else product_name
+    destination = appdir / "usr" / "lib" / resolved_product / "engine"
+    if destination.exists() or destination.is_symlink():
+        if destination.resolve() == source:
+            raise RuntimeError(f"refusing to overwrite source engine directory: {source}")
+        if destination.is_symlink() or destination.is_file():
+            destination.unlink()
+        else:
+            shutil.rmtree(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, destination)
+    return destination
+
+
+def verify_staged_xpu_runtime(appdir: Path) -> dict[str, object] | None:
+    """Verify bundled Intel XPU runtime RECORD hashes in an AppDir before packing."""
+    library_root = appdir / "usr" / "lib"
+    manifests = sorted(library_root.glob("*/engine/_internal/localsr/xpu-runtime.json"))
+    if not manifests:
+        return None
+    if len(manifests) != 1:
+        raise RuntimeError(
+            f"expected one XPU runtime manifest in {library_root}, found {manifests}"
+        )
+    manifest_path = manifests[0]
+    internal_root = manifest_path.parent.parent
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Bundled XPU runtime manifest is invalid: {manifest_path}") from exc
+    torch_version = manifest.get("torch_version")
+    if not isinstance(torch_version, str) or not torch_version:
+        raise RuntimeError("Bundled XPU runtime manifest is missing torch_version")
+    if not isinstance(manifest.get("file_hashes"), dict) or not manifest["file_hashes"]:
+        raise RuntimeError("Bundled XPU runtime manifest is missing file_hashes")
+    try:
+        from localsr.core.xpu_runtime import verify_bundled_runtime
+    except ImportError:
+        src_root = str(Path(__file__).resolve().parents[1] / "src")
+        if src_root not in sys.path:
+            sys.path.insert(0, src_root)
+        from localsr.core.xpu_runtime import verify_bundled_runtime
+    return verify_bundled_runtime(internal_root, torch_version)
+
+
 def appimage_build_version(root: Path | None = None) -> str:
     """Return the build version for AppImage desktop metadata."""
     base = ROOT if root is None else root
@@ -937,13 +1027,16 @@ def _repack_linux_appimages_with_system_mksquashfs(
     *,
     target: str | None = None,
     runtime_path: Path | None = None,
+    engine_dir: Path | None = None,
 ) -> list[Path]:
     """Rebuild Linux AppImage payloads with system gzip-capable mksquashfs.
 
     Current appimagetool builds bundle a zstd-only mksquashfs.  Large ROCm
     payloads have hit zstd squashfs corruption during extraction, so let Tauri
     create the AppDir/runtime and replace only the SquashFS image with the
-    distro-provided mksquashfs from the release runner.
+    distro-provided mksquashfs from the release runner.  When ``engine_dir`` is
+    provided, stage the self-contained worker engine here after linuxdeploy has
+    finished so linuxdeploy never rewrites engine ELF RPATHs.
     """
     if not sys.platform.startswith("linux"):
         return []
@@ -966,6 +1059,12 @@ def _repack_linux_appimages_with_system_mksquashfs(
         return []
 
     appdir = appdirs[0]
+    if engine_dir is not None:
+        staged_engine = stage_engine_into_appdir(appdir, engine_dir)
+        print(
+            f"Staged untouched engine into {staged_engine.relative_to(appdir)} after linuxdeploy.",
+            flush=True,
+        )
     removed = prune_patent_encumbered_media(appdir)
     if removed:
         print(
@@ -994,6 +1093,13 @@ def _repack_linux_appimages_with_system_mksquashfs(
         + ", ".join(path.name for path in copies),
         flush=True,
     )
+    xpu_check = verify_staged_xpu_runtime(appdir)
+    if xpu_check is not None:
+        print(
+            f"Verified {xpu_check['xpu_runtime_library_count']} bundled Intel XPU runtime "
+            "libraries against wheel RECORD SHA-256 hashes.",
+            flush=True,
+        )
     verify = subprocess.run(
         [
             sys.executable,
@@ -1652,21 +1758,24 @@ def write_windows_installer_hooks(
     return hooks
 
 
-def write_bundle_overlay(*, require_signing: bool = False, payload: Path | None = None) -> None:
+def write_bundle_overlay(
+    *,
+    require_signing: bool = False,
+    payload: Path | None = None,
+    include_engine: bool = True,
+) -> None:
     if not ENGINE_DIR.is_dir():
         raise SystemExit(f"missing worker engine directory: {ENGINE_DIR}")
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    bundle: dict[str, object] = {
-        "resources": {
-            f"{ENGINE_DIR.as_posix()}/": "engine/",
-            (ROOT / "LICENSE").as_posix(): "LICENSE",
-            (ROOT / "LICENSE-EXCEPTIONS").as_posix(): "LICENSE-EXCEPTIONS",
-            (ROOT / "THIRD_PARTY_NOTICES.md").as_posix(): "THIRD_PARTY_NOTICES.md",
-        },
+    resources: dict[str, str] = {
+        (ROOT / "LICENSE").as_posix(): "LICENSE",
+        (ROOT / "LICENSE-EXCEPTIONS").as_posix(): "LICENSE-EXCEPTIONS",
+        (ROOT / "THIRD_PARTY_NOTICES.md").as_posix(): "THIRD_PARTY_NOTICES.md",
     }
+    if include_engine and payload is None:
+        resources = {f"{ENGINE_DIR.as_posix()}/": "engine/", **resources}
+    bundle: dict[str, object] = {"resources": resources}
     if payload is not None:
-        resources = bundle["resources"]
-        del resources[f"{ENGINE_DIR.as_posix()}/"]
         resources[payload.as_posix()] = "engine-payload.json"
         bundle["windows"] = {
             "nsis": {
@@ -1829,7 +1938,13 @@ def main() -> int:
             protocol_version=protocol_version(),
             engine_id=eid,
         )
-    write_bundle_overlay(require_signing=args.require_signing, payload=payload)
+    defer_engine_for_appimage = _is_linux_appimage_only_bundle(args.bundles)
+    includes_appimage = _includes_linux_appimage_bundle(args.bundles, no_bundle=args.no_bundle)
+    write_bundle_overlay(
+        require_signing=args.require_signing,
+        payload=payload,
+        include_engine=not defer_engine_for_appimage,
+    )
 
     if not (DESKTOP / "node_modules").is_dir():
         run([npm_executable(), "ci"], cwd=DESKTOP)
@@ -1857,6 +1972,14 @@ def main() -> int:
     if args.no_bundle:
         command.append("--no-bundle")
     environment = tauri_build_environment()
+    if defer_engine_for_appimage:
+        # linuxdeploy runs only on the desktop host when engine/ is staged afterward;
+        # keep ENGINE_DIR out of LD_LIBRARY_PATH so host libs resolve from the distro.
+        existing_ld = os.environ.get("LD_LIBRARY_PATH")
+        if existing_ld:
+            environment["LD_LIBRARY_PATH"] = existing_ld
+        else:
+            environment.pop("LD_LIBRARY_PATH", None)
     cargo_target = Path(environment.get("CARGO_TARGET_DIR", DESKTOP / "src-tauri/target"))
     if args.target:
         cargo_target = cargo_target / args.target
@@ -1869,14 +1992,18 @@ def main() -> int:
     linuxdeploy_backup = None
     try:
         # Inside the try: a failed wrapper setup must still remove the links already made.
-        linuxdeploy_symlinks = _symlink_engine_libs_for_linuxdeploy()
-        if args.bundles == "appimage":
+        if includes_appimage and not defer_engine_for_appimage:
+            linuxdeploy_symlinks = _symlink_engine_libs_for_linuxdeploy()
+        if includes_appimage:
             linuxdeploy_backup = _wrap_linuxdeploy_for_appimage()
         run(command, cwd=DESKTOP, env=environment)
-        if args.bundles == "appimage":
+        if includes_appimage:
             pinned_runtime = ensure_pinned_appimage_runtime(appimage_arch(args.target))
             _repack_linux_appimages_with_system_mksquashfs(
-                bundles, target=args.target, runtime_path=pinned_runtime
+                bundles,
+                target=args.target,
+                runtime_path=pinned_runtime,
+                engine_dir=ENGINE_DIR,
             )
     finally:
         _restore_linuxdeploy_wrapper(linuxdeploy_backup)
