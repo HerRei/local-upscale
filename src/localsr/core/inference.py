@@ -2777,6 +2777,7 @@ class InferenceEngine:
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
         frame_shape = getattr(model, "whole_frame_shape", None)
         whole = False
+        coreml_whole = False
         pulse_whole_auto = False
         if whole_frame and callable(frame_shape):
             from .coreml_runtime import NEURAL_ENGINE, CoreMLImageDescriptor
@@ -2788,6 +2789,7 @@ class InferenceEngine:
                     else None
                 )
                 whole = bool(frame_shape(h, w, halo, expected_frames=measured_frames))
+                coreml_whole = whole
                 pulse_whole_auto = (
                     whole
                     and model_info.architecture == "PULSE"
@@ -2855,6 +2857,10 @@ class InferenceEngine:
                             expected_frames=expected_video_frames,
                         )
                     self.prepare_tiles(current_tile_size, halo, frame=(h, w) if whole else None)
+                    if whole and coreml_whole:
+                        model.set_cancel_event(cancel_event)
+                        if not model.prepare_whole_frame():
+                            raise _TilesInstead
                     _assign_tile_work(tiles, model_info, self.active_model or model)
                     checked_runner = (
                         getattr(model, "checked_tile_runner", None)
@@ -2968,14 +2974,18 @@ class InferenceEngine:
                                 ),
                             )
 
-                        if (
-                            whole
-                            and pulse_whole_auto
-                            and getattr(model.checked_tile_runner(), "unit", None) != NEURAL_ENGINE
-                        ):
-                            # A rejected or unavailable whole-frame ANE program must
-                            # use the ordinary tiled route for this frame.
-                            raise _TilesInstead
+                        if whole and coreml_whole:
+                            if (
+                                pulse_whole_auto
+                                and getattr(model.checked_tile_runner(), "unit", None)
+                                != NEURAL_ENGINE
+                            ) or (
+                                model.model.shape is not None
+                                and model.normal_path_gave_up(model.model.shape)
+                            ):
+                                # A rejected or unavailable whole-frame Core ML program must
+                                # use the ordinary tiled route for this frame.
+                                raise _TilesInstead
 
                         if out_core_np.ndim == 3 and out_core_np.shape[0] == out_channels:
                             core_hwc = out_core_np.transpose(1, 2, 0)
