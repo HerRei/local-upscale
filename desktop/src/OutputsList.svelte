@@ -753,6 +753,14 @@
   .media-row.selected .row-trash-wrap {
     opacity: 1;
   }
+  /* While the trash button shows, the name and its line end before it (ellipsis), so the
+     button never sits on top of letters (owner, 20 Dec). Only the text box narrows; the
+     row's height and the pick box do not move. */
+  .media-row:has(.row-trash-wrap):hover .media-copy,
+  .media-row:has(.row-trash-wrap):focus-within .media-copy,
+  .media-row.selected:has(.row-trash-wrap) .media-copy {
+    padding-right: calc(var(--control-h-compact) + var(--space-2));
+  }
   .row-trash {
     width: var(--control-h-compact);
     height: var(--control-h-compact);

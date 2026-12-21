@@ -4259,7 +4259,9 @@ select {
   min-width: 0;
   padding: var(--space-3) var(--space-4);
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
+  /* Name first, so recipe names line up with Browse recipes… and Save current… below them;
+     the active mark and the pin sit on the right instead of in an always-empty left column. */
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: var(--space-3);
   align-items: start;
   text-align: left;
@@ -4285,6 +4287,7 @@ select {
   color: var(--text);
 }
 .recipe-copy {
+  order: -1;
   min-width: 0;
   display: flex;
   flex-direction: column;

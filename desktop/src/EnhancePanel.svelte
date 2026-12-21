@@ -3875,6 +3875,9 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-3);
+    /* Optical centre: the icon is lighter than the word, so the pair moves left by about half
+       the icon's share and the word reads as centred (owner, 20 Dec). */
+    padding-inline: 9px calc(9px + (13px + var(--space-3)) / 2);
     border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
     background: color-mix(in srgb, var(--accent) 13%, var(--raised));
     color: var(--text);
