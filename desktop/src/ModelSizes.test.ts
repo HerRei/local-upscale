@@ -284,4 +284,34 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
       within(document.body).queryByRole('button', { name: 'About Sizes of this model' }),
     ).toBeNull();
   });
+
+  it('renders a localNote only on the active size card and includes it in the accessible name', () => {
+    const snapshot = cloneSnapshot();
+    const lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(true)).map((line) =>
+      line.model_id === 'kandinsky_imagesr_2_q8'
+        ? {
+            ...line,
+            localNote:
+              "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
+          }
+        : line,
+    );
+    render(ModelSizes, {
+      props: { lines, current: 'kandinsky_imagesr_2_q8', select: () => {} },
+    });
+    const list = within(document.body).getByRole('list', { name: 'Sizes of this model' });
+    const [q8Btn, bf16Btn] = within(list).getAllByRole('button');
+    expect(q8Btn.querySelector('.size-box-local-note')?.textContent).toBe(
+      "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
+    );
+    expect(q8Btn.getAttribute('aria-label')).toContain("LocalSR's own 8-bit version");
+    expect(bf16Btn.querySelector('.size-box-local-note')).toBeNull();
+
+    // Switching active selection to BF16 hides the inactive Q8 localNote.
+    cleanup();
+    render(ModelSizes, {
+      props: { lines, current: 'kandinsky_imagesr_2_bf16', select: () => {} },
+    });
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
 });

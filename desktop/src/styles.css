@@ -7087,6 +7087,12 @@ select {
 .detail .model-description {
   margin: 0;
 }
+.detail .model-local-note {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
 .facts {
   flex-shrink: 0;
   display: grid;
@@ -9122,6 +9128,12 @@ label.setting-label {
   padding-left: 17px;
   color: var(--secondary);
   font-size: var(--text-sm);
+  line-height: 1.35;
+}
+.size-box-local-note {
+  padding-left: 17px;
+  color: var(--text);
+  font-size: var(--text-xs);
   line-height: 1.35;
 }
 .size-box-meta {

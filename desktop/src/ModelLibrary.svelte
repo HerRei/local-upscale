@@ -71,8 +71,10 @@
   import {
     familyOf,
     formatFactMemory,
+    localQuantNote,
     recommendedSizeForFamily,
     type FamilyContext,
+    type LocalQuantContext,
     type SizeLine,
   } from './lib/families';
   import ModelSizes from './ModelSizes.svelte';
@@ -1411,6 +1413,16 @@
       : rowsHaveTimes && (group === 'photos' || group === 'illustration' || group === 'fix')
         ? timesHead(group, false, $t)
         : '';
+  $: localQuantContext = {
+    deviceId: speedDevice,
+    editDeviceId: editGpu?.id,
+    engine: snapshot.engine,
+    capabilities: snapshot.capabilities,
+    liveAvailableRam: busy ? 0 : snapshot.runtime.live_system_ram_available,
+    precision: settings.precision,
+    buildArch: snapshot.build?.arch,
+    photoPlans,
+  } satisfies LocalQuantContext;
   $: familyContext = {
     onMac,
     imageFit: fitOf,
@@ -1423,6 +1435,7 @@
     reflections: reflectionSizes,
     videoUnavailable,
     photoUnavailable,
+    localQuant: localQuantContext,
   } satisfies FamilyContext;
   $: sizeLines = ((): SizeLine[] => {
     const shown = selectedEdit ?? selectedVideo ?? selectedInterpolation ?? selected;
@@ -3949,6 +3962,15 @@
         {#if !isCustomEdit}{@render exampleOf(
             subjectOfEdit(selectedEdit, reflectionSizes, $t),
           )}{/if}
+        {@const editLocalNote =
+          sizeLines.length === 0 && !isReflection && !isAddon && !isCustomEdit
+            ? localQuantNote(
+                selectedEdit.model_id,
+                editCannotUse(selectedEdit) ? 'too_heavy' : fit,
+                localQuantContext,
+                $t,
+              )
+            : ''}
         <p class="model-description">
           {#if isReflection}
             {$t('modelLibrary.edit.reflectionDescription')}
@@ -3968,6 +3990,9 @@
             })}{#if selectedEdit.description}{' '}{modelDescription(selectedEdit, $t)}{/if}
           {/if}
         </p>
+        {#if editLocalNote}
+          <p class="model-local-note">{editLocalNote}</p>
+        {/if}
         <dl class="facts">
           {#if timed}{@render estFact(editEst)}{/if}
           <div>
