@@ -79,6 +79,18 @@
       "backend": "AMD-ROCm",
       "signing": "sha256",
       "update_target": "linux-x86_64-rocm-native"
+    },
+    {
+      "id": "linux-x86_64-xpu",
+      "filename": "LocalSR-v0.8.0-beta-Linux-XPU-x86_64.AppImage",
+      "platform": "linux",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "signing": "sha256",
+      "update_target": "linux-x86_64-xpu-native",
+      "tier": "B",
+      "optional": true,
+      "labs": true
     }
   ]
 }

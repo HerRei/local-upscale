@@ -116,13 +116,85 @@ notice, not a replacement for their license texts.
   Executable Code can only be distributed (i) in Executable Code, and (ii) subject to a
   license agreement that prohibits reverse engineering, decompiling or disassembly of those
   Redistributables"*), those two files remain under Intel's terms (covered for AGPL
-  combination by `LICENSE-EXCEPTIONS`): they are distributed in executable/object form only
-  and solely as incorporated in LocalSR, may not be separated for stand-alone use, may not
-  be reverse engineered, decompiled or disassembled, and Intel's copyright notices must not
-  be removed or altered; LocalSR is not certified, guaranteed or endorsed by Intel. PyTorch's
-  x86-64 CPU library (`torch_cpu`) also statically links Intel oneAPI Math Kernel Library
-  (oneMKL, Copyright (C) Intel Corporation) under the Intel Simplified Software License
-  (Version October 2022), reproduced below.
+  combination by `LICENSE-EXCEPTIONS`): title stays with Intel or its suppliers; they are
+  distributed in executable/object form only and solely as incorporated in LocalSR, may not
+  be separated for stand-alone use, may not be modified or altered (including during
+  execution) or reverse engineered, decompiled or disassembled, and Intel's copyright and
+  proprietary notices must not be removed or altered; LocalSR is not certified, guaranteed or
+  endorsed by Intel. Under Section 6.1, Intel disclaims all warranties of any kind (express,
+  implied or statutory, including merchantability, fitness for any particular purpose and
+  non-infringement) and assumes no liability. As required by Section 7.3, Intel's limitations
+  of liability in Section 7 are conveyed to and binding upon every end user who acquires
+  these files: Intel will not be liable for any loss of revenue, loss of actual or
+  anticipated profits, loss of the use of money, loss of anticipated savings, loss of
+  business, loss of opportunity, loss of goodwill, loss of use of the software, loss of
+  reputation, loss of, damage to, or corruption of data, or any indirect, incidental, special
+  or consequential loss or damage however caused (whether foreseen, foreseeable, known or
+  otherwise); and Intel's total cumulative liability, including for direct damages for claims
+  relating to these files (whether for breach of contract, negligence or any other reason),
+  will not exceed $100. Under Section 11, these files are Commercial Items / commercial
+  computer software provided to U.S. Government end users with only the same rights granted
+  to all other end users under these terms. PyTorch's x86-64 CPU library (`torch_cpu`) also
+  statically links Intel oneAPI Math Kernel Library (oneMKL, Copyright (C) Intel Corporation)
+  under the Intel Simplified Software License (Version October 2022), reproduced below.
+- **Intel XPU oneAPI runtime (Linux Intel XPU Labs edition)** — The Linux Tier B edition for
+  Intel Arc and Core Ultra GPUs (Labs) bundles a minimal, explicitly allowlisted set of Intel
+  oneAPI runtime libraries required by PyTorch XPU, unmodified and verified byte-identical to
+  their upstream wheel `RECORD` SHA-256 hashes (all covered for AGPL combination by
+  `LICENSE-EXCEPTIONS`):
+  - *Intel End User License Agreement for Developer Tools (Version August 2024)*
+    ([official text](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html);
+    bundled under `licenses/intel/`): `libsycl.so.9` (`intel-sycl-rt`), `libur_loader.so.0`,
+    `libur_adapter_level_zero.so.0`, `libur_adapter_level_zero_v2.so.0`, and
+    `libur_adapter_opencl.so.0` (`intel-cmplr-lib-ur`), and `libimf.so`, `libintlc.so.5`,
+    `libirng.so`, and `libsvml.so` (`intel-cmplr-lib-rt`). Under Section 2.1.D(2) of that
+    agreement (*"Any Redistributables provided to You by Intel in Executable Code can only be
+    distributed (i) in Executable Code, and (ii) subject to a license agreement that prohibits
+    reverse engineering, decompiling or disassembly of those Redistributables"*), these files
+    remain under Intel's terms: title stays with Intel or its suppliers (Section 5); they are
+    distributed in executable/object form only and solely as incorporated in LocalSR
+    (Section 2.1.D(1)), may not be separated for stand-alone use, may not be modified or altered
+    (including during execution, Section 3.1(iv)) or reverse engineered, decompiled or
+    disassembled (Section 3.1(v)), and Intel's copyright and proprietary notices must not be
+    removed or altered (Section 3.1(viii), Section 5); LocalSR is not certified, guaranteed or
+    endorsed by Intel (Section 2.1.D(4)(ii)–(iii)). Under Section 6.1, Intel disclaims all
+    warranties of any kind (express, implied or statutory, including merchantability, fitness
+    for any particular purpose and non-infringement) and assumes no liability. As required by
+    Section 7.3, Intel's limitations of liability in Section 7 are conveyed to and binding upon
+    every end user who acquires these files: Intel will not be liable for any loss of revenue,
+    loss of actual or anticipated profits, loss of the use of money, loss of anticipated
+    savings, loss of business, loss of opportunity, loss of goodwill, loss of use of the
+    software, loss of reputation, loss of, damage to, or corruption of data, or any indirect,
+    incidental, special or consequential loss or damage however caused (whether foreseen,
+    foreseeable, known or otherwise); and Intel's total cumulative liability, including for
+    direct damages for claims relating to these files (whether for breach of contract,
+    negligence or any other reason), will not exceed $100. Under Section 11, these files are
+    Commercial Items / commercial computer software provided to U.S. Government end users with
+    only the same rights granted to all other end users under these terms.
+  - *Intel Simplified Software License (Version October 2022)* (reproduced verbatim below and
+    bundled under `licenses/intel/`): `libmkl_core.so.3`, `libmkl_intel_lp64.so.3`,
+    `libmkl_gnu_thread.so.3`, CPU ISA dispatch libraries (`libmkl_def.so.3`, `libmkl_mc3.so.3`,
+    `libmkl_avx2.so.3`, `libmkl_avx512.so.3`, `libmkl_avx10.so.3`, `libmkl_vml_def.so.3`,
+    `libmkl_vml_mc3.so.3`, `libmkl_vml_avx2.so.3`, `libmkl_vml_avx512.so.3`,
+    `libmkl_vml_avx10.so.3`, `libmkl_vml_cmpt.so.3`), `libmkl_sycl_blas.so.6`,
+    `libmkl_sycl_dft.so.6`, and `libmkl_sycl_lapack.so.6` (`mkl`, `onemkl-sycl-blas`,
+    `onemkl-sycl-dft`, `onemkl-sycl-lapack`, Copyright (C) Intel Corporation), and
+    `libccl.so.2` (`oneccl`, Intel(R) oneAPI Collective Communications Library: Copyright (C)
+    2016 Intel Corporation). Redistributed in binary form without modification; no reverse
+    engineering, decompilation, disassembly, or alteration (including during execution) is
+    permitted.
+  - *Unified Memory Framework (`umf`, `libumf.so.1`)* — Apache-2.0 with LLVM exceptions
+    (bundled under `licenses/intel/umf/`).
+  - *Intel Profiling Tools Interface (`intel-pti`, `libpti_view.so.1`) and `pyzes`* — MIT
+    License (Copyright (c) Intel Corporation; Copyright (C) 2026 Intel Corporation; bundled
+    under `licenses/intel/intel-pti/` and `pyzes-*.dist-info/licenses/`).
+  - *Portable Hardware Locality (`hwloc`, `libhwloc.so.15`, bundled via `tcmlib`)* —
+    BSD-3-Clause (reproduced below and bundled under `licenses/intel/tcmlib/`).
+  - *System driver and OpenCL loader:* The Linux Intel GPU driver and Level Zero loader
+    (`libze_loader.so.1`) come from the user's operating system and are not distributed by
+    LocalSR; without them, LocalSR falls back to CPU/OpenVINO. Intel's CPU OpenCL runtime
+    (`intel-opencl-rt`) is excluded; Ubuntu 22.04's `ocl-icd` OpenCL ICD loader
+    (`libOpenCL.so.1`, BSD-2-Clause, reproduced below) is used instead.
 - **macOS system codecs** — `localsr-media` links Apple's AVFoundation, CoreMedia, CoreVideo and
   VideoToolbox frameworks, which are part of macOS and not distributed by LocalSR. It adds no
   third-party code to the package.

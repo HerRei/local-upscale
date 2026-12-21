@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,7 +155,9 @@ def _run_spec_binary_filters(entries: list[tuple[str, str, str]]) -> list[tuple[
         "Path": Path,
         "TOC": list,
         "analysis": analysis,
+        "metadata": metadata,
         "separate_mlx": False,
+        "sys": sys,
     }
     exec(spec_text[start:end], namespace)
     return list(analysis.binaries)

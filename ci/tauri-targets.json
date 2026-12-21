@@ -126,14 +126,25 @@
         "backend": "rocm",
         "kind": "native"
       }
+    },
+    {
+      "id": "linux-x86_64-xpu",
+      "tier": "B",
+      "labs": true,
+      "platform": "linux",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "index": "xpu",
+      "suffix": "Linux-XPU-x86_64.AppImage",
+      "signing": "sha256",
+      "scratch_peak_gib": 50,
+      "update": {
+        "backend": "xpu",
+        "kind": "native"
+      }
     }
   ],
   "withheld_targets": [
-    {
-      "id": "linux-x86_64-xpu",
-      "backend": "Intel-XPU",
-      "reason": "Intel XPU's oneAPI runtime (SYCL/DPC++, Level Zero, Unified Runtime and GPU oneMKL libraries) is a separate, much larger set of Intel runtime components than the CPU libraries bundled in PyTorch wheels, and its terms and packaging scope have not been cleared for distribution. The source keeps Intel XPU support; no package is distributed while XPU remains withheld. See docs/licensing-media.md."
-    },
     {
       "id": "windows-arm64-qnn",
       "backend": "QNN",

@@ -17,9 +17,7 @@ def main() -> None:
     withheld = json.loads(REGISTRY.read_text())["withheld_targets"]
     source_targets = []
     for entry in withheld:
-        if entry["backend"] == "Intel-XPU":
-            source_targets.append(dict(entry, platform="linux", architecture="x86_64", index="xpu"))
-        elif entry["backend"] == "QNN":
+        if entry["backend"] == "QNN":
             source_targets.append(
                 dict(entry, platform="windows", architecture="arm64", index="cpu")
             )

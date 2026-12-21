@@ -310,6 +310,7 @@ def download_table(release_version: str) -> str:
     version_tuple = tuple(map(int, core.groups())) if core is not None else (0, 0, 0)
     listed = version_tuple >= (0, 7, 0)
     has_win_arm64 = version_tuple >= (0, 8, 0) and "windows-arm64-qnn" in entries
+    has_linux_xpu = version_tuple >= (0, 8, 0) and "linux-x86_64-xpu" in entries
     main_rows = [
         ("Mac (M1 or newer)", f"`{package('macos-arm64-mps')}`"),
         ("Windows", f"`{package('windows-x86_64-cpu')}`"),
@@ -336,6 +337,16 @@ def download_table(release_version: str) -> str:
         ),
         ("Linux, AMD", f"all `{package('linux-x86_64-rocm')}.part-*` files, joined"),
         ("Linux, NVIDIA", f"all `{package('linux-x86_64-cuda')}.part-*` files, joined"),
+        *(
+            [
+                (
+                    "Linux, Intel Arc or Core Ultra (Labs)",
+                    f"`{package('linux-x86_64-xpu')}` (or all `.part-*` files, joined)",
+                )
+            ]
+            if has_linux_xpu
+            else []
+        ),
     ]
     file_list = "its `*.engine-files.json` file list, " if listed else ""
     engine_files = (

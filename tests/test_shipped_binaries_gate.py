@@ -240,6 +240,67 @@ def test_intel_libiomp_passes_in_release_mode_with_notices(tmp_path: Path) -> No
     assert rel["missing_notices"] == []
 
 
+@pytest.mark.parametrize(
+    "notice_relpath",
+    [
+        "THIRD_PARTY_NOTICES.md",
+        "engine/_internal/THIRD_PARTY_NOTICES.md",
+    ],
+)
+def test_intel_openmp_notice_includes_eula_section_7_3_binding_liability_where_gate_checks(
+    tmp_path: Path, notice_relpath: str
+) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    intel_omp = next(e for e in manifest["entries"] if e["id"] == "intel-openmp-runtime")
+    notice_ref = intel_omp["notice"]
+    assert notice_ref.startswith("THIRD_PARTY_NOTICES.md#")
+    heading = notice_ref.split("#", 1)[1]
+
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / notice_relpath, (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    for dll_name in ("libiomp5md.dll", "libiompstubs5md.dll"):
+        _write(
+            tree / "engine/_internal/torch/lib" / dll_name,
+            build_minimal_pe(company_name="Intel Corporation"),
+        )
+
+    report_file = tmp_path / "report.json"
+    rc = gate.main(
+        [
+            str(tree),
+            "--platform",
+            "windows",
+            "--check-notices",
+            "--output",
+            str(report_file),
+        ]
+    )
+    assert rc == 0, report_file.read_text(encoding="utf-8")
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["passed"] is True
+    assert report["missing_notices"] == []
+
+    loaded = gate._load_notices_text([tree], repo_root=tmp_path / "no-repo-fallback")
+    assert heading in loaded
+    section = " ".join(loaded.split(heading, 1)[1].split("\n- **", 1)[0].split())
+    for required in (
+        "7.3",
+        "binding",
+        "loss of revenue",
+        "loss of, damage to, or corruption of data",
+        "indirect, incidental, special or consequential",
+        "$100",
+        "disclaims all warranties of any kind",
+        "reverse engineered, decompiled or disassembled",
+    ):
+        assert required in section, (
+            f"{notice_relpath} Intel OpenMP section missing EULA pass-through term: {required!r}"
+        )
+
+
 def test_unknown_intel_dll_fails_in_release_and_preview(tmp_path: Path) -> None:
     import verify_shipped_binaries as gate
 
@@ -737,5 +798,230 @@ def test_real_manifest_passes_schema_validation_and_has_no_unapproved_unknowns()
         intel_omp["notice"]
         == "THIRD_PARTY_NOTICES.md#Intel OpenMP and oneMKL (PyTorch x86-64 builds)"
     )
+    for xpu_id in (
+        "intel-xpu-eula-runtime-linux",
+        "intel-xpu-onemkl-linux",
+        "intel-xpu-oneccl-linux",
+        "intel-xpu-pti-linux",
+        "intel-xpu-umf-linux",
+        "intel-xpu-hwloc-linux",
+    ):
+        assert xpu_id in entry_ids, f"missing Intel XPU binaries.json entry: {xpu_id}"
+        entry = next(e for e in manifest["entries"] if e["id"] == xpu_id)
+        assert entry.get("review_on_new") is True
+        assert entry["platforms"] == ["linux"]
+        assert (
+            entry["notice"]
+            == "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Linux Intel XPU Labs edition)"
+        )
+    xpu_eula = next(e for e in manifest["entries"] if e["id"] == "intel-xpu-eula-runtime-linux")
+    assert xpu_eula["vendor"] == "Intel"
+    assert xpu_eula["licence"] == "LicenseRef-Intel-Developer-Tools-EULA"
+    assert "2.1.D" in xpu_eula["basis"] and "7.3" in xpu_eula["basis"]
+    xpu_mkl = next(e for e in manifest["entries"] if e["id"] == "intel-xpu-onemkl-linux")
+    assert xpu_mkl["vendor"] == "Intel"
+    assert xpu_mkl["licence"] == "LicenseRef-Intel-Simplified-Software-License"
     unknown_ids = [entry["id"] for entry in manifest["entries"] if entry["licence"] == "UNKNOWN"]
     assert unknown_ids == []
+
+
+def _b64_sha256(data: bytes) -> str:
+    import base64
+    import hashlib
+
+    return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode(
+        "ascii"
+    )
+
+
+def _linux_xpu_tree(tmp_path: Path) -> tuple[Path, dict[str, bytes]]:
+    import hashlib
+
+    tree = _clean_linux_tree(tmp_path)
+    _write(tree / "usr/lib/LocalSR/engine/_internal/LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(
+        tree / "usr/lib/LocalSR/engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    # PyTorch XPU libs and GCC gfortran runtime inside torch/lib.
+    for torch_lib in (
+        "libtorch_xpu.so",
+        "libc10_xpu.so",
+        "libtorch-xpu-ops-sycltla.so",
+        "libgfortran.so.5",
+    ):
+        _write(tree / "usr/lib/LocalSR/engine/_internal/torch/lib" / torch_lib, ELF_MAGIC)
+    # Ubuntu ocl-icd OpenCL loader (BSD-2-Clause), NOT Intel's CPU OpenCL runtime.
+    _write(tree / "usr/lib/LocalSR/engine/_internal/libOpenCL.so.1", ELF_MAGIC)
+
+    xpu_files_by_dist: dict[str, list[str]] = {
+        "intel-sycl-rt": ["libsycl.so.9"],
+        "intel-cmplr-lib-ur": [
+            "libur_loader.so.0",
+            "libur_adapter_level_zero.so.0",
+            "libur_adapter_level_zero_v2.so.0",
+            "libur_adapter_opencl.so.0",
+        ],
+        "intel-cmplr-lib-rt": ["libimf.so", "libintlc.so.5", "libirng.so", "libsvml.so"],
+        "mkl": [
+            "libmkl_core.so.3",
+            "libmkl_intel_lp64.so.3",
+            "libmkl_gnu_thread.so.3",
+            "libmkl_def.so.3",
+            "libmkl_mc3.so.3",
+            "libmkl_avx2.so.3",
+            "libmkl_avx512.so.3",
+            "libmkl_avx10.so.3",
+            "libmkl_vml_def.so.3",
+            "libmkl_vml_mc3.so.3",
+            "libmkl_vml_avx2.so.3",
+            "libmkl_vml_avx512.so.3",
+            "libmkl_vml_avx10.so.3",
+            "libmkl_vml_cmpt.so.3",
+        ],
+        "onemkl-sycl-blas": ["libmkl_sycl_blas.so.6"],
+        "onemkl-sycl-dft": ["libmkl_sycl_dft.so.6"],
+        "onemkl-sycl-lapack": ["libmkl_sycl_lapack.so.6"],
+        "oneccl": ["libccl.so.2"],
+        "intel-pti": ["libpti_view.so.1"],
+        "umf": ["libumf.so.1"],
+        "tcmlib": ["libhwloc.so.15"],
+    }
+    internal = tree / "usr/lib/LocalSR/engine/_internal"
+    payloads: dict[str, bytes] = {}
+    file_hashes: dict[str, dict[str, str]] = {}
+    for dist_name, filenames in xpu_files_by_dist.items():
+        record_lines: list[str] = []
+        for filename in filenames:
+            content = ELF_MAGIC + f":{dist_name}:{filename}".encode()
+            _write(internal / filename, content)
+            payloads[filename] = content
+            rec_path = f"../../../lib/{filename}"
+            file_hashes[filename] = {
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "distribution": dist_name,
+                "record_path": rec_path,
+            }
+            record_lines.append(f"{rec_path},{_b64_sha256(content)},{len(content)}\n")
+        dist_dir = internal / f"{dist_name.replace('-', '_')}-2026.1.0.dist-info"
+        _write(dist_dir / "RECORD", "".join(record_lines).encode("utf-8"))
+
+    manifest = {
+        "schema_version": 1,
+        "torch_version": "2.15.0+xpu",
+        "distributions": {dist: "2026.1.0" for dist in xpu_files_by_dist},
+        "libraries": sorted(payloads),
+        "data_files": [],
+        "file_hashes": dict(sorted(file_hashes.items())),
+    }
+    _write(
+        internal / "localsr/xpu-runtime.json",
+        (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
+    )
+    return tree, payloads
+
+
+def test_linux_intel_xpu_runtime_passes_with_byte_identical_record_hashes_and_notices(
+    tmp_path: Path,
+) -> None:
+    import verify_shipped_binaries as gate
+
+    tree, _ = _linux_xpu_tree(tmp_path)
+    report_file = tmp_path / "xpu-release.json"
+    rc = gate.main(
+        [
+            str(tree),
+            "--platform",
+            "linux",
+            "--check-notices",
+            "--output",
+            str(report_file),
+        ]
+    )
+    assert rc == 0, report_file.read_text(encoding="utf-8")
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["passed"] is True
+    assert report["unmatched"] == []
+    assert report["vendor_mismatches"] == []
+    assert report["missing_notices"] == []
+    assert report["byte_identity_mismatches"] == []
+
+
+def test_linux_intel_xpu_byte_identity_gate_fails_on_modified_file_or_record_mismatch(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    import verify_shipped_binaries as gate
+
+    tree, payloads = _linux_xpu_tree(tmp_path / "case-patchelf")
+    internal = tree / "usr/lib/LocalSR/engine/_internal"
+    # Simulate patchelf modifying libsycl.so.9 in the AppImage.
+    _write(internal / "libsycl.so.9", payloads["libsycl.so.9"] + b"\x00RPATH")
+    report_file = tmp_path / "patchelf.json"
+    rc = gate.main([str(tree), "--platform", "linux", "--output", str(report_file)])
+    assert rc == 1
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["passed"] is False
+    assert any("libsycl.so.9" in item["file"] for item in report["byte_identity_mismatches"])
+
+    # Even if xpu-runtime.json is rewritten to match the modified file, dist-info/RECORD catches it.
+    manifest_path = internal / "localsr/xpu-runtime.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["file_hashes"]["libsycl.so.9"]["sha256"] = hashlib.sha256(
+        (internal / "libsycl.so.9").read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    report_record = tmp_path / "record-mismatch.json"
+    rc2 = gate.main([str(tree), "--platform", "linux", "--output", str(report_record)])
+    assert rc2 == 1
+    rep2 = json.loads(report_record.read_text(encoding="utf-8"))
+    assert rep2["passed"] is False
+    assert any("libsycl.so.9" in item["file"] for item in rep2["byte_identity_mismatches"])
+
+    # Removing xpu-runtime.json while Intel XPU libs remain must also fail.
+    tree2, _ = _linux_xpu_tree(tmp_path / "case-no-manifest")
+    (tree2 / "usr/lib/LocalSR/engine/_internal/localsr/xpu-runtime.json").unlink()
+    report_missing = tmp_path / "no-manifest.json"
+    assert gate.main([str(tree2), "--platform", "linux", "--output", str(report_missing)]) == 1
+    rep3 = json.loads(report_missing.read_text(encoding="utf-8"))
+    assert rep3["byte_identity_mismatches"]
+
+
+def test_linux_unlisted_intel_xpu_files_fail_in_release_and_preview(tmp_path: Path) -> None:
+    import verify_shipped_binaries as gate
+
+    tree, _ = _linux_xpu_tree(tmp_path)
+    internal = tree / "usr/lib/LocalSR/engine/_internal"
+    forbidden = (
+        "icx-lto.so",
+        "libarcher.so",
+        "libintelocl.so.2026.21.7.0",
+        "libcommon_clang.so.2026.21.7.0",
+        "libsycl-jit.so.22.1",
+        "libccl.so.1",
+        "libtcm.so.1",
+    )
+    for name in forbidden:
+        _write(internal / name, ELF_MAGIC)
+    for mode_args, label in (([], "release"), (["--preview"], "preview")):
+        report_file = tmp_path / f"unlisted-{label}.json"
+        rc = gate.main([str(tree), "--platform", "linux", *mode_args, "--output", str(report_file)])
+        assert rc == 1
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        for name in forbidden:
+            assert any(name in item for item in report["unmatched"]), (label, name)
+
+
+def test_linux_appimage_labs_job_wires_shipped_binaries_and_runtime_pin_gates() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/linux-appimages.yml").read_text(encoding="utf-8")
+    )
+    labs_job = workflow["jobs"]["appimage-labs"]
+    assert labs_job.get("continue-on-error") is True
+    labs_run = "\n".join(str(step.get("run", "")) for step in labs_job["steps"])
+    assert "packaging/linux/appimage-runtime.json" in labs_run
+    assert "verify_shipped_binaries.py" in labs_run
+    assert "--check-notices" in labs_run
+    assert "--verify-dpkg" in labs_run
+    assert "verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output" in labs_run
