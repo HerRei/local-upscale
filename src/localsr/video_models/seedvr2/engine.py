@@ -321,8 +321,12 @@ class SeedVR2Engine:
             torch_compile_args_vae=None,
         )
         self.runner = runner
-        self._mlx_dit_enabled = _should_use_mlx_dit(self.device, checkpoint, frame_size)
-        self._mlx_vae_enabled = _should_use_mlx_vae(self.device, model_id)
+        self._mlx_dit_enabled = not self.ctx.get("vae_direct_fp16") and _should_use_mlx_dit(
+            self.device, checkpoint, frame_size
+        )
+        self._mlx_vae_enabled = not self.ctx.get("vae_direct_fp16") and _should_use_mlx_vae(
+            self.device, model_id
+        )
         self.ctx["use_mlx_vae"] = self._mlx_vae_enabled
         self.ctx["use_mlx_dit"] = self._mlx_dit_enabled and not self._mlx_vae_enabled
         self.ctx["cache_context"] = cache_context

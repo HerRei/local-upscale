@@ -58,6 +58,10 @@ derive from the HuggingFace diffusers library.
   other devices dequantize. An opt-in 3B Q4 bundle can use the original-host old INT8
   checkpoint if it is present and the CUDA memory-fit plan can keep it resident.
   The rotation and quantization math follows the Apache-2.0 `comfy_kitchen` eager backend.
+- `../vae_precision.py` (LocalSR) adds a probe-gated direct FP16 VAE opt-in
+  (`LSR_SEEDVR2_VAE_FP16=1`) with stage retry in the regular VAE precision.
+  Tiled decode can consume the causal temporal slices directly into the weighted
+  output accumulator (`LSR_SEEDVR2_VAE_STREAM=1`). Both are experimental switches.
 - The ComfyUI interface layer (`src/interfaces/`) of the upstream project is
   not vendored. `pos_emb.safetensors` / `neg_emb.safetensors` are byte-for-byte
   tensor conversions of the precomputed text conditioning embeddings from the

@@ -1131,6 +1131,13 @@ def _tiled_vae_forward(vae, tensor, tile_size, tile_overlap, *, encode):
     )
     image_h, image_w = (input_h, input_w) if encode else (lat_h * factor, lat_w * factor)
     total = len(ys) * len(xs)
+    stream_decode = (
+        not encode
+        and total > 1
+        and getattr(vae, "_localsr_stream_decode", False)
+        and vae.use_slicing
+        and (tensor.shape[2] - 1) > vae.slicing_latent_min_size * get_sequence_parallel_world_size()
+    )
     debug = vae.debug
     observer = getattr(debug, "tile_callback", None)
     boundaries = getattr(debug, "encode_tile_boundaries" if encode else "decode_tile_boundaries", None)
@@ -1151,29 +1158,41 @@ def _tiled_vae_forward(vae, tensor, tile_size, tile_overlap, *, encode):
                 boundaries.append({"id": tile_id, "y": dy, "x": dx, "h": dh, "w": dw})
             if observer:
                 observer(stage, "started", tile_id - 1, total, dx, dy, dw, dh, image_w, image_h)
-            tile = transform(tensor[..., y * input_scale:bottom * input_scale,
-                                    x * input_scale:right * input_scale])
+            source = tensor[..., y * input_scale:bottom * input_scale,
+                            x * input_scale:right * input_scale]
             if total == 1:
+                tile = transform(source)
                 if observer:
                     observer(stage, "completed", tile_id, total, dx, dy, dw, dh, image_w, image_h)
                 return tile
 
             y_out, x_out = y * output_scale, x * output_scale
-            h = min((bottom - y) * output_scale, tile.shape[-2])
-            w = min((right - x) * output_scale, tile.shape[-1])
-            if result is None:
-                device = getattr(vae, "tensor_offload_device", None) or tile.device
-                shape = (lat_h * output_scale, lat_w * output_scale)
-                result = torch.zeros((*tile.shape[:-2], *shape), dtype=tile.dtype, device=device)
-                count = torch.zeros(shape, dtype=tile.dtype, device=device)
-            weight_h = _vae_tile_weight(h, top_overlap * output_scale, bottom_overlap * output_scale, tile)
-            weight_w = _vae_tile_weight(w, left_overlap * output_scale, right_overlap * output_scale, tile)
-            tile = tile[..., :h, :w]
-            tile.mul_(weight_h[:, None]).mul_(weight_w)
-            y_range = slice(y_out, y_out + h)
-            x_range = slice(x_out, x_out + w)
-            result[..., y_range, x_range].add_(tile.to(result.device))
-            count[y_range, x_range].addcmul_(weight_h.to(count.device)[:, None], weight_w.to(count.device))
+            slices = vae.iter_decode_slices(source) if stream_decode else (transform(source),)
+            frame = 0
+            for tile in slices:
+                h = min((bottom - y) * output_scale, tile.shape[-2])
+                w = min((right - x) * output_scale, tile.shape[-1])
+                if result is None:
+                    device = getattr(vae, "tensor_offload_device", None) or tile.device
+                    shape = (lat_h * output_scale, lat_w * output_scale)
+                    frames = ((tensor.shape[2] - 1) * vae.temporal_downsample_factor + 1
+                              if stream_decode else tile.shape[2])
+                    result = torch.zeros((*tile.shape[:2], frames, *shape), dtype=tile.dtype, device=device)
+                    count = torch.zeros(shape, dtype=tile.dtype, device=device)
+                if frame == 0:
+                    weight_h = _vae_tile_weight(h, top_overlap * output_scale, bottom_overlap * output_scale, tile)
+                    weight_w = _vae_tile_weight(w, left_overlap * output_scale, right_overlap * output_scale, tile)
+                    y_range = slice(y_out, y_out + h)
+                    x_range = slice(x_out, x_out + w)
+                    count[y_range, x_range].addcmul_(weight_h.to(count.device)[:, None], weight_w.to(count.device))
+                tile = tile[..., :h, :w]
+                tile.mul_(weight_h[:, None]).mul_(weight_w)
+                end_frame = frame + tile.shape[2]
+                result[:, :, frame:end_frame, y_range, x_range].add_(tile.to(result.device))
+                frame = end_frame
+                del tile
+            if frame != result.shape[2]:
+                raise RuntimeError("Unexpected SeedVR2 VAE temporal tile length")
             if observer:
                 observer(stage, "completed", tile_id, total, dx, dy, dw, dh, image_w, image_h)
 
@@ -1410,29 +1429,28 @@ class VideoAutoencoderKL(diffusers.AutoencoderKL):
         else:
             return self._encode(x)
 
-    def slicing_decode(self, z: torch.Tensor) -> torch.Tensor:
+    def iter_decode_slices(self, z: torch.Tensor):
+        """Yield causal decoder slices and release temporal state at the end."""
         sp_size = get_sequence_parallel_world_size()
         if self.use_slicing and (z.shape[2] - 1) > self.slicing_latent_min_size * sp_size:
             z_slices = z[:, :, 1:].split(split_size=self.slicing_latent_min_size * sp_size, dim=2)
-            decoded_slices = [
-                self._decode(
+            try:
+                yield self._decode(
                     torch.cat((z[:, :, :1], z_slices[0]), dim=2),
-                    memory_state=MemoryState.INITIALIZING
+                    memory_state=MemoryState.INITIALIZING,
                 )
-            ]
-            for z_idx in range(1, len(z_slices)):
-                decoded_slices.append(
-                    self._decode(z_slices[z_idx], memory_state=MemoryState.ACTIVE)
-                )
-            out = torch.cat(decoded_slices, dim=2)
-            # Clear memory efficiently
-            modules_with_memory = [m for m in self.modules() 
-                                if isinstance(m, InflatedCausalConv3d) and m.memory is not None]
-            for m in modules_with_memory:
-                m.memory = None
-            return out
+                for z_slice in z_slices[1:]:
+                    yield self._decode(z_slice, memory_state=MemoryState.ACTIVE)
+            finally:
+                for module in self.modules():
+                    if isinstance(module, InflatedCausalConv3d) and module.memory is not None:
+                        module.memory = None
         else:
-            return self._decode(z)
+            yield self._decode(z)
+
+    def slicing_decode(self, z: torch.Tensor) -> torch.Tensor:
+        slices = list(self.iter_decode_slices(z))
+        return torch.cat(slices, dim=2) if len(slices) > 1 else slices[0]
 
     def tiled_encode(self, x: torch.Tensor, tile_size: Tuple[int, int] = (512, 512),
                      tile_overlap: Tuple[int, int] = (64, 64)) -> torch.Tensor:

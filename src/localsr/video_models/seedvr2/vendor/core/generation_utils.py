@@ -396,6 +396,11 @@ def setup_generation_context(
             os.getenv("LSR_SEEDVR2_CUDA_FP16_VAE", "1") != "0"
             and not cuda_supports_native_bf16(vae_device)
         )
+    from ...vae_precision import use_fp16_vae
+
+    ctx['vae_direct_fp16'] = use_fp16_vae(vae_device)
+    if ctx['vae_direct_fp16']:
+        ctx['vae_fp16_autocast'] = False
     ctx['dit_fp16_gemm'] = (
         dit_device.type == 'cuda'
         and torch.version.hip is None

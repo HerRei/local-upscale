@@ -37,6 +37,45 @@ from ..models.dit_3b import na
 def _with_vae_precision(stage):
     @wraps(stage)
     def run(self, items):
+        if getattr(self, "_vae_direct_fp16", False) and items:
+            device = self._vae_device
+            # Retain the original input and posterior RNG for a safe retry.
+            rng = None
+            if stage.__name__ == "vae_encode":
+                if device.type == "mps":
+                    rng = torch.mps.get_rng_state()
+                elif device.type == "cuda":
+                    rng = torch.cuda.get_rng_state(device)
+                else:
+                    rng = torch.random.get_rng_state()
+            output = stage(self, [item.to(torch.float16) for item in items])
+            if all(torch.isfinite(item).all().item() for item in output):
+                return output
+
+            del output
+            if rng is not None:
+                if device.type == "mps":
+                    torch.mps.set_rng_state(rng)
+                elif device.type == "cuda":
+                    torch.cuda.set_rng_state(rng, device)
+                else:
+                    torch.random.set_rng_state(rng)
+            # The checkpoint has FP16 weights. Widening them recovers the
+            # shipped BF16/FP32 weights, without retaining a second model.
+            dtype = self._compute_dtype
+            self.vae.to(dtype=dtype)
+            self.config.vae.dtype = str(dtype).split(".")[-1]
+            self._vae_direct_fp16 = False
+            self.vae_fp32_retries += 1
+            self.debug.log(
+                f"Retrying SeedVR2 VAE in {dtype} after a non-finite FP16 result.",
+                level="WARNING", category="vae", force=True,
+            )
+            output = stage(self, [item.to(dtype) for item in items])
+            if not all(torch.isfinite(item).all().item() for item in output):
+                raise RuntimeError(f"SeedVR2 {stage.__name__} produced non-finite output in {dtype}.")
+            return output
+
         if not getattr(self, "_vae_fp16_autocast", False) or not items:
             return stage(self, items)
 

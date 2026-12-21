@@ -74,6 +74,8 @@ ALL_VARIANTS = [
     "rocm_all_safe",
     "int8_mm_off",
     "int8_mm",
+    "direct_fp16_vae",
+    "stream_vae",
 ]
 
 MPS_ONLY_VARIANTS = {"vae_mps_conv2d", "mlx_dit_bf16"}
@@ -613,7 +615,7 @@ def _variant_context(variant: str, device: str):
         "fp16_gemm": False,
     }
 
-    rc2 = variant in {"default_opt", "int8_mm", "int8_mm_off"}
+    rc2 = variant in {"default_opt", "int8_mm", "int8_mm_off", "direct_fp16_vae", "stream_vae"}
     try:
         if not rc2:
             # Reset every opt-in toggle to exact RC2 baseline first.
@@ -673,6 +675,10 @@ def _variant_context(variant: str, device: str):
             torch.backends.cudnn.benchmark = True
         if variant in ("int8_mm_off", "int8_mm"):
             _setenv("LSR_SEEDVR2_INT8_MM", "1" if variant == "int8_mm" else "0")
+        if variant == "direct_fp16_vae":
+            _setenv("LSR_SEEDVR2_VAE_FP16", "1")
+        if variant == "stream_vae":
+            _setenv("LSR_SEEDVR2_VAE_STREAM", "1")
         if variant in {"sdpa_flash", "sdpa_efficient", "sdpa_math"} and device.startswith("cuda"):
             # Some shapes and dtypes (including T4's fp32 fallback) lack a
             # fused kernel. Keep math available for those calls.
@@ -948,6 +954,7 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         int8_mm_probed = (
             _int8_mm_probe.get(str(torch.device(device)), False) if variant == "int8_mm" else False
         )
+        direct_fp16_vae = bool(eng.ctx.get("vae_direct_fp16"))
         del eng
         gc.collect()
         if device == "mps" and torch.backends.mps.is_available():
@@ -998,6 +1005,7 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         "peak_rss_gib": round(_process_max_rss_gib(), 3),
         "output_hash": _output_sha256(out_frames),
         "int8_mm_probed": int8_mm_probed,
+        "direct_fp16_vae": direct_fp16_vae,
         "psnr_vs_baseline": None,
         "max_abs_diff_vs_baseline": None,
         "localsr_file": localsr.__file__,

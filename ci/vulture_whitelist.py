@@ -317,9 +317,17 @@ configure_fp16_linear_gemm
 fp32_gemm_accumulation
 # Read by the vendored SeedVR2 VAE tile methods (excluded by vulture).
 _localsr_mlx_vae_tile
+_vae_direct_fp16
+_vae_fp16_autocast
+_localsr_stream_decode
+encode_tile_size
+encode_tile_overlap
+decode_tile_overlap
+use_sample
 # Invoked from the vendored SeedVR2 loader and generation context.
 is_int8_convrot_state
 prepare_int8_convrot
+use_fp16_vae
 # PyTorch's nn.Module repr hook.
 extra_repr
 # On-demand MLX component runtime inspection helper (localsr.core.mlx_runtime, FIX-PLAN P6).
