@@ -167,12 +167,6 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
 
 ## Withheld packages
 
-- **Intel XPU (Linux)** — Intel XPU's oneAPI runtime (SYCL/DPC++, Level Zero,
-  Unified Runtime and GPU oneMKL libraries) is a separate, much larger set of
-  Intel runtime components than the CPU libraries bundled in PyTorch wheels, and
-  its terms and packaging scope have not been cleared for distribution. XPU
-  support stays in the source; `ci/tauri-targets.json` lists it under
-  `withheld_targets`.
 - **Windows ARM64 (Qualcomm QNN, Labs)** — Qualcomm's QTI AI Stack License (in
   `onnxruntime-qnn`) can be terminated at will, asks the distributor to indemnify
   Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU wheel
@@ -182,9 +176,23 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
   `withheld_targets`.
 
 Published packages: macOS (Apple Silicon); Windows CPU, DirectML and NVIDIA CUDA
-installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages. The CUDA and DirectML
-packages are labelled untested wherever they are offered (see
-[Platforms](platforms.md#what-is-untested-or-withheld)).
+installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages (Tier A), plus Linux
+Intel XPU AppImage for Intel Arc and Core Ultra GPUs (Tier B, Labs). The CUDA,
+DirectML and Intel XPU packages are labelled untested wherever they are offered
+(see [Platforms](platforms.md#engines-in-detail-and-what-is-withheld)).
+
+- **Intel XPU (Linux, Labs, Tier B)** — the Linux edition for Intel Arc and Core
+  Ultra GPUs (Labs) bundles only the explicit runtime allowlist of Intel oneAPI
+  libraries required by `libtorch_xpu.so` and `libtorch_cpu.so`
+  (`scripts/collect_xpu_runtime.py`: SYCL/Unified Runtime, compiler math runtime,
+  oneMKL/oneMKL-SYCL, `libccl.so.2`, PTI, UMF and `libhwloc.so.15`), dropping
+  compiler tools (`icx-lto.so`), sanitizers, Intel OpenMP, Intel MPI and the
+  ~600 MB CPU OpenCL runtime (`intel-opencl-rt`; Ubuntu's BSD-2-Clause `ocl-icd`
+  `libOpenCL.so.1` serves the OpenCL UR adapter). The Intel GPU driver and Level
+  Zero loader (`libze_loader.so.1`) come from the user's system and are not
+  distributed. Every bundled Intel file's SHA-256 is verified byte-identical to
+  its wheel `RECORD` hash (`scripts/verify_shipped_binaries.py` and
+  `src/localsr/core/xpu_runtime.py`).
 
 - **NVIDIA CUDA** — every build runs `scripts/verify_nvidia_redistributables.py`
   against `packaging/nvidia/redistributables.json`, rejecting explicit `forbidden`
@@ -226,8 +234,8 @@ and comes with no warranty.
 No lawyer was consulted. This is the maintainer's assessment for a free,
 non-commercial project, recorded on 17 September 2026; it is not legal advice.
 Where a question stays open, the affected packages are withheld rather than
-shipped on a guess. Updated on 18 September 2026 for the GPU packages and on
-20 December 2026 for Intel OpenMP on Windows.
+shipped on a guess. Updated on 18 September 2026 for the GPU packages, on 20 December 2026 for
+Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
 
 1. **Reading MP4/Matroska without decoding H.264/HEVC/AAC.** Codec patents claim
    encoding and decoding methods, not parsing the container around the streams.
@@ -293,3 +301,50 @@ shipped on a guess. Updated on 18 September 2026 for the GPU packages and on
    and with the required end-user terms passed on in `THIRD_PARTY_NOTICES.md`.
    Replacing Intel OpenMP with an open-source OpenMP runtime is to be checked
    for 0.8.1. Settled for 0.8.0.
+8. **Intel GPU (XPU) oneAPI runtime on Linux (`linux-x86_64-xpu`, Labs, Tier B).**
+   Recorded on 21 December 2026 by Hermes Reisner (project owner). Extends the
+   20 December 2026 Intel acceptance to the Linux Intel XPU runtime for the
+   Tier B (Labs) AppImage edition for Intel Arc and Core Ultra GPUs:
+   - **Intel End User License Agreement for Developer Tools** (Version August
+     2024; SHA-256 `febfb69a5b058f55892dc7f341108a9ca29d50e9fe85723a57eebbb826436958`,
+     byte-identical across `intel-sycl-rt`, `intel-cmplr-lib-ur`,
+     `intel-cmplr-lib-rt`, `dpcpp-cpp-rt`, and `intel-openmp`;
+     [official text](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html)),
+     covering `libsycl.so.9`, `libur_loader.so.0`,
+     `libur_adapter_level_zero.so.0`, `libur_adapter_level_zero_v2.so.0`,
+     `libur_adapter_opencl.so.0`, `libimf.so`, `libintlc.so.5`, `libirng.so`
+     and `libsvml.so`. Acceptance covers §2.1.D(1)–(2) (executable-only
+     redistribution inside LocalSR with reverse-engineering restriction),
+     §2.1.D(4)(i)–(v) (including the distributor indemnity, descriptive wording
+     only without Intel logos or certification claims), §3.1(iv) (no
+     modification), and §7.3 (binding limitation of liability pass-through in
+     `THIRD_PARTY_NOTICES.md`).
+   - **Intel Simplified Software License** (Version October 2022; SHA-256
+     `7721633d0ddff43f...`, reproduced verbatim in `THIRD_PARTY_NOTICES.md`),
+     covering the runtime oneMKL and oneMKL-SYCL libraries (`mkl`,
+     `onemkl-sycl-blas`, `onemkl-sycl-dft`, `onemkl-sycl-lapack`) and
+     `libccl.so.2` (`oneccl`), with no distributor indemnity and redistribution
+     without modification.
+   - Permissive supporting libraries from the wheel dependency graph:
+     `libumf.so.1` (`umf`, Apache-2.0 with LLVM exceptions), `libpti_view.so.1`
+     (`intel-pti`, MIT), `pyzes` (MIT), and `libhwloc.so.15` (bundled via
+     `tcmlib`, BSD-3-Clause).
+
+   Packaging and compliance conditions enforced on every build:
+   - `scripts/collect_xpu_runtime.py` collects only the explicit ELF `DT_NEEDED`
+     and `dlopen`-verified runtime allowlist (dropping `icx-lto.so`,
+     `libarcher.so`, `*san*`, `libsycl-jit.so*`, `libsycl-preview.so*`,
+     `intel-openmp`, `impi-rt`, `tbb`, `libccl.so.1`, `onemkl-sycl-rng`,
+     `onemkl-sycl-sparse`, duplicate SONAME copies, and the ~600 MB CPU OpenCL
+     runtime `intel-opencl-rt`).
+   - `scripts/verify_shipped_binaries.py` and `src/localsr/core/xpu_runtime.py`
+     verify that every bundled Intel file's SHA-256 equals its wheel `RECORD`
+     hash (no modification by PyInstaller, `strip`, or `linuxdeploy`/`patchelf`),
+     and that all bundled Intel files match reviewed `review_on_new: true`
+     entries in `packaging/third-party/binaries.json`.
+   - Covered for AGPL combination by `LICENSE-EXCEPTIONS` section 7; required
+     end-user terms (including §2.1.D(2), §6.1, §7.1–§7.3 and §11) and full ISSL
+     text are carried in `THIRD_PARTY_NOTICES.md` and `licenses/intel/`.
+   - The Intel GPU driver and Level Zero loader (`libze_loader.so.1`) come from
+     the user's Linux system and are not distributed by LocalSR. Settled for
+     Tier B (Labs).
