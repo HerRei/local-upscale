@@ -876,7 +876,8 @@ test.describe('Coming soon models', () => {
     const row = list.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     await row.scrollIntoViewIfNeeded();
     await expect(row).toContainText('Coming soon');
-    await expect(row).toContainText('Soon');
+    await expect(row.locator('.pill.soon')).toHaveCount(0);
+    await expect(row.locator('.pills .pill')).toHaveText('PolyForm-Shield-1.0.0');
     await expect(row.locator('.time')).toHaveCount(0);
 
     // Click and keyboard selection both open the stand-in details pane with no download/use button.

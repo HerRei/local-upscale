@@ -2465,7 +2465,8 @@ describe('Coming soon', () => {
         expect(row.querySelector('.row-fit')).toBeNull();
         expect(row.querySelector('.right b')).toBeNull();
         expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
-        expect(row.querySelector('.pill.soon')?.textContent?.trim()).toBe('Soon');
+        expect(row.querySelector('.pill.soon')).toBeNull();
+        expect(row.querySelector('.pills .pill')?.textContent?.trim()).toBeTruthy();
         const name = row.querySelector('.name')?.textContent?.trim() ?? '';
         expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
       }

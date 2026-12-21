@@ -2375,11 +2375,11 @@
           <div>
             <div class="name">{name}</div>
             {#if role}<div class="role">{role}</div>{/if}
-            <div class="pills">
-              <span class="pill soon">
-                {$t('modelLibrary.pill.soon')}
-              </span>{#if soonLicense(model)}<span class="pill">{soonLicense(model)}</span>{/if}
-            </div>
+            {#if soonLicense(model)}
+              <div class="pills">
+                <span class="pill">{soonLicense(model)}</span>
+              </div>
+            {/if}
           </div>
           <span aria-hidden="true"></span>
           <div class="right"><span>{$t('modelLibrary.comingSoon.heading')}</span></div>
