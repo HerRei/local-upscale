@@ -221,6 +221,7 @@ class SeedVR2Engine:
                     free_ram_bytes=memory.get("system_ram_available", 0),
                     low_memory=low_memory,
                     target_resolution=min(frame_size),
+                    output_size=frame_size,
                 )
                 if not preview.admitted:
                     raise RuntimeError(f"{preview.reason} Choose a smaller model or Per frame.")

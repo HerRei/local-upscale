@@ -96,11 +96,10 @@ def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
     assert v_4g_16r.offered and v_4g_16r.admitted
     assert "streamed plan" in v_4g_16r.admitted_plan
 
-    # KVSR's lower experimental plans do not change its published floor.
-    for vram in (6, 8):
-        row = by_key[(f"cuda-{vram}g-ram16g", "kandinsky_vsr_2_q8")]
-        assert not row.offered and not row.admitted
-    kvsr = by_key[("cuda-16g-ram16g", "kandinsky_vsr_2_q8")]
+    # KVSR is admitted at the conservative 8 GB catalog tier.
+    row = by_key[("cuda-6g-ram16g", "kandinsky_vsr_2_q8")]
+    assert not row.offered and not row.admitted
+    kvsr = by_key[("cuda-8g-ram16g", "kandinsky_vsr_2_q8")]
     assert kvsr.offered and kvsr.admitted
 
     for machine in ("cuda-2g-ram16g", "cpu-ram8g", "cuda-8g-ram8g", "mps-8g"):

@@ -114,6 +114,7 @@ def preview_video_bundle(
     free_ram_bytes: int = 0,
     low_memory: bool = True,
     target_resolution: int = 1080,
+    output_size: tuple[int, int] | None = None,
     installed_files: Iterable[str] = (),
 ) -> VideoPlanPreview:
     """Evaluate one temporal video bundle without loading weights.
@@ -192,6 +193,21 @@ def preview_video_bundle(
                 f"{model.name} needs {model.min_unified_memory_gb} GB of memory on this Mac. "
                 f"This Mac has {installed_gb} GB.",
             )
+        if model.engine_kind == "seedvr2" and free_ram_bytes > 0:
+            frame_size = output_size or (round(target_resolution * 16 / 9), target_resolution)
+            weights = next(file.size_bytes for file in model.files if file.role == "dit")
+            req_host = (
+                seed_mps_peak_estimate(frame_size, mlx=False) + max(0, weights - 2 * GIB) + GIB
+            )
+            if free_ram_bytes < req_host:
+                return blocked(
+                    "host_shortage",
+                    f"{model.name} needs about {req_host / GIB:.1f} GB of free memory on this Mac. Use Per frame.",
+                )
+        elif model.engine_kind == "flashvsr" and 0 < free_ram_bytes < 5 * GIB:
+            return blocked(
+                "host_shortage", "FlashVSR needs 5 GB of free memory on this Mac. Use Per frame."
+            )
     elif is_cuda:
         installed_gpu_gb = round(total_gpu_bytes / GIB) if total_gpu_bytes > 0 else 0
         if model.min_vram_gb > 0 and installed_gpu_gb > 0 and installed_gpu_gb < model.min_vram_gb:
@@ -219,6 +235,24 @@ def preview_video_bundle(
                 f"{model.name} needs {needed_gb:.1f} GB of free RAM. {free_gb:.1f} GB is free now. Use Per frame.",
             )
 
+    if model.engine_kind == "flashvsr" and is_cuda and 0 < free_gpu_bytes < 9 * GIB:
+        return blocked(
+            "gpu_shortage",
+            "FlashVSR needs about 9 GB of free GPU memory for 1080p. Choose a smaller output or Per frame.",
+        )
+    if model.engine_kind == "kandinsky_vsr":
+        from localsr.video_models.kandinsky_vsr.plans import choose_plan, plan_host_need_bytes
+
+        free = free_gpu_bytes if is_cuda else min(free_ram_bytes, free_gpu_bytes or free_ram_bytes)
+        if free > 0:
+            kind = "cuda" if is_cuda else "mps"
+            plan, need = choose_plan(free, kind, 2.0, host_free_bytes=free_ram_bytes or None)
+            if plan is None:
+                return blocked(
+                    "memory_shortage", "Kandinsky VSR needs more available memory. Use Per frame."
+                )
+            req_gpu = need if is_cuda else 0
+            req_host = plan_host_need_bytes(plan, kind, 2.0)
     if model.engine_kind == "seedvr2":
         seed_plan = seed_memory_plan(device_id, low_memory)
         plan_name = "shared" if is_mps else ("reduced" if seed_plan.low_memory else "full")

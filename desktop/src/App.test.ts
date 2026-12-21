@@ -4139,7 +4139,7 @@ describe('LocalSR desktop interface', () => {
       16,
       true,
       'Needs 12 GB GPU',
-      /^FlashVSR needs 12 GB of GPU memory\. This GPU has 8 GB\.$/,
+      /^FlashVSR needs 10 GB of GPU memory\. This GPU has 8 GB\.$/,
       true,
     ],
     [
@@ -21834,7 +21834,7 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
     const bf16Btn = within(quants).getByRole('button', {
-      name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 24 gb memory/i,
+      name: /^Full detail, BF16, .*, graphics card 12 GB\+ · Mac 24 GB\+, needs 24 gb memory/i,
     });
     expect(bf16Btn).toBeTruthy();
     expect(
@@ -21875,7 +21875,7 @@ describe('Kandinsky ImageSR', () => {
     expect(q8Btn.getAttribute('aria-label')).not.toContain('too heavy');
     expect(
       within(quants).getByRole('button', {
-        name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 16 gb gpu/i,
+        name: /^Full detail, BF16, .*, graphics card 12 GB\+ · Mac 24 GB\+, needs 12 gb gpu/i,
       }),
     ).toBeTruthy();
   });

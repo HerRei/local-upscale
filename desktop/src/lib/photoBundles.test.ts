@@ -108,7 +108,7 @@ describe('Kandinsky ImageSR names', () => {
 
   it('says what a variant needs on the device', () => {
     expect(photoModelNeeds(q8, 'cuda:0')).toBe('needs 4 GB of GPU memory');
-    expect(photoModelNeeds(bf16, 'cuda:0')).toBe('needs 16 GB of GPU memory');
+    expect(photoModelNeeds(bf16, 'cuda:0')).toBe('needs 12 GB of GPU memory');
     expect(photoModelNeeds(q8, 'mps')).toBe('needs 16 GB of memory');
     expect(photoModelNeeds(bf16, 'mps')).toBe('needs 24 GB of memory');
     expect(photoModelNeeds(q8, 'cpu')).toBe('not on the CPU');

@@ -192,3 +192,10 @@ def test_seedvr2_preview_rejects_busy_gpu_and_host_even_below_1080p():
         )
         assert not result.admitted
         assert not result.preset_eligible
+
+
+def test_measured_streaming_video_tiers_are_available():
+    p8 = _previews_for("cuda:0", gpu_gb=8, free_gpu_gb=7.2, ram_gb=16)
+    assert {p.model_id: p for p in p8}["kandinsky_vsr_2_q8"].admitted
+    p10 = _previews_for("cuda:0", gpu_gb=10, free_gpu_gb=9, ram_gb=16)
+    assert {p.model_id: p for p in p10}["flashvsr_v11"].admitted

@@ -1906,7 +1906,9 @@ _KVSR_BASE = (
     "https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/resolve/"
     "5932d05392420b67c1dac144d74212c442f0079e"
 )
-KVSR_MIN_VRAM_GB = 16
+# Lane 131 measured real CUDA streams down to 3 GiB; keep an 8 GB installed floor
+# for the shared CUDA/ROCm catalog until the smaller AMD caps are confirmed.
+KVSR_MIN_VRAM_GB = 8
 KVSR_DESCRIPTION = (
     "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2× and 2.25× "
     "on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4× on CUDA and ROCm. "
@@ -2106,7 +2108,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         description=(
             "Experimental one-step diffusion video upscaling (Tiny pipeline) for Apple silicon "
             "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
-            "hours. Needs 8 GB unified or 12 GB GPU memory. "
+            "hours. Needs 8 GB unified or 10 GB GPU memory. "
             "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p "
             "and 720p inputs up to 2160p but is much slower than on 16 GB: about two to three "
             "minutes per 2160p frame on an M1 Pro. SDR output only."
@@ -2144,7 +2146,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         author="Junhao Zhuang et al. · OpenImagingLab",
         source_url="https://github.com/OpenImagingLab/FlashVSR",
         min_unified_memory_gb=8,
-        min_vram_gb=12,
+        min_vram_gb=10,
         # 37 frames + 4 repeated = 41 = 8*5 + 1: the stream yields exactly 37 frames.
         temporal_window=37,
         temporal_overlap=8,
@@ -2690,7 +2692,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
             "Intel or OpenVINO devices, and not for video. "
             "The release's BF16 weights, 8.1 GB: twice the download of Q8, and it needs a Mac "
-            "with 24 GB of memory or a graphics card with 16 GB."
+            "with 24 GB of memory or a graphics card with 12 GB."
         ),
         summary="One-step diffusion for photos, BF16",
         family="kandinsky_imagesr_2",
@@ -2712,7 +2714,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         author="Kandinsky Lab",
         source_url="https://github.com/kandinskylab/kandinsky-image-sr",
         min_unified_memory_gb=24,
-        min_vram_gb=16,
+        min_vram_gb=12,
         temporal_window=0,
         temporal_overlap=0,
         quality_tier=QualityTier.ULTRA,

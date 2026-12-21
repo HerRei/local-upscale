@@ -97,7 +97,7 @@ The engine admits a job before it loads the model:
 | Device | Q8 | BF16 |
 | --- | --- | --- |
 | Apple GPU | a Mac with 16 GB of memory | a Mac with 24 GB |
-| NVIDIA CUDA, AMD ROCm | Cards with 4 GB or more (6 GB on NVIDIA cards without native BF16, which run FP32), using block streaming when needed | Cards with 16 GB or more |
+| NVIDIA CUDA, AMD ROCm | Cards with 4 GB or more (6 GB on NVIDIA cards without native BF16, which run FP32), using block streaming when needed | Cards with 12 GB or more, using block streaming and available host RAM when needed |
 | CPU | not offered: too slow (see Measurements) | the same |
 
 DirectML, Intel XPU and OpenVINO devices cannot run it. The engine uses the memory currently
