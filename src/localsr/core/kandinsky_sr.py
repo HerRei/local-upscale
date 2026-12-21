@@ -506,7 +506,11 @@ def _graphics_memory_refusal(model: CatalogPhotoModel, need: int, free: int) -> 
     return (
         f"{shown_name(model)} needs about {need / GIB:.1f} GB of free graphics memory; "
         f"{free / GIB:.1f} GB is free on this GPU. Close other programs that use it"
-        + (", or choose the Q8 variant or Faithful." if not model.quantized else ". Use Faithful.")
+        + (
+            ", or choose the Q8 variant. Use Faithful."
+            if not model.quantized
+            else ". Use Faithful."
+        )
     )
 
 

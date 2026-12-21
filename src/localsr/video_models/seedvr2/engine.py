@@ -224,7 +224,10 @@ class SeedVR2Engine:
                     output_size=frame_size,
                 )
                 if not preview.admitted:
-                    raise RuntimeError(f"{preview.reason} Choose a smaller model or Per frame.")
+                    reason = preview.reason
+                    if "Per frame" not in reason:
+                        reason += " Choose a smaller model or Per frame."
+                    raise RuntimeError(reason)
 
         if self.device == "mps" and output_size is not None:
             # Leave unified memory for the OS and account for the checkpoint
