@@ -389,3 +389,36 @@ def test_rejects_optional_release_attach_success(condition: str) -> None:
     )
     violations = architecture.release_package_violations("w.yml", workflow, {})
     assert any("success()" in violation for violation in violations)
+
+
+def test_allows_attach_labs_write_permission_and_forbids_a_attach_depending_on_labs() -> None:
+    with_labs = (
+        RELEASE_WORKFLOW
+        + """  build-labs:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - run: echo ok
+  attach-labs:
+    needs: build-labs
+    if: ${{ success() && inputs.release_tag != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+"""
+    )
+    assert architecture.release_package_violations("w.yml", with_labs, {}) == []
+
+    coupled = with_labs.replace(
+        "  attach:\n",
+        "  attach:\n    needs: [build, build-labs]\n    if: ${{ success() && inputs.release_tag != '' }}\n",
+    )
+    violations = architecture.release_package_violations("w.yml", coupled, {})
+    assert any("labs" in v.lower() for v in violations)
+
+    bypass_labs = with_labs.replace(
+        "if: ${{ success() && inputs.release_tag != '' }}",
+        "if: ${{ always() && inputs.release_tag != '' }}",
+    )
+    violations = architecture.release_package_violations("w.yml", bypass_labs, {})
+    assert any("success()" in v for v in violations)

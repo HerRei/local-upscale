@@ -251,35 +251,47 @@ def release_package_violations(name: str, workflow: str, gates: dict[str, str]) 
         violations.append(f"{name} must start only by hand, not on {sorted(triggers)}")
     if not re.search(r"(?m)^permissions:\n  contents: read$", code):
         violations.append(f"{name} must default to read-only contents")
-    attach_job = re.search(r"(?ms)^  attach:\n(.*?)(?=^ {0,2}\S|\Z)", code)
+    jobs = _workflow_jobs(code)
+    attach_job = jobs.get("attach")
+    attach_labs_job = jobs.get("attach-labs")
+    write_jobs = [job_name for job_name, body in jobs.items() if "contents: write" in body]
+    allowed_write_jobs = {"attach", "attach-labs"}
+    expected_write_count = len(write_jobs)
     if (
         "write-all" in code
-        or code.count("contents: write") != 1
         or attach_job is None
-        or "contents: write" not in attach_job.group(1)
+        or "attach" not in write_jobs
+        or not set(write_jobs).issubset(allowed_write_jobs)
+        or code.count("contents: write") != expected_write_count
     ):
         violations.append(f"only the attach job of {name} may write release contents")
     if attach_job is not None:
-        attach_if = re.search(r"(?m)^    if:\s*(.+)$", attach_job.group(1))
+        needs_match = re.search(r"(?m)^    needs:\s*(.+)$", attach_job)
+        if needs_match is not None and re.search(r"[\w-]*-labs\b", needs_match.group(1)):
+            violations.append(f"{name} attach job must not depend on Labs (B-tier) jobs")
+    for attach_name, body in (("attach", attach_job), ("attach-labs", attach_labs_job)):
+        if body is None:
+            continue
+        attach_if = re.search(r"(?m)^    if:\s*(.+)$", body)
         if attach_if is not None:
             condition = attach_if.group(1).strip().removeprefix("${{").removesuffix("}}").strip()
             # Require success() itself as a conjunct in a simple attach condition.
             has_required_success = bool(
-                re.search(r"^success\(\s*\)\s*(?:&&|$)|&&\s*success\(\s*\)$", condition)
+                re.search(r"(?:^|&&\s*)success\(\s*\)(?:\s*&&|$)", condition)
             )
             has_bypass = bool(
                 re.search(r"(?i)\|\||(?:!\s*success|cancelled|always|failure)\s*\(", condition)
             )
             if not has_required_success or has_bypass:
                 violations.append(
-                    f"{name} attach job must require success() rather than bypassing prerequisites"
+                    f"{name} {attach_name} job must require success() rather than bypassing prerequisites"
                 )
     all_gates = RELEASE_PACKAGE_GATES | gates
     for label, token in all_gates.items():
         if token not in code:
             violations.append(f"{name} is missing the {label}")
-    for job_name, job_body in _workflow_jobs(code).items():
-        if job_name == "attach":
+    for job_name, job_body in jobs.items():
+        if job_name in {"attach", "attach-labs"}:
             continue
         steps = _job_steps(job_body)
         first_release_upload = next(

@@ -731,3 +731,59 @@ def test_linux_nvidia_redistribution_checks_fail_the_step(step_name: str) -> Non
     code = step["run"]
     check = code.index("python scripts/verify_nvidia_redistributables.py")
     assert "set -o pipefail" in code[:check].splitlines() or step.get("shell") == "bash"
+
+
+def test_btier_workflow_jobs_hotfix_skip_and_isolation() -> None:
+    linux_raw = (ROOT / ".github/workflows/linux-appimages.yml").read_text(encoding="utf-8")
+    linux = yaml.safe_load(linux_raw)
+    linux_inputs = linux[True]["workflow_dispatch"]["inputs"]
+    assert "labs" in linux_inputs
+    assert linux_inputs["labs"]["type"] == "boolean"
+    assert linux_inputs["labs"]["default"] is True
+
+    linux_jobs = linux["jobs"]
+    assert "appimage-labs" in linux_jobs
+    assert "attach-labs" in linux_jobs
+    assert linux_jobs["appimage-labs"].get("continue-on-error") is True
+    assert "inputs.labs" in str(linux_jobs["appimage-labs"].get("if", ""))
+    assert linux_jobs["attach-labs"].get("continue-on-error") is True
+    assert linux_jobs["attach-labs"].get("permissions") == {"contents": "write"}
+
+    linux_attach = linux_jobs["attach"]
+    linux_attach_needs = (
+        linux_attach["needs"]
+        if isinstance(linux_attach["needs"], list)
+        else [linux_attach["needs"]]
+    )
+    assert linux_attach_needs == ["appimage"]
+    linux_attach_run = "\n".join(str(s.get("run", "")) for s in linux_attach["steps"])
+    assert ".smoke.json" in linux_attach_run and ".sha256" in linux_attach_run
+
+    win_raw = (ROOT / ".github/workflows/windows-installers.yml").read_text(encoding="utf-8")
+    win = yaml.safe_load(win_raw)
+    win_inputs = win[True]["workflow_dispatch"]["inputs"]
+    assert "labs" in win_inputs
+    assert win_inputs["labs"]["type"] == "boolean"
+    assert win_inputs["labs"]["default"] is True
+
+    win_jobs = win["jobs"]
+    assert "installer-labs" in win_jobs
+    assert "attach-labs" in win_jobs
+    assert win_jobs["installer-labs"].get("continue-on-error") is True
+    assert "inputs.labs" in str(win_jobs["installer-labs"].get("if", ""))
+    assert win_jobs["attach-labs"].get("continue-on-error") is True
+    assert win_jobs["attach-labs"].get("permissions") == {"contents": "write"}
+
+    win_attach = win_jobs["attach"]
+    win_attach_needs = (
+        win_attach["needs"] if isinstance(win_attach["needs"], list) else [win_attach["needs"]]
+    )
+    assert win_attach_needs == ["installer"]
+
+    mac_script = (ROOT / "scripts/release_macos_beta.sh").read_text(encoding="utf-8")
+    assert "LOCALSR_SKIP_LABS" in mac_script
+    assert "--platform macos --tier B" in mac_script
+
+    docs = (ROOT / "docs/releasing.md").read_text(encoding="utf-8")
+    assert "Tier A" in docs and "Tier B" in docs
+    assert "labs=false" in docs or "labs: false" in docs
