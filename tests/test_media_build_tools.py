@@ -362,3 +362,41 @@ def test_darwin_x86_64_dav1d_passes_meson_cross_file_and_libvpx_sets_x86_64_targ
     arm_commands.clear()
     arm_builder.build_libvpx()
     assert "--target=arm64-darwin25-gcc" in arm_commands[0]
+
+
+def test_amf_header_source_bundle_excludes_precompiled_samples(tmp_path):
+    files = {
+        "AMF-test/LICENSE.txt": b"MIT",
+        "AMF-test/amf/public/include/core/Version.h": b"header",
+        "AMF-test/Thirdparty/ffmpeg/avcodec.dll": b"not redistributable",
+    }
+    upstream = tmp_path / "AMF-test.tar.gz"
+    with tarfile.open(upstream, "w:gz") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    expected = tmp_path / "expected.tar"
+    with tarfile.open(expected, "w", format=tarfile.GNU_FORMAT) as archive:
+        for name in sorted(name for name in files if "Thirdparty" not in name):
+            data = files[name]
+            member = tarfile.TarInfo(name)
+            member.mode = 0o644
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    entry = {
+        "name": "amf",
+        "filename": "headers.tar",
+        "upstream_filename": upstream.name,
+        "upstream_sha256": media.sha256_file(upstream),
+        "sha256": media.sha256_file(expected),
+    }
+    built = media.fetch_amf_headers(entry, tmp_path)
+    with tarfile.open(built) as archive:
+        assert set(archive.getnames()) == {
+            "AMF-test/LICENSE.txt",
+            "AMF-test/amf/public/include/core/Version.h",
+        }
+    # Rebuild from corresponding-source without the upstream package.
+    upstream.unlink()
+    assert media.fetch_amf_headers(entry, tmp_path) == built

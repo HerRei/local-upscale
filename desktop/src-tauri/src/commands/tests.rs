@@ -820,6 +820,8 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
         stopped_job_result: "discard".into(),
         preview_patch: "manual".into(),
         preview_patch_shown: true,
+        hardware_video_encode: true,
+        hardware_video_decode: true,
         ..UiSettings::default()
     };
     // A window copy from an older refresh still has defaults for host-owned preferences.
@@ -843,6 +845,8 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
     assert_eq!(incoming.stopped_job_result, "discard");
     assert_eq!(incoming.preview_patch, "manual");
     assert!(incoming.preview_patch_shown);
+    assert!(incoming.hardware_video_encode);
+    assert!(incoming.hardware_video_decode);
     assert_eq!(incoming.tile_size, UiSettings::default().tile_size + 64);
 
     // Settings saved before 0.3.3 check at launch, and before 0.6.0 auto-clean cache / stopped_job_result.

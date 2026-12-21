@@ -81,7 +81,7 @@ class HwAv1Candidate:
 
 
 _probe_lock = threading.Lock()
-_probe_cache: dict[tuple[str, str, str | None], bool] = {}
+_probe_cache: dict[tuple[str, str, str | None, int, int, float], bool] = {}
 
 
 def clear_hw_probe_cache() -> None:
@@ -335,6 +335,7 @@ def _probe_encoder_frames(
     width: int = 256,
     height: int = 144,
     frames: int = 4,
+    fps: float = 30.0,
 ) -> bool:
     """Encode ``frames`` synthetic frames in memory to verify the hardware encoder really works."""
     import av
@@ -346,21 +347,27 @@ def _probe_encoder_frames(
     try:
         hwaccel = None
         if candidate.hwaccel_type in {"vaapi", "qsv"} and hasattr(av.codec, "hwaccel"):
-            hwaccel = av.codec.hwaccel.HWAccel(
-                candidate.hwaccel_type,
-                device=candidate.device,
-                allow_software_fallback=False,
-            )
+            hwaccel = make_encode_hwaccel(candidate.encoder, device=candidate.device)
+            if hwaccel is None:
+                return False
         with av.open(buffer, mode="w", format="mp4") as container:
-            stream_kwargs = {"rate": Fraction(30, 1)}
+            rate = Fraction(str(fps)).limit_denominator(100_000)
+            stream_kwargs = {"rate": rate}
             if hwaccel is not None:
                 stream_kwargs["hwaccel"] = hwaccel
             stream = container.add_stream(candidate.encoder, **stream_kwargs)
             stream.width = width
             stream.height = height
             stream.pix_fmt = pixel_format
-            stream.time_base = Fraction(1, 30)
-            stream.options = hw_av1_encode_options(candidate.encoder, crf=24, fast=True)
+            stream.time_base = 1 / rate
+            stream.options = hw_av1_encode_options(
+                candidate.encoder,
+                crf=24,
+                fast=True,
+                vaapi_rc_mode="CQP" if candidate.vendor == "amd" else "ICQ",
+            )
+            if candidate.encoder == "av1_nvenc" and candidate.device and candidate.device.isdigit():
+                stream.options = {**stream.options, "gpu": candidate.device}
             packet_bytes = 0
             for idx in range(frames):
                 rgb = np.full((height, width, 3), 64 + idx * 16, dtype=np.uint8)
@@ -368,7 +375,7 @@ def _probe_encoder_frames(
                     format=pixel_format
                 )
                 frame.pts = idx
-                frame.time_base = Fraction(1, 30)
+                frame.time_base = 1 / rate
                 for pkt in stream.encode(frame):
                     packet_bytes += pkt.size
                     container.mux(pkt)
@@ -387,13 +394,18 @@ def probe_hw_av1_encoder(
     candidate: HwAv1Candidate,
     *,
     pixel_format: str = "nv12",
+    width: int = 256,
+    height: int = 144,
+    fps: float = 30.0,
 ) -> bool:
     """Cached real-frame probe for one hardware AV1 encoder candidate."""
-    key = (candidate.encoder, pixel_format, candidate.device)
+    key = (candidate.encoder, pixel_format, candidate.device, width, height, fps)
     with _probe_lock:
         if key in _probe_cache:
             return _probe_cache[key]
-    ok = _probe_encoder_frames(candidate, pixel_format=pixel_format)
+    ok = _probe_encoder_frames(
+        candidate, pixel_format=pixel_format, width=width, height=height, fps=fps
+    )
     with _probe_lock:
         _probe_cache[key] = ok
     return ok
@@ -414,6 +426,9 @@ def resolve_av1_encode_spec(
     estimated_model_fps: float | None = None,
     sw_encode_fps: float | None = None,
     fast_export: bool = False,
+    width: int = 256,
+    height: int = 144,
+    fps: float = 30.0,
 ) -> VideoEncodeSpec:
     """Return a hardware AV1 :class:`VideoEncodeSpec` when opted in and verified, else SVT-AV1.
 
@@ -453,11 +468,16 @@ def resolve_av1_encode_spec(
     for cand in candidates:
         if not encoder_available(cand.encoder):
             continue
-        if probe_hw_av1_encoder(cand, pixel_format=pix_fmt):
-            options = hw_av1_encode_options(cand.encoder, crf=crf, fast=fast)
+        if probe_hw_av1_encoder(cand, pixel_format=pix_fmt, width=width, height=height, fps=fps):
+            options = hw_av1_encode_options(
+                cand.encoder,
+                crf=crf,
+                fast=fast,
+                vaapi_rc_mode="CQP" if cand.vendor == "amd" else "ICQ",
+            )
             if cand.encoder == "av1_nvenc" and cand.device is not None and cand.device.isdigit():
                 options["gpu"] = cand.device
-            return VideoEncodeSpec("av1", cand.encoder, pix_fmt, options)
+            return VideoEncodeSpec("av1", cand.encoder, pix_fmt, options, device=cand.device)
     return software
 
 
@@ -474,7 +494,7 @@ def selected_hw_decode_backend(
     raw = os.environ.get(HW_DECODE_ENV, "off").strip().lower()
     if raw in {"", "0", "false", "no", "off"}:
         return None
-    if codec_name.strip().lower() not in ROYALTY_FREE_HW_DECODE_CODECS:
+    if codec_name.strip().lower() not in ROYALTY_FREE_HW_DECODE_CODECS | {"libdav1d"}:
         return None
     plat = (platform_name or sys.platform).lower()
     if raw not in {"1", "true", "yes", "on", "auto"}:
@@ -502,7 +522,8 @@ def make_encode_hwaccel(encoder: str, *, device: str | None = None):
     resolved_device = (device or os.environ.get(HW_DEVICE_ENV, "")).strip() or None
     return av.codec.hwaccel.HWAccel(
         hw_type,
-        device=resolved_device,
+        device=None if hw_type == "qsv" else resolved_device,
+        options={"child_device": resolved_device} if hw_type == "qsv" and resolved_device else None,
         allow_software_fallback=False,
     )
 
@@ -522,10 +543,143 @@ def make_decode_hwaccel(codec_name: str, *, platform_name: str | None = None):
     device = os.environ.get(HW_DEVICE_ENV, "").strip() or None
     return av.codec.hwaccel.HWAccel(
         backend,
-        device=device,
-        allow_software_fallback=True,
+        device=None if backend == "qsv" else device,
+        options={"child_device": device} if backend == "qsv" and device else None,
+        allow_software_fallback=False,
         is_hw_owned=False,
     )
+
+
+class HardwareDecodedInput:
+    """Decode a royalty-free stream via a separate native codec context.
+
+    Demuxing stays with the original input stream, including its display and colour
+    metadata. The AV1 software decoder (libdav1d) has no hardware configurations,
+    whereas FFmpeg's native AV1 decoder can use a hardware device.
+    """
+
+    def __init__(self, container, path: str, hwaccel, open_options: dict[str, str]) -> None:
+        self.container = container
+        self.path = path
+        self.hwaccel = hwaccel
+        self.open_options = open_options
+
+    @property
+    def streams(self):
+        return self.container.streams
+
+    @property
+    def duration(self):
+        return self.container.duration
+
+    def decode(self, stream):
+        import av
+        import numpy as np
+        from av.video.reformatter import VideoReformatter
+
+        original = stream.codec_context
+        name = "av1" if original.name == "libdav1d" else original.name
+        if selected_hw_decode_backend(original.name) == "qsv" and name in {"av1", "vp9"}:
+            name += "_qsv"
+        count = 0
+        last_pts = None
+        ctx = None
+        reformatter = VideoReformatter()
+        target_format = None
+        try:
+            ctx = av.CodecContext.create(name, "r", hwaccel=self.hwaccel)
+            if not ctx.is_hwaccel:
+                raise RuntimeError("no hardware decoder")
+            if original.extradata:
+                ctx.extradata = original.extradata
+            ctx.width, ctx.height = stream.width, stream.height
+            ctx.options = dict(original.options)
+            for packet in self.container.demux(stream):
+                for frame in ctx.decode(packet):
+                    if count == 0:
+                        # Check the actual source/driver pair, including colour planes and PTS,
+                        # before exposing hardware output to inference. A software first frame
+                        # also determines the exact pixel layout expected by the RGB converter.
+                        with av.open(self.path, options=self.open_options) as probe:
+                            source = probe.streams[stream.index]
+                            source.codec_context.options = dict(original.options)
+                            source.codec_context.thread_count = original.thread_count
+                            reference = next(probe.decode(source), None)
+                            if reference is None:
+                                raise RuntimeError("software probe returned no frame")
+                            target_format = reference.format.name
+                            normalized = reformatter.reformat(frame, format=target_format)
+                            if (
+                                frame.pts != reference.pts
+                                or frame.time_base != reference.time_base
+                                or frame.interlaced_frame != reference.interlaced_frame
+                                or frame.rotation != reference.rotation
+                                or (frame.width, frame.height)
+                                != (reference.width, reference.height)
+                                or any(
+                                    getattr(normalized, tag) != getattr(reference, tag)
+                                    for tag in (
+                                        "color_range",
+                                        "colorspace",
+                                        "color_primaries",
+                                        "color_trc",
+                                    )
+                                )
+                                or any(
+                                    bytes(normalized.side_data.get(tag) or b"")
+                                    != bytes(reference.side_data.get(tag) or b"")
+                                    for tag in (
+                                        "DISPLAYMATRIX",
+                                        "MASTERING_DISPLAY_METADATA",
+                                        "CONTENT_LIGHT_LEVEL",
+                                    )
+                                )
+                                or not np.array_equal(
+                                    normalized.to_ndarray(), reference.to_ndarray()
+                                )
+                            ):
+                                raise RuntimeError(
+                                    "hardware decoded pixels or timing differ from software"
+                                )
+                        del reference, normalized
+                        logger.debug(
+                            "Hardware %s decoder passed its source pixel/timing probe", name
+                        )
+                    frame = reformatter.reformat(frame, format=target_format)
+                    count += 1
+                    last_pts = frame.pts
+                    yield frame
+            if count:
+                if stream.frames and count < stream.frames:
+                    raise RuntimeError("hardware decoder ended before the stream's frame count")
+                return
+        except (av.FFmpegError, ValueError, RuntimeError, NotImplementedError) as error:
+            logger.debug("Hardware decode failed for %s: %s", name, error)
+        finally:
+            if ctx is not None and ctx.is_open:
+                ctx.flush_buffers()
+
+        # The consumed frames have already reached inference. Resume at the same
+        # frame from the normal decoder, without repeating or dropping timestamps.
+        with av.open(self.path, options=self.open_options) as software:
+            source = software.streams[stream.index]
+            source.codec_context.options = dict(original.options)
+            source.codec_context.thread_count = original.thread_count
+            source.thread_type = original.thread_type
+            remaining = count
+            timing_error = (
+                "Hardware video decoding could not preserve the video's timing. "
+                "Turn off hardware video decoding under Settings > Labs and run again."
+            )
+            for frame in software.decode(source):
+                if remaining:
+                    remaining -= 1
+                    if remaining == 0 and frame.pts != last_pts:
+                        raise ValueError(timing_error)
+                    continue
+                yield frame
+            if remaining:
+                raise ValueError(timing_error)
 
 
 def configured_encode_queue_depth(default: int = 0) -> int:

@@ -157,6 +157,18 @@ jobs:
           python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
           python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
 
+      - name: Verify Windows system media codecs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pytest==9.1.1" "pytest-timeout==2.4.0"
+          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            $mf = Get-WindowsFeature Server-Media-Foundation
+            if ($mf -and -not $mf.Installed) {
+              Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+            }
+          }
+          python -m pytest tests/test_windows_media_helper_protocol.py tests/test_windows_media_helper.py -q
+
       - name: Build, verify and smoke-test the installer
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -588,6 +600,18 @@ jobs:
           python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
           python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
 
+      - name: Verify Windows system media codecs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pytest==9.1.1" "pytest-timeout==2.4.0"
+          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            $mf = Get-WindowsFeature Server-Media-Foundation
+            if ($mf -and -not $mf.Installed) {
+              Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+            }
+          }
+          python -m pytest tests/test_windows_media_helper_protocol.py tests/test_windows_media_helper.py -q
+
       - name: Build, verify and smoke-test the ARM64 installer and portable zip
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -842,6 +866,18 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
           python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
+
+      - name: Verify Windows system media codecs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pytest==9.1.1" "pytest-timeout==2.4.0"
+          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            $mf = Get-WindowsFeature Server-Media-Foundation
+            if ($mf -and -not $mf.Installed) {
+              Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+            }
+          }
+          python -m pytest tests/test_windows_media_helper_protocol.py tests/test_windows_media_helper.py -q
 
       - name: Build, verify and smoke-test the Labs installer
         run: |

@@ -145,12 +145,14 @@ WINDOWS_SYSTEM_DLLS: frozenset[str] = frozenset(
         "comctl32.dll",
         "comdlg32.dll",
         "coredll.dll",
+        "d3d9.dll",
         "d3d11.dll",
         "d3d12.dll",
         "d3d12core.dll",
         "dnsapi.dll",
         "dwmapi.dll",
         "dxgi.dll",
+        "dxva2.dll",
         "gdi32.dll",
         "gdi32full.dll",
         "imagehlp.dll",
@@ -471,7 +473,7 @@ def normalize_relpath(rel_posix: str) -> str:
         return norm
     if norm.startswith("_internal/"):
         return "engine/" + norm
-    if norm in {"localsr-worker", "localsr-worker.exe", "localsr-media"}:
+    if norm in {"localsr-worker", "localsr-worker.exe", "localsr-media", "localsr-media.exe"}:
         return "engine/" + norm
     return norm
 

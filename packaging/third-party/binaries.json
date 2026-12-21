@@ -39,6 +39,35 @@
       "reviewed": "2026-12-20"
     },
     {
+      "id": "localsr-windows-media-helper",
+      "glob": "engine/localsr-media.exe",
+      "platforms": [
+        "windows"
+      ],
+      "component": "LocalSR Windows System-Codec Media Helper",
+      "licence": "AGPL-3.0-only",
+      "vendor": "LocalSR",
+      "basis": "First-party C++ helper using Windows Media Foundation and Direct3D 11/DXGI. The codecs are supplied by Windows and the installed drivers: https://github.com/HerRei/local-upscale/blob/main/packaging/windows/media-helper/src/main.cpp.",
+      "notice": "THIRD_PARTY_NOTICES.md#Windows system codecs",
+      "source": "localsr",
+      "reviewed": "2026-12-21"
+    },
+    {
+      "id": "media-hardware-dispatchers",
+      "glob": "engine/_internal/{av.libs/{libvpl.dll,libvpl-*.so.*,libva-*.so.*,libva-drm-*.so.*,libdrm-*.so.*},libvpl.dll,libvpl-*.so.*,libva-*.so.*,libva-drm-*.so.*,libdrm-*.so.*}",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "component": "Royalty-free media hardware dispatchers (Intel VPL, libva and libdrm)",
+      "licence": "MIT",
+      "vendor": "Intel Corporation, libva contributors, Mesa / libdrm contributors",
+      "basis": "Pinned upstream source archives in packaging/ffmpeg/sources.json; MIT dispatchers load installed hardware drivers at runtime (https://github.com/intel/libvpl, https://github.com/intel/libva, https://gitlab.freedesktop.org/mesa/drm).",
+      "notice": "THIRD_PARTY_NOTICES.md#Media hardware dispatchers",
+      "source": "media-runtime",
+      "reviewed": "2026-12-21"
+    },
+    {
       "id": "appimage-apprun",
       "glob": "AppRun",
       "platforms": ["linux"],

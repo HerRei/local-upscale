@@ -65,7 +65,7 @@ MSYS2_ROOT = Path(os.environ.get("LOCALSR_MSYS2_ROOT", r"C:\msys64"))
 # import library has pointed at libz-1.dll since November 2026.
 WINDOWS_SYSTEM_DLL = re.compile(
     r"^(kernel32|user32|gdi32|advapi32|bcrypt|ole32|oleaut32|shell32|shlwapi|ws2_32|secur32"
-    r"|psapi|ucrtbase|msvcrt|api-ms-win-[a-z0-9-]+)\.dll$",
+    r"|psapi|ucrtbase|msvcrt|d3d11|dxgi|d3d9|dxva2|cfgmgr32|setupapi|version|api-ms-win-[a-z0-9-]+)\.dll$",
     re.IGNORECASE,
 )
 WINDOWS_TOOLCHAIN_DLLS = ("zlib1.dll", "libz-1.dll", "libwinpthread-1.dll")
@@ -171,17 +171,20 @@ def hw_codec_configure_args(system: str, arch: str | None = None) -> list[str]:
     raw_arch = (platform.machine() if arch is None else arch).strip().lower()
     is_x86_64 = raw_arch in {"x86_64", "amd64"}
     if system == "Darwin":
-        # Apple media engine codecs live exclusively in the standalone localsr-media helper.
-        return []
+        return [
+            "--enable-videotoolbox",
+            "--enable-hwaccel=av1_videotoolbox,vp9_videotoolbox,mpeg2_videotoolbox",
+        ]
     if system == "Linux":
         encoders = ["av1_vaapi"]
         decoders: list[str] = []
         hwaccels = ["av1_vaapi", "vp9_vaapi", "mpeg2_vaapi", "mjpeg_vaapi"]
         filters = ["hwupload", "hwdownload", "scale_vaapi"]
-        flags = ["--enable-vaapi"]
+        flags = ["--enable-vaapi", "--enable-libdrm"]
         if is_x86_64:
             flags += [
                 "--enable-ffnvcodec",
+                "--enable-cuda",
                 "--enable-nvenc",
                 "--enable-nvdec",
                 "--enable-amf",
@@ -212,6 +215,7 @@ def hw_codec_configure_args(system: str, arch: str | None = None) -> list[str]:
         if is_x86_64:
             flags += [
                 "--enable-ffnvcodec",
+                "--enable-cuda",
                 "--enable-nvenc",
                 "--enable-nvdec",
                 "--enable-amf",
@@ -291,6 +295,26 @@ def collect_bundled_licenses(
         if archive_path is None or not archive_path.is_file():
             raise BuildError(f"Missing verified source archive for {source_name!r}")
         notices[dest_name] = _read_archive_member(archive_path, relpath)
+    for name, relpath in (("amf", "LICENSE.txt"), ("libvpl", "LICENSE"), ("libva", "COPYING")):
+        if name in archives:
+            notices[f"LICENSE.{name}"] = _read_archive_member(archives[name], relpath)
+    # NVIDIA and libdrm put notices in the source headers/files themselves.
+    for name in ("nv-codec-headers", "libdrm"):
+        if name not in archives:
+            continue
+        blocks = set()
+        with tarfile.open(archives[name]) as archive:
+            for member in archive.getmembers():
+                if not member.isfile() or not member.name.endswith((".h", ".c")):
+                    continue
+                with archive.extractfile(member) as content:
+                    text = content.read(16000).decode("utf-8", "replace")
+                for block in re.findall(r"/\*.*?\*/", text, re.DOTALL):
+                    if "Permission is hereby granted" in block and "Copyright" in block:
+                        blocks.add(block)
+        if not blocks:
+            raise BuildError(f"No upstream MIT notices in {name}")
+        notices[f"LICENSE.{name}"] = ("\n\n".join(sorted(blocks)) + "\n").encode()
     if winpthreads_copying is not None:
         if not winpthreads_copying.is_file():
             raise BuildError(f"Missing winpthreads COPYING notice: {winpthreads_copying}")
@@ -518,6 +542,8 @@ def ffmpeg_configure_args(
         if cfg["static_libgcc"]:
             args.append("--extra-ldflags=-static-libgcc")
     if extra:
+        if "--enable-videotoolbox" in extra:
+            args.remove("--disable-videotoolbox")
         args += extra
     return args
 
@@ -632,6 +658,47 @@ def fetch_source(entry: dict, cache: Path) -> Path:
     raise BuildError(f"Could not fetch a verified {entry['name']} archive: " + "; ".join(errors))
 
 
+def fetch_amf_headers(entry: dict, cache: Path) -> Path:
+    target = cache / entry["filename"]
+    if not target.exists():
+        upstream = fetch_source(
+            {**entry, "filename": entry["upstream_filename"], "sha256": entry["upstream_sha256"]},
+            cache,
+        )
+        partial = target.with_suffix(".part")
+        try:
+            with (
+                tarfile.open(upstream) as src,
+                tarfile.open(partial, "w", format=tarfile.GNU_FORMAT) as out,
+            ):
+                members = sorted(
+                    (
+                        member
+                        for member in src.getmembers()
+                        if member.isfile()
+                        and (
+                            (member.name.endswith("/LICENSE.txt") and member.name.count("/") == 1)
+                            or "/amf/public/include/" in member.name
+                        )
+                    ),
+                    key=lambda member: member.name,
+                )
+                for member in members:
+                    header = tarfile.TarInfo(member.name)
+                    header.size = member.size
+                    header.mode = 0o644
+                    with src.extractfile(member) as content:
+                        out.addfile(header, content)
+            if sha256_file(partial) != entry["sha256"]:
+                raise BuildError("AMF header archive has an unexpected digest")
+            partial.rename(target)
+        finally:
+            partial.unlink(missing_ok=True)
+    if sha256_file(target) != entry["sha256"]:
+        raise BuildError("AMF header archive has an unexpected digest")
+    return target
+
+
 def extract_fresh(archive: Path, destination: Path) -> Path:
     """Extract an archive with a single top-level directory; return that directory."""
     if destination.exists():
@@ -663,7 +730,16 @@ class Builder:
         self.logs = self.work / "logs"
         self.stamps = self.work / "stamps"
         self.policy = load_policy()
-        self.sources = load_sources()
+        self.sources = {
+            name: entry
+            for name, entry in load_sources().items()
+            if "hardware_platforms" not in entry
+            or (
+                self.enable_hw_codecs
+                and self.system in entry["hardware_platforms"]
+                and (not entry.get("hardware_x86_only") or self.machine in {"x86_64", "amd64"})
+            )
+        }
         self.archives: dict[str, Path] = {}
         self.notes: list[str] = []
         self.ffmpeg_args: list[str] = []
@@ -810,8 +886,119 @@ class Builder:
 
     def fetch(self) -> None:
         for name, entry in self.sources.items():
-            self.archives[name] = fetch_source(entry, self.cache)
+            self.archives[name] = (
+                fetch_amf_headers(entry, self.cache)
+                if name == "amf"
+                else fetch_source(entry, self.cache)
+            )
             log(f"verified {entry['filename']} ({entry['sha256'][:12]}...)")
+
+    def build_hardware_dependencies(self) -> None:
+        if "nv-codec-headers" in self.archives:
+            src = extract_fresh(
+                self.archives["nv-codec-headers"], self.work / "src" / "nv-codec-headers"
+            )
+            shutil.copytree(
+                src / "include" / "ffnvcodec",
+                self.prefix / "include" / "ffnvcodec",
+                dirs_exist_ok=True,
+            )
+            pc = self.prefix / "lib" / "pkgconfig" / "ffnvcodec.pc"
+            pc.parent.mkdir(parents=True, exist_ok=True)
+            pc.write_text(
+                (src / "ffnvcodec.pc.in").read_text().replace("@@PREFIX@@", self.path(self.prefix))
+            )
+        if "amf" in self.archives:
+            src = extract_fresh(self.archives["amf"], self.work / "src" / "amf")
+            shutil.copytree(
+                src / "amf" / "public" / "include",
+                self.prefix / "include" / "AMF",
+                dirs_exist_ok=True,
+            )
+        if "libdrm" in self.archives:
+            self.build_hardware_meson(
+                "libdrm",
+                [
+                    *[
+                        f"-D{name}=disabled"
+                        for name in (
+                            "intel",
+                            "radeon",
+                            "amdgpu",
+                            "nouveau",
+                            "vmwgfx",
+                            "omap",
+                            "exynos",
+                            "freedreno",
+                            "tegra",
+                            "vc4",
+                            "etnaviv",
+                            "cairo-tests",
+                            "man-pages",
+                            "valgrind",
+                        )
+                    ],
+                    "-Dtests=false",
+                    "-Dinstall-test-programs=false",
+                ],
+            )
+            driver_dir = "/usr/lib/x86_64-linux-gnu/dri:/usr/lib64/dri:/usr/lib/aarch64-linux-gnu/dri:/usr/lib/dri"
+            self.build_hardware_meson(
+                "libva",
+                [
+                    "-Dwith_x11=no",
+                    "-Dwith_glx=no",
+                    "-Dwith_wayland=no",
+                    "-Dwith_win32=no",
+                    f"-Ddriverdir={driver_dir}",
+                ],
+            )
+        if "libvpl" in self.archives:
+            self.build_cmake_package(
+                "libvpl",
+                [
+                    "-DBUILD_EXAMPLES=OFF",
+                    "-DINSTALL_EXAMPLES=OFF",
+                    "-DBUILD_TESTS=OFF",
+                    # The dispatcher loads the installed Intel implementation dynamically.
+                    *(
+                        [
+                            "-DBUILD_SHARED_LIBS=ON",
+                            "-DCMAKE_SHARED_LINKER_FLAGS=-static-libgcc -static-libstdc++",
+                        ]
+                        if self.windows
+                        else []
+                    ),
+                ],
+            )
+
+    def build_hardware_meson(self, name: str, options: list[str]) -> None:
+        signature = {"sha256": self.sources[name]["sha256"], "options": options}
+        if self.stamp_ok(name, signature):
+            return
+        src = extract_fresh(self.archives[name], self.work / "src" / name)
+        build = src / "build"
+        log_path = self.logs / f"{name}.log"
+        env = self.env()
+        self.sh(
+            [
+                "meson",
+                "setup",
+                self.path(build),
+                f"--prefix={self.path(self.prefix)}",
+                "--libdir=lib",
+                "--buildtype=release",
+                *options,
+            ],
+            cwd=src,
+            env=env,
+            log_path=log_path,
+        )
+        self.sh(
+            ["ninja", "-C", self.path(build), f"-j{self.jobs}"], cwd=src, env=env, log_path=log_path
+        )
+        self.sh(["ninja", "-C", self.path(build), "install"], cwd=src, env=env, log_path=log_path)
+        self.write_stamp(name, signature)
 
     def build_dav1d(self) -> None:
         signature = {
@@ -1053,10 +1240,18 @@ class Builder:
             hw_codec_configure_args(self.system, self.machine) if self.enable_hw_codecs else None
         )
         if extra_hw:
-            headers = ", ".join(
-                f"{item['name']} ({item['license']})" for item in HW_CODEC_SOURCES.values()
+            if "amf" in self.archives:
+                extra_hw.append(f"--extra-cflags=-I{self.path(self.prefix / 'include')}")
+            if self.windows and "libvpl" in self.archives:
+                extra_hw.append("--extra-ldflags=-static-libgcc -static-libstdc++")
+            dependencies = ", ".join(
+                f"{entry['name']} ({entry['license']})"
+                for entry in self.sources.values()
+                if "hardware_platforms" in entry
             )
-            self.notes.append(f"opt-in royalty-free hardware codecs enabled ({headers})")
+            self.notes.append(
+                f"opt-in royalty-free hardware codecs enabled ({dependencies or 'OS frameworks'})"
+            )
         args = ffmpeg_configure_args(
             self.path(self.prefix), selected, self.system, extra=extra_hw, arch=self.machine
         )
@@ -1066,7 +1261,11 @@ class Builder:
         signature = {
             "sha256": self.sources["ffmpeg"]["sha256"],
             "args": args,
-            "deps": [self.sources[n]["sha256"] for n in ("dav1d", "svt-av1", "libvpx", "opus")],
+            "deps": [
+                entry["sha256"]
+                for name, entry in self.sources.items()
+                if name not in {"ffmpeg", "pyav"}
+            ],
         }
         config_mak = build / "ffbuild" / "config.mak"
         if self.stamp_ok("ffmpeg", signature) and config_mak.exists():
@@ -1112,6 +1311,11 @@ class Builder:
         enabled_symbols = [
             symbol
             for symbol in FORBIDDEN_CONFIG_SYMBOLS
+            if not (
+                symbol == "CONFIG_VIDEOTOOLBOX"
+                and self.enable_hw_codecs
+                and self.system == "Darwin"
+            )
             if re.search(rf"^#define {symbol} 1$", config_h, re.MULTILINE)
         ]
         if enabled_symbols:
@@ -1133,7 +1337,12 @@ class Builder:
             wanted = set(self.policy.get(kind, []))
             if kind == "filters":
                 wanted -= ALWAYS_BUILT_FILTERS
-            extras = sorted(set(enabled[kind]) - wanted)
+            optional = (
+                set(self.policy.get("optional_hardware_codecs", {}).get(kind, []))
+                if self.enable_hw_codecs
+                else set()
+            )
+            extras = sorted(set(enabled[kind]) - wanted - optional)
             missing = sorted(wanted - set(enabled[kind]))
             if missing:
                 raise BuildError(f"Policy {kind} not enabled after configure: {missing}")
@@ -1448,6 +1657,9 @@ class Builder:
         policy = self.policy
         runtime_names = policy.get("runtime_codec_names", {})
         allowed = set(policy["decoders"]) | set(policy["encoders"])
+        if self.enable_hw_codecs:
+            for kind in ("decoders", "encoders"):
+                allowed.update(policy.get("optional_hardware_codecs", {}).get(kind, []))
         allowed |= {runtime_names[name] for name in allowed if name in runtime_names}
         patterns = [re.compile(pattern) for pattern in policy["forbidden_codec_patterns"]]
         codecs = runtime["codecs_available"]
@@ -1585,7 +1797,7 @@ libraries and the MSVC build tools (`lib.exe`, `cl.exe`) for PyAV. Place the arc
 
 ```
 python3 build_lgpl_media.py --source-cache <this directory> \\
-    --work-dir /tmp/lgpl-media-work --output-dir /tmp/lgpl-media-dist
+    --work-dir /tmp/lgpl-media-work --output-dir /tmp/lgpl-media-dist{" --enable-hw-codecs" if self.enable_hw_codecs else ""}
 ```
 
 The script verifies every archive's SHA-256 before use (it downloads missing archives
@@ -1619,6 +1831,8 @@ and recording your patch in `changes.diff`.
         self.build_svtav1()
         self.build_libvpx()
         self.build_opus()
+        if self.enable_hw_codecs:
+            self.build_hardware_dependencies()
         self.build_ffmpeg()
         self.check_prefix_linkage()
         wheel = self.build_pyav()

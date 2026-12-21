@@ -66,6 +66,7 @@ def automatic_export(
     temporary_directory,
     note_callback,
     warning_callback,
+    system_name: str = "this Mac",
 ):
     """Try HEVC, retaining only a bounded, complete prefix for AV1 recovery."""
     from .video_io import TimedVideoFrame
@@ -133,7 +134,7 @@ def automatic_export(
                     "AV1 under Advanced > Video format."
                 ) from error
             if warning_callback:
-                warning_callback(f"HEVC export failed on this Mac; retrying with AV1. {error}")
+                warning_callback(f"HEVC export failed on {system_name}; retrying with AV1. {error}")
         cache.seek(0)
 
         def replay():
@@ -155,7 +156,9 @@ def automatic_export(
 
         result = export(replay(), "av1")
         if note_callback:
-            note_callback("HEVC export failed on this Mac; the video was written as AV1 instead.")
+            note_callback(
+                f"HEVC export failed on {system_name}; the video was written as AV1 instead."
+            )
         return result
     finally:
         if cache is not None:

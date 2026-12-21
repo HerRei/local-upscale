@@ -1,24 +1,51 @@
-// localsr-media (Windows): LocalSR's bridge to the codecs that ship with Windows
-// (Media Foundation + vendor hardware MFTs for Intel Quick Sync, NVIDIA NVENC/NVDEC,
-// AMD VCN/AMF, and Qualcomm Snapdragon).
+// localsr-media (Windows): LocalSR's bridge to the codecs that ship with Windows.
 //
-// Protocol: localsr-media/1 (identical to packaging/macos/media-helper/main.swift)
+// LocalSR's own media runtime deliberately contains no H.264, HEVC or AAC code.
+// Windows does, behind Media Foundation: the inbox H.264 and AAC transforms, the
+// HEVC Video Extensions when the user has them, and the hardware encoders and
+// decoders the GPU driver registers (Intel Quick Sync, NVIDIA NVENC/NVDEC, AMD
+// VCN, Qualcomm). This program reads such files with IMFSourceReader and writes
+// them with IMFSinkWriter, and exchanges raw frames with the LocalSR worker over
+// pipes, so no codec code is ever loaded into LocalSR itself. It speaks the same
+// localsr-media/1 protocol as the macOS helper (packaging/macos/media-helper).
 //
-//   localsr-media.exe version
-//   localsr-media.exe probe <file>
-//   localsr-media.exe canencode [--codec h264|hevc] [--width N --height N] [--fps F]
-//   localsr-media.exe decode <file> [--audio out.wav] [--max-frames N] [--no-video] [--no-audio]
-//   localsr-media.exe encode --output out.mp4 --codec h264|hevc [--container mp4|mov]
-//                            [--quality 0..1] [--bitrate N] [--hdr HLG|PQ]
-//                            [--audio in.wav] [--aac-bitrate N] [--no-reordering] < frames
+//   localsr-media version
+//   localsr-media selftest [--software] [--adapter auto|igpu|dgpu|intel|amd|nvidia|N|LUID]
+//   localsr-media probe <file>
+//   localsr-media decode <file> [--audio out.wav] [--max-frames N] [--no-video] [--no-audio]
+//                        [--format nv12|p010le] [--software]
+//   localsr-media canencode [--codec h264|hevc|prores|prores_hq] [--width N --height N]
+//                           [--fps F] [--color P,T,M] [--hdr HLG|PQ] [--bit-depth 10]
+//                           [--audio-rate N [--audio-channels N]]
+//   localsr-media encode --output out.mp4 --codec h264|hevc [--quality 0..1]
+//                        [--container mp4] [--bitrate N] [--hdr HLG|PQ]
+//                        [--mastering-display HEX24 [--content-light HEX4]]
+//                        [--audio in.wav]... [--aac-bitrate N] [--rotation DEG]
+//                        [--no-reordering] [--software] < frames
 //
-// Frame stream (both directions, binary stdin/stdout via _O_BINARY):
-//   1. One UTF-8 JSON header line terminated by '\n'.
-//   2. Repeated 16-byte little-endian frame header (int64 pts, int32 duration, uint32 length)
-//      followed by `length` bytes of tightly packed nv12 (8-bit) or p010le (10-bit) planes.
+// Frame stream (both directions): one JSON header line, then for each frame a
+// 16-byte little-endian record (pts int64, duration int32, payload uint32) and
+// the payload: tightly packed nv12 (8-bit) or p010le (10-bit) planes.
+//
+// Media Foundation (mfplat.dll, mfreadwrite.dll) is loaded at run time, not
+// linked: on Windows N without the Media Feature Pack, or Windows Server without
+// Server Media Foundation, the helper still starts, `version` still answers and
+// `selftest` fails with the reason, so LocalSR goes on exactly as without it.
+// The adapter for hardware transforms is the default one unless --adapter or
+// LOCALSR_MEDIA_ADAPTER picks another (on a laptop with Intel graphics and a
+// discrete GPU, "igpu" keeps encoding off the GPU that runs the model).
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <initguid.h>
 
 #include <windows.h>
-#include <codecapi.h>
+
 #include <d3d11.h>
 #include <dxgi.h>
 #include <fcntl.h>
@@ -27,21 +54,29 @@
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
-#include <shlwapi.h>
+#include <mftransform.h>
+#include <codecapi.h>
+#include <strmif.h>
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <filesystem>
 #include <fstream>
-#include <iostream>
+#include <iterator>
 #include <map>
-#include <sstream>
+#include <memory>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -50,100 +85,467 @@ namespace {
 
 constexpr int kHelperVersion = 2;
 constexpr const char* kStreamTag = "localsr-media/1";
-constexpr int64_t kMfUnitsPerSecond = 10'000'000LL;  // 100-nanosecond ticks
+constexpr int64_t kTicksPerSecond = 10'000'000;  // Media Foundation's 100 ns unit
+constexpr int64_t kDecodeTimescale = 90'000;
+
+// GUIDs that older SDK headers (and mingw-w64) lack. The values are those of the
+// Windows 10 SDK; a transform that does not know one simply ignores it.
+// Codec API properties (codecapi.h).
+constexpr GUID kRateControlMode = {0x1c0608e9, 0x370c, 0x4710, {0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23}};
+constexpr GUID kCommonQuality = {0xfcbf57a3, 0x7ea5, 0x4b0c, {0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91}};
+constexpr GUID kDefaultBPictureCount = {0x8d390aac, 0xdc5c, 0x4200, {0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}};
+constexpr GUID kGopSize = {0x95f31b26, 0x95a4, 0x41aa, {0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}};
+// HDR10 static metadata on a media type (mfapi.h, Windows 10).
+constexpr GUID kMaxMasteringLuminance = {0xd6c6b997, 0x272f, 0x4ca1, {0x8d, 0x00, 0x80, 0x42, 0x11, 0x1a, 0x0f, 0xf6}};
+constexpr GUID kMinMasteringLuminance = {0x839a4460, 0x4e7e, 0x4b4f, {0xae, 0x79, 0xcc, 0x08, 0x90, 0x5c, 0x7b, 0x27}};
+constexpr GUID kMaxContentLightLevel = {0x50253128, 0xc110, 0x4de4, {0x98, 0xae, 0x46, 0xa3, 0x24, 0xfa, 0xe6, 0xda}};
+constexpr GUID kMaxFrameAverageLightLevel = {0x58d4bf57, 0x6f52, 0x4733, {0xa1, 0x95, 0xa9, 0xe2, 0x9e, 0xcf, 0x9e, 0x27}};
+// The MPEG-4 sink writes the movie header first, like AVAssetWriter's
+// shouldOptimizeForNetworkUse (mfidl.h, Windows 10).
+constexpr GUID kMoovBeforeMdat = {0xf672e3ac, 0xe1e6, 0x4f10, {0xb5, 0xec, 0x5f, 0x3b, 0x30, 0x82, 0x88, 0x16}};
+// Subtitle streams (mfapi.h, Windows 10).
+constexpr GUID kMediaTypeSubtitle = {0xa6d13581, 0xed50, 0x4e65, {0xae, 0x08, 0x26, 0x06, 0x55, 0x76, 0xaa, 0xcc}};
+// ICodecAPI's interface ID (strmif.h; MSVC keeps it in strmiids.lib).
+constexpr GUID kCodecApiInterface = {0x901db4c7, 0x31ce, 0x41a2, {0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}};
+// MFAudioFormat_RAW_AAC1: AAC without ADTS headers (WAVE_FORMAT_RAW_AAC1).
+constexpr GUID kRawAac = {0x000000ff, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+
+// eAVEncCommonRateControlMode_Quality and the H.264/HEVC profile numbers.
+constexpr UINT32 kRateControlQuality = 3;
+constexpr UINT32 kH264ProfileHigh = 100;
+constexpr UINT32 kHevcProfileMain = 1;
+constexpr UINT32 kHevcProfileMain10 = 2;
+
+const char* const kHevcExtensionHint =
+    "Install the HEVC Video Extensions from the Microsoft Store, or choose H.264 or AV1.";
+
+// MARK: - Errors and text
 
 struct HelperError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-std::string hr_hex(HRESULT hr) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "0x%08X", static_cast<unsigned int>(hr));
-    return std::string(buf);
+std::string hr_text(HRESULT hr) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%08lX", static_cast<unsigned long>(hr));
+    return buffer;
 }
 
-void check_hr(HRESULT hr, const std::string& context) {
-    if (FAILED(hr)) {
-        throw HelperError(context + " failed (HRESULT " + hr_hex(hr) + ")");
+void check(HRESULT hr, const std::string& what) {
+    if (FAILED(hr)) throw HelperError(what + " failed (HRESULT " + hr_text(hr) + ")");
+}
+
+std::wstring widen(const std::string& text) {
+    if (text.empty()) return std::wstring();
+    const int size = static_cast<int>(text.size());
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), size, nullptr, 0);
+    if (needed <= 0) throw HelperError("argument is not UTF-8: " + text);
+    std::wstring result(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), size, result.data(), needed);
+    return result;
+}
+
+std::string narrow(const wchar_t* text) {
+    if (text == nullptr || *text == L'\0') return std::string();
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return std::string();
+    std::string result(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, result.data(), needed, nullptr, nullptr);
+    result.resize(static_cast<size_t>(needed - 1));
+    return result;
+}
+
+std::string environment(const wchar_t* name) {
+    wchar_t buffer[512];
+    const DWORD length = GetEnvironmentVariableW(name, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer)) return std::string();
+    return narrow(buffer);
+}
+
+std::string upper(std::string text) {
+    for (char& c : text) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
     }
+    return text;
 }
 
-std::wstring utf8_to_wide(const std::string& input) {
-    if (input.empty()) return L"";
-    int needed = MultiByteToWideChar(CP_UTF8, 0, input.c_str(), static_cast<int>(input.size()), nullptr, 0);
-    if (needed <= 0) throw HelperError("invalid UTF-8 argument");
-    std::wstring out(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, input.c_str(), static_cast<int>(input.size()), out.data(), needed);
-    return out;
+std::string codec_label(const std::string& codec) {
+    if (codec == "h264") return "H.264";
+    if (codec == "hevc") return "HEVC";
+    return upper(codec);
 }
 
-std::string wide_to_utf8(const std::wstring& input) {
-    if (input.empty()) return "";
-    int needed = WideCharToMultiByte(CP_UTF8, 0, input.c_str(), static_cast<int>(input.size()), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return "";
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, input.c_str(), static_cast<int>(input.size()), out.data(), needed, nullptr, nullptr);
-    return out;
-}
+// MARK: - JSON
 
-std::string json_escape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (unsigned char c : s) {
-        switch (c) {
-            case '\"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(c));
+class Json {
+public:
+    enum class Kind { Null, Bool, Integer, Number, String, Array, Object };
+
+    Json() = default;
+    Json(std::nullptr_t) {}
+    Json(bool value) : kind_(Kind::Bool), bool_(value) {}
+    Json(int value) : kind_(Kind::Integer), integer_(value) {}
+    Json(unsigned value) : kind_(Kind::Integer), integer_(static_cast<int64_t>(value)) {}
+    Json(long value) : kind_(Kind::Integer), integer_(value) {}
+    Json(unsigned long value) : kind_(Kind::Integer), integer_(static_cast<int64_t>(value)) {}
+    Json(long long value) : kind_(Kind::Integer), integer_(value) {}
+    Json(unsigned long long value) : kind_(Kind::Integer), integer_(static_cast<int64_t>(value)) {}
+    Json(double value) : kind_(Kind::Number), number_(value) {}
+    Json(const char* value) : kind_(Kind::String), string_(value) {}
+    Json(std::string value) : kind_(Kind::String), string_(std::move(value)) {}
+
+    static Json array() {
+        Json result;
+        result.kind_ = Kind::Array;
+        return result;
+    }
+    static Json object() {
+        Json result;
+        result.kind_ = Kind::Object;
+        return result;
+    }
+
+    Kind kind() const { return kind_; }
+    bool is_null() const { return kind_ == Kind::Null; }
+
+    Json& operator[](const std::string& key) {
+        if (kind_ != Kind::Object) {
+            kind_ = Kind::Object;
+            members_.clear();
+        }
+        for (auto& member : members_) {
+            if (member.first == key) return member.second;
+        }
+        members_.emplace_back(key, Json());
+        return members_.back().second;
+    }
+
+    const Json* find(const std::string& key) const {
+        if (kind_ != Kind::Object) return nullptr;
+        for (const auto& member : members_) {
+            if (member.first == key) return &member.second;
+        }
+        return nullptr;
+    }
+
+    void push(Json value) {
+        if (kind_ != Kind::Array) {
+            kind_ = Kind::Array;
+            items_.clear();
+        }
+        items_.push_back(std::move(value));
+    }
+
+    const std::vector<Json>& items() const { return items_; }
+
+    std::string text(const std::string& fallback = "") const {
+        return kind_ == Kind::String ? string_ : fallback;
+    }
+    double number(double fallback = 0.0) const {
+        if (kind_ == Kind::Integer) return static_cast<double>(integer_);
+        if (kind_ == Kind::Number) return number_;
+        return fallback;
+    }
+    int64_t integer(int64_t fallback = 0) const {
+        if (kind_ == Kind::Integer) return integer_;
+        if (kind_ == Kind::Number) return static_cast<int64_t>(std::llround(number_));
+        return fallback;
+    }
+    bool boolean(bool fallback = false) const { return kind_ == Kind::Bool ? bool_ : fallback; }
+
+    std::string dump() const {
+        std::string out;
+        write(out);
+        return out;
+    }
+
+    static Json parse(const std::string& text) {
+        size_t position = 0;
+        Json value = parse_value(text, position, 0);
+        skip_space(text, position);
+        if (position != text.size()) throw HelperError("stream header has trailing data");
+        return value;
+    }
+
+private:
+    void write(std::string& out) const {
+        switch (kind_) {
+            case Kind::Null: out += "null"; break;
+            case Kind::Bool: out += bool_ ? "true" : "false"; break;
+            case Kind::Integer: out += std::to_string(integer_); break;
+            case Kind::Number: {
+                if (!std::isfinite(number_)) {
+                    out += "0";
+                    break;
                 }
+                char buffer[32];
+                std::snprintf(buffer, sizeof(buffer), "%.17g", number_);
+                out += buffer;
+                if (std::strpbrk(buffer, ".eEn") == nullptr) out += ".0";
+                break;
+            }
+            case Kind::String: write_string(out, string_); break;
+            case Kind::Array: {
+                out += '[';
+                for (size_t i = 0; i < items_.size(); ++i) {
+                    if (i) out += ',';
+                    items_[i].write(out);
+                }
+                out += ']';
+                break;
+            }
+            case Kind::Object: {
+                // Sorted keys, as the macOS helper writes them.
+                std::vector<const std::pair<std::string, Json>*> sorted;
+                for (const auto& member : members_) sorted.push_back(&member);
+                std::sort(sorted.begin(), sorted.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+                out += '{';
+                for (size_t i = 0; i < sorted.size(); ++i) {
+                    if (i) out += ',';
+                    write_string(out, sorted[i]->first);
+                    out += ':';
+                    sorted[i]->second.write(out);
+                }
+                out += '}';
+                break;
+            }
         }
     }
-    return out;
-}
 
-void write_all_stdout(const void* data, size_t count) {
-    const auto* ptr = static_cast<const uint8_t*>(data);
+    static void write_string(std::string& out, const std::string& value) {
+        out += '"';
+        for (unsigned char c : value) {
+            switch (c) {
+                case '"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if (c < 0x20) {
+                        char buffer[8];
+                        std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(c));
+                        out += buffer;
+                    } else {
+                        out += static_cast<char>(c);
+                    }
+            }
+        }
+        out += '"';
+    }
+
+    static void skip_space(const std::string& text, size_t& position) {
+        while (position < text.size() &&
+               (text[position] == ' ' || text[position] == '\t' || text[position] == '\r' || text[position] == '\n')) {
+            ++position;
+        }
+    }
+
+    static void append_utf8(std::string& out, unsigned code) {
+        if (code < 0x80) {
+            out += static_cast<char>(code);
+        } else if (code < 0x800) {
+            out += static_cast<char>(0xC0 | (code >> 6));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        } else if (code < 0x10000) {
+            out += static_cast<char>(0xE0 | (code >> 12));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (code >> 18));
+            out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        }
+    }
+
+    static unsigned parse_hex4(const std::string& text, size_t& position) {
+        if (position + 4 > text.size()) throw HelperError("stream header has a bad escape");
+        unsigned code = 0;
+        for (int i = 0; i < 4; ++i) {
+            const char c = text[position++];
+            code <<= 4;
+            if (c >= '0' && c <= '9') code |= static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') code |= static_cast<unsigned>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') code |= static_cast<unsigned>(c - 'A' + 10);
+            else throw HelperError("stream header has a bad escape");
+        }
+        return code;
+    }
+
+    static std::string parse_string(const std::string& text, size_t& position) {
+        ++position;  // opening quote
+        std::string out;
+        while (position < text.size()) {
+            const char c = text[position++];
+            if (c == '"') return out;
+            if (c != '\\') {
+                out += c;
+                continue;
+            }
+            if (position >= text.size()) break;
+            const char escape = text[position++];
+            switch (escape) {
+                case '"': out += '"'; break;
+                case '\\': out += '\\'; break;
+                case '/': out += '/'; break;
+                case 'b': out += '\b'; break;
+                case 'f': out += '\f'; break;
+                case 'n': out += '\n'; break;
+                case 'r': out += '\r'; break;
+                case 't': out += '\t'; break;
+                case 'u': {
+                    unsigned code = parse_hex4(text, position);
+                    if (code >= 0xD800 && code < 0xDC00 && position + 6 <= text.size() && text[position] == '\\' &&
+                        text[position + 1] == 'u') {
+                        position += 2;
+                        const unsigned low = parse_hex4(text, position);
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    }
+                    append_utf8(out, code);
+                    break;
+                }
+                default: throw HelperError("stream header has a bad escape");
+            }
+        }
+        throw HelperError("stream header has an unterminated string");
+    }
+
+    static Json parse_value(const std::string& text, size_t& position, int depth) {
+        if (depth > 32) throw HelperError("stream header is nested too deeply");
+        skip_space(text, position);
+        if (position >= text.size()) throw HelperError("stream header ended early");
+        const char c = text[position];
+        if (c == '{') {
+            ++position;
+            Json result = object();
+            skip_space(text, position);
+            if (position < text.size() && text[position] == '}') {
+                ++position;
+                return result;
+            }
+            while (true) {
+                skip_space(text, position);
+                if (position >= text.size() || text[position] != '"') throw HelperError("stream header has a bad key");
+                std::string key = parse_string(text, position);
+                skip_space(text, position);
+                if (position >= text.size() || text[position] != ':') throw HelperError("stream header lacks ':'");
+                ++position;
+                result[key] = parse_value(text, position, depth + 1);
+                skip_space(text, position);
+                if (position < text.size() && text[position] == ',') {
+                    ++position;
+                    continue;
+                }
+                if (position < text.size() && text[position] == '}') {
+                    ++position;
+                    return result;
+                }
+                throw HelperError("stream header has a bad object");
+            }
+        }
+        if (c == '[') {
+            ++position;
+            Json result = array();
+            skip_space(text, position);
+            if (position < text.size() && text[position] == ']') {
+                ++position;
+                return result;
+            }
+            while (true) {
+                result.push(parse_value(text, position, depth + 1));
+                skip_space(text, position);
+                if (position < text.size() && text[position] == ',') {
+                    ++position;
+                    continue;
+                }
+                if (position < text.size() && text[position] == ']') {
+                    ++position;
+                    return result;
+                }
+                throw HelperError("stream header has a bad array");
+            }
+        }
+        if (c == '"') return Json(parse_string(text, position));
+        if (text.compare(position, 4, "true") == 0) {
+            position += 4;
+            return Json(true);
+        }
+        if (text.compare(position, 5, "false") == 0) {
+            position += 5;
+            return Json(false);
+        }
+        if (text.compare(position, 4, "null") == 0) {
+            position += 4;
+            return Json();
+        }
+        const size_t start = position;
+        bool fractional = false;
+        while (position < text.size()) {
+            const char d = text[position];
+            if ((d >= '0' && d <= '9') || d == '-' || d == '+') {
+                ++position;
+            } else if (d == '.' || d == 'e' || d == 'E') {
+                fractional = true;
+                ++position;
+            } else {
+                break;
+            }
+        }
+        if (start == position) throw HelperError("stream header has an unexpected character");
+        const std::string token = text.substr(start, position - start);
+        if (fractional) return Json(std::strtod(token.c_str(), nullptr));
+        return Json(static_cast<long long>(std::strtoll(token.c_str(), nullptr, 10)));
+    }
+
+    Kind kind_ = Kind::Null;
+    bool bool_ = false;
+    int64_t integer_ = 0;
+    double number_ = 0.0;
+    std::string string_;
+    std::vector<Json> items_;
+    std::vector<std::pair<std::string, Json>> members_;
+};
+
+// MARK: - Pipes
+
+void write_all(const void* data, size_t count) {
+    const auto* bytes = static_cast<const uint8_t*>(data);
     size_t written = 0;
     while (written < count) {
-        int chunk = static_cast<int>(std::min<size_t>(count - written, 1u << 20));
-        int rc = _write(_fileno(stdout), ptr + written, chunk);
-        if (rc <= 0) throw HelperError("stdout write failed");
-        written += static_cast<size_t>(rc);
+        const unsigned chunk = static_cast<unsigned>(std::min<size_t>(count - written, size_t{1} << 24));
+        const int result = _write(_fileno(stdout), bytes + written, chunk);
+        if (result <= 0) throw HelperError("write failed: the reader closed the pipe");
+        written += static_cast<size_t>(result);
     }
 }
 
-size_t read_exact_stdin(void* data, size_t count) {
-    auto* ptr = static_cast<uint8_t*>(data);
+void print_json(const Json& value) {
+    const std::string line = value.dump() + "\n";
+    write_all(line.data(), line.size());
+}
+
+size_t read_exactly(void* data, size_t count) {
+    auto* bytes = static_cast<uint8_t*>(data);
     size_t total = 0;
     while (total < count) {
-        int chunk = static_cast<int>(std::min<size_t>(count - total, 1u << 20));
-        int rc = _read(_fileno(stdin), ptr + total, chunk);
-        if (rc < 0) throw HelperError("stdin read failed");
-        if (rc == 0) break;
-        total += static_cast<size_t>(rc);
+        const unsigned chunk = static_cast<unsigned>(std::min<size_t>(count - total, size_t{1} << 24));
+        const int result = _read(_fileno(stdin), bytes + total, chunk);
+        if (result < 0) throw HelperError("read failed");
+        if (result == 0) break;
+        total += static_cast<size_t>(result);
     }
     return total;
 }
 
-std::string read_line_stdin() {
+std::string read_line() {
     std::string line;
-    char ch = 0;
-    while (true) {
-        size_t got = read_exact_stdin(&ch, 1);
-        if (got == 0 || ch == '\n') break;
-        if (ch != '\r') line.push_back(ch);
-        if (line.size() > 65536) throw HelperError("stream header exceeds 64 KiB");
+    char c = 0;
+    while (read_exactly(&c, 1) == 1 && c != '\n') {
+        line += c;
+        if (line.size() > 65536) throw HelperError("stream header is too long");
     }
+    if (!line.empty() && line.back() == '\r') line.pop_back();
     return line;
 }
 
@@ -151,670 +553,2083 @@ struct FrameHeader {
     int64_t pts = 0;
     int32_t duration = 0;
     uint32_t length = 0;
+
+    static constexpr size_t kSize = 16;
+
+    void write() const {
+        uint8_t bytes[kSize];
+        for (int i = 0; i < 8; ++i) bytes[i] = static_cast<uint8_t>(static_cast<uint64_t>(pts) >> (8 * i));
+        for (int i = 0; i < 4; ++i) bytes[8 + i] = static_cast<uint8_t>(static_cast<uint32_t>(duration) >> (8 * i));
+        for (int i = 0; i < 4; ++i) bytes[12 + i] = static_cast<uint8_t>(length >> (8 * i));
+        write_all(bytes, kSize);
+    }
+
+    static std::optional<FrameHeader> read() {
+        uint8_t bytes[kSize];
+        const size_t count = read_exactly(bytes, kSize);
+        if (count == 0) return std::nullopt;
+        if (count != kSize) throw HelperError("truncated frame header");
+        FrameHeader header;
+        uint64_t pts = 0;
+        uint32_t duration = 0;
+        uint32_t length = 0;
+        for (int i = 7; i >= 0; --i) pts = (pts << 8) | bytes[i];
+        for (int i = 3; i >= 0; --i) duration = (duration << 8) | bytes[8 + i];
+        for (int i = 3; i >= 0; --i) length = (length << 8) | bytes[12 + i];
+        header.pts = static_cast<int64_t>(pts);
+        header.duration = static_cast<int32_t>(duration);
+        header.length = length;
+        return header;
+    }
 };
-static_assert(sizeof(FrameHeader) == 16, "localsr-media/1 frame header must be 16 bytes");
+
+// MARK: - Arguments
 
 struct Arguments {
     std::vector<std::string> positional;
     std::map<std::string, std::string> options;
-    std::map<std::string, std::vector<std::string>> multi_options;
-    std::map<std::string, bool> flags;
+    std::map<std::string, std::vector<std::string>> values;
+    std::set<std::string> flags;
 
-    static Arguments parse(int argc, char** argv, int start_index) {
-        Arguments args;
-        for (int i = start_index; i < argc; ++i) {
-            std::string tok = argv[i];
-            if (tok.rfind("--", 0) == 0) {
-                std::string name = tok.substr(2);
-                if (name == "no-video" || name == "no-audio" || name == "no-reordering") {
-                    args.flags[name] = true;
-                } else if (i + 1 < argc) {
-                    std::string value = argv[++i];
-                    args.options[name] = value;
-                    args.multi_options[name].push_back(value);
-                } else {
-                    throw HelperError("missing value for --" + name);
-                }
+    Arguments(int argc, wchar_t** argv, int first) {
+        static const std::set<std::string> kFlags = {"no-video", "no-audio", "no-reordering", "software"};
+        for (int i = first; i < argc; ++i) {
+            const std::string item = narrow(argv[i]);
+            if (item.rfind("--", 0) != 0) {
+                positional.push_back(item);
+                continue;
+            }
+            const std::string name = item.substr(2);
+            if (kFlags.count(name)) {
+                flags.insert(name);
+            } else if (i + 1 < argc) {
+                const std::string value = narrow(argv[++i]);
+                options[name] = value;
+                values[name].push_back(value);
             } else {
-                args.positional.push_back(tok);
+                throw HelperError("missing value for --" + name);
             }
         }
-        return args;
     }
 
-    int opt_int(const std::string& name, int fallback) const {
-        auto it = options.find(name);
-        return it == options.end() ? fallback : std::stoi(it->second);
+    bool flag(const std::string& name) const { return flags.count(name) != 0; }
+
+    std::string text(const std::string& name, const std::string& fallback = "") const {
+        const auto found = options.find(name);
+        return found == options.end() ? fallback : found->second;
     }
 
-    double opt_double(const std::string& name, double fallback) const {
-        auto it = options.find(name);
-        return it == options.end() ? fallback : std::stod(it->second);
+    long long integer(const std::string& name, long long fallback) const {
+        const auto found = options.find(name);
+        if (found == options.end()) return fallback;
+        char* end = nullptr;
+        const long long value = std::strtoll(found->second.c_str(), &end, 10);
+        if (end == found->second.c_str() || *end != '\0') throw HelperError("--" + name + " expects an integer");
+        return value;
     }
 
-    std::string opt_str(const std::string& name, const std::string& fallback = "") const {
-        auto it = options.find(name);
-        return it == options.end() ? fallback : it->second;
-    }
-
-    bool has_flag(const std::string& name) const {
-        auto it = flags.find(name);
-        return it != flags.end() && it->second;
+    double number(const std::string& name, double fallback) const {
+        const auto found = options.find(name);
+        if (found == options.end()) return fallback;
+        char* end = nullptr;
+        const double value = std::strtod(found->second.c_str(), &end);
+        if (end == found->second.c_str() || *end != '\0') throw HelperError("--" + name + " expects a number");
+        return value;
     }
 };
 
-struct ComMfScope {
-    ComMfScope() {
-        check_hr(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx");
-        check_hr(MFStartup(MF_VERSION, MFSTARTUP_FULL), "MFStartup");
-    }
-    ~ComMfScope() {
-        MFShutdown();
-        CoUninitialize();
-    }
-};
+// MARK: - Media Foundation, loaded at run time
 
-// Create an optional D3D11 device + IMFDXGIDeviceManager so hardware MFTs (Quick Sync,
-// NVENC/NVDEC, AMD VCN) can run on GPU surfaces instead of software fallback.
-ComPtr<IMFDXGIDeviceManager> create_dxgi_manager() {
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> context;
-    UINT flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    HRESULT hr = D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 2, D3D11_SDK_VERSION,
-        &device, nullptr, &context);
-    if (FAILED(hr)) return nullptr;
-
-    ComPtr<ID3D10Multithread> mt;
-    if (SUCCEEDED(device.As(&mt))) {
-        mt->SetMultithreadProtected(TRUE);
-    }
-    UINT reset_token = 0;
-    ComPtr<IMFDXGIDeviceManager> manager;
-    if (FAILED(MFCreateDXGIDeviceManager(&reset_token, &manager))) return nullptr;
-    if (FAILED(manager->ResetDevice(device.Get(), reset_token))) return nullptr;
-    return manager;
+template <typename Function>
+Function procedure(HMODULE module, const char* name) {
+    // Through void(*)(), which every function pointer type may be cast to and from.
+    return reinterpret_cast<Function>(reinterpret_cast<void (*)()>(GetProcAddress(module, name)));
 }
 
-std::string codec_name_from_subtype(const GUID& subtype) {
-    if (subtype == MFVideoFormat_H264) return "avc1";
-    if (subtype == MFVideoFormat_HEVC) return "hvc1";
+struct MediaFoundation {
+    decltype(&::MFStartup) Startup = nullptr;
+    decltype(&::MFShutdown) Shutdown = nullptr;
+    decltype(&::MFCreateAttributes) CreateAttributes = nullptr;
+    decltype(&::MFCreateMediaType) CreateMediaType = nullptr;
+    decltype(&::MFCreateMemoryBuffer) CreateMemoryBuffer = nullptr;
+    decltype(&::MFCreateSample) CreateSample = nullptr;
+    decltype(&::MFTEnumEx) TEnumEx = nullptr;
+    decltype(&::MFCreateDXGIDeviceManager) CreateDXGIDeviceManager = nullptr;
+    decltype(&::MFCreateSourceReaderFromURL) CreateSourceReaderFromURL = nullptr;
+    decltype(&::MFCreateSinkWriterFromURL) CreateSinkWriterFromURL = nullptr;
+
+    // Empty when loaded, otherwise why not.
+    std::string load() {
+        HMODULE plat = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE readwrite = LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (plat == nullptr || readwrite == nullptr) {
+            return "Media Foundation is not installed on this PC (mfplat.dll or mfreadwrite.dll is missing); "
+                   "Windows N editions need the Media Feature Pack";
+        }
+        Startup = procedure<decltype(Startup)>(plat, "MFStartup");
+        Shutdown = procedure<decltype(Shutdown)>(plat, "MFShutdown");
+        CreateAttributes = procedure<decltype(CreateAttributes)>(plat, "MFCreateAttributes");
+        CreateMediaType = procedure<decltype(CreateMediaType)>(plat, "MFCreateMediaType");
+        CreateMemoryBuffer = procedure<decltype(CreateMemoryBuffer)>(plat, "MFCreateMemoryBuffer");
+        CreateSample = procedure<decltype(CreateSample)>(plat, "MFCreateSample");
+        TEnumEx = procedure<decltype(TEnumEx)>(plat, "MFTEnumEx");
+        CreateDXGIDeviceManager = procedure<decltype(CreateDXGIDeviceManager)>(plat, "MFCreateDXGIDeviceManager");
+        CreateSourceReaderFromURL = procedure<decltype(CreateSourceReaderFromURL)>(readwrite, "MFCreateSourceReaderFromURL");
+        CreateSinkWriterFromURL = procedure<decltype(CreateSinkWriterFromURL)>(readwrite, "MFCreateSinkWriterFromURL");
+        if (!Startup || !Shutdown || !CreateAttributes || !CreateMediaType || !CreateMemoryBuffer || !CreateSample ||
+            !TEnumEx || !CreateDXGIDeviceManager || !CreateSourceReaderFromURL || !CreateSinkWriterFromURL) {
+            return "this Windows version's Media Foundation lacks functions LocalSR needs (Windows 10 or later is required)";
+        }
+        return std::string();
+    }
+};
+
+MediaFoundation mf;
+
+// COM and Media Foundation for the life of one command.
+class Session {
+public:
+    Session() {
+        const std::string missing = mf.load();
+        if (!missing.empty()) throw HelperError(missing);
+        check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx");
+        com_ = true;
+        check(mf.Startup(MF_VERSION, MFSTARTUP_FULL), "MFStartup");
+        started_ = true;
+    }
+    ~Session() {
+        if (started_) mf.Shutdown();
+        if (com_) CoUninitialize();
+    }
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+
+private:
+    bool com_ = false;
+    bool started_ = false;
+};
+
+ComPtr<IMFAttributes> attributes(UINT32 size) {
+    ComPtr<IMFAttributes> result;
+    check(mf.CreateAttributes(&result, size), "MFCreateAttributes");
+    return result;
+}
+
+ComPtr<IMFMediaType> media_type(const GUID& major, const GUID& subtype) {
+    ComPtr<IMFMediaType> result;
+    check(mf.CreateMediaType(&result), "MFCreateMediaType");
+    result->SetGUID(MF_MT_MAJOR_TYPE, major);
+    result->SetGUID(MF_MT_SUBTYPE, subtype);
+    return result;
+}
+
+// How many transforms of a category handle this format; `hardware_only` counts only GPU ones.
+UINT32 transform_count(const GUID& category, const GUID& major, const GUID& subtype, bool input, bool hardware_only) {
+    MFT_REGISTER_TYPE_INFO info = {major, subtype};
+    const UINT32 flags = MFT_ENUM_FLAG_SORTANDFILTER |
+                         (hardware_only ? MFT_ENUM_FLAG_HARDWARE
+                                        : (MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT));
+    IMFActivate** found = nullptr;
+    UINT32 count = 0;
+    if (FAILED(mf.TEnumEx(category, flags, input ? &info : nullptr, input ? nullptr : &info, &found, &count))) return 0;
+    for (UINT32 i = 0; i < count; ++i) found[i]->Release();
+    CoTaskMemFree(found);
+    return count;
+}
+
+// MARK: - Direct3D 11 adapter
+
+struct Adapter {
+    std::string name;
+    UINT vendor = 0;
+    UINT device = 0;
+    LUID luid = {0, 0};
+    unsigned long long memory = 0;
+
+    Json json() const {
+        Json result = Json::object();
+        char luid_text[32];
+        std::snprintf(luid_text, sizeof(luid_text), "%08lX%08lX", static_cast<unsigned long>(luid.HighPart),
+                      static_cast<unsigned long>(luid.LowPart));
+        char vendor_text[8];
+        std::snprintf(vendor_text, sizeof(vendor_text), "%04x", vendor);
+        result["name"] = name;
+        result["vendor"] = std::string(vendor_text);
+        result["luid"] = std::string(luid_text);
+        result["dedicated_memory"] = memory;
+        return result;
+    }
+};
+
+struct Gpu {
+    ComPtr<ID3D11Device> device;
+    ComPtr<IMFDXGIDeviceManager> manager;
+    Adapter adapter;
+};
+
+std::vector<std::pair<ComPtr<IDXGIAdapter1>, Adapter>> hardware_adapters() {
+    std::vector<std::pair<ComPtr<IDXGIAdapter1>, Adapter>> result;
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return result;
+    for (UINT index = 0;; ++index) {
+        ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(index, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (FAILED(adapter->GetDesc1(&desc))) continue;
+        // Microsoft Basic Render Driver and WARP have no media engine.
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || desc.VendorId == 0x1414) continue;
+        Adapter info;
+        info.name = narrow(desc.Description);
+        info.vendor = desc.VendorId;
+        info.device = desc.DeviceId;
+        info.luid = desc.AdapterLuid;
+        info.memory = desc.DedicatedVideoMemory;
+        result.emplace_back(adapter, info);
+    }
+    return result;
+}
+
+std::string adapter_choice(const Arguments& args) {
+    std::string choice = args.text("adapter", environment(L"LOCALSR_MEDIA_ADAPTER"));
+    for (char& c : choice) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return choice.empty() ? "auto" : choice;
+}
+
+// The adapter the transforms run on, or none when the choice is "software" or no
+// hardware adapter can create a video device.
+std::optional<Gpu> open_gpu(const Arguments& args) {
+    if (args.flag("software")) return std::nullopt;
+    const std::string choice = adapter_choice(args);
+    if (choice == "software" || choice == "none") return std::nullopt;
+    auto adapters = hardware_adapters();
+    if (adapters.empty()) return std::nullopt;
+    size_t pick = 0;
+    auto by_vendor = [&](UINT vendor) -> std::optional<size_t> {
+        for (size_t i = 0; i < adapters.size(); ++i) {
+            if (adapters[i].second.vendor == vendor) return i;
+        }
+        return std::nullopt;
+    };
+    if (choice == "intel" || choice == "amd" || choice == "nvidia" || choice == "qualcomm") {
+        const UINT vendor = choice == "intel" ? 0x8086 : choice == "amd" ? 0x1002 : choice == "nvidia" ? 0x10de : 0x5143;
+        pick = by_vendor(vendor).value_or(0);
+    } else if (choice == "igpu") {
+        // Integrated graphics: Intel when present, otherwise the adapter with the least own memory.
+        if (auto intel = by_vendor(0x8086)) {
+            pick = *intel;
+        } else {
+            for (size_t i = 1; i < adapters.size(); ++i) {
+                if (adapters[i].second.memory < adapters[pick].second.memory) pick = i;
+            }
+        }
+    } else if (choice == "dgpu") {
+        for (size_t i = 1; i < adapters.size(); ++i) {
+            if (adapters[i].second.memory > adapters[pick].second.memory) pick = i;
+        }
+    } else if (choice != "auto") {
+        bool matched = false;
+        if (choice.size() <= 2 && std::all_of(choice.begin(), choice.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+            const size_t index = static_cast<size_t>(std::stoul(choice));
+            if (index < adapters.size()) {
+                pick = index;
+                matched = true;
+            }
+        } else {
+            for (size_t i = 0; i < adapters.size(); ++i) {
+                std::string luid = adapters[i].second.json()["luid"].text();
+                for (char& c : luid) {
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                }
+                if (luid == choice) {
+                    pick = i;
+                    matched = true;
+                }
+            }
+        }
+        if (!matched) {
+            std::fprintf(stderr, "localsr-media: no adapter matches \"%s\"; using the default one\n", choice.c_str());
+        }
+    }
+    Gpu gpu;
+    gpu.adapter = adapters[pick].second;
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
+                                        D3D_FEATURE_LEVEL_10_0};
+    HRESULT hr = D3D11CreateDevice(adapters[pick].first.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                   D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
+                                   static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION, &gpu.device, nullptr,
+                                   nullptr);
+    if (FAILED(hr)) return std::nullopt;
+    ComPtr<ID3D10Multithread> multithread;
+    if (SUCCEEDED(gpu.device.As(&multithread))) multithread->SetMultithreadProtected(TRUE);
+    UINT token = 0;
+    if (FAILED(mf.CreateDXGIDeviceManager(&token, &gpu.manager))) return std::nullopt;
+    if (FAILED(gpu.manager->ResetDevice(gpu.device.Get(), token))) return std::nullopt;
+    return gpu;
+}
+
+// MARK: - Colour tags
+
+struct Named {
+    const char* name;
+    UINT32 value;
+};
+
+// FFmpeg's names, as LocalSR uses them, to Media Foundation's values. The first entry
+// for a value is the name reported when decoding.
+const Named kPrimaries[] = {
+    {"bt709", MFVideoPrimaries_BT709},         {"bt470m", MFVideoPrimaries_BT470_2_SysM},
+    {"bt470bg", MFVideoPrimaries_BT470_2_SysBG}, {"smpte170m", MFVideoPrimaries_SMPTE170M},
+    {"smpte240m", MFVideoPrimaries_SMPTE240M}, {"bt2020", MFVideoPrimaries_BT2020},
+    {"smpte431", MFVideoPrimaries_DCI_P3},     {"smpte170m", MFVideoPrimaries_SMPTE_C},
+    {"bt470bg", MFVideoPrimaries_EBU3213},
+};
+const Named kTransfers[] = {
+    {"bt709", MFVideoTransFunc_709},           {"gamma22", MFVideoTransFunc_22},
+    {"gamma28", MFVideoTransFunc_28},          {"smpte240m", MFVideoTransFunc_240M},
+    {"linear", MFVideoTransFunc_10},           {"iec61966-2-1", MFVideoTransFunc_sRGB},
+    {"bt2020-10", MFVideoTransFunc_2020},      {"smpte2084", MFVideoTransFunc_2084},
+    {"arib-std-b67", MFVideoTransFunc_HLG},    {"smpte170m", MFVideoTransFunc_709},
+    {"bt2020-12", MFVideoTransFunc_2020},
+};
+const Named kMatrices[] = {
+    {"bt709", MFVideoTransferMatrix_BT709},       {"smpte170m", MFVideoTransferMatrix_BT601},
+    {"smpte240m", MFVideoTransferMatrix_SMPTE240M}, {"bt2020nc", MFVideoTransferMatrix_BT2020_10},
+    {"bt2020nc", MFVideoTransferMatrix_BT2020_12}, {"bt470bg", MFVideoTransferMatrix_BT601},
+    {"bt601", MFVideoTransferMatrix_BT601},
+};
+
+template <size_t N>
+std::string name_of(const Named (&table)[N], UINT32 value) {
+    for (const auto& entry : table) {
+        if (entry.value == value) return entry.name;
+    }
+    return std::string();
+}
+
+template <size_t N>
+std::optional<UINT32> value_of(const Named (&table)[N], const std::string& name) {
+    for (const auto& entry : table) {
+        if (name == entry.name) return entry.value;
+    }
+    return std::nullopt;
+}
+
+struct ColorTags {
+    std::string primaries;
+    std::string transfer;
+    std::string matrix;
+    bool full_range = false;
+
+    Json json() const {
+        Json result = Json::object();
+        result["primaries"] = primaries;
+        result["transfer"] = transfer;
+        result["matrix"] = matrix;
+        return result;
+    }
+
+    std::string hdr() const {
+        if (transfer == "arib-std-b67") return "HLG";
+        if (transfer == "smpte2084") return "PQ";
+        return std::string();
+    }
+};
+
+ColorTags color_tags(IMFMediaType* type) {
+    ColorTags tags;
+    tags.primaries = name_of(kPrimaries, MFGetAttributeUINT32(type, MF_MT_VIDEO_PRIMARIES, 0));
+    tags.transfer = name_of(kTransfers, MFGetAttributeUINT32(type, MF_MT_TRANSFER_FUNCTION, 0));
+    tags.matrix = name_of(kMatrices, MFGetAttributeUINT32(type, MF_MT_YUV_MATRIX, 0));
+    tags.full_range = MFGetAttributeUINT32(type, MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235) == MFNominalRange_0_255;
+    return tags;
+}
+
+void apply_color(IMFMediaType* type, const ColorTags& tags, const std::string& hdr) {
+    if (hdr == "HLG" || hdr == "PQ") {
+        type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT2020);
+        type->SetUINT32(MF_MT_TRANSFER_FUNCTION, hdr == "HLG" ? MFVideoTransFunc_HLG : MFVideoTransFunc_2084);
+        type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT2020_10);
+    } else {
+        if (auto value = value_of(kPrimaries, tags.primaries)) type->SetUINT32(MF_MT_VIDEO_PRIMARIES, *value);
+        if (auto value = value_of(kTransfers, tags.transfer)) type->SetUINT32(MF_MT_TRANSFER_FUNCTION, *value);
+        if (auto value = value_of(kMatrices, tags.matrix)) type->SetUINT32(MF_MT_YUV_MATRIX, *value);
+    }
+    type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, tags.full_range ? MFNominalRange_0_255 : MFNominalRange_16_235);
+}
+
+// MARK: - Formats
+
+std::string four_cc(const GUID& subtype) {
+    // Media Foundation's video and many audio subtypes are FourCC-based GUIDs.
+    std::string text;
+    for (int i = 0; i < 4; ++i) {
+        const char c = static_cast<char>((subtype.Data1 >> (8 * i)) & 0xFF);
+        if (c >= 0x20 && c < 0x7F) text += c;
+    }
+    while (!text.empty() && text.back() == ' ') text.pop_back();
+    for (char& c : text) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return text.empty() ? "unknown" : text;
+}
+
+// The codec names the macOS helper reports (ISO base media sample entries).
+std::string video_codec_name(const GUID& subtype) {
+    if (subtype == MFVideoFormat_H264 || subtype == MFVideoFormat_H264_ES) return "avc1";
+    if (subtype == MFVideoFormat_HEVC || subtype == MFVideoFormat_HEVC_ES) return "hvc1";
     if (subtype == MFVideoFormat_AV1) return "av01";
     if (subtype == MFVideoFormat_VP90) return "vp09";
-    if (subtype == MFAudioFormat_AAC) return "aac";
-    if (subtype == MFAudioFormat_MP3) return "mp3";
-    if (subtype == MFAudioFormat_PCM) return "pcm";
-    return "unknown";
+    if (subtype == MFVideoFormat_VP80) return "vp08";
+    if (subtype == MFVideoFormat_MP4V || subtype == MFVideoFormat_M4S2) return "mp4v";
+    if (subtype == MFVideoFormat_MJPG) return "jpeg";
+    return four_cc(subtype);
 }
 
-std::string primaries_name(UINT32 code) {
-    switch (code) {
-        case MFVideoPrimaries_BT709: return "bt709";
-        case MFVideoPrimaries_BT2020: return "bt2020";
-        case MFVideoPrimaries_BT470_2_SysBG: return "bt470bg";
-        case MFVideoPrimaries_SMPTE170M: return "smpte170m";
-        case MFVideoPrimaries_SMPTE240M: return "smpte240m";
-        default: return "";
+std::string audio_codec_name(const GUID& subtype) {
+    if (subtype == MFAudioFormat_AAC || subtype == kRawAac) return "aac";
+    if (subtype == MFAudioFormat_PCM || subtype == MFAudioFormat_Float) return "lpcm";
+    if (subtype == MFAudioFormat_MP3 || subtype == MFAudioFormat_MPEG) return ".mp3";
+    if (subtype == MFAudioFormat_Dolby_AC3) return "ac-3";
+    if (subtype == MFAudioFormat_Dolby_DDPlus) return "ec-3";
+    if (subtype == MFAudioFormat_ALAC) return "alac";
+    if (subtype == MFAudioFormat_FLAC) return "flac";
+    if (subtype == MFAudioFormat_Opus) return "opus";
+    return four_cc(subtype);
+}
+
+struct Layout {
+    std::string name;
+    GUID subtype;
+    size_t bytes_per_sample;
+
+    static Layout from(const std::string& name) {
+        if (name == "nv12") return Layout{name, MFVideoFormat_NV12, 1};
+        if (name == "p010le") return Layout{name, MFVideoFormat_P010, 2};
+        throw HelperError("unsupported frame format " + name + "; Windows takes nv12 or p010le");
     }
-}
 
-std::string transfer_name(UINT32 code) {
-    switch (code) {
-        case MFVideoTransFunc_709: return "bt709";
-        case MFVideoTransFunc_2084: return "smpte2084";
-        case MFVideoTransFunc_HLG: return "arib-std-b67";
-        case MFVideoTransFunc_sRGB: return "iec61966-2-1";
-        case MFVideoTransFunc_2020: return "bt2020-10";
-        default: return "";
+    size_t luma_row(UINT32 width) const { return width * bytes_per_sample; }
+    size_t chroma_row(UINT32 width) const { return ((width + 1) / 2) * 2 * bytes_per_sample; }
+    size_t payload(UINT32 width, UINT32 height) const {
+        return luma_row(width) * height + chroma_row(width) * ((height + 1) / 2);
     }
+};
+
+int64_t rescale(int64_t value, int64_t from, int64_t to) {
+    // value * to / from, rounded half away from zero, without overflow for real timestamps.
+    const long double exact = static_cast<long double>(value) * to / from;
+    return static_cast<int64_t>(exact < 0 ? exact - 0.5L : exact + 0.5L);
 }
 
-std::string matrix_name(UINT32 code) {
-    switch (code) {
-        case MFVideoTransferMatrix_BT709: return "bt709";
-        case MFVideoTransferMatrix_BT601: return "smpte170m";
-        case MFVideoTransferMatrix_BT2020_10:
-        case MFVideoTransferMatrix_BT2020_12: return "bt2020nc";
-        case MFVideoTransferMatrix_SMPTE240M: return "smpte240m";
-        default: return "";
+std::pair<UINT32, UINT32> frame_rate(double fps) {
+    if (!(fps > 0.0)) fps = 30.0;
+    const double ntsc = fps * 1001.0 / 1000.0;
+    if (std::fabs(ntsc - std::round(ntsc)) < 0.001 && std::fabs(fps - std::round(fps)) > 0.001) {
+        return {static_cast<UINT32>(std::llround(ntsc)) * 1000u, 1001u};
     }
+    if (std::fabs(fps - std::round(fps)) < 0.0005) return {static_cast<UINT32>(std::llround(fps)), 1u};
+    return {static_cast<UINT32>(std::llround(fps * 1000.0)), 1000u};
 }
 
-void write_wav_header(std::ofstream& out, uint32_t sample_rate, uint16_t channels, uint32_t data_bytes) {
-    uint16_t bits = 16;
-    uint16_t block_align = static_cast<uint16_t>(channels * bits / 8);
-    uint32_t byte_rate = sample_rate * block_align;
-    uint32_t riff_size = 36 + data_bytes;
-    uint32_t fmt_size = 16;
-    uint16_t audio_fmt = 1;
-    out.seekp(0);
-    out.write("RIFF", 4);
-    out.write(reinterpret_cast<const char*>(&riff_size), 4);
-    out.write("WAVEfmt ", 8);
-    out.write(reinterpret_cast<const char*>(&fmt_size), 4);
-    out.write(reinterpret_cast<const char*>(&audio_fmt), 2);
-    out.write(reinterpret_cast<const char*>(&channels), 2);
-    out.write(reinterpret_cast<const char*>(&sample_rate), 4);
-    out.write(reinterpret_cast<const char*>(&byte_rate), 4);
-    out.write(reinterpret_cast<const char*>(&block_align), 2);
-    out.write(reinterpret_cast<const char*>(&bits), 2);
-    out.write("data", 4);
-    out.write(reinterpret_cast<const char*>(&data_bytes), 4);
-}
+// MARK: - Reading
 
-// Minimal JSON string/int/bool field extractor for the flat encode header sent by system_codecs.py.
-std::string json_get_string(const std::string& json, const std::string& key, const std::string& fallback = "") {
-    std::string needle = "\"" + key + "\"";
-    auto pos = json.find(needle);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return fallback;
-    pos = json.find('\"', pos + 1);
-    if (pos == std::string::npos) return fallback;
-    auto end = json.find('\"', pos + 1);
-    if (end == std::string::npos) return fallback;
-    return json.substr(pos + 1, end - pos - 1);
-}
-
-int64_t json_get_int(const std::string& json, const std::string& key, int64_t fallback = 0) {
-    std::string needle = "\"" + key + "\"";
-    auto pos = json.find(needle);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return fallback;
-    ++pos;
-    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
-    return std::strtoll(json.c_str() + pos, nullptr, 10);
-}
-
-double json_get_double(const std::string& json, const std::string& key, double fallback = 0.0) {
-    std::string needle = "\"" + key + "\"";
-    auto pos = json.find(needle);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return fallback;
-    ++pos;
-    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
-    return std::strtod(json.c_str() + pos, nullptr);
-}
-
-bool json_get_bool(const std::string& json, const std::string& key, bool fallback = false) {
-    std::string needle = "\"" + key + "\"";
-    auto pos = json.find(needle);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return fallback;
-    ++pos;
-    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
-    if (json.compare(pos, 4, "true") == 0) return true;
-    if (json.compare(pos, 5, "false") == 0) return false;
-    return fallback;
-}
-
-void cmd_version() {
-    std::ostringstream oss;
-    oss << "{\"helper\":\"localsr-media\",\"platform\":\"Windows\",\"stream\":\"" << kStreamTag
-        << "\",\"version\":" << kHelperVersion << "}\n";
-    std::string line = oss.str();
-    write_all_stdout(line.data(), line.size());
-}
-
-bool mft_encoder_exists(const GUID& output_subtype, bool hardware_only) {
-    MFT_REGISTER_TYPE_INFO out_type = {MFMediaType_Video, output_subtype};
-    UINT32 flags = MFT_ENUM_FLAG_SORTANDFILTER |
-                   (hardware_only ? MFT_ENUM_FLAG_HARDWARE
-                                  : (MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT));
-    IMFActivate** activates = nullptr;
-    UINT32 count = 0;
-    HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &out_type, &activates, &count);
-    if (FAILED(hr)) return false;
-    for (UINT32 i = 0; i < count; ++i) {
-        if (activates[i]) activates[i]->Release();
+ComPtr<IMFSourceReader> open_reader(const std::string& path, const Gpu* gpu, bool processing) {
+    ComPtr<IMFAttributes> attrs = attributes(4);
+    if (gpu != nullptr) {
+        attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, gpu->manager.Get());
+        attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    } else {
+        attrs->SetUINT32(MF_SOURCE_READER_DISABLE_DXVA, TRUE);
     }
-    CoTaskMemFree(activates);
-    return count > 0;
-}
-
-void cmd_canencode() {
-    ComMfScope mf;
-    bool h264_hw = mft_encoder_exists(MFVideoFormat_H264, true);
-    bool h264_any = h264_hw || mft_encoder_exists(MFVideoFormat_H264, false);
-    bool hevc_hw = mft_encoder_exists(MFVideoFormat_HEVC, true);
-    bool hevc_any = hevc_hw || mft_encoder_exists(MFVideoFormat_HEVC, false);
-    std::ostringstream oss;
-    oss << "{\"h264\":" << (h264_any ? "true" : "false")
-        << ",\"h264_hardware\":" << (h264_hw ? "true" : "false")
-        << ",\"hevc\":" << (hevc_any ? "true" : "false")
-        << ",\"hevc_hardware\":" << (hevc_hw ? "true" : "false")
-        << ",\"prores\":false}\n";
-    std::string line = oss.str();
-    write_all_stdout(line.data(), line.size());
-}
-
-ComPtr<IMFSourceReader> open_source_reader(const std::string& path, IMFDXGIDeviceManager* dxgi) {
-    ComPtr<IMFAttributes> attrs;
-    check_hr(MFCreateAttributes(&attrs, 4), "MFCreateAttributes");
-    attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-    attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
-    if (dxgi != nullptr) {
-        attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, dxgi);
-    }
+    if (processing) attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
     ComPtr<IMFSourceReader> reader;
-    std::wstring wpath = utf8_to_wide(path);
-    check_hr(MFCreateSourceReaderFromURL(wpath.c_str(), attrs.Get(), &reader), "MFCreateSourceReaderFromURL");
+    check(mf.CreateSourceReaderFromURL(widen(path).c_str(), attrs.Get(), &reader), "opening " + path);
     return reader;
 }
 
-void cmd_probe(const Arguments& args) {
-    if (args.positional.empty()) throw HelperError("probe needs a file");
-    ComMfScope mf;
-    auto dxgi = create_dxgi_manager();
+bool aperture(IMFMediaType* type, MFVideoArea& area) {
+    UINT32 size = 0;
+    for (const GUID* key : {&MF_MT_MINIMUM_DISPLAY_APERTURE, &MF_MT_GEOMETRIC_APERTURE, &MF_MT_PAN_SCAN_APERTURE}) {
+        if (SUCCEEDED(type->GetBlob(*key, reinterpret_cast<UINT8*>(&area), sizeof(area), &size)) &&
+            size == sizeof(area) && area.Area.cx > 0 && area.Area.cy > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct VideoInfo {
+    DWORD stream = 0;
+    std::string codec;
+    GUID subtype = GUID{};
+    UINT32 width = 0;
+    UINT32 height = 0;
+    UINT32 sar_n = 1;
+    UINT32 sar_d = 1;
+    ColorTags color;
+    int bit_depth = 8;
+    int rotation = 0;
+    double fps = 0.0;
+    double duration = 0.0;
+    bool decodable = false;
+
+    bool ten_bit() const { return bit_depth > 8 || !color.hdr().empty(); }
+
+    Json transform() const {
+        // The display matrix [a, b, c, d] AVFoundation reports: Media Foundation's
+        // rotation is counter-clockwise, which a clockwise display rotation undoes.
+        const double radians = rotation * 3.14159265358979323846 / 180.0;
+        const double a = std::round(std::cos(radians));
+        const double b = std::round(std::sin(radians));
+        Json result = Json::array();
+        result.push(a);
+        result.push(b);
+        result.push(-b);
+        result.push(a);
+        return result;
+    }
+
+    int frames() const { return fps > 0 ? static_cast<int>(std::llround(duration * fps)) : 0; }
+
+    Json json() const {
+        Json result = Json::object();
+        Json sar = Json::array();
+        sar.push(sar_n);
+        sar.push(sar_d);
+        result["codec"] = codec;
+        result["width"] = width;
+        result["height"] = height;
+        result["sar"] = sar;
+        result["bit_depth"] = bit_depth;
+        result["color"] = color.json();
+        result["full_range"] = color.full_range;
+        result["hdr"] = color.hdr();
+        result["rotation"] = rotation;
+        result["mirrored"] = false;
+        result["nominal_fps"] = fps;
+        result["transform"] = transform();
+        result["timescale"] = kDecodeTimescale;
+        result["duration"] = duration;
+        result["decodable"] = decodable;
+        result["frames"] = frames();
+        return result;
+    }
+};
+
+struct AudioInfo {
+    DWORD stream = 0;
+    std::string codec;
+    UINT32 sample_rate = 0;
+    UINT32 channels = 0;
+    std::string language;
+    bool decodable = false;
+
+    Json json() const {
+        Json result = Json::object();
+        result["codec"] = codec;
+        result["sample_rate"] = static_cast<double>(sample_rate);
+        result["channels"] = channels;
+        result["decodable"] = decodable;
+        if (!language.empty()) result["language"] = language;
+        return result;
+    }
+};
+
+struct AssetInfo {
+    bool readable = false;
+    double duration = 0.0;
+    std::optional<VideoInfo> video;
+    std::vector<AudioInfo> audio;
+    int subtitles = 0;
+};
+
+ComPtr<IMFMediaType> pcm_request(UINT32 channels) {
+    ComPtr<IMFMediaType> type = media_type(MFMediaType_Audio, MFAudioFormat_PCM);
+    type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    if (channels) type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, channels);
+    return type;
+}
+
+bool accepts(IMFSourceReader* reader, DWORD stream, IMFMediaType* type) {
+    return SUCCEEDED(reader->SetCurrentMediaType(stream, nullptr, type));
+}
+
+AssetInfo inspect(const std::string& path, const Gpu* gpu = nullptr) {
+    AssetInfo info;
+    if (GetFileAttributesW(widen(path).c_str()) == INVALID_FILE_ATTRIBUTES) throw HelperError("cannot read " + path);
     ComPtr<IMFSourceReader> reader;
     try {
-        reader = open_source_reader(args.positional[0], dxgi.Get());
+        reader = open_reader(path, gpu, false);
     } catch (const HelperError&) {
-        std::string out = "{\"audio\":null,\"audio_tracks\":[],\"duration\":0,\"readable\":false,\"subtitle_tracks\":0,\"video\":null}\n";
-        write_all_stdout(out.data(), out.size());
-        return;
+        return info;
     }
-
-    double duration = 0.0;
-    PROPVARIANT var;
-    PropVariantInit(&var);
-    if (SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &var))) {
-        if (var.vt == VT_UI8) duration = static_cast<double>(var.uhVal.QuadPart) / static_cast<double>(kMfUnitsPerSecond);
+    info.readable = true;
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    if (SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &value)) &&
+        value.vt == VT_UI8) {
+        info.duration = static_cast<double>(value.uhVal.QuadPart) / kTicksPerSecond;
     }
-    PropVariantClear(&var);
-
-    std::ostringstream oss;
-    oss << "{\"readable\":true,\"duration\":" << duration << ",\"subtitle_tracks\":0,";
-
-    ComPtr<IMFMediaType> vtype;
-    if (SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &vtype))) {
-        GUID subtype = GUID_NULL;
-        vtype->GetGUID(MF_MT_SUBTYPE, &subtype);
-        UINT32 w = 0, h = 0;
-        MFGetAttributeSize(vtype.Get(), MF_MT_FRAME_SIZE, &w, &h);
-        UINT32 fps_n = 30, fps_d = 1;
-        MFGetAttributeRatio(vtype.Get(), MF_MT_FRAME_RATE, &fps_n, &fps_d);
-        double fps = fps_d ? static_cast<double>(fps_n) / static_cast<double>(fps_d) : 0.0;
-        UINT32 sar_n = 1, sar_d = 1;
-        if (FAILED(MFGetAttributeRatio(vtype.Get(), MF_MT_PIXEL_ASPECT_RATIO, &sar_n, &sar_d)) || sar_d == 0) {
-            sar_n = sar_d = 1;
+    PropVariantClear(&value);
+    for (DWORD stream = 0;; ++stream) {
+        ComPtr<IMFMediaType> native;
+        const HRESULT hr = reader->GetNativeMediaType(stream, 0, &native);
+        if (hr == MF_E_INVALIDSTREAMNUMBER) break;
+        if (FAILED(hr)) continue;
+        GUID major = GUID{};
+        GUID subtype = GUID{};
+        native->GetGUID(MF_MT_MAJOR_TYPE, &major);
+        native->GetGUID(MF_MT_SUBTYPE, &subtype);
+        if (major == MFMediaType_Video && !info.video) {
+            VideoInfo video;
+            video.stream = stream;
+            video.subtype = subtype;
+            video.codec = video_codec_name(subtype);
+            UINT32 width = 0;
+            UINT32 height = 0;
+            MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &width, &height);
+            MFVideoArea area = {};
+            if (aperture(native.Get(), area)) {
+                width = static_cast<UINT32>(area.Area.cx);
+                height = static_cast<UINT32>(area.Area.cy);
+            }
+            video.width = width;
+            video.height = height;
+            UINT32 numerator = 0;
+            UINT32 denominator = 0;
+            if (SUCCEEDED(MFGetAttributeRatio(native.Get(), MF_MT_PIXEL_ASPECT_RATIO, &numerator, &denominator)) &&
+                numerator > 0 && denominator > 0) {
+                video.sar_n = numerator;
+                video.sar_d = denominator;
+            }
+            if (SUCCEEDED(MFGetAttributeRatio(native.Get(), MF_MT_FRAME_RATE, &numerator, &denominator)) &&
+                denominator > 0) {
+                video.fps = static_cast<double>(numerator) / denominator;
+            }
+            video.color = color_tags(native.Get());
+            video.rotation = static_cast<int>(MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_ROTATION, 0) % 360);
+            video.duration = info.duration;
+            const UINT32 profile = MFGetAttributeUINT32(native.Get(), MF_MT_MPEG2_PROFILE, 0);
+            if ((subtype == MFVideoFormat_HEVC && profile == kHevcProfileMain10) ||
+                (subtype == MFVideoFormat_H264 && profile >= 110)) {
+                video.bit_depth = 10;
+            }
+            // Whether a decoder exists, and what it outputs: 8-bit decoders refuse P010.
+            if (video.ten_bit()) {
+                video.bit_depth = 10;
+                video.decodable = accepts(reader.Get(), stream, media_type(MFMediaType_Video, MFVideoFormat_P010).Get());
+            }
+            if (!video.decodable && !video.ten_bit() &&
+                accepts(reader.Get(), stream, media_type(MFMediaType_Video, MFVideoFormat_NV12).Get())) {
+                video.decodable = true;
+            }
+            if (!video.decodable && accepts(reader.Get(), stream, media_type(MFMediaType_Video, MFVideoFormat_P010).Get())) {
+                video.decodable = true;
+                video.bit_depth = 10;
+            }
+            if (!video.decodable && video.bit_depth == 8) {
+                // A decoder that writes another layout still counts: decode converts it.
+                try {
+                    ComPtr<IMFSourceReader> converting = open_reader(path, nullptr, true);
+                    video.decodable =
+                        accepts(converting.Get(), stream, media_type(MFMediaType_Video, MFVideoFormat_NV12).Get());
+                } catch (const HelperError&) {
+                    video.decodable = false;
+                }
+            }
+            if (video.ten_bit()) video.bit_depth = 10;
+            info.video = video;
+        } else if (major == MFMediaType_Audio) {
+            AudioInfo audio;
+            audio.stream = stream;
+            audio.codec = audio_codec_name(subtype);
+            audio.sample_rate = MFGetAttributeUINT32(native.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
+            audio.channels = MFGetAttributeUINT32(native.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0);
+            audio.decodable = accepts(reader.Get(), stream, pcm_request(0).Get());
+            PROPVARIANT language;
+            PropVariantInit(&language);
+            if (SUCCEEDED(reader->GetPresentationAttribute(stream, MF_SD_LANGUAGE, &language)) &&
+                language.vt == VT_LPWSTR) {
+                audio.language = narrow(language.pwszVal);
+            }
+            PropVariantClear(&language);
+            info.audio.push_back(audio);
+        } else if (major == MFMediaType_SAMI || major == kMediaTypeSubtitle) {
+            ++info.subtitles;
         }
-        UINT32 pri = MFGetAttributeUINT32(vtype.Get(), MF_MT_VIDEO_PRIMARIES, 0);
-        UINT32 trc = MFGetAttributeUINT32(vtype.Get(), MF_MT_TRANSFER_FUNCTION, 0);
-        UINT32 mat = MFGetAttributeUINT32(vtype.Get(), MF_MT_YUV_MATRIX, 0);
-        UINT32 rng = MFGetAttributeUINT32(vtype.Get(), MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
-        UINT32 rot = MFGetAttributeUINT32(vtype.Get(), MF_MT_VIDEO_ROTATION, 0);
-        std::string trc_s = transfer_name(trc);
-        std::string hdr = (trc_s == "smpte2084") ? "PQ" : (trc_s == "arib-std-b67" ? "HLG" : "");
-        int bit_depth = hdr.empty() ? 8 : 10;
-        oss << "\"video\":{\"bit_depth\":" << bit_depth
-            << ",\"codec\":\"" << codec_name_from_subtype(subtype) << "\""
-            << ",\"color\":{\"matrix\":\"" << matrix_name(mat)
-            << "\",\"primaries\":\"" << primaries_name(pri)
-            << "\",\"transfer\":\"" << trc_s << "\"}"
-            << ",\"decodable\":true,\"duration\":" << duration
-            << ",\"frames\":" << static_cast<int64_t>(std::llround(duration * fps))
-            << ",\"full_range\":" << (rng == MFNominalRange_0_255 ? "true" : "false")
-            << ",\"hdr\":\"" << hdr << "\""
-            << ",\"height\":" << h
-            << ",\"mirrored\":false,\"nominal_fps\":" << fps
-            << ",\"rotation\":" << rot
-            << ",\"sar\":[" << sar_n << "," << sar_d << "]"
-            << ",\"timescale\":90000,\"transform\":[1,0,0,1],\"width\":" << w << "},";
-    } else {
-        oss << "\"video\":null,";
     }
-
-    ComPtr<IMFMediaType> atype;
-    if (SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &atype))) {
-        GUID subtype = GUID_NULL;
-        atype->GetGUID(MF_MT_SUBTYPE, &subtype);
-        UINT32 rate = MFGetAttributeUINT32(atype.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
-        UINT32 ch = MFGetAttributeUINT32(atype.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0);
-        std::ostringstream ajson;
-        ajson << "{\"channels\":" << ch << ",\"codec\":\"" << codec_name_from_subtype(subtype)
-              << "\",\"decodable\":true,\"sample_rate\":" << rate << "}";
-        oss << "\"audio\":" << ajson.str() << ",\"audio_tracks\":[" << ajson.str() << "]}\n";
-    } else {
-        oss << "\"audio\":null,\"audio_tracks\":[]}\n";
-    }
-    std::string out = oss.str();
-    write_all_stdout(out.data(), out.size());
+    return info;
 }
 
-void cmd_decode(const Arguments& args) {
-    if (args.positional.empty()) throw HelperError("decode needs a file");
-    ComMfScope mf;
-    auto dxgi = create_dxgi_manager();
-    auto reader = open_source_reader(args.positional[0], dxgi.Get());
-    int max_frames = args.opt_int("max-frames", 0);
-    bool no_video = args.has_flag("no-video");
-    bool no_audio = args.has_flag("no-audio");
-    std::string audio_wav = args.opt_str("audio");
+// MARK: - WAV files
 
-    std::string audio_json = "null";
-    if (!audio_wav.empty() && !no_audio) {
-        ComPtr<IMFMediaType> pcm;
-        check_hr(MFCreateMediaType(&pcm), "MFCreateMediaType(pcm)");
-        pcm->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-        pcm->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-        pcm->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-        if (SUCCEEDED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, pcm.Get()))) {
-            ComPtr<IMFMediaType> actual;
-            reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &actual);
-            UINT32 rate = MFGetAttributeUINT32(actual.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
-            UINT32 ch = MFGetAttributeUINT32(actual.Get(), MF_MT_AUDIO_NUM_CHANNELS, 2);
-            std::ofstream wav(audio_wav, std::ios::binary);
-            write_wav_header(wav, rate, static_cast<uint16_t>(ch), 0);
-            uint32_t written = 0;
-            double start_s = 0.0;
-            bool first = true;
-            while (true) {
-                DWORD stream_idx = 0, flags = 0;
-                LONGLONG ts = 0;
-                ComPtr<IMFSample> sample;
-                check_hr(reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &stream_idx, &flags, &ts, &sample), "ReadSample(audio)");
-                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
-                if (!sample) continue;
-                if (first) {
-                    first = false;
-                    start_s = static_cast<double>(ts) / static_cast<double>(kMfUnitsPerSecond);
+class WavWriter {
+public:
+    WavWriter(const std::string& path, UINT32 rate, UINT32 channels)
+        : out_(std::filesystem::path(widen(path)), std::ios::binary | std::ios::trunc), rate_(rate), channels_(channels) {
+        if (!out_) throw HelperError("cannot create " + path);
+        header(0);
+    }
+
+    void write(const uint8_t* data, size_t size) {
+        out_.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+        bytes_ += size;
+        if (!out_) throw HelperError("writing the soundtrack failed (disk full?)");
+    }
+
+    void finish() {
+        out_.seekp(0);
+        header(static_cast<uint32_t>(std::min<uint64_t>(bytes_, 0xFFFFFFF0u)));
+        out_.close();
+    }
+
+    uint64_t bytes() const { return bytes_; }
+
+private:
+    void put32(uint32_t value) {
+        const char bytes[4] = {static_cast<char>(value & 0xFF), static_cast<char>((value >> 8) & 0xFF),
+                               static_cast<char>((value >> 16) & 0xFF), static_cast<char>((value >> 24) & 0xFF)};
+        out_.write(bytes, 4);
+    }
+    void put16(uint16_t value) {
+        const char bytes[2] = {static_cast<char>(value & 0xFF), static_cast<char>((value >> 8) & 0xFF)};
+        out_.write(bytes, 2);
+    }
+    void header(uint32_t data) {
+        const uint16_t align = static_cast<uint16_t>(channels_ * 2);
+        out_.write("RIFF", 4);
+        put32(36 + data);
+        out_.write("WAVEfmt ", 8);
+        put32(16);
+        put16(1);
+        put16(static_cast<uint16_t>(channels_));
+        put32(rate_);
+        put32(rate_ * align);
+        put16(align);
+        put16(16);
+        out_.write("data", 4);
+        put32(data);
+    }
+
+    std::ofstream out_;
+    UINT32 rate_;
+    UINT32 channels_;
+    uint64_t bytes_ = 0;
+};
+
+struct WavReader {
+    std::ifstream in;
+    std::string path;
+    UINT32 rate = 0;
+    UINT32 channels = 0;
+    uint64_t data_bytes = 0;
+    uint64_t consumed = 0;
+
+    explicit WavReader(const std::string& file) : in(std::filesystem::path(widen(file)), std::ios::binary), path(file) {
+        if (!in) throw HelperError("cannot read " + file);
+        char riff[12];
+        if (!in.read(riff, 12) || std::memcmp(riff, "RIFF", 4) != 0 || std::memcmp(riff + 8, "WAVE", 4) != 0) {
+            throw HelperError(file + " is not a WAV file");
+        }
+        bool format = false;
+        while (true) {
+            char chunk[8];
+            if (!in.read(chunk, 8)) throw HelperError(file + " has no audio data");
+            const uint32_t size = static_cast<uint8_t>(chunk[4]) | (static_cast<uint8_t>(chunk[5]) << 8) |
+                                  (static_cast<uint8_t>(chunk[6]) << 16) |
+                                  (static_cast<uint32_t>(static_cast<uint8_t>(chunk[7])) << 24);
+            if (std::memcmp(chunk, "fmt ", 4) == 0) {
+                std::vector<uint8_t> body(size);
+                if (!in.read(reinterpret_cast<char*>(body.data()), size) || size < 16) {
+                    throw HelperError(file + " has a bad format chunk");
                 }
-                ComPtr<IMFMediaBuffer> buf;
-                check_hr(sample->ConvertToContiguousBuffer(&buf), "ConvertToContiguousBuffer(audio)");
-                BYTE* ptr = nullptr;
-                DWORD len = 0;
-                check_hr(buf->Lock(&ptr, nullptr, &len), "Lock(audio)");
-                wav.write(reinterpret_cast<const char*>(ptr), len);
-                written += len;
-                buf->Unlock();
-            }
-            write_wav_header(wav, rate, static_cast<uint16_t>(ch), written);
-            wav.close();
-            if (written > 0) {
-                std::ostringstream aj;
-                aj << "{\"bits\":16,\"bytes\":" << written << ",\"channels\":" << ch
-                   << ",\"path\":\"" << json_escape(audio_wav)
-                   << "\",\"sample_rate\":" << rate << ",\"start\":" << start_s << "}";
-                audio_json = aj.str();
+                const uint16_t tag = static_cast<uint16_t>(body[0] | (body[1] << 8));
+                channels = static_cast<UINT32>(body[2] | (body[3] << 8));
+                rate = static_cast<UINT32>(body[4] | (body[5] << 8) | (body[6] << 16) | (body[7] << 24));
+                const uint16_t bits = static_cast<uint16_t>(body[14] | (body[15] << 8));
+                if ((tag != 1 && tag != 0xFFFE) || bits != 16) throw HelperError(file + " is not 16-bit PCM");
+                format = true;
+                if (size & 1) in.ignore(1);
+            } else if (std::memcmp(chunk, "data", 4) == 0) {
+                if (!format) throw HelperError(file + " has no format chunk");
+                data_bytes = size;
+                return;
+            } else {
+                in.ignore(static_cast<std::streamsize>(size + (size & 1)));
             }
         }
     }
 
-    if (no_video) {
-        std::ostringstream hdr;
-        hdr << "{\"audio\":" << audio_json << ",\"audio_tracks\":[" << (audio_json == "null" ? "" : audio_json)
-            << "],\"stream\":\"" << kStreamTag << "\",\"video\":false}\n";
-        std::string s = hdr.str();
-        write_all_stdout(s.data(), s.size());
-        return;
+    size_t block() const { return channels * 2; }
+
+    // Up to `frames` sample frames; empty at the end.
+    std::vector<uint8_t> next(size_t frames) {
+        const uint64_t left = data_bytes - consumed;
+        const size_t want = static_cast<size_t>(std::min<uint64_t>(left, frames * block()));
+        std::vector<uint8_t> bytes(want);
+        if (want) {
+            in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(want));
+            bytes.resize(static_cast<size_t>(in.gcount()) / block() * block());
+        }
+        consumed += bytes.size();
+        if (bytes.empty()) consumed = data_bytes;
+        return bytes;
+    }
+};
+
+// Stereo from more channels: front left/right with the centre and surrounds folded in.
+std::vector<uint8_t> downmix(const uint8_t* data, size_t size, UINT32 channels) {
+    const size_t frames = size / (channels * 2);
+    std::vector<uint8_t> out(frames * 4);
+    const auto* in = reinterpret_cast<const int16_t*>(data);
+    auto* stereo = reinterpret_cast<int16_t*>(out.data());
+    for (size_t i = 0; i < frames; ++i) {
+        const int16_t* s = in + i * channels;
+        double left = s[0];
+        double right = s[1];
+        if (channels >= 6) {
+            left += 0.7071 * s[2] + 0.7071 * s[4];
+            right += 0.7071 * s[2] + 0.7071 * s[5];
+            left /= 2.4142;
+            right /= 2.4142;
+        }
+        stereo[2 * i] = static_cast<int16_t>(std::clamp(left, -32768.0, 32767.0));
+        stereo[2 * i + 1] = static_cast<int16_t>(std::clamp(right, -32768.0, 32767.0));
+    }
+    return out;
+}
+
+// Decode one audio track to 16-bit PCM WAV (at most stereo); null when it yields no samples.
+Json decode_audio_track(const std::string& source, const AudioInfo& audio, const std::string& path) {
+    if (!audio.decodable) return Json();
+    ComPtr<IMFSourceReader> reader = open_reader(source, nullptr, false);
+    reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    reader->SetStreamSelection(audio.stream, TRUE);
+    bool manual_downmix = false;
+    if (audio.channels > 2 && accepts(reader.Get(), audio.stream, pcm_request(2).Get())) {
+        manual_downmix = false;
+    } else if (accepts(reader.Get(), audio.stream, pcm_request(0).Get())) {
+        manual_downmix = audio.channels > 2;
+    } else {
+        return Json();
+    }
+    ComPtr<IMFMediaType> actual;
+    check(reader->GetCurrentMediaType(audio.stream, &actual), "reading the audio format");
+    const UINT32 rate = MFGetAttributeUINT32(actual.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
+    const UINT32 decoded_channels = MFGetAttributeUINT32(actual.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0);
+    if (rate == 0 || decoded_channels == 0) return Json();
+    manual_downmix = decoded_channels > 2;
+    const UINT32 channels = manual_downmix ? 2 : decoded_channels;
+    std::unique_ptr<WavWriter> writer;
+    double start = 0.0;
+    while (true) {
+        DWORD index = 0;
+        DWORD flags = 0;
+        LONGLONG time = 0;
+        ComPtr<IMFSample> sample;
+        check(reader->ReadSample(audio.stream, 0, &index, &flags, &time, &sample), "audio decode");
+        if (flags & MF_SOURCE_READERF_ERROR) throw HelperError("audio decode failed");
+        if (sample) {
+            ComPtr<IMFMediaBuffer> buffer;
+            check(sample->ConvertToContiguousBuffer(&buffer), "reading decoded audio");
+            BYTE* data = nullptr;
+            DWORD length = 0;
+            check(buffer->Lock(&data, nullptr, &length), "reading decoded audio");
+            if (!writer) {
+                writer = std::make_unique<WavWriter>(path, rate, channels);
+                start = static_cast<double>(time) / kTicksPerSecond;
+            }
+            if (manual_downmix) {
+                const auto stereo = downmix(data, length, decoded_channels);
+                writer->write(stereo.data(), stereo.size());
+            } else {
+                writer->write(data, length);
+            }
+            buffer->Unlock();
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+    }
+    if (!writer) return Json();
+    writer->finish();
+    Json result = Json::object();
+    result["path"] = path;
+    result["sample_rate"] = rate;
+    result["channels"] = channels;
+    result["bits"] = 16;
+    result["bytes"] = writer->bytes();
+    result["start"] = start;
+    if (!audio.language.empty()) result["language"] = audio.language;
+    return result;
+}
+
+std::vector<Json> decode_audio_tracks(const std::string& source, const AssetInfo& info, const std::string& base) {
+    std::vector<Json> decoded;
+    for (const auto& audio : info.audio) {
+        if (!audio.decodable) continue;
+        const std::string path = decoded.empty() ? base : base + "." + std::to_string(decoded.size()) + ".wav";
+        Json item = decode_audio_track(source, audio, path);
+        if (!item.is_null()) decoded.push_back(item);
+    }
+    return decoded;
+}
+
+// MARK: - Video decoding
+
+bool transform_is_hardware(IMFTransform* transform) {
+    if (transform == nullptr) return false;
+    ComPtr<IMFAttributes> attrs;
+    if (FAILED(transform->GetAttributes(&attrs)) || !attrs) return false;
+    UINT32 length = 0;
+    return SUCCEEDED(attrs->GetStringLength(MFT_ENUM_HARDWARE_URL_Attribute, &length));
+}
+
+std::string transform_name(IMFTransform* transform, bool hardware) {
+    if (transform != nullptr) {
+        ComPtr<IMFAttributes> attrs;
+        if (SUCCEEDED(transform->GetAttributes(&attrs)) && attrs) {
+            wchar_t* name = nullptr;
+            UINT32 length = 0;
+            if (SUCCEEDED(attrs->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &name, &length))) {
+                std::string text = narrow(name);
+                CoTaskMemFree(name);
+                if (!text.empty()) return text;
+            }
+        }
+    }
+    return hardware ? "Media Foundation hardware transform" : "Media Foundation software transform";
+}
+
+struct DecodedFrame {
+    int64_t pts = 0;
+    int64_t duration = 0;
+};
+
+class VideoDecoder {
+public:
+    VideoDecoder(const std::string& path, const VideoInfo& video, const Layout& layout, const Gpu* gpu)
+        : video_(video), layout_(layout) {
+        reader_ = open_reader(path, gpu, true);
+        reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+        reader_->SetStreamSelection(video.stream, TRUE);
+        check(reader_->SetCurrentMediaType(video.stream, nullptr, media_type(MFMediaType_Video, layout.subtype).Get()),
+              "choosing the " + layout.name + " output");
+        refresh();
+        ComPtr<IMFSourceReaderEx> extended;
+        if (SUCCEEDED(reader_.As(&extended))) {
+            for (DWORD index = 0;; ++index) {
+                GUID category = GUID{};
+                ComPtr<IMFTransform> transform;
+                if (FAILED(extended->GetTransformForStream(video.stream, index, &category, &transform))) break;
+                if (category == MFT_CATEGORY_VIDEO_DECODER) {
+                    hardware_ = transform_is_hardware(transform.Get());
+                    name_ = transform_name(transform.Get(), hardware_);
+                }
+            }
+        }
+        payload_.resize(layout.payload(video.width, video.height));
     }
 
-    // Reopen reader cleanly for video streaming after audio pass.
-    reader = open_source_reader(args.positional[0], dxgi.Get());
-    ComPtr<IMFMediaType> native_v;
-    check_hr(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native_v), "GetNativeMediaType(video)");
-    UINT32 w = 0, h = 0;
-    MFGetAttributeSize(native_v.Get(), MF_MT_FRAME_SIZE, &w, &h);
-    UINT32 fps_n = 30, fps_d = 1;
-    MFGetAttributeRatio(native_v.Get(), MF_MT_FRAME_RATE, &fps_n, &fps_d);
-    double fps = fps_d ? static_cast<double>(fps_n) / static_cast<double>(fps_d) : 30.0;
-    UINT32 pri = MFGetAttributeUINT32(native_v.Get(), MF_MT_VIDEO_PRIMARIES, 0);
-    UINT32 trc = MFGetAttributeUINT32(native_v.Get(), MF_MT_TRANSFER_FUNCTION, 0);
-    UINT32 mat = MFGetAttributeUINT32(native_v.Get(), MF_MT_YUV_MATRIX, 0);
-    UINT32 rng = MFGetAttributeUINT32(native_v.Get(), MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
-    std::string trc_s = transfer_name(trc);
-    bool ten_bit = (trc_s == "smpte2084" || trc_s == "arib-std-b67");
-    std::string fmt = args.opt_str("format", ten_bit ? "p010le" : "nv12");
-    GUID out_guid = (fmt == "p010le") ? MFVideoFormat_P010 : MFVideoFormat_NV12;
-    size_t bps = (fmt == "p010le") ? 2 : 1;
+    bool hardware() const { return hardware_; }
+    const std::string& name() const { return name_; }
+    const std::vector<uint8_t>& payload() const { return payload_; }
 
-    ComPtr<IMFMediaType> out_v;
-    check_hr(MFCreateMediaType(&out_v), "MFCreateMediaType(video)");
-    out_v->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    out_v->SetGUID(MF_MT_SUBTYPE, out_guid);
-    check_hr(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, out_v.Get()), "SetCurrentMediaType(video)");
+    // The next frame into payload(); false at the end of the stream.
+    bool next(DecodedFrame& frame) {
+        while (true) {
+            DWORD index = 0;
+            DWORD flags = 0;
+            LONGLONG time = 0;
+            ComPtr<IMFSample> sample;
+            check(reader_->ReadSample(video_.stream, 0, &index, &flags, &time, &sample), "video decode");
+            if (flags & MF_SOURCE_READERF_ERROR) throw HelperError("video decode failed");
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) refresh();
+            if (sample) {
+                LONGLONG duration = 0;
+                sample->GetSampleDuration(&duration);
+                copy(sample.Get());
+                frame.pts = rescale(time, kTicksPerSecond, kDecodeTimescale);
+                frame.duration = rescale(duration, kTicksPerSecond, kDecodeTimescale);
+                return true;
+            }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return false;
+        }
+    }
 
-    constexpr int64_t kTimescale = 90000;
-    std::ostringstream hdr;
-    hdr << "{\"audio\":" << audio_json
-        << ",\"audio_tracks\":[" << (audio_json == "null" ? "" : audio_json) << "]"
-        << ",\"color\":{\"matrix\":\"" << matrix_name(mat)
-        << "\",\"primaries\":\"" << primaries_name(pri)
-        << "\",\"transfer\":\"" << trc_s << "\"}"
-        << ",\"format\":\"" << fmt << "\""
-        << ",\"full_range\":" << (rng == MFNominalRange_0_255 ? "true" : "false")
-        << ",\"height\":" << h
-        << ",\"nominal_fps\":" << fps
-        << ",\"sar\":[1,1],\"stream\":\"" << kStreamTag
-        << "\",\"timescale\":" << kTimescale
-        << ",\"transform\":[1,0,0,1],\"video\":true,\"width\":" << w << "}\n";
-    std::string hline = hdr.str();
-    write_all_stdout(hline.data(), hline.size());
+private:
+    void refresh() {
+        ComPtr<IMFMediaType> current;
+        check(reader_->GetCurrentMediaType(video_.stream, &current), "reading the decoded format");
+        UINT32 width = 0;
+        UINT32 height = 0;
+        MFGetAttributeSize(current.Get(), MF_MT_FRAME_SIZE, &width, &height);
+        frame_width_ = width;
+        frame_height_ = height;
+        offset_x_ = 0;
+        offset_y_ = 0;
+        MFVideoArea area = {};
+        if (aperture(current.Get(), area)) {
+            offset_x_ = static_cast<UINT32>(std::max<LONG>(0, area.OffsetX.value));
+            offset_y_ = static_cast<UINT32>(std::max<LONG>(0, area.OffsetY.value));
+            width = static_cast<UINT32>(area.Area.cx);
+            height = static_cast<UINT32>(area.Area.cy);
+        }
+        if (width != video_.width || height != video_.height || offset_x_ + width > frame_width_ ||
+            offset_y_ + height > frame_height_) {
+            throw HelperError("frame size changed to " + std::to_string(width) + "x" + std::to_string(height) +
+                              "; resolution changes are not supported");
+        }
+        UINT32 stride = 0;
+        stride_ = SUCCEEDED(current->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))
+                      ? static_cast<LONG>(stride)
+                      : static_cast<LONG>(layout_.luma_row(frame_width_));
+    }
 
-    size_t y_row = w * bps;
-    size_t uv_row = ((w + 1) / 2) * 2 * bps;
-    size_t uv_rows = (h + 1) / 2;
-    size_t tight_size = y_row * h + uv_row * uv_rows;
-    std::vector<uint8_t> tight(tight_size);
+    void copy_planes(const BYTE* base, LONG pitch, UINT32 plane_rows, size_t available) {
+        if (pitch <= 0) throw HelperError("decoded frame has an unsupported row order");
+        const size_t row_pitch = static_cast<size_t>(pitch);
+        const size_t luma = layout_.luma_row(video_.width);
+        const size_t chroma = layout_.chroma_row(video_.width);
+        const size_t chroma_rows = (video_.height + 1) / 2;
+        const size_t x_luma = layout_.luma_row(offset_x_);
+        const size_t x_uv = layout_.luma_row(offset_x_ & ~1u);
+        if (offset_y_ + video_.height > plane_rows || x_luma + luma > row_pitch || x_uv + chroma > row_pitch)
+            throw HelperError("decoded frame stride or aperture is invalid");
+        const size_t needed = row_pitch * plane_rows + row_pitch * ((offset_y_ / 2) + chroma_rows - 1) + x_uv + chroma;
+        if (available != 0 && needed > available) {
+            throw HelperError("decoded frame is smaller than its format says");
+        }
+        uint8_t* out = payload_.data();
+        for (UINT32 row = 0; row < video_.height; ++row) {
+            std::memcpy(out + row * luma, base + (offset_y_ + row) * row_pitch + x_luma, luma);
+        }
+        out += luma * video_.height;
+        const BYTE* uv = base + row_pitch * plane_rows;
+        for (size_t row = 0; row < chroma_rows; ++row) {
+            std::memcpy(out + row * chroma, uv + (offset_y_ / 2 + row) * row_pitch + x_uv, chroma);
+        }
+    }
 
-    int count = 0;
-    while (true) {
-        DWORD stream_idx = 0, flags = 0;
-        LONGLONG ts = 0;
-        ComPtr<IMFSample> sample;
-        check_hr(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &stream_idx, &flags, &ts, &sample), "ReadSample(video)");
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
-        if (!sample) continue;
-        LONGLONG dur = 0;
-        sample->GetSampleDuration(&dur);
-        ComPtr<IMFMediaBuffer> buf;
-        check_hr(sample->ConvertToContiguousBuffer(&buf), "ConvertToContiguousBuffer(video)");
-        BYTE* ptr = nullptr;
-        DWORD len = 0;
-        check_hr(buf->Lock(&ptr, nullptr, &len), "Lock(video)");
-        ComPtr<IMF2DBuffer> buf2d;
-        if (SUCCEEDED(buf.As(&buf2d))) {
+    void copy(IMFSample* sample) {
+        ComPtr<IMFMediaBuffer> buffer;
+        check(sample->GetBufferByIndex(0, &buffer), "reading a decoded frame");
+        // A GPU surface is as tall as its texture, which may exceed the frame size.
+        UINT32 plane_rows = frame_height_;
+        ComPtr<IMFDXGIBuffer> surface;
+        if (SUCCEEDED(buffer.As(&surface))) {
+            ComPtr<ID3D11Texture2D> texture;
+            if (SUCCEEDED(surface->GetResource(IID_PPV_ARGS(&texture)))) {
+                D3D11_TEXTURE2D_DESC desc = {};
+                texture->GetDesc(&desc);
+                if (desc.Height >= frame_height_) plane_rows = desc.Height;
+            }
+        }
+        ComPtr<IMF2DBuffer2> buffer2;
+        if (SUCCEEDED(buffer.As(&buffer2))) {
             BYTE* scan0 = nullptr;
             LONG pitch = 0;
-            buf->Unlock();
-            check_hr(buf2d->Lock2D(&scan0, &pitch), "Lock2D");
-            size_t abs_pitch = static_cast<size_t>(std::abs(pitch));
-            for (UINT32 r = 0; r < h; ++r) {
-                std::memcpy(tight.data() + r * y_row, scan0 + r * abs_pitch, y_row);
+            BYTE* start = nullptr;
+            DWORD length = 0;
+            check(buffer2->Lock2DSize(MF2DBuffer_LockFlags_Read, &scan0, &pitch, &start, &length), "reading a decoded frame");
+            try {
+                if (scan0 < start || static_cast<size_t>(scan0 - start) >= length)
+                    throw HelperError("decoded frame buffer starts outside its allocation");
+                const size_t available = length - static_cast<size_t>(scan0 - start);
+                copy_planes(scan0, pitch, plane_rows, available);
+            } catch (...) {
+                buffer2->Unlock2D();
+                throw;
             }
-            const BYTE* uv_src = scan0 + h * abs_pitch;
-            for (size_t r = 0; r < uv_rows; ++r) {
-                std::memcpy(tight.data() + y_row * h + r * uv_row, uv_src + r * abs_pitch, uv_row);
-            }
-            buf2d->Unlock2D();
-        } else {
-            size_t copy_len = std::min<size_t>(len, tight_size);
-            std::memcpy(tight.data(), ptr, copy_len);
-            buf->Unlock();
+            buffer2->Unlock2D();
+            return;
         }
-        FrameHeader fh;
-        fh.pts = (ts * kTimescale + kMfUnitsPerSecond / 2) / kMfUnitsPerSecond;
-        fh.duration = static_cast<int32_t>((dur * kTimescale + kMfUnitsPerSecond / 2) / kMfUnitsPerSecond);
-        fh.length = static_cast<uint32_t>(tight.size());
-        write_all_stdout(&fh, sizeof(fh));
-        write_all_stdout(tight.data(), tight.size());
+        ComPtr<IMF2DBuffer> buffer2d;
+        if (SUCCEEDED(buffer.As(&buffer2d))) {
+            BYTE* scan0 = nullptr;
+            LONG pitch = 0;
+            check(buffer2d->Lock2D(&scan0, &pitch), "reading a decoded frame");
+            try {
+                copy_planes(scan0, pitch, plane_rows, 0);
+            } catch (...) {
+                buffer2d->Unlock2D();
+                throw;
+            }
+            buffer2d->Unlock2D();
+            return;
+        }
+        ComPtr<IMFMediaBuffer> contiguous;
+        check(sample->ConvertToContiguousBuffer(&contiguous), "reading a decoded frame");
+        BYTE* data = nullptr;
+        DWORD length = 0;
+        check(contiguous->Lock(&data, nullptr, &length), "reading a decoded frame");
+        try {
+            copy_planes(data, stride_, frame_height_, length);
+        } catch (...) {
+            contiguous->Unlock();
+            throw;
+        }
+        contiguous->Unlock();
+    }
+
+    VideoInfo video_;
+    Layout layout_;
+    ComPtr<IMFSourceReader> reader_;
+    std::vector<uint8_t> payload_;
+    UINT32 frame_width_ = 0;
+    UINT32 frame_height_ = 0;
+    UINT32 offset_x_ = 0;
+    UINT32 offset_y_ = 0;
+    LONG stride_ = 0;
+    bool hardware_ = false;
+    std::string name_ = "Media Foundation decoder";
+};
+
+void command_probe(const Arguments& args) {
+    if (args.positional.empty()) throw HelperError("probe needs a file");
+    Session session;
+    AssetInfo info;
+    try {
+        const auto gpu = open_gpu(args);
+        info = inspect(args.positional[0], gpu ? &*gpu : nullptr);
+        if (gpu && (!info.readable || (info.video && !info.video->decodable)))
+            info = inspect(args.positional[0]);
+        if (info.video && info.video->decodable) {
+            auto& video = *info.video;
+            const Layout layout = Layout::from(video.ten_bit() ? "p010le" : "nv12");
+            const auto can_read = [&](const Gpu* device) {
+                try {
+                    VideoDecoder decoder(args.positional[0], video, layout, device);
+                    DecodedFrame frame;
+                    return decoder.next(frame);
+                } catch (const HelperError&) {
+                    return false;
+                }
+            };
+            video.decodable = (gpu && can_read(&*gpu)) || can_read(nullptr);
+        }
+    } catch (const HelperError&) {
+        info = AssetInfo();
+    }
+    Json result = Json::object();
+    result["readable"] = info.readable;
+    result["duration"] = info.duration;
+    result["subtitle_tracks"] = info.subtitles;
+    result["video"] = info.video ? info.video->json() : Json();
+    Json tracks = Json::array();
+    for (const auto& audio : info.audio) tracks.push(audio.json());
+    result["audio"] = info.audio.empty() ? Json() : info.audio.front().json();
+    result["audio_tracks"] = tracks;
+    print_json(result);
+}
+
+std::string no_decoder_message(const VideoInfo& video, const std::string& path) {
+    std::string message = "Windows has no decoder for the " + video.codec + " video in " + path;
+    if (video.subtype == MFVideoFormat_HEVC || video.subtype == MFVideoFormat_HEVC_ES) message += ". " + std::string(kHevcExtensionHint);
+    return message;
+}
+
+void command_decode(const Arguments& args) {
+    if (args.positional.empty()) throw HelperError("decode needs a file");
+    const std::string path = args.positional[0];
+    Session session;
+    std::optional<Gpu> gpu = open_gpu(args);
+    AssetInfo info = inspect(path, gpu ? &*gpu : nullptr);
+    if (gpu && (!info.readable || (info.video && !info.video->decodable))) info = inspect(path);
+    if (!info.readable) throw HelperError("Windows cannot read " + path);
+    const long long max_frames = args.integer("max-frames", 0);
+    std::vector<Json> audio_tracks;
+    const std::string wav = args.text("audio");
+    if (!wav.empty() && !args.flag("no-audio")) audio_tracks = decode_audio_tracks(path, info, wav);
+    Json tracks = Json::array();
+    for (const auto& item : audio_tracks) tracks.push(item);
+    const Json first_audio = audio_tracks.empty() ? Json() : audio_tracks.front();
+    if (args.flag("no-video")) {
+        Json header = Json::object();
+        header["stream"] = kStreamTag;
+        header["video"] = false;
+        header["audio"] = first_audio;
+        header["audio_tracks"] = tracks;
+        print_json(header);
+        return;
+    }
+    if (!info.video) throw HelperError("no video track in " + path);
+    const VideoInfo& video = *info.video;
+    if (!video.decodable) throw HelperError(no_decoder_message(video, path));
+    const Layout layout = Layout::from(args.text("format", video.ten_bit() ? "p010le" : "nv12"));
+
+    std::unique_ptr<VideoDecoder> decoder;
+    DecodedFrame frame;
+    bool have_frame = false;
+    if (gpu) {
+        // Hardware first; a driver that refuses this stream falls back to software
+        // before the first frame goes out.
+        try {
+            decoder = std::make_unique<VideoDecoder>(path, video, layout, &*gpu);
+            have_frame = decoder->next(frame);
+        } catch (const HelperError& error) {
+            std::fprintf(stderr, "localsr-media: hardware decoding failed (%s); decoding in software\n", error.what());
+            decoder.reset();
+        }
+    }
+    if (!decoder) {
+        decoder = std::make_unique<VideoDecoder>(path, video, layout, nullptr);
+        have_frame = decoder->next(frame);
+    }
+
+    Json header = Json::object();
+    Json sar = Json::array();
+    sar.push(video.sar_n);
+    sar.push(video.sar_d);
+    header["stream"] = kStreamTag;
+    header["video"] = true;
+    header["width"] = video.width;
+    header["height"] = video.height;
+    header["sar"] = sar;
+    header["format"] = layout.name;
+    header["timescale"] = kDecodeTimescale;
+    header["full_range"] = video.color.full_range;
+    header["color"] = video.color.json();
+    header["hdr"] = video.color.hdr();
+    header["rotation"] = video.rotation;
+    header["mirrored"] = false;
+    header["transform"] = video.transform();
+    header["nominal_fps"] = video.fps;
+    header["frames"] = video.frames();
+    header["codec"] = video.codec;
+    header["audio"] = first_audio;
+    header["audio_tracks"] = tracks;
+    header["decoder"] = decoder->name();
+    header["hardware"] = decoder->hardware();
+    print_json(header);
+
+    long long count = 0;
+    while (have_frame) {
+        const auto& payload = decoder->payload();
+        FrameHeader record;
+        record.pts = frame.pts;
+        record.duration = static_cast<int32_t>(std::clamp<int64_t>(frame.duration, 0, INT32_MAX));
+        record.length = static_cast<uint32_t>(payload.size());
+        record.write();
+        write_all(payload.data(), payload.size());
         ++count;
         if (max_frames > 0 && count >= max_frames) break;
+        const int64_t last_pts = frame.pts;
+        try {
+            have_frame = decoder->next(frame);
+        } catch (const HelperError&) {
+            if (!gpu) throw;
+            decoder.reset();
+            gpu.reset();
+            decoder = std::make_unique<VideoDecoder>(path, video, layout, nullptr);
+            for (long long i = 0; i < count; ++i) {
+                if (!decoder->next(frame)) throw HelperError("software decoder ended before the hardware decoder");
+            }
+            if (frame.pts != last_pts) throw HelperError("hardware and software decode timestamps differ");
+            have_frame = decoder->next(frame);
+        }
     }
 }
 
-void cmd_encode(const Arguments& args) {
-    std::string output = args.opt_str("output");
-    std::string codec = args.opt_str("codec");
-    if (output.empty()) throw HelperError("encode needs --output");
-    if (codec != "h264" && codec != "hevc") throw HelperError("Windows encode supports --codec h264 or hevc");
-    double quality = std::clamp(args.opt_double("quality", 0.7), 0.0, 1.0);
-    int bitrate = args.opt_int("bitrate", 0);
-    std::string hdr = args.opt_str("hdr");
-    bool no_reordering = args.has_flag("no-reordering");
+// MARK: - Encoding
 
-    std::string hline = read_line_stdin();
-    if (json_get_string(hline, "stream") != kStreamTag) {
-        throw HelperError("unexpected stream header");
+std::vector<uint8_t> hex_bytes(const std::string& text, size_t bytes, const std::string& option) {
+    if (text.size() != bytes * 2) throw HelperError("--" + option + " expects " + std::to_string(bytes) + " bytes");
+    std::vector<uint8_t> result;
+    for (size_t i = 0; i < text.size(); i += 2) {
+        char* end = nullptr;
+        const std::string pair = text.substr(i, 2);
+        const long value = std::strtol(pair.c_str(), &end, 16);
+        if (end != pair.c_str() + 2) throw HelperError("--" + option + " expects hexadecimal bytes");
+        result.push_back(static_cast<uint8_t>(value));
     }
-    UINT32 w = static_cast<UINT32>(json_get_int(hline, "width"));
-    UINT32 h = static_cast<UINT32>(json_get_int(hline, "height"));
-    int64_t timescale = std::max<int64_t>(1, json_get_int(hline, "timescale", 90000));
-    double fps = json_get_double(hline, "fps", 30.0);
-    if (fps <= 0.0) fps = 30.0;
-    std::string fmt = json_get_string(hline, "format", "nv12");
-    bool full_range = json_get_bool(hline, "full_range", false);
-    if (w == 0 || h == 0) throw HelperError("stream header needs width and height");
-    bool ten_bit = (fmt == "p010le");
-    if (!hdr.empty() && !ten_bit) throw HelperError("HDR export needs p010le frames");
+    return result;
+}
 
-    ComMfScope mf;
-    auto dxgi = create_dxgi_manager();
+uint32_t big_endian(const std::vector<uint8_t>& bytes, size_t offset, size_t size) {
+    uint32_t value = 0;
+    for (size_t i = 0; i < size; ++i) value = (value << 8) | bytes[offset + i];
+    return value;
+}
 
-    ComPtr<IMFAttributes> sink_attrs;
-    check_hr(MFCreateAttributes(&sink_attrs, 4), "MFCreateAttributes(sink)");
-    sink_attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-    sink_attrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
-    if (dxgi) sink_attrs->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, dxgi.Get());
+struct VideoSettings {
+    std::string codec = "h264";
+    UINT32 width = 0;
+    UINT32 height = 0;
+    double fps = 0.0;
+    std::string format = "nv12";
+    ColorTags color;
+    std::string hdr;
+    UINT32 sar_n = 1;
+    UINT32 sar_d = 1;
+    double quality = 0.7;
+    UINT32 bitrate = 0;
+    bool no_reordering = false;
+    int rotation = 0;
+    std::vector<uint8_t> mastering;  // H.265 D.2.28, 24 bytes
+    std::vector<uint8_t> light;      // H.265 D.2.35, 4 bytes
 
-    ComPtr<IMFSinkWriter> writer;
-    std::wstring wout = utf8_to_wide(output);
-    check_hr(MFCreateSinkWriterFromURL(wout.c_str(), nullptr, sink_attrs.Get(), &writer), "MFCreateSinkWriterFromURL");
+    bool main10() const { return format == "p010le"; }
+};
 
-    ComPtr<IMFMediaType> out_type;
-    check_hr(MFCreateMediaType(&out_type), "MFCreateMediaType(out)");
-    out_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    out_type->SetGUID(MF_MT_SUBTYPE, codec == "hevc" ? MFVideoFormat_HEVC : MFVideoFormat_H264);
-    MFSetAttributeSize(out_type.Get(), MF_MT_FRAME_SIZE, w, h);
-    UINT32 fps_num = static_cast<UINT32>(std::llround(fps * 1000.0));
-    MFSetAttributeRatio(out_type.Get(), MF_MT_FRAME_RATE, fps_num, 1000);
-    MFSetAttributeRatio(out_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    out_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    UINT32 target_bitrate = bitrate > 0
-        ? static_cast<UINT32>(bitrate)
-        : static_cast<UINT32>(std::max<double>(500'000.0, static_cast<double>(w) * h * fps * (0.04 + 0.16 * quality)));
-    out_type->SetUINT32(MF_MT_AVG_BITRATE, target_bitrate);
-    if (codec == "hevc" && ten_bit) {
-        out_type->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_10);
+// The SEI uses G, B, R, white chromaticities in units of 1/50000.
+MT_CUSTOM_VIDEO_PRIMARIES mastering_primaries(const VideoSettings& settings) {
+    const auto xy = [&](size_t offset) {
+        return static_cast<float>(big_endian(settings.mastering, offset, 2)) / 50000.0f;
+    };
+    return {xy(8), xy(10), xy(0), xy(2), xy(4), xy(6), xy(12), xy(14)};
+}
+
+void set_hdr_metadata(IMFMediaType* type, const VideoSettings& settings) {
+    if (settings.mastering.size() == 24) {
+        const auto primaries = mastering_primaries(settings);
+        check(type->SetBlob(MF_MT_CUSTOM_VIDEO_PRIMARIES,
+                            reinterpret_cast<const UINT8*>(&primaries), sizeof(primaries)),
+              "setting HDR10 mastering primaries");
+        check(type->SetUINT32(kMaxMasteringLuminance, big_endian(settings.mastering, 16, 4) / 10000),
+              "setting HDR10 maximum luminance");
+        check(type->SetUINT32(kMinMasteringLuminance, big_endian(settings.mastering, 20, 4)),
+              "setting HDR10 minimum luminance");
     }
-    out_type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, full_range ? MFNominalRange_0_255 : MFNominalRange_16_235);
-    if (hdr == "PQ" || hdr == "HLG") {
-        out_type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT2020);
-        out_type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT2020_10);
-        out_type->SetUINT32(MF_MT_TRANSFER_FUNCTION, hdr == "PQ" ? MFVideoTransFunc_2084 : MFVideoTransFunc_HLG);
-    } else {
-        out_type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-        out_type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
-        out_type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+    if (settings.light.size() == 4) {
+        check(type->SetUINT32(kMaxContentLightLevel, big_endian(settings.light, 0, 2)), "setting HDR10 MaxCLL");
+        check(type->SetUINT32(kMaxFrameAverageLightLevel, big_endian(settings.light, 2, 2)), "setting HDR10 MaxFALL");
     }
+}
 
-    DWORD stream_index = 0;
-    check_hr(writer->AddStream(out_type.Get(), &stream_index), "IMFSinkWriter::AddStream");
-
-    ComPtr<IMFMediaType> in_type;
-    check_hr(MFCreateMediaType(&in_type), "MFCreateMediaType(in)");
-    in_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    in_type->SetGUID(MF_MT_SUBTYPE, ten_bit ? MFVideoFormat_P010 : MFVideoFormat_NV12);
-    MFSetAttributeSize(in_type.Get(), MF_MT_FRAME_SIZE, w, h);
-    MFSetAttributeRatio(in_type.Get(), MF_MT_FRAME_RATE, fps_num, 1000);
-    MFSetAttributeRatio(in_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    in_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    check_hr(writer->SetInputMediaType(stream_index, in_type.Get(), nullptr), "IMFSinkWriter::SetInputMediaType");
-
-    // Configure constant-quality rate control (and B-frame control) via ICodecAPI when supported.
-    ComPtr<ICodecAPI> codec_api;
-    if (SUCCEEDED(writer->GetServiceForStream(stream_index, GUID_NULL, IID_PPV_ARGS(&codec_api)))) {
-        VARIANT val;
-        if (bitrate == 0) {
-            VariantInit(&val);
-            val.vt = VT_UI4;
-            val.ulVal = eAVEncCommonRateControlMode_Quality;
-            codec_api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &val);
-            val.ulVal = static_cast<ULONG>(std::clamp<int>(static_cast<int>(std::llround(quality * 100.0)), 1, 100));
-            codec_api->SetValue(&CODECAPI_AVEncCommonQuality, &val);
-        }
-        if (no_reordering) {
-            VariantInit(&val);
-            val.vt = VT_UI4;
-            val.ulVal = 0;
-            codec_api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &val);
-        }
+bool has_hdr_metadata(IMFMediaType* type, const VideoSettings& settings) {
+    const auto matches = [&](const GUID& key, UINT32 expected) {
+        UINT32 value = 0;
+        return SUCCEEDED(type->GetUINT32(key, &value)) && value == expected;
+    };
+    if (settings.mastering.size() == 24) {
+        MT_CUSTOM_VIDEO_PRIMARIES actual{};
+        UINT32 size = 0;
+        const auto expected = mastering_primaries(settings);
+        if (FAILED(type->GetBlob(MF_MT_CUSTOM_VIDEO_PRIMARIES,
+                                 reinterpret_cast<UINT8*>(&actual), sizeof(actual), &size)) ||
+            size != sizeof(actual) ||
+            std::fabs(actual.fRx - expected.fRx) > 0.00002f ||
+            std::fabs(actual.fRy - expected.fRy) > 0.00002f ||
+            std::fabs(actual.fGx - expected.fGx) > 0.00002f ||
+            std::fabs(actual.fGy - expected.fGy) > 0.00002f ||
+            std::fabs(actual.fBx - expected.fBx) > 0.00002f ||
+            std::fabs(actual.fBy - expected.fBy) > 0.00002f ||
+            std::fabs(actual.fWx - expected.fWx) > 0.00002f ||
+            std::fabs(actual.fWy - expected.fWy) > 0.00002f ||
+            !matches(kMaxMasteringLuminance, big_endian(settings.mastering, 16, 4) / 10000) ||
+            !matches(kMinMasteringLuminance, big_endian(settings.mastering, 20, 4))) return false;
     }
+    return settings.light.empty() ||
+           (matches(kMaxContentLightLevel, big_endian(settings.light, 0, 2)) &&
+            matches(kMaxFrameAverageLightLevel, big_endian(settings.light, 2, 2)));
+}
 
-    check_hr(writer->BeginWriting(), "IMFSinkWriter::BeginWriting");
-
-    size_t bps = ten_bit ? 2 : 1;
-    size_t expected = w * bps * h + ((w + 1) / 2) * 2 * bps * ((h + 1) / 2);
-    std::vector<uint8_t> payload(expected);
-    int64_t frames = 0;
-    while (true) {
-        FrameHeader fh;
-        size_t got = read_exact_stdin(&fh, sizeof(fh));
-        if (got == 0) break;
-        if (got != sizeof(fh)) throw HelperError("truncated frame header");
-        if (fh.length != expected) throw HelperError("unexpected frame payload length");
-        if (read_exact_stdin(payload.data(), expected) != expected) throw HelperError("truncated frame payload");
-
-        ComPtr<IMFMediaBuffer> buf;
-        check_hr(MFCreateMemoryBuffer(static_cast<DWORD>(expected), &buf), "MFCreateMemoryBuffer");
-        BYTE* dst = nullptr;
-        check_hr(buf->Lock(&dst, nullptr, nullptr), "Lock(enc)");
-        std::memcpy(dst, payload.data(), expected);
-        buf->Unlock();
-        check_hr(buf->SetCurrentLength(static_cast<DWORD>(expected)), "SetCurrentLength");
-
+// Read the committed stream back. Some MFTs accept HDR attributes but omit them
+// when they encode; an HDR export must fail instead of silently losing those tags.
+void verify_hdr(const std::string& path, const VideoSettings& settings) {
+    const char* refusal = "Windows cannot preserve this HDR10 export with its HEVC Main 10 encoder. "
+                          "Choose AV1 or select an FFmpeg you installed.";
+    try {
+        ComPtr<IMFSourceReader> reader = open_reader(path, nullptr, false);
+        const DWORD stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM;
+        ComPtr<IMFMediaType> native;
+        check(reader->GetNativeMediaType(stream, 0, &native), "checking the HDR video");
+        if (color_tags(native.Get()).hdr() != settings.hdr ||
+            MFGetAttributeUINT32(native.Get(), MF_MT_MPEG2_PROFILE, 0) != kHevcProfileMain10)
+            throw HelperError(refusal);
+        if (has_hdr_metadata(native.Get(), settings)) return;
+        check(reader->SetCurrentMediaType(stream, nullptr,
+              media_type(MFMediaType_Video, MFVideoFormat_P010).Get()), "checking HDR10 metadata");
+        reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+        reader->SetStreamSelection(stream, TRUE);
         ComPtr<IMFSample> sample;
-        check_hr(MFCreateSample(&sample), "MFCreateSample");
-        check_hr(sample->AddBuffer(buf.Get()), "AddBuffer");
-        LONGLONG sample_time = (fh.pts * kMfUnitsPerSecond) / timescale;
-        LONGLONG sample_dur = fh.duration > 0
-            ? (static_cast<LONGLONG>(fh.duration) * kMfUnitsPerSecond) / timescale
-            : static_cast<LONGLONG>(kMfUnitsPerSecond / fps);
-        sample->SetSampleTime(sample_time);
-        sample->SetSampleDuration(sample_dur);
-        check_hr(writer->WriteSample(stream_index, sample.Get()), "IMFSinkWriter::WriteSample");
-        ++frames;
+        DWORD flags = 0;
+        for (int i = 0; i < 16 && !sample && !(flags & MF_SOURCE_READERF_ENDOFSTREAM); ++i) {
+            check(reader->ReadSample(stream, 0, nullptr, &flags, nullptr, &sample), "checking HDR10 metadata");
+        }
+        ComPtr<IMFMediaType> decoded;
+        check(reader->GetCurrentMediaType(stream, &decoded), "checking HDR10 metadata");
+        if (sample && has_hdr_metadata(decoded.Get(), settings)) return;
+    } catch (const HelperError&) {
+        throw HelperError(refusal);
     }
-    if (frames == 0) throw HelperError("no frames were received");
-    check_hr(writer->Finalize(), "IMFSinkWriter::Finalize");
+    throw HelperError(refusal);
+}
 
-    std::ostringstream oss;
-    oss << "{\"codec\":\"" << codec << "\",\"frames\":" << frames
-        << ",\"hdr\":\"" << hdr << "\",\"output\":\"" << json_escape(output) << "\"}\n";
-    std::string done = oss.str();
-    write_all_stdout(done.data(), done.size());
+// Why a video stream cannot be set up, in the words the app shows.
+std::string encoder_refusal(const VideoSettings& settings) {
+    const GUID subtype = settings.codec == "hevc" ? MFVideoFormat_HEVC : MFVideoFormat_H264;
+    if (transform_count(MFT_CATEGORY_VIDEO_ENCODER, MFMediaType_Video, subtype, false, false) == 0) {
+        if (settings.codec == "hevc") {
+            return std::string(settings.main10() ? "Windows on this PC has no HEVC Main 10 encoder. "
+                                                 : "Windows on this PC has no HEVC encoder. ") + kHevcExtensionHint;
+        }
+        return "Windows on this PC has no H.264 encoder (Windows N needs the Media Feature Pack). Choose AV1.";
+    }
+    if (settings.main10()) {
+        return "Windows on this PC has no 10-bit HEVC (Main 10) encoder, which " +
+               std::string(settings.hdr.empty() ? "10-bit" : "HDR") +
+               " export needs. Choose AV1, or install FFmpeg and select it under Settings > Storage.";
+    }
+    return "Windows cannot encode " + codec_label(settings.codec) + " at " + std::to_string(settings.width) + "x" +
+           std::to_string(settings.height);
+}
+
+class AudioFeed {
+public:
+    AudioFeed(IMFSinkWriter* writer, const std::string& wav, UINT32 aac_bitrate) : reader_(wav) {
+        if ((reader_.rate != 44100 && reader_.rate != 48000) ||
+            (reader_.channels != 1 && reader_.channels != 2 && reader_.channels != 6)) {
+            throw HelperError("Windows' AAC encoder takes 44.1 or 48 kHz audio with 1, 2 or 6 channels; " + wav +
+                              " has " + std::to_string(reader_.rate) + " Hz and " + std::to_string(reader_.channels) +
+                              " channels");
+        }
+        // The AAC encoder accepts 96, 128, 160 and 192 kbit/s; take the highest not above the wish.
+        UINT32 bytes_per_second = 12000;
+        for (UINT32 candidate : {16000u, 20000u, 24000u}) {
+            if (candidate * 8 <= aac_bitrate) bytes_per_second = candidate;
+        }
+        ComPtr<IMFMediaType> aac = media_type(MFMediaType_Audio, MFAudioFormat_AAC);
+        aac->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+        aac->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, reader_.rate);
+        aac->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, reader_.channels);
+        aac->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_second);
+        aac->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
+        check(writer->AddStream(aac.Get(), &stream_), "adding the AAC track for " + wav);
+        ComPtr<IMFMediaType> pcm = media_type(MFMediaType_Audio, MFAudioFormat_PCM);
+        pcm->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+        pcm->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, reader_.rate);
+        pcm->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, reader_.channels);
+        pcm->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, reader_.channels * 2);
+        pcm->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, reader_.rate * reader_.channels * 2);
+        pcm->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+        check(writer->SetInputMediaType(stream_, pcm.Get(), nullptr), "setting up AAC for " + wav);
+    }
+
+    // Write PCM until the track reaches `until` (100 ns), or to its end when negative.
+    void feed(IMFSinkWriter* writer, int64_t until) {
+        while (!done_ && (until < 0 || next_time() < until)) {
+            std::vector<uint8_t> bytes = reader_.next(1024);
+            if (bytes.empty()) {
+                done_ = true;
+                break;
+            }
+            ComPtr<IMFMediaBuffer> buffer;
+            check(mf.CreateMemoryBuffer(static_cast<DWORD>(bytes.size()), &buffer), "MFCreateMemoryBuffer");
+            BYTE* data = nullptr;
+            check(buffer->Lock(&data, nullptr, nullptr), "filling an audio buffer");
+            std::memcpy(data, bytes.data(), bytes.size());
+            buffer->Unlock();
+            buffer->SetCurrentLength(static_cast<DWORD>(bytes.size()));
+            ComPtr<IMFSample> sample;
+            check(mf.CreateSample(&sample), "MFCreateSample");
+            sample->AddBuffer(buffer.Get());
+            const int64_t start = next_time();
+            frames_ += bytes.size() / reader_.block();
+            sample->SetSampleTime(start);
+            sample->SetSampleDuration(next_time() - start);
+            check(writer->WriteSample(stream_, sample.Get()), "AAC encode");
+        }
+    }
+
+    int64_t next_time() const { return rescale(static_cast<int64_t>(frames_), reader_.rate, kTicksPerSecond); }
+
+private:
+    WavReader reader_;
+    DWORD stream_ = 0;
+    uint64_t frames_ = 0;
+    bool done_ = false;
+};
+
+class Encoder {
+public:
+    Encoder(const std::string& path, const VideoSettings& settings, const std::vector<std::string>& wavs,
+            UINT32 aac_bitrate, const Gpu* gpu)
+        : settings_(settings), layout_(Layout::from(settings.format)), path_(path) {
+        if (settings.codec != "h264" && settings.codec != "hevc") {
+            throw HelperError("Windows encodes h264 or hevc, not " + settings.codec);
+        }
+        if (settings.main10() && settings.codec != "hevc") {
+            throw HelperError("Windows needs a HEVC Main 10 encoder for 10-bit export. Choose HEVC or AV1.");
+        }
+        if (!settings.hdr.empty() && !settings.main10()) {
+            throw HelperError("HDR export needs HEVC with p010le frames");
+        }
+        const std::wstring wide = widen(path);
+        DeleteFileW(wide.c_str());
+        ComPtr<IMFAttributes> attrs = attributes(4);
+        attrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
+        attrs->SetUINT32(kMoovBeforeMdat, TRUE);
+        if (gpu != nullptr) {
+            attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+            attrs->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, gpu->manager.Get());
+        }
+        check(mf.CreateSinkWriterFromURL(wide.c_str(), nullptr, attrs.Get(), &writer_), "creating " + path);
+
+        const auto rate = frame_rate(settings.fps);
+        const GUID subtype = settings.codec == "hevc" ? MFVideoFormat_HEVC : MFVideoFormat_H264;
+        ComPtr<IMFMediaType> output = media_type(MFMediaType_Video, subtype);
+        MFSetAttributeSize(output.Get(), MF_MT_FRAME_SIZE, settings.width, settings.height);
+        MFSetAttributeRatio(output.Get(), MF_MT_FRAME_RATE, rate.first, rate.second);
+        MFSetAttributeRatio(output.Get(), MF_MT_PIXEL_ASPECT_RATIO, settings.sar_n, settings.sar_d);
+        output->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        // A target for encoders without constant-quality mode: about 0.12 bits per pixel
+        // per frame at the default quality, like the macOS helper's fallback.
+        const double fps = settings.fps > 0 ? settings.fps : 30.0;
+        const double bits = settings.bitrate > 0
+                                ? static_cast<double>(settings.bitrate)
+                                : std::max(500'000.0, static_cast<double>(settings.width) * settings.height * fps *
+                                                          (0.04 + 0.12 * std::clamp(settings.quality, 0.0, 1.0)));
+        output->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::min(bits, 4.0e9)));
+        output->SetUINT32(MF_MT_MPEG2_PROFILE, settings.codec == "hevc"
+                                                   ? (settings.main10() ? kHevcProfileMain10 : kHevcProfileMain)
+                                                   : kH264ProfileHigh);
+        apply_color(output.Get(), settings.color, settings.hdr);
+        if (settings.rotation % 360 != 0) {
+            output->SetUINT32(MF_MT_VIDEO_ROTATION, static_cast<UINT32>(((settings.rotation % 360) + 360) % 360));
+        }
+        if (!settings.hdr.empty()) set_hdr_metadata(output.Get(), settings);
+        if (FAILED(writer_->AddStream(output.Get(), &video_stream_))) throw HelperError(encoder_refusal(settings));
+
+        ComPtr<IMFMediaType> input = media_type(MFMediaType_Video, layout_.subtype);
+        MFSetAttributeSize(input.Get(), MF_MT_FRAME_SIZE, settings.width, settings.height);
+        MFSetAttributeRatio(input.Get(), MF_MT_FRAME_RATE, rate.first, rate.second);
+        MFSetAttributeRatio(input.Get(), MF_MT_PIXEL_ASPECT_RATIO, settings.sar_n, settings.sar_d);
+        input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        input->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(layout_.luma_row(settings.width)));
+        apply_color(input.Get(), settings.color, settings.hdr);
+        if (!settings.hdr.empty()) set_hdr_metadata(input.Get(), settings);
+
+        // Encoder properties go in before the encoder is configured (ICodecAPI names).
+        ComPtr<IMFAttributes> encoding = attributes(4);
+        if (settings.bitrate == 0) {
+            encoding->SetUINT32(kRateControlMode, kRateControlQuality);
+            encoding->SetUINT32(kCommonQuality, static_cast<UINT32>(std::clamp<long long>(
+                                                    std::llround(settings.quality * 100.0), 1, 100)));
+        }
+        if (settings.no_reordering) encoding->SetUINT32(kDefaultBPictureCount, 0);
+        encoding->SetUINT32(kGopSize, static_cast<UINT32>(std::max<long long>(1, std::llround(fps * 2.0))));
+        if (FAILED(writer_->SetInputMediaType(video_stream_, input.Get(), encoding.Get()))) {
+            throw HelperError(encoder_refusal(settings));
+        }
+        for (const auto& wav : wavs) audio_.push_back(std::make_unique<AudioFeed>(writer_.Get(), wav, aac_bitrate));
+
+        const HRESULT started = writer_->BeginWriting();
+        if (FAILED(started)) {
+            throw HelperError("cannot start " + codec_label(settings.codec) + " at " + std::to_string(settings.width) +
+                              "x" + std::to_string(settings.height) + " @ " + std::to_string(fps) + " fps (HRESULT " +
+                              hr_text(started) + "): " + encoder_refusal(settings));
+        }
+        identify();
+        expected_ = layout_.payload(settings.width, settings.height);
+    }
+
+    size_t expected() const { return expected_; }
+    bool hardware() const { return hardware_; }
+    const std::string& name() const { return name_; }
+    const std::string& rate_control() const { return rate_control_; }
+    long long frames() const { return frames_; }
+
+    void write(int64_t start, int64_t duration, const uint8_t* payload, size_t size) {
+        if (size != expected_) {
+            throw HelperError("frame " + std::to_string(frames_) + " has " + std::to_string(size) + " bytes, expected " +
+                              std::to_string(expected_));
+        }
+        for (auto& audio : audio_) audio->feed(writer_.Get(), start + kTicksPerSecond / 2);
+        ComPtr<IMFMediaBuffer> buffer;
+        check(mf.CreateMemoryBuffer(static_cast<DWORD>(size), &buffer), "MFCreateMemoryBuffer");
+        BYTE* data = nullptr;
+        check(buffer->Lock(&data, nullptr, nullptr), "filling a frame buffer");
+        std::memcpy(data, payload, size);
+        buffer->Unlock();
+        buffer->SetCurrentLength(static_cast<DWORD>(size));
+        ComPtr<IMFSample> sample;
+        check(mf.CreateSample(&sample), "MFCreateSample");
+        sample->AddBuffer(buffer.Get());
+        sample->SetSampleTime(start);
+        sample->SetSampleDuration(duration);
+        const HRESULT hr = writer_->WriteSample(video_stream_, sample.Get());
+        if (FAILED(hr)) {
+            throw HelperError(codec_label(settings_.codec) + " encode failed at frame " + std::to_string(frames_) +
+                              ", " + std::to_string(settings_.width) + "x" + std::to_string(settings_.height) +
+                              " (HRESULT " + hr_text(hr) + ")");
+        }
+        ++frames_;
+    }
+
+    void finish() {
+        if (frames_ == 0) throw HelperError("no frames were received");
+        for (auto& audio : audio_) audio->feed(writer_.Get(), -1);
+        const HRESULT hr = writer_->Finalize();
+        if (FAILED(hr)) throw HelperError("finishing " + path_ + " failed (HRESULT " + hr_text(hr) + ")");
+        writer_.Reset();
+        if (!settings_.hdr.empty()) verify_hdr(path_, settings_);
+    }
+
+private:
+    void identify() {
+        ComPtr<IMFSinkWriterEx> extended;
+        if (FAILED(writer_.As(&extended))) return;
+        for (DWORD index = 0;; ++index) {
+            GUID category = GUID{};
+            ComPtr<IMFTransform> transform;
+            if (FAILED(extended->GetTransformForStream(video_stream_, index, &category, &transform))) break;
+            if (category != MFT_CATEGORY_VIDEO_ENCODER) continue;
+            hardware_ = transform_is_hardware(transform.Get());
+            name_ = transform_name(transform.Get(), hardware_);
+            ComPtr<ICodecAPI> api;
+            VARIANT value;
+            VariantInit(&value);
+            if (SUCCEEDED(transform->QueryInterface(kCodecApiInterface,
+                                                    reinterpret_cast<void**>(api.ReleaseAndGetAddressOf()))) &&
+                SUCCEEDED(api->GetValue(&kRateControlMode, &value)) &&
+                value.vt == VT_UI4) {
+                rate_control_ = value.ulVal == kRateControlQuality ? "quality" : "bitrate";
+            }
+            VariantClear(&value);
+        }
+    }
+
+    VideoSettings settings_;
+    Layout layout_;
+    std::string path_;
+    ComPtr<IMFSinkWriter> writer_;
+    DWORD video_stream_ = 0;
+    std::vector<std::unique_ptr<AudioFeed>> audio_;
+    size_t expected_ = 0;
+    long long frames_ = 0;
+    bool hardware_ = false;
+    std::string name_ = "Media Foundation encoder";
+    std::string rate_control_ = "unknown";
+};
+
+std::unique_ptr<Encoder> open_encoder(const std::string& path, const VideoSettings& settings,
+                                      const std::vector<std::string>& wavs, UINT32 aac_bitrate,
+                                      const Gpu* gpu) {
+    if (gpu) {
+        try {
+            return std::make_unique<Encoder>(path, settings, wavs, aac_bitrate, gpu);
+        } catch (const HelperError& error) {
+            std::fprintf(stderr, "localsr-media: hardware encoding failed (%s); encoding in software\n", error.what());
+        }
+    }
+    return std::make_unique<Encoder>(path, settings, wavs, aac_bitrate, nullptr);
+}
+
+void validate_codec(const std::string& codec, const std::string& container) {
+    if (codec == "prores" || codec == "prores_hq") {
+        throw HelperError("Apple ProRes is not provided by Windows system codecs. Choose HEVC, H.264 or AV1.");
+    }
+    if (codec != "h264" && codec != "hevc") throw HelperError("encode needs --codec h264 or hevc");
+    if (!container.empty() && container != "mp4") {
+        throw HelperError("Windows system codecs write H.264 and HEVC into MP4. Choose MP4, or select an FFmpeg "
+                          "you installed for MKV or MOV.");
+    }
+}
+
+void command_encode(const Arguments& args) {
+    const std::string output = args.text("output");
+    if (output.empty()) throw HelperError("encode needs --output");
+    VideoSettings settings;
+    settings.codec = args.text("codec");
+    validate_codec(settings.codec, args.text("container"));
+    settings.hdr = args.text("hdr");
+    if (!settings.hdr.empty() && settings.hdr != "HLG" && settings.hdr != "PQ") throw HelperError("--hdr must be HLG or PQ");
+    if (!settings.hdr.empty() && settings.codec != "hevc") throw HelperError("HDR export needs HEVC");
+    settings.quality = args.number("quality", 0.7);
+    settings.bitrate = static_cast<UINT32>(std::clamp<long long>(args.integer("bitrate", 0), 0, 0xFFFFFFFFLL));
+    settings.no_reordering = args.flag("no-reordering");
+    settings.rotation = static_cast<int>(args.integer("rotation", 0));
+    const UINT32 aac_bitrate = static_cast<UINT32>(std::clamp<long long>(args.integer("aac-bitrate", 192000), 0, 1 << 30));
+    if (!settings.hdr.empty() && args.options.count("mastering-display"))
+        settings.mastering = hex_bytes(args.text("mastering-display"), 24, "mastering-display");
+    if (!settings.hdr.empty() && args.options.count("content-light"))
+        settings.light = hex_bytes(args.text("content-light"), 4, "content-light");
+
+    const Json header = Json::parse(read_line());
+    const Json* tag = header.find("stream");
+    if (tag == nullptr || tag->text() != kStreamTag) throw HelperError("unexpected stream header");
+    const Json* width = header.find("width");
+    const Json* height = header.find("height");
+    if (width == nullptr || height == nullptr || width->integer() <= 0 || height->integer() <= 0) {
+        throw HelperError("stream header needs width and height");
+    }
+    settings.width = static_cast<UINT32>(width->integer());
+    settings.height = static_cast<UINT32>(height->integer());
+    if (const Json* sar = header.find("sar")) {
+        if (sar->items().size() == 2 && sar->items()[0].integer() > 0 && sar->items()[1].integer() > 0) {
+            settings.sar_n = static_cast<UINT32>(sar->items()[0].integer());
+            settings.sar_d = static_cast<UINT32>(sar->items()[1].integer());
+        }
+    }
+    if (const Json* color = header.find("color")) {
+        if (const Json* item = color->find("primaries")) settings.color.primaries = item->text();
+        if (const Json* item = color->find("transfer")) settings.color.transfer = item->text();
+        if (const Json* item = color->find("matrix")) settings.color.matrix = item->text();
+    }
+    if (const Json* full = header.find("full_range")) settings.color.full_range = full->boolean();
+    settings.format = header.find("format") ? header.find("format")->text("nv12") : "nv12";
+    Layout::from(settings.format);
+    const Json* timescale_value = header.find("timescale");
+    const int64_t timescale = std::max<int64_t>(1, timescale_value ? timescale_value->integer(90000) : 90000);
+    settings.fps = header.find("fps") ? header.find("fps")->number(0.0) : 0.0;
+    if (!settings.hdr.empty() && settings.format != "p010le") throw HelperError("HDR export needs p010le frames");
+
+    Session session;
+    std::optional<Gpu> gpu = open_gpu(args);
+    const std::vector<std::string> wavs = args.values.count("audio") ? args.values.at("audio") : std::vector<std::string>();
+    auto encoder = open_encoder(output, settings, wavs, aac_bitrate, gpu ? &*gpu : nullptr);
+    std::vector<uint8_t> payload(encoder->expected());
+    std::optional<int64_t> origin;
+    const int64_t default_duration = rescale(1, static_cast<int64_t>(std::llround((settings.fps > 0 ? settings.fps : 30.0) * 1000.0)),
+                                             kTicksPerSecond * 1000);
+    while (auto record = FrameHeader::read()) {
+        if (record->length != encoder->expected()) {
+            throw HelperError("frame " + std::to_string(encoder->frames()) + " has " + std::to_string(record->length) +
+                              " bytes, expected " + std::to_string(encoder->expected()));
+        }
+        if (read_exactly(payload.data(), payload.size()) != payload.size()) {
+            throw HelperError("truncated frame " + std::to_string(encoder->frames()));
+        }
+        // The file starts at the first frame's timestamp, as AVAssetWriter's session does.
+        if (!origin) origin = record->pts;
+        const int64_t start = rescale(record->pts - *origin, timescale, kTicksPerSecond);
+        const int64_t duration = record->duration > 0 ? rescale(record->duration, timescale, kTicksPerSecond) : default_duration;
+        try {
+            encoder->write(start, duration, payload.data(), payload.size());
+        } catch (const HelperError&) {
+            if (!gpu || encoder->frames() != 0) throw;
+            encoder.reset();
+            gpu.reset();
+            encoder = open_encoder(output, settings, wavs, aac_bitrate, nullptr);
+            encoder->write(start, duration, payload.data(), payload.size());
+        }
+    }
+    encoder->finish();
+    Json result = Json::object();
+    result["frames"] = encoder->frames();
+    result["output"] = output;
+    result["codec"] = settings.codec;
+    result["hdr"] = settings.hdr;
+    result["encoder"] = encoder->name();
+    result["hardware"] = encoder->hardware();
+    result["rate_control"] = encoder->rate_control();
+    print_json(result);
+}
+
+// MARK: - Probes
+
+std::wstring temporary_file(const wchar_t* suffix) {
+    wchar_t directory[MAX_PATH + 1];
+    const DWORD length = GetTempPathW(MAX_PATH + 1, directory);
+    if (length == 0 || length > MAX_PATH) throw HelperError("no temporary folder");
+    wchar_t name[64];
+    std::swprintf(name, std::size(name), L"localsr-media-%lu-%llu%ls", GetCurrentProcessId(),
+                  static_cast<unsigned long long>(GetTickCount64()), suffix);
+    static unsigned counter = 0;
+    return std::wstring(directory) + std::to_wstring(++counter) + L"-" + name;
+}
+
+class TemporaryFile {
+public:
+    explicit TemporaryFile(const wchar_t* suffix) : path_(temporary_file(suffix)) {}
+    ~TemporaryFile() { DeleteFileW(path_.c_str()); }
+    TemporaryFile(const TemporaryFile&) = delete;
+    TemporaryFile& operator=(const TemporaryFile&) = delete;
+    std::string utf8() const { return narrow(path_.c_str()); }
+
+private:
+    std::wstring path_;
+};
+
+std::vector<uint8_t> test_frame(UINT32 width, UINT32 height, const Layout& layout, int index) {
+    std::vector<uint8_t> payload(layout.payload(width, height));
+    if (layout.bytes_per_sample == 1) {
+        for (UINT32 y = 0; y < height; ++y) {
+            for (UINT32 x = 0; x < width; ++x) {
+                payload[y * width + x] = static_cast<uint8_t>(32 + (x * 180) / std::max<UINT32>(1, width - 1) + index);
+            }
+        }
+        std::fill(payload.begin() + static_cast<std::ptrdiff_t>(width) * height, payload.end(), uint8_t{128});
+    } else {
+        auto* samples = reinterpret_cast<uint16_t*>(payload.data());
+        std::fill(samples, samples + payload.size() / 2, static_cast<uint16_t>(512 << 6));
+    }
+    return payload;
+}
+
+// Encode a few frames exactly as an export would; the encoder, or the reason it refused.
+struct EncodeTrial {
+    bool ok = false;
+    bool hardware = false;
+    std::string encoder;
+    std::string reason;
+};
+
+EncodeTrial try_encode(const VideoSettings& settings, const Gpu* gpu, const std::string& path, int frames) {
+    EncodeTrial trial;
+    try {
+        Encoder encoder(path, settings, {}, 0, gpu);
+        const Layout layout = Layout::from(settings.format);
+        const int64_t step = rescale(1, static_cast<int64_t>(std::llround((settings.fps > 0 ? settings.fps : 30.0) * 1000)),
+                                     kTicksPerSecond * 1000);
+        for (int i = 0; i < frames; ++i) {
+            const auto payload = test_frame(settings.width, settings.height, layout, i);
+            encoder.write(i * step, step, payload.data(), payload.size());
+        }
+        encoder.finish();
+        trial.ok = true;
+        trial.hardware = encoder.hardware();
+        trial.encoder = encoder.name();
+    } catch (const std::exception& error) {
+        trial.reason = error.what();
+    }
+    return trial;
+}
+
+bool probe_aac(UINT32 rate, UINT32 channels) {
+    if (transform_count(MFT_CATEGORY_AUDIO_ENCODER, MFMediaType_Audio, MFAudioFormat_AAC, false, false) == 0)
+        return false;
+    try {
+        TemporaryFile wav(L".wav");
+        {
+            WavWriter pcm(wav.utf8(), rate, channels);
+            std::vector<uint8_t> silence(static_cast<size_t>(rate / 5) * channels * 2, 0);
+            pcm.write(silence.data(), silence.size());
+            pcm.finish();
+        }
+        TemporaryFile mp4(L".m4a");
+        {
+            auto attrs = attributes(1);
+            attrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
+            ComPtr<IMFSinkWriter> writer;
+            check(mf.CreateSinkWriterFromURL(widen(mp4.utf8()).c_str(), nullptr, attrs.Get(), &writer),
+                  "creating the AAC test file");
+            AudioFeed audio(writer.Get(), wav.utf8(), 192000);
+            check(writer->BeginWriting(), "starting the AAC test");
+            audio.feed(writer.Get(), -1);
+            check(writer->Finalize(), "finishing the AAC test");
+        }
+        const AssetInfo info = inspect(mp4.utf8());
+        return info.readable && info.audio.size() == 1 && info.audio[0].decodable &&
+               info.audio[0].sample_rate == rate;
+    } catch (const HelperError&) {
+        return false;
+    }
+}
+
+void command_canencode(const Arguments& args) {
+    Session session;
+    Json result = Json::object();
+    result["prores"] = false;
+    const std::string codec = args.text("codec");
+    if (args.options.count("audio-rate")) {
+        // Media Foundation's AAC encoder: 44.1 or 48 kHz, mono, stereo or 5.1.
+        const long long rate = args.integer("audio-rate", 0);
+        const long long channels = args.integer("audio-channels", 2);
+        bool ok = (rate == 44100 || rate == 48000) && (channels == 1 || channels == 2 || channels == 6) &&
+                  probe_aac(static_cast<UINT32>(rate), static_cast<UINT32>(channels));
+        result["aac"] = ok;
+        print_json(result);
+        return;
+    }
+    std::optional<Gpu> gpu = open_gpu(args);
+    VideoSettings settings;
+    settings.width = static_cast<UINT32>(args.integer("width", 1920));
+    settings.height = static_cast<UINT32>(args.integer("height", 1080));
+    settings.fps = args.number("fps", 0.0);
+    const std::string names = args.text("color", "bt709,bt709,bt709");
+    std::vector<std::string> parts;
+    size_t begin = 0;
+    while (true) {
+        const size_t comma = names.find(',', begin);
+        parts.push_back(names.substr(begin, comma == std::string::npos ? std::string::npos : comma - begin));
+        if (comma == std::string::npos) break;
+        begin = comma + 1;
+    }
+    if (parts.size() == 3) {
+        settings.color.primaries = parts[0];
+        settings.color.transfer = parts[1];
+        settings.color.matrix = parts[2];
+    }
+    settings.hdr = args.text("hdr");
+    if (!settings.hdr.empty() || args.integer("bit-depth", 8) == 10) settings.format = "p010le";
+    if (settings.hdr == "PQ") {
+        settings.mastering = hex_bytes("21349baa199608fc8a4839083d1340420098968000000032", 24, "mastering-display");
+        settings.light = hex_bytes("03e80190", 4, "content-light");
+    }
+    std::vector<std::string> codecs;
+    if (codec == "h264" || codec == "hevc") {
+        codecs.push_back(codec);
+    } else if (codec.empty()) {
+        codecs = {"h264", "hevc"};
+    }
+    for (const auto& name : codecs) {
+        settings.codec = name;
+        bool ok = false;
+        if (settings.main10() && name != "hevc") {
+            ok = false;
+        } else {
+            TemporaryFile file(L".mp4");
+            EncodeTrial trial = try_encode(settings, gpu ? &*gpu : nullptr, file.utf8(), 4);
+            if (!trial.ok && gpu) trial = try_encode(settings, nullptr, file.utf8(), 4);
+            ok = trial.ok;
+            result[name + "_hardware"] = trial.hardware;
+            if (trial.ok) {
+                result[name + "_encoder"] = trial.encoder;
+            } else {
+                result[name + "_reason"] = trial.reason;
+            }
+        }
+        result[name] = ok;
+    }
+    if (!settings.hdr.empty()) result["hdr"] = result.find("hevc") ? result["hevc"].boolean() : false;
+    result["adapter"] = gpu ? gpu->adapter.json() : Json();
+    print_json(result);
+}
+
+Json registered(const GUID& category, const GUID& major, std::initializer_list<std::pair<const char*, GUID>> formats,
+                bool input) {
+    Json result = Json::object();
+    for (const auto& format : formats) {
+        result[format.first] = transform_count(category, major, format.second, input, false) > 0;
+    }
+    return result;
+}
+
+// Encode a short H.264 clip and decode it again: the helper counts only if both work.
+void command_selftest(const Arguments& args) {
+    const auto started = std::chrono::steady_clock::now();
+    Json result = Json::object();
+    try {
+        Session session;
+        std::optional<Gpu> gpu = open_gpu(args);
+        result["adapter"] = gpu ? gpu->adapter.json() : Json();
+        result["decoders"] = registered(MFT_CATEGORY_VIDEO_DECODER, MFMediaType_Video,
+                                        {{"h264", MFVideoFormat_H264}, {"hevc", MFVideoFormat_HEVC}}, true);
+        result["decoders"]["aac"] =
+            transform_count(MFT_CATEGORY_AUDIO_DECODER, MFMediaType_Audio, MFAudioFormat_AAC, true, false) > 0;
+        result["encoders"] = registered(MFT_CATEGORY_VIDEO_ENCODER, MFMediaType_Video,
+                                        {{"h264", MFVideoFormat_H264}, {"hevc", MFVideoFormat_HEVC}}, false);
+        result["encoders"]["aac"] =
+            transform_count(MFT_CATEGORY_AUDIO_ENCODER, MFMediaType_Audio, MFAudioFormat_AAC, false, false) > 0;
+
+        VideoSettings settings;
+        settings.width = 256;
+        settings.height = 144;
+        settings.fps = 30.0;
+        settings.color = ColorTags{"bt709", "bt709", "bt709", false};
+        settings.no_reordering = true;
+        constexpr int kFrames = 8;
+        TemporaryFile file(L".mp4");
+        EncodeTrial trial = try_encode(settings, gpu ? &*gpu : nullptr, file.utf8(), kFrames);
+        if (!trial.ok && gpu) trial = try_encode(settings, nullptr, file.utf8(), kFrames);
+        if (!trial.ok) throw HelperError("H.264 encoding failed: " + trial.reason);
+        Json encode = Json::object();
+        encode["codec"] = "h264";
+        encode["encoder"] = trial.encoder;
+        encode["hardware"] = trial.hardware;
+        result["encode"] = encode;
+
+        const AssetInfo info = inspect(file.utf8());
+        if (!info.video || !info.video->decodable) throw HelperError("the H.264 test clip cannot be decoded");
+        if (info.video->width != settings.width || info.video->height != settings.height) {
+            throw HelperError("the H.264 test clip came back at " + std::to_string(info.video->width) + "x" +
+                              std::to_string(info.video->height));
+        }
+        const Layout layout = Layout::from("nv12");
+        const auto reference = test_frame(settings.width, settings.height, layout, 0);
+        int frames = 0;
+        bool hardware = false;
+        double mean_error = 0.0;
+        auto decode_with = [&](const Gpu* device) {
+            VideoDecoder decoder(file.utf8(), *info.video, layout, device);
+            hardware = decoder.hardware();
+            DecodedFrame frame;
+            frames = 0;
+            while (decoder.next(frame)) {
+                if (frames == 0) {
+                    const auto& payload = decoder.payload();
+                    double total = 0.0;
+                    const size_t luma = static_cast<size_t>(settings.width) * settings.height;
+                    for (size_t i = 0; i < luma; ++i) total += std::abs(int(payload[i]) - int(reference[i]));
+                    mean_error = total / static_cast<double>(luma);
+                }
+                ++frames;
+            }
+        };
+        bool decoded = false;
+        if (gpu) {
+            try {
+                decode_with(&*gpu);
+                decoded = frames == kFrames;
+            } catch (const HelperError&) {
+                decoded = false;
+            }
+        }
+        if (!decoded) decode_with(nullptr);
+        if (frames != kFrames) {
+            throw HelperError("decoding the H.264 test clip gave " + std::to_string(frames) + " of " +
+                              std::to_string(kFrames) + " frames");
+        }
+        if (mean_error > 6.0) throw HelperError("the decoded H.264 test clip differs from what was encoded");
+        Json decode = Json::object();
+        decode["frames"] = frames;
+        decode["hardware"] = hardware;
+        decode["mean_error"] = mean_error;
+        result["decode"] = decode;
+        result["ok"] = true;
+    } catch (const std::exception& error) {
+        result["ok"] = false;
+        result["reason"] = std::string(error.what());
+    }
+    result["seconds"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    print_json(result);
+    if (!result["ok"].boolean()) throw HelperError(result["reason"].text());
+}
+
+void command_version() {
+    Json result = Json::object();
+    result["helper"] = "localsr-media";
+    result["version"] = kHelperVersion;
+    result["platform"] = "Windows";
+    result["stream"] = kStreamTag;
+    print_json(result);
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
+    // No error dialogs from a helper that runs without a window.
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     try {
-        if (argc < 2) throw HelperError("usage: localsr-media version|probe|canencode|decode|encode ...");
-        std::string cmd = argv[1];
-        Arguments parsed = Arguments::parse(argc, argv, 2);
-        if (cmd == "version") {
-            cmd_version();
-        } else if (cmd == "canencode") {
-            cmd_canencode();
-        } else if (cmd == "probe") {
-            cmd_probe(parsed);
-        } else if (cmd == "decode") {
-            cmd_decode(parsed);
-        } else if (cmd == "encode") {
-            cmd_encode(parsed);
+        if (argc < 2) throw HelperError("usage: localsr-media version|selftest|probe|decode|canencode|encode ...");
+        const std::string command = narrow(argv[1]);
+        const Arguments args(argc, argv, 2);
+        if (command == "version") {
+            command_version();
+        } else if (command == "selftest") {
+            command_selftest(args);
+        } else if (command == "probe") {
+            command_probe(args);
+        } else if (command == "decode") {
+            command_decode(args);
+        } else if (command == "encode") {
+            command_encode(args);
+        } else if (command == "canencode") {
+            command_canencode(args);
         } else {
-            throw HelperError("unknown command " + cmd);
+            throw HelperError("unknown command " + command);
         }
-        return 0;
-    } catch (const std::exception& exc) {
-        std::fprintf(stderr, "localsr-media: %s\n", exc.what());
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "localsr-media: %s\n", error.what());
+        std::fflush(stderr);
         return 1;
     }
+    std::fflush(stdout);
+    return 0;
 }

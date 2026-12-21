@@ -24,6 +24,11 @@ describe('backend text in German', () => {
     ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6.400 × 4.800 (31 MP) wird geschrieben.'],
     ['The LZW TIFF was read at 8 bits.', 'Die LZW-TIFF-Datei wurde mit 8 Bit eingelesen.'],
     [
+      'Windows has no usable HEVC encoder. Install the HEVC Video Extensions from the Microsoft Store, or choose H.264 or AV1.',
+      'Windows hat keinen verfügbaren HEVC-Encoder. Installiere die HEVC-Videoerweiterungen aus dem Microsoft Store oder wähle H.264 oder AV1.',
+    ],
+
+    [
       'Tile size reduced from 512 to 256 after running out of memory.',
       'Kachelgröße wegen Speichermangels von 512 auf 256 verkleinert.',
     ],

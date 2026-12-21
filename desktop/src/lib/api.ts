@@ -351,6 +351,8 @@ export type PreferenceName =
   | 'preview_patch'
   | 'preview_patch_shown'
   | 'suggestions'
+  | 'hardware_video_encode'
+  | 'hardware_video_decode'
   | 'auto_detect_content'
   | 'hardware_aware_presets'
   | 'video_compare_webgl'

@@ -83,6 +83,22 @@ class MediaBridge:
                     **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
                 )
                 if (
+                    getattr(self.system, "label", None) == "Windows"
+                    or (getattr(self.system, "version", 1) >= 3 and video_codec in {"h264", "hevc"})
+                ) and size is not None:
+                    if not self.system.can_encode(
+                        video_codec,
+                        *size,
+                        fps=fps,
+                        color=color,
+                        hdr=hdr,
+                        video_bit_depth=video_bit_depth,
+                    ):
+                        raise SystemCodecsError(
+                            f"{self.system.label} cannot encode {video_codec.upper()} at {size[0]}x{size[1]}. "
+                            "Choose AV1 or select an FFmpeg you installed."
+                        )
+                elif (
                     size is not None
                     and video_codec in SYSTEM_OUTPUT_CODECS
                     and not self.system.can_encode(video_codec, *size, fps=fps, color=color)
@@ -96,7 +112,12 @@ class MediaBridge:
                 reasons.append(str(error))
         # The user's FFmpeg also writes the high-bit-depth MOV delivery formats.
         if self.user is not None and (
-            video_codec == "prores_hq"
+            (
+                self.system is not None
+                and getattr(self.system, "label", None) == "Windows"
+                and video_codec in {"h264", "hevc"}
+            )
+            or video_codec == "prores_hq"
             or (container == "mov" and video_codec == "hevc" and (hdr or video_bit_depth == 10))
             or (container != "mov" and video_codec not in SYSTEM_OUTPUT_CODECS)
         ):
@@ -200,13 +221,13 @@ def media_capabilities() -> dict:
         "system_codecs": (
             {
                 "label": system.label,
-                "decode": ["h264", "hevc", "aac"],
+                "decode": list(system.decoders),
                 "encode": [
                     codec
                     for codec in ("h264", "hevc", "prores", "prores_hq", "aac")
                     if system.can_encode(codec)
                 ],
-                "containers": ["mp4", "mov"],
+                "containers": ["mp4"] if system.label == "Windows" else ["mp4", "mov"],
             }
             if system is not None
             else None
@@ -223,6 +244,11 @@ def media_capabilities() -> dict:
 def undecodable_message(bridge: MediaBridge | None) -> str:
     """Why a video cannot be opened, naming the codecs that were tried."""
     if bridge is not None and bridge.system is not None:
+        if bridge.system.label == "Windows":
+            return (
+                "Windows could not decode this video. For HEVC videos, install the HEVC Video "
+                "Extensions from the Microsoft Store, or select an FFmpeg you installed."
+            )
         return (
             f"This video uses a format that neither LocalSR nor {bridge.system.label} can decode "
             "(for example WMV, DivX, FLV or H.263). " + EXTERNAL_FFMPEG_HINT
@@ -255,7 +281,7 @@ def _validate_system_audio(provider: SystemCodecs, audio_source: str | Path) -> 
     for rate, channels in tracks:
         if not provider.can_encode_audio(rate, channels):
             raise ValueError(
-                f"This Mac cannot encode the video's {rate} Hz audio as AAC. "
+                f"{'Windows' if provider.label == 'Windows' else 'This Mac'} cannot encode the video's {rate} Hz audio as AAC. "
                 "Choose AV1 under Advanced > Video format."
             )
 

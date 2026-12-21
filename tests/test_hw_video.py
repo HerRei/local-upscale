@@ -300,8 +300,15 @@ def test_ffmpeg_hw_build_flags_stay_lgpl_and_royalty_free():
         if system == "Windows":
             assert "--enable-d3d11va" in hw_args
 
-    # macOS bundled FFmpeg stays software-only (Apple VideoToolbox lives in localsr-media).
-    assert media.hw_codec_configure_args("Darwin", "arm64") == []
+    # Only royalty-free decode accelerators may be built into FFmpeg on Mac.
+    mac = media.hw_codec_configure_args("Darwin", "arm64")
+    assert "--enable-videotoolbox" in mac
+    assert "--enable-hwaccel=av1_videotoolbox,vp9_videotoolbox,mpeg2_videotoolbox" in mac
+    assert not any(codec in " ".join(mac) for codec in ("h264", "hevc", "prores", "aac"))
+    args = media.ffmpeg_configure_args(
+        "/opt/prefix", base_selected, "Darwin", extra=mac, arch="arm64"
+    )
+    assert "--disable-videotoolbox" not in args
 
     # External header licenses are all verified MIT.
     for key in ("nv-codec-headers", "amf", "libvpl"):
@@ -314,6 +321,9 @@ def test_windows_system_codecs_support_and_skeleton_files(monkeypatch):
 
     win_helper = system_codecs.SystemCodecs(
         "C:/Program Files/LocalSR/localsr-media.exe", 2, label="Windows"
+    )
+    monkeypatch.setattr(
+        system_codecs.SystemCodecs, "_run", lambda *a, **kw: {"h264": True, "hevc": True}
     )
     assert win_helper.name == "Windows system codecs"
     assert win_helper.encoder_for("h264", container="mp4") == "h264_mf"
@@ -394,3 +404,94 @@ def test_resolve_av1_encode_spec_10bit_selects_p010le(monkeypatch):
     assert seen_fmts == ["p010le"]
     assert "qp" not in spec.options
     assert spec.options["rc_mode"] in {"ICQ", "CQP"}
+
+
+def test_av1_probe_checks_output_dimensions_and_keeps_selected_device(monkeypatch):
+    from localsr.core import hw_video
+
+    hw_video.clear_hw_probe_cache()
+    monkeypatch.setenv(hw_video.HW_AV1_ENCODE_ENV, "vaapi")
+    monkeypatch.setattr(
+        hw_video,
+        "discover_linux_vaapi_devices",
+        lambda: (hw_video.LinuxDrmDevice("/dev/dri/renderD129", "amd", "0x1002"),),
+    )
+    monkeypatch.setattr(hw_video, "encoder_available", lambda name: True)
+    probes = []
+
+    def probe(candidate, **kwargs):
+        probes.append((candidate.device, kwargs["width"], kwargs["height"]))
+        return kwargs["width"] <= 3840
+
+    monkeypatch.setattr(hw_video, "_probe_encoder_frames", probe)
+    kwargs = {"compute_device": "rocm:0", "platform_name": "linux"}
+    spec = hw_video.resolve_av1_encode_spec(width=3840, height=2160, **kwargs)
+    assert spec.encoder == "av1_vaapi" and spec.device == "/dev/dri/renderD129"
+    assert (
+        hw_video.resolve_av1_encode_spec(width=7680, height=4320, **kwargs).encoder == "libsvtav1"
+    )
+    assert probes == [("/dev/dri/renderD129", 3840, 2160), ("/dev/dri/renderD129", 7680, 4320)]
+
+
+def test_dav1d_name_is_recognized_as_av1_for_hardware_decode(monkeypatch):
+    from localsr.core import hw_video
+
+    monkeypatch.setenv(hw_video.HW_DECODE_ENV, "auto")
+    assert hw_video.selected_hw_decode_backend("libdav1d", platform_name="linux") == "vaapi"
+
+
+def test_hardware_decode_failure_reopens_cpu_and_preserves_frames(tmp_path, monkeypatch):
+    from localsr.core import video_io
+
+    source = tmp_path / "source.mkv"
+    frames = [np.full((48, 64, 3), 20 + index * 30, np.uint8) for index in range(5)]
+    video_io.encode_video(
+        iter(frames),
+        str(source),
+        video_codec="ffv1",
+        container_format="mkv",
+        width=64,
+        height=48,
+        fps=24,
+    )
+    expected = list(video_io.decode_timed_frames(str(source)))
+    # An unavailable device must be exercised at the real source-open/decode entry point.
+    import av
+
+    monkeypatch.setattr(
+        video_io,
+        "make_decode_hwaccel",
+        lambda name: av.codec.hwaccel.HWAccel("cuda", device="99999"),
+    )
+    actual = list(video_io.decode_timed_frames(str(source)))
+    assert [frame.timestamp for frame in actual] == [frame.timestamp for frame in expected]
+    assert len(actual) == len(expected)
+    for got, want in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(got.rgb, want.rgb)
+
+
+def test_hw_av1_encoder_initialization_failure_uses_svt(tmp_path, monkeypatch):
+    from localsr.core import video_io
+    from localsr.core.media_codecs import VideoEncodeSpec
+
+    monkeypatch.setattr(
+        video_io, "resolve_av1_encode_spec", lambda **kw: VideoEncodeSpec("av1", "av1_qsv", "nv12")
+    )
+    monkeypatch.setattr(video_io, "require_bundled_encoder", lambda spec: None)
+
+    def bad_device(*args, **kw):
+        if args[0] == "av1_qsv":
+            raise RuntimeError("device disappeared")
+
+    monkeypatch.setattr(video_io, "make_encode_hwaccel", bad_device)
+    path = tmp_path / "fallback.mp4"
+    frames = [np.full((64, 64, 3), 50 + index * 10, np.uint8) for index in range(5)]
+    video_io.encode_video(
+        iter(frames),
+        str(path),
+        video_codec="av1",
+        width=64,
+        height=64,
+        fps=30,
+    )
+    assert len(list(video_io.decode_timed_frames(str(path)))) == len(frames)

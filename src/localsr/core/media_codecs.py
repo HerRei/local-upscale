@@ -71,6 +71,7 @@ class VideoEncodeSpec:
     encoder: str
     pixel_format: str
     options: dict[str, str] = field(default_factory=dict)
+    device: str | None = None
 
 
 _MAX_SVT_FILM_GRAIN_LEVEL = 50
