@@ -605,6 +605,10 @@ def _plan_discrete_for_limit(
         vae,
     )
     required = estimate_edit_memory(model, False, limit, text_encoder=te_place, vae=vae_place)
+    if diffusion_bytes + activations > budget:
+        # --offload-to-cpu stages the transformer through host memory, even
+        # when the card meets the nominal catalog minimum.
+        required = max(required, int((diffusion_bytes + vae_bytes + activations) * 1.1))
     _require_host_memory(model, memory, reserve, required)
     return EditPlan(required, reserve, budget, limit, process_limit, te_place, vae_place, offload)
 

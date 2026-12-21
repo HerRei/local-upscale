@@ -895,7 +895,7 @@ export function editSystemMemoryNeededForSize(
     overMinimum ?? device.total_memory + EDIT_GIB / 4 < model.min_vram_gb * EDIT_GIB;
 
   let required = 0;
-  if (isOverMin) {
+  if (isOverMin || diffusion + addonSize + working > editDiscreteGpuBudget(device, expert)) {
     // When the transformer exceeds the GPU's minimum, --offload-to-cpu places the text
     // encoder and VAE on the CPU and stages the transformer in host RAM.
     required = Math.floor(Math.max(encoders, diffusion + addonSize + vae + working) * 1.1);

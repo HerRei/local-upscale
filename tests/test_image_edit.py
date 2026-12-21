@@ -2396,7 +2396,7 @@ def test_4gb_and_6gb_cards_admit_small_models_with_cpu_encoders_and_offload():
     assert plan_q4.max_dimension == 512
 
 
-def test_8gb_12gb_16gb_plans_stay_unchanged():
+def test_8gb_12gb_16gb_plans_account_for_streamed_weights():
     qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
     qwen_q3 = model("Q3_K_S", "qwen-image-edit-2511")
     qwen_q4 = model("Q4_K_M", "qwen-image-edit-2511")
@@ -2405,7 +2405,7 @@ def test_8gb_12gb_16gb_plans_stay_unchanged():
 
     gpu_8 = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
     assert plan_edit(qwen_q2, gpu_8, 1024) == EditPlan(
-        required_ram=int((3_015_939_072 + 853_119_712) * 1.1),
+        required_ram=int((7_468_022_368 + 253_806_246 + GIB) * 1.1),
         reserve_ram=int(64 * GIB * 0.10),
         gpu_budget=7 * GIB,
         max_dimension=512,
@@ -3322,7 +3322,7 @@ def test_edit_cpu_memory_and_only_cpu_model_can_run(monkeypatch):
 def test_edit_uses_exact_free_host_bytes_for_pc_reserve():
     selected = model("Q4_0", "flux2-klein-4b")
     mem = EditMemory(8 * GIB, int(5.6 * GIB), gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
-    with pytest.raises(MemoryError, match="Edit needs about 6.6 GB of free RAM"):
+    with pytest.raises(MemoryError, match="Edit needs about 8.0 GB of free RAM"):
         plan_edit(selected, mem)
     boundary = EditMemory(8 * GIB, 8 * GIB, gpu_total=mem.gpu_total, gpu_free=mem.gpu_free)
     plan = plan_edit(selected, boundary)
