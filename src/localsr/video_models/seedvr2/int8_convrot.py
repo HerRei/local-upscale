@@ -21,7 +21,6 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from safetensors import safe_open
 from torch import nn
 
 QUANT_SUFFIX = ".comfy_quant"
@@ -191,6 +190,8 @@ class Int8ConvRotLinear(nn.Module):
 
 def fp32_checkpoint_bytes(checkpoint: Path) -> int:
     """Account for dense FP16 tensors that widen alongside packed INT8 codes."""
+    from safetensors import safe_open
+
     size = checkpoint.stat().st_size
     with safe_open(str(checkpoint), framework="pt", device="cpu") as header:
         for key in header.keys():
