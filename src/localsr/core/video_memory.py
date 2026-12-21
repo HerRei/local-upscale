@@ -131,11 +131,15 @@ def preview_video_bundle(
 
     req_gpu = int(model.min_vram_gb * GIB) if is_cuda else 0
     req_host = int(model.min_unified_memory_gb * GIB) if is_mps else 0
-    if model.engine_kind == "seedvr2" and is_cuda and target_resolution >= 1080:
+    if model.engine_kind == "seedvr2" and is_cuda:
+        # Keep the measured 1080p host floors even at smaller sizes: model weights
+        # account for most of that footprint. Reserve above the measured GPU peaks.
         if is_seedvr2_7b(model.model_id):
             req_host = _SEEDVR2_7B_HOST_1080P_BYTES
-        elif low_memory and "q4" in model.model_id.lower():
+        elif "q4" in model.model_id.lower():
             req_host = _SEEDVR2_3B_Q4_HOST_1080P_BYTES
+        else:
+            req_host = 10 * GIB
 
     def blocked(code: str, reason: str) -> VideoPlanPreview:
         return VideoPlanPreview(
@@ -196,12 +200,23 @@ def preview_video_bundle(
                 f"{model.name} needs {model.min_vram_gb} GB of GPU memory. "
                 f"This card has {installed_gpu_gb} GB.",
             )
+        if model.engine_kind == "seedvr2":
+            # A 1080p low-memory run peaked at 5.56/5.76 GiB allocated;
+            # leave room for the allocator and use the higher catalog floors
+            # for unquantized models.
+            live_floor = int(max(6.5, model.min_vram_gb * 0.75) * GIB)
+            if free_gpu_bytes > 0 and free_gpu_bytes < live_floor:
+                return blocked(
+                    "gpu_shortage",
+                    f"{model.name} needs {live_floor / GIB:.1f} GB of free GPU memory. "
+                    "Close GPU apps or use Per frame.",
+                )
         if req_host > 0 and free_ram_bytes > 0 and free_ram_bytes < req_host:
             needed_gb = req_host / GIB
             free_gb = free_ram_bytes / GIB
             return blocked(
                 "host_shortage",
-                f"{model.name} needs {needed_gb:.1f} GB of free RAM. {free_gb:.1f} GB is free now.",
+                f"{model.name} needs {needed_gb:.1f} GB of free RAM. {free_gb:.1f} GB is free now. Use Per frame.",
             )
 
     if model.engine_kind == "seedvr2":

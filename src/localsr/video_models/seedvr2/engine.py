@@ -21,7 +21,13 @@ import torch
 from PIL import Image
 
 from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
-from localsr.core.video_memory import GIB, read_memory, seed_memory_plan, seed_mps_peak_estimate
+from localsr.core.video_memory import (
+    GIB,
+    preview_video_bundle,
+    read_memory,
+    seed_memory_plan,
+    seed_mps_peak_estimate,
+)
 
 # The vendored optimisation module prints a status report to stdout when it is
 # first imported, unless this flag is set. The worker's stdout carries protocol
@@ -192,6 +198,33 @@ class SeedVR2Engine:
         checkpoint = self.bundle_dir / self.dit_model
         frame_size = output_size or (1280, 720)
         memory = read_memory(self.device) if self.device != "cpu" else {}
+        if output_size is not None:
+            import psutil
+
+            catalog_model = VIDEO_CATALOG_BY_ID.get(model_id) or next(
+                (
+                    model
+                    for model in VIDEO_CATALOG_BY_ID.values()
+                    if model.engine_kind == "seedvr2"
+                    and any(file.filename == self.dit_model for file in model.files)
+                ),
+                None,
+            )
+            if catalog_model is not None:
+                preview = preview_video_bundle(
+                    catalog_model,
+                    device_id=self.device,
+                    video_engines=("seedvr2",),
+                    total_gpu_bytes=memory.get("device_total_memory", 0),
+                    free_gpu_bytes=memory.get("device_free_memory", 0),
+                    total_ram_bytes=psutil.virtual_memory().total,
+                    free_ram_bytes=memory.get("system_ram_available", 0),
+                    low_memory=low_memory,
+                    target_resolution=min(frame_size),
+                )
+                if not preview.admitted:
+                    raise RuntimeError(f"{preview.reason} Choose a smaller model or Per frame.")
+
         if self.device == "mps" and output_size is not None:
             # Leave unified memory for the OS and account for the checkpoint
             # chosen by the job, including dense expansion of fp8 weights.

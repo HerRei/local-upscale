@@ -175,3 +175,20 @@ def test_video_plan_preview_missing_bytes_excludes_installed_shared_vae():
     )
     assert fresh.missing_bytes == sum(f.size_bytes for f in q4.files)
     assert partial.missing_bytes == fresh.missing_bytes - vae.size_bytes
+
+
+def test_seedvr2_preview_rejects_busy_gpu_and_host_even_below_1080p():
+    q4 = next(m for m in AVAILABLE_VIDEOS if m.model_id == "seedvr2_3b_q4")
+    for free_gpu, free_ram in [(2, 16), (7, 5)]:
+        result = preview_video_bundle(
+            q4,
+            device_id="cuda:0",
+            video_engines=FULL_ENGINES,
+            total_gpu_bytes=8 * GIB,
+            free_gpu_bytes=free_gpu * GIB,
+            total_ram_bytes=16 * GIB,
+            free_ram_bytes=free_ram * GIB,
+            target_resolution=720,
+        )
+        assert not result.admitted
+        assert not result.preset_eligible

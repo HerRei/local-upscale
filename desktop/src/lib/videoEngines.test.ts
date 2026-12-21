@@ -361,3 +361,15 @@ describe('per-model availability and library helpers', () => {
     expect(mod.hidesVideoSteps(false, flashModel)).toBe(false);
   });
 });
+
+it('keeps SeedVR2 out of presets when live GPU memory or host RAM cannot fit it', () => {
+  const tight = {
+    devices: [{ ...device('cuda:0', 8), free_memory: 2 * GIB }],
+    system_ram_total: 16 * GIB,
+    system_ram_available: 12 * GIB,
+  };
+  expect(videoModelUnavailable(seedQ4, seedOnly, tight, 'cuda:0')?.reason).toContain('Per frame');
+  tight.devices[0].free_memory = 7 * GIB;
+  tight.system_ram_available = 5 * GIB;
+  expect(videoModelUnavailable(seedQ4, seedOnly, tight, 'cuda:0')?.reason).toContain('Per frame');
+});

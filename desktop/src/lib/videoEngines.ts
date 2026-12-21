@@ -1,6 +1,7 @@
 import { available, isComingSoon } from './comingSoon';
 import { formatNumber, translate, type Translator } from './i18n';
 import { modelDescription, modelSummary } from './modelCopy';
+import { formatRefusal } from './refusals';
 import type {
   CapabilityInfo,
   CatalogManifest,
@@ -16,7 +17,8 @@ type VideoModel = Pick<
   'model_id' | 'engine_kind' | 'min_unified_memory_gb' | 'min_vram_gb' | 'unsupported_backends'
 >;
 type Engine = Pick<EngineInfo, 'video_engines'> | null | undefined;
-type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'>;
+type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
+  Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
 
 /** Why a video model cannot run here. */
 export interface VideoUnavailable {
@@ -299,7 +301,51 @@ export function videoModelUnavailable(
   const listed = engine?.video_engines.includes(model.engine_kind) === true;
   if (model.engine_kind === 'seedvr2') {
     if (!listed) return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('SeedVR2', tr), defaultTag);
-    return memoryRequirementIssue('SeedVR2', model, capabilities, deviceId, tr);
+    const issue = memoryRequirementIssue('SeedVR2', model, capabilities, deviceId, tr);
+    if (issue) return issue;
+    if (/^cuda(?::\d+)?$/.test(deviceId)) {
+      // Same measured floors as preview_video_bundle in core/video_memory.py.
+      const freeGpu =
+        capabilities.devices.find((device) => device.id === deviceId)?.free_memory ?? 0;
+      const neededGpu = Math.max(6.5, model.min_vram_gb * 0.75) * GIB;
+      const freeRam = capabilities.system_ram_available ?? 0;
+      const neededRam =
+        (model.model_id.includes('7b') ? 11.3 : model.model_id.includes('q4') ? 7.1 : 10) * GIB;
+      const alternative = tr('modelLibrary.alternative.perFrame');
+      if (freeGpu > 0 && freeGpu < neededGpu) {
+        return unavailable(
+          formatRefusal(
+            {
+              kind: 'busy_gpu',
+              model: 'SeedVR2',
+              neededBytes: neededGpu,
+              freeBytes: freeGpu,
+              alternative,
+            },
+            tr,
+          ).message,
+          defaultTag,
+          true,
+        );
+      }
+      if (freeRam > 0 && freeRam < neededRam) {
+        return unavailable(
+          formatRefusal(
+            {
+              kind: 'host_shortage',
+              model: 'SeedVR2',
+              neededBytes: neededRam,
+              freeBytes: freeRam,
+              alternative,
+            },
+            tr,
+          ).message,
+          defaultTag,
+          true,
+        );
+      }
+    }
+    return undefined;
   }
   if (model.engine_kind === 'flashvsr') {
     if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('FlashVSR', tr), defaultTag);
