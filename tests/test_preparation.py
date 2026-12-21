@@ -112,6 +112,18 @@ ALLOWED_WAITS = {
     ("core/batch_scheduler.py", "thread.join()"): "workers end after the stop flag is set",
     ("core/child_processes.py", "process.wait()"): "the process was just killed",
     ("core/external_ffmpeg.py", "code = process.wait()"): "an encode, not a preparation",
+    (
+        "core/external_ffmpeg.py",
+        "writer.join()  # cancellation watcher will unblock a blocked stdin write",
+    ): "an encode drain; cancellation stops the child process and unblocks stdin",
+    (
+        "core/external_ffmpeg.py",
+        "writer.join()",
+    ): "the stop flag is set and the child process was just stopped",
+    (
+        "core/external_ffmpeg.py",
+        "watcher.join()",
+    ): "the watcher ends within 0.1 s of the stop flag",
     ("core/gpu_guard.py", "process.wait()"): "the preflight child was just killed",
     ("core/onnx_runtime.py", "watcher.join()"): "the watcher ends within 0.1 s of the event",
     ("core/system_codecs.py", "process.wait()"): "the process was just killed",
