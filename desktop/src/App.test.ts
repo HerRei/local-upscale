@@ -8909,6 +8909,64 @@ describe('Comparing saved results', () => {
     });
   });
 
+  it('ignores a stale requestImageComparison settlement after switching Original and back', async () => {
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('first')];
+    api.listMediaResults.mockResolvedValue(historyOf('photo', [row('first')]));
+    api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('first')])]);
+    const resolvers: (() => void)[] = [];
+    const rejectors: ((err: unknown) => void)[] = [];
+    api.requestImageComparison.mockImplementation(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          resolvers.push(() => resolve());
+          rejectors.push(reject);
+        }),
+    );
+
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect(api.requestImageComparison).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('button', { name: /^Show Original\b.*photo\.png$/ }));
+    await user.click(screen.getByRole('button', { name: /^Show first\b.*photo\.png$/ }));
+    await waitFor(() => expect(api.requestImageComparison).toHaveBeenCalledTimes(2));
+
+    const refreshesBefore = api.refreshSnapshot.mock.calls.length;
+    // The superseded first request resolves while the second is still in flight.
+    resolvers[0]();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.refreshSnapshot.mock.calls.length).toBe(refreshesBefore);
+
+    // Switch Original -> first once more, then fail the superseded second request.
+    await user.click(screen.getByRole('button', { name: /^Show Original\b.*photo\.png$/ }));
+    await user.click(screen.getByRole('button', { name: /^Show first\b.*photo\.png$/ }));
+    await waitFor(() => expect(api.requestImageComparison).toHaveBeenCalledTimes(3));
+    rejectors[1](new Error('stale failure'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.querySelector('.comparison-error')).toBeNull();
+
+    // Resolving the active third request refreshes cleanly.
+    snapshot.runtime.comparison_pair = {
+      media_id: 'photo',
+      generation: 1,
+      showing: {
+        target_id: 'first',
+        preview_data_url: 'data:image/jpeg;base64,first',
+        width: 2560,
+        height: 1920,
+        preview_width: 2048,
+        preview_height: 1536,
+      },
+      against: { target_id: 'original', preview_data_url: '', width: 640, height: 480 },
+    };
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    resolvers[2]();
+    await waitFor(() =>
+      expect(api.refreshSnapshot.mock.calls.length).toBeGreaterThan(refreshesBefore),
+    );
+  });
+
   describe('an Edit result of a 4896 × 3264 photo', () => {
     const camera = { ...image('photo', true), width: 4896, height: 3264 };
     const open = async (size: { width: number; height: number }) => {

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { openApp, showPane } from './app';
+import { releasePair } from './fake-host';
 import { withOutputs } from './fixtures';
 
 const shots = process.env.SHOTS_DIR;
@@ -8,7 +9,7 @@ test.describe('showing a result from the Outputs list', () => {
   test('keeps the picture with a loading note while the host prepares the pair, then splits', async ({
     page,
   }, info) => {
-    await openApp(page, { ...withOutputs, worker: 'ready', pairs: true, pairDelayMs: 1000 });
+    await openApp(page, { ...withOutputs, worker: 'ready', pairs: true, holdPair: true });
     await showPane(page, 'media');
     await page
       .getByRole('tablist', { name: 'Media' })
@@ -29,6 +30,7 @@ test.describe('showing a result from the Outputs list', () => {
     }
     await expect(page.locator('.side-placeholder')).toHaveCount(0);
     if (shots) await page.screenshot({ path: `${shots}/loading-${info.project.name}.png` });
+    await releasePair(page);
     await expect(views).toBeVisible({ timeout: 5000 });
     await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
     await expect(views.getByRole('radio', { name: 'Split' })).toBeEnabled({ timeout: 5000 });
