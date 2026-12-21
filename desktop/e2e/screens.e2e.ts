@@ -1063,11 +1063,12 @@ test.describe('screens @visual', () => {
     const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 sizes/ });
     await familyRow.scrollIntoViewIfNeeded();
     await familyRow.click();
-    await library
+    const largeSize = library
       .getByRole('list', { name: 'Sizes of this model' })
-      .getByRole('button', { name: /^Large, Q4/ })
-      .click();
-    await expect(library.getByRole('heading', { name: 'WindowSeat · Q4' })).toBeVisible();
+      .getByRole('button', { name: /^Large, Q4/ });
+    await largeSize.click();
+    await expect(library.getByRole('heading', { name: 'WindowSeat' })).toBeVisible();
+    await expect(largeSize).toHaveAttribute('aria-current', 'true');
     await shoot(page, 'library-reflections');
   });
 
@@ -1087,9 +1088,7 @@ test.describe('screens @visual', () => {
     await expect(quants).toHaveCount(2);
     await expect(quants.nth(0)).toHaveAttribute('aria-current', 'true');
     await expect(quants.nth(1)).toContainText('graphics card 16 GB+ · Mac 24 GB+');
-    await expect(
-      library.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
-    ).toBeVisible();
+    await expect(library.getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeVisible();
     await library.getByText('Generative · Labs').scrollIntoViewIfNeeded();
     // The click on "All N models…" leaves the pointer over the example's "About this picture"
     // link at 1024 px wide; a baseline must not carry its hover.

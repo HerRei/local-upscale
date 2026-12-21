@@ -731,6 +731,11 @@ pub struct UiSettings {
     pub viewer_background: String,
     #[serde(default = "default_accent", deserialize_with = "deserialize_accent")]
     pub accent: String,
+    #[serde(
+        default = "default_accent_custom",
+        deserialize_with = "deserialize_accent_custom"
+    )]
+    pub accent_custom: String,
     pub interface_scale: u32,
     #[serde(
         default = "default_interface_font",
@@ -1026,8 +1031,23 @@ fn default_viewer_background() -> String {
     "checker".into()
 }
 
+pub const DEFAULT_ACCENT_CUSTOM: &str = "#2968de";
+
+pub fn normalize_accent_hex(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit()) {
+        Some(value.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
 fn default_accent() -> String {
     "system".into()
+}
+
+fn default_accent_custom() -> String {
+    DEFAULT_ACCENT_CUSTOM.into()
 }
 
 fn default_stopped_job_result() -> String {
@@ -1075,7 +1095,7 @@ fn deserialize_interface_font<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    Ok(if matches!(value.as_str(), "plex" | "legible") {
+    Ok(if matches!(value.as_str(), "plex" | "legible" | "lexend") {
         value
     } else {
         default_interface_font()
@@ -1167,11 +1187,23 @@ fn deserialize_accent<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    Ok(if matches!(value.as_str(), "system" | "localsr") {
-        value
-    } else {
-        default_accent()
-    })
+    Ok(
+        if matches!(value.as_str(), "system" | "localsr" | "custom") {
+            value
+        } else {
+            default_accent()
+        },
+    )
+}
+
+fn deserialize_accent_custom<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value
+        .as_deref()
+        .and_then(normalize_accent_hex)
+        .unwrap_or_else(default_accent_custom))
 }
 
 impl Default for UiSettings {
@@ -1183,6 +1215,7 @@ impl Default for UiSettings {
             contrast: default_contrast(),
             viewer_background: default_viewer_background(),
             accent: default_accent(),
+            accent_custom: default_accent_custom(),
             interface_scale: 100,
             interface_font: default_interface_font(),
             folder_frames: default_folder_frames(),

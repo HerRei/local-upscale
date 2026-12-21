@@ -339,6 +339,7 @@ export type PreferenceName =
   | 'contrast'
   | 'viewer_background'
   | 'accent'
+  | 'accent_custom'
   | 'auto_cache_cleanup'
   | 'keep_awake'
   | 'stopped_job_result'
@@ -369,6 +370,7 @@ export const setPreference = (
     | NonNullable<UiSettings['viewer_background']>
     | NonNullable<UiSettings['preview_patch']>
     | NonNullable<UiSettings['accent']>
+    | NonNullable<UiSettings['accent_custom']>
     | NonNullable<UiSettings['stopped_job_result']>
     | NonNullable<UiSettings['interface_font']>
     | NonNullable<UiSettings['folder_frames']>

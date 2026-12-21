@@ -298,6 +298,11 @@ describe('SettingsSheet', () => {
       await user.click(screen.getByRole('radio', { name: 'Light' }));
       expect(props.setPreference).toHaveBeenCalledWith('appearance', 'light');
 
+      await user.selectOptions(screen.getByLabelText('Viewer background'), 'grey');
+      expect(props.setPreference).toHaveBeenCalledWith('viewer_background', 'grey');
+
+      // Accessibility
+      await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
       await user.click(screen.getByRole('switch', { name: 'Colour-blind friendly colours' }));
       expect(props.setPreference).toHaveBeenCalledWith('colour_blind_palette', true);
 
@@ -306,9 +311,6 @@ describe('SettingsSheet', () => {
 
       await user.selectOptions(screen.getByLabelText('Interface text'), '125');
       expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 125);
-
-      await user.selectOptions(screen.getByLabelText('Viewer background'), 'grey');
-      expect(props.setPreference).toHaveBeenCalledWith('viewer_background', 'grey');
 
       // Performance
       await user.click(screen.getByRole('tab', { name: 'Performance' }));
@@ -427,10 +429,12 @@ describe('SettingsSheet', () => {
     ).toBe(false);
 
     await user.click(screen.getByRole('tab', { name: 'Appearance' }));
+    expect((screen.getByLabelText('Viewer background') as HTMLSelectElement).disabled).toBe(false);
+
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
     expect(
       (screen.getByRole('switch', { name: 'High contrast' }) as HTMLInputElement).disabled,
     ).toBe(false);
-    expect((screen.getByLabelText('Viewer background') as HTMLSelectElement).disabled).toBe(false);
 
     cleanup();
     const missingSettings = { ...demoSnapshot().settings };
@@ -461,13 +465,9 @@ describe('SettingsSheet', () => {
     const settings = { ...demoSnapshot().settings };
     delete settings.contrast;
     delete settings.viewer_background;
-    const { props } = renderSheet({ settings, section: 'appearance' });
+    renderSheet({ settings, section: 'appearance' });
 
-    const contrastSwitch = screen.getByRole('switch', {
-      name: 'High contrast',
-    }) as HTMLInputElement;
     const backgroundSelect = screen.getByLabelText('Viewer background') as HTMLSelectElement;
-    expect(contrastSwitch.checked).toBe(false);
     expect(backgroundSelect.value).toBe('checker');
 
     const tipButton = screen.getByRole('button', { name: 'About Viewer background' });
@@ -476,9 +476,15 @@ describe('SettingsSheet', () => {
       'Background behind pictures in the viewer and Compare. Grey is neutral for judging brightness and colour; Checkerboard shows transparency. Saved files are unchanged.',
     );
 
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
+    const contrastSwitch = screen.getByRole('switch', {
+      name: 'High contrast',
+    }) as HTMLInputElement;
+    expect(contrastSwitch.checked).toBe(false);
+
     cleanup();
     const highSettings = { ...demoSnapshot().settings, contrast: 'high' as const };
-    const { props: highProps } = renderSheet({ settings: highSettings, section: 'appearance' });
+    const { props: highProps } = renderSheet({ settings: highSettings, section: 'accessibility' });
     const onSwitch = screen.getByRole('switch', { name: 'High contrast' }) as HTMLInputElement;
     expect(onSwitch.checked).toBe(true);
     await user.click(onSwitch);
@@ -933,7 +939,7 @@ describe('SettingsSheet', () => {
     renderSheet({ suggestionsAvailable: true });
     const tablist = screen.getByRole('tablist', { name: 'Settings sections' });
     const tabs = within(tablist).getAllByRole('tab');
-    expect(tabs).toHaveLength(7);
+    expect(tabs).toHaveLength(8);
     expect(document.activeElement).toBe(tabs[0]);
 
     await user.keyboard('{Tab}');
@@ -1329,20 +1335,23 @@ describe('SettingsSheet', () => {
     }
   });
 
-  it('Font has two choices and writes interface_font', async () => {
+  it('Font has three choices and writes interface_font', async () => {
     const user = userEvent.setup();
-    const { props } = renderSheet({ section: 'appearance' });
+    const { props } = renderSheet({ section: 'accessibility' });
     const select = screen.getByLabelText('Font') as HTMLSelectElement;
     expect(document.getElementById('settings-interface-font-desc')?.textContent?.trim()).toBe(
-      'Atkinson Hyperlegible has letter shapes that are harder to mix up.',
+      'Atkinson Hyperlegible has letter shapes that are harder to mix up; Lexend spaces letters wider for dyslexia.',
     );
     expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
       ['plex', 'IBM Plex Sans'],
       ['legible', 'Atkinson Hyperlegible · easier to read'],
+      ['lexend', 'Lexend · dyslexia-friendly · Labs'],
     ]);
     expect(select.value).toBe('plex');
     await user.selectOptions(select, 'legible');
     expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'legible');
+    await user.selectOptions(select, 'lexend');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'lexend');
     await user.selectOptions(select, 'plex');
     expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'plex');
   });
@@ -1353,9 +1362,112 @@ describe('SettingsSheet', () => {
     await user.click(screen.getByRole('radio', { name: 'Black' }));
     expect(props.setPreference).toHaveBeenCalledWith('appearance', 'black');
 
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
     const scale = screen.getByLabelText('Interface text') as HTMLSelectElement;
     expect([...scale.options].map((option) => option.value)).toEqual(['100', '110', '125', '150']);
     await user.selectOptions(scale, '150');
     expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 150);
+  });
+
+  it('Accent colour row offers System, LocalSR blue, Custom with swatches and live colour input', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    const { props, unmount } = renderSheet({
+      section: 'appearance',
+      settings: { ...snapshot.settings, accent: 'system' },
+    });
+
+    const select = screen.getByLabelText('Accent colour') as HTMLSelectElement;
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['system', 'System'],
+      ['localsr', 'LocalSR blue'],
+      ['custom', 'Custom'],
+    ]);
+    expect(select.value).toBe('system');
+    expect(screen.queryByLabelText('Pick a custom accent colour')).toBeNull();
+
+    await user.selectOptions(select, 'custom');
+    expect(props.setPreference).toHaveBeenCalledWith('accent', 'custom');
+    unmount();
+
+    const customView = renderSheet({
+      section: 'appearance',
+      settings: {
+        ...snapshot.settings,
+        accent: 'custom' as UiSettings['accent'],
+        accent_custom: '#2968de',
+      } as UiSettings,
+    });
+    const swatchesGroup = screen.getByRole('group', { name: 'Custom accent colours' });
+    const swatches = within(swatchesGroup).getAllByRole('button');
+    expect(swatches.length).toBeGreaterThanOrEqual(6);
+    expect(swatches.length).toBeLessThanOrEqual(8);
+
+    await user.click(within(swatchesGroup).getByRole('button', { name: 'Orange' }));
+    expect(customView.props.setPreference).toHaveBeenCalledWith('accent_custom', '#f37513');
+
+    const picker = screen.getByLabelText('Pick a custom accent colour') as HTMLInputElement;
+    expect(picker.type).toBe('color');
+    await fireEvent.input(picker, { target: { value: '#c026d3' } });
+    expect(customView.props.setPreference).toHaveBeenCalledWith('accent_custom', '#c026d3');
+  });
+
+  it('places Accessibility after Appearance with readability controls while Appearance keeps Theme, Accent and Viewer background', async () => {
+    const user = userEvent.setup();
+    renderSheet({ section: 'appearance' });
+    const tabs = screen.getAllByRole('tab').map((tab) => tab.textContent?.trim());
+    const appearanceIndex = tabs.indexOf('Appearance');
+    const accessibilityIndex = tabs.indexOf('Accessibility');
+    expect(appearanceIndex).toBeGreaterThan(-1);
+    expect(accessibilityIndex).toBe(appearanceIndex + 1);
+
+    // Appearance keeps Theme, Accent colour, and Viewer background; readability controls moved out.
+    expect(screen.getByText('Theme')).toBeTruthy();
+    expect(screen.getByLabelText('Accent colour')).toBeTruthy();
+    expect(screen.getByLabelText('Viewer background')).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Colour-blind friendly colours' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'High contrast' })).toBeNull();
+    expect(screen.queryByLabelText('Interface text')).toBeNull();
+    expect(screen.queryByLabelText('Font')).toBeNull();
+
+    // Accessibility holds colour-blind palette, high contrast, interface text scale, and font.
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
+    expect(screen.getByRole('switch', { name: 'Colour-blind friendly colours' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'High contrast' })).toBeTruthy();
+    expect(screen.getByLabelText('Interface text')).toBeTruthy();
+    expect(screen.getByLabelText('Font')).toBeTruthy();
+  });
+
+  it('Font in Accessibility offers Plex, Atkinson Hyperlegible, and Lexend (Labs) with HelpTip and Labs note', async () => {
+    const user = userEvent.setup();
+    const { props, unmount } = renderSheet({ section: 'accessibility' });
+    const select = screen.getByLabelText('Font') as HTMLSelectElement;
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['plex', 'IBM Plex Sans'],
+      ['legible', 'Atkinson Hyperlegible · easier to read'],
+      ['lexend', 'Lexend · dyslexia-friendly · Labs'],
+    ]);
+    await user.selectOptions(select, 'lexend');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'lexend');
+
+    const tipButton = screen.getByRole('button', { name: 'About Font' });
+    await user.click(tipButton);
+    expect(screen.getByRole('tooltip').textContent).toContain('Lexend');
+    expect(screen.getByRole('tooltip').textContent).toContain('Labs');
+    expect(document.getElementById('settings-interface-font-labs-desc')).toBeNull();
+    unmount();
+
+    renderSheet({
+      section: 'accessibility',
+      settings: {
+        ...demoSnapshot().settings,
+        interface_font: 'lexend',
+      },
+    });
+    const labsNote = document.getElementById('settings-interface-font-labs-desc');
+    expect(labsNote?.textContent?.trim()).toContain('Not fully tested yet');
+    expect(
+      (screen.getByLabelText('Font') as HTMLSelectElement).getAttribute('aria-describedby'),
+    ).toContain('settings-interface-font-labs-desc');
   });
 });

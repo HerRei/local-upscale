@@ -43,6 +43,17 @@ notice, not a replacement for their license texts.
   `7925f50f649b3813257faf2f4c0b381011f434f1` (version 2.001); the license text is in
   `desktop/src/assets/fonts/AtkinsonHyperlegibleNext-OFL.txt` (4,431 bytes, SHA-256
   `aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030`).
+- **Lexend** — Copyright 2018-2019 The Lexend Project Authors
+  (<https://github.com/googlefonts/lexend>), with Reserved Font Name “RevReading Lexend”, under
+  the SIL Open Font License 1.1. The interface bundles the Latin and Latin-Extended variable
+  WOFF2 subsets from `@fontsource-variable/lexend` 5.3.1 (Google Fonts v26):
+  `desktop/src/assets/fonts/Lexend-latin[wght].woff2` (39,680 bytes, SHA-256
+  `b7e7538f59bff1812841d7627f8e49e70fe86438f9f7b397a028c0d05301c874`) and
+  `desktop/src/assets/fonts/Lexend-latin-ext[wght].woff2` (34,476 bytes, SHA-256
+  `b5d815d42066da25e5894bdfe47a415e1f79ef436486e3f843b475806d2e613c`); the upstream license text
+  from `google/fonts` (`ofl/lexend/OFL.txt`) is in
+  `desktop/src/assets/fonts/Lexend-OFL.txt` (4,436 bytes, SHA-256
+  `5da8505887d0fa7fe963445fd58852707fda34adfeb65af25c99d152bab285bd`).
 - **PyTorch / TorchVision** — PyTorch 2.15.0 (BSD-3-Clause, PyTorch contributors) and
   TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS, Windows and Linux CPU/CUDA;
   Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0. Their wheels also carry
