@@ -879,7 +879,7 @@ describe('EnhancePanel', () => {
     expect(within(promptSection).getByText('After')).toBeTruthy();
     await user.click(within(promptSection).getByRole('button', { name: 'About After' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Each edited photo is upscaled straight after its edit, with the settings of the Upscale & restore task and the size chosen here. The edit itself is saved too.',
+      'Upscales each edited photo straight after its edit, with the Upscale & restore settings and the size chosen here. The edit is saved too.',
     );
 
     const tick = within(promptSection).getByRole('checkbox', {
@@ -1582,7 +1582,7 @@ describe('Edit Size row (GUI check 18 Dec, item 9)', () => {
     expect(
       Array.from(modelSection.querySelectorAll('.help-tip-text')).map((node) => node.textContent),
     ).toContain(
-      'Quantisation stores the same model with less precision, so it is smaller. A smaller size downloads faster and needs less memory, but loses a little fine detail. Take the one marked Recommended; pick a larger one only if this computer has memory to spare.',
+      'Smaller sizes store the same model with less precision: less memory, slightly less fine detail. Take Recommended unless this computer has memory to spare.',
     );
 
     await user.click(sizeTrigger);

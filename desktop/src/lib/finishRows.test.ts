@@ -186,23 +186,22 @@ describe('Film grain values', () => {
 });
 
 describe('finishTip', () => {
-  it('names only the rows that are offered', () => {
-    const photo = finishTip('image', ['text', 'dehalo', 'sharpen', 'grain']);
-    expect(photo.startsWith('What is done to the finished picture, after the fixes')).toBe(true);
-    expect(photo).toContain('Text blends in a plain enlargement of detected lettering');
-    expect(photo).toContain('Natural sharpen makes edges crisper without rims');
-    expect(photo).not.toContain('Faces restores');
-    expect(photo.endsWith('None of them is saved in a recipe.')).toBe(true);
-    expect(finishTip('image', ['dehalo'])).not.toContain('Film grain');
+  it('is one sentence about the section and repeats no row', () => {
+    const photo = finishTip('image');
+    expect(photo).toBe(
+      'Last steps on the finished picture, at its final size, after fixes and enlargement. Each row has its own ?.',
+    );
+    for (const row of ['Faces', 'Text', 'Dehalo', 'Natural sharpen', 'Film grain', 'recipe']) {
+      expect(photo).not.toContain(row);
+    }
+    expect(photo.split(/\s+/).length).toBeLessThanOrEqual(25);
   });
 
-  it('says video, the file size of grain and the HDR limit for a video', () => {
-    const video = finishTip('video', ['dehalo', 'sharpen', 'grain']);
+  it('says video for a video', () => {
+    const video = finishTip('video');
     expect(video).toContain('the finished video');
-    expect(video).not.toContain('Text keeps');
-    expect(video).toContain('Grain makes the file larger: at strength 30 about four times.');
-    expect(video).toContain('They are not available while HDR is preserved.');
-    expect(finishTip('video', ['dehalo'])).not.toContain('Grain makes the file larger');
+    expect(video).not.toContain('Grain');
+    expect(video.split(/\s+/).length).toBeLessThanOrEqual(25);
   });
 });
 
@@ -274,13 +273,6 @@ describe("the Faces row's model", () => {
     expect(
       finishBlock({ id: 'faces' }, context({ media: 'video', hdrSource: true, faceHeavy: heavy })),
     ).toBe(heavy);
-  });
-
-  it('Finish tip gains the Text value sentence only with text_mask', () => {
-    expect(finishTip('image', ['text'], false)).not.toContain('Its value shows the lines');
-    expect(finishTip('image', ['text'], true)).toContain(
-      'Its value shows the lines found on the open photo and lets you add or take out text.',
-    );
   });
 
   it('textValue and textValueTitle reflect strokes and queue counts', () => {

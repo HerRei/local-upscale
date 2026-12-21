@@ -179,7 +179,7 @@ describe('Lane D i18n extraction (Viewer, Compare, Painting, Find, and Media Que
     expect(brushModes({ kind: 'text' }, true)[1].title).toMatch(PSEUDO_RE);
     expect(repairTip(true, '30 MB')).toMatch(PSEUDO_RE);
     expect(repairTip(true, '30 MB')).toContain('MI-GAN');
-    expect(removeTip('30 MB', true, 0.15)).toMatch(PSEUDO_RE);
+    expect(removeTip('30 MB', 0.15)).toMatch(PSEUDO_RE);
     expect(areaTip('Noise')).toMatch(PSEUDO_RE);
     expect(textTip(true, true)).toMatch(PSEUDO_RE);
 

@@ -130,12 +130,7 @@
     mediaKind === 'image' &&
     features.includes(TEXT_MASK_FEATURE) &&
     features.includes(TEXT_DETECT_FEATURE);
-  $: tip = finishTip(
-    mediaKind,
-    rows.map((row) => row.id),
-    textMaskOffered,
-    $t,
-  );
+  $: tip = finishTip(mediaKind, $t);
 
   function textButtonTitle(
     facts: MediaFacts,

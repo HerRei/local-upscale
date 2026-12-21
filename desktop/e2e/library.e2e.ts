@@ -839,7 +839,7 @@ test.describe('Model library times and sizes', () => {
 
 test.describe('Coming soon models', () => {
   const COMING_SOON_TIP =
-    'These models are still being trained or tested. Each one ships in an update when it does better than what LocalSR uses today in a blind test. Until then LocalSR works as it does now.';
+    'Still being trained or tested. Each model ships in an update once it beats what LocalSR uses today in a blind test.';
 
   test('a coming-soon model can be read but not downloaded', async ({ page }) => {
     await openApp(page, {
@@ -977,7 +977,7 @@ test.describe('Library wording W-03', () => {
     ).toBeVisible();
     await detail.getByRole('button', { name: 'About Commercial use' }).click();
     await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText(
-      'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.',
+      'PolyForm Shield lets you use the model and its results, also for paid work, but not to build a competing upscaler or restorer.',
     );
     await page.keyboard.press('Escape');
     expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);

@@ -269,7 +269,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
       within(document.body).getByRole('button', { name: 'About Sizes of this model' }),
     ).toBeTruthy();
     expect(document.body.querySelector('.help-tip-text')?.textContent).toBe(
-      'Quantisation stores the same model with less precision, so it is smaller. A smaller size downloads faster and needs less memory, but loses a little fine detail. Take the one marked Recommended; pick a larger one only if this computer has memory to spare.',
+      'Smaller sizes store the same model with less precision: less memory, slightly less fine detail. Take Recommended unless this computer has memory to spare.',
     );
     cleanup();
     render(ModelSizes, {

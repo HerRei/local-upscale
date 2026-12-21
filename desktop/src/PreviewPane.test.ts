@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { resetHoldMHint, resetPatchKeysHint } from './lib/holdMHint';
+import { resetHoldMHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
 import { pickPatchRegion } from './lib/previewPatch';
 import { COMPARE_PATCH, dragMoveHandle, moveHandle, patchControls } from './testing/green3';
@@ -12,7 +12,6 @@ import type { MediaItem, WorkerEnvelope } from './lib/types';
 
 beforeEach(() => {
   resetHoldMHint();
-  resetPatchKeysHint();
 });
 
 afterEach(() => {
@@ -717,7 +716,7 @@ describe('image comparison', () => {
     expect(headerTips).toHaveLength(1);
     expect(headerTips[0].getAttribute('aria-label')).toBe('About Preview');
     expect(container.querySelector('.preview-header .help-tip-text')?.textContent?.trim()).toBe(
-      'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture. In the preview square, Space switches between result and original.',
+      'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.',
     );
 
     // M-hint shows on pointer-over, not permanently; pressing the picture dismisses it.
@@ -777,7 +776,7 @@ describe('image comparison', () => {
     expect(clip()).toBe(50);
   });
 
-  it('gives the preview square and main preview separate once-per-session hint claims', async () => {
+  it('shows the hold-M pill only in the first surface within a session (square, then main preview)', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 800,
       height: 600,
@@ -825,15 +824,13 @@ describe('image comparison', () => {
           .querySelector('.patch-hold-m-hint')
           ?.textContent?.replace(/\s+/g, ' ')
           .trim(),
-      ).toBe('Space shows the original · hold M to peek'),
+      ).toBe('Hold M for the original'),
     );
     first.unmount();
 
     const second = await renderComparison();
     await fireEvent.pointerEnter(second.container.querySelector('.canvas-well') as HTMLElement);
-    expect(
-      second.container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim(),
-    ).toBe('Hold M for the original');
+    expect(second.container.querySelector('.hold-m-hint')).toBeNull();
   });
 
   it('keeps reference view titles equal to the Spec A table', async () => {
@@ -2461,7 +2458,7 @@ describe('Patch', () => {
     const setPatchShown = vi.fn();
     const patchMoved = vi.fn();
     const updatePatch = vi.fn();
-    const onPatchDownloadAndPreview = vi.fn();
+    const downloadPatchModel = vi.fn();
     const view = render(PreviewPane, {
       selectedMedia: photo,
       resultPreview: '',
@@ -2472,13 +2469,13 @@ describe('Patch', () => {
       setPatchShown,
       patchMoved,
       updatePatch,
-      onPatchDownloadAndPreview,
+      downloadPatchModel,
       ...props,
     });
     await waitFor(() =>
       expect(view.container.querySelector<HTMLElement>('.image-stage')?.style.width).toBe('744px'),
     );
-    return { ...view, setPatchShown, patchMoved, updatePatch, onPatchDownloadAndPreview };
+    return { ...view, setPatchShown, patchMoved, updatePatch, downloadPatchModel };
   }
 
   const frame = (container: HTMLElement) => container.querySelector<HTMLElement>('.patch-frame');
@@ -2718,10 +2715,9 @@ describe('Patch', () => {
     expect(view.updatePatch).toHaveBeenCalledTimes(1);
   });
 
-  it('7. shows status text in the square when a model is missing, offers Download then preview on the button, and keeps needsFile recovery', async () => {
+  it('7. offers the download when a model is missing, and says so when only the panel helps', async () => {
     const view = await open({
       patch: patchState('ready', stepsOf(['done', 'missing', 'waiting'])),
-      patchNeedsDownload: true,
       patchDownloadSize: '30 MB',
     });
     expect(
@@ -2729,12 +2725,9 @@ describe('Patch', () => {
         .disabled,
     ).toBe(true);
     expect(frame(view.container)?.querySelector('img')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Download 30 MB' })).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
-    await fireEvent.click(screen.getByRole('button', { name: 'Download 30 MB, then preview' }));
-    expect(view.onPatchDownloadAndPreview).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Download 30 MB' }));
+    expect(view.downloadPatchModel).toHaveBeenCalledTimes(1);
     await view.rerender({
-      patchNeedsDownload: false,
       patchPlan: [plan[0], { ...plan[1], needsPanel: true }, plan[2]],
     });
     expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
@@ -3012,13 +3005,8 @@ describe('Patch', () => {
     const { view, zoomText } = await zoomedInSplit();
     await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
     await view.rerender({ patchShown: true });
-    await view.rerender({
-      selectedMedia: { ...photo, id: 'second', name: 'second.jpg' },
-      patchShown: false,
-    });
-    expect(view.setPatchShown).not.toHaveBeenCalledWith(false);
-    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
-    await view.rerender({ patchShown: true });
+    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
     await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
     // The new file is at Fit, not at the old file's zoom.
     expect(zoomText()).toBe('100%');
@@ -3440,28 +3428,12 @@ describe('Patch', () => {
     expect(view.setPatchShown).not.toHaveBeenCalled();
   });
 
-  it('hides the original file’s preview without closing it and shows it again on return', async () => {
-    const view = await open({
-      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
-      resultPreview: 'data:image/png;base64,result',
-    });
+  it('another file closes it', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    // The first file shown does not count.
     expect(view.setPatchShown).not.toHaveBeenCalled();
-    await view.rerender({
-      selectedMedia: { ...photo, id: 'second', name: 'second.jpg' },
-      resultPreview: '',
-      patchShown: false,
-    });
-    expect(patchControls()).toBeNull();
-    expect(view.setPatchShown).not.toHaveBeenCalled();
-    // Returning from another media kind may select the photo one tick before its task restores patchShown.
-    await view.rerender({
-      selectedMedia: photo,
-      resultPreview: 'data:image/png;base64,result',
-      patchShown: false,
-    });
-    await view.rerender({ patchShown: true });
-    expect(patchControls()).not.toBeNull();
-    expect(view.setPatchShown).not.toHaveBeenCalled();
+    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
   });
 
   it('a saved result pair closes it, and the button is not offered for the pair', async () => {
@@ -3767,7 +3739,7 @@ describe('Patch', () => {
       );
     });
 
-    it('a suggestion with a missing model shows status text without a download pill, and a plan has no A/B and no Use B', async () => {
+    it('a suggestion with a missing model shows the download pill, and a plan has no A/B and no Use B', async () => {
       const view = await open({
         patchPlan: planA,
         patch: patchState('ready', [stepA]),
@@ -3777,14 +3749,12 @@ describe('Patch', () => {
         ]),
         patchCompare: compare,
         patchSide: 'b',
-        patchNeedsDownload: true,
         patchDownloadSize: '464 MB',
       });
       expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Download 464 MB' })).toBeNull();
-      expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
+      expect(screen.getByRole('button', { name: 'Download 464 MB' })).toBeTruthy();
 
       // A running suggestion shows the progress pill.
       await view.rerender({
@@ -4335,7 +4305,7 @@ describe('painting the area of a step', () => {
     expect(screen.getByRole('toolbar', { name: 'Noise: area' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Invert' })).toBeTruthy();
     expect(document.getElementById('help-noise-area')?.textContent).toMatch(
-      /^Paint where Noise applies, with a soft edge and the rest of the photo left untouched/,
+      /^Paint where Noise applies; the rest of the photo stays untouched\./,
     );
   });
 
@@ -4777,8 +4747,8 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
     const tipButton = view.container.querySelector('.paint-bar .help-tip') as HTMLElement | null;
     expect(tipButton).toBeTruthy();
     await fireEvent.mouseEnter(tipButton!);
-    expect((await view.findByRole('tooltip')).textContent).toContain(
-      'Paint where the edit applies, with a soft edge. Everything left unpainted stays exactly as it is.',
+    expect(view.getByRole('tooltip').textContent).toContain(
+      'Paint where the edit applies; everything else stays exactly as it is.',
     );
     expect(view.getByRole('button', { name: 'Invert' })).toBeTruthy();
   });

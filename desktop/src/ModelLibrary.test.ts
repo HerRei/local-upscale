@@ -2786,7 +2786,7 @@ describe('W-03 Library wording', () => {
     await user.click(within(detail).getByRole('button', { name: 'About Commercial use' }));
     expect(
       within(detail).getByText(
-        'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.',
+        'PolyForm Shield lets you use the model and its results, also for paid work, but not to build a competing upscaler or restorer.',
       ),
     ).toBeTruthy();
 

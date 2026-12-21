@@ -163,7 +163,7 @@ test.describe('Edit quality', () => {
     await tip.click();
     const text = page.getByRole('tooltip').filter({ visible: true });
     await expect(text).toHaveCount(1);
-    await expect(text).toContainText('On a 16 GB M1 Pro Mac at 512 px');
+    await expect(text).toContainText('Turn it off to remove objects or replace a background.');
     const [scroll, client] = await text.evaluate((node) => [node.scrollWidth, node.clientWidth]);
     expect(scroll).toBeLessThanOrEqual(client);
     const shown = await box(text);
