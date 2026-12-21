@@ -260,6 +260,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Backing up data and preparing the verified update…': 'backend.detail.updateInstalling',
   'This copy of LocalSR was installed as a .deb package. Download the new .deb from the download page and install it with apt.':
     'backend.detail.updateDeb',
+  'An administrator must install this update from the download page.':
+    'backend.detail.updateAdminRequired',
   'Update download cancelled': 'backend.detail.updateCancelled',
 };
 

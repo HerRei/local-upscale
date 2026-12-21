@@ -15,6 +15,7 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   'backend.detail.noFaces',
   'backend.detail.noMarks',
   'backend.detail.couldNotRun',
+  'backend.detail.updateAdminRequired',
   // Native About panel portable note.
   'native.about.portableLine',
   // Native menu bar submenus and items.
