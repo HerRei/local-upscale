@@ -434,6 +434,7 @@
     trashMoveAllDialogBody,
     trashMoveAllDialogTitle,
     trashMoveAllStatus,
+    trashMoveOneDialogTitle,
     trashMoveOneStatus,
     type TrashErrorState,
   } from './lib/trashOutputs';
@@ -1135,16 +1136,24 @@
   /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
     label: string;
-    run: () => Promise<void>;
+    run: (dontAskAgain?: boolean) => Promise<void>;
     cancel?: () => void;
     primary?: boolean;
     /** Puts the destructive button first and keeps Cancel last as the default (ADD:273, #248). */
     cancelLast?: boolean;
+    /** Gives initial focus to the confirm button instead of Cancel (for recoverable actions). */
+    confirmDefault?: boolean;
+    /** Optional "Don't ask again" checkbox + hint; checked state is passed to `run` on confirm. */
+    dontAskAgain?: {
+      label: string;
+      hint?: string;
+    };
     /** Words the question for the list as it is now. */
     titleFor?: (count: number) => string;
     /** What the question counts; the Inputs by default. */
     countOf?: () => number;
   } | null = null;
+  let modalDontAskAgain = false;
   let stopPrompt: {
     scope: 'queue' | 'media';
     mediaId: string;
@@ -10388,6 +10397,7 @@
     modalKind = kind;
     // A new dialog replaces a question that was open, answers included.
     modalConfirm = null;
+    modalDontAskAgain = false;
     replacedCancel?.();
     // The button that had the keyboard may go with the dialog it replaces.
     void tick().then(() => {
@@ -10476,6 +10486,7 @@
     modalMessage = '';
     modalDetails = [];
     modalConfirm = null;
+    modalDontAskAgain = false;
     modalKind = 'message';
     diagnostics = '';
     diagnosticsCopied = false;
@@ -10687,6 +10698,51 @@
     }
   }
 
+  function askTrashSingleResult(
+    mediaId: string,
+    result: Pick<ResultSummary, 'job_id' | 'output_path' | 'output_name' | 'model_label'>,
+    source: 'outputs' | 'statusbar' = 'outputs',
+  ): Promise<void> {
+    if (trashingJobIds.has(result.job_id) || trashBlockReasonFor(result)) {
+      return Promise.resolve();
+    }
+    if (settings.confirm_trash_output === false) {
+      return trashSingleResult(mediaId, result, source);
+    }
+    const name = outputDisplayName(result, $t);
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      showModal(
+        trashMoveOneDialogTitle(name, trashWord, $t),
+        trashMoveAllDialogBody(trashWord, $t),
+      );
+      modalConfirm = {
+        label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
+        confirmDefault: true,
+        dontAskAgain: {
+          label: $t('stopPrompt.dontAskAgain'),
+          hint: $t('outputs.trash.dontAskHint'),
+        },
+        cancel: finish,
+        run: async (dontAsk = false) => {
+          try {
+            if (dontAsk) {
+              await setPreference('confirm_trash_output', false);
+            }
+            await trashSingleResult(mediaId, result, source);
+          } finally {
+            finish();
+          }
+        },
+      };
+    });
+  }
+
   async function trashSingleResult(
     mediaId: string,
     result: Pick<ResultSummary, 'job_id' | 'output_path' | 'output_name' | 'model_label'>,
@@ -10831,8 +10887,9 @@
 
   async function confirmModal(): Promise<void> {
     const confirm = modalConfirm;
+    const dontAsk = modalDontAskAgain;
     resetModal(false);
-    await confirm?.run();
+    await confirm?.run(dontAsk);
   }
 
   function resetView(): void {
@@ -10964,7 +11021,7 @@
     trashResult: () =>
       !canTrashResult || !selectedOutput || !selectedMedia
         ? Promise.resolve()
-        : trashSingleResult(selectedMedia.id, selectedOutput, 'statusbar'),
+        : askTrashSingleResult(selectedMedia.id, selectedOutput, 'statusbar'),
     retryTrashError: () => {
       const err = trashError;
       if (!err || !err.jobId || !err.mediaId) return Promise.resolve();
@@ -11486,7 +11543,8 @@
       togglePick={(pick) => setComparePicks(toggleSlot(comparePicks, pick, snapshot.media))}
       clearPicks={() => setComparePicks([])}
       clearOutputs={askClearOutputs}
-      trashResult={(mediaId, result) => trashSingleResult(mediaId, result, 'outputs')}
+      trashResult={(mediaId, result) => askTrashSingleResult(mediaId, result, 'outputs')}
+      retryTrashResult={(mediaId, result) => trashSingleResult(mediaId, result, 'outputs')}
       hideResult={hideSingleResult}
       trashAllOutputs={askTrashAllOutputs}
       trashBlockReason={trashBlockReasonFor}
@@ -12242,6 +12300,21 @@
           : undefined}
       />
     {/if}
+    {#if modalConfirm?.dontAskAgain}
+      <label class="stop-dont-ask">
+        <input
+          type="checkbox"
+          aria-describedby={modalConfirm.dontAskAgain.hint ? 'modal-dont-ask-hint' : undefined}
+          bind:checked={modalDontAskAgain}
+        />
+        <span>{modalConfirm.dontAskAgain.label}</span>
+      </label>
+      {#if modalConfirm.dontAskAgain.hint}
+        <p class="modal-dont-ask-hint" id="modal-dont-ask-hint">
+          {modalConfirm.dontAskAgain.hint}
+        </p>
+      {/if}
+    {/if}
     <div class="modal-actions">
       {#if modalKind === 'performance'}<button class="button" on:click={showReport}>
           {$t('native.menu.reportProblem')}
@@ -12267,11 +12340,16 @@
             {$t('statusBar.action.cancel')}
           </button>
         {:else}
-          <button class="button" data-autofocus on:click={() => closeModal()}>
+          <button
+            class="button"
+            data-autofocus={modalConfirm.confirmDefault ? undefined : ''}
+            on:click={() => closeModal()}
+          >
             {$t('statusBar.action.cancel')}
           </button>
           <button
             class={modalConfirm.primary ? 'button primary' : 'button danger'}
+            data-autofocus={modalConfirm.confirmDefault ? '' : undefined}
             on:click={confirmModal}
           >
             {modalConfirm.label}

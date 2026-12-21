@@ -3024,6 +3024,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.auto_cache_cleanup = current.auto_cache_cleanup;
     incoming.keep_awake = current.keep_awake;
     incoming.stopped_job_result = current.stopped_job_result.clone();
+    incoming.confirm_trash_output = current.confirm_trash_output;
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
@@ -3250,6 +3251,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                     .ok_or_else(|| AppError::Validation("unknown stopped job result".into()))?;
                 settings.stopped_job_result = choice.into();
             }
+            "confirm_trash_output" => settings.confirm_trash_output = bool_value()?,
             "preview_patch" => {
                 let choice = value
                     .as_str()

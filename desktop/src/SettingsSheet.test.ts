@@ -809,6 +809,20 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('stopped_job_result', 'discard');
   });
 
+  it('shows Ask before moving an output to the Trash in General and saves confirm_trash_output via setPreference', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ settingsLocked: true });
+    const toggle = screen.getByRole('switch', {
+      name: /Ask before moving an output to the (Trash|Recycle Bin)/,
+    }) as HTMLInputElement;
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByText('“Move all” always asks.')).toBeTruthy();
+
+    await user.click(toggle);
+    expect(props.setPreference).toHaveBeenCalledWith('confirm_trash_output', false);
+  });
+
   describe('Labs', () => {
     it('is not offered by an engine that cannot check photos', () => {
       renderSheet();

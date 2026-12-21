@@ -39,6 +39,8 @@
     clearPicks: () => void;
     clearOutputs: () => void;
     trashResult?: ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
+    retryTrashResult?:
+      ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
     hideResult?: ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
     trashAllOutputs?: (() => void) | undefined;
     trashBlockReason?: ((result: ResultSummary) => string) | undefined;
@@ -96,6 +98,7 @@
     clearPicks,
     clearOutputs,
     trashResult = undefined,
+    retryTrashResult = undefined,
     hideResult = undefined,
     trashAllOutputs = undefined,
     trashBlockReason = undefined,
@@ -829,6 +832,7 @@
       {clearPicks}
       {clearOutputs}
       {trashResult}
+      {retryTrashResult}
       {hideResult}
       {trashAllOutputs}
       {trashBlockReason}

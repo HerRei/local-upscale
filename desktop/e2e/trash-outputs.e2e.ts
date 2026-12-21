@@ -4,7 +4,7 @@ import { hostCalls } from './fake-host';
 import { withOutputs } from './fixtures';
 
 test.describe('#248 Move to Trash', () => {
-  test('row leaves list without moving rows above it, no dialog, and shows status line', async ({
+  test('row leaves list without moving rows above it after confirming and shows status line', async ({
     page,
   }) => {
     await openApp(page, {
@@ -31,8 +31,14 @@ test.describe('#248 Move to Trash', () => {
     await expect(trashBtn).toBeVisible();
     await trashBtn.click();
 
-    // No dialog for single-file move.
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // Confirmation dialog opens for single-file move; confirm moves it.
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: /^Move to (Trash|Recycle Bin)$/ }),
+    ).toBeFocused();
+    await dialog.getByRole('button', { name: /^Move to (Trash|Recycle Bin)$/ }).click();
+    await expect(dialog).toHaveCount(0);
     await expect(rows).toHaveCount(5);
     expect(await hostCalls(page, 'trash_result')).toHaveLength(1);
 
@@ -51,7 +57,9 @@ test.describe('#248 Move to Trash', () => {
     ).toBeVisible();
   });
 
-  test('Delete on a focused result row moves it to Trash without a dialog', async ({ page }) => {
+  test('Delete on a focused result row opens confirm and Enter moves it to Trash', async ({
+    page,
+  }) => {
     // Force Linux platform so Delete is exercised deterministically on every OS.
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'platform', {
@@ -77,11 +85,17 @@ test.describe('#248 Move to Trash', () => {
     await page.keyboard.press('Delete');
     expect(await hostCalls(page, 'trash_result')).toHaveLength(0);
 
-    // Result row responds to Delete.
+    // Result row responds to Delete with confirmation; Enter confirms.
     await page.keyboard.press('ArrowDown');
     await expect(rows.nth(1).locator('.media-select')).toBeFocused();
     await page.keyboard.press('Delete');
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: /^Move to (Trash|Recycle Bin)$/ }),
+    ).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
     await expect(rows).toHaveCount(5);
     expect(await hostCalls(page, 'trash_result')).toHaveLength(1);
   });
@@ -145,7 +159,10 @@ test.describe('#248 Move to Trash', () => {
     const last = menu.getByRole('menuitem').last();
     await expect(last).toHaveText(/^Move to (Trash|Recycle Bin)\s*$/);
     await last.click();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: /^Move to (Trash|Recycle Bin)$/ }).click();
+    await expect(dialog).toHaveCount(0);
     await expect.poll(async () => (await hostCalls(page, 'trash_result')).length).toBe(1);
   });
 });
