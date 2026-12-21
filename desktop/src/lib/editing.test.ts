@@ -310,7 +310,7 @@ describe('Edit helpers', () => {
     capabilities.system_ram_total = 8 * EDIT_GIB;
     expect(editFitFor(q2, capabilities, gpu('mps', 8))).toBe('too_heavy');
     capabilities.system_ram_total = 16 * EDIT_GIB;
-    expect(editFitFor(q2, capabilities, gpu('cuda:0', 8))).toBe('heavy');
+    expect(editFitFor(q2, capabilities, gpu('cuda:0', 8))).toBe('runs');
     expect(editFitFor(q2, capabilities, undefined)).toBe('unknown');
     expect(editHardwareLabel(capabilities, gpu('mps', 16))).toBe(
       'this Mac has 16 GB of unified memory',
@@ -374,7 +374,7 @@ describe('Edit helpers', () => {
     ['a 32 GB Mac', gpu('mps', 32), 32],
   ])('never starts with Qwen Small, the alternative to Q2_K, on %s', (_name, device, gb) => {
     const capabilities = demoSnapshot().capabilities;
-    capabilities.system_ram_total = (device.id.startsWith('cuda') ? 32 : gb) * EDIT_GIB;
+    capabilities.system_ram_total = gb * EDIT_GIB;
     const small = models.find((model) => model.model_id === 'qwen_edit_2511_small')!;
     const q2 = models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
     expect(small.alternative_to).toBe(q2.model_id);

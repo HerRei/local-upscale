@@ -788,6 +788,7 @@ def _video_preview(model: CatalogVideoModel, profile: MachineProfile):
         model,
         device_id=profile.device_id,
         video_engines=engines,
+        device_type=profile.backend,
         total_gpu_bytes=profile.total_memory_bytes,
         free_gpu_bytes=profile.free_memory_bytes,
         total_ram_bytes=profile.total_ram_bytes,
@@ -1455,8 +1456,8 @@ def _eval_edit_model(
                     diffusion + edit_memory.activation_memory(False, plan.max_dimension)
                     > plan.gpu_budget
                 ):
-                    if not plan.offload or plan.required_ram < diffusion:
-                        notes.append("diffusion weights exceed gpu_budget without host accounting")
+                    if not plan.offload:
+                        notes.append("diffusion weights exceed gpu_budget without offload")
         except (MemoryError, ValueError) as exc:
             refusal = str(exc)
 

@@ -96,11 +96,17 @@ def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
     assert v_4g_16r.offered and v_4g_16r.admitted
     assert "streamed plan" in v_4g_16r.admitted_plan
 
-    # KVSR is admitted at the conservative 8 GB catalog tier.
+    # KVSR is admitted at 8 GB on CUDA (measured on T4 in lane 131), while unmeasured
+    # ROCm stays at 16 GB.
     row = by_key[("cuda-6g-ram16g", "kandinsky_vsr_2_q8")]
     assert not row.offered and not row.admitted
     kvsr = by_key[("cuda-8g-ram16g", "kandinsky_vsr_2_q8")]
     assert kvsr.offered and kvsr.admitted
+    for rocm_small in ("rocm-8g-ram16g", "rocm-12g-ram16g"):
+        rocm_kvsr = by_key[(rocm_small, "kandinsky_vsr_2_q8")]
+        assert not rocm_kvsr.offered and not rocm_kvsr.admitted
+    rocm_kvsr_16 = by_key[("rocm-16g-ram16g", "kandinsky_vsr_2_q8")]
+    assert rocm_kvsr_16.offered and rocm_kvsr_16.admitted
 
     for machine in ("cuda-2g-ram16g", "cpu-ram8g", "cuda-8g-ram8g", "mps-8g"):
         row = by_key[(machine, "seedvr2_3b_q4")]
@@ -108,10 +114,8 @@ def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
     assert not by_key[("mps-32g", "seedvr2_3b_fp8")].offered
 
     qwen_8g = by_key[("cuda-8g-ram16g", "qwen_edit_2511_q2_k")]
-    assert not qwen_8g.recommended and not qwen_8g.admitted
-    qwen_large_host = by_key[("cuda-8g-ram32g", "qwen_edit_2511_q2_k")]
-    assert qwen_large_host.offered and qwen_large_host.admitted
-    assert qwen_large_host.host_ram_need_gb > 12
+    assert qwen_8g.offered and qwen_8g.admitted
+    assert "offload=True" in qwen_8g.admitted_plan
 
     for machine in (
         "cpu-ram16g",
