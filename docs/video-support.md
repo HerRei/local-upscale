@@ -299,7 +299,7 @@ SeedVR2 uses the same timed decoding and encoding contract. The worker applies t
 
 ### FlashVSR v1.1 (Labs)
 
-FlashVSR v1.1 Tiny processes 37-frame windows (with 8 frames of run-up from the previous window) in one diffusion step and decodes with its own TCDecoder. It runs on Apple silicon Macs with 16 GB or more unified memory through MLX, and on AMD ROCm (Linux) and NVIDIA CUDA (Linux and Windows) with 12 GB or more VRAM through PyTorch using pure-PyTorch block-sparse gather attention (no Triton or runtime compiler). Large frames are split automatically into 128-aligned tiles sized to available GPU memory, and outputs follow the chosen resolution up to 4× directly (larger sizes resize the 4× output). DirectML, Intel XPU, OpenVINO, and CPU are not supported for FlashVSR, and HDR preservation remains disabled. The engine has run on NVIDIA CUDA (RTX 4060 Ti, 16 GB, Windows 11), but a full job through the app has not been tested there yet.
+FlashVSR v1.1 Tiny processes 37-frame windows (with 8 frames of run-up from the previous window) in one diffusion step and decodes with its own TCDecoder. It runs on Apple silicon Macs with 8 GB or more unified memory through MLX (compact 4-bit mode on 8 GB Macs), and on AMD ROCm (Linux) and NVIDIA CUDA (Linux and Windows) with 12 GB or more VRAM through PyTorch using LocalSR's block-sparse attention dispatcher (FlexAttention, Triton, or pure-PyTorch gather attention). Large frames are split automatically into 128-aligned tiles sized to available GPU memory, and outputs follow the chosen resolution up to 4× directly (larger sizes resize the 4× output). DirectML, Intel XPU, OpenVINO, and CPU are not supported for FlashVSR, and HDR preservation remains disabled. The engine has run on NVIDIA CUDA (RTX 4060 Ti, 16 GB, Windows 11), but a full job through the app has not been tested there yet.
 
 ### FlashVSR+ Turbo and Base (Labs)
 
@@ -309,7 +309,7 @@ FlashVSR+ ([OpenImagingLab/FlashVSR_Plus](https://github.com/OpenImagingLab/Flas
 - Sparse attention ranks the blocks of both temporal windows in a chunk together (top-k ratio 2.5), and the KV cache keeps the last 3 temporal windows.
 - Turbo uses sliding local attention (3×3 blocks, one cached temporal window) in every layer except 0, 6, 12, 18 and 24. Base uses global sparse attention in all 30 layers.
 
-It runs on NVIDIA CUDA and AMD ROCm only. The MLX engine has v1.1 only, so the library marks FlashVSR+ as unavailable on a Mac. FlashVSR+'s Triton and BSA kernels, temporal compression and segment decoding are not ported.
+It runs on NVIDIA CUDA and AMD ROCm only. The MLX engine has v1.1 only, so the library marks FlashVSR+ as unavailable on a Mac (`unsupported_backends: ["mps"]`). FlashVSR+'s BSA kernels, temporal compression and segment decoding are not ported; sparse attention uses LocalSR's `rocm_attention.py` dispatcher (including FlexAttention/Triton where enabled).
 
 Checked on an RTX 4060 Ti (16 GB, Windows 11, PyTorch 2.13 cu130, gather attention):
 

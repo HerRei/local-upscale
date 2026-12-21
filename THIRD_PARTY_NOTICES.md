@@ -349,8 +349,10 @@ notice, not a replacement for their license texts.
   `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`, Apache-2.0). The license texts and the list of
   changes are in `src/localsr/video_models/flashvsr/NOTICE.md`, which also covers the FlashVSR+
   stream and attention layout (Apache-2.0, OpenImagingLab/FlashVSR_Plus) ported into the PyTorch
-  pipeline. The FlashVSR v1.1 and FlashVSR+ Turbo and Base weights (Apache-2.0) are optional,
-  checksum-pinned downloads and are not included in installers.
+  pipeline. The FlashVSR v1.1 (`JunhaoZhuang/FlashVSR-v1.1`, revision
+  `2aa7e1f3ab50e743537d1eca243fb0bff442b336`) and FlashVSR+ Turbo and Base weights
+  (`ruchangyao/FlashVSR_plus`, revision `46b79520946ac67dec94d1566490690953c7debc`, Apache-2.0)
+  are optional, checksum-pinned downloads and are not included in installers.
 - **VOSR 2.0** (`vosr_2`, Labs) — native generative photo upscaling.
 
   The three weight files come from [CSWRY/VOSR on Hugging Face](https://huggingface.co/CSWRY/VOSR/tree/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3)
