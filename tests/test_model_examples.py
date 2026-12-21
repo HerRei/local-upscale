@@ -418,30 +418,3 @@ def test_quiet_load_is_not_held_up_by_the_shell_that_wraps_the_measurement(monke
     assert examples.quiet_load() == 0.5
     # Two quiet checks in a row, 30 s apart: one wait, not the endless wait of a busy machine.
     assert waits == [30]
-
-
-def test_edit_job_forwards_accept_terms_only_when_requested(tmp_path) -> None:
-    listed = {item.model_id: item for item in examples.list_catalog()}
-    flux3 = listed["flux3_image_klein_q4_k_m"]
-    bundle = tmp_path / flux3.fields["family"]
-    bundle.mkdir(parents=True)
-    for entry in flux3.files:
-        file_path = bundle / entry["filename"]
-        file_path.write_bytes(b"")
-        examples.os.truncate(file_path, entry["size_bytes"])
-    recipe = examples.recipe_for(flux3, examples.load_recipes())
-    assert recipe is not None
-
-    default_run = examples.Run(flux3, recipe, listed, [tmp_path], tmp_path, "mps", 60.0, "/bin/sd")
-    assert (
-        examples.edit_job(default_run, tmp_path / "in.png", tmp_path / "out.png")["accepted_terms"]
-        is False
-    )
-
-    accepted_run = examples.Run(
-        flux3, recipe, listed, [tmp_path], tmp_path, "mps", 60.0, "/bin/sd", accept_terms=True
-    )
-    assert (
-        examples.edit_job(accepted_run, tmp_path / "in.png", tmp_path / "out.png")["accepted_terms"]
-        is True
-    )

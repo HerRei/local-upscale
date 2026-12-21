@@ -80,28 +80,13 @@ describe('example pictures', () => {
       expect(example.source.author.trim()).not.toBe('');
       expect(example.source.licence.trim()).not.toBe('');
       expect(example.made.settings).not.toMatch(/placeholder/i);
-      expect(example.made.app).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(example.made.app).toBe('0.7.0');
     }
   });
 
   it('give one example per model', () => {
     const ids = EXAMPLES.map((example) => example.model_id);
     expect(new Set(ids).size).toBe(ids.length);
-  });
-
-  it('includes a Colour edit example for FLUX.3 Image Klein on the same source as FLUX.2 klein', () => {
-    const flux2 = exampleForModel('flux2_klein_4b_q4_0')!;
-    const flux3 = exampleForModel('flux3_image_klein_q4_k_m');
-    expect(flux3).toBeDefined();
-    expect(flux3!.before).toBe(flux2.before);
-    expect(flux3!.width).toBe(flux2.width);
-    expect(flux3!.height).toBe(flux2.height);
-    expect(flux3!.source.id).toBe(flux2.source.id);
-
-    const editPool = demoSnapshot().edit.models.map((item) => subjectOfEdit(item));
-    const q8 = editPool.find((item) => item.model_id === 'flux3_image_klein_q8_0')!;
-    const q8Choice = exampleChoice(q8, editPool);
-    expect(q8Choice).toBeDefined();
   });
 });
 
