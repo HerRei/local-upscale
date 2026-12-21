@@ -71,7 +71,7 @@ describe('first-launch system language detection', () => {
     try {
       setLocalePreference('system');
       expect(get(activeLocale)).toBe('zh-CN');
-      expect(document.documentElement.lang).toBe('zh-CN');
+      expect(document.documentElement.lang).toBe('zh-Hans');
     } finally {
       if (originalLanguages) {
         Object.defineProperty(Navigator.prototype, 'languages', originalLanguages);
