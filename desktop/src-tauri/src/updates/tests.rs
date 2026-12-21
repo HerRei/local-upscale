@@ -5696,7 +5696,7 @@ fn chosen_engine_missing_from_release_is_informational_not_an_error() {
 
 #[test]
 fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
-    use crate::macos_bundle_installer::{check_delta_swap_bundle, BundleSwapEligibility};
+    use crate::macos_bundle_installer::BundleSwapEligibility;
     use crate::native_strings::NativeStrings;
 
     let default_strings = NativeStrings::default();
@@ -5738,6 +5738,7 @@ fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
 
     #[cfg(unix)]
     {
+        use crate::macos_bundle_installer::check_delta_swap_bundle;
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let ro_parent = dir.path().join("ro-apps");
