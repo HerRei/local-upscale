@@ -2565,14 +2565,14 @@
 
   /** New media selected: fit it in Split while keeping the last divider position (FINAL U1 / F-3). */
   function resetMediaViewport(): void {
-    comparisonView = 'split';
+    comparisonView = slowResult ? 'enhanced' : 'split';
     fitView();
   }
 
   /** New media or a new result: fit it and return to a centred split. */
   export function resetView(): void {
     compare = 50;
-    comparisonView = 'split';
+    comparisonView = slowResult ? 'enhanced' : 'split';
     fitView();
   }
 
