@@ -719,6 +719,7 @@ class WorkerServer:
         self.cancel_event = threading.Event()
         # Set once stdin closed or a shutdown was requested; job activation never clears it.
         self.shutdown_event = threading.Event()
+        self._capabilities_answered = threading.Event()
         self.state_lock = threading.Lock()
         self._lazy_lock = threading.Lock()
         self._warmup_started = False
@@ -815,9 +816,19 @@ class WorkerServer:
             self._warmup_started = True
 
         def warm() -> None:
-            # Yield briefly so an immediate capabilities_request or shutdown_request
-            # is not serialized behind Spandrel's import lock.
-            if self.shutdown_event.wait(0.05):
+            # Wait for the initial capabilities_request to finish (or shutdown, or a
+            # bounded fallback if a client never sends capabilities_request) so Spandrel's
+            # import lock never stalls the UI's startup capability report.
+            deadline = time.monotonic() + 2.0
+            while not self._capabilities_answered.is_set():
+                if self.shutdown_event.is_set():
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if self.shutdown_event.wait(min(0.05, remaining)):
+                    return
+            if self.shutdown_event.is_set():
                 return
             try:
                 _ = self.engine
@@ -2650,6 +2661,11 @@ class WorkerServer:
 
         send_message(WorkerReady())
         send_message(LogMessage(level="info", message="Worker started and ready."))
+        # Start media probes after WorkerReady so they overlap handshake + Torch import
+        # without delaying readiness.
+        from localsr.core.media_bridge import start_media_probe
+
+        start_media_probe()
 
         while self.running:
             try:
@@ -2660,6 +2676,7 @@ class WorkerServer:
 
                 if req_type == "shutdown_request":
                     self.shutdown_event.set()
+                    self._capabilities_answered.set()
                     self.running = False
                     break
                 announced_job = False
@@ -2741,6 +2758,7 @@ class WorkerServer:
                     report = get_capability_report()
                     self.last_capabilities = report
                     send_message(CapabilitiesInfo(**report))
+                    self._capabilities_answered.set()
 
                 elif req_type == "preview_request":
                     self.result_previews.submit(data)

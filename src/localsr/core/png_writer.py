@@ -16,11 +16,13 @@ the caller (output_publish), after this returns.
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import glob
 import io
 import os
 import struct
 import sys
+import threading
 import zlib
 from collections import deque
 from collections.abc import Callable
@@ -66,6 +68,11 @@ def effective_min_pixels() -> int:
     if MIN_PIXELS != 2_000_000:
         return MIN_PIXELS
     return MIN_PIXELS if fast_export_enabled("LOCALSR_PNG_FAST") else LEGACY_MIN_PIXELS
+
+
+def overlap_export_enabled() -> bool:
+    """Whether completed tile row-bands pre-compress PNG/TIFF strips while later tiles run."""
+    return fast_export_enabled("LOCALSR_OVERLAP_EXPORT")
 
 
 def workers() -> int:
@@ -208,8 +215,131 @@ def _raw_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
         library.deflateEnd(ctypes.byref(stream))
 
 
+_LIBDEFLATE: ctypes.CDLL | None | bool = False
+_LIBDEFLATE_TLS = threading.local()
+
+
+class _LibdeflateHandle:
+    """Thread-local libdeflate compressor wrapper that frees its native state on exit."""
+
+    def __init__(self, library: ctypes.CDLL, level: int) -> None:
+        self._library = library
+        self.ptr = library.libdeflate_alloc_compressor(level)
+
+    def __del__(self) -> None:
+        ptr = getattr(self, "ptr", None)
+        if ptr:
+            self.ptr = None
+            try:
+                self._library.libdeflate_free_compressor(ptr)
+            except Exception:  # noqa: BLE001 - interpreter teardown
+                pass
+
+
+def _load_libdeflate() -> ctypes.CDLL | None:
+    """Locate libdeflate if bundled or installed on the host, binding its zlib C API."""
+    candidates: list[str] = []
+    frozen = bool(getattr(sys, "frozen", False))
+    bundle = getattr(sys, "_MEIPASS", None) if frozen else None
+    if bundle:
+        suffix = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so*")
+        candidates.extend(sorted(glob.glob(os.path.join(bundle, f"*deflate*{suffix}"))))
+    if not frozen:
+        # Development runs only: a packaged app never loads a host library (an unrelated
+        # libdeflate in a user-writable folder or on the DLL search path is not ours).
+        if sys.platform == "darwin":
+            candidates.extend(
+                [
+                    "/opt/homebrew/lib/libdeflate.0.dylib",
+                    "/usr/local/lib/libdeflate.0.dylib",
+                    "libdeflate.0.dylib",
+                    "libdeflate.dylib",
+                ]
+            )
+        elif sys.platform == "win32":
+            candidates.extend(["libdeflate.dll", "deflate.dll"])
+        else:
+            candidates.extend(["libdeflate.so.0", "libdeflate.so"])
+        found = ctypes.util.find_library("deflate")
+        if found:
+            candidates.append(found)
+
+    seen: set[str] = set()
+    for path in candidates:
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        try:
+            library = ctypes.CDLL(path)
+            library.libdeflate_alloc_compressor.argtypes = [ctypes.c_int]
+            library.libdeflate_alloc_compressor.restype = ctypes.c_void_p
+            library.libdeflate_free_compressor.argtypes = [ctypes.c_void_p]
+            library.libdeflate_free_compressor.restype = None
+            library.libdeflate_zlib_compress.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+            ]
+            library.libdeflate_zlib_compress.restype = ctypes.c_size_t
+            library.libdeflate_zlib_compress_bound.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+            ]
+            library.libdeflate_zlib_compress_bound.restype = ctypes.c_size_t
+            return library
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+def _libdeflate() -> ctypes.CDLL | None:
+    global _LIBDEFLATE
+    if _LIBDEFLATE is False:
+        _LIBDEFLATE = _load_libdeflate()
+    return _LIBDEFLATE or None
+
+
+def libdeflate_available() -> bool:
+    """Whether libdeflate is loadable for single-shot zlib strip compression (TIFF)."""
+    return _libdeflate() is not None
+
+
+def _libdeflate_zlib_compress(data: bytes, level: int) -> bytes:
+    library = _libdeflate()
+    if library is None:
+        raise OSError("libdeflate is unavailable.")
+    cache: dict[int, _LibdeflateHandle] | None = getattr(_LIBDEFLATE_TLS, "handles", None)
+    if cache is None:
+        cache = {}
+        _LIBDEFLATE_TLS.handles = cache
+    handle = cache.get(level)
+    if handle is None or not handle.ptr or handle._library is not library:
+        handle = _LibdeflateHandle(library, level)
+        if not handle.ptr:
+            raise OSError("libdeflate_alloc_compressor failed.")
+        cache[level] = handle
+    bound = int(library.libdeflate_zlib_compress_bound(handle.ptr, len(data)))
+    output = ctypes.create_string_buffer(bound)
+    written = int(library.libdeflate_zlib_compress(handle.ptr, data, len(data), output, bound))
+    if written <= 0:
+        raise OSError("libdeflate_zlib_compress failed.")
+    return output.raw[:written]
+
+
 def zlib_compress(data: bytes, level: int = 6) -> bytes:
-    """Standard zlib-wrapped deflate using Pillow's zlib-ng when available, else Python's zlib."""
+    """Standard zlib-wrapped deflate using libdeflate (when available for TIFF strips),
+    falling back to Pillow's zlib-ng and then Python's stdlib zlib."""
+    if fast_export_enabled("LOCALSR_LIBDEFLATE") and libdeflate_available():
+        # libdeflate level 1 matches zlib-ng level 2-3 file sizes at 1.58-2.14x higher speed
+        # on 8-bit and 16-bit predictor=2 TIFF strips.
+        ld_level = 1 if level <= 3 else min(12, max(1, int(level)))
+        try:
+            return _libdeflate_zlib_compress(data, ld_level)
+        except OSError:
+            global _LIBDEFLATE
+            _LIBDEFLATE = None
     library = _native()
     if library is None:
         return zlib.compress(data, level)
@@ -444,6 +574,7 @@ def write_png(
     color_type: int = 2,
     filter_mode: str = "adaptive",
     raw_chunks: bytes = b"",
+    precompressed: StripPrecompressor | None = None,
 ) -> None:
     """Write an 8- or 16-bit PNG of ``size`` whose rows ``rows(top, bottom)`` gives as an
     array of ``bottom - top`` rows; it may be called from several threads at once. ``options``
@@ -490,59 +621,269 @@ def write_png(
     def collect() -> None:
         emit_strip(*in_flight.popleft().result())
 
-    if len(tops) <= 1 or threads <= 1:
-        for index, top in enumerate(tops):
-            if cancelled is not None and cancelled():
-                raise InterruptedError("Cancelled during image export.")
-            bottom = min(height, top + strip_rows)
-            last = index == len(tops) - 1
-            emit_strip(
-                *_strip(
-                    rows,
-                    top,
-                    bottom,
-                    width,
-                    level,
-                    last,
-                    bit_depth=bit_depth,
-                    channels=channels,
-                    filter_mode=filter_mode,
-                )
-            )
-    else:
-        with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="png") as pool:
-            try:
-                for index, top in enumerate(tops):
-                    if cancelled is not None and cancelled():
-                        raise InterruptedError("Cancelled during image export.")
-                    bottom = min(height, top + strip_rows)
-                    last = index == len(tops) - 1
-                    in_flight.append(
-                        pool.submit(
-                            _strip,
-                            rows,
-                            top,
-                            bottom,
-                            width,
-                            level,
-                            last,
-                            bit_depth=bit_depth,
-                            channels=channels,
-                            filter_mode=filter_mode,
-                        )
+    try:
+        if len(tops) <= 1 or threads <= 1:
+            for index, top in enumerate(tops):
+                if cancelled is not None and cancelled():
+                    raise InterruptedError("Cancelled during image export.")
+                pre = precompressed.take_future(index) if precompressed is not None else None
+                if pre is not None:
+                    emit_strip(*pre.result())
+                    continue
+                bottom = min(height, top + strip_rows)
+                last = index == len(tops) - 1
+                emit_strip(
+                    *_strip(
+                        rows,
+                        top,
+                        bottom,
+                        width,
+                        level,
+                        last,
+                        bit_depth=bit_depth,
+                        channels=channels,
+                        filter_mode=filter_mode,
                     )
-                    while len(in_flight) > 2 * threads:
+                )
+        else:
+            with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="png") as pool:
+                try:
+                    for index, top in enumerate(tops):
+                        if cancelled is not None and cancelled():
+                            raise InterruptedError("Cancelled during image export.")
+                        pre = (
+                            precompressed.take_future(index) if precompressed is not None else None
+                        )
+                        if pre is not None:
+                            in_flight.append(pre)
+                        else:
+                            bottom = min(height, top + strip_rows)
+                            last = index == len(tops) - 1
+                            in_flight.append(
+                                pool.submit(
+                                    _strip,
+                                    rows,
+                                    top,
+                                    bottom,
+                                    width,
+                                    level,
+                                    last,
+                                    bit_depth=bit_depth,
+                                    channels=channels,
+                                    filter_mode=filter_mode,
+                                )
+                            )
+                        while len(in_flight) > 2 * threads:
+                            collect()
+                    while in_flight:
                         collect()
-                while in_flight:
-                    collect()
-            finally:
-                for future in in_flight:
-                    future.cancel()
+                finally:
+                    for future in in_flight:
+                        future.cancel()
+    finally:
+        if precompressed is not None:
+            precompressed.close(cancel=True)
     pending.extend(struct.pack(">I", checksum))
     write_idat(True)
     for kind, data in after:
         handle.write(_chunk(kind, data))
     handle.write(_chunk(b"IEND", b""))
+
+
+# Cap how much raw strip data can be pre-compressed ahead of save_from_writer so huge
+# panoramas stay memory-bounded while 12-48 MP photos overlap most or all strips.
+OVERLAP_MAX_BUFFERED_BYTES = 192 * 1024 * 1024
+
+
+class StripPrecompressor:
+    """Pre-compresses completed PNG/TIFF strip bands in the background while later GPU tiles run.
+
+    Because ``generate_tiles`` iterates row-major, once a tile reaches ``out_width`` every row
+    up to ``tile.out_y + tile.out_h`` is immutable in ``OutputWriter.mmap``. Any strip whose
+    bottom lies within that completed band is filtered and deflated immediately on CPU worker
+    threads, producing byte-identical strips ready for ``write_png`` / ``write_tiff_strips``.
+    """
+
+    def __init__(
+        self,
+        *,
+        fmt: str,
+        size: tuple[int, int],
+        bit_depth: int,
+        channels: int = 3,
+        grayscale: bool = False,
+        filter_mode: str = "average",
+        level: int = 6,
+        strip_rows: int = STRIP_ROWS,
+        predictor: int | None = 2,
+        max_workers: int | None = None,
+        max_buffered_bytes: int = OVERLAP_MAX_BUFFERED_BYTES,
+    ) -> None:
+        self.fmt = "tiff" if fmt.lower() in ("tif", "tiff") else fmt.lower()
+        self.size = (int(size[0]), int(size[1]))
+        self.bit_depth = int(bit_depth)
+        self.channels = int(channels)
+        self.grayscale = bool(grayscale)
+        self.filter_mode = filter_mode
+        self.level = int(level)
+        self.strip_rows = int(strip_rows)
+        self.predictor = predictor
+        self._max_workers = max(1, min(4, max_workers or workers()))
+        self._max_buffered_bytes = int(max_buffered_bytes)
+        self._tops = list(range(0, self.size[1], self.strip_rows))
+        self._pool: ThreadPoolExecutor | None = None
+        self._futures: dict[int, Any] = {}
+        self._completed_rows = 0
+        self._next_strip_idx = 0
+        self._buffered_bytes = 0
+        self._rows_fn: Callable[[int, int], np.ndarray] | None = None
+        self._planes_ref: Any = None
+        self._closed = False
+
+    @property
+    def submitted_strips(self) -> int:
+        return self._next_strip_idx
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def matches(
+        self,
+        *,
+        fmt: str,
+        size: tuple[int, int],
+        bit_depth: int,
+        channels: int,
+        grayscale: bool,
+        filter_mode: str = "",
+        level: int = 0,
+        strip_rows: int = STRIP_ROWS,
+    ) -> bool:
+        norm_fmt = "tiff" if fmt.lower() in ("tif", "tiff") else fmt.lower()
+        return (
+            not self._closed
+            and self.fmt == norm_fmt
+            and self.size == (int(size[0]), int(size[1]))
+            and self.bit_depth == int(bit_depth)
+            and self.channels == int(channels)
+            and self.grayscale == bool(grayscale)
+            and self.filter_mode == filter_mode
+            and self.level == int(level)
+            and self.strip_rows == int(strip_rows)
+        )
+
+    def _build_rows_fn(self, planes: np.ndarray) -> Callable[[int, int], np.ndarray]:
+        if self.bit_depth == 8:
+            return PlanesPicture(planes, grayscale=self.grayscale).rows
+        width = self.size[0]
+        is_u16 = planes.dtype == np.uint16
+
+        def _rows16(top: int, bottom: int) -> np.ndarray:
+            strip = np.empty((bottom - top, width, 3), dtype=np.uint16)
+            for ch in range(3):
+                plane = np.asarray(planes[ch, top:bottom, :])
+                strip[:, :, ch] = plane if is_u16 else plane.astype(np.uint16) * 257
+            return strip
+
+        return _rows16
+
+    def on_tile_completed(
+        self, planes: np.ndarray, tile: Any, out_width: int, out_height: int
+    ) -> None:
+        """Advance the completed-row watermark and submit newly ready strips."""
+        if self._closed or planes is None:
+            return
+        if (out_width, out_height) != self.size:
+            return
+        if tile.out_x + tile.out_w < out_width or tile.out_y > self._completed_rows:
+            return
+        new_rows = min(out_height, tile.out_y + tile.out_h)
+        if new_rows <= self._completed_rows:
+            return
+        self._completed_rows = new_rows
+        if self._planes_ref is not planes:
+            self._planes_ref = planes
+            self._rows_fn = self._build_rows_fn(planes)
+        assert self._rows_fn is not None
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(
+                max_workers=self._max_workers, thread_name_prefix="strip-pre"
+            )
+
+        width, height = self.size
+        bytes_per_pixel = self.channels * (2 if self.bit_depth == 16 else 1)
+        while self._next_strip_idx < len(self._tops):
+            idx = self._next_strip_idx
+            top = self._tops[idx]
+            bottom = min(height, top + self.strip_rows)
+            if bottom > self._completed_rows:
+                break
+            strip_raw_bytes = (bottom - top) * width * bytes_per_pixel
+            if self._buffered_bytes + strip_raw_bytes > self._max_buffered_bytes:
+                break
+            if self.fmt == "png":
+                last = idx == len(self._tops) - 1
+                future = self._pool.submit(
+                    _strip,
+                    self._rows_fn,
+                    top,
+                    bottom,
+                    width,
+                    self.level,
+                    last,
+                    bit_depth=self.bit_depth,
+                    channels=self.channels,
+                    filter_mode=self.filter_mode,
+                )
+            else:
+                from localsr.core.image_io_16bit import _tiff_compress_strip
+
+                dtype = np.uint16 if self.bit_depth == 16 else np.uint8
+                future = self._pool.submit(
+                    _tiff_compress_strip,
+                    self._rows_fn,
+                    top,
+                    bottom,
+                    dtype,
+                    self.predictor,
+                    self.level,
+                )
+            self._futures[idx] = future
+            self._buffered_bytes += strip_raw_bytes
+            self._next_strip_idx += 1
+
+    def take_future(self, strip_index: int) -> Any | None:
+        if self.submitted_strips == 0:
+            return None
+        return self._futures.pop(strip_index, None)
+
+    def reset(self) -> None:
+        """Discard in-flight strips (e.g. on OOM tile-size retry) and prepare for a new grid."""
+        for future in self._futures.values():
+            future.cancel()
+        self._futures.clear()
+        if self._pool is not None:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = None
+        self._completed_rows = 0
+        self._next_strip_idx = 0
+        self._buffered_bytes = 0
+        self._rows_fn = None
+        self._planes_ref = None
+
+    def close(self, *, cancel: bool = False) -> None:
+        self._closed = True
+        if cancel:
+            for future in self._futures.values():
+                future.cancel()
+        self._futures.clear()
+        pool = self._pool
+        self._pool = None
+        if pool is not None:
+            pool.shutdown(wait=not cancel, cancel_futures=cancel)
+        self._rows_fn = None
+        self._planes_ref = None
 
 
 class PlanesPicture:

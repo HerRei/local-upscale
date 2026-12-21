@@ -125,6 +125,7 @@ PROBE_TIMEOUTS = {"--help": 90, "--list-devices": 120}
 _CHECKED_RUNTIMES: set[tuple[str, int, int]] = set()
 _LORA_RUNTIMES: set[tuple[str, int, int]] = set()
 _ONE_STEP_RUNTIMES: set[tuple[str, int, int]] = set()
+_COND_FILE_RUNTIMES: set[tuple[str, int, int]] = set()
 _MASK_RUNTIMES: set[tuple[str, int, int]] = set()
 
 
@@ -790,6 +791,15 @@ def supports_one_step(runtime: Path) -> bool:
     return (str(runtime), stat.st_size, stat.st_mtime_ns) in _ONE_STEP_RUNTIMES
 
 
+def supports_cond_file(runtime: Path) -> bool:
+    """Whether the runtime supports both ``--cond-file`` and DGL ``--script`` mode."""
+    try:
+        stat = runtime.stat()
+    except OSError:
+        return False
+    return (str(runtime), stat.st_size, stat.st_mtime_ns) in _COND_FILE_RUNTIMES
+
+
 def supports_mask(runtime: Path) -> bool:
     stat = runtime.stat()
     return (str(runtime), stat.st_size, stat.st_mtime_ns) in _MASK_RUNTIMES
@@ -817,6 +827,8 @@ def check_runtime(path: str) -> Path:
         _LORA_RUNTIMES.add(key)
     if all(flag in listed for flag in ONE_STEP_FLAGS):
         _ONE_STEP_RUNTIMES.add(key)
+    if "--cond-file" in listed and "--script" in listed and "dgl" in listed:
+        _COND_FILE_RUNTIMES.add(key)
     if re.search(r"(?<![\w-])--mask(?![\w-])", listed):
         _MASK_RUNTIMES.add(key)
     _CHECKED_RUNTIMES.add(key)
@@ -975,9 +987,11 @@ def build_edit_command(
     gpu_override=None,
     cfg_scale=None,
     extra_references=(),
+    cond_file: Path | None = None,
 ):
     """The sd-cli command line. A "lora" entry in `files` applies that speed LoRA, with
-    `cfg_scale` (its guidance) in place of the model's own."""
+    `cfg_scale` (its guidance) in place of the model's own. When `cond_file` is provided,
+    passes `--cond-file` and omits `--llm` so the text encoder is neither loaded nor run."""
     # The runtime reads <lora:...> tags from the prompt; only LocalSR's own may reach it.
     prompt = strip_lora_tags(prompt)
     lora = files.get("lora")
@@ -996,13 +1010,20 @@ def build_edit_command(
     te_backend = gpu if plan.text_encoder == "gpu" else "cpu"
     vae_backend = gpu if plan.vae == "gpu" else "cpu"
     width, height = dimensions
+    text_args = (
+        ["--cond-file", str(cond_file)]
+        if cond_file is not None
+        else [
+            "--llm",
+            str(files["text_encoder"]),
+            *(["--llm_vision", str(files["vision"])] if "vision" in files else []),
+        ]
+    )
     args = [
         str(runtime),
         "--diffusion-model",
         str(files["diffusion"]),
-        "--llm",
-        str(files["text_encoder"]),
-        *(["--llm_vision", str(files["vision"])] if "vision" in files else []),
+        *text_args,
         "--vae",
         str(files["vae"]),
         "-r",
@@ -1540,6 +1561,94 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                     if metadata.is_file()
                     else ""
                 )
+                gpu_override = (
+                    None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
+                )
+                effective_cfg = addon["cfg_scale"] if addon else float(model.get("cfg_scale", 2.5))
+                cond_for_run: Path | None = None
+                from localsr.core.edit_conditioning_cache import (
+                    build_dgl_encode_command,
+                    can_use_conditioning_cache,
+                    make_cache_key,
+                    session_conditioning_cache,
+                    stage_cond_file,
+                )
+
+                if can_use_conditioning_cache(
+                    runtime,
+                    model,
+                    files,
+                    effective_cfg,
+                    runtime_supports_cond_file=supports_cond_file(runtime),
+                ):
+                    clean_prompt = strip_lora_tags(prompt)
+                    gpu_kind = "Vulkan" if backend == "VULKAN" else "CUDA"
+                    resolved_gpu = gpu_override or (
+                        "MTL0"
+                        if device == "mps"
+                        else f"{gpu_kind}{device.partition(':')[2] or '0'}"
+                    )
+                    te_backend = (
+                        "cpu" if runs_on_cpu(model) or plan.text_encoder != "gpu" else resolved_gpu
+                    )
+                    try:
+                        cache_key = make_cache_key(
+                            family=str(model["family"]),
+                            text_encoder=files["text_encoder"],
+                            runtime=runtime,
+                            te_backend=te_backend,
+                            offload=bool(plan.offload),
+                            prompt=clean_prompt,
+                        )
+                        cache = session_conditioning_cache()
+                        cached_cond = cache.get(cache_key)
+                        if cached_cond is not None:
+                            cond_for_run = stage_cond_file(cached_cond, work / "cached.sdcond")
+                            emit(
+                                LogMessage(
+                                    level="info",
+                                    message="Reused cached prompt conditioning.",
+                                )
+                            )
+                        else:
+                            cond_npy = work / "cond.npy"
+                            dgl_command = build_dgl_encode_command(
+                                runtime,
+                                family=str(model["family"]),
+                                text_encoder=files["text_encoder"],
+                                prompt=clean_prompt,
+                                te_backend=te_backend,
+                                plan=plan,
+                                work=work,
+                                out_npy=cond_npy,
+                            )
+                            run_guarded(
+                                dgl_command,
+                                plan,
+                                initial,
+                                work,
+                                cancel,
+                                on_line=tracker.feed,
+                                on_wait=lambda: report(force=True),
+                                log=lambda message: emit(
+                                    LogMessage(level="warning", message=message)
+                                ),
+                            )
+                            if cond_npy.is_file():
+                                stored = cache.put_from_npy(cache_key, cond_npy)
+                                cond_for_run = stage_cond_file(stored, work / "cached.sdcond")
+                            cond_npy.unlink(missing_ok=True)
+                    except (InterruptedError, EditMemoryStop, DeviceOutOfMemoryError):
+                        raise
+                    except (OSError, ValueError, RuntimeError) as error:
+                        emit(
+                            LogMessage(
+                                level="warning",
+                                message=f"Conditioning cache fallback to text encoder: {error}",
+                            )
+                        )
+                        cond_for_run = None
+
                 command = build_edit_command(
                     runtime,
                     model,
@@ -1554,11 +1663,10 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                     dimensions,
                     backend=backend,
                     # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
-                    gpu_override=(
-                        None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
-                    ),
+                    gpu_override=gpu_override,
                     cfg_scale=addon["cfg_scale"] if addon else None,
                     extra_references=extra_references,
+                    cond_file=cond_for_run,
                 )
 
             kandinsky_step_downs: list[dict[str, Any]] = []

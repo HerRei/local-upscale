@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import ast
 import functools
+import json
 import logging
+import os
 import platform
 import subprocess
 import sys
@@ -23,6 +25,8 @@ from pathlib import Path
 SPANDREL_IMAGE_KIND = "spandrel_image"
 MLX_PROBE_ARGUMENT = "--mlx-probe"
 MLX_PROBE_SECONDS = 60
+MLX_PROBE_CACHE_ENV = "LOCALSR_MLX_PROBE_CACHE"
+_MLX_PROBE_DISABLED = frozenset({"0", "false", "no", "off"})
 
 logger = logging.getLogger(__name__)
 
@@ -198,8 +202,59 @@ def start_mlx_check() -> None:
         threading.Thread(target=mlx_usable, name="mlx-check", daemon=True).start()
 
 
+def mlx_probe_cache_path() -> Path | None:
+    """Where a positive MLX child-probe verdict is cached per build and macOS version."""
+    override = os.environ.get(MLX_PROBE_CACHE_ENV)
+    if override is not None:
+        cleaned = override.strip()
+        if cleaned.lower() in _MLX_PROBE_DISABLED:
+            return None
+        if cleaned:
+            return Path(cleaned)
+    from localsr.core.media_features import probe_cache_path
+
+    return probe_cache_path().with_name("mlx-probe.json")
+
+
+def _mlx_probe_key() -> str | None:
+    """Build + macOS + MLX package stamp; any app/OS/MLX update forces a fresh child probe."""
+    paths = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        spec = find_spec("mlx")
+        if spec is None:
+            return None
+        origin = getattr(spec, "origin", None)
+        locations = getattr(spec, "submodule_search_locations", None)
+        if not origin and locations:
+            origin = str(next(iter(locations)))
+        if not origin:
+            return None
+        paths.append(origin)
+    parts = [platform.mac_ver()[0]]
+    for path in paths:
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        parts.append(f"{os.path.realpath(path)}:{stat.st_size}:{stat.st_mtime_ns}")
+    try:
+        parts.append(version("mlx"))
+    except PackageNotFoundError:
+        parts.append("")
+    return "|".join(parts)
+
+
 @functools.cache
 def _mlx_child_check() -> bool:
+    cache_path = mlx_probe_cache_path()
+    key = _mlx_probe_key() if cache_path is not None else None
+    if cache_path is not None and key is not None:
+        try:
+            kept = json.loads(cache_path.read_text(encoding="utf-8"))
+            if kept.get("key") == key and kept.get("usable") is True:
+                return True
+        except (OSError, ValueError, AttributeError):
+            pass
     command = [sys.executable]
     if not getattr(sys, "frozen", False):
         command += ["-m", "localsr.worker"]
@@ -222,6 +277,19 @@ def _mlx_child_check() -> bool:
             "\n".join(tail),
         )
         return False
+    if cache_path is not None and key is not None:
+        temporary = cache_path.with_name(
+            f".{cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps({"key": key, "usable": True}), encoding="utf-8")
+            os.replace(temporary, cache_path)
+        except OSError:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
     return True
 
 
