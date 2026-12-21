@@ -273,6 +273,7 @@ fn c26_trash_all_results_moves_eligible_and_counts_stayed() {
         summary,
         TrashAllResult {
             moved: 1,
+            deleted: 0,
             stayed: 1
         }
     );
@@ -393,6 +394,7 @@ fn c26_trash_all_results_refuses_while_a_job_is_running() {
 fn c26_trash_result_json_contract_uses_snake_case_codes() {
     for (code, expected) in [
         (TrashCode::Moved, "moved"),
+        (TrashCode::Deleted, "deleted"),
         (TrashCode::Missing, "missing"),
         (TrashCode::NoTrash, "no_trash"),
         (TrashCode::InUse, "in_use"),
@@ -403,10 +405,14 @@ fn c26_trash_result_json_contract_uses_snake_case_codes() {
     }
     let all = serde_json::to_value(TrashAllResult {
         moved: 3,
+        deleted: 1,
         stayed: 2,
     })
     .unwrap();
-    assert_eq!(all, serde_json::json!({ "moved": 3, "stayed": 2 }));
+    assert_eq!(
+        all,
+        serde_json::json!({ "moved": 3, "deleted": 1, "stayed": 2 })
+    );
 }
 
 #[test]
@@ -453,6 +459,7 @@ fn c26_trash_all_results_skips_video_section_clips() {
         summary,
         TrashAllResult {
             moved: 1,
+            deleted: 0,
             stayed: 0
         }
     );
@@ -491,6 +498,7 @@ fn c26_trash_all_results_moves_only_requested_job_ids_with_authorization() {
         summary,
         TrashAllResult {
             moved: 1,
+            deleted: 0,
             stayed: 0
         }
     );
@@ -503,4 +511,112 @@ fn c26_trash_all_results_moves_only_requested_job_ids_with_authorization() {
         .unwrap();
     assert_eq!(listed.results.len(), 1);
     assert_eq!(listed.results[0].job_id, "j2");
+}
+
+#[test]
+fn c26_trash_all_results_batches_eligible_paths_into_one_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, out1) = completed_output_setup(dir.path(), "j1", "m1", "out1.png", b"one");
+    let out2 = out1.with_file_name("out2.png");
+    let out3 = out1.with_file_name("out3.png");
+    fs::write(&out2, b"two").unwrap();
+    fs::write(&out3, b"three").unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_job("j2", "m1", r#"{"type":"job_request","data":{}}"#)
+            .unwrap();
+        db.finish_job("j2", "completed", out2.to_str().unwrap(), "")
+            .unwrap();
+        db.insert_job("j3", "m1", r#"{"type":"job_request","data":{}}"#)
+            .unwrap();
+        db.finish_job("j3", "completed", out3.to_str().unwrap(), "")
+            .unwrap();
+    }
+    // Block out3 so only out1 and out2 are eligible.
+    add_result_as_input(&state, out3.to_str().unwrap()).unwrap();
+
+    let mut batch_calls = 0usize;
+    let mut received: Vec<PathBuf> = Vec::new();
+    let summary =
+        trash_all_results_with_batch(&state, &["j1".into(), "j2".into(), "j3".into()], |paths| {
+            batch_calls += 1;
+            received = paths.iter().map(|p| p.to_path_buf()).collect();
+            for p in paths {
+                fs::remove_file(p).unwrap();
+            }
+            vec![TrashOutcome::Moved; paths.len()]
+        })
+        .unwrap();
+
+    assert_eq!(batch_calls, 1);
+    assert_eq!(received.len(), 2);
+    assert!(received.contains(&out1) && received.contains(&out2));
+    assert_eq!(summary.moved, 2);
+    assert_eq!(summary.stayed, 0);
+}
+
+#[test]
+fn c26_trash_result_and_batch_report_permanent_deletion_separately_from_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, out1) = completed_output_setup(dir.path(), "j1", "m1", "out1.png", b"one");
+    let out2 = out1.with_file_name("out2.png");
+    let out3 = out1.with_file_name("out3.png");
+    fs::write(&out2, b"two").unwrap();
+    fs::write(&out3, b"three").unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_job("j2", "m1", r#"{"type":"job_request","data":{}}"#)
+            .unwrap();
+        db.finish_job("j2", "completed", out2.to_str().unwrap(), "")
+            .unwrap();
+        db.insert_job("j3", "m1", r#"{"type":"job_request","data":{}}"#)
+            .unwrap();
+        db.finish_job("j3", "completed", out3.to_str().unwrap(), "")
+            .unwrap();
+    }
+
+    let single = trash_result_with(&state, "j1", |path| {
+        fs::remove_file(path).unwrap();
+        TrashOutcome::Deleted
+    })
+    .unwrap();
+    assert_eq!(
+        single,
+        TrashResult {
+            code: TrashCode::Deleted
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&single).unwrap(),
+        serde_json::json!({ "code": "deleted" })
+    );
+
+    let batch = trash_all_results_with_batch(&state, &["j2".into(), "j3".into()], |paths| {
+        paths
+            .iter()
+            .map(|path| {
+                if *path == out2 {
+                    fs::remove_file(path).unwrap();
+                    TrashOutcome::Moved
+                } else {
+                    fs::remove_file(path).unwrap();
+                    TrashOutcome::Deleted
+                }
+            })
+            .collect()
+    })
+    .unwrap();
+    assert_eq!(
+        batch,
+        TrashAllResult {
+            moved: 1,
+            deleted: 1,
+            stayed: 0
+        }
+    );
+    let listed = lock(&state.database)
+        .unwrap()
+        .list_media_results("m1", 20, None)
+        .unwrap();
+    assert!(listed.results.is_empty());
 }

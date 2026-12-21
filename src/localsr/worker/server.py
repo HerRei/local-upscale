@@ -41,7 +41,7 @@ from localsr.core.model_catalog import (
     coming_soon_model,
     resolve_standin_checkpoint,
 )
-from localsr.core.output_writer import cleanup_stale_work_files
+from localsr.core.output_writer import cleanup_stale_work_files, default_work_directory
 from localsr.core.pipeline import resolve_image_pipeline
 from localsr.core.preparation import (
     PreparationTimeout,
@@ -3421,6 +3421,7 @@ class WorkerServer:
                 model_speed_callback=lambda measurement: send_message(
                     BenchmarkModelSpeed(job_id=job_id, measurement=measurement)
                 ),
+                work_directory=default_work_directory(),
             )
         send_message(
             BenchmarkStarted(

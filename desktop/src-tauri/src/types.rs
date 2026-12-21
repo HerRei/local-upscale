@@ -2771,6 +2771,7 @@ pub struct WorkerEnvelope {
 #[serde(rename_all = "snake_case")]
 pub enum TrashCode {
     Moved,
+    Deleted,
     Missing,
     NoTrash,
     InUse,
@@ -2785,6 +2786,8 @@ pub struct TrashResult {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TrashAllResult {
     pub moved: u64,
+    #[serde(default)]
+    pub deleted: u64,
     pub stayed: u64,
 }
 

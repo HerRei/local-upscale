@@ -324,3 +324,121 @@ def test_the_sweep_first_hands_back_the_scores_memory(two_profiles, monkeypatch,
     assert calls[first + 1][0] == "release" and calls[first + 2] == ("cache", "mps")
     # Each profile runs on the tile its memory allows.
     assert tiles == [256, 128]
+
+
+def test_sweep_uses_work_directory_and_removes_stale_killed_sweep_folders_only_inside_it(
+    two_profiles, monkeypatch, tmp_path
+):
+    import time
+
+    import psutil
+
+    work_dir = tmp_path / "app" / "work"
+    work_dir.mkdir(parents=True)
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+
+    old = psutil.Process().create_time() - 60.0
+    future = time.time() + 60.0
+
+    stale = work_dir / "localsr-sweep-killed"
+    stale.mkdir()
+    (stale / "nafnet_570a4296.safetensors").write_bytes(b"leftover")
+    os.utime(stale, (old, old))
+
+    newer = work_dir / "localsr-sweep-newer"
+    newer.mkdir()
+    (newer / "active.safetensors").write_bytes(b"active")
+    os.utime(newer, (future, future))
+
+    unrelated = work_dir / "keep-other-dir"
+    unrelated.mkdir()
+    (unrelated / "keep.bin").write_bytes(b"keep")
+    os.utime(unrelated, (old, old))
+
+    outside_stale = outside_dir / "localsr-sweep-outside"
+    outside_stale.mkdir()
+    (outside_stale / "outside.safetensors").write_bytes(b"outside")
+    os.utime(outside_stale, (old, old))
+
+    link_target = outside_dir / "linked-target"
+    link_target.mkdir()
+    (link_target / "precious.png").write_bytes(b"precious")
+    link = work_dir / "localsr-sweep-link"
+    link.symlink_to(link_target, target_is_directory=True)
+    if os.utime in os.supports_follow_symlinks:
+        os.utime(link, (old, old), follow_symlinks=False)
+
+    clock = Clock()
+    seen_paths: list[Path] = []
+    engine = SimpleNamespace(neural_engine_enabled=False, release_model=lambda path: None)
+
+    def fake_probe(item, job_id, *, resolve, **kwargs):
+        seen_paths.append(Path(resolve(item)))
+        return speed_probe._row(item, job_id, speed_probe.OK, seconds=0.5, samples=4)
+
+    monkeypatch.setattr(speed_probe, "probe_item", fake_probe)
+    benchmark_sweep.run_sweep(
+        context(clock, engine),
+        score_rows(),
+        [CPU, MPS],
+        work_directory=work_dir,
+    )
+
+    assert seen_paths and all(p.is_relative_to(work_dir) for p in seen_paths)
+    assert not stale.exists()
+    assert newer.exists()
+    assert unrelated.exists()
+    assert outside_stale.exists()
+    assert (link_target / "precious.png").exists()
+
+
+def test_sweep_defaults_to_app_work_directory_not_os_temp(two_profiles, monkeypatch, tmp_path):
+    app_work = tmp_path / "portable" / "work"
+    monkeypatch.setenv("LOCALSR_WORK_DIR", str(app_work))
+
+    clock = Clock()
+    seen_paths: list[Path] = []
+    engine = SimpleNamespace(neural_engine_enabled=False, release_model=lambda path: None)
+
+    def fake_probe(item, job_id, *, resolve, **kwargs):
+        seen_paths.append(Path(resolve(item)))
+        return speed_probe._row(item, job_id, speed_probe.OK, seconds=0.5, samples=4)
+
+    monkeypatch.setattr(speed_probe, "probe_item", fake_probe)
+    benchmark_sweep.run_sweep(context(clock, engine), score_rows(), [CPU, MPS])
+
+    assert seen_paths and all(p.is_relative_to(app_work) for p in seen_paths)
+
+
+def test_sweep_tolerates_permission_error_unlinking_weights_file(
+    two_profiles, monkeypatch, tmp_path
+):
+    clock = Clock()
+    engine = SimpleNamespace(neural_engine_enabled=False, release_model=lambda path: None)
+    real_unlink = Path.unlink
+    denied_attempts = []
+
+    def flaky_unlink(self, missing_ok=False):
+        if self.suffix == ".safetensors":
+            denied_attempts.append(self.name)
+            raise PermissionError(13, "file still mapped", str(self))
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    monkeypatch.setattr(
+        speed_probe,
+        "probe_item",
+        lambda item, job_id, **kwargs: speed_probe._row(
+            item, job_id, speed_probe.OK, seconds=0.5, samples=4
+        ),
+    )
+
+    result = benchmark_sweep.run_sweep(
+        context(clock, engine),
+        score_rows(),
+        [CPU, MPS],
+        work_directory=tmp_path,
+    )
+    assert [r["model_id"] for r in result["model_speeds"]] == ["arch-span_a", "arch-hat_b"]
+    assert denied_attempts

@@ -105,13 +105,46 @@ export function trashMoveOneStatus(
   return tr('outputs.trash.movedOne', { name, trash });
 }
 
+export function trashDeleteOneStatus(name: string, tr: Translator = translate): string {
+  return tr('outputs.trash.deletedOne', { name });
+}
+
 export function trashMoveAllStatus(
   moved: number,
   stayed: number,
   trash: string,
   tr: Translator = translate,
+  deleted = 0,
 ): string {
   const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  if (moved > 0 && deleted > 0) {
+    if (stayed > 0) {
+      return tr('outputs.trash.movedAndDeletedPartial', {
+        moved: fmtInt(moved),
+        deleted: fmtInt(deleted),
+        stayed: fmtInt(stayed),
+        trash,
+      });
+    }
+    return tr('outputs.trash.movedAndDeletedAll', {
+      moved: fmtInt(moved),
+      deleted: fmtInt(deleted),
+      trash,
+    });
+  }
+  if (deleted > 0) {
+    if (stayed > 0) {
+      return tr('outputs.trash.deletedPartial', {
+        deleted: fmtInt(deleted),
+        total: fmtInt(deleted + stayed),
+        stayed: fmtInt(stayed),
+      });
+    }
+    return tr('outputs.trash.deletedAll', {
+      count: deleted,
+      formatted: fmtInt(deleted),
+    });
+  }
   if (stayed > 0) {
     return tr('outputs.trash.movedPartial', {
       moved: fmtInt(moved),
