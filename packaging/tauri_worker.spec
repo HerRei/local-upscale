@@ -92,6 +92,22 @@ datas = spandrel_datas + [
         "localsr/video_models/kandinsky_vsr",
     ),
 ]
+# Optional build-time compiled FlashVSR application kernels. No NVIDIA compiler
+# tools, Triton package or external runtime files may enter the worker.
+flashvsr_aot_dir = os.environ.get("LOCALSR_FLASHVSR_AOT_DIR")
+if flashvsr_aot_dir and "+cu132" in metadata.version("torch"):
+    aot_root = Path(flashvsr_aot_dir)
+    cubins = sorted(aot_root.glob("sm*-d*-tail*.cubin"))
+    if not cubins:
+        raise RuntimeError("No FlashVSR AOT kernels in LOCALSR_FLASHVSR_AOT_DIR")
+    for cubin in cubins:
+        manifest = cubin.with_suffix(".json")
+        if not manifest.is_file():
+            raise RuntimeError(f"Missing FlashVSR AOT manifest for {cubin}")
+        datas += [
+            (str(path), "localsr/video_models/flashvsr/torch_flashvsr/aot")
+            for path in (cubin, manifest)
+        ]
 edit_runtime = ROOT / ".cache" / "edit-runtime"
 if os.environ.get("LOCALSR_OMIT_EDIT_RUNTIME") != "1":
     if not edit_runtime.is_dir():

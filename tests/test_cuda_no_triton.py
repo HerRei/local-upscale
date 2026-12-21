@@ -197,3 +197,22 @@ def test_flashvsr_l4_unset_uses_same_direct_probe_as_auto(runtime, monkeypatch):
     monkeypatch.setenv("FLASHVSR_ATTENTION", "auto")
     explicit = rocm_attention.active_flashvsr_attention_backend(device)[0]
     assert default == explicit == ("triton" if runtime == "installed" else "gather_bucket")
+
+
+def test_flashvsr_packaged_aot_is_trial_gated_independently_of_triton(runtime, monkeypatch):
+    monkeypatch.setenv("FLASHVSR_ATTENTION", "aot")
+    trial = Mock(return_value=True)
+    monkeypatch.setattr(rocm_attention, "_probe_attention_backend", trial)
+    device = torch.device("cuda:0")
+    assert rocm_attention.active_flashvsr_attention_backend(device)[0] == "aot"
+    trial.assert_called_once_with("aot", device, torch.bfloat16)
+
+
+def test_flashvsr_packaged_aot_failed_probe_falls_back(runtime, monkeypatch):
+    monkeypatch.setenv("FLASHVSR_ATTENTION", "aot")
+    trial = Mock(side_effect=RuntimeError("missing cubin"))
+    monkeypatch.setattr(rocm_attention, "_probe_attention_backend", trial)
+    device = torch.device("cuda:0")
+    assert rocm_attention.active_flashvsr_attention_backend(device)[0] == "gather_bucket"
+    assert rocm_attention.active_flashvsr_attention_backend(device)[0] == "gather_bucket"
+    trial.assert_called_once()

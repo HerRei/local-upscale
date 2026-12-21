@@ -638,6 +638,22 @@ def _probe_attention_backend(candidate: str, device: torch.device, dtype: torch.
         mask = torch.tensor([[[[True, False]], [[False, False]]]], device=device, dtype=torch.bool)
         if candidate == "triton":
             out = triton_attention.triton_block_sparse_attention(q, k, v, mask)
+        elif candidate == "aot":
+            out = triton_attention.triton_block_sparse_attention(q, k, v, mask, aot=True)
+            reference = gather_attention_bucketed(q, k, v, mask)
+            if not torch.allclose(out, reference, atol=0.002, rtol=0.02):
+                return False
+            # The tail specialization must work too: a probe of aligned tokens
+            # alone could accept an incomplete set of installed kernels.
+            tail_mask = mask.clone()
+            tail_mask[..., 1] = True
+            tail_k, tail_v = k[:, :, :-3], v[:, :, :-3]
+            tail = triton_attention.triton_block_sparse_attention(
+                q[:, :, :-5], tail_k, tail_v, tail_mask, aot=True
+            )
+            tail_reference = gather_attention_bucketed(q[:, :, :-5], tail_k, tail_v, tail_mask)
+            if not torch.allclose(tail, tail_reference, atol=0.002, rtol=0.02):
+                return False
         elif candidate == "flex_dynamic":
             out = _flex_sparse_attention(q, k, v, mask, dynamic=True, precision="native")
         else:
@@ -680,6 +696,7 @@ def resolve_auto_attention_backend(device: torch.device, dtype: torch.dtype) -> 
 _VALID_ATTENTION_BACKENDS = (
     "auto",
     "triton",
+    "aot",
     "gather",
     "gather_bucket",
     "flex",
@@ -700,7 +717,9 @@ def active_flashvsr_attention_backend(
         )
     is_nvidia = device.type == "cuda" and not getattr(torch.version, "hip", None)
     forced = bool(explicit and explicit != "auto")
-    if forced and (not is_nvidia or explicit not in {"triton", "flex", "flex_dynamic"}):
+    if explicit == "aot" and not is_nvidia:
+        return "gather_bucket", True
+    if forced and (not is_nvidia or explicit not in {"triton", "aot", "flex", "flex_dynamic"}):
         if log_selection and is_nvidia:
             log_cuda_path(logger, "FlashVSR CUDA sparse attention: %s (env override)", explicit)
         return explicit, False
@@ -746,6 +765,7 @@ def active_flashvsr_attention_backend(
         DISABLE_TRITON_ENV,
         ENABLE_COMPILE_ENV,
         PREPOPULATED_CACHE_ENV,
+        is_triton_disabled,
         probe_triton_for_device,
     )
 
@@ -768,6 +788,14 @@ def active_flashvsr_attention_backend(
             in {"0", "false", "no", "off"}
         ):
             backend, reason = "gather", "disabled_by_switch"
+        elif explicit == "aot":
+            backend, reason = "gather_bucket", "AOT unavailable or failed quality probe"
+            if not is_triton_disabled() and dtype in (torch.float16, torch.bfloat16):
+                try:
+                    if _probe_attention_backend("aot", device, dtype):
+                        backend, reason = "aot", "AOT probe verified"
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("FlashVSR AOT attention probe failed: %s", exc)
         else:
             cap = probe_triton_for_device(
                 device, allow_cuda_turing=explicit in {"", "auto", "triton"}
@@ -815,8 +843,20 @@ def sparse_attention(q, k, v, mask):
         return gather_attention_bucketed(q, k, v, mask, precision=precision)
     if backend == "sage_rdna4":
         return gather_attention_bucketed(q, k, v, mask, precision=precision, use_sage=True)
-    if backend == "triton":
-        return triton_attention.triton_block_sparse_attention(q, k, v, mask)
+    if backend in {"triton", "aot"}:
+        try:
+            if backend == "aot":
+                return triton_attention.triton_block_sparse_attention(q, k, v, mask, aot=True)
+            return triton_attention.triton_block_sparse_attention(q, k, v, mask)
+        except Exception as error:  # noqa: BLE001
+            if backend == "triton" and (not auto_selected or torch.version.hip):
+                raise
+            logger.warning("FlashVSR %s failed; using gather_bucket: %s", backend, error)
+            device_key = _device_arch_key(q.device)[0]
+            for key, value in list(_CUDA_BACKEND_CACHE.items()):
+                if key[:2] == (device_key, q.dtype) and value[0] == backend:
+                    _CUDA_BACKEND_CACHE[key] = ("gather_bucket", "previous runtime failure")
+            return gather_attention_bucketed(q, k, v, mask, precision=precision)
 
     try:
         return _flex_sparse_attention(

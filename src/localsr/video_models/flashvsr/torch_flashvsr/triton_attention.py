@@ -165,9 +165,10 @@ def triton_block_sparse_attention(
     block_n: int = 64,
     num_warps: int | None = None,
     num_stages: int = 2,
+    aot: bool = False,
 ) -> torch.Tensor:
     """Run exact-mask Triton block-sparse attention on ``(B, H, Sq, D)`` GPU tensors."""
-    if not _HAS_TRITON:
+    if not aot and not _HAS_TRITON:
         raise RuntimeError("triton package is not installed")
     if not q.is_cuda:
         raise RuntimeError("triton_block_sparse_attention requires a CUDA or ROCm GPU tensor")
@@ -204,28 +205,35 @@ def triton_block_sparse_attention(
 
     warps = (8 if block_m == 128 else 4) if num_warps is None else num_warps
     grid = (B * H * n_q * (BLOCK_TOKENS // block_m),)
-    _block_sparse_fwd[grid](
-        q_blk,
-        k_blk,
-        v_blk,
-        row_counts,
-        col_idx,
-        out_blk,
-        *q_blk.stride(),
-        *k_blk.stride(),
-        *v_blk.stride(),
-        *out_blk.stride(),
-        n_q,
-        Sk,
-        n_q,
-        n_k,
-        1.0 / math.sqrt(D),
-        HEAD_DIM=D,
-        BLOCK_M=block_m,
-        BLOCK_N=block_n,
-        HAS_TAIL_K=(pad_k > 0),
-        num_warps=warps,
-        num_stages=num_stages,
-    )
+    if aot:
+        from .aot_attention import launch
+
+        if (block_m, block_n, warps, num_stages) != (128, 64, 8, 2):
+            raise ValueError("FlashVSR AOT attention uses the fixed compiled launch configuration")
+        launch(q_blk, k_blk, v_blk, row_counts, col_idx, out_blk, sk_len=Sk)
+    else:
+        _block_sparse_fwd[grid](
+            q_blk,
+            k_blk,
+            v_blk,
+            row_counts,
+            col_idx,
+            out_blk,
+            *q_blk.stride(),
+            *k_blk.stride(),
+            *v_blk.stride(),
+            *out_blk.stride(),
+            n_q,
+            Sk,
+            n_q,
+            n_k,
+            1.0 / math.sqrt(D),
+            HEAD_DIM=D,
+            BLOCK_M=block_m,
+            BLOCK_N=block_n,
+            HAS_TAIL_K=(pad_k > 0),
+            num_warps=warps,
+            num_stages=num_stages,
+        )
     out = out_blk.reshape(B, H, n_q * BLOCK_TOKENS, D)
     return out[:, :, :Sq, :].contiguous() if pad_q else out
