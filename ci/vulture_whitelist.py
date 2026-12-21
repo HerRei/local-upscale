@@ -346,3 +346,6 @@ spec_digest
 
 # Called by packaging/tauri_worker.spec (not parsed by vulture) and tested in test_media_licensing_tools.py.
 flatten_dist_info_license_entries
+
+# Called from .github/workflows/{windows-installers,linux-appimages}.yml inline Python and tested in test_tauri_release_tools.py.
+older_releases_for
