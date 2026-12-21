@@ -8774,7 +8774,7 @@ label.setting-label {
   color: var(--text);
 }
 .patch-view-btn:disabled {
-  opacity: 0.52;
+  opacity: var(--disabled-opacity);
   cursor: default;
 }
 .patch-view-btn[aria-checked='true'] {

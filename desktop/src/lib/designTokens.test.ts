@@ -353,7 +353,7 @@ describe('design tokens: base fixes', () => {
       "styles.css: :is(button, input, select):disabled, [aria-disabled='true']: 1 !important",
     ];
     expect(notToken.sort()).toEqual(kept.sort());
-    expect(dimmed).toBe(25);
+    expect(dimmed).toBe(26);
     expect(readFileSync(STYLES_PATH, 'utf8')).toMatch(/--disabled-opacity:\s*0\.4;/);
   });
 
