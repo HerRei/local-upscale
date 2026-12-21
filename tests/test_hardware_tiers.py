@@ -113,8 +113,22 @@ def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
     assert qwen_large_host.offered and qwen_large_host.admitted
     assert qwen_large_host.host_ram_need_gb > 12
 
-    mage_cpu = by_key[("cpu-ram16g", "mage_flow_edit_turbo_q6_k")]
-    assert mage_cpu.offered and mage_cpu.admitted
+    for machine in (
+        "cpu-ram16g",
+        "directml-4g-ram16g",
+        "xpu-8g-ram16g",
+        "openvino-8g-ram16g",
+        "npu-ram16g",
+    ):
+        mage = by_key[(machine, "mage_flow_edit_turbo_q6_k")]
+        assert mage.offered and mage.admitted and mage.recommended
+
+    jpeg = by_key[("cuda-2g-ram16g", "fbcnn_color")]
+    assert jpeg.offered and jpeg.admitted and jpeg.recommended
+    faces = by_key[("cuda-2g-ram16g", "localsr_faces_x1")]
+    assert faces.offered and faces.admitted
+    lowlight = by_key[("cpu-ram8g", "cidnet_lowlight")]
+    assert lowlight.offered and lowlight.admitted
 
     ws_mac16 = by_key[("mps-16g", "windowseat_q2")]
     assert ws_mac16.offered and ws_mac16.admitted

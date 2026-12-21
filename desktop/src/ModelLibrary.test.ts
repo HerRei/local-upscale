@@ -884,15 +884,15 @@ describe('Generative', () => {
   /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false. */
   function card(
     snapshot: AppSnapshot,
-    options: { feature?: boolean; installed?: string[]; chosen?: string } = {},
+    options: { feature?: boolean; installed?: string[]; chosen?: string; vramGb?: number } = {},
   ) {
     snapshot.capabilities.devices = [
       {
         id: 'cuda:0',
         type: 'cuda',
         name: 'GeForce RTX',
-        total_memory: 12 * 1024 ** 3,
-        free_memory: 11 * 1024 ** 3,
+        total_memory: (options.vramGb ?? 12) * 1024 ** 3,
+        free_memory: ((options.vramGb ?? 12) - 1) * 1024 ** 3,
         supports_fp16: true,
         is_integrated: false,
         recommended_tile_sizes: [256],
@@ -973,15 +973,15 @@ describe('Generative', () => {
 
   it('tags a variant the card cannot hold in Quantisations and disables Use for this job', async () => {
     const user = userEvent.setup();
-    renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
+    renderLibrary((snapshot) => card(snapshot, { vramGb: 8 }), { slot: 'primary' });
     const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
     const bf16 = within(quantisations).getByRole('button', { name: /^Full detail, BF16/ });
-    expect(bf16.textContent).toContain('graphics card 16 GB+ · Mac 24 GB+');
+    expect(bf16.textContent).toContain('graphics card 12 GB+ · Mac 24 GB+');
     await user.click(bf16);
-    expect(text(detail)).toContain('needs 16 GB of GPU memory. This GPU has 12 GB.');
+    expect(text(detail)).toContain('needs 12 GB of GPU memory. This GPU has 8 GB.');
     expect(
       (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
         .disabled,
