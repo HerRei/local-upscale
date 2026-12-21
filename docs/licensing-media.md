@@ -101,8 +101,11 @@ MIT-licensed NVIDIA and AMD SDK headers, the Intel VPL dispatcher and Linux
 libva/libdrm dispatchers where applicable. The actual vendor hardware drivers
 remain supplied by the host. The corresponding-source bundle contains the
 exact verified sources and licence notices, including the AMF headers and
-licence without the upstream archive's precompiled sample programs. macOS
-can build the royalty-free VideoToolbox decode accelerators using Apple
+licence without the upstream archive's precompiled sample programs. Windows
+builds use libvpl 2.16.0 with Intel's upstream MinGW compatibility patch, which
+restricts the secure wide-string function fallbacks to older MSVC versions.
+The corresponding-source bundle includes the pinned patch and its provenance.
+macOS can build the royalty-free VideoToolbox decode accelerators using Apple
 system frameworks. The configuration still excludes patent-licensed codecs,
 GPL and nonfree components. The allowlist explicitly names the optional
 royalty-free codecs. The new bundled hardware encode and decode paths are
