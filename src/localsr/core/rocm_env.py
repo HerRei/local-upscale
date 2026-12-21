@@ -30,10 +30,21 @@ from typing import Any
 
 MIOPEN_GEMM_ENV = "MIOPEN_DEBUG_CONV_GEMM"
 MIOPEN_FIND_MODE_ENV = "MIOPEN_FIND_MODE"
+DEFAULT_ROCM_MIOPEN_FIND_MODE = "FAST"
 ROCM_AOTRITON_ENV = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
 GFX906_ARCH = "gfx906"
 _DEFAULT_KFD_ROOT = Path("/sys/class/kfd")
 _DEFAULT_PLATFORM: str | None = None
+
+# Per-architecture default for MIOPEN_FIND_MODE when unset by the user.
+# - gfx1200 (RDNA4): MUST stay FAST because torch's ROCm wheel ships no gfx12 find-db
+#   (NORMAL causes 6-87 s CNN and 492-524 s Kandinsky first-run stalls).
+# - gfx906 (Radeon VII): stays FAST until HYBRID (mode 3) is confirmed across real-weight
+#   CNN/restoration/video models (so far measured on one random-weight PULSE-M run only).
+ROCM_MIOPEN_FIND_MODE_BY_ARCH: dict[str, str] = {
+    "gfx1200": "FAST",
+    "gfx906": "FAST",
+}
 
 # Models proven stable on AMD Radeon VII (gfx906, ROCm 7.2, PyTorch 2.13) with
 # MIOPEN_DEBUG_CONV_GEMM unset (16 Dec 2026 measurements):
@@ -265,6 +276,25 @@ def should_disable_gfx906_miopen_gemm(
     return not model_allows_gfx906_gemm(model)
 
 
+def select_rocm_miopen_find_mode(
+    arch: str | None,
+    backend: str,
+    user_value: str | None = None,
+) -> str | None:
+    """Pure decision for per-architecture ``MIOPEN_FIND_MODE`` default on ROCm.
+
+    Returns ``None`` when ``user_value`` is already set or ``backend`` is not ROCm.
+    """
+    if user_value is not None:
+        return None
+    if backend.strip().lower() != "rocm":
+        return None
+    norm = normalize_rocm_arch(arch)
+    if norm is not None and norm in ROCM_MIOPEN_FIND_MODE_BY_ARCH:
+        return ROCM_MIOPEN_FIND_MODE_BY_ARCH[norm]
+    return DEFAULT_ROCM_MIOPEN_FIND_MODE
+
+
 def rocm_env_decisions(
     arch: str | None,
     backend: str,
@@ -282,9 +312,14 @@ def rocm_env_decisions(
         return {}
     existing = {} if user_env is None else user_env
     updates: dict[str, str] = {}
-    if MIOPEN_FIND_MODE_ENV not in existing:
-        updates[MIOPEN_FIND_MODE_ENV] = "FAST"
     norm_arch = normalize_rocm_arch(arch)
+    find_mode = select_rocm_miopen_find_mode(
+        norm_arch,
+        "rocm",
+        existing.get(MIOPEN_FIND_MODE_ENV),
+    )
+    if find_mode is not None:
+        updates[MIOPEN_FIND_MODE_ENV] = find_mode
     if should_disable_gfx906_miopen_gemm(
         norm_arch,
         "rocm",
@@ -675,8 +710,11 @@ def configure_rocm_env(
         return updates
 
     if MIOPEN_FIND_MODE_ENV not in target_env:
-        target_env[MIOPEN_FIND_MODE_ENV] = "FAST"
-        updates[MIOPEN_FIND_MODE_ENV] = "FAST"
+        modes = {select_rocm_miopen_find_mode(arch, "rocm") for arch in arches}
+        chosen_mode = next(iter(modes)) if len(modes) == 1 else DEFAULT_ROCM_MIOPEN_FIND_MODE
+        assert chosen_mode is not None
+        target_env[MIOPEN_FIND_MODE_ENV] = chosen_mode
+        updates[MIOPEN_FIND_MODE_ENV] = chosen_mode
 
     supported = _resolve_aotriton_arches(
         supported_aotriton_arches=supported_aotriton_arches,

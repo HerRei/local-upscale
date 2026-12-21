@@ -1,10 +1,12 @@
-"""Per-model NVIDIA CUDA tuning table, VRAM/architecture rules, and off-switches.
+"""Per-model NVIDIA CUDA and AMD ROCm tuning tables, VRAM/arch rules, and off-switches.
 
-Every default in this table comes from paired PyTorch 2.15 measurements on NVIDIA T4
-(``sm_75``) and L4 (``sm_89``) that passed the benchmark kit's quality gate. Non-CUDA
-devices (CPU, MPS, DirectML, OpenVINO, QNN) and AMD ROCm (``torch.version.hip``) are
-never altered here. Every win has an individual environment switch to turn it off, plus
-the master switch ``LOCALSR_DISABLE_CUDA_TUNING=1``.
+NVIDIA defaults come from paired PyTorch 2.15 measurements on NVIDIA T4 (``sm_75``) and
+L4 (``sm_89``) that passed the benchmark kit's quality gate. AMD ROCm defaults come from
+real-weight PyTorch 2.13 + ROCm 7.2 measurements (the shipped Linux ROCm release stack) on
+RX 9060 XT (``gfx1200``) and Radeon VII (``gfx906``). Non-GPU devices (CPU, MPS, DirectML,
+OpenVINO, QNN) are never altered here. Every win has an individual environment switch to
+turn it off, plus master switches ``LOCALSR_DISABLE_CUDA_TUNING=1`` and
+``LOCALSR_DISABLE_ROCM_TUNING=1``.
 """
 
 from __future__ import annotations
@@ -24,10 +26,14 @@ logger = logging.getLogger(__name__)
 MIB = 1024**2
 GIB = 1024**3
 
-# Master kill switch and per-setting switches. Setting any per-setting switch to "0",
+# Master kill switches and per-setting switches. Setting any per-setting switch to "0",
 # "false", "no", or "off" disables that win; setting LOCALSR_DISABLE_CUDA_TUNING=1
-# disables all wins in this table.
+# disables all wins in this module, and LOCALSR_DISABLE_ROCM_TUNING=1 disables ROCm wins.
 DISABLE_CUDA_TUNING_ENV = "LOCALSR_DISABLE_CUDA_TUNING"
+DISABLE_ROCM_TUNING_ENV = "LOCALSR_DISABLE_ROCM_TUNING"
+ROCM_AUTO_FP16_SWITCH = "LOCALSR_ROCM_AUTO_FP16"
+ROCM_TILE_SIZE_SWITCH = "LOCALSR_ROCM_TILE_SIZE"
+FLASHVSR_TCD_DTYPE_ENV = "LOCALSR_FLASHVSR_TCD_DTYPE"
 IMAGESR_STREAM_Q8_SWITCH = "LOCALSR_CUDA_IMAGESR_STREAM_Q8"
 SEEDVR2_FP8_RESIDENT_SWITCH = "LOCALSR_CUDA_SEEDVR2_FP8_RESIDENT"
 FLASHVSR_FP16_SWITCH = "LOCALSR_FLASHVSR_CUDA_FP16"
@@ -45,6 +51,9 @@ SPAN_ORT_SWITCH = "LOCALSR_CUDA_SPAN_ORT"
 FIXED_TILE_COMPILE_SWITCH = "LOCALSR_CUDA_FIXED_TILE_COMPILE"
 
 _DEFAULT_TILE_SIZE = 128
+_ROCM_DEFAULT_TILE_SIZE = 256
+_ROCM_TILE_MIN_VRAM_BYTES = 2 * GIB
+_ROCM_TILE_SAFE_ARCHS = frozenset({"PULSE", "SPAN"})
 _IMAGESR_STREAM_MIN_HOST_BYTES = int(7.5 * GIB)
 _HAT_TILE_256_MIN_VRAM_BYTES = 5 * GIB
 
@@ -216,6 +225,73 @@ CUDA_TUNING_TABLE: tuple[CudaTuningRule, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class RocmDeviceInfo:
+    """Detected AMD ROCm architecture (e.g. ``gfx1200``, ``gfx906``) and free VRAM reading."""
+
+    arch: str
+    free_vram_bytes: int | None
+    total_vram_bytes: int | None
+    device_index: int = 0
+
+
+@dataclass(frozen=True)
+class RocmTuningRule:
+    """Declarative metadata for one measured AMD ROCm default."""
+
+    model: str
+    setting: str
+    value: Any
+    arches: tuple[str, ...]
+    min_free_vram_mib: int
+    switch: str
+    measured_gain: str
+
+
+ROCM_TUNING_TABLE: tuple[RocmTuningRule, ...] = (
+    RocmTuningRule(
+        model="PULSE",
+        setting="tile_size",
+        value=384,
+        arches=("gfx906",),
+        min_free_vram_mib=2048,
+        switch=ROCM_TILE_SIZE_SWITCH,
+        measured_gain="VII 2.13+rocm7.2 PULSE-S 1.20x / PULSE-M 1.17x, bit-identical",
+    ),
+    RocmTuningRule(
+        model="SPAN",
+        setting="tile_size",
+        value=384,
+        arches=("gfx906",),
+        min_free_vram_mib=2048,
+        switch=ROCM_TILE_SIZE_SWITCH,
+        measured_gain="VII 2.13+rocm7.2 real photo 1.13x, 103.9 dB, max_abs 1, 948 MiB reserved",
+    ),
+    RocmTuningRule(
+        model="tiled_gpu_queue",
+        setting="queue_tiles",
+        value=True,
+        arches=("gfx906",),
+        min_free_vram_mib=0,
+        switch=GPU_QUEUE_CUDA_SWITCH,
+        measured_gain="VII 2.13+rocm7.2 PULSE-S 720p 1.09x / 1080p 1.06x, bit-identical",
+    ),
+    RocmTuningRule(
+        model="flashvsr_v11",
+        setting="tcd_dtype",
+        value="float16",
+        # No architecture by default: the RX 9060 (gfx1200) speed-up is measured, but the
+        # quality of BF16 DiT + FP16 TCDecoder on ROCm is not (lane 137 REPORT.md:131 asks for
+        # that real-weight PSNR run; the whole-FP16 run was 42.9 dB at 1080p). Add "gfx1200"
+        # here once that run passes. Until then LOCALSR_FLASHVSR_TCD_DTYPE=float16 opts in.
+        arches=(),
+        min_free_vram_mib=0,
+        switch=FLASHVSR_TCD_DTYPE_ENV,
+        measured_gain="RX9060 2.13+rocm7.2 TCDecoder 2.35-2.41x (0.469->0.195 s/f 1080p), finite",
+    ),
+)
+
+
 def _env_flag(name: str) -> bool | None:
     raw = os.environ.get(name)
     if raw is None:
@@ -230,6 +306,23 @@ def _env_flag(name: str) -> bool | None:
 
 def cuda_tuning_disabled() -> bool:
     return _env_flag(DISABLE_CUDA_TUNING_ENV) is True
+
+
+def rocm_tuning_disabled() -> bool:
+    return cuda_tuning_disabled() or _env_flag(DISABLE_ROCM_TUNING_ENV) is True
+
+
+def rocm_auto_fp16_enabled() -> bool:
+    """Whether committed AMD ROCm entries in ``fp16_gate.json`` may be used by ``auto``."""
+    if rocm_tuning_disabled():
+        return False
+    return _env_flag(ROCM_AUTO_FP16_SWITCH) is not False
+
+
+def _rocm_switch_enabled(switch: str) -> bool:
+    if rocm_tuning_disabled():
+        return False
+    return _env_flag(switch) is not False
 
 
 def _switch_enabled(switch: str, *, also_disable_envs: tuple[str, ...] = ()) -> bool:
@@ -312,6 +405,87 @@ def detect_cuda_device_info(
         free_vram_bytes=free_vram_bytes,
         total_vram_bytes=total_vram_bytes,
         device_index=index,
+    )
+
+
+def detect_rocm_device_info(
+    device: torch.device | str | None,
+    *,
+    arch: str | None = None,
+    free_vram_bytes: int | None = None,
+    total_vram_bytes: int | None = None,
+) -> RocmDeviceInfo | None:
+    """Inspect an AMD ROCm HIP device; returns ``None`` for non-CUDA and NVIDIA CUDA."""
+    is_cuda, index = _parse_cuda_device(device)
+    if not is_cuda or not getattr(torch.version, "hip", None):
+        return None
+    if index is None:
+        try:
+            index = int(torch.cuda.current_device())
+        except (AssertionError, AttributeError, RuntimeError):
+            index = 0
+    if arch is None:
+        from .rocm_env import rocm_gfx_arch
+
+        arch = rocm_gfx_arch(index, torch_module=torch)
+    else:
+        from .rocm_env import normalize_rocm_arch
+
+        arch = normalize_rocm_arch(arch)
+    if arch is None:
+        return None
+    if free_vram_bytes is None or total_vram_bytes is None:
+        try:
+            free_info, total_info = torch.cuda.mem_get_info(index)
+            if free_vram_bytes is None:
+                free_vram_bytes = int(free_info)
+            if total_vram_bytes is None:
+                total_vram_bytes = int(total_info)
+        except (AssertionError, AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+    return RocmDeviceInfo(
+        arch=arch,
+        free_vram_bytes=free_vram_bytes,
+        total_vram_bytes=total_vram_bytes,
+        device_index=index,
+    )
+
+
+def _resolve_rocm_info(
+    device: torch.device | str | None,
+    rocm_info: RocmDeviceInfo | None,
+) -> RocmDeviceInfo | None:
+    if rocm_info is not None:
+        return rocm_info
+    return detect_rocm_device_info(device)
+
+
+def _rocm_rule_matches(rule: RocmTuningRule, info: RocmDeviceInfo | None) -> bool:
+    if info is None or info.arch not in rule.arches:
+        return False
+    if not _rocm_switch_enabled(rule.switch):
+        return False
+    if rule.min_free_vram_mib > 0:
+        if info.free_vram_bytes is None or info.free_vram_bytes < rule.min_free_vram_mib * MIB:
+            return False
+    return True
+
+
+def _find_rocm_rule(model: str, setting: str) -> RocmTuningRule:
+    for rule in ROCM_TUNING_TABLE:
+        if rule.model == model and rule.setting == setting:
+            return rule
+    raise KeyError(f"Unknown ROCm tuning rule: {model}/{setting}")
+
+
+def _log_rocm_rule(rule: RocmTuningRule, info: RocmDeviceInfo) -> None:
+    logger.debug(
+        "ROCm tuning %s %s=%r on %s (%s)",
+        rule.model,
+        rule.setting,
+        rule.value,
+        info.arch,
+        rule.measured_gain,
     )
 
 
@@ -484,6 +658,42 @@ def select_cuda_face_batch(
     return default_batch
 
 
+def select_rocm_flashvsr_tcd_dtype(
+    device: torch.device | str | None = None,
+    *,
+    dit_dtype: torch.dtype | None = None,
+    rocm_info: RocmDeviceInfo | None = None,
+) -> torch.dtype | None:
+    """Resolve ``LOCALSR_FLASHVSR_TCD_DTYPE`` for FlashVSR's Torch TCDecoder.
+
+    Accepts ``auto`` (default), ``same``, ``float16``, or ``bfloat16``. Under ``auto``, an
+    architecture listed in the ``tcd_dtype`` rule selects ``torch.float16`` when DiT runs in
+    ``torch.bfloat16``. The list is empty until the RX 9060 XT quality run passes (the 2.35-2.41x
+    TCDecoder speed-up is measured, its PSNR is not). Returns ``None`` when TCDecoder should stay
+    in ``dit_dtype``.
+    """
+    raw = os.environ.get(FLASHVSR_TCD_DTYPE_ENV, "auto").strip().lower()
+    if raw == "same":
+        return None
+    if raw in ("float16", "bfloat16"):
+        return getattr(torch, raw)
+    if raw not in ("", "auto"):
+        raise ValueError(
+            f"{FLASHVSR_TCD_DTYPE_ENV} must be 'auto', 'same', 'float16', or 'bfloat16', "
+            f"got {raw!r}"
+        )
+    if rocm_tuning_disabled():
+        return None
+    if dit_dtype is not None and dit_dtype != torch.bfloat16:
+        return None
+    resolved = _resolve_rocm_info(device, rocm_info)
+    rule = _find_rocm_rule("flashvsr_v11", "tcd_dtype")
+    if resolved is not None and resolved.arch in rule.arches:
+        _log_rocm_rule(rule, resolved)
+        return getattr(torch, str(rule.value))
+    return None
+
+
 def select_cuda_tile_size(
     architecture: str,
     requested_tile_size: int,
@@ -491,45 +701,86 @@ def select_cuda_tile_size(
     *,
     workload: str = "photo",
     max_tile_size: int | None = None,
+    safe_memory: bool = False,
     info: CudaDeviceInfo | None = None,
+    rocm_info: RocmDeviceInfo | None = None,
 ) -> int:
-    """Select VRAM-bounded CUDA tile size when the caller uses the 128 px default.
+    """Select VRAM-bounded CUDA/ROCm tile size when the caller uses the default tile size.
 
-    Never overrides an explicit non-128 user tile size and never exceeds ``max_tile_size``
-    when the memory planner supplies a ceiling.
+    On NVIDIA CUDA, only promotes the 128 px restoration/video default; never overrides an
+    explicit non-128 user tile size. On AMD ROCm, only promotes the 256 px default for
+    verified lightweight CNNs (PULSE/SPAN) when ``safe_memory`` is false; never overrides
+    explicit non-256 tile sizes and never exceeds ``max_tile_size``.
     """
-    if requested_tile_size > 0 and requested_tile_size != _DEFAULT_TILE_SIZE:
+    resolved = _resolve_info(device, info) if rocm_info is None else None
+    if resolved is not None:
+        if requested_tile_size > 0 and requested_tile_size != _DEFAULT_TILE_SIZE:
+            return requested_tile_size
+        fallback = requested_tile_size if requested_tile_size > 0 else _DEFAULT_TILE_SIZE
+        if resolved.free_vram_bytes is None:
+            return fallback
+
+        free = resolved.free_vram_bytes
+        arch = architecture.strip().upper()
+        chosen = fallback
+        if arch in {"NAFNET", "FBCNN"}:
+            from .inference import select_cuda_restoration_tile_size
+
+            rule = _find_rule("NAFNet" if arch == "NAFNET" else "FBCNN", "tile_size")
+            if _rule_matches(
+                rule, resolved, also_disable_envs=(DISABLE_CUDA_RESTORE_DEFAULTS_ENV,)
+            ):
+                chosen = select_cuda_restoration_tile_size(
+                    architecture,
+                    torch.device("cuda", resolved.device_index),
+                    requested_tile_size,
+                    free_vram_bytes=free,
+                )
+                _log_rule(rule, resolved)
+        elif arch == "HAT":
+            rule = _find_rule("HAT", "tile_size")
+            if _rule_matches(rule, resolved):
+                chosen = 256 if free >= _HAT_TILE_256_MIN_VRAM_BYTES else 192
+                _log_rule(rule, resolved)
+        elif arch == "SPAN" and workload == "video":
+            rule = _find_rule("SPAN (video)", "tile_size")
+            if _rule_matches(rule, resolved):
+                chosen = int(rule.value)
+                _log_rule(rule, resolved)
+
+        if max_tile_size is not None and max_tile_size > 0:
+            chosen = min(chosen, max_tile_size)
+        return chosen
+
+    rocm_resolved = _resolve_rocm_info(device, rocm_info)
+    if rocm_resolved is None:
+        return requested_tile_size if requested_tile_size > 0 else _DEFAULT_TILE_SIZE
+    if safe_memory or (requested_tile_size > 0 and requested_tile_size != _ROCM_DEFAULT_TILE_SIZE):
         return requested_tile_size
-    fallback = requested_tile_size if requested_tile_size > 0 else _DEFAULT_TILE_SIZE
-    resolved = _resolve_info(device, info)
-    if resolved is None or resolved.free_vram_bytes is None:
+    fallback = requested_tile_size if requested_tile_size > 0 else _ROCM_DEFAULT_TILE_SIZE
+    if rocm_resolved.free_vram_bytes is None or rocm_tuning_disabled():
         return fallback
 
-    free = resolved.free_vram_bytes
     arch = architecture.strip().upper()
     chosen = fallback
-    if arch in {"NAFNET", "FBCNN"}:
-        from .inference import select_cuda_restoration_tile_size
-
-        rule = _find_rule("NAFNet" if arch == "NAFNET" else "FBCNN", "tile_size")
-        if _rule_matches(rule, resolved, also_disable_envs=(DISABLE_CUDA_RESTORE_DEFAULTS_ENV,)):
-            chosen = select_cuda_restoration_tile_size(
-                architecture,
-                torch.device("cuda", resolved.device_index),
-                requested_tile_size,
-                free_vram_bytes=free,
-            )
-            _log_rule(rule, resolved)
-    elif arch == "HAT":
-        rule = _find_rule("HAT", "tile_size")
-        if _rule_matches(rule, resolved):
-            chosen = 256 if free >= _HAT_TILE_256_MIN_VRAM_BYTES else 192
-            _log_rule(rule, resolved)
-    elif arch == "SPAN" and workload == "video":
-        rule = _find_rule("SPAN (video)", "tile_size")
-        if _rule_matches(rule, resolved):
+    raw_override = os.environ.get(ROCM_TILE_SIZE_SWITCH)
+    if raw_override is not None:
+        normalized = raw_override.strip().lower()
+        if normalized in _FALSY:
+            return fallback
+        if normalized.isdigit():
+            override_tile = int(normalized)
+            if (
+                override_tile > 0
+                and arch in _ROCM_TILE_SAFE_ARCHS
+                and rocm_resolved.free_vram_bytes >= _ROCM_TILE_MIN_VRAM_BYTES
+            ):
+                chosen = override_tile
+    elif arch in _ROCM_TILE_SAFE_ARCHS:
+        rule = _find_rocm_rule(arch, "tile_size")
+        if _rocm_rule_matches(rule, rocm_resolved):
             chosen = int(rule.value)
-            _log_rule(rule, resolved)
+            _log_rocm_rule(rule, rocm_resolved)
 
     if max_tile_size is not None and max_tile_size > 0:
         chosen = min(chosen, max_tile_size)
@@ -540,21 +791,30 @@ def select_cuda_tile_queue(
     device: torch.device | str | None = None,
     *,
     info: CudaDeviceInfo | None = None,
+    rocm_info: RocmDeviceInfo | None = None,
 ) -> bool:
     """Whether tiled GPU ahead-of-time queueing is enabled on CUDA/ROCm.
 
     Explicit ``LOCALSR_GPU_QUEUE_CUDA=0`` always turns it off and ``=1`` always turns it
-    on (including ROCm). When unset, NVIDIA CUDA sm_75+ defaults on (+8.3% L4 / +12% T4,
-    bit-identical) unless ``LOCALSR_DISABLE_CUDA_TUNING=1`` is set.
+    on (including ROCm). When unset, NVIDIA CUDA sm_75+ (+8.3% L4 / +12% T4) and AMD
+    Radeon VII ``gfx906`` (1.06-1.09x, bit-identical) default on unless disabled via
+    ``LOCALSR_DISABLE_CUDA_TUNING=1`` or ``LOCALSR_DISABLE_ROCM_TUNING=1``.
     """
     explicit = _env_flag(GPU_QUEUE_CUDA_SWITCH)
     if explicit is not None:
         return explicit
-    rule = _find_rule("tiled_gpu_queue", "queue_tiles")
-    resolved = _resolve_info(device, info)
-    if _rule_matches(rule, resolved):
-        assert resolved is not None
-        _log_rule(rule, resolved)
+    if rocm_info is None:
+        rule = _find_rule("tiled_gpu_queue", "queue_tiles")
+        resolved = _resolve_info(device, info)
+        if _rule_matches(rule, resolved):
+            assert resolved is not None
+            _log_rule(rule, resolved)
+            return True
+    rocm_resolved = _resolve_rocm_info(device, rocm_info)
+    rocm_rule = _find_rocm_rule("tiled_gpu_queue", "queue_tiles")
+    if _rocm_rule_matches(rocm_rule, rocm_resolved):
+        assert rocm_resolved is not None
+        _log_rocm_rule(rocm_rule, rocm_resolved)
         return True
     return False
 

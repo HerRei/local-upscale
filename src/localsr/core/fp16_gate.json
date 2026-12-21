@@ -45,5 +45,108 @@
       "measured_on": "Apple M1 Pro",
       "date": "2026-11-27"
     }
+  },
+  "rocm-gfx1200": {
+    "ESRGAN": {
+      "passed": false,
+      "min_psnr": 47.3,
+      "max_abs_error": 54,
+      "nan_inf": false,
+      "speedup": 2.153,
+      "measured_on": "AMD Radeon RX 9060 XT",
+      "date": "2026-12-12"
+    },
+    "PULSE": {
+      "passed": true,
+      "min_psnr": 58.8,
+      "max_abs_error": 3,
+      "nan_inf": false,
+      "speedup": 1.229,
+      "measured_on": "AMD Radeon RX 9060 XT",
+      "date": "2026-12-12"
+    },
+    "SPAN": {
+      "passed": true,
+      "min_psnr": 60.9,
+      "max_abs_error": 1,
+      "nan_inf": false,
+      "speedup": 1.538,
+      "measured_on": "AMD Radeon RX 9060 XT",
+      "date": "2026-12-12"
+    }
+  },
+  "rocm-gfx906": {
+    "BiRefNet": {
+      "passed": false,
+      "min_psnr": 47.0,
+      "max_abs_error": 82,
+      "nan_inf": false,
+      "speedup": 0.9,
+      "measured_on": "AMD Radeon VII",
+      "date": "2026-12-16"
+    },
+    "ESRGAN": {
+      "passed": false,
+      "min_psnr": 57.48,
+      "max_abs_error": 1,
+      "nan_inf": false,
+      "speedup": 1.484,
+      "measured_on": "AMD Radeon VII",
+      "date": "2026-12-16"
+    },
+    "FBCNN": {
+      "passed": false,
+      "min_psnr": 38.8,
+      "max_abs_error": 201,
+      "nan_inf": false,
+      "speedup": 1.63,
+      "measured_on": "AMD Radeon VII",
+      "date": "2026-12-16"
+    },
+    "HVI-CIDNet": {
+      "passed": false,
+      "min_psnr": 69.3,
+      "max_abs_error": 1,
+      "nan_inf": false,
+      "speedup": 1.01,
+      "measured_on": "AMD Radeon VII",
+      "date": "2026-12-16"
+    },
+    "NAFNet": {
+      "passed": false,
+      "min_psnr": null,
+      "max_abs_error": 255,
+      "nan_inf": true,
+      "speedup": 0.0,
+      "measured_on": "AMD Radeon VII",
+      "date": "2026-12-16"
+    },
+    "PLKSR": {
+      "passed": false,
+      "min_psnr": 38.4,
+      "max_abs_error": 214,
+      "nan_inf": false,
+      "speedup": 1.42,
+      "measured_on": "AMD Radeon VII",
+      "date": "2026-12-16"
+    },
+    "PULSE": {
+      "passed": true,
+      "min_psnr": 57.14,
+      "max_abs_error": 2,
+      "nan_inf": false,
+      "speedup": 1.337,
+      "measured_on": "AMD Radeon VII",
+      "date": "2026-12-16"
+    },
+    "SPAN": {
+      "passed": true,
+      "min_psnr": 59.6,
+      "max_abs_error": 1,
+      "nan_inf": false,
+      "speedup": 1.247,
+      "measured_on": "AMD Radeon VII",
+      "date": "2026-12-17"
+    }
   }
 }
