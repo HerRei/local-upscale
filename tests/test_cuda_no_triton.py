@@ -28,6 +28,7 @@ def runtime(request, monkeypatch, tmp_path):
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda _device: "Other CUDA GPU")
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _device=None: (8, 9))
     monkeypatch.setattr(
         torch.cuda, "get_device_properties", lambda _device: SimpleNamespace(major=8, minor=9)
@@ -74,9 +75,9 @@ def test_flashvsr_cuda_selection(runtime, override, monkeypatch, caplog):
         )
     assert f"FlashVSR CUDA sparse attention: {chosen} (" in caplog.text
     if runtime == "installed":
-        assert chosen == ({"": "flex", "auto": "triton"}.get(override, override))
-        assert default_trial.call_count == (override == "")
-        assert auto_trial.call_count == (override == "auto")
+        assert chosen == ({"": "flex", "auto": "flex"}.get(override, override))
+        assert default_trial.call_count == (override in {"", "auto"})
+        assert auto_trial.call_count == 0
     else:
         assert (chosen, default_trial.call_count, auto_trial.call_count) == ("gather_bucket", 0, 0)
         reason = (
@@ -99,11 +100,11 @@ def test_flashvsr_turing_preserves_source_policy(runtime, monkeypatch):
         == expected_default
     )
     monkeypatch.setenv("FLASHVSR_ATTENTION", "auto")
-    expected_auto = "triton" if runtime == "installed" else "gather_bucket"
+    expected_auto = expected_default
     assert (
         rocm_attention.active_flashvsr_attention_backend(device, torch.float16)[0] == expected_auto
     )
-    assert trial.call_count == (runtime == "installed")
+    assert trial.call_count == 0
 
 
 def test_flashvsr_rocm_auto_unchanged(runtime, monkeypatch):
@@ -183,3 +184,16 @@ def test_cuda_path_diagnostic_reaches_worker_stderr(capsys):
     logger = logging.Logger("test.cuda.path", level=logging.WARNING)
     triton_runtime.log_cuda_path(logger, "CUDA compile: %s (%s)", "eager", "triton_not_installed")
     assert capsys.readouterr().err == "CUDA compile: eager (triton_not_installed)\n"
+
+
+def test_flashvsr_l4_unset_uses_same_direct_probe_as_auto(runtime, monkeypatch):
+    monkeypatch.setattr(rocm_attention.sys, "platform", "linux")
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda _device: "NVIDIA L4")
+    monkeypatch.setattr(rocm_attention, "_run_flex_trial", Mock(return_value=True))
+    trial = Mock(return_value=True)
+    monkeypatch.setattr(rocm_attention, "_probe_attention_backend", trial)
+    device = torch.device("cuda:0")
+    default = rocm_attention.active_flashvsr_attention_backend(device)[0]
+    monkeypatch.setenv("FLASHVSR_ATTENTION", "auto")
+    explicit = rocm_attention.active_flashvsr_attention_backend(device)[0]
+    assert default == explicit == ("triton" if runtime == "installed" else "gather_bucket")

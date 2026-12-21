@@ -720,6 +720,17 @@ def active_flashvsr_attention_backend(
         select_cuda_flashvsr_sparse_attention,
     )
 
+    # An explicit "auto" must use the same policy as an unset variable. The direct
+    # kernel beat gather on the measured Linux L4 run, with lower cold cost than flex.
+    prefer_direct = False
+    if is_nvidia and not forced:
+        explicit = ""
+        try:
+            prefer_direct = (
+                sys.platform == "linux" and torch.cuda.get_device_name(device) == "NVIDIA L4"
+            )
+        except (RuntimeError, AssertionError, AttributeError):
+            pass
     default_backend = select_cuda_flashvsr_sparse_attention(device)
     if default_backend != "flex" and not is_nvidia:
         return "gather_bucket", True
@@ -749,11 +760,9 @@ def active_flashvsr_attention_backend(
             FLASHVSR_FLEX_SWITCH,
         )
     )
-    key = (device_key, dtype, (*switches, explicit, default_backend))
+    key = (device_key, dtype, (*switches, explicit, default_backend, str(prefer_direct)))
     if key not in _CUDA_BACKEND_CACHE:
-        if not explicit and default_backend == "flex":
-            backend, reason = resolve_flashvsr_attention_backend(device, dtype=dtype)
-        elif not explicit and (
+        if not explicit and (
             cuda_tuning_disabled()
             or os.environ.get(FLASHVSR_FLEX_SWITCH, "1").strip().lower()
             in {"0", "false", "no", "off"}
@@ -763,11 +772,10 @@ def active_flashvsr_attention_backend(
             cap = probe_triton_for_device(
                 device, allow_cuda_turing=explicit in {"", "auto", "triton"}
             )
-            if explicit == "auto":
-                if cap.usable:
-                    backend, reason = resolve_auto_attention_backend(device, dtype), "auto probe"
-                else:
-                    backend, reason = "gather_bucket", cap.reason
+            if not forced and prefer_direct and cap.usable:
+                backend, reason = resolve_auto_attention_backend(device, dtype), "auto probe"
+            elif not forced and default_backend == "flex":
+                backend, reason = resolve_flashvsr_attention_backend(device, dtype=dtype)
             elif forced:
                 if cap.usable:
                     backend, reason = explicit, "env override"

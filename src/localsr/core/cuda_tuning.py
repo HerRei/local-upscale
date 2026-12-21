@@ -425,7 +425,7 @@ def select_cuda_flashvsr_sparse_attention(
 ) -> str:
     """Select the measured CUDA attention policy before FlashVSR checks runtime eligibility."""
     explicit = os.environ.get("FLASHVSR_ATTENTION", "").strip()
-    if explicit:
+    if explicit and explicit != "auto":
         return explicit
     rule = _find_rule("flashvsr_v11", "sparse_attention")
     resolved = _resolve_info(device, info)
