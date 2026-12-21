@@ -500,6 +500,9 @@ function hostScript(scenario: Scenario): void {
   if (scenario.platform) {
     Object.defineProperty(navigator, 'platform', { get: () => scenario.platform });
   }
+  // Fake-host downloads do not use the network; isolated CI containers without a non-loopback
+  // interface report navigator.onLine === false, which would disable download-then-preview actions.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
 
   // A fixed picture per hue; shapes only, so every browser draws the same thing.
   // Another pixel size shows the same picture filling its frame, as an edit of the
