@@ -92,6 +92,7 @@
     const blurb = quantBlurb(line, $t);
     const recommended = Boolean(validRecommendedId && line.model_id === validRecommendedId);
     const userChoice = Boolean(showingUserChoice && line.model_id === current);
+    const active = line.model_id === current;
     const name = [
       line.variant,
       line.tag,
@@ -102,8 +103,9 @@
         : userChoice
           ? $t('modelSizes.badge.yourChoice')
           : '',
+      active ? line.localNote : '',
       end?.spoken,
-      line.model_id === current ? $t('modelSizes.aria.shown') : '',
+      active ? $t('modelSizes.aria.shown') : '',
     ]
       .filter(Boolean)
       .join(', ');
@@ -195,6 +197,9 @@
           {/if}
           {#if blurb && active}
             <span class="size-box-blurb">{blurb}</span>
+          {/if}
+          {#if line.localNote && active}
+            <span class="size-box-local-note">{line.localNote}</span>
           {/if}
           {#if line.need || end?.text}
             <span class="size-box-meta">

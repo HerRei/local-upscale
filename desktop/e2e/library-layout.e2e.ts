@@ -201,7 +201,7 @@ async function auditLibraryLayout(page: Page, state: string): Promise<LayoutViol
     const containers: [string, string][] = [
       [
         '.size-box',
-        '.size-box-top, .size-box-title, .size-box-right, .size-box-badge, .size-box-blurb, .size-box-meta, .size-need, .size-end, .size-download, .size-variant, .size-tag',
+        '.size-box-top, .size-box-title, .size-box-right, .size-box-badge, .size-box-blurb, .size-box-local-note, .size-box-meta, .size-need, .size-end, .size-download, .size-variant, .size-tag',
       ],
       ['.sizes', '.sizes-bar, .sizes-title, .size-box, .sizes-empty-note'],
       [
@@ -222,7 +222,7 @@ async function auditLibraryLayout(page: Page, state: string): Promise<LayoutViol
       ['.sheet-head', 'h2, .sheet-context, .sheet-right, button'],
       [
         '.detail',
-        '.title-block, .title-line, .title-line h3, .example, .example-frame, .example-switch, .model-description, .facts, .sizes, .kv, .actions button, .pinned button',
+        '.title-block, .title-line, .title-line h3, .example, .example-frame, .example-switch, .model-description, .model-local-note, .facts, .sizes, .kv, .actions button, .pinned button',
       ],
     ];
 
@@ -258,7 +258,7 @@ async function auditLibraryLayout(page: Page, state: string): Promise<LayoutViol
 
     // 4. Text elements with scrollWidth > clientWidth without text-overflow: ellipsis
     const textEls = dialog.querySelectorAll<HTMLElement>(
-      'h2, h3, p, span, b, small, dt, dd, button, a, label, .name, .role, .list-head, .pill, .size-need, .size-end, .size-download, .size-box-blurb, .size-box-badge',
+      'h2, h3, p, span, b, small, dt, dd, button, a, label, .name, .role, .list-head, .pill, .size-need, .size-end, .size-download, .size-box-blurb, .size-box-local-note, .size-box-badge, .model-local-note',
     );
     for (const el of textEls) {
       if (!isVisible(el) || isScrolledOut(el)) continue;
@@ -523,11 +523,18 @@ test.describe('Model library layout & consistency guard', () => {
     const blurbText = (await dialog.locator('.size-box-blurb').innerText()).trim();
     expect(blurbText, 'size blurb should not repeat GB numbers').not.toMatch(/\d+\s*GB/i);
 
+    // On Apple Silicon with MLX, Q8 shows LocalSR's own 8-bit MLX sentence without breaking card layout
+    const localNote = dialog.locator('.size-box-local-note');
+    await expect(localNote).toBeVisible();
+    await expect(localNote).toContainText("On this Mac it runs as LocalSR's own 8-bit version");
+
     // Full detail card must not state "24 GB" twice inside the same card
     const fullCard = dialog.locator('.size-box', { hasText: 'BF16' });
     const fullText = (await fullCard.innerText()).replace(/\s+/g, ' ');
     const matches24 = fullText.match(/24\s*GB/gi) ?? [];
     expect(matches24.length, `duplicate 24 GB in card: "${fullText}"`).toBeLessThanOrEqual(1);
+    await fullCard.click();
+    await expect(dialog.locator('.size-box-local-note')).toHaveCount(0);
   });
 
   test('list typography, Labs badges, section headers, and legacy row WCAG AA contrast', async ({

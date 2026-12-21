@@ -3170,3 +3170,393 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
     expect(cancelDownload).toHaveBeenCalledWith(other.model_id);
   });
 });
+
+describe('ModelLibrary local quant and optimisation notes', () => {
+  const GIB = 1024 ** 3;
+
+  function configureMac(
+    snapshot: AppSnapshot,
+    options: {
+      ramGb?: number;
+      availableGb?: number;
+      mlx?: boolean;
+      precision?: string;
+      arch?: 'arm64' | 'x64';
+      deviceId?: string;
+    } = {},
+  ) {
+    const ramGb = options.ramGb ?? 16;
+    const availableGb = options.availableGb ?? Math.round(ramGb * 0.7);
+    const deviceId = options.deviceId ?? 'mps';
+    snapshot.capabilities.system_ram_total = ramGb * GIB;
+    snapshot.capabilities.system_ram_available = availableGb * GIB;
+    snapshot.capabilities.devices = [
+      {
+        id: 'mps',
+        type: 'mps',
+        name: 'Apple M1 Pro GPU',
+        total_memory: ramGb * GIB,
+        free_memory: availableGb * GIB,
+        supports_fp16: true,
+        is_integrated: true,
+        recommended_tile_sizes: [128, 256, 512],
+      },
+      {
+        id: 'cpu',
+        type: 'cpu',
+        name: 'Apple M1 Pro CPU',
+        total_memory: ramGb * GIB,
+        free_memory: availableGb * GIB,
+        supports_fp16: false,
+        is_integrated: true,
+        recommended_tile_sizes: [128, 256],
+      },
+    ];
+    snapshot.settings.device_id = deviceId;
+    snapshot.settings.precision = options.precision ?? 'auto';
+    if (options.arch) {
+      snapshot.build = { arch: options.arch, labs: false, emulated: false };
+    }
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.8.0',
+      features: ['image', 'image_kandinsky_sr', 'image_edit', 'video_seedvr2'],
+      model_formats: [],
+      video_engines: options.mlx === false ? ['seedvr2'] : ['seedvr2', 'flashvsr'],
+    };
+  }
+
+  function configureCuda(
+    snapshot: AppSnapshot,
+    options: { vramGb?: number; ramGb?: number; videoEngines?: string[] } = {},
+  ) {
+    const vramGb = options.vramGb ?? 16;
+    const ramGb = options.ramGb ?? 32;
+    snapshot.capabilities.system_ram_total = ramGb * GIB;
+    snapshot.capabilities.system_ram_available = Math.round(ramGb * 0.7) * GIB;
+    snapshot.capabilities.devices = [
+      {
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'NVIDIA GeForce RTX 4080',
+        total_memory: vramGb * GIB,
+        free_memory: Math.round(vramGb * 0.85) * GIB,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256, 512],
+      },
+      {
+        id: 'cpu',
+        type: 'cpu',
+        name: 'Desktop CPU',
+        total_memory: ramGb * GIB,
+        free_memory: Math.round(ramGb * 0.7) * GIB,
+        supports_fp16: false,
+        is_integrated: false,
+        recommended_tile_sizes: [128, 256],
+      },
+    ];
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.8.0',
+      features: ['image', 'image_kandinsky_sr', 'image_edit', 'video_seedvr2'],
+      model_formats: [],
+      video_engines: options.videoEngines ?? ['seedvr2', 'flashvsr'],
+    };
+  }
+
+  it('shows the Kandinsky ImageSR Q8 MLX note only when Apple Silicon and MLX conditions hold', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    const activeQ8 = screen
+      .getByRole('list', { name: 'Sizes of this model' })
+      .querySelector<HTMLButtonElement>('button.size-box[aria-current="true"]')!;
+    expect(activeQ8.querySelector('.size-box-local-note')?.textContent).toBe(
+      "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
+    );
+
+    // BF16 does not use the ConvRot Q8 MLX path.
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /BF16/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on Apple Silicon when MLX is not usable.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { mlx: false }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden when precision forces fp16 (engine only uses MLX for bf16).
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { precision: 'fp16' }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden when available RAM is below MLX_MIN_BYTES (8 GiB).
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { availableGb: 7 }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden when authoritative photoPlans says MPS (e.g. LOCALSR_KANDINSKY_MLX=0).
+    cleanup();
+    renderLibrary(
+      (snapshot) => configureMac(snapshot),
+      { slot: 'primary' },
+      {
+        photoPlans: {
+          kandinsky_imagesr_2_q8: {
+            model_id: 'kandinsky_imagesr_2_q8',
+            admitted: true,
+            execution_unit: 'mps',
+            plan: 'stream_whole_vae',
+            runs_in_parts: true,
+            uses_host_ram: false,
+            may_change_seams: false,
+            reason_code: 'ok',
+            pool: 'unified',
+            required_bytes: 7 * GIB,
+            available_bytes: 11 * GIB,
+            host_required_bytes: 0,
+            host_available_bytes: 11 * GIB,
+          },
+        },
+      },
+    );
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Shown when authoritative photoPlans confirms execution_unit === 'mlx'.
+    cleanup();
+    renderLibrary(
+      (snapshot) => configureMac(snapshot),
+      { slot: 'primary' },
+      {
+        photoPlans: {
+          kandinsky_imagesr_2_q8: {
+            model_id: 'kandinsky_imagesr_2_q8',
+            admitted: true,
+            execution_unit: 'mlx',
+            plan: 'mlx',
+            runs_in_parts: false,
+            uses_host_ram: false,
+            may_change_seams: false,
+            reason_code: 'ok',
+            pool: 'unified',
+            required_bytes: 7 * GIB,
+            available_bytes: 11 * GIB,
+            host_required_bytes: 0,
+            host_available_bytes: 11 * GIB,
+          },
+        },
+      },
+    );
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')?.textContent).toBe(
+      "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
+    );
+
+    // Hidden on x64 architecture even if a fixture lists mps.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { arch: 'x64' }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on CUDA/ROCm even when flashvsr is in video_engines.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on CPU on a Mac.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { deviceId: 'cpu' }), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
+
+  it('shows the SeedVR2-3B Q4 MLX repack note only on Apple Silicon with MLX', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot), { slot: 'browse' });
+    await user.click(screen.getByRole('button', { name: /^Video/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    const list = screen.getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(list).getByRole('button', { name: /SeedVR2-3B Q4/ }));
+    const activeQ4 = list.querySelector<HTMLButtonElement>('button.size-box[aria-current="true"]')!;
+    expect(activeQ4.querySelector('.size-box-local-note')?.textContent).toBe(
+      'On this Mac LocalSR repacks it for MLX: about 3.8× faster than the standard path.',
+    );
+
+    // Other SeedVR2-3B sizes do not use MLX Q4 repacking.
+    await user.click(within(list).getByRole('button', { name: /Full detail/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on Apple Silicon when MLX is not usable.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { mlx: false }), { slot: 'browse' });
+    await user.click(screen.getByRole('button', { name: /^Video/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /SeedVR2-3B Q4/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on Windows/Linux CUDA/ROCm.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot), { slot: 'browse' });
+    await user.click(screen.getByRole('button', { name: /^Video/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /SeedVR2-3B Q4/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
+
+  it('shows the FLUX.2 klein Q4_0 8 GB Mac note only on 8 GB Apple Silicon Macs', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 8, availableGb: 6 }), {
+      slot: 'edit',
+    });
+    await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
+    const list = screen.getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(list).getByRole('button', { name: /Q4_0/ }));
+    const activeQ4 = list.querySelector<HTMLButtonElement>('button.size-box[aria-current="true"]')!;
+    expect(activeQ4.querySelector('.size-box-local-note')?.textContent).toBe(
+      'On this 8 GB Mac LocalSR uses its staged low-memory setup for 512 px edits.',
+    );
+
+    // Hidden on Q8_0 even on an 8 GB Mac.
+    await user.click(within(list).getByRole('button', { name: /Q8_0/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on a 16 GB Mac (where the 8 GB tier does not apply).
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 16 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /Q4_0/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on CUDA.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot, { vramGb: 8, ramGb: 16 }), {
+      slot: 'edit',
+    });
+    await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /Q4_0/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
+
+  it('shows the Kandinsky 5.0 I2I Lite INT8 note only where it fits (24 GB+ Mac or 16 GB+ GPU)', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 24, availableGb: 18 }), {
+      slot: 'edit',
+    });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky 5\.0 I2I Lite/ }));
+    expect(document.body.querySelector('.model-local-note')?.textContent).toBe(
+      'On this Mac LocalSR loads the transformer in its own 8-bit format and streams the text encoder from disk.',
+    );
+
+    // Shown with graphics-card copy on 16 GB CUDA/ROCm.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot, { vramGb: 16 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky 5\.0 I2I Lite/ }));
+    expect(document.body.querySelector('.model-local-note')?.textContent).toBe(
+      'On this graphics card LocalSR loads the transformer in its own 8-bit format and streams the text encoder from disk.',
+    );
+
+    // Hidden on 16 GB Mac where it cannot run (listed under "Show 1 more model that needs more memory").
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 16 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Show \d+ more model/ }));
+    await user.click(screen.getByRole('button', { name: /^Kandinsky 5\.0 I2I Lite/ }));
+    expect(document.body.querySelector('.model-local-note')).toBeNull();
+
+    // Hidden on 12 GB discrete GPU where it cannot run.
+    cleanup();
+    renderLibrary((snapshot) => configureCuda(snapshot, { vramGb: 12 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Show \d+ more model/ }));
+    await user.click(screen.getByRole('button', { name: /^Kandinsky 5\.0 I2I Lite/ }));
+    expect(document.body.querySelector('.model-local-note')).toBeNull();
+  });
+
+  it('shows the Qwen Image Edit 2511 Small own-quant note only on Small where it fits', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 16 }), { slot: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    const list = screen.getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(list).getByRole('button', { name: /Q2_K mix/ }));
+    const activeSmall = list.querySelector<HTMLButtonElement>(
+      'button.size-box[aria-current="true"]',
+    )!;
+    expect(activeSmall.querySelector('.size-box-local-note')?.textContent).toBe(
+      "LocalSR's own mixed quantisation: smaller download and slightly less memory than standard Q2_K.",
+    );
+
+    // Hidden on standard Q2_K.
+    await user.click(within(list).getByRole('button', { name: /Compact, Q2_K/ }));
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+
+    // Hidden on an 8 GB Mac where Qwen Small cannot run.
+    cleanup();
+    renderLibrary((snapshot) => configureMac(snapshot, { ramGb: 8, availableGb: 6 }), {
+      slot: 'edit',
+    });
+    await user.click(screen.getByRole('button', { name: /^Show \d+ more model/ }));
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    await user.click(
+      within(screen.getByRole('list', { name: 'Sizes of this model' })).getByRole('button', {
+        name: /Q2_K mix/,
+      }),
+    );
+    expect(document.body.querySelector('.size-box-local-note')).toBeNull();
+  });
+
+  it('renders German local quant notes with standard ß when locale is de', async () => {
+    const user = userEvent.setup();
+    const { resetLocaleForTests, setLocalePreference } = await import('./lib/i18n');
+    setLocalePreference('de');
+    try {
+      renderLibrary((snapshot) => configureMac(snapshot), { slot: 'primary' });
+      await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+      expect(document.body.querySelector('.size-box-local-note')?.textContent).toBe(
+        'Auf diesem Mac läuft es als LocalSRs eigene 8-Bit-Version, beim ersten Start erstellt: etwa ein Drittel schneller, weniger Speicher.',
+      );
+
+      cleanup();
+      renderLibrary((snapshot) => configureMac(snapshot), { slot: 'browse' });
+      await user.click(screen.getByRole('button', { name: /^Video/ }));
+      await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+      await user.click(
+        within(screen.getByRole('list', { name: 'Größen dieses Modells' })).getByRole('button', {
+          name: /SeedVR2-3B Q4/,
+        }),
+      );
+      expect(document.body.querySelector('.size-box-local-note')?.textContent).toBe(
+        'Auf diesem Mac packt LocalSR es für MLX um: etwa 3,8× schneller als der Standardpfad.',
+      );
+    } finally {
+      resetLocaleForTests();
+    }
+  });
+});
