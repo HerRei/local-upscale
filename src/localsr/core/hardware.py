@@ -265,8 +265,23 @@ def _recommended_tiles(free_memory: int) -> list[int]:
     return [64, 128, 192, 256, 320, 384, 512]
 
 
+def is_intel_mac_edition(
+    *,
+    sys_platform: str | None = None,
+    machine: str | None = None,
+) -> bool:
+    """Whether this runtime is the Intel Mac (macOS x86_64) CPU-only Labs edition."""
+    if os.environ.get("LOCALSR_EDITION", "").strip().lower() == "macos-intel":
+        return True
+    plat = sys.platform if sys_platform is None else sys_platform
+    arch = (platform.machine() if machine is None else machine).lower()
+    return plat == "darwin" and arch in {"x86_64", "amd64"}
+
+
 def mps_usable() -> bool:
     """Whether PyTorch's Apple Metal backend is built into this binary and usable here."""
+    if is_intel_mac_edition():
+        return False
     mps = getattr(torch.backends, "mps", None)
     if mps is None:
         return False

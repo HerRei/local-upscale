@@ -183,6 +183,7 @@ UPDATE_TARGETS = {
     "linux-x86_64-cuda": "linux-x86_64-cuda-native",
     "linux-x86_64-rocm": "linux-x86_64-rocm-native",
     "linux-x86_64-xpu": "linux-x86_64-xpu-native",
+    "macos-x86_64-cpu": "darwin-x86_64-cpu-native",
 }
 
 
@@ -900,8 +901,12 @@ def test_platform_tool_signs_ci_artifacts_and_adds_their_feed_entries(tmp_path: 
         downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=recording
     )
     feed = json.loads(feed_path.read_text())
-    # The .deb has no entry of its own: apt installs its updates.
-    assert set(feed["platforms"]) == set(UPDATE_TARGETS.values()) - {"linux-x86_64-cpu-deb"}
+    # The .deb has no entry of its own: apt installs its updates. macOS Intel (Tier B Labs)
+    # is merged separately by its Mac release step, not by Windows/Linux add_platforms.
+    assert set(feed["platforms"]) == set(UPDATE_TARGETS.values()) - {
+        "linux-x86_64-cpu-deb",
+        "darwin-x86_64-cpu-native",
+    }
     # The macOS entry and the release text are left exactly as the Mac build wrote them.
     assert (
         feed["platforms"]["darwin-aarch64-mps-native"]
@@ -3283,9 +3288,13 @@ def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
 def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Default registry has Tier A targets plus linux-x86_64-xpu as Tier B (Labs).
-    assert [t["id"] for t in release_targets.optional_targets()] == ["linux-x86_64-xpu"]
+    # Default registry has Tier A targets plus linux-x86_64-xpu and macos-x86_64-cpu as Tier B (Labs).
+    assert [t["id"] for t in release_targets.optional_targets()] == [
+        "linux-x86_64-xpu",
+        "macos-x86_64-cpu",
+    ]
     assert "linux-x86_64-xpu" not in [t["id"] for t in release_targets.required_targets()]
+    assert "macos-x86_64-cpu" not in [t["id"] for t in release_targets.required_targets()]
     assert [
         t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="B")["include"]
     ] == ["linux-x86_64-xpu"]
@@ -3508,3 +3517,49 @@ def test_btier_previous_engine_files_and_upgrade_check_use_last_release_with_tar
         upgrade.fetch_release_seed_if_present(
             "v0.7.4-beta", "linux-x86_64-cpu", tmp_path / "seed-a"
         )
+
+
+def test_merge_platform_adds_intel_mac_entry_without_overwriting_arm64(tmp_path: Path) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    _mac, original = mac_feed(tmp_path)
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    before = json.loads(feed_path.read_text(encoding="utf-8"))
+    intel_target = release_targets.target("macos-x86_64-cpu")
+    intel_files = release_targets.update_files(intel_target, "1.2.3-beta")
+    intel_entry = json.loads(json.dumps(before["platforms"]["darwin-aarch64-mps-native"]))
+    intel_entry["url"] = (
+        f"https://github.com/HerRei/local-upscale/releases/download/v1.2.3-beta/"
+        f"{intel_files['update_package']}"
+    )
+    contract = intel_entry["localsr"]
+    contract["backend"] = "cpu"
+    contract["engine_id"] = release_targets.engine_id(intel_target, COMMIT)
+    contract["engine"]["id"] = contract["engine_id"]
+    for field in ("statement", "statement_signature", "statement_v2", "statement_v2_signature"):
+        contract.pop(field, None)
+
+    signed_keys = update_signing.merge_platform(
+        feed_path,
+        "darwin-x86_64-cpu-native",
+        intel_entry,
+        release_version="1.2.3-beta",
+        sign=fake_sign,
+    )
+    assert signed_keys == ["darwin-x86_64-cpu-native"]
+    after = json.loads(feed_path.read_text(encoding="utf-8"))
+    assert set(after["platforms"]) == set(UPDATE_TARGETS.values()) - {"linux-x86_64-cpu-deb"}
+    assert (
+        after["platforms"]["darwin-aarch64-mps-native"]
+        == original["platforms"]["darwin-aarch64-mps-native"]
+    )
+    intel_contract = after["platforms"]["darwin-x86_64-cpu-native"]["localsr"]
+    verify_prepared._statement(
+        "darwin-x86_64-cpu-native",
+        intel_contract,
+        "1.2.3-beta",
+        "beta",
+        TEST_KEY.public_key,
+    )

@@ -89,4 +89,23 @@ describe('AboutDialog', () => {
     );
     expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy();
   });
+
+  it('shows Intel Mac with the Labs pill and edition tooltip on the Intel Mac Labs build', () => {
+    render(AboutDialog, {
+      about: {
+        version: '0.8.0-beta',
+        licence_line: 'Licensed under the GNU AGPL v3.',
+      },
+      build: { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' },
+      onClose: vi.fn(),
+      onOpenLicences: vi.fn(async () => undefined),
+      onOpenSource: vi.fn(async () => undefined),
+    });
+
+    expect(screen.getByText(/0\.8\.0-beta · Intel Mac/)).toBeTruthy();
+    const pill = screen.getByText('Labs');
+    expect(pill.getAttribute('title')).toBe(
+      'A trial build. It gets fewer features and may get updates later than the main editions.',
+    );
+  });
 });

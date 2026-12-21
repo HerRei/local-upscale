@@ -90,6 +90,15 @@
       "coverage": "labs",
       "package": "candidate",
       "signing": "sha256-and-update-signature"
+    },
+    {
+      "id": "macos-x86_64-cpu",
+      "platform": "macos",
+      "architecture": "x86_64",
+      "backend": "CPU",
+      "coverage": "labs",
+      "package": "candidate",
+      "signing": "developer-id-notarized"
     }
   ]
 }

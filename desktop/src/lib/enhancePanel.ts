@@ -388,6 +388,8 @@ export interface EnhancePanelView {
   canOpenTrials: boolean;
   canTryOthers: boolean;
   customModelNeedsOptIn: boolean;
+  /** True on the Intel Mac edition where unverified pickle checkpoint approval is disabled. */
+  intelMacEdition?: boolean;
   licenseReviewModel: CatalogModel | undefined;
   preparing: boolean;
   hasNothingToRun: boolean;

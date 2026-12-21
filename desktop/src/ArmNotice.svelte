@@ -1,12 +1,15 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
+  import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
   import { cleanDeviceName } from './lib/hardwareRoutes';
   import { t } from './lib/i18n';
   import type { AppSnapshot, CapabilityInfo } from './lib/types';
 
   const ARM_LABS_SEEN_KEY = 'localsr.arm-labs-notice.seen';
   const ARM_EMULATED_DISMISSED_KEY = 'localsr.arm-emulated-dismissed-version';
+  const INTEL_MAC_LABS_SEEN_KEY = 'localsr.intel-mac-labs-notice.seen';
+  const ROSETTA_SEEN_KEY = 'localsr.rosetta-notice.seen';
   // Flip to true once windows-arm64-qnn leaves withheld_targets in ci/tauri-targets.json.
   const ARM_BUILD_PUBLISHED: boolean = false;
 
@@ -15,6 +18,7 @@
   export let appVersion = '';
   export let onOpenHardware: () => void;
   export let onOpenDownloadPage: () => Promise<void> | void;
+  export let onOpenIntelMacHelp: () => Promise<void> | void = () => undefined;
 
   function readStorage(key: string): string | null {
     try {
@@ -34,10 +38,17 @@
 
   let labsDismissed = readStorage(ARM_LABS_SEEN_KEY) === '1';
   let emulatedDismissedVersion = readStorage(ARM_EMULATED_DISMISSED_KEY) ?? '';
+  let intelMacLabsDismissed = readStorage(INTEL_MAC_LABS_SEEN_KEY) === '1';
+  let rosettaDismissed = readStorage(ROSETTA_SEEN_KEY) === '1';
   let linkError: unknown = null;
 
-  $: isArmLabs = Boolean(build?.labs && build?.arch === 'arm64');
-  $: isEmulated = Boolean(ARM_BUILD_PUBLISHED && build?.emulated && !isArmLabs);
+  $: isIntelMac = isIntelMacEdition(build);
+  $: isRosetta = Boolean(isIntelMac && build?.emulated);
+  $: isIntelMacLabs = Boolean(isIntelMac && build?.labs && !build?.emulated);
+  $: isArmLabs = isWindowsArmLabsEdition(build);
+  $: isEmulated = Boolean(ARM_BUILD_PUBLISHED && build?.emulated && !isArmLabs && !isIntelMac);
+  $: showRosetta = isRosetta && !rosettaDismissed;
+  $: showIntelMacLabs = isIntelMacLabs && !intelMacLabsDismissed;
   $: showLabs = isArmLabs && !labsDismissed;
   $: showEmulated = isEmulated && !(appVersion && emulatedDismissedVersion === appVersion);
 
@@ -60,6 +71,16 @@
     writeStorage(ARM_EMULATED_DISMISSED_KEY, emulatedDismissedVersion);
   }
 
+  function dismissIntelMacLabs(): void {
+    intelMacLabsDismissed = true;
+    writeStorage(INTEL_MAC_LABS_SEEN_KEY, '1');
+  }
+
+  function dismissRosetta(): void {
+    rosettaDismissed = true;
+    writeStorage(ROSETTA_SEEN_KEY, '1');
+  }
+
   async function openDownload(): Promise<void> {
     linkError = null;
     try {
@@ -68,9 +89,61 @@
       linkError = caught;
     }
   }
+
+  async function openIntelHelp(): Promise<void> {
+    linkError = null;
+    try {
+      await onOpenIntelMacHelp();
+    } catch (caught) {
+      linkError = caught;
+    }
+  }
 </script>
 
-{#if showLabs}
+{#if showRosetta}
+  <div class="arm-notice" role="status" aria-live="polite" data-tauri-drag-region>
+    <div class="glyph" aria-hidden="true">
+      <svg viewBox="0 0 24 24">
+        <path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5" />
+        <path d="M5 19h14" />
+      </svg>
+    </div>
+    <div class="text">
+      <span>{$t('intelMacNotice.rosettaMessage')}</span>
+      {#if linkError}
+        <OpenerFeedback error={linkError} kind="link" />
+      {/if}
+    </div>
+    <div class="buttons">
+      <button class="button primary compact" type="button" on:click={() => void openDownload()}>
+        {$t('common.openDownloadPage')}
+      </button>
+      <button class="button compact" type="button" on:click={dismissRosetta}>
+        {$t('common.notNow')}
+      </button>
+    </div>
+  </div>
+{:else if showIntelMacLabs}
+  <div class="arm-notice" role="status" aria-live="polite" data-tauri-drag-region>
+    <div class="glyph" aria-hidden="true">
+      <BrandMark size={18} />
+    </div>
+    <div class="text">
+      <span>{$t('intelMacNotice.labsMessage')}</span>
+      {#if linkError}
+        <OpenerFeedback error={linkError} kind="link" />
+      {/if}
+    </div>
+    <div class="buttons">
+      <button class="button compact" type="button" on:click={() => void openIntelHelp()}>
+        {$t('intelMacNotice.whatsMissingButton')}
+      </button>
+      <button class="button primary compact" type="button" on:click={dismissIntelMacLabs}>
+        {$t('common.ok')}
+      </button>
+    </div>
+  </div>
+{:else if showLabs}
   <div class="arm-notice" role="status" aria-live="polite" data-tauri-drag-region>
     <div class="glyph" aria-hidden="true">
       <BrandMark size={18} />

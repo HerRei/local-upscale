@@ -500,4 +500,14 @@ describe('VOSR 2.0', () => {
     expect(photoModelNeeds(vosr, 'mps')).toBe('needs 16 GB of memory');
     expect(photoModelRequirement(vosr, 'mps')).toBe('16 GB memory');
   });
+
+  it('uses "Not in the Intel Mac edition" when a recipe names a missing photo bundle on Intel Mac', () => {
+    const cpuOnly = capabilities(16, [device('cpu', 16)]);
+    expect(
+      photoModelUnavailable(vosr, { features: [] }, cpuOnly, 'cpu', { intelMac: true }),
+    ).toEqual({
+      reason: 'Not in the Intel Mac edition',
+      tag: 'Unavailable',
+    });
+  });
 });

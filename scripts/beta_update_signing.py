@@ -713,6 +713,29 @@ def add_statements(feed: Path, sign: Callable[[Path], None] = sign_artifact) -> 
     return added
 
 
+def merge_platform(
+    feed: Path,
+    platform_key_name: str,
+    entry: dict,
+    *,
+    release_version: str | None = None,
+    sign: Callable[[Path], None] = sign_artifact,
+) -> list[str]:
+    """Merge a single signed platform entry (e.g. Intel Mac Labs) into an existing feed
+    without overwriting other platforms, and sign its release statements."""
+    if not feed.is_file():
+        raise ValueError(f"{feed} is missing: run release_macos_beta.sh for this release first")
+    data = json.loads(feed.read_text(encoding="utf-8"))
+    expected_version = release_version or data.get("version")
+    if data.get("version") != expected_version or "darwin-aarch64-mps-native" not in data.get(
+        "platforms", {}
+    ):
+        raise ValueError(f"{feed} is not the macOS feed of version {expected_version}")
+    data["platforms"][platform_key_name] = entry
+    _write_feed(feed, data)
+    return add_statements(feed, sign=sign)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter

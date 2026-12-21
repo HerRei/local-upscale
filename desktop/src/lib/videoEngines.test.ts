@@ -398,6 +398,17 @@ it('keeps SeedVR2 out of presets when live GPU memory or host RAM cannot fit it'
   expect(videoModelUnavailable(seedQ4, seedOnly, tight, 'cuda:0')?.reason).toContain('Per frame');
 });
 
+it('uses "Not in the Intel Mac edition" when a recipe names a missing temporal video engine on Intel Mac', () => {
+  const cpuOnly = {
+    devices: [device('cpu', 16)],
+    system_ram_total: 16 * GIB,
+    system_ram_available: 12 * GIB,
+  };
+  expect(
+    videoModelUnavailable(seedQ4, { video_engines: [] }, cpuOnly, 'cpu', undefined, true)?.reason,
+  ).toBe('Not in the Intel Mac edition');
+});
+
 it('lowers Kandinsky VSR to 8 GB on CUDA while keeping unmeasured ROCm at 16 GB', () => {
   const kvsr = {
     model_id: 'kandinsky_vsr_2_q8',

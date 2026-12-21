@@ -335,9 +335,13 @@ export function videoModelUnavailable(
   capabilities: Capabilities,
   deviceId: string,
   tr: Translator = translate,
+  intelMac = false,
 ): VideoUnavailable | undefined {
   const defaultTag = tr('performance.v3.unavailable');
   const listed = engine?.video_engines.includes(model.engine_kind) === true;
+  if (intelMac && engine && !listed) {
+    return unavailable(tr('common.notInIntelMacEdition'), defaultTag);
+  }
   if (model.engine_kind === 'seedvr2') {
     if (!listed) return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('SeedVR2', tr), defaultTag);
     const issue = memoryRequirementIssue('SeedVR2', model, capabilities, deviceId, tr);
@@ -456,10 +460,18 @@ export function videoAvailability(
   capabilities: Capabilities,
   deviceId: string,
   tr: Translator = translate,
+  intelMac = false,
 ): Record<string, VideoUnavailable | undefined> {
   const result: Record<string, VideoUnavailable | undefined> = {};
   for (const model of models) {
-    result[model.model_id] = videoModelUnavailable(model, engine, capabilities, deviceId, tr);
+    result[model.model_id] = videoModelUnavailable(
+      model,
+      engine,
+      capabilities,
+      deviceId,
+      tr,
+      intelMac,
+    );
   }
   return result;
 }

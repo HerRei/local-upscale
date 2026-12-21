@@ -630,6 +630,10 @@ export async function openCustomModelTutorial(): Promise<void> {
   if (isTauri()) await invoke('open_custom_model_tutorial');
 }
 
+export async function openIntelMacHelp(): Promise<void> {
+  if (isTauri()) await invoke('open_intel_mac_help');
+}
+
 /** Open ffmpeg.org's download page; installing FFmpeg stays the user's own action. */
 export async function openFfmpegDownloadPage(): Promise<void> {
   if (isTauri()) await invoke('open_ffmpeg_download_page');

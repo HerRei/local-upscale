@@ -125,4 +125,80 @@ describe('ArmNotice', () => {
     expect(screen.queryByText(/Snapdragon build/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Open download page' })).toBeNull();
   });
+
+  it('shows the Intel Mac Labs first-run notice once with What’s missing and OK', async () => {
+    const user = userEvent.setup();
+    const onOpenIntelMacHelp = vi.fn(async () => undefined);
+
+    render(ArmNotice, {
+      build: { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' },
+      capabilities: snapdragonCaps,
+      appVersion: '0.8.0-beta',
+      onOpenHardware: vi.fn(),
+      onOpenDownloadPage: vi.fn(async () => undefined),
+      onOpenIntelMacHelp,
+    });
+
+    expect(
+      screen.getByText(
+        'This is the Intel Mac edition of LocalSR, a Labs build. It runs on the processor and leaves out some features, so it is not the full LocalSR experience.',
+      ),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: "What's missing" }));
+    expect(onOpenIntelMacHelp).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'OK' }));
+    expect(screen.queryByRole('status')).toBeNull();
+    cleanup();
+
+    // Second mount stays quiet once dismissed.
+    render(ArmNotice, {
+      build: { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' },
+      capabilities: snapdragonCaps,
+      appVersion: '0.8.0-beta',
+      onOpenHardware: vi.fn(),
+      onOpenDownloadPage: vi.fn(async () => undefined),
+      onOpenIntelMacHelp,
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('shows the one-time Rosetta notice on Apple silicon running the Intel Mac edition', async () => {
+    const user = userEvent.setup();
+    const onOpenDownloadPage = vi.fn(async () => undefined);
+
+    render(ArmNotice, {
+      build: { arch: 'x64', labs: true, emulated: true, edition: 'macos-intel' },
+      capabilities: snapdragonCaps,
+      appVersion: '0.8.0-beta',
+      onOpenHardware: vi.fn(),
+      onOpenDownloadPage,
+      onOpenIntelMacHelp: vi.fn(async () => undefined),
+    });
+
+    expect(
+      screen.getByText(
+        'This is the Intel Mac edition, running under Rosetta. The Apple silicon edition is much faster and has every feature.',
+      ),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Open download page' }));
+    expect(onOpenDownloadPage).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(screen.queryByRole('status')).toBeNull();
+    cleanup();
+
+    // Second mount stays quiet once dismissed.
+    render(ArmNotice, {
+      build: { arch: 'x64', labs: true, emulated: true, edition: 'macos-intel' },
+      capabilities: snapdragonCaps,
+      appVersion: '0.8.0-beta',
+      onOpenHardware: vi.fn(),
+      onOpenDownloadPage,
+      onOpenIntelMacHelp: vi.fn(async () => undefined),
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
 });

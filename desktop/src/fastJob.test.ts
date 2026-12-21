@@ -134,6 +134,7 @@ const api = vi.hoisted(() => {
     dismissUpdate: vi.fn(async () => undefined),
     openExternalUrl: vi.fn(async () => undefined),
     openDownloadPage: vi.fn(async () => undefined),
+    openIntelMacHelp: vi.fn(async () => undefined),
     openModelLicense: vi.fn(async () => undefined),
     openModelSource: vi.fn(async () => undefined),
     openEditLink: vi.fn(async () => undefined),

@@ -83,6 +83,7 @@
         appVersion={snapshot.app_version}
         {onOpenHardware}
         onOpenDownloadPage={() => api.openDownloadPage()}
+        onOpenIntelMacHelp={() => api.openIntelMacHelp()}
       />
     {/if}
     {#if settings.privacy_choice_made !== false && snapshot.linux_menu_offer && !settings.linux_menu_prompt_dismissed}

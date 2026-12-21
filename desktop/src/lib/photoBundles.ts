@@ -55,6 +55,8 @@ export interface PhotoAvailabilityOptions {
   liveAvailableRam?: number;
   /** Working alternative named in refusals (defaults to "Faithful"). */
   alternative?: string;
+  /** True on the Intel Mac Labs edition, where omitted features use edition-specific wording. */
+  intelMac?: boolean;
 }
 
 /** Why a photo bundle cannot run here: the sentence for the details, the words for the list. */
@@ -291,7 +293,9 @@ export function photoModelUnavailable(
   }
   if (!engine.features.includes(bundleFeature(model))) {
     return {
-      reason: tr('modelLibrary.photoBundle.unavail.notSupported', { name }),
+      reason: options?.intelMac
+        ? tr('common.notInIntelMacEdition')
+        : tr('modelLibrary.photoBundle.unavail.notSupported', { name }),
       tag: tr('performance.v3.unavailable'),
     };
   }

@@ -327,6 +327,7 @@ const api = vi.hoisted(() => ({
   chooseExternalFFmpeg: vi.fn(async (): Promise<string | null> => null),
   openFfmpegDownloadPage: vi.fn(async () => undefined),
   openDownloadPage: vi.fn(async () => undefined),
+  openIntelMacHelp: vi.fn(async () => undefined),
   openCustomModelTutorial: vi.fn(async () => undefined),
   ffmpegInstallHint: vi.fn(async () => null),
   openTerminalWithInstallCommand: vi.fn(async () => undefined),

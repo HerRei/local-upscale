@@ -1163,6 +1163,26 @@ describe('SettingsSheet', () => {
     expect(versionPill.getAttribute('title')).toBe('A trial build. Tested on few devices so far.');
   });
 
+  it('shows Intel Mac and the Labs pill tooltip in Privacy & updates on the Intel Mac edition', () => {
+    const snap = demoSnapshot();
+    snap.app_version = '0.8.0-beta';
+    snap.build = { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' };
+    renderSheet({
+      section: 'privacy',
+      snapshot: snap,
+      capabilities: snap.capabilities,
+      settings: snap.settings,
+    });
+
+    const versionText = screen.getByText('0.8.0-beta · Intel Mac');
+    const versionRow = versionText.closest('.setting-row') as HTMLElement;
+    const versionPill = within(versionRow).getByText('Labs');
+    expect(versionPill.classList.contains('pill')).toBe(true);
+    expect(versionPill.getAttribute('title')).toBe(
+      'A trial build. It gets fewer features and may get updates later than the main editions.',
+    );
+  });
+
   it('Folders of numbered pictures has three choices', async () => {
     const user = userEvent.setup();
     const { props } = renderSheet({ section: 'general' });

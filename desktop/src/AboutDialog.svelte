@@ -1,6 +1,7 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
+  import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
   import { t } from './lib/i18n';
   import Dialog from './Dialog.svelte';
   import type { AppSnapshot, PortableInfo } from './lib/types';
@@ -22,7 +23,15 @@
     (portable?.data_directory
       ? $t('about.portableDataDir', { path: portable.data_directory })
       : '');
-  $: armLabs = Boolean(build?.labs && build?.arch === 'arm64');
+  $: armLabs = isWindowsArmLabsEdition(build);
+  $: intelMac = isIntelMacEdition(build);
+  $: editionSuffix = intelMac
+    ? $t('settings.privacy.version.intelMac')
+    : armLabs
+      ? $t('settings.privacy.version.windowsArm')
+      : '';
+  $: showLabsPill = Boolean(build?.labs && (intelMac || armLabs));
+  $: labsTitle = intelMac ? $t('common.intelMacLabsTitle') : $t('common.labsBuildTitle');
 
   async function openLink(run: () => Promise<void> | void): Promise<void> {
     linkError = null;
@@ -44,12 +53,10 @@
     <div class="about-copy">
       <div class="about-version-line">
         <strong>
-          LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· {$t(
-              'settings.privacy.version.windowsArm',
-            )}{/if}
+          LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if editionSuffix}{' '}· {editionSuffix}{/if}
         </strong>
-        {#if armLabs}
-          <span class="pill labs" title={$t('common.labsBuildTitle')}>{$t('common.labs')}</span>
+        {#if showLabsPill}
+          <span class="pill labs" title={labsTitle}>{$t('common.labs')}</span>
         {/if}
       </div>
       <p class="about-tagline">{$t('about.tagline')}</p>

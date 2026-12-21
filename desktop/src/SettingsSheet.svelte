@@ -23,6 +23,7 @@
   } from './lib/viewerBackground';
   import { ACCENT_SWATCHES, DEFAULT_ACCENT_HEX, normalizeAccentHex, onAccent } from './lib/accent';
   import * as api from './lib/api';
+  import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
   import { engineDisplayName } from './lib/engines';
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { formatBytes } from './lib/format';
@@ -156,7 +157,15 @@
     setPreference('language', value);
   }
 
-  $: armLabsBuild = Boolean(snapshot?.build?.labs && snapshot?.build?.arch === 'arm64');
+  $: armLabsBuild = isWindowsArmLabsEdition(snapshot?.build);
+  $: intelMacBuild = isIntelMacEdition(snapshot?.build);
+  $: versionEditionSuffix = intelMacBuild
+    ? $t('settings.privacy.version.intelMac')
+    : armLabsBuild
+      ? $t('settings.privacy.version.windowsArm')
+      : '';
+  $: versionLabsPill = Boolean(snapshot?.build?.labs && (intelMacBuild || armLabsBuild));
+  $: versionLabsTitle = intelMacBuild ? $t('common.intelMacLabsTitle') : labsBuildTitle;
   $: appVersion = snapshot?.about?.version || snapshot?.app_version || '';
   $: accentMode = (
     settings.accent === 'localsr' || settings.accent === 'custom' ? settings.accent : 'system'
@@ -1577,12 +1586,10 @@
             </div>
             <div class="engine-value">
               <span class="engine-active-label">
-                {appVersion}{#if armLabsBuild}{' '}· {$t(
-                    'settings.privacy.version.windowsArm',
-                  )}{/if}
+                {appVersion}{#if versionEditionSuffix}{' '}· {versionEditionSuffix}{/if}
               </span>
-              {#if armLabsBuild}
-                <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
+              {#if versionLabsPill}
+                <span class="pill labs" title={versionLabsTitle}>{$t('common.labs')}</span>
               {/if}
             </div>
           </div>

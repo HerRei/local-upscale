@@ -836,3 +836,148 @@ fn c25_build_info_labs_marker_and_windows_arm64_emulation_detection() {
     assert!(!is_arm64_emulated("x86_64", Some(0x8664)));
     assert!(!is_arm64_emulated("x86_64", None));
 }
+
+#[test]
+fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
+    use crate::types::{is_macos_rosetta_emulated, BuildInfo, CapabilityInfo, DeviceChoice};
+
+    let intel_native = BuildInfo::from_target(
+        "macos",
+        "x86_64",
+        Some("1"),
+        Some("cpu"),
+        is_macos_rosetta_emulated("x86_64", Some(0)),
+    );
+    assert_eq!(intel_native.arch, "x64");
+    assert!(intel_native.labs);
+    assert!(!intel_native.emulated);
+    assert_eq!(intel_native.edition.as_deref(), Some("macos-intel"));
+    assert!(intel_native.is_intel_mac());
+    assert!(!intel_native.allows_mps());
+    assert!(!intel_native.allows_unverified_checkpoint_approval());
+
+    let intel_rosetta = BuildInfo::from_target(
+        "macos",
+        "x86_64",
+        Some("1"),
+        Some("cpu"),
+        is_macos_rosetta_emulated("x86_64", Some(1)),
+    );
+    assert!(intel_rosetta.emulated);
+    assert_eq!(intel_rosetta.edition.as_deref(), Some("macos-intel"));
+    assert!(!is_macos_rosetta_emulated("aarch64", Some(1)));
+    assert!(!is_macos_rosetta_emulated("x86_64", None));
+
+    let apple_silicon = BuildInfo::from_target("macos", "aarch64", None, Some("mps"), false);
+    assert_eq!(apple_silicon.arch, "arm64");
+    assert!(!apple_silicon.labs);
+    assert!(!apple_silicon.emulated);
+    assert_eq!(apple_silicon.edition, None);
+    assert!(!apple_silicon.is_intel_mac());
+    assert!(apple_silicon.allows_mps());
+    assert!(apple_silicon.allows_unverified_checkpoint_approval());
+
+    let win_arm = BuildInfo::from_target("windows", "aarch64", Some("1"), Some("qnn"), false);
+    assert_eq!(win_arm.edition.as_deref(), Some("windows-arm"));
+    assert!(win_arm.allows_mps());
+
+    let linux_xpu = BuildInfo::from_target("linux", "x86_64", Some("1"), Some("xpu"), false);
+    assert_eq!(linux_xpu.edition.as_deref(), Some("linux-xpu"));
+
+    // CPU-only device rule: MPS is stripped from capabilities and reset from saved settings.
+    let mut caps = CapabilityInfo {
+        system_ram_total: 16 * 1024 * 1024 * 1024,
+        system_ram_available: 10 * 1024 * 1024 * 1024,
+        devices: vec![
+            DeviceInfo {
+                id: "mps".into(),
+                name: "Apple GPU (Metal)".into(),
+                device_type: "mps".into(),
+                total_memory: 12 * 1024 * 1024 * 1024,
+                free_memory: 8 * 1024 * 1024 * 1024,
+                supports_fp16: true,
+                is_integrated: true,
+                recommended_tile_sizes: vec![256],
+                neural_engine: false,
+                chip: None,
+            },
+            DeviceInfo {
+                id: "cpu".into(),
+                name: "CPU".into(),
+                device_type: "cpu".into(),
+                total_memory: 16 * 1024 * 1024 * 1024,
+                free_memory: 10 * 1024 * 1024 * 1024,
+                supports_fp16: false,
+                is_integrated: false,
+                recommended_tile_sizes: vec![128],
+                neural_engine: false,
+                chip: None,
+            },
+        ],
+        device_choice: Some(DeviceChoice {
+            device_id: "mps".into(),
+            code: "picked".into(),
+            slower_name: None,
+        }),
+        ..Default::default()
+    };
+    let mut arm_caps = caps.clone();
+    worker::sanitize_capabilities_for_build(&mut arm_caps, &apple_silicon);
+    assert_eq!(arm_caps.devices.len(), 2);
+
+    worker::sanitize_capabilities_for_build(&mut caps, &intel_native);
+    assert_eq!(
+        caps.devices
+            .iter()
+            .map(|d| d.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["cpu"]
+    );
+    assert_eq!(
+        caps.device_choice.as_ref().map(|c| c.device_id.as_str()),
+        Some("cpu")
+    );
+
+    let mut ui_settings = UiSettings::default();
+    ui_settings.device_id = "mps".into();
+    worker::resolve_automatic_hardware_for_build(
+        &mut ui_settings,
+        &caps,
+        true,
+        false,
+        &intel_native,
+    );
+    assert_eq!(ui_settings.device_id, "cpu");
+
+    // Host device resolution refuses explicit "mps" on Intel Mac even if capabilities carried it.
+    let (dir, state) = test_state();
+    *lock(&state.capabilities).unwrap() = arm_caps;
+    assert_eq!(
+        commands::resolve_device_for_build(&state, "mps", &apple_silicon).unwrap(),
+        "mps"
+    );
+    assert!(commands::resolve_device_for_build(&state, "mps", &intel_native).is_err());
+    assert_eq!(
+        commands::resolve_device_for_build(&state, "cpu", &intel_native).unwrap(),
+        "cpu"
+    );
+
+    // Unverified pickle checkpoint approval path is dropped on Intel Mac.
+    let model = dir.path().join("custom.pth");
+    fs::write(&model, b"fake checkpoint").unwrap();
+    state.grants.grant_model_file(&model);
+    let err =
+        commands::set_custom_checkpoint_consent_for_build(&state, &model, true, &intel_native)
+            .unwrap_err();
+    assert!(
+        err.to_string().contains("Intel Mac"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        !commands::checkpoint_approved_for_build(&state, &"a".repeat(64), &intel_native).unwrap()
+    );
+    assert_eq!(
+        commands::INTEL_MAC_HELP_URL,
+        "https://localsr.com/help/#intel-mac"
+    );
+}

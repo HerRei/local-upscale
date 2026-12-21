@@ -2485,24 +2485,46 @@ pub struct AboutInfo {
     pub portable_line: Option<String>,
 }
 
-/// Build architecture, Labs build marker (`LOCALSR_BUILD_LABS`), and Windows ARM64 emulation flag (C25).
+/// Build architecture, Labs build marker (`LOCALSR_BUILD_LABS`), emulation flag (Windows ARM64
+/// or macOS Rosetta via `sysctl.proc_translated`), and optional edition identifier (C25, L3).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct BuildInfo {
     pub arch: String,
     pub labs: bool,
     pub emulated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
 }
 
 impl BuildInfo {
     pub fn current() -> Self {
-        Self::from_parts(
+        Self::from_target(
+            std::env::consts::OS,
             std::env::consts::ARCH,
             option_env!("LOCALSR_BUILD_LABS"),
-            windows_arm64_emulated(),
+            option_env!("LOCALSR_UPDATE_BACKEND"),
+            build_emulated(),
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn from_parts(rust_arch: &str, labs_env: Option<&str>, emulated: bool) -> Self {
+        Self::from_target(
+            std::env::consts::OS,
+            rust_arch,
+            labs_env,
+            option_env!("LOCALSR_UPDATE_BACKEND"),
+            emulated,
+        )
+    }
+
+    pub(crate) fn from_target(
+        rust_os: &str,
+        rust_arch: &str,
+        labs_env: Option<&str>,
+        backend_env: Option<&str>,
+        emulated: bool,
+    ) -> Self {
         let arch = match rust_arch {
             "aarch64" => "arm64",
             "x86_64" => "x64",
@@ -2511,12 +2533,76 @@ impl BuildInfo {
         let labs = labs_env.is_some_and(|v| {
             matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
         });
+        let backend = backend_env.map(|v| v.trim().to_ascii_lowercase());
+        let edition = match (rust_os, rust_arch, labs, backend.as_deref()) {
+            ("macos", "x86_64", _, _) => Some("macos-intel".into()),
+            ("windows", "aarch64", true, _) => Some("windows-arm".into()),
+            ("linux", "x86_64", true, Some("xpu")) => Some("linux-xpu".into()),
+            _ => None,
+        };
         Self {
             arch: arch.into(),
             labs,
             emulated,
+            edition,
         }
     }
+
+    /// Whether this binary is the Intel Mac (macOS x86_64) Labs edition.
+    pub(crate) fn is_intel_mac(&self) -> bool {
+        self.edition.as_deref() == Some("macos-intel")
+    }
+
+    /// The Intel Mac edition runs on the processor only (PyTorch 2.2 MPS is untested on AMD Macs).
+    pub(crate) fn allows_mps(&self) -> bool {
+        !self.is_intel_mac()
+    }
+
+    /// PyTorch 2.2 on Intel Mac stays below the CVE-2025-32434 fix (2.6.0), so the approval path
+    /// for unverified pickle checkpoints (.pth/.pt/.ckpt) is disabled on that edition.
+    pub(crate) fn allows_unverified_checkpoint_approval(&self) -> bool {
+        !self.is_intel_mac()
+    }
+}
+
+/// Returns true when an x86_64 macOS build runs under Rosetta 2 on Apple silicon
+/// (`sysctl.proc_translated == 1`).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_macos_rosetta_emulated(rust_arch: &str, proc_translated: Option<i32>) -> bool {
+    rust_arch == "x86_64" && proc_translated == Some(1)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_rosetta_emulated() -> bool {
+    use std::ffi::{c_char, c_int, c_void};
+
+    extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *mut c_void,
+            newlen: usize,
+        ) -> c_int;
+    }
+
+    let mut translated: c_int = 0;
+    let mut size = std::mem::size_of::<c_int>();
+    let ret = unsafe {
+        sysctlbyname(
+            c"sysctl.proc_translated".as_ptr(),
+            (&mut translated as *mut c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let value = if ret == 0 && size == std::mem::size_of::<c_int>() {
+        Some(translated)
+    } else {
+        None
+    };
+    is_macos_rosetta_emulated(std::env::consts::ARCH, value)
 }
 
 /// Returns true when an x64 build runs under Windows on ARM64 emulation (IMAGE_FILE_MACHINE_ARM64 = 0xAA64).
@@ -2527,7 +2613,7 @@ pub(crate) fn is_arm64_emulated(rust_arch: &str, native_machine: Option<u16>) ->
 }
 
 #[cfg(target_os = "windows")]
-fn windows_arm64_emulated() -> bool {
+fn build_emulated() -> bool {
     use std::ffi::c_void;
 
     type IsWow64Process2Fn = unsafe extern "system" fn(*mut c_void, *mut u16, *mut u16) -> i32;
@@ -2561,8 +2647,13 @@ fn windows_arm64_emulated() -> bool {
     is_arm64_emulated(std::env::consts::ARCH, native_machine)
 }
 
-#[cfg(not(target_os = "windows"))]
-fn windows_arm64_emulated() -> bool {
+#[cfg(target_os = "macos")]
+fn build_emulated() -> bool {
+    macos_rosetta_emulated()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn build_emulated() -> bool {
     false
 }
 
