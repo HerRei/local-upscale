@@ -1550,6 +1550,8 @@ export interface VideoComparisonSources {
   enhanced_url: string;
   /** Frame-paired single combined video for zero-drift Original/Enhanced playback. */
   combined?: CompareVideoSources;
+  window_start?: number;
+  full_duration?: number;
 }
 
 export interface CompareVideoSlot {

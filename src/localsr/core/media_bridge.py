@@ -325,6 +325,7 @@ def decodable_source(
     on_convert: Callable[[], None] | None = None,
     decode_audio: bool = False,
     stream_video: bool = False,
+    time_window: tuple[float, float] | None = None,
 ) -> Iterator[tuple[str | StreamedVideo | ImageSequence, str | None]]:
     """Yield ``(frame_source, audio_source)`` paths the bundled runtime can read.
 
@@ -370,6 +371,7 @@ def decodable_source(
             output_container=output_container,
             on_convert=on_convert,
             decode_audio=decode_audio,
+            time_window=time_window,
         ) as sources:
             yield sources
         return
@@ -389,6 +391,7 @@ def decodable_source(
             video=not plan.video_decodable,
             cancel_event=cancel_event,
             progress=progress,
+            **({"time_window": time_window} if time_window is not None else {}),
         )
         if plan.video_decodable:
             yield path, str(intermediate)

@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { join } from '@tauri-apps/api/path';
 import { demoSnapshot } from './demo';
 import { systemPlatform } from './platform';
+import { playbackCodecs } from './playback-codecs';
 import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
   AddFolderAdded,
@@ -699,6 +700,7 @@ export const prepareVideoComparison = async (
   forceCompatible = false,
   resultId?: string,
   deferConversion = false,
+  playhead = 0,
 ): Promise<VideoComparisonSources> => {
   const paths = await invoke<{
     playback_note: string;
@@ -707,12 +709,21 @@ export const prepareVideoComparison = async (
     original_url?: string | null;
     enhanced_url?: string | null;
     combined?: RawCompareVideoSources | null;
+    window_start?: number;
+    full_duration?: number;
   }>('prepare_video_comparison', {
     mediaId,
     requestId,
     forceCompatible,
     resultId,
     deferConversion,
+    // A webview needs frame callbacks as well as codec support to present
+    // an exact pair from independent decoders.
+    playbackCodecs:
+      typeof HTMLVideoElement.prototype.requestVideoFrameCallback === 'function'
+        ? playbackCodecs()
+        : [],
+    playhead,
   });
   return {
     playback_note: paths.playback_note,
@@ -721,6 +732,8 @@ export const prepareVideoComparison = async (
     enhanced_url:
       paths.enhanced_url ?? (paths.enhanced_path ? convertFileSrc(paths.enhanced_path) : ''),
     combined: paths.combined ? resolveCompareVideoSources(paths.combined) : undefined,
+    window_start: paths.window_start,
+    full_duration: paths.full_duration,
   };
 };
 /** One combined playback copy and per-side crop/audio descriptors for a Compare generation. */

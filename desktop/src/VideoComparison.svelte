@@ -29,6 +29,7 @@
   export let enhancedSrc: string;
   /** Optional frame-paired single combined video for zero-drift Original/Enhanced playback. */
   export let combined: CompareVideoSources | undefined = undefined;
+  export let frameMatched = false;
   // Probed source size; the original's own frame size replaces it once loaded.
   export let sourceWidth = 0;
   export let sourceHeight = 0;
@@ -70,6 +71,14 @@
   /** Where the player starts once it knows its length (seconds), and how fast: a player that comes back. */
   export let startTime = 0;
   export let startRate = 1;
+  /** A compatible copy covers only this interval of the shared timeline. */
+  export let windowStart: number | undefined = undefined;
+  export let fullDuration: number | undefined = undefined;
+  export let onWindowSeek: (time: number, rate: number) => void = () => {};
+  $: localStart = windowStart ?? 0;
+  $: windowed = useCombined && windowStart !== undefined;
+  $: windowEnd = localStart + (combined?.duration ?? 0);
+  $: shouldLoopWindow = loops || windowed;
 
   const RATES = [0.5, 1, 1.5, 2];
 
@@ -89,6 +98,21 @@
   let combinedFrameId: number | undefined;
   let combinedRafId: number | undefined;
   let combinedSeekFrameId: number | undefined;
+  type DirectSide = 'original' | 'enhanced';
+  type CapturedFrame = { time: number; canvas: HTMLCanvasElement };
+  let originalCanvas: HTMLCanvasElement;
+  let enhancedCanvas: HTMLCanvasElement;
+  let pairedTime: number | undefined;
+  let pairWaitingSince = 0;
+  let directFailed = false;
+  const directFrames: Record<DirectSide, CapturedFrame[]> = { original: [], enhanced: [] };
+  const directCallbacks: Partial<Record<DirectSide, number>> = {};
+  $: exactDirect =
+    frameMatched &&
+    !useCombined &&
+    !single &&
+    fps > 0 &&
+    typeof HTMLVideoElement.prototype.requestVideoFrameCallback === 'function';
   let combinedSeekTimer: ReturnType<typeof setTimeout> | undefined;
   let lastCombinedFrame: number | null = null;
   let lastCombinedTime = -1;
@@ -148,7 +172,7 @@
   $: primaryCombinedAudioUrl = useCombined ? combined?.slots[1]?.audio_url || '' : '';
   $: combinedAudioUrl =
     useCombined && primaryCombinedAudioUrl
-      ? combinedAudioFallback && enhancedSrc
+      ? combinedAudioFallback && enhancedSrc && !windowed
         ? enhancedSrc
         : primaryCombinedAudioUrl
       : '';
@@ -487,6 +511,98 @@
     drawCombinedFrame();
   }
 
+  function stopDualClock(): void {
+    for (const side of ['original', 'enhanced'] as const) {
+      const id = directCallbacks[side];
+      if (id !== undefined)
+        (side === 'original' ? original : enhanced)?.cancelVideoFrameCallback?.(id);
+      delete directCallbacks[side];
+    }
+  }
+
+  function clearDirectFrames(): void {
+    directFrames.original.length = 0;
+    directFrames.enhanced.length = 0;
+    pairedTime = undefined;
+    pairWaitingSince = 0;
+  }
+
+  // Keep recent frames from both decoders and commit them together at the
+  // same presentation timestamp. The tolerance covers container time-base
+  // rounding and stays well below one frame interval, including VFR playback.
+  function captureDirectFrame(side: DirectSide, video: HTMLVideoElement, time: number): void {
+    if (
+      !exactDirect ||
+      directFailed ||
+      !originalCanvas ||
+      !enhancedCanvas ||
+      video.seeking ||
+      video.readyState < 2
+    )
+      return;
+    const timestamp = time - (side === 'original' ? effectiveOriginalOffset : 0);
+    const tolerance = Math.min(0.002, 0.25 / fps);
+    const matches = (frame: CapturedFrame) => Math.abs(frame.time - timestamp) <= tolerance;
+    const frames = directFrames[side];
+    if (frames.some(matches)) return;
+    const canvas = frames.length >= 2 ? frames.shift()!.canvas : document.createElement('canvas');
+    if (canvas.width !== video.videoWidth) canvas.width = video.videoWidth;
+    if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight;
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!canvas.width || !canvas.height) return;
+    if (!context) {
+      directFailed = true;
+      dispatch('compatibilityneeded');
+      return;
+    }
+    context.drawImage(video, 0, 0);
+    frames.push({ time: timestamp, canvas });
+    const other = directFrames[side === 'original' ? 'enhanced' : 'original'];
+    const match = other.find(matches);
+    if (!match) {
+      // A file can pass canPlayType but present a different timing grid.
+      // Switch to a bounded paired window if the decoders cannot agree.
+      if (!pairWaitingSince) pairWaitingSince = performance.now();
+      else if (playing && performance.now() - pairWaitingSince > 1000) {
+        directFailed = true;
+        dispatch('compatibilityneeded');
+      }
+      return;
+    }
+    pairWaitingSince = 0;
+    if (
+      pairedTime !== undefined &&
+      (Math.abs(timestamp - pairedTime) <= tolerance || (playing && timestamp < pairedTime))
+    )
+      return;
+    const pair = side === 'original' ? [canvas, match.canvas] : [match.canvas, canvas];
+    for (const [visible, captured] of [
+      [originalCanvas, pair[0]],
+      [enhancedCanvas, pair[1]],
+    ] as const) {
+      if (visible.width !== captured.width) visible.width = captured.width;
+      if (visible.height !== captured.height) visible.height = captured.height;
+      visible.getContext('2d', { alpha: false })?.drawImage(captured, 0, 0);
+    }
+    pairedTime = timestamp;
+  }
+
+  function scheduleDualClock(side: DirectSide): void {
+    const video = side === 'original' ? original : enhanced;
+    if (
+      !exactDirect ||
+      directFailed ||
+      !video?.requestVideoFrameCallback ||
+      directCallbacks[side] !== undefined
+    )
+      return;
+    directCallbacks[side] = video.requestVideoFrameCallback((_now, metadata) => {
+      delete directCallbacks[side];
+      captureDirectFrame(side, video, metadata.mediaTime);
+      scheduleDualClock(side);
+    });
+  }
+
   function syncCombinedAudio(): void {
     if (!useCombined || !combinedAudio || !combinedAudioUrl || !enhanced) return;
     const cap = finiteDuration(combinedAudio);
@@ -584,6 +700,9 @@
     lastCombinedTime = -1;
     stopCombinedClock();
     stopCombinedSeekPaint();
+    stopDualClock();
+    clearDirectFrames();
+    directFailed = false;
     clearPendingSeeks();
     for (const video of [original, enhanced]) {
       video?.pause();
@@ -637,12 +756,17 @@
           enhanced?.duration ?? 0,
         );
     duration =
-      keptDuration > 0 && common > 0 ? Math.min(common, keptDuration) : common || keptDuration;
+      windowed && fullDuration
+        ? fullDuration
+        : keptDuration > 0 && common > 0
+          ? Math.min(common, keptDuration)
+          : common || keptDuration;
     const bothMeta = single || useCombined ? enhancedMeta : originalMeta && enhancedMeta;
-    if (!started && bothMeta && duration > 0 && (startTime > 0 || startRate !== 1)) {
+    if (!started && bothMeta && duration > 0 && (startTime > 0 || startRate !== 1 || windowed)) {
       started = true;
       setRate(startRate);
-      if (startTime > 0) seek(startTime);
+      if (startTime > 0 || windowed)
+        seek(Math.max(localStart, Math.min(startTime, windowed ? windowEnd - 0.001 : duration)));
     }
   }
   $: if (keptDuration >= 0 && (originalLoaded || enhancedLoaded)) updateDuration();
@@ -664,7 +788,12 @@
           finiteDuration(original),
         );
         if (Math.abs(original.currentTime - target) > 0.02) {
-          original.currentTime = target;
+          applyVideoSeek('original', original, target);
+          if (original.seeking) {
+            wantedPlay = true;
+            wantedPlaySilent = silent;
+            return;
+          }
         }
       }
       enhanced.playbackRate = playbackRate;
@@ -718,6 +847,8 @@
       if (currentTime < section.start || currentTime >= section.end - 0.02) {
         seek(section.start);
       }
+    } else if (windowed && (currentTime < localStart || currentTime >= windowEnd - 0.02)) {
+      seek(localStart);
     } else if (duration > 0 && currentTime >= duration - 0.02) {
       seek(0);
     }
@@ -759,13 +890,19 @@
     const maxTime = duration || sequenceDuration || 0;
     const target = Math.max(0, Math.min(maxTime, seconds));
     currentTime = target;
+    if (windowed && (target < localStart || (target >= windowEnd && windowEnd < duration))) {
+      onWindowSeek(target, playbackRate);
+      return;
+    }
+    if (exactDirect) clearDirectFrames();
+    const localTarget = target - localStart;
     applyVideoSeek('original', original, target + effectiveOriginalOffset);
-    applyVideoSeek('enhanced', enhanced, target);
+    applyVideoSeek('enhanced', enhanced, localTarget);
     if (useCombined && combinedAudio && combinedAudioUrl) {
       const cap = finiteDuration(combinedAudio);
-      if (cap > 0 && target >= cap) combinedAudio.pause();
-      else if (Math.abs(combinedAudio.currentTime - target) > 0.01) {
-        combinedAudio.currentTime = cap > 0 ? Math.min(target, cap) : target;
+      if (cap > 0 && localTarget >= cap) combinedAudio.pause();
+      else if (Math.abs(combinedAudio.currentTime - localTarget) > 0.01) {
+        combinedAudio.currentTime = cap > 0 ? Math.min(localTarget, cap) : localTarget;
       }
     }
     if (useCombined) paintCombined(true);
@@ -822,19 +959,22 @@
 
   function updateTime(): void {
     if (enhanced.seeking) return;
-    currentTime = Math.min(enhanced.currentTime || 0, duration || Number.POSITIVE_INFINITY);
+    currentTime = Math.min(
+      (enhanced.currentTime || 0) + localStart,
+      duration || Number.POSITIVE_INFINITY,
+    );
     if (
       !enhanced.paused &&
-      !(enhanced.ended && (Boolean(section) || loops)) &&
+      !(enhanced.ended && (Boolean(section) || shouldLoopWindow)) &&
       duration > 0 &&
-      (enhanced.currentTime || 0) >= duration
+      currentTime >= duration
     ) {
       if (section) {
         if (!enhanced.seeking) seek(section.start);
         return;
       }
-      if (loops) {
-        if (!enhanced.seeking) seek(0);
+      if (shouldLoopWindow) {
+        if (!enhanced.seeking) seek(localStart);
         return;
       }
       enhanced.pause();
@@ -856,6 +996,7 @@
       original.currentTime - effectiveOriginalOffset,
       enhanced.paused,
       effectivePlaybackRate,
+      exactDirect ? fps : 0,
     );
     if (decision.seekTo !== null)
       original.currentTime = Math.min(
@@ -875,7 +1016,7 @@
   /** The time the video element has now; `currentTime` follows it a few times a second. */
   function liveTime(): number {
     const now = enhanced?.currentTime;
-    return typeof now === 'number' && Number.isFinite(now) ? now : currentTime;
+    return typeof now === 'number' && Number.isFinite(now) ? now + localStart : currentTime;
   }
 
   /** The time of the frame the player shows, on the source's frame grid. */
@@ -957,7 +1098,7 @@
       !enhanced.seeking &&
       !enhanced.ended &&
       !enhanced.paused &&
-      (enhanced.currentTime >= section.end - 0.001 || enhanced.currentTime < section.start - 0.5)
+      (liveTime() >= section.end - 0.001 || liveTime() < section.start - 0.5)
     ) {
       seek(section.start);
     }
@@ -1060,6 +1201,7 @@
   onDestroy(() => {
     if (watching) cancelAnimationFrame(watching);
     stopCombinedClock();
+    stopDualClock();
     stopCombinedSeekPaint();
     combinedGl?.destroy();
     combinedGl = null;
@@ -1144,7 +1286,7 @@
         on:seeked={() => ensureSeekLanded('enhanced')}
         on:timeupdate={updateTime}
         on:ended={() => {
-          const shouldLoop = (playing || wantedPlay) && (Boolean(section) || loops);
+          const shouldLoop = (playing || wantedPlay) && (Boolean(section) || shouldLoopWindow);
           playing = false;
           wantedPlay = false;
           wantedPlaySilent = false;
@@ -1152,7 +1294,7 @@
           stopCombinedClock();
           paintCombined(true);
           if (shouldLoop) {
-            seek(section?.start ?? 0);
+            seek(windowed ? Math.max(localStart, section?.start ?? 0) : (section?.start ?? 0));
             if (enhanced.seeking) {
               wantedPlay = true;
               wantedPlaySilent = true;
@@ -1162,7 +1304,8 @@
           }
         }}
         on:pause={() => {
-          if (enhanced.ended && (playing || wantedPlay) && (Boolean(section) || loops)) return;
+          if (enhanced.ended && (playing || wantedPlay) && (Boolean(section) || shouldLoopWindow))
+            return;
           wantedPlay = false;
           wantedPlaySilent = false;
           playing = false;
@@ -1187,7 +1330,7 @@
         aria-hidden="true"
         on:canplay={() => syncCombinedAudio()}
         on:error={() => {
-          if (!combinedAudioFallback && primaryCombinedAudioUrl && enhancedSrc) {
+          if (!windowed && !combinedAudioFallback && primaryCombinedAudioUrl && enhancedSrc) {
             combinedAudioFallback = true;
           }
         }}
@@ -1207,12 +1350,14 @@
         {#if !single}
           <video
             bind:this={original}
+            class:direct-clock={exactDirect}
             src={originalSrc}
             muted
             playsinline
             preload="auto"
             on:loadedmetadata={() => {
               originalMetadata();
+              scheduleDualClock('original');
               if (wantedPlay && enhancedLoaded && !original?.seeking && !enhanced?.seeking) {
                 void commitPlay();
               }
@@ -1226,16 +1371,24 @@
             on:seeked={() => ensureSeekLanded('original')}
             on:error={(event) => mediaError($t('modelExample.original'), event)}
           ></video>
+          {#if exactDirect}
+            <canvas bind:this={originalCanvas} aria-hidden="true"></canvas>
+          {/if}
         {/if}
         <div class="enhanced-clip" style={`clip-path: inset(0 0 0 ${clip}%)`}>
           <!-- Captions remain embedded in user media; LocalSR does not invent an external track URL. -->
           <!-- svelte-ignore a11y_media_has_caption -->
           <video
             bind:this={enhanced}
+            class:direct-clock={exactDirect}
             src={single ? originalSrc : enhancedSrc}
             playsinline
             preload="auto"
-            on:loadedmetadata={single ? originalMetadata : enhancedMetadata}
+            on:loadedmetadata={() => {
+              if (single) originalMetadata();
+              else enhancedMetadata();
+              scheduleDualClock('enhanced');
+            }}
             on:loadeddata={() => {
               enhancedLoaded = true;
               if (loops) void startLoop();
@@ -1270,14 +1423,21 @@
               alignDualOnPause();
             }}
             on:playing={() => {
+              scheduleDualClock('enhanced');
               if (original && original.paused && !original.seeking) {
                 if (original.playbackRate !== playbackRate) original.playbackRate = playbackRate;
                 void original.play().catch(() => undefined);
               }
             }}
-            on:play={() => (playing = true)}
+            on:play={() => {
+              playing = true;
+              scheduleDualClock('enhanced');
+            }}
             on:error={(event) => mediaError(effectiveResultLabel, event)}
           ></video>
+          {#if exactDirect}
+            <canvas bind:this={enhancedCanvas} aria-hidden="true"></canvas>
+          {/if}
         </div>
       {/if}
       {#if single && cropGuide !== null}<CropGuide fraction={cropGuide} />{/if}
@@ -1366,6 +1526,10 @@
 </div>
 
 <style>
+  .direct-clock {
+    opacity: 0.004;
+  }
+
   .video-loading {
     position: absolute;
     z-index: 7;

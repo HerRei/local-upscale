@@ -699,12 +699,14 @@ class SystemCodecs:
         audio: bool | None = None,
         cancel_event: threading.Event | None = None,
         progress: Callable[[int], None] | None = None,
+        time_window: tuple[float, float] | None = None,
     ) -> None:
         """Write a lossless FFV1/FLAC MKV of ``path`` decoded by the system codecs.
 
         ``video=False`` converts only the soundtrack; ``frames`` limits the video to
         its first frames (a one-frame file serves the preview probe). The soundtrack
         is included unless ``frames`` is set; ``audio`` overrides that.
+        ``time_window`` limits both streams to a padded presentation interval.
         """
         if video:
             from .video_normalization import square_pixel_width
@@ -722,6 +724,16 @@ class SystemCodecs:
             prefix="localsr-media-", dir=destination.parent
         ) as scratch:
             arguments = ["decode", str(path)]
+            if time_window is not None:
+                start, length = time_window
+                # AVAssetReader may clip a preroll frame to the range start.
+                # Pad past the decoder's PTS tolerance so it can discard that frame.
+                arguments += [
+                    "--start-seconds",
+                    str(max(0, start - 0.010)),
+                    "--duration-seconds",
+                    str(length + 0.020),
+                ]
             if frames:
                 arguments += ["--max-frames", str(frames)]
             if with_audio:

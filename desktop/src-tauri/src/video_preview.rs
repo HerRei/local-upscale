@@ -61,6 +61,10 @@ struct ComparePlaybackManifest {
     width: u32,
     height: u32,
     duration: f64,
+    #[serde(default)]
+    window_start: Option<f64>,
+    #[serde(default)]
+    full_duration: Option<f64>,
     slots: Vec<CompareManifestSlot>,
 }
 
@@ -82,6 +86,8 @@ pub struct PreparedComparePlayback {
     pub width: u32,
     pub height: u32,
     pub duration: f64,
+    pub window_start: Option<f64>,
+    pub full_duration: Option<f64>,
     pub slots: Vec<PreparedCompareSlot>,
 }
 
@@ -208,13 +214,47 @@ impl VideoPreviewControl {
         Ok(destination)
     }
 
+    pub fn probe_finished_pair(
+        &self,
+        paths: &[&Path],
+        root: &Path,
+        mut command: Command,
+        cancel: Arc<AtomicBool>,
+    ) -> AppResult<Vec<PreviewStreamInfo>> {
+        let _guard = lock(&self.gate)?;
+        check_cancelled(&cancel)?;
+        fs::create_dir_all(root)?;
+        let work = tempfile::Builder::new()
+            .prefix("preview-probe-")
+            .tempdir_in(root)?;
+        let output = work.path().join("probe.json");
+        command
+            .arg("--video-preview-probe")
+            .arg(&output)
+            .args(paths);
+        run_conversion_with_pid(
+            command,
+            work.path(),
+            cancel,
+            |_| {},
+            Duration::from_secs(30),
+            MAX_CONVERTER_LINE_BYTES as u64,
+            Some(&self.active_pid),
+        )?;
+        let output = safe_entry_file(work.path(), "probe.json", true)
+            .ok_or_else(|| AppError::Worker("Playback probe returned no metadata".into()))?;
+        Ok(serde_json::from_slice(&fs::read(output)?)?)
+    }
+
     pub fn is_compare_cached(
         &self,
         inputs: &[ComparePlaybackInput],
         root: &Path,
         prefer_mp4: bool,
+        window_start: Option<u64>,
     ) -> AppResult<bool> {
-        let (key, slot_to_unique, _) = canonicalize_compare_inputs(inputs, prefer_mp4)?;
+        let (key, slot_to_unique, _) =
+            canonicalize_compare_inputs(inputs, prefer_mp4, window_start)?;
         let entry_dir = root.join(COMPARE_CACHE_DIR).join(key);
         Ok(try_load_compare_entry(&entry_dir, &slot_to_unique)
             .ok()
@@ -227,6 +267,7 @@ impl VideoPreviewControl {
         inputs: &[ComparePlaybackInput],
         root: &Path,
         prefer_mp4: bool,
+        window_start: Option<u64>,
         command_builder: impl FnOnce() -> AppResult<Command>,
         cancel: Arc<AtomicBool>,
         report: impl Fn(serde_json::Value) + Send + 'static,
@@ -236,7 +277,8 @@ impl VideoPreviewControl {
         if self.closed.load(Ordering::SeqCst) {
             return Err(AppError::Validation(PLAYBACK_CANCELLED_MESSAGE.into()));
         }
-        let (key, slot_to_unique, canonical) = canonicalize_compare_inputs(inputs, prefer_mp4)?;
+        let (key, slot_to_unique, canonical) =
+            canonicalize_compare_inputs(inputs, prefer_mp4, window_start)?;
         let compare_root = root.join(COMPARE_CACHE_DIR);
         fs::create_dir_all(&compare_root)?;
         sweep_stale_converting_dirs(&compare_root);
@@ -281,6 +323,7 @@ impl VideoPreviewControl {
             "output_video": video_out,
             "fallback_video": fallback_out,
             "output_manifest": manifest_out,
+            "window_start": window_start,
         });
         fs::write(&request_path, serde_json::to_vec(&request_body)?)?;
 
@@ -327,6 +370,7 @@ struct CanonicalCompareEntry {
 fn canonicalize_compare_inputs(
     inputs: &[ComparePlaybackInput],
     prefer_mp4: bool,
+    window_start: Option<u64>,
 ) -> AppResult<(String, Vec<usize>, Vec<CanonicalCompareEntry>)> {
     if inputs.is_empty() || inputs.len() > 4 {
         return Err(AppError::Validation(
@@ -392,6 +436,10 @@ fn canonicalize_compare_inputs(
         hash.update(b"compare-playback-v4-mp4:");
     } else {
         hash.update(b"compare-playback-v3-webm:");
+    }
+    if let Some(start) = window_start {
+        hash.update(b"finished-preview-window-v1:");
+        hash.update(start.to_le_bytes());
     }
     for entry in &canonical {
         let path_bytes = entry.input.path.as_os_str().as_encoded_bytes();
@@ -497,6 +545,8 @@ fn try_load_compare_entry(
         width: manifest.width,
         height: manifest.height,
         duration: manifest.duration,
+        window_start: manifest.window_start,
+        full_duration: manifest.full_duration,
         slots,
     }))
 }
@@ -572,6 +622,8 @@ pub fn sources(
             String::new()
         },
         combined: None,
+        window_start: None,
+        full_duration: None,
     }
 }
 
@@ -586,6 +638,78 @@ pub fn is_native_playback_container(path: &Path) -> bool {
     )
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PreviewStreamInfo {
+    pub codec: String,
+    pub fps: f64,
+    pub frames: u64,
+    pub duration: f64,
+}
+
+fn bmff_video_codec(path: &Path) -> Option<&'static str> {
+    let moov = read_moov(path)?;
+    let mut codec = None;
+    iter_bmff_boxes(&moov, |kind, track| {
+        kind == *b"trak"
+            && iter_bmff_boxes(track, |kind, media| {
+                kind == *b"mdia"
+                    && iter_bmff_boxes(media, |kind, minf| {
+                        kind == *b"minf"
+                            && iter_bmff_boxes(minf, |kind, stbl| {
+                                kind == *b"stbl"
+                                    && iter_bmff_boxes(stbl, |kind, stsd| {
+                                        kind == *b"stsd"
+                                            && stsd.len() >= 8
+                                            && iter_bmff_boxes(&stsd[8..], |tag, _| {
+                                                codec = match &tag {
+                                                    b"avc1" | b"avc3" => Some("h264"),
+                                                    b"hvc1" | b"hev1" => Some("hevc"),
+                                                    b"av01" => Some("av1"),
+                                                    b"apch" | b"apcn" | b"apcs" | b"apco"
+                                                    | b"ap4h" | b"ap4x" => Some("prores"),
+                                                    _ => None,
+                                                };
+                                                codec.is_some()
+                                            })
+                                    })
+                            })
+                    })
+            })
+    });
+    codec
+}
+
+pub fn supports_direct_playback(
+    path: &Path,
+    info: &PreviewStreamInfo,
+    capabilities: &[String],
+) -> bool {
+    if info.fps <= 0.0 || info.frames == 0 || info.duration <= 0.0 || has_clean_aperture_crop(path)
+    {
+        return false;
+    }
+    // A bundled LGPL runtime can demux H.264/HEVC/ProRes but has no codec
+    // context for them. Read the actual ISO BMFF sample entry instead.
+    let codec = if is_native_playback_container(path) {
+        let family = if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mov"))
+        {
+            "mov"
+        } else {
+            "mp4"
+        };
+        bmff_video_codec(path).map(|codec| format!("{family}:{codec}"))
+    } else {
+        Some(info.codec.clone())
+    };
+    codec.is_some_and(|codec| capabilities.contains(&codec))
+}
+
+pub fn finished_preview_needs_combined(has_result: bool, both_supported: bool) -> bool {
+    has_result && !both_supported
+}
+
 pub fn needs_conversion(path: &Path) -> bool {
     !is_native_playback_container(path) || has_clean_aperture_crop(path)
 }
@@ -596,26 +720,30 @@ const MAX_MOOV_INSPECT_BYTES: u64 = 32 * 1024 * 1024;
 /// such as iPhone `.mov` overscan stabilization margins that AVFoundation crops in `<video>`
 /// while FFmpeg decodes the full encoded frame.
 pub fn has_clean_aperture_crop(path: &Path) -> bool {
+    read_moov(path).is_some_and(|moov| moov_has_clean_aperture_crop(&moov))
+}
+
+fn read_moov(path: &Path) -> Option<Vec<u8>> {
     let Ok(mut file) = fs::File::open(path) else {
-        return false;
+        return None;
     };
     let Ok(file_len) = file.metadata().map(|m| m.len()) else {
-        return false;
+        return None;
     };
     let mut pos = 0_u64;
     let mut header = [0_u8; 16];
     while pos + 8 <= file_len {
         if file.seek(SeekFrom::Start(pos)).is_err() {
-            return false;
+            return None;
         }
         if file.read_exact(&mut header[..8]).is_err() {
-            return false;
+            return None;
         }
         let raw_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as u64;
         let kind = [header[4], header[5], header[6], header[7]];
         let (box_size, header_len) = if raw_size == 1 {
             if pos + 16 > file_len || file.read_exact(&mut header[8..16]).is_err() {
-                return false;
+                return None;
             }
             let large = u64::from_be_bytes([
                 header[8], header[9], header[10], header[11], header[12], header[13], header[14],
@@ -628,22 +756,22 @@ pub fn has_clean_aperture_crop(path: &Path) -> bool {
             (raw_size, 8_u64)
         };
         if box_size < header_len || pos.saturating_add(box_size) > file_len {
-            return false;
+            return None;
         }
         if &kind == b"moov" {
             let payload_len = box_size - header_len;
             if payload_len > MAX_MOOV_INSPECT_BYTES {
-                return false;
+                return None;
             }
             let mut moov = vec![0_u8; payload_len as usize];
             if file.read_exact(&mut moov).is_err() {
-                return false;
+                return None;
             }
-            return moov_has_clean_aperture_crop(&moov);
+            return Some(moov);
         }
         pos = pos.saturating_add(box_size);
     }
-    false
+    None
 }
 
 fn iter_bmff_boxes(mut buf: &[u8], mut visit: impl FnMut([u8; 4], &[u8]) -> bool) -> bool {
@@ -1286,11 +1414,11 @@ mod tests {
             end_frame: None,
         };
         let (key_ab, map_ab, uniq_ab) =
-            canonicalize_compare_inputs(&[in_a.clone(), in_b.clone()], false).unwrap();
+            canonicalize_compare_inputs(&[in_a.clone(), in_b.clone()], false, None).unwrap();
         let (key_ba, map_ba, uniq_ba) =
-            canonicalize_compare_inputs(&[in_b.clone(), in_a.clone()], false).unwrap();
+            canonicalize_compare_inputs(&[in_b.clone(), in_a.clone()], false, None).unwrap();
         let (key_ab_mp4, _, _) =
-            canonicalize_compare_inputs(&[in_a.clone(), in_b.clone()], true).unwrap();
+            canonicalize_compare_inputs(&[in_a.clone(), in_b.clone()], true, None).unwrap();
         assert_eq!(key_ab, key_ba);
         assert_ne!(key_ab, key_ab_mp4);
         assert_eq!(uniq_ab.len(), 2);
@@ -1305,11 +1433,12 @@ mod tests {
             end_frame: None,
         };
         let (key_diff_kept, _, _) =
-            canonicalize_compare_inputs(&[in_a.clone(), in_b_more], false).unwrap();
+            canonicalize_compare_inputs(&[in_a.clone(), in_b_more], false, None).unwrap();
         assert_ne!(key_ab, key_diff_kept);
 
         fs::write(&b, b"bravo-changed").unwrap();
-        let (key_diff_bytes, _, _) = canonicalize_compare_inputs(&[in_a, in_b], false).unwrap();
+        let (key_diff_bytes, _, _) =
+            canonicalize_compare_inputs(&[in_a, in_b], false, None).unwrap();
         assert_ne!(key_ab, key_diff_bytes);
     }
 
@@ -1345,13 +1474,16 @@ mod tests {
                 &inputs,
                 &work,
                 false,
+                None,
                 || Ok(fail_cmd),
                 control.begin("fail").unwrap(),
                 |_| {},
             )
             .unwrap_err();
         assert!(err.to_string().contains("boom"));
-        assert!(!control.is_compare_cached(&inputs, &work, false).unwrap());
+        assert!(!control
+            .is_compare_cached(&inputs, &work, false, None)
+            .unwrap());
 
         let mut ok_cmd = Command::new("/bin/sh");
         ok_cmd.args([
@@ -1371,6 +1503,7 @@ EOF
                 &inputs,
                 &work,
                 false,
+                None,
                 || Ok(ok_cmd),
                 control.begin("ok").unwrap(),
                 |_| {},
@@ -1388,10 +1521,10 @@ EOF
 
         let next_session = VideoPreviewControl::default();
         assert!(next_session
-            .is_compare_cached(&inputs, &work, false)
+            .is_compare_cached(&inputs, &work, false, None)
             .unwrap());
         assert!(!next_session
-            .is_compare_cached(&inputs, &work, true)
+            .is_compare_cached(&inputs, &work, true, None)
             .unwrap());
         // Swapped order hits the same cached combined video and remaps slot rects without even building a command.
         let swapped = vec![inputs[1].clone(), inputs[0].clone()];
@@ -1400,6 +1533,7 @@ EOF
                 &swapped,
                 &work,
                 false,
+                None,
                 || {
                     Err(AppError::Worker(
                         "helper should not be needed on cache hit".into(),
@@ -1414,6 +1548,70 @@ EOF
         assert_eq!(cached.slots[1].y, 0);
         assert!(cached.slots[0].audio_path.is_none());
         assert!(cached.slots[1].audio_path.is_some());
+    }
+
+    #[test]
+    fn long_supported_h264_result_should_play_directly() {
+        // A 31-minute H.264 MP4 pair supported by WebView2 or WebKitGTK must
+        // bypass the full combined conversion, regardless of clip length.
+        assert!(!finished_preview_needs_combined(true, true));
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("original.mp4");
+        let result = dir.path().join("result.mp4");
+        let mut entry = vec![0_u8; 8];
+        entry.extend(bmff_box(b"avc1", &[0; 78]));
+        let movie = bmff_box(
+            b"moov",
+            &bmff_box(
+                b"trak",
+                &bmff_box(
+                    b"mdia",
+                    &bmff_box(b"minf", &bmff_box(b"stbl", &bmff_box(b"stsd", &entry))),
+                ),
+            ),
+        );
+        fs::write(&source, &movie).unwrap();
+        fs::write(&result, &movie).unwrap();
+        let probe = PreviewStreamInfo {
+            // In the shipped LGPL helper the H.264 codec context is absent.
+            codec: "mp4:".into(),
+            fps: 30.0,
+            frames: 31 * 60 * 30,
+            duration: 31.0 * 60.0,
+        };
+        let codecs = vec!["mp4:h264".into()];
+        let supported = [&source, &result]
+            .iter()
+            .all(|path| supports_direct_playback(path, &probe, &codecs));
+        assert!(!finished_preview_needs_combined(true, supported));
+        assert!(finished_preview_needs_combined(
+            true,
+            supports_direct_playback(&result, &probe, &[])
+        ));
+    }
+
+    #[test]
+    fn preview_window_cache_separates_playheads_and_preserves_swap_hits() {
+        let directory = tempfile::tempdir().unwrap();
+        let a = directory.path().join("a.mp4");
+        let b = directory.path().join("b.mp4");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let inputs = [a, b].map(|path| ComparePlaybackInput {
+            path,
+            kept_frames: None,
+            start_frame: None,
+            end_frame: None,
+        });
+        let key = |inputs: &[ComparePlaybackInput], start| {
+            canonicalize_compare_inputs(inputs, false, start).unwrap().0
+        };
+        assert_ne!(key(&inputs, None), key(&inputs, Some(0)));
+        assert_ne!(key(&inputs, Some(0)), key(&inputs, Some(1200)));
+        assert_eq!(
+            key(&inputs, Some(1200)),
+            key(&[inputs[1].clone(), inputs[0].clone()], Some(1200))
+        );
     }
 
     fn bmff_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {

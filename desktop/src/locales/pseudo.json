@@ -3910,6 +3910,7 @@
   "viewer.video.playbackSpeed": "[Þĺåÿƀåçķ šþëëð ~åëï]",
   "viewer.video.playbackStartError": "[Þĺåÿƀåçķ çöüĺð ñöţ šţåŕţ. Ŕëţŕÿ ţĥë çöɱþåŕïšöñ öŕ öþëñ ţĥë šåṽëð ƒïĺë: {{error}} ~åëïöü~åëïöü~åëïöü~åëïöü]",
   "viewer.video.playbackUnavailable": "[Ṽïðëö þĺåÿƀåçķ ïš üñåṽåïĺåƀĺë. ~åëïöü~åëï]",
+  "viewer.video.playbackWindow": "[Çöɱþåţïƀĺë þĺåÿƀåçķ ĺööþ (üþ ţö 1280 þẋ þëŕ šïðë) · Ɱöṽë ţĥë þĺåÿĥëåð ţö þŕëṽïëŵ åñöţĥëŕ þåŕţ. ~åëïöü~åëïöü~åëïöü~åëïöü~åëïöü~å]",
   "viewer.video.positionScrubberAria": "[Ṽïðëö þöšïţïöñ ~åëï]",
   "viewer.video.prepElapsed": "[{{stage}} · {{seconds}} š ~]",
   "viewer.video.prepFrames": "[{{frame}} ƒŕåɱëš ~]",

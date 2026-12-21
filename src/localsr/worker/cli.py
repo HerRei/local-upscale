@@ -53,6 +53,10 @@ def main():
         stop_children_on_termination()
 
         raise SystemExit(playback_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["--video-preview-probe"]:
+        from localsr.core.video_playback import probe_main
+
+        raise SystemExit(probe_main(sys.argv[2:]))
     if sys.argv[1:2] == ["--video-compare-preview"]:
         from localsr.core.child_processes import stop_children_on_termination
         from localsr.core.video_playback import compare_main

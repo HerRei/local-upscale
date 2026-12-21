@@ -524,6 +524,7 @@ def decodable_source(
     output_container: str = "mkv",
     on_convert: Callable[[], None] | None = None,
     decode_audio: bool = False,
+    time_window: tuple[float, float] | None = None,
 ) -> Iterator[tuple[str, str]]:
     """Yield ``(frame_source, audio_source)`` paths that the bundled runtime can read.
 
@@ -550,6 +551,22 @@ def decodable_source(
             # an exhausted disk. Refuse obviously insufficient space up front.
             ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
         attempts = _intermediate_arguments(path, intermediate, video=not plan.video_decodable)
+        if time_window is not None:
+            start, length = time_window
+            # -seek_timestamp interprets the start as a source timestamp;
+            # -copyts retains that timeline for the window decoder and audio.
+            attempts = [
+                [
+                    "-seek_timestamp",
+                    "1",
+                    "-ss",
+                    str(max(0, start - 0.002)),
+                    "-t",
+                    str(length + 0.004),
+                    *args,
+                ]
+                for args in attempts
+            ]
         _run_with_fallbacks(
             ffmpeg,
             attempts,

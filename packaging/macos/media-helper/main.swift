@@ -9,6 +9,7 @@
 //   localsr-media version
 //   localsr-media probe <file>
 //   localsr-media decode <file> [--audio out.wav] [--max-frames N] [--no-video]
+//                        [--start-seconds S --duration-seconds S]
 //   localsr-media canencode [--width N --height N]
 //   localsr-media encode --output out.mp4 --codec h264|hevc|prores|prores_hq [--quality 0..1]
 //                        [--container mp4|mov] [--bitrate N] [--hdr HLG|PQ]
@@ -584,9 +585,10 @@ let pcmOutputSettings: [String: Any] = [
 ]
 
 /// Decode one audio track to 16-bit PCM in a WAV file; nil when it yields no samples.
-func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: String) throws -> [String: Any]? {
+func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: String, timeRange: CMTimeRange? = nil) throws -> [String: Any]? {
     guard audio.decodable else { return nil }
     let reader = try AVAssetReader(asset: asset)
+    if let timeRange { reader.timeRange = timeRange }
     var settings = pcmOutputSettings
     if audio.channels > 2 { settings[AVNumberOfChannelsKey] = 2 }
     let output = AVAssetReaderTrackOutput(track: audio.track, outputSettings: settings)
@@ -633,11 +635,11 @@ func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: St
     return result
 }
 
-func decodeAudioTracks(_ info: AssetInfo, basePath: String) throws -> [[String: Any]] {
+func decodeAudioTracks(_ info: AssetInfo, basePath: String, timeRange: CMTimeRange? = nil) throws -> [[String: Any]] {
     var decoded: [[String: Any]] = []
     for track in info.audioTracks where track.decodable {
         let trackPath = decoded.isEmpty ? basePath : "\(basePath).\(decoded.count).wav"
-        if let item = try decodeAudioTrack(track, in: info.asset, to: trackPath) {
+        if let item = try decodeAudioTrack(track, in: info.asset, to: trackPath, timeRange: timeRange) {
             decoded.append(item)
         }
     }
@@ -651,9 +653,19 @@ func decode(_ arguments: Arguments) throws {
     let info = try inspect(path)
     guard info.readable else { throw HelperError("macOS cannot read \(path)") }
     let maxFrames = try arguments.int("max-frames", default: 0)
+    var timeRange: CMTimeRange?
+    if let rawStart = arguments.options["start-seconds"],
+        let rawDuration = arguments.options["duration-seconds"],
+        let start = Double(rawStart), let duration = Double(rawDuration),
+        start.isFinite, duration.isFinite, start >= 0, duration > 0
+    {
+        timeRange = CMTimeRange(
+            start: CMTime(seconds: start, preferredTimescale: 1_000_000),
+            duration: CMTime(seconds: duration, preferredTimescale: 1_000_000))
+    }
     var audioTracks: [[String: Any]] = []
     if let wav = arguments.options["audio"], !arguments.flags.contains("no-audio") {
-        audioTracks = try decodeAudioTracks(info, basePath: wav)
+        audioTracks = try decodeAudioTracks(info, basePath: wav, timeRange: timeRange)
     }
     guard !arguments.flags.contains("no-video") else {
         try printJSON([
@@ -668,6 +680,7 @@ func decode(_ arguments: Arguments) throws {
     let layout = try PixelLayout.forStream(formatName, fullRange: video.color.fullRange)
 
     let reader = try AVAssetReader(asset: info.asset)
+    if let timeRange { reader.timeRange = timeRange }
     let output = AVAssetReaderTrackOutput(
         track: video.track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: layout.fourCC])
     output.alwaysCopiesSampleData = false

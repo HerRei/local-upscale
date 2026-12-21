@@ -2621,6 +2621,10 @@ pub struct VideoComparisonSources {
     pub enhanced_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub combined: Option<CompareVideoSources>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_start: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_duration: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
