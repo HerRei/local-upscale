@@ -404,6 +404,7 @@ class ModelAdapter:
         *,
         onnx_route=None,
         coreml_units: tuple[str, ...] = (),
+        scoped_compact_auto: bool = False,
     ):
         normalized_path = os.path.abspath(path)
         if self.parsed is None or self.parsed_path != normalized_path:
@@ -430,7 +431,10 @@ class ModelAdapter:
             # and as the fallback for anything Core ML cannot run.
             return (
                 CoreMLImageDescriptor(
-                    descriptor, units=coreml_units, identity=checkpoint_identity(normalized_path)
+                    descriptor,
+                    units=coreml_units,
+                    identity=checkpoint_identity(normalized_path),
+                    scoped_compact_auto=scoped_compact_auto,
                 ),
                 self.parsed,
             )

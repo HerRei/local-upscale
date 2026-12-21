@@ -118,6 +118,15 @@ RECIPE_VERSION = 1
 GATE_VERSION = 1
 CACHE_ENV = "LOCALSR_COREML_CACHE"
 DISABLE_ENV = "LOCALSR_DISABLE_COREML"
+# Measured sustained 1080p RealESRGAN Compact ANE auto-route scope on M1 Pro 16 GiB:
+# 40 full 320x320 tiles avoid the small-image edge-padding penalty (0.618x at 320x320)
+# and run 1.24x faster at ~3.0x lower net energy per frame; 60 frames amortizes the
+# ~5.4 s cold compile (~16-frame break-even).
+COMPACT_AUTO_SCALE = 4
+COMPACT_AUTO_TILE_SIZE = 256
+COMPACT_AUTO_HALO = 32
+COMPACT_AUTO_MIN_PIXELS = 1920 * 1080
+COMPACT_AUTO_MIN_FRAMES = 60
 
 UNIT_LABELS = {NEURAL_ENGINE: "the Neural Engine", CORE_ML_GPU: "the GPU (Core ML)"}
 
@@ -165,6 +174,24 @@ def coreml_units_for(architecture: str) -> tuple[str, ...]:
     if not units.get(architecture) or not coreml_available():
         return ()
     return units[architecture]
+
+
+def compact_sustained_auto_load_eligible(architecture: str, scale: int) -> bool:
+    """Whether RealESRGAN Compact may wrap in Core ML for scoped sustained-video ANE auto."""
+    if (
+        _coreml_disabled()
+        or COREML_UNITS_OVERRIDE is not None
+        or architecture != "RealESRGAN Compact"
+        or scale != COMPACT_AUTO_SCALE
+        or os.environ.get("LOCALSR_COREML_COMPACT", "auto").strip().lower() != "auto"
+        or os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
+        or not coreml_available()
+        or _chip_name() != "Apple M1 Pro"
+    ):
+        return False
+    import psutil
+
+    return psutil.virtual_memory().total >= 16 * 1024**3
 
 
 def coreml_units_for_checkpoint(
@@ -593,7 +620,14 @@ class _Program:
 class _CoreMLImage(torch.nn.Module):
     """Run a Spandrel model through Core ML at one fixed, padded input shape."""
 
-    def __init__(self, descriptor, units: tuple[str, ...], identity: str):
+    def __init__(
+        self,
+        descriptor,
+        units: tuple[str, ...],
+        identity: str,
+        *,
+        scoped_compact_auto: bool = False,
+    ):
         super().__init__()
         self.fallback = descriptor.model
         self.fallback_call = descriptor._call_fn
@@ -614,7 +648,12 @@ class _CoreMLImage(torch.nn.Module):
         self.maximum_pixels = MAXIMUM_PIXELS_BY_ARCHITECTURE.get(self.architecture, MAXIMUM_PIXELS)
         self.units = units
         self.identity = identity
+        self.scoped_compact_auto = scoped_compact_auto
+        self._scoped_active = not scoped_compact_auto
         self._pulse_whole_chip = _chip_name() if self.architecture == "PULSE" else None
+        self._compact_auto_chip = (
+            _chip_name() if self.architecture == "RealESRGAN Compact" else None
+        )
         self.source_descriptor = descriptor
         # (height, width) of the one input shape Core ML runs at.
         self.shape: tuple[int, int] | None = None
@@ -692,6 +731,8 @@ class _CoreMLImage(torch.nn.Module):
         """Convert or read and load the program for the prepared shape, as the first tile
         would, without running one (a prepare_request: worker/prepare.py). A program not yet
         checked against PyTorch keeps that check for the first real tile."""
+        if not self._scoped_active:
+            return
         shape = self.shape
         if shape is None or shape[0] * shape[1] > self.maximum_pixels:
             return
@@ -806,8 +847,59 @@ class _CoreMLImage(torch.nn.Module):
             for unit in state["remaining"]
         )
 
+    def configure_video_scope(
+        self,
+        *,
+        height: int,
+        width: int,
+        tile_size: int,
+        halo: int,
+        safe_memory: bool,
+        float_output: bool,
+        expected_frames: int | None,
+    ) -> bool:
+        """Enable or disable a scoped-auto Core ML wrapper for the current job/frame."""
+        if not self.scoped_compact_auto:
+            return True
+        setting = os.environ.get("LOCALSR_COREML_COMPACT", "auto").strip().lower()
+        if (
+            _coreml_disabled()
+            or setting not in ("auto", "1")
+            or os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
+            or self.scale != COMPACT_AUTO_SCALE
+            or self._compact_auto_chip != "Apple M1 Pro"
+            or self.fallback_device.type != "mps"
+            or NEURAL_ENGINE not in self.units
+            or safe_memory
+            or float_output
+            or tile_size != COMPACT_AUTO_TILE_SIZE
+            or halo != COMPACT_AUTO_HALO
+            or height * width < COMPACT_AUTO_MIN_PIXELS
+        ):
+            self._scoped_active = False
+            return False
+        import psutil
+
+        memory = psutil.virtual_memory()
+        if memory.total < 16 * 1024**3 or memory.available < 4 * 1024**3:
+            self._scoped_active = False
+            return False
+        side = tile_size + 2 * halo
+        shape = self._shape_for(side, side)
+        state = self._state(shape)
+        if state["program"] is None or state["unit"] not in (None, NEURAL_ENGINE):
+            self._scoped_active = False
+            return False
+        resident = state["runner"] is not None and not state["pending"]
+        minimum = 1 if resident else COMPACT_AUTO_MIN_FRAMES
+        eligible = expected_frames is not None and expected_frames >= minimum
+        self._scoped_active = eligible
+        return eligible
+
     def fixed_shape(self) -> tuple[int, int] | None:
         """The input shape Core ML runs at, or None once it is ruled out."""
+        if not self._scoped_active:
+            return None
         shape = self.shape
         return shape if shape is not None and self._usable(shape) else None
 
@@ -1069,6 +1161,8 @@ class _CoreMLImage(torch.nn.Module):
         result is empty and photos keep the normal path. Only native runners
         release the GIL, so the coremltools fallback never runs lanes.
         """
+        if not self._scoped_active:
+            return []
         if NEURAL_ENGINE not in self.units or shape != self._shape_for(*shape):
             return []
         if shape[0] * shape[1] > self.maximum_pixels or self.normal_path_gave_up(shape):
@@ -1222,6 +1316,8 @@ class _CoreMLImage(torch.nn.Module):
 
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         self._check_cancelled()
+        if not self._scoped_active:
+            return self._run_fallback(image)
         height, width = image.shape[-2:]
         shape = self.shape
         if shape is None:
@@ -1273,9 +1369,18 @@ class _CoreMLImage(torch.nn.Module):
 class CoreMLImageDescriptor:
     """A Spandrel descriptor whose network runs through Core ML when it can."""
 
-    def __init__(self, descriptor, *, units: tuple[str, ...], identity: str):
+    def __init__(
+        self,
+        descriptor,
+        *,
+        units: tuple[str, ...],
+        identity: str,
+        scoped_compact_auto: bool = False,
+    ):
         self.descriptor = copy.copy(descriptor)
-        self.descriptor._model = _CoreMLImage(descriptor, units, identity).eval()
+        self.descriptor._model = _CoreMLImage(
+            descriptor, units, identity, scoped_compact_auto=scoped_compact_auto
+        ).eval()
         self.descriptor._call_fn = lambda model, image: model(image)
 
     def __getattr__(self, name):
@@ -1313,9 +1418,32 @@ class CoreMLImageDescriptor:
     ) -> tuple[int, int] | None:
         return self.model.whole_frame_shape(height, width, halo, expected_frames=expected_frames)
 
+    def configure_video_scope(
+        self,
+        *,
+        height: int,
+        width: int,
+        tile_size: int,
+        halo: int,
+        safe_memory: bool,
+        float_output: bool,
+        expected_frames: int | None,
+    ) -> bool:
+        return self.model.configure_video_scope(
+            height=height,
+            width=width,
+            tile_size=tile_size,
+            halo=halo,
+            safe_memory=safe_memory,
+            float_output=float_output,
+            expected_frames=expected_frames,
+        )
+
     def checked_tile_runner(self) -> object | None:
         """The current fixed-shape runner after it passed its gate and produced a tile."""
         runtime = self.model
+        if not runtime._scoped_active:
+            return None
         state = runtime.states.get(runtime.shape)
         if state is not None and not state["pending"] and runtime._fallback_parked:
             return state["runner"]
