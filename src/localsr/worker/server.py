@@ -2766,6 +2766,33 @@ class WorkerServer:
 
                     report = get_capability_report()
                     self.last_capabilities = report
+                    self.engine.available_devices = list(report.get("devices") or [])
+                    send_message(CapabilitiesInfo(**report))
+                    self._capabilities_answered.set()
+
+                elif req_type == "clear_device_crash_request":
+                    from localsr.core.gpu_guard import CrashNotes, gate_cache_directory
+                    from localsr.core.hardware import get_capability_report
+
+                    device_id = str(data.get("device_id") or "").strip()
+                    family = data.get("family")
+                    family_str = (
+                        str(family).strip() if isinstance(family, str) and family.strip() else None
+                    )
+                    if device_id:
+                        CrashNotes(gate_cache_directory()).clear_device(
+                            device_id,
+                            family=family_str,
+                            all_families=family_str is None,
+                        )
+                        self.engine._announced_auto_skips = {
+                            entry
+                            for entry in self.engine._announced_auto_skips
+                            if entry[0] != device_id
+                        }
+                    report = get_capability_report()
+                    self.last_capabilities = report
+                    self.engine.available_devices = list(report.get("devices") or [])
                     send_message(CapabilitiesInfo(**report))
                     self._capabilities_answered.set()
 
@@ -3691,10 +3718,28 @@ class WorkerServer:
         finally:
             if not in_batch:
                 self._deactivate_job(job_id)
+                self._refresh_device_choice_if_changed()
             self.model_adapter.release()
             self.model_adapter.allow_unverified_checkpoints = previous_checkpoint_policy
             self.model_adapter.approved_checkpoint = previous_approved_checkpoint
             _flush_cuda_cache_if_loaded()
+
+    def _refresh_device_choice_if_changed(self) -> None:
+        """Re-publish capabilities when a job changed the automatic device choice (crash or clear)."""
+        if not self.last_capabilities:
+            return
+        devices = self.last_capabilities.get("devices")
+        if not isinstance(devices, list) or not devices:
+            return
+        try:
+            from localsr.core.hardware import _device_choice
+
+            updated = _device_choice(devices)
+        except Exception:  # noqa: BLE001
+            return
+        if updated != self.last_capabilities.get("device_choice"):
+            self.last_capabilities = {**self.last_capabilities, "device_choice": updated}
+            send_message(CapabilitiesInfo(**self.last_capabilities))
 
     def _run_image_batch(self, jobs) -> None:
         """Photos of one recipe: lanes first, then each photo they hand back on its own.
@@ -5454,6 +5499,7 @@ class WorkerServer:
                 actual_devices=actual_devices,
             )
         )
+        self._refresh_device_choice_if_changed()
 
 
 # Every module the server imports inside a function, so the worker starts without them
@@ -5472,6 +5518,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.child_processes",
     "localsr.core.dereflect",
     "localsr.core.external_ffmpeg",
+    "localsr.core.gpu_guard",
     "localsr.core.hardware",
     "localsr.core.hdr",
     "localsr.core.image_edit",

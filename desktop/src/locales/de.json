@@ -3090,6 +3090,7 @@
   "settings.performance.engine.change": "Ändern…",
   "settings.performance.engine.desc": "Die Inferenz-Laufzeit, die LocalSR auf diesem Computer verwendet.",
   "settings.performance.engine.label": "Engine",
+  "settings.performance.hardware.autoSkippedCrashedNote": "„Automatisch“ hat {{device}} übersprungen, weil es beim letzten Mal abgestürzt ist.",
   "settings.performance.hardware.automatic": "Automatisch",
   "settings.performance.hardware.cpuFasterNote": "LocalSR verwendet die CPU: Sie war im Geschwindigkeitstest schneller als {{device}}.",
   "settings.performance.hardware.desc": "Welcher Prozessor die Modelle ausführt. Ein Modell, das die gewählte Hardware nicht nutzen kann, läuft auf der nächstbesten.",

@@ -8330,6 +8330,12 @@ label.setting-label {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+.settings-note-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--space-3) * var(--ui-scale));
+}
 .settings-footer {
   display: flex;
   align-items: center;

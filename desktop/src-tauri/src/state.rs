@@ -58,6 +58,8 @@ pub struct WorkerControl {
     /// The process ID of an engine that ended on its own with a failure, for its
     /// replacement: the engine then knows which GPU step crashed it.
     pub crashed_engine: AtomicU32,
+    /// The process ID of an engine the host terminated after it hung in a GPU driver call.
+    pub hung_engine: AtomicU32,
     /// The queue was stopped because the disk is full; it ends when the next job is sent.
     /// One stop covers every failure that follows it.
     pub disk_stop: AtomicBool,
@@ -100,6 +102,7 @@ impl Default for WorkerControl {
             save_failures: AtomicU64::new(0),
             exit_requested: AtomicU64::new(0),
             crashed_engine: AtomicU32::new(0),
+            hung_engine: AtomicU32::new(0),
             disk_stop: AtomicBool::new(false),
             using_installed_engine: AtomicBool::new(false),
             failed_engines: Mutex::new(HashSet::new()),

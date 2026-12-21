@@ -1,5 +1,6 @@
 <script lang="ts">
   import ArmNotice from './ArmNotice.svelte';
+  import AutoSkippedDeviceNotice from './AutoSkippedDeviceNotice.svelte';
   import EngineRecommendationCard from './EngineRecommendationCard.svelte';
   import GpuDownloadNotice from './GpuDownloadNotice.svelte';
   import LinuxMenuNotice from './LinuxMenuNotice.svelte';
@@ -23,6 +24,10 @@
   export let setupPending = false;
   export let setupFinishedInSession = false;
   export let onOpenHardware: () => void = () => undefined;
+  export let onRetrySkippedDevice: (
+    deviceId: string,
+    family?: string,
+  ) => Promise<void> | void = () => undefined;
   export let downloadEngine: (backend: string) => Promise<void> | void;
   export let cancelEngineDownload: () => Promise<void> | void;
   export let dismissGpuDownloadNotice: () => Promise<void> | void;
@@ -74,6 +79,13 @@
         onOpenDownloadPage={() =>
           attempt($t('notices.openDownloadPageFailed'), () => api.openDownloadPage())}
         onDismiss={() => void dismissGpuDownloadNotice()}
+      />
+    {/if}
+    {#if !booting && !setupPending && !welcomeVisible}
+      <AutoSkippedDeviceNotice
+        capabilities={snapshot.capabilities}
+        automaticDevice={Boolean(settings.automatic_device)}
+        onRetry={onRetrySkippedDevice}
       />
     {/if}
     {#if !booting && !setupPending && !welcomeVisible && snapshot.build}
