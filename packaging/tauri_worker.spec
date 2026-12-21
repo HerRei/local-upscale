@@ -361,6 +361,26 @@ analysis.binaries = TOC(
     for entry in analysis.binaries
     if not Path(entry[0]).name.lower().startswith("opencv_videoio_ffmpeg")
 )
+
+# On Linux XPU builds, dpcpp-cpp-rt installs intel-opencl-rt (Intel's CPU OpenCL
+# runtime and its own libOpenCL.so.1) into sys.prefix even though LocalSR excludes
+# intel-opencl-rt. Ensure libur_adapter_opencl.so.0 resolves libOpenCL.so.1 from
+# Ubuntu's BSD-2-Clause ocl-icd loader instead of Intel's venv copy.
+if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
+    _venv_root = Path(sys.prefix).resolve()
+    _system_opencl = Path("/usr/lib/x86_64-linux-gnu/libOpenCL.so.1")
+    _rewritten_binaries = []
+    for _dest, _src, _kind in analysis.binaries:
+        if Path(_dest).name == "libOpenCL.so.1" and Path(_src).resolve().is_relative_to(_venv_root):
+            if not _system_opencl.is_file():
+                raise RuntimeError(
+                    "Linux XPU build requires system ocl-icd "
+                    "/usr/lib/x86_64-linux-gnu/libOpenCL.so.1 instead of intel-opencl-rt"
+                )
+            _rewritten_binaries.append((_dest, str(_system_opencl.resolve()), _kind))
+        else:
+            _rewritten_binaries.append((_dest, _src, _kind))
+    analysis.binaries = TOC(_rewritten_binaries)
 # The CUDA wheels contain optional profiling libraries and alternate builds outside
 # the redistribution list in the CUDA Toolkit EULA's Attachment A, plus the unused
 # NVBLAS drop-in (listed in Attachment A, excluded because LocalSR does not load it).
