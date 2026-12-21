@@ -370,3 +370,6 @@ optional_feed_targets
 
 # PyAV av.Packet write-only Cython flag set before muxing raw Matroska video packets (video_io.py).
 is_keyframe
+
+# Hardware codec header metadata table in packaging/ffmpeg/build_lgpl_media.py (tested in test_hw_video.py).
+HW_CODEC_SOURCES
