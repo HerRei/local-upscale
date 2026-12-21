@@ -1148,8 +1148,12 @@ function hostScript(scenario: Scenario): void {
     probe.state = 'stopped';
     if (probe.items[probe.done]) probe.items[probe.done].state = 'stopped';
     snapshot.runtime.active_job_id = '';
-    if (probe.done > 0 && scenario.speedProbe?.measured)
+    if (probe.done > 0 && scenario.speedProbe?.measured) {
       scenario.startEstimate = scenario.speedProbe.measured;
+      if (scenario.suggestions && scenario.suggestions.estimate !== undefined)
+        scenario.suggestions.estimate = scenario.speedProbe.measured;
+    }
+    refreshAutopilot();
     snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
     emit('state-changed', null);
   }
@@ -1168,6 +1172,12 @@ function hostScript(scenario: Scenario): void {
       if (probe.done === probe.total) {
         probe.state = 'done';
         scenario.startEstimate = scenario.speedProbe?.measured;
+        if (
+          scenario.suggestions &&
+          scenario.suggestions.estimate !== undefined &&
+          scenario.speedProbe?.measured
+        )
+          scenario.suggestions.estimate = scenario.speedProbe.measured;
         if (scenario.modelTimes)
           scenario.modelTimes = scenario.modelTimes.map((row) =>
             probe.items.some((entry: Json) => entry.model_id === row.model_id)
@@ -1181,6 +1191,7 @@ function hostScript(scenario: Scenario): void {
     }
     if (probe.state !== 'running') {
       snapshot.runtime.active_job_id = '';
+      refreshAutopilot();
       snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
     }
     emit('state-changed', null);

@@ -7,6 +7,7 @@ export interface TimeText {
   text: string;
   bareText?: string;
   label: string;
+  action?: 'benchmark';
   title: string;
   spoken: string;
   plainSpoken?: string;
@@ -131,12 +132,13 @@ function spokenDuration(text: string, underOneShort: string, tr: Translator): st
 export function timeText(
   value: Estimate | number | null | undefined,
   options: {
-    form: 'line' | 'cell';
+    form: 'line' | 'cell' | 'foot';
     frames?: boolean;
     count?: number;
     kind?: string;
     modelName?: (id: string) => string;
     deviceName?: string;
+    benchmarkRunning?: boolean;
   } = {
     form: 'line',
   },
@@ -145,13 +147,28 @@ export function timeText(
   const estimate = asEstimate(value);
   if (!estimate) {
     const noTime = tr('benchmark.speeds.noTimeYet');
+    const baseTitle = tr('estimate.time.notTimedTitle', {
+      device: options.deviceName || tr('estimate.time.thisDevice'),
+    });
+    if (options.form === 'foot') {
+      const running = Boolean(options.benchmarkRunning);
+      const label = running ? tr('estimate.time.measuring') : tr('estimate.improve.measureIt');
+      return {
+        text: noTime,
+        bareText: noTime,
+        label,
+        action: running ? undefined : 'benchmark',
+        title: running ? baseTitle : `${baseTitle} ${tr('estimate.time.opensBenchmarkSuffix')}`,
+        spoken: running ? `${noTime}, ${label}` : noTime,
+        plainSpoken: noTime,
+        improve: undefined,
+      };
+    }
     return {
       text: noTime,
       bareText: noTime,
       label: '',
-      title: tr('estimate.time.notTimedTitle', {
-        device: options.deviceName || tr('estimate.time.thisDevice'),
-      }),
+      title: baseTitle,
       spoken: noTime,
       plainSpoken: noTime,
       improve: undefined,
@@ -185,11 +202,12 @@ export function timeText(
     }
   }
   const hasQualifier = isUpperBound || figure === underOneShort;
-  const baseText = hasQualifier
-    ? figure
-    : options.form === 'line'
-      ? tr('estimate.time.about', { duration: figure })
-      : `≈ ${figure}`;
+  const baseText =
+    hasQualifier || options.form === 'foot'
+      ? figure
+      : options.form === 'line'
+        ? tr('estimate.time.about', { duration: figure })
+        : `≈ ${figure}`;
   const hasCount = Boolean(options.count && options.count > 1);
   const countKind = options.kind ?? tr('estimate.time.kindPhotos');
   const text = hasCount
@@ -217,12 +235,8 @@ export function timeText(
   } else if (rough) {
     label = tr('modelLibrary.time.cell.roughEstimate');
     title = tr('estimate.time.roughTitle', { computer });
-    if (estimate.improve?.seconds) {
-      const rawImprove = formatRoughDuration(estimate.improve.seconds, false, tr);
-      const improveTime = rawImprove.startsWith('≈ ')
-        ? tr('estimate.time.about', { duration: rawImprove.slice(2) })
-        : rawImprove;
-      title += ` ${tr('estimate.time.roughImproveSuffix', { time: improveTime })}`;
+    if (estimate.improve?.seconds && options.form !== 'foot') {
+      title += ` ${tr('estimate.time.roughImproveSuffix')}`;
     }
   } else if (estimate.source === 'arch') {
     label = tr('modelLibrary.time.cell.estimate');
@@ -277,6 +291,19 @@ export function timeText(
     });
     title += ` ${details.join('; ')}.`;
   }
+  let action: TimeText['action'];
+  if (options.form === 'foot') {
+    const needsBenchmark = Boolean((stale && date) || rough || estimate.source === 'shared');
+    if (options.benchmarkRunning) {
+      label = tr('estimate.time.measuring');
+    } else if (needsBenchmark) {
+      label = tr('modelLibrary.time.cell.estimate');
+      action = 'benchmark';
+      title += ` ${tr('estimate.time.opensBenchmarkSuffix')}`;
+    } else {
+      label = tr('modelLibrary.time.cell.measured');
+    }
+  }
   const spokenLabel = label || (estimate.source === 'job' ? tr('estimate.time.fromYourJobs') : '');
   const spokenFigure = spokenDuration(figure, underOneShort, tr);
   const spokenCore = hasQualifier
@@ -293,6 +320,7 @@ export function timeText(
     text,
     bareText,
     label,
+    action,
     title,
     spoken: `${plainSpoken}${spokenLabel ? `, ${spokenLabel}` : ''}`,
     plainSpoken,
