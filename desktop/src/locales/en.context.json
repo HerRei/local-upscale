@@ -252,6 +252,7 @@
   "backend.detail.gpuRetry": "Host cancellation or failure message.",
   "backend.detail.gpuRocmEngine": "Hardware compatibility status text.",
   "backend.detail.greyProfile": "Localized text for a host or engine message displayed in the desktop interface.",
+  "backend.detail.hardwareEncoderFallback": "Video export note when a user-installed FFmpeg hardware encoder fails or is unavailable.",
   "backend.detail.jobFailedChain": "Host or engine message shown in the desktop interface.",
   "backend.detail.jpegTransparency": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.loadingEngine": "Localized text for a host or engine message displayed in the desktop interface.",

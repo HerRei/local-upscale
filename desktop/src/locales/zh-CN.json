@@ -250,6 +250,7 @@
   "backend.detail.gpuRetry": "请尝试 CPU 或更小的分块。",
   "backend.detail.gpuRocmEngine": "ROCm 引擎",
   "backend.detail.greyProfile": "源文件的灰度色彩配置文件无法描述彩色图像，因此 16 位输出不包含色彩配置文件。",
+  "backend.detail.hardwareEncoderFallback": "硬件视频编码器不可用，正在尝试其他编码器。",
   "backend.detail.jobFailedChain": "未启动：编辑失败。",
   "backend.detail.jpegTransparency": "JPEG 不支持透明通道：透明区域已以白色背景保存。",
   "backend.detail.loadingEngine": "正在加载推理进程。",

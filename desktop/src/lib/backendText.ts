@@ -125,6 +125,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'This video uses a patent-licensed format (for example H.264, HEVC, WMV or MPEG-4 Part 2) that LocalSR does not include.':
     'backend.detail.undecodableVideo',
   'The source audio stays unchanged.': 'backend.detail.audioUnchanged',
+  'Trying another video encoder because the hardware encoder is unavailable.':
+    'backend.detail.hardwareEncoderFallback',
   'Install FFmpeg on this computer — LocalSR then uses it automatically — or convert the video to AV1, VP9 or FFV1 first.':
     'backend.detail.ffmpegHint',
   'An additional audio track uses a format LocalSR does not include and will be omitted.':

@@ -3,14 +3,15 @@
 LocalSR never downloads, bundles or links this program. When the user selects
 an FFmpeg executable they installed themselves, LocalSR runs it as a separate
 process to convert H.264/HEVC/AAC and other formats that LocalSR's own media
-runtime deliberately omits. Frames travel through lossless FFV1/FLAC files in
-LocalSR's temporary directory, so no code from that program is loaded here.
+runtime deliberately omits. Frames travel through a raw video pipe or lossless FFV1/FLAC files, so no code
+from that program is loaded here.
 """
 
 from __future__ import annotations
 
 import ntpath
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -18,7 +19,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,27 +46,27 @@ _PATH_IN_TEXT = re.compile(r"(?:(?<!\w)[A-Za-z]:|~)?[\\/][^\s:'\"`()\[\]{},;]*")
 _PIX_FMTS_PATTERN = re.compile(r"Supported pixel formats:\s*(.+)")
 _HEVC_MIN_DIMENSION = 64
 _H264_ENCODERS = (
-    "libx264",
-    "h264_videotoolbox",
     "h264_nvenc",
     "h264_qsv",
     "h264_amf",
     "h264_mf",
+    "h264_videotoolbox",
+    "libx264",
 )
 _HEVC_ENCODERS = (
-    "libx265",
-    "hevc_videotoolbox",
     "hevc_nvenc",
     "hevc_qsv",
     "hevc_amf",
     "hevc_mf",
+    "hevc_videotoolbox",
+    "libx265",
 )
 _HEVC_10BIT_ENCODERS = (
-    "libx265",
-    "hevc_videotoolbox",
     "hevc_nvenc",
     "hevc_qsv",
     "hevc_amf",
+    "hevc_videotoolbox",
+    "libx265",
 )
 _HEVC_10BIT_PIX_FMT = {
     "libx265": "yuv420p10le",
@@ -103,19 +104,29 @@ class ExternalFFmpeg:
             if name in self.encoders and (capable is None or name in capable)
         )
 
-    def encoder_for(self, video_codec: str, *, hdr: bool = False, video_bit_depth: int = 8) -> str:
-        main10 = video_codec == "hevc" and (hdr or video_bit_depth == 10)
-        if main10:
-            candidates = self.hevc_10bit_encoders()
-        elif video_codec == "prores_hq":
+    def encoder_candidates(
+        self, video_codec: str, *, hdr: bool = False, video_bit_depth: int = 8
+    ) -> tuple[str, ...]:
+        if video_codec == "hevc" and (hdr or video_bit_depth == 10):
+            return self.hevc_10bit_encoders()
+        if video_codec == "prores_hq":
             candidates = ("prores_ks",)
         elif video_codec == "h264":
             candidates = _H264_ENCODERS
         else:
             candidates = _HEVC_ENCODERS
+        return tuple(name for name in candidates if name in self.encoders)
+
+    def encoder_for(self, video_codec: str, *, hdr: bool = False, video_bit_depth: int = 8) -> str:
+        candidates = self.encoder_candidates(video_codec, hdr=hdr, video_bit_depth=video_bit_depth)
+        main10 = video_codec == "hevc" and (hdr or video_bit_depth == 10)
         for name in candidates:
-            if name in self.encoders:
+            if _encoder_works(self, name, main10):
                 return name
+        # With a hardware-only installation, preserve the actual export error (and the
+        # existing 10-bit SDR recovery) if there is no working alternative.
+        if candidates:
+            return candidates[0]
         if main10:
             if any(name in self.encoders for name in _HEVC_ENCODERS):
                 raise ExternalFFmpegError(
@@ -353,6 +364,155 @@ def _run(
             raise ExternalFFmpegError(
                 f"External FFmpeg failed during {stage}: " + (" ".join(detail) or f"exit {code}")
             )
+
+
+def _scrub_paths(detail: str, paths: tuple[Path, ...]) -> str:
+    for path in paths:
+        detail = detail.replace(str(path), path.name)
+    return _PATH_IN_TEXT.sub(lambda match: ntpath.basename(match.group()), detail)
+
+
+class StreamingEncoderError(ExternalFFmpegError):
+    """The frame pipe failed, after inference may already have produced frames."""
+
+    def __init__(self, message: str, encoder: str, retryable: bool):
+        super().__init__(message)
+        self.encoder = encoder
+        self.retryable = retryable
+
+
+def _run_frame_pipe(
+    ffmpeg: ExternalFFmpeg,
+    arguments: list[str],
+    frames,
+    write_frames,
+    *,
+    encoder: str,
+    cancel_event: threading.Event | None,
+    paths: tuple[Path, ...],
+    on_draining=None,
+) -> None:
+    """One pending frame plus the writer's active frame; never spool rendered pictures."""
+    command = [
+        ffmpeg.path,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        *arguments,
+    ]
+    pending: queue.Queue = queue.Queue(maxsize=1)
+    slot = threading.Semaphore(1)
+    done = object()
+    stopped = threading.Event()
+    writer_errors: list[BaseException] = []
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as errors:
+        try:
+            process = start_child(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=errors,
+                creationflags=_creation_flags(),
+                env=native_environment(),
+            )
+        except OSError as error:
+            detail = _scrub_paths(str(error), (*paths, Path(ffmpeg.path)))
+            raise StreamingEncoderError(
+                f"External FFmpeg failed during video export: {detail}", encoder, False
+            ) from error
+        assert process.stdin is not None
+
+        def check_cancel():
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+
+        def consume():
+            while not stopped.is_set():
+                try:
+                    item = pending.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                slot.release()
+                if item is done:
+                    return
+                yield item
+                item = None
+
+        def write():
+            try:
+                write_frames(process.stdin, consume())
+            except BaseException as error:
+                writer_errors.append(error)
+            finally:
+                with suppress(OSError):
+                    process.stdin.close()
+
+        def watch():
+            while not stopped.wait(0.1):
+                if cancel_event is not None and cancel_event.is_set():
+                    stop_child(process, grace=1)
+                    return
+
+        writer = threading.Thread(target=write, name="localsr-ffmpeg-writer", daemon=True)
+        watcher = threading.Thread(target=watch, name="localsr-ffmpeg-cancel", daemon=True)
+
+        writer.start()
+        watcher.start()
+        drained = False
+        iterator = iter(frames)
+        try:
+            while True:
+                check_cancel()
+                if writer_errors or process.poll() is not None:
+                    stopped.set()
+                    break
+                # Reserve the queue slot before requesting another restored frame.
+                if not slot.acquire(timeout=0.1):
+                    continue
+                check_cancel()
+                if writer_errors or process.poll() is not None:
+                    stopped.set()
+                    break
+                item = next(iterator, done)
+                pending.put_nowait(item)
+                if item is done:
+                    drained = True
+                    if on_draining is not None:
+                        on_draining()
+                    break
+                item = None
+            writer.join()  # cancellation watcher will unblock a blocked stdin write
+            code = process.wait()
+            check_cancel()
+            if code != 0 or writer_errors or not drained:
+                errors.seek(0)
+                detail = " ".join(errors.read().strip().splitlines()[-6:])
+                detail = _scrub_paths(detail, (*paths, Path(ffmpeg.path)))
+                if not detail and writer_errors and not isinstance(writer_errors[0], OSError):
+                    raise writer_errors[0]
+                # A restartable inference pipeline can retry a failed hardware export.
+                # A non-replayable caller still receives the original stage error.
+                retryable = (
+                    _is_hardware(encoder)
+                    and code != 0
+                    and not any(
+                        word in detail.lower()
+                        for word in ("no space", "disk full", "permission denied", "disk quota")
+                    )
+                )
+                raise StreamingEncoderError(
+                    f"External FFmpeg failed during video export: {detail or f'exit {code}'}",
+                    encoder,
+                    retryable,
+                )
+        finally:
+            stopped.set()
+            stop_child(process, grace=1)
+            writer.join()
+            watcher.join()
+            process.stdin.close()
 
 
 def _run_with_fallbacks(
@@ -692,6 +852,164 @@ def _emit_note(
         warning_callback(note)
 
 
+# FFmpeg chooses its default device independently of the model's inference device. The
+# visibility settings are part of that choice, and a replaced binary gets a fresh probe.
+_hardware_verdicts: dict[tuple, str | None] = {}
+_hardware_lock = threading.Lock()
+
+
+def _hardware_key(ffmpeg: ExternalFFmpeg, encoder: str, main10: bool) -> tuple:
+    executable = os.path.realpath(ffmpeg.path)
+    try:
+        stat = os.stat(executable)
+        identity = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        identity = ()
+    return (
+        executable,
+        ffmpeg.version,
+        identity,
+        encoder,
+        main10,
+        os.environ.get("CUDA_VISIBLE_DEVICES"),
+        os.environ.get("HIP_VISIBLE_DEVICES"),
+        os.environ.get("ONEAPI_DEVICE_SELECTOR"),
+    )
+
+
+def _is_hardware(encoder: str) -> bool:
+    return encoder not in {"libx264", "libx265", "prores_ks"}
+
+
+def _quality_args(encoder: str, crf: int) -> list[str]:
+    quality = max(0, min(51, int(crf)))
+    qp = str(quality)
+    if encoder in {"libx264", "libx265"}:
+        return ["-crf", qp, "-preset", "medium"]
+    if encoder.endswith("_nvenc"):
+        return ["-rc", "vbr", "-cq", str(max(1, quality)), "-b:v", "0", "-preset", "p5"]
+    if encoder.endswith("_qsv"):
+        return ["-global_quality", str(max(1, quality))]
+    if encoder.endswith("_amf"):
+        return ["-rc", "cqp", "-qp_i", qp, "-qp_p", qp]
+    percent = str(round(100 - quality * 90 / 51))
+    if encoder.endswith("_videotoolbox"):
+        return ["-q:v", percent, "-allow_sw", "0"]
+    if encoder.endswith("_mf"):
+        return ["-rate_control", "quality", "-quality", percent, "-hw_encoding", "1"]
+    return []
+
+
+def _bitrate_args(encoder: str, crf: int, width: int, height: int, fps: float) -> list[str]:
+    # Only used when the driver's constant-quality mode failed its probe. A six-CRF
+    # increase halves the target instead of giving every quality setting the same bitrate.
+    quality = max(0, min(51, int(crf)))
+    bitrate = max(100_000, int(width * height * max(1.0, fps) * 0.12 * 2 ** ((18 - quality) / 6)))
+    hardware = ["-allow_sw", "0"] if encoder.endswith("_videotoolbox") else ["-hw_encoding", "1"]
+    return ["-b:v", str(bitrate), *hardware]
+
+
+def _probe_hardware_encoder(ffmpeg: ExternalFFmpeg, encoder: str, main10: bool) -> str | None:
+    # Turing and newer NVENC devices can require a width of at least 145 pixels.
+    size = 256 if encoder.endswith("_nvenc") else 128
+    pixel_format = _HEVC_10BIT_PIX_FMT.get(encoder, "p010le") if main10 else "yuv420p"
+    command = [
+        ffmpeg.path,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        pixel_format,
+        "-video_size",
+        f"{size}x{size}",
+        "-framerate",
+        "25",
+        "-i",
+        "pipe:0",
+        "-frames:v",
+        "2",
+        "-an",
+        "-c:v",
+        encoder,
+    ]
+    tail = [
+        "-pix_fmt",
+        pixel_format,
+        *(["-profile:v", "main10"] if main10 else []),
+        "-f",
+        encoder.split("_")[0],
+        "pipe:1",
+    ]
+    modes = [("quality", _quality_args(encoder, 18))]
+    if encoder.endswith(("_videotoolbox", "_mf")):
+        modes.append(("bitrate", _bitrate_args(encoder, 18, size, size, 25)))
+    for mode, quality_args in modes:
+        try:
+            result = subprocess.run(
+                [*command, *quality_args, *tail],
+                input=bytes(size * size * (6 if main10 else 3)),
+                capture_output=True,
+                timeout=15,
+                creationflags=_creation_flags(),
+                env=native_environment(),
+            )
+            if result.returncode == 0 and result.stdout:
+                return mode
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return None
+
+
+def _encoder_works(ffmpeg: ExternalFFmpeg, encoder: str, main10: bool) -> bool:
+    if not _is_hardware(encoder):
+        return True
+    key = _hardware_key(ffmpeg, encoder, main10)
+    with _hardware_lock:
+        if key not in _hardware_verdicts:
+            _hardware_verdicts[key] = _probe_hardware_encoder(ffmpeg, encoder, main10)
+        return bool(_hardware_verdicts[key])
+
+
+def _encoder_plans(
+    ffmpeg, video_codec, hdr_format, video_bit_depth, hdr_metadata, crf, *, size=None
+):
+    main10 = bool(hdr_format) or (video_codec == "hevc" and video_bit_depth == 10)
+    candidates = ffmpeg.encoder_candidates(
+        video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
+    )
+    if not candidates:
+        ffmpeg.encoder_for(video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth)
+    software = "libx264" if video_codec == "h264" else "libx265"
+    if software in candidates and (
+        crf <= 0 or (hdr_metadata is not None and hdr_metadata.x265_params())
+    ):
+        # Lossless CRF 0 and HDR10 static mastering metadata need the software encoder.
+        return (software,)
+    if size is not None and software in candidates and min(size) > 0:
+        # A successful device probe at its minimum size cannot establish that a
+        # smaller export works. Keep the software option for those small pictures.
+        def fits(name):
+            if name.endswith("_nvenc"):
+                minimum = 146 if video_codec == "h264" else 130
+            elif name.endswith("_videotoolbox"):
+                minimum = 64
+            else:
+                minimum = 128
+            return not _is_hardware(name) or min(size) >= minimum
+
+        candidates = tuple(name for name in candidates if fits(name))
+    working = tuple(name for name in candidates if _encoder_works(ffmpeg, name, main10))
+    return working or candidates
+
+
+_HARDWARE_FALLBACK_NOTE = (
+    "Trying another video encoder because the hardware encoder is unavailable."
+)
+
+
 def _video_encode_args(
     *,
     encoder: str,
@@ -706,20 +1024,18 @@ def _video_encode_args(
     fps: float,
     hdr_metadata,
     pad_size: tuple[int, int] | None,
+    sdr_tags: tuple[str, str, str, str] | None = None,
+    bitrate_only: bool = False,
 ) -> list[str]:
     video = ["-map", "0:v:0"]
     if pad_size is not None:
         video += ["-vf", f"pad={pad_size[0]}:{pad_size[1]}:0:0:color=black"]
     video += ["-c:v", encoder]
-    quality = str(max(0, min(51, int(crf))))
-    encoded_w = pad_size[0] if pad_size is not None else width
-    encoded_h = pad_size[1] if pad_size is not None else height
-    if encoder in {"libx264", "libx265"}:
-        video += ["-crf", quality, "-preset", "medium"]
-    elif encoder != "prores_ks":
-        # Hardware/OS encoders use a bitrate: ~0.12 bits per pixel per frame.
-        bitrate = max(500_000, int(encoded_w * encoded_h * max(1.0, fps) * 0.12))
-        video += ["-b:v", str(bitrate)]
+    if bitrate_only:
+        encoded_w, encoded_h = pad_size or (width, height)
+        video += _bitrate_args(encoder, crf, encoded_w, encoded_h, fps)
+    else:
+        video += _quality_args(encoder, crf)
     if hdr_format or (video_codec == "hevc" and video_bit_depth == 10):
         primaries, transfer, matrix = _HDR_COLOR[hdr_format] if hdr_format else ("bt709",) * 3
         pix_fmt = _HEVC_10BIT_PIX_FMT.get(encoder, "p010le")
@@ -765,7 +1081,9 @@ def _video_encode_args(
             "tv",
         ]
     else:
-        primaries, transfer, matrix, color_range = _sdr_color_tags(source, width, height)
+        primaries, transfer, matrix, color_range = sdr_tags or _sdr_color_tags(
+            source, width, height
+        )
         video += [
             "-pix_fmt",
             "yuv420p",
@@ -783,6 +1101,121 @@ def _video_encode_args(
     if container in {"mp4", "mov"} and video_codec == "hevc":
         video += ["-tag:v", "hvc1"]
     return video
+
+
+def stream_output(
+    ffmpeg,
+    destination,
+    frames,
+    write_frames,
+    *,
+    video_codec,
+    container,
+    crf,
+    width,
+    height,
+    fps,
+    sdr_tags,
+    cancel_event,
+    note_callback=None,
+    warning_callback=None,
+    on_draining=None,
+):
+    """Encode the raw Matroska stream (including its auxiliary packets) in one FFmpeg call."""
+    candidates = _encoder_plans(ffmpeg, video_codec, "", 8, None, crf, size=(width, height))
+    encoder = candidates[0]
+    if crf > 0 and encoder != ffmpeg.encoder_candidates(video_codec)[0]:
+        _emit_note(_HARDWARE_FALLBACK_NOTE, note_callback, warning_callback)
+    video = _video_encode_args(
+        encoder=encoder,
+        video_codec=video_codec,
+        container=container,
+        crf=crf,
+        hdr_format="",
+        video_bit_depth=8,
+        source=destination,
+        width=width,
+        height=height,
+        fps=fps,
+        hdr_metadata=None,
+        pad_size=None,
+        sdr_tags=sdr_tags,
+        bitrate_only=_hardware_verdicts.get(_hardware_key(ffmpeg, encoder, False)) == "bitrate",
+    )
+    quicktime = container in {"mp4", "mov"}
+    audio = (
+        ["-c:a", "aac", "-b:a", "192k"]
+        if container == "mp4" and "aac" in ffmpeg.encoders
+        else ["-c:a", "copy"]
+    )
+    subtitles = ["-c:s", "mov_text" if quicktime else "copy"]
+    muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
+    try:
+        _run_frame_pipe(
+            ffmpeg,
+            [
+                "-f",
+                "matroska",
+                "-i",
+                "pipe:0",
+                "-vf",
+                f"setparams=range={sdr_tags[3]}:color_primaries={sdr_tags[0]}:"
+                f"color_trc={sdr_tags[1]}:colorspace={sdr_tags[2]}",
+                *video,
+                "-fps_mode",
+                "passthrough",
+                "-enc_time_base:v",
+                "demux",
+                "-map",
+                "0:a?",
+                *audio,
+                "-map",
+                "0:s?",
+                *subtitles,
+                *muxer,
+                _file(destination),
+            ],
+            frames,
+            write_frames,
+            encoder=encoder,
+            cancel_event=cancel_event,
+            paths=(destination,),
+            on_draining=on_draining,
+        )
+    except StreamingEncoderError as error:
+        error.retryable = error.retryable and len(candidates) > 1
+        raise
+
+
+def remux_subtitles(ffmpeg, source, subtitles, destination, *, container, cancel_event):
+    """Copy the compressed streams; only the subtitle packets have been shortened."""
+    muxer = ["-f", "mp4", "-movflags", "+faststart"] if container == "mp4" else ["-f", "matroska"]
+    try:
+        _run(
+            ffmpeg,
+            [
+                "-i",
+                _file(source),
+                "-i",
+                _file(subtitles),
+                "-map",
+                "0:v",
+                "-map",
+                "0:a?",
+                "-map",
+                "1:s?",
+                "-c",
+                "copy",
+                *muxer,
+                _file(destination),
+            ],
+            cancel_event=cancel_event,
+            stage="subtitle remux",
+        )
+    except ExternalFFmpegError as error:
+        raise ExternalFFmpegError(
+            _scrub_paths(str(error), (source, subtitles, destination, Path(ffmpeg.path)))
+        ) from error
 
 
 def transcode_output(
@@ -850,26 +1283,29 @@ def transcode_output(
             )
 
     main10 = bool(hdr_format) or (effective_codec == "hevc" and effective_bit_depth == 10)
-    first_encoder = ffmpeg.encoder_for(
-        effective_codec, hdr=bool(hdr_format), video_bit_depth=effective_bit_depth
+    candidates = _encoder_plans(
+        ffmpeg,
+        effective_codec,
+        hdr_format,
+        effective_bit_depth,
+        hdr_metadata,
+        crf,
+        size=pad_size or (frame_w, frame_h),
     )
-    if main10:
-        encoder_plans: list[tuple[str, int, str | None]] = [
-            (name, effective_bit_depth, None) for name in ffmpeg.hevc_10bit_encoders()
-        ]
-        if not hdr_format:
-            fallback_8bit = next((name for name in _HEVC_ENCODERS if name in ffmpeg.encoders), None)
-            if fallback_8bit is not None:
-                encoder_plans.append(
-                    (
-                        fallback_8bit,
-                        8,
-                        f"10-bit HEVC is not supported by {first_encoder} on this computer; "
-                        "saved as 8-bit HEVC instead.",
-                    )
-                )
-    else:
-        encoder_plans = [(first_encoder, effective_bit_depth, None)]
+    first_encoder = candidates[0]
+    encoder_plans = [(name, effective_bit_depth, None) for name in candidates]
+    if main10 and not hdr_format:
+        encoder_plans.extend(
+            (
+                name,
+                8,
+                f"10-bit HEVC is not supported by {first_encoder} on this computer; "
+                "saved as 8-bit HEVC instead.",
+            )
+            for name in _encoder_plans(
+                ffmpeg, "hevc", "", 8, None, crf, size=pad_size or (frame_w, frame_h)
+            )
+        )
 
     quicktime = container in {"mp4", "mov"}
     muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
@@ -909,7 +1345,15 @@ def transcode_output(
         preferred, fallback = ["-c:a", "pcm_s16le"], ["-c:a", "copy"]
 
     last_error: ExternalFFmpegError | None = None
-    for encoder, plan_bit_depth, depth_note in encoder_plans:
+    hardware_fallback = (
+        crf > 0
+        and not (hdr_metadata is not None and hdr_metadata.x265_params())
+        and first_encoder
+        != ffmpeg.encoder_candidates(
+            effective_codec, hdr=bool(hdr_format), video_bit_depth=effective_bit_depth
+        )[0]
+    )
+    for index, (encoder, plan_bit_depth, depth_note) in enumerate(encoder_plans):
         video = _video_encode_args(
             encoder=encoder,
             video_codec=effective_codec,
@@ -923,6 +1367,10 @@ def transcode_output(
             fps=fps,
             hdr_metadata=hdr_metadata,
             pad_size=pad_size,
+            bitrate_only=_hardware_verdicts.get(
+                _hardware_key(ffmpeg, encoder, bool(hdr_format) or plan_bit_depth == 10)
+            )
+            == "bitrate",
         )
         head = [
             "-i",
@@ -950,11 +1398,19 @@ def transcode_output(
             )
         except ExternalFFmpegError as error:
             last_error = error
+            if (
+                _is_hardware(encoder)
+                and index + 1 < len(encoder_plans)
+                and encoder_plans[index + 1][1] == plan_bit_depth
+            ):
+                hardware_fallback = True
             continue
         if tiny_note is not None:
             _emit_note(tiny_note, note_callback, warning_callback)
         if depth_note is not None:
             _emit_note(depth_note, note_callback, warning_callback)
+        if hardware_fallback:
+            _emit_note(_HARDWARE_FALLBACK_NOTE, note_callback, warning_callback)
         if chosen >= 2 and has_mapped_subtitles:
             _emit_note(subtitle_omitted_note(container), note_callback, warning_callback)
         return
