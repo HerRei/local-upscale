@@ -94,11 +94,11 @@ WHOLE_FRAME_ARCHITECTURES = {"SPAN"}
 COMPILE_BYTES_PER_PIXEL = 1600
 COMPILE_FREE_HEADROOM = 3 * 1024**3
 SIDE_ALIGNMENT = 16
-# RRDBNet uses convolutions, activations, elementwise ops, scale-factor nearest
-# upsampling and aligned pixel-unshuffle, so tracing at a small aligned side
-# produces the identical MIL program without running the 23-block CPU forward
-# pass at full tile resolution.
-SMALL_TRACE_ARCHITECTURES = frozenset({"ESRGAN", "RealESRGAN"})
+# RRDBNet and SPAN use convolutions, activations, elementwise ops, scale-factor
+# nearest upsampling, aligned pixel-unshuffle and pixel-shuffle, so tracing at a
+# small aligned side produces the identical MIL program without running the CPU
+# forward pass at full tile or whole-frame resolution.
+SMALL_TRACE_ARCHITECTURES = frozenset({"ESRGAN", "RealESRGAN", "SPAN"})
 SMALL_TRACE_SIDE = 16
 # One budget for everything a job waits for before Core ML runs its first tile:
 # converting, compiling and loading, across all compute units together. When it is
@@ -224,7 +224,19 @@ def _chip_name() -> str:
 
 
 def _psnr(first: np.ndarray, second: np.ndarray) -> float:
-    error = float(np.mean((np.clip(first, 0, 1) - np.clip(second, 0, 1)) ** 2))
+    first_flat = first.reshape(-1)
+    second_flat = second.reshape(-1)
+    total = first_flat.size
+    if total == 0:
+        return math.inf
+    chunk = 1 << 20
+    sse = 0.0
+    for start in range(0, total, chunk):
+        a = np.clip(first_flat[start : start + chunk].astype(np.float32, copy=False), 0.0, 1.0)
+        b = np.clip(second_flat[start : start + chunk].astype(np.float32, copy=False), 0.0, 1.0)
+        diff = a - b
+        sse += float(np.dot(diff, diff))
+    error = sse / total
     return math.inf if error == 0 else 10 * math.log10(1 / error)
 
 
@@ -682,11 +694,23 @@ class _CoreMLImage(torch.nn.Module):
         # one so much larger that padding would waste most of the work.
         if (
             current is None
+            or not self._usable(current)
             or shape[0] > current[0]
             or shape[1] > current[1]
             or current[0] * current[1] > 1.5 * shape[0] * shape[1]
         ):
             self.shape = shape
+
+    def prepare_whole_frame(self) -> bool:
+        """Convert and load the prepared whole-frame program; False when unavailable."""
+        self._check_cancelled()
+        shape = self.shape
+        if shape is None or shape[0] * shape[1] > self.maximum_pixels:
+            return False
+        state = self._state(shape)
+        if state["runner"] is None and state["remaining"]:
+            self._next_runner(state)
+        return state["runner"] is not None
 
     def load_program(self) -> None:
         """Convert or read and load the program for the prepared shape, as the first tile
@@ -841,6 +865,54 @@ class _CoreMLImage(torch.nn.Module):
         self._unpark_fallback()
         image = image.to(self.fallback_device, self.fallback_dtype)
         return self.fallback_call(self.fallback, image)
+
+    def _run_fallback_tiled(self, image: torch.Tensor) -> torch.Tensor:
+        """Run the PyTorch fallback in tiles for whole-frame inputs larger than a tile.
+
+        A 1080p FP32 MPS pass for SPAN exceeds the 16 GB allocator cap, so whole-frame
+        gating and fallback tile the reference while keeping outer boundaries exact.
+        """
+        _, _, height, width = image.shape
+        max_side = max(int(math.isqrt(MAXIMUM_PIXELS)), 1)
+        halo = min(32, max_side // 4)
+        tile = max(min(256, max_side - 2 * halo), 1)
+        requirements = self.source_descriptor.size_requirements
+        multiple = int(getattr(requirements, "multiple_of", 1) or 1)
+        scale = self.scale
+        output: torch.Tensor | None = None
+        with torch.no_grad():
+            for cy in range(0, height, tile):
+                ch = min(tile, height - cy)
+                y0, y1 = max(0, cy - halo), min(height, cy + ch + halo)
+                for cx in range(0, width, tile):
+                    self._check_cancelled()
+                    cw = min(tile, width - cx)
+                    x0, x1 = max(0, cx - halo), min(width, cx + cw + halo)
+                    chunk = image[:, :, y0:y1, x0:x1]
+                    ch_in, cw_in = chunk.shape[-2:]
+                    pad_h = _align(max(ch_in, self.minimum), multiple) - ch_in
+                    pad_w = _align(max(cw_in, self.minimum), multiple) - cw_in
+                    if pad_h > 0 or pad_w > 0:
+                        chunk = F.pad(chunk, (0, pad_w, 0, pad_h), mode="replicate")
+                    piece = self._run_fallback(chunk).detach().to("cpu", torch.float32)
+                    if output is None:
+                        output = torch.empty(
+                            (1, piece.shape[1], height * scale, width * scale),
+                            dtype=torch.float32,
+                        )
+                    output[:, :, cy * scale : (cy + ch) * scale, cx * scale : (cx + cw) * scale] = (
+                        piece[
+                            :,
+                            :,
+                            (cy - y0) * scale : (cy - y0 + ch) * scale,
+                            (cx - x0) * scale : (cx - x0 + cw) * scale,
+                        ]
+                    )
+                    del chunk, piece
+        if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        assert output is not None
+        return output
 
     def _park_fallback(self) -> None:
         """Move the PyTorch fallback to the CPU while Core ML runs the tiles.
@@ -1143,7 +1215,9 @@ class _CoreMLImage(torch.nn.Module):
         repeats the gate.
         """
         unit, runner, program = state["unit"], state["runner"], state["program"]
-        reference = self._run_fallback(padded)
+        large = padded.shape[-2] * padded.shape[-1] > MAXIMUM_PIXELS
+        fallback = self._run_fallback_tiled if large else self._run_fallback
+        reference = fallback(padded)
         if (
             float(padded.detach().float().std(dim=(-2, -1), unbiased=False).max())
             < MINIMUM_GATE_DETAIL
@@ -1163,6 +1237,7 @@ class _CoreMLImage(torch.nn.Module):
             self._give_up(state, error, [unit])
             return None
         psnr = _psnr(candidate.numpy(), reference_cpu.numpy())
+        del reference, reference_cpu
         floor = _benchmark_floor
         accepted = bool(np.isfinite(candidate.numpy()).all()) and psnr >= (
             MINIMUM_PSNR if floor is None else floor
@@ -1171,7 +1246,9 @@ class _CoreMLImage(torch.nn.Module):
         if accepted and floor is None:
             coreml_ms = self._time(lambda: self._predict(runner, padded))
             torch_ms = self._time(
-                lambda: self._run_fallback(padded), synchronize=self.fallback_device
+                lambda: fallback(padded),
+                synchronize=self.fallback_device,
+                repeats=1 if large else 2,
             )
             margin = NEURAL_ENGINE_SPEED_MARGIN if unit == NEURAL_ENGINE else 1.0
             accepted = coreml_ms <= torch_ms * margin
@@ -1267,6 +1344,8 @@ class _CoreMLImage(torch.nn.Module):
                 self._status(f"{self.architecture} runs on the GPU, not the Neural Engine.")
             else:
                 self._status(f"{self.architecture} runs on the GPU.")
+        if image.shape[-2] * image.shape[-1] > MAXIMUM_PIXELS:
+            return self._run_fallback_tiled(image)
         return self._run_fallback(image)
 
 
@@ -1304,6 +1383,9 @@ class CoreMLImageDescriptor:
 
     def prepare_tiles(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None):
         self.model.prepare(tile_size, halo, frame)
+
+    def prepare_whole_frame(self) -> bool:
+        return self.model.prepare_whole_frame()
 
     def load_program(self) -> None:
         self.model.load_program()

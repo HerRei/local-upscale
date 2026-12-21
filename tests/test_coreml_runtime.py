@@ -1578,6 +1578,182 @@ def test_esrgan_traces_small_while_converting_the_target_shape(tmp_path, monkeyp
     assert fbcnn_net.seen_shapes == [(1, 3, 128, 128)]
 
 
+def test_span_whole_frame_1080p_traces_small_while_converting_target_shape(tmp_path, monkeypatch):
+    calls = {}
+
+    class Converted:
+        def save(self, path):
+            Path(path).mkdir()
+
+    def convert(traced, **options):
+        calls.update(options)
+        return Converted()
+
+    def compile_model(package):
+        target = Path(package).with_suffix(".mlmodelc")
+        target.mkdir()
+        (target / "coremldata.bin").write_bytes(b"")
+        return str(target)
+
+    fake = SimpleNamespace(
+        __version__="test",
+        convert=convert,
+        TensorType=lambda **options: options,
+        precision=SimpleNamespace(FLOAT16="fp16"),
+        target=SimpleNamespace(macOS14="macOS14"),
+        models=SimpleNamespace(utils=SimpleNamespace(compile_model=compile_model)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "coremltools", fake)
+
+    class RecordingSpanNet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(3, 3, 3, padding=1)
+            self.seen_shapes = []
+
+        def forward(self, x):
+            self.seen_shapes.append(tuple(int(d) for d in x.shape))
+            return self.conv(x)
+
+    span_net = RecordingSpanNet().eval()
+    span_program = coreml_runtime._Program(tmp_path, "SPAN", "span1080p", (1152, 1984))
+    span_program.ensure_compiled(span_net, 3)
+    assert len(span_net.seen_shapes) == 1
+    assert span_net.seen_shapes[0][2] == span_net.seen_shapes[0][3] <= 32
+    assert calls["inputs"][0]["shape"] == (1, 3, 1152, 1984)
+    assert coreml_runtime.RECIPE_VERSION == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MemoryError("cannot allocate memory during whole-frame conversion"),
+        RuntimeError("unsupported op during whole-frame conversion"),
+    ],
+)
+def test_span_whole_frame_conversion_failure_falls_back_to_tiles(fake_coreml, monkeypatch, error):
+    class Missing:
+        def __truediv__(self, _name):
+            return SimpleNamespace(exists=lambda: False)
+
+    original_program = coreml_runtime._Program
+    real_ensure = FakeProgram.ensure_compiled
+
+    def program(root, architecture, identity, shape):
+        value = original_program(root, architecture, identity, shape)
+        if shape == (48, 64):
+            value.compiled = Missing()
+        return value
+
+    def failing_whole_frame(self, source, input_channels):
+        if self.shape == (48, 64):
+            raise error
+        return real_ensure(self, source, input_channels)
+
+    monkeypatch.setattr(coreml_runtime, "_Program", program)
+    monkeypatch.setattr(FakeProgram, "ensure_compiled", failing_whole_frame)
+
+    converted = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE,), identity=f"wf-fail-{type(error).__name__}"
+    )
+    fallback_shapes = []
+    real_fallback = converted.model._run_fallback
+
+    def track_fallback(tensor):
+        fallback_shapes.append(tuple(tensor.shape[-2:]))
+        return real_fallback(tensor)
+
+    monkeypatch.setattr(converted.model, "_run_fallback", track_fallback)
+
+    engine = InferenceEngine(model_adapter=None)
+    engine._loaded_models["span"] = (converted, torch.device("cpu"), torch.float32)
+    engine._active_path = "span"
+    engine._sync_legacy_fields()
+    info = SimpleNamespace(
+        architecture="SPAN",
+        scale=2,
+        out_channels=3,
+        size_requirements_mult=1,
+        size_requirements_min=0,
+    )
+    frame = image(30, 48)
+    counts = []
+    output = engine.process_frame(
+        frame,
+        info,
+        tile_size=16,
+        halo=4,
+        cancel_event=threading.Event(),
+        progress_callback=lambda _, total, __: counts.append(total),
+        safe_memory=False,
+        float_output=True,
+        whole_frame=True,
+    )
+    assert counts[-1] > 1, "expected fallback to tiles after whole-frame conversion failed"
+    assert not any(h > 32 or w > 32 for h, w in fallback_shapes), (
+        f"PyTorch fallback ran on whole-frame input {fallback_shapes}"
+    )
+    assert converted.model.active_unit == NEURAL_ENGINE
+    assert output.shape == (3, 60, 96)
+
+
+def test_large_whole_frame_gate_tiles_the_pytorch_reference(fake_coreml, monkeypatch):
+    monkeypatch.setattr(coreml_runtime, "MAXIMUM_PIXELS", 32 * 32)
+    converted = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE,), identity="tiled-gate"
+    )
+    fallback_shapes = []
+    real_fallback = converted.model._run_fallback
+
+    def track_fallback(tensor):
+        fallback_shapes.append(tuple(tensor.shape[-2:]))
+        return real_fallback(tensor)
+
+    monkeypatch.setattr(converted.model, "_run_fallback", track_fallback)
+    converted.prepare_tiles(16, 4, frame=(40, 56))  # aligned shape (48, 64) > 32*32
+    sample = image(40, 56)[None]
+    output = converted(sample)
+    expected = padded_reference(fake_coreml.original, sample, (48, 64))
+    torch.testing.assert_close(output, expected)
+    assert converted.model.active_unit == NEURAL_ENGINE
+    assert fallback_shapes, "expected gate to call PyTorch reference"
+    assert all(h * w <= 32 * 32 for h, w in fallback_shapes), (
+        f"gate ran PyTorch fallback on oversized whole frame: {fallback_shapes}"
+    )
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+def test_real_span_small_trace_whole_frame_matches_pytorch(tmp_path, monkeypatch):
+    from spandrel.architectures.SPAN import SPAN
+
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+    )
+    torch.manual_seed(2)
+    network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
+    with torch.no_grad():
+        for parameter in network.parameters():
+            parameter.mul_(0.3)
+    original = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+    assert original.architecture.name == "SPAN"
+    converted = CoreMLImageDescriptor(
+        original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="span-wf-rect"
+    )
+    sample = image(40, 68)[None]
+    converted.prepare_tiles(16, 4, frame=(40, 68))  # rectangular (48, 80), traced at (16, 16)
+    assert converted.fixed_input_shape == (48, 80)
+    assert converted.model._state((48, 80))["program"]._trace_shape() == (16, 16)
+    output = converted(sample)
+    expected = padded_reference(original, sample, (48, 80))
+    assert output.shape == expected.shape == (1, 3, 80, 136)
+    error = float(torch.mean((output.clamp(0, 1) - expected.clamp(0, 1)) ** 2))
+    assert error < 1e-4
+    assert converted.model.active_unit in {NEURAL_ENGINE, CORE_ML_GPU}
+
+
 @pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
 @pytest.mark.parametrize("shuffle_factor", [None, 2])
 def test_real_esrgan_small_trace_matches_pytorch(tmp_path, monkeypatch, shuffle_factor):
