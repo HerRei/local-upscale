@@ -306,6 +306,41 @@ def test_windows_url_sink_uses_standard_mp4_finalization():
     )
 
 
+def test_windows_h264_colour_survives_mp4_finalization():
+    source = (ROOT / "packaging/windows/media-helper/src/main.cpp").read_text(encoding="utf-8")
+    encoder = source.split("class Encoder {", 1)[1].split(
+        "std::unique_ptr<Encoder> open_encoder", 1
+    )[0]
+    # Both the encoder's compressed and uncompressed media types carry the colour
+    # attributes. The MPEG-4 sink can omit them from its sample description.
+    assert "apply_color(output.Get(), settings.color, settings.hdr)" in encoder
+    assert "apply_color(input.Get(), settings.color, settings.hdr)" in encoder
+    for value, attribute in (
+        ("MFVideoPrimaries_BT709", "MF_MT_VIDEO_PRIMARIES"),
+        ("MFVideoTransFunc_709", "MF_MT_TRANSFER_FUNCTION"),
+        ("MFVideoTransferMatrix_BT709", "MF_MT_YUV_MATRIX"),
+    ):
+        assert f'{{"bt709", {value}}}' in source
+        assert f"type->SetUINT32({attribute}," in source
+    finish = encoder.split("void finish()", 1)[1].split("private:", 1)[0]
+    assert finish.index("writer_->Finalize()") < finish.index("writer_.Reset()")
+    assert "write_mp4_metadata" in finish
+    assert finish.index("writer_.Reset()") < finish.index("write_mp4_metadata")
+    assert "set_mp4_bt709(movie, *bt709)" in source
+    assert "GetAllocatedBlob(MF_MT_MPEG4_SAMPLE_DESCRIPTION" in source
+
+
+def test_windows_mp4_audio_order_uses_track_identifiers():
+    source = (ROOT / "packaging/windows/media-helper/src/main.cpp").read_text(encoding="utf-8")
+    inspect = source.split("AssetInfo inspect(", 1)[1].split("// MARK: - WAV files", 1)[0]
+    # Keep MP4 track order independent of the source reader's enumeration.
+    assert "GetStreamIdentifier" in source
+    assert "order_mp4_audio(movie, audio_ids)" in source
+    assert "GetIdentifier(&id)" in source
+    assert "order_audio_by_mp4_tracks(path, info.audio)" in inspect
+    assert "track_id" in inspect
+
+
 # The Windows DLLs localsr-media.exe may import directly. Media Foundation itself is
 # loaded at run time, so a PC without it (Windows N without the Media Feature Pack,
 # Windows Server without Server Media Foundation) can still start the helper, which
