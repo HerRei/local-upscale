@@ -91,6 +91,8 @@ def build_command(
     seed: int,
     plan: EditPlan,
     gpu: str,
+    *,
+    cond_file: Path | None = None,
 ) -> list[str]:
     """The sd-cli command that fills one window (``size`` = width, height of the files)."""
     settings = FAMILIES[family]
@@ -104,7 +106,10 @@ def build_command(
     if family == "flex2":
         command += ["--t5xxl", str(files["t5xxl"]), "--clip_l", str(files["clip_l"])]
     elif family == "flux2-klein-4b":
-        command += ["--llm", str(files["text_encoder"])]
+        if cond_file is not None:
+            command += ["--cond-file", str(cond_file)]
+        else:
+            command += ["--llm", str(files["text_encoder"])]
     command += [
         "-i",
         str(window_in),
@@ -304,6 +309,7 @@ class GenerativeFill:
         window_in, mask_in = self.work / "window.png", self.work / "mask.png"
         out = self.work / "window-out.png"
         write_inputs(window, hole, size, window_in, mask_in)
+        cond_for_run = self._resolve_cond_file()
         started = time.monotonic()
         try:
             run_guarded(
@@ -318,6 +324,7 @@ class GenerativeFill:
                     seed,
                     self.plan,
                     self.gpu,
+                    cond_file=cond_for_run,
                 ),
                 self.plan,
                 self.memory,
@@ -339,6 +346,74 @@ class GenerativeFill:
         if window.shape[2] == 1:
             filled = filled.mean(axis=2, keepdims=True)
         return resize(filled, width, height)
+
+    def _resolve_cond_file(self) -> Path | None:
+        from localsr.core.edit_conditioning_cache import (
+            build_dgl_encode_command,
+            can_use_conditioning_cache,
+            make_cache_key,
+            session_conditioning_cache,
+            stage_cond_file,
+        )
+        from localsr.core.image_edit import run_guarded, supports_cond_file
+        from localsr.core.memory_errors import DeviceOutOfMemoryError, EditMemoryStop
+
+        settings = FAMILIES[self.bundle.family]
+        if not can_use_conditioning_cache(
+            self.runtime,
+            self.bundle.entry,
+            self.bundle.files,
+            float(settings["cfg"]),
+            runtime_supports_cond_file=supports_cond_file(self.runtime),
+        ):
+            return None
+        te_backend = self.gpu if self.plan.text_encoder == "gpu" else "cpu"
+        try:
+            cache_key = make_cache_key(
+                family=self.bundle.family,
+                text_encoder=self.bundle.files["text_encoder"],
+                runtime=self.runtime,
+                te_backend=te_backend,
+                offload=bool(self.plan.offload),
+                prompt=PROMPT,
+            )
+            cache = session_conditioning_cache()
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return stage_cond_file(cached, self.work / "fill-cond.sdcond")
+            cond_npy = self.work / "fill-cond.npy"
+            dgl_cmd = build_dgl_encode_command(
+                self.runtime,
+                family=self.bundle.family,
+                text_encoder=self.bundle.files["text_encoder"],
+                prompt=PROMPT,
+                te_backend=te_backend,
+                plan=self.plan,
+                work=self.work,
+                out_npy=cond_npy,
+            )
+            run_guarded(
+                dgl_cmd,
+                self.plan,
+                self.memory,
+                self.work,
+                self.cancel,
+                on_line=lambda _line: None,
+                on_wait=self.on_wait,
+                step=TASK,
+                what="Removing objects",
+                log=self.log,
+                deadline_seconds=WINDOW_DEADLINE_SECONDS,
+            )
+            if cond_npy.is_file():
+                stored = cache.put_from_npy(cache_key, cond_npy)
+                cond_npy.unlink(missing_ok=True)
+                return stage_cond_file(stored, self.work / "fill-cond.sdcond")
+            return None
+        except (InterruptedError, EditMemoryStop, DeviceOutOfMemoryError):
+            raise
+        except (OSError, ValueError, RuntimeError):
+            return None
 
 
 def open_fill(
