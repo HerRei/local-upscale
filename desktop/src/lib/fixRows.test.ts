@@ -784,17 +784,17 @@ describe('fixRows, low light', () => {
     expect(lowLightDevice(undefined, [cpu])).toBeUndefined();
   });
 
-  it('a CPU route needs about 10 GB of system memory; CUDA/ROCm 6 GB runs lighter; 8 GB Mac stays too heavy', () => {
-    expect(LOWLIGHT_CPU_MEMORY / 1e9).toBeCloseTo(9.78, 2);
-    // A 6 GiB DirectML card on a PC with 16 GiB runs it on the CPU; an 8 GiB PC cannot.
+  it('a CPU route needs about 8 GB of system memory; CUDA/ROCm 6 GB runs lighter; 8 GB Mac stays too heavy', () => {
+    expect(LOWLIGHT_CPU_MEMORY).toBe(8 * 1024 ** 3);
+    // A 6 GiB DirectML card on a PC with 16 GiB runs it on the CPU; an 8 GiB PC can run lighter analysis.
     const directml = unit('directml:1', 'directml', 6);
     expect(lowLightFits(model, lowLightDevice(directml, [directml, unit('cpu', 'cpu', 16)]))).toBe(
       true,
     );
     expect(lowLightFits(model, lowLightDevice(directml, [directml, unit('cpu', 'cpu', 8)]))).toBe(
-      false,
+      true,
     );
-    expect(lowLightFits(model, unit('cpu', 'cpu', 8))).toBe(false);
+    expect(lowLightFits(model, unit('cpu', 'cpu', 8))).toBe(true);
     expect(lowLightFits(model, unit('cpu', 'cpu', 10))).toBe(true);
     // Busy 16 GiB CPU host with only 3 GiB free cannot run Low light right now.
     expect(lowLightFit(model, { ...unit('cpu', 'cpu', 16), free_memory: 3 * 1024 ** 3 })).toBe(
@@ -869,7 +869,7 @@ describe('fixRows, low light', () => {
     });
     expect(lowLightNeed(model, unit('cpu', 'cpu', 8))).toEqual({
       where: 'this device',
-      need: 'about 10 GB of memory',
+      need: 'about 8 GB of memory',
     });
   });
 
@@ -895,11 +895,11 @@ describe('fixRows, low light', () => {
     );
     expect(py).toContain('FULL_ANALYSIS_BUDGET = 7 * 10**9');
     expect(py).toContain('LIGHT_ANALYSIS_GPU_BYTES = int(4.5 * 1024**3)');
-    expect(py).toContain('CPU_PEAK_BYTES_PER_MP = 3.67e9');
+    expect(py).toContain('CPU_LIGHT_PEAK_BYTES = 4 * 1024**3');
     expect(LOWLIGHT_FULL_ANALYSIS_BUDGET).toBe(7e9);
     expect(LOWLIGHT_LIGHT_GPU_BYTES).toBe(4.5 * 1024 ** 3);
     expect(LOWLIGHT_DISCRETE_GPU_MEMORY).toBe(5 * 1024 ** 3);
-    expect(LOWLIGHT_CPU_PEAK_BYTES).toBeCloseTo(3.67e9 * 1.333, 0);
+    expect(LOWLIGHT_CPU_PEAK_BYTES).toBe(4 * 1024 ** 3);
 
     // Lighter analysis applies on 6 GB CUDA/ROCm and 12 GB CPU, full analysis on 8 GB CUDA and 16 GB Mac/CPU.
     expect(lowLightUsesLighterAnalysis(unit('cuda:0', 'cuda', 6))).toBe(true);

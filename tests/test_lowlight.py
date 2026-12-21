@@ -752,10 +752,10 @@ def test_plan_lowlight_backend_thresholds_boundaries_and_busy_hosts():
     assert lowlight.plan_lowlight("xpu", 6 * gib, free_bytes=6 * gib).admitted is False
     assert lowlight.plan_lowlight("xpu", 8 * gib, free_bytes=8 * gib).admitted is True
 
-    # CPU (and DirectML / OpenVINO / QNN routed to CPU): 8 GB blocked pending Windows run,
+    # CPU (and DirectML / OpenVINO / QNN routed to CPU): 8 GB lighter,
     # 12 GB lighter, 16 GB full, busy 16 GB host blocked.
     cpu8 = lowlight.plan_lowlight("cpu", 8 * gib, free_bytes=int(5.6 * gib))
-    assert cpu8.admitted is False and cpu8.reason == "installed_ram_too_small"
+    assert cpu8.admitted is True and cpu8.lighter is True
     cpu12 = lowlight.plan_lowlight("cpu", 12 * gib, free_bytes=int(8.4 * gib))
     assert cpu12.admitted is True and cpu12.lighter is True
     cpu16 = lowlight.plan_lowlight("cpu", 16 * gib, free_bytes=int(11.2 * gib))

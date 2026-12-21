@@ -278,18 +278,11 @@ export function lowLightName(strength: number, tr: Translator = translate): stri
 /** Device ids whose runs put HVI-CIDNet on the CPU (`model_device` in lowlight.py). */
 const LOWLIGHT_CPU_ROUTES = ['directml:', 'openvino:', 'qnn'];
 
-/**
- * The CPU peak for the lighter Low light analysis (1.333 MP × 3.67 GB/MP, measured 2026-11-29).
- * Matches `CPU_LIGHT_PEAK_BYTES` in `lowlight.py`.
- */
-export const LOWLIGHT_CPU_PEAK_BYTES = 3.67e9 * 1.333;
+/** Lighter analysis peaked at 2.72 GiB RSS under an 8 GiB cap; reserve 4 GiB.
+ * Matches CPU_LIGHT_PEAK_BYTES in lowlight.py. */
+export const LOWLIGHT_CPU_PEAK_BYTES = 4 * 1024 ** 3;
 
-/**
- * The system memory Low light needs on the CPU. Its model peaked at about 3.67 GB per analysed
- * megapixel there (measured 2026-11-29); the lighter analysis (1333 × 1000 pixels) then takes
- * 4.9 GB, and the engine gives the step half the system memory (`CPU_MEMORY_SHARE` in
- * lowlight.py): about 10 GB. Kept on Windows pending a measured 8 GB Windows CPU run.
- */
+/** Half the installed system memory may be used for CPU analysis. */
 export const LOWLIGHT_CPU_MEMORY = LOWLIGHT_CPU_PEAK_BYTES / 0.5;
 
 /** Lighter-analysis GPU peak (4.5 GiB) and discrete CUDA/ROCm headroom (90 %; `lowlight.py`). */
@@ -417,7 +410,7 @@ export function shownFit(
 
 /**
  * Where Low light cannot run and what it needs there, for the row's title and the Fix tip:
- * `this Mac` and `16 GB of memory` on a Mac; on the CPU `about 10 GB of memory`; on discrete
+ * `this Mac` and `16 GB of memory` on a Mac; on the CPU `about 8 GB of memory`; on discrete
  * CUDA/ROCm `6 GB of graphics memory`; on another GPU (such as XPU) the catalog's need,
  * `about 7.8 GB of graphics memory`. ``device`` is the device it runs on.
  */
@@ -436,7 +429,7 @@ export function lowLightNeed(
     return {
       where: tr('modelLibrary.device.thisDevice'),
       need: tr('enhance.fix.lowlight.needAboutCpu', {
-        gb: formatNumber(Math.round(LOWLIGHT_CPU_MEMORY / 1e9), { useGrouping: false }),
+        gb: formatNumber(Math.round(LOWLIGHT_CPU_MEMORY / 1024 ** 3), { useGrouping: false }),
       }),
     };
   }

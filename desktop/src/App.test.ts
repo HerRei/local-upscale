@@ -20231,7 +20231,7 @@ describe('Low light', () => {
   describe('where it cannot run', () => {
     // The run's device is the Apple GPU (`readySnapshot`).
     const REASON = 'Not available on this Mac: Low light needs 16 GB of memory.';
-    const CPU_REASON = 'Not available on this device: Low light needs about 10 GB of memory.';
+    const CPU_REASON = 'Not available on this device: Low light needs about 8 GB of memory.';
     const small = (snapshot: AppSnapshot): AppSnapshot => {
       snapshot.capabilities.devices[0].total_memory = 4 * 1024 ** 3;
       return snapshot;
@@ -20258,13 +20258,13 @@ describe('Low light', () => {
       );
     });
 
-    it('the CPU of a PC with 8 GB says memory', async () => {
-      const user = await mountWith(on(dimSnapshot(true), { id: 'cpu' }, 8));
+    it('the CPU of a PC with 6 GB says memory', async () => {
+      const user = await mountWith(on(dimSnapshot(true), { id: 'cpu' }, 6));
       expect(box()!.disabled).toBe(true);
       expect(rowOf().getAttribute('title')).toBe(CPU_REASON);
       await user.click(screen.getByRole('button', { name: 'About Low light' }));
       expect(screen.getByRole('tooltip').textContent).toContain(
-        ' Not available on this device, because it needs about 10 GB of memory.',
+        ' Not available on this device, because it needs about 8 GB of memory.',
       );
     });
 
