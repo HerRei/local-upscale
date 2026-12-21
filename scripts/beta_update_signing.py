@@ -713,18 +713,59 @@ def add_statements(feed: Path, sign: Callable[[Path], None] = sign_artifact) -> 
     return added
 
 
+def merge_platform_entry(feed: Path, entry_file: Path) -> str:
+    """Merge one platform entry JSON into an existing release feed without overwriting others."""
+    if not feed.is_file():
+        raise ValueError(f"{feed} is missing: refusing to overwrite or fabricate a release feed")
+    data = json.loads(feed.read_text(encoding="utf-8"))
+    platforms = data.get("platforms")
+    if not isinstance(platforms, dict):
+        raise ValueError(f"{feed} has no platforms object")
+    payload = json.loads(entry_file.read_text(encoding="utf-8"))
+    entry_version = payload.get("version")
+    target_key = payload.get("target")
+    entry = payload.get("entry")
+    if not isinstance(entry_version, str) or entry_version != data.get("version"):
+        raise ValueError(
+            f"entry version {entry_version!r} does not match feed version {data.get('version')!r}"
+        )
+    if not isinstance(target_key, str) or not target_key.strip():
+        raise ValueError(f"invalid platform target key: {target_key!r}")
+    if not isinstance(entry, dict) or not isinstance(entry.get("localsr"), dict):
+        raise ValueError(f"invalid platform entry for {target_key!r}")
+    if not all(
+        isinstance(entry.get(field), str) and entry[field] for field in ("url", "signature")
+    ):
+        raise ValueError(f"platform entry for {target_key!r} is missing url or signature")
+    platforms[target_key] = entry
+    _write_feed(feed, data)
+    return target_key
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("action", choices=("prepare", "sign", "platforms", "statement"))
+    parser.add_argument(
+        "action", choices=("prepare", "sign", "platforms", "statement", "merge-platform")
+    )
     parser.add_argument("artifact", type=Path, nargs="?")
-    parser.add_argument("--feed", type=Path, help="platforms: the Mac build's beta.json")
+    parser.add_argument(
+        "--feed",
+        type=Path,
+        help="platforms/merge-platform: the Mac build's beta.json",
+    )
     parser.add_argument("--commit", help="platforms: the release commit every build came from")
     parser.add_argument("--host", help="platforms: download base URL (default: the GitHub release)")
     args = parser.parse_args()
     if args.action == "prepare":
         print(json.dumps(prepare(), indent=2))
+        return
+    if args.action == "merge-platform":
+        if args.artifact is None or not args.artifact.is_file() or not args.feed:
+            parser.error("merge-platform requires an entry JSON file and --feed")
+        merged_key = merge_platform_entry(args.feed, args.artifact)
+        print(json.dumps({"feed": str(args.feed), "merged": merged_key}))
         return
     if args.action == "platforms":
         if args.artifact is None or not args.artifact.is_dir() or not args.feed or not args.commit:
