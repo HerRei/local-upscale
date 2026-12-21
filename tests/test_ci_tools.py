@@ -331,6 +331,7 @@ def test_beta_contract_requires_the_update_target_of_every_edition(tmp_path):
         "linux-x86_64-cpu-deb": "linux-x86_64-cpu-deb",
         "linux-x86_64-cuda": "linux-x86_64-cuda-native",
         "linux-x86_64-rocm": "linux-x86_64-rocm-native",
+        "linux-x86_64-xpu": "linux-x86_64-xpu-native",
     }
     del manifest["artifacts"][3]["update_target"]
     path.write_text(json.dumps(manifest))
