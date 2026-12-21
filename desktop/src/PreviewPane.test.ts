@@ -4777,7 +4777,7 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
     const tipButton = view.container.querySelector('.paint-bar .help-tip') as HTMLElement | null;
     expect(tipButton).toBeTruthy();
     await fireEvent.mouseEnter(tipButton!);
-    expect(view.getByRole('tooltip').textContent).toContain(
+    expect((await view.findByRole('tooltip')).textContent).toContain(
       'Paint where the edit applies; everything else stays exactly as it is.',
     );
     expect(view.getByRole('button', { name: 'Invert' })).toBeTruthy();

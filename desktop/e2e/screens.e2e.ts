@@ -981,6 +981,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: /^Advanced/ }).click();
     await page.locator('#edit-expert').click();
     await page.locator('#edit-expert-reset').scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
     await shoot(page, 'edit-expert-windows');
   });
 
