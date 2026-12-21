@@ -1069,7 +1069,14 @@ def _webp_method() -> int:
     return 4 if png_writer.fast_export_enabled() else 6
 
 
-def _save_png(picture: Any, target: BinaryIO | Path, options: dict, cancel_event) -> None:
+def _save_png(
+    picture: Any,
+    target: BinaryIO | Path,
+    options: dict,
+    cancel_event,
+    *,
+    precompressed: png_writer.StripPrecompressor | None = None,
+) -> None:
     """Write a PNG to an open file or a path: a PlanesPicture (or large RGB/RGBA picture when
     fast PNG export is enabled) with the strip writer, any other picture with Pillow."""
     cancelled = (lambda: cancel_event.is_set()) if cancel_event is not None else None
@@ -1077,6 +1084,22 @@ def _save_png(picture: Any, target: BinaryIO | Path, options: dict, cancel_event
     filter_mode = "average" if fast_png else "adaptive"
 
     if isinstance(picture, png_writer.PlanesPicture):
+        matched = (
+            precompressed
+            if precompressed is not None
+            and precompressed.matches(
+                fmt="png",
+                size=picture.size,
+                bit_depth=8,
+                channels=3,
+                grayscale=picture.grayscale,
+                filter_mode=filter_mode,
+                level=6,
+            )
+            else None
+        )
+        if precompressed is not None and matched is None:
+            precompressed.close(cancel=True)
         if isinstance(target, Path):
             with open(target, "wb") as handle:
                 png_writer.write_png(
@@ -1086,6 +1109,7 @@ def _save_png(picture: Any, target: BinaryIO | Path, options: dict, cancel_event
                     options=options,
                     filter_mode=filter_mode,
                     cancelled=cancelled,
+                    precompressed=matched,
                 )
             return
         png_writer.write_png(
@@ -1095,8 +1119,12 @@ def _save_png(picture: Any, target: BinaryIO | Path, options: dict, cancel_event
             options=options,
             filter_mode=filter_mode,
             cancelled=cancelled,
+            precompressed=matched,
         )
         return
+
+    if precompressed is not None:
+        precompressed.close(cancel=True)
 
     if (
         fast_png
@@ -1162,9 +1190,13 @@ def _save_tiff_8bit(
     options: dict[str, Any],
     ppi: int | None,
     cancel_event: threading.Event | None,
+    *,
+    precompressed: png_writer.StripPrecompressor | None = None,
 ) -> None:
-    """Write an 8-bit deflated TIFF using multi-threaded zlib-ng strips (or Pillow if disabled)."""
+    """Write an 8-bit deflated TIFF using multi-threaded strips (or Pillow if disabled)."""
     if not png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
+        if precompressed is not None:
+            precompressed.close(cancel=True)
         if isinstance(picture, png_writer.PlanesPicture):
             _require_pillow_classic_tiff(picture.size[0], picture.size[1], 3, options, ppi)
             picture = _picture_of_planes(picture.planes)
@@ -1180,6 +1212,22 @@ def _save_tiff_8bit(
     exif = options.get("exif")
     exif_dict = dict(exif) if exif else None
     if isinstance(picture, png_writer.PlanesPicture):
+        matched = (
+            precompressed
+            if precompressed is not None
+            and precompressed.matches(
+                fmt="tiff",
+                size=picture.size,
+                bit_depth=8,
+                channels=3,
+                grayscale=picture.grayscale,
+                filter_mode="",
+                level=3,
+            )
+            else None
+        )
+        if precompressed is not None and matched is None:
+            precompressed.close(cancel=True)
         write_tiff_strips(
             target,
             picture.size,
@@ -1193,8 +1241,11 @@ def _save_tiff_8bit(
             predictor=2,
             rowsperstrip=64,
             cancelled=cancelled,
+            precompressed=matched,
         )
         return
+    if precompressed is not None:
+        precompressed.close(cancel=True)
 
     if isinstance(picture, Image.Image) and picture.mode in ("RGB", "RGBA"):
         arr = np.ascontiguousarray(picture, dtype=np.uint8)
@@ -2006,6 +2057,7 @@ class ImageManager:
         expected_dir_identity: dict[str, int] | None = None,
         expected_scratch_dir_identity: dict[str, int] | None = None,
         on_picture: Callable[[Image.Image, bytes | None], None] | None = None,
+        strip_precompressor: png_writer.StripPrecompressor | None = None,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -2017,6 +2069,9 @@ class ImageManager:
         writer_mmap = (
             output_writer.get_array() if hasattr(output_writer, "get_array") else output_writer
         )
+        precompressed = getattr(output_writer, "strip_precompressor", None)
+        if precompressed is not None:
+            output_writer.strip_precompressor = None
         identity_kw: dict[str, Any] = {}
         if expected_dir_identity is not None:
             identity_kw["expected_dir_identity"] = expected_dir_identity
@@ -2044,6 +2099,7 @@ class ImageManager:
             **({"target_pixels": target_pixels} if target_pixels is not None else {}),
             **({"ppi": ppi} if ppi is not None else {}),
             **({"on_picture": on_picture} if on_picture is not None else {}),
+            **({"strip_precompressor": precompressed} if precompressed is not None else {}),
         )
 
     def _alpha_at(self, size: tuple[int, int]) -> Image.Image:
@@ -2108,6 +2164,7 @@ class ImageManager:
         expected_dir_identity: dict[str, int] | None = None,
         expected_scratch_dir_identity: dict[str, int] | None = None,
         on_picture: Callable[[Image.Image, bytes | None], None] | None = None,
+        strip_precompressor: png_writer.StripPrecompressor | None = None,
     ):
         """Write the result. ``on_picture`` gets the 8-bit picture as it is about to be
         encoded (upright, RGB or RGBA) and the ICC profile written with it, and must not
@@ -2126,6 +2183,8 @@ class ImageManager:
         if format.lower() == "dng":
             require_dng_source(raw_source)
         if format.lower() == "fits":
+            if strip_precompressor is not None:
+                strip_precompressor.close(cancel=True)
             self._save_fits_from_writer(
                 writer_mmap=writer_mmap,
                 destination_path=destination_path,
@@ -2160,6 +2219,7 @@ class ImageManager:
                 ppi=ppi,
                 expected_dir_identity=expected_dir_identity,
                 expected_scratch_dir_identity=expected_scratch_dir_identity,
+                strip_precompressor=strip_precompressor,
             )
             return
 
@@ -2307,9 +2367,24 @@ class ImageManager:
                             tmp_handle, format="JPEG", quality=quality, subsampling=0, **kwargs
                         )
                     elif fmt == "png":
-                        _save_png(out_img, tmp_handle, kwargs, cancel_event)
+                        _save_png(
+                            out_img,
+                            tmp_handle,
+                            kwargs,
+                            cancel_event,
+                            precompressed=strip_precompressor,
+                        )
+                        strip_precompressor = None
                     elif fmt in ["tif", "tiff"]:
-                        _save_tiff_8bit(out_img, tmp_handle, kwargs, ppi, cancel_event)
+                        _save_tiff_8bit(
+                            out_img,
+                            tmp_handle,
+                            kwargs,
+                            ppi,
+                            cancel_event,
+                            precompressed=strip_precompressor,
+                        )
+                        strip_precompressor = None
                     elif fmt == "webp":
                         out_img.save(
                             tmp_handle,
@@ -2331,9 +2406,24 @@ class ImageManager:
                 if fmt in ["jpg", "jpeg"]:
                     out_img.save(tmp_path, format="JPEG", quality=quality, subsampling=0, **kwargs)
                 elif fmt == "png":
-                    _save_png(out_img, tmp_path, kwargs, cancel_event)
+                    _save_png(
+                        out_img,
+                        tmp_path,
+                        kwargs,
+                        cancel_event,
+                        precompressed=strip_precompressor,
+                    )
+                    strip_precompressor = None
                 elif fmt in ["tif", "tiff"]:
-                    _save_tiff_8bit(out_img, tmp_path, kwargs, ppi, cancel_event)
+                    _save_tiff_8bit(
+                        out_img,
+                        tmp_path,
+                        kwargs,
+                        ppi,
+                        cancel_event,
+                        precompressed=strip_precompressor,
+                    )
+                    strip_precompressor = None
                 elif fmt == "webp":
                     out_img.save(
                         tmp_path, format="WEBP", quality=quality, method=_webp_method(), **kwargs
@@ -2354,6 +2444,9 @@ class ImageManager:
                 expected_file_identity=staged_identity,
             )
             raise
+        finally:
+            if strip_precompressor is not None:
+                strip_precompressor.close(cancel=True)
 
     @staticmethod
     def _is_standard_srgb_profile(profile: ImageCms.ImageCmsProfile) -> bool:
@@ -2416,6 +2509,7 @@ class ImageManager:
         ppi: int | None = None,
         expected_dir_identity: dict[str, int] | None = None,
         expected_scratch_dir_identity: dict[str, int] | None = None,
+        strip_precompressor: png_writer.StripPrecompressor | None = None,
     ) -> None:
         if self.alpha_channel is not None and format.lower() == "dng":
             raise ValueError(
@@ -2566,8 +2660,29 @@ class ImageManager:
             tmp_handle = None
 
         def _write_16bit_target(target_obj: Path | BinaryIO) -> None:
+            nonlocal strip_precompressor
             if fmt == "png":
                 if stream_rows is not None:
+                    matched = (
+                        strip_precompressor
+                        if strip_precompressor is not None
+                        and not self.grayscale
+                        and gray_lut is None
+                        and stream_channels == 3
+                        and strip_precompressor.matches(
+                            fmt="png",
+                            size=(target_w, target_h),
+                            bit_depth=16,
+                            channels=3,
+                            grayscale=False,
+                            filter_mode="sub",
+                            level=2,
+                        )
+                        else None
+                    )
+                    if strip_precompressor is not None and matched is None:
+                        strip_precompressor.close(cancel=True)
+                    strip_precompressor = None
                     write_png_16_strips(
                         target_obj,
                         (target_w, target_h),
@@ -2577,8 +2692,12 @@ class ImageManager:
                         exif_bytes=exif_bytes,
                         ppi=ppi,
                         cancelled=cancelled,
+                        precompressed=matched,
                     )
                 else:
+                    if strip_precompressor is not None:
+                        strip_precompressor.close(cancel=True)
+                        strip_precompressor = None
                     assert out_pixels is not None
                     write_png_16(
                         target_obj,
@@ -2589,6 +2708,9 @@ class ImageManager:
                         cancelled=cancelled,
                     )
             elif fmt == "dng":
+                if strip_precompressor is not None:
+                    strip_precompressor.close(cancel=True)
+                    strip_precompressor = None
                 assert raw_source is not None  # checked before the pixels were converted
                 assert out_pixels is not None
                 write_raw_dng(
@@ -2601,6 +2723,26 @@ class ImageManager:
                     ppi=ppi,
                 )
             elif stream_rows is not None:
+                matched = (
+                    strip_precompressor
+                    if strip_precompressor is not None
+                    and not self.grayscale
+                    and gray_lut is None
+                    and stream_channels == 3
+                    and strip_precompressor.matches(
+                        fmt="tiff",
+                        size=(target_w, target_h),
+                        bit_depth=16,
+                        channels=3,
+                        grayscale=False,
+                        filter_mode="",
+                        level=2,
+                    )
+                    else None
+                )
+                if strip_precompressor is not None and matched is None:
+                    strip_precompressor.close(cancel=True)
+                strip_precompressor = None
                 write_tiff_strips(
                     target_obj,
                     (target_w, target_h),
@@ -2614,6 +2756,7 @@ class ImageManager:
                     predictor=2,
                     rowsperstrip=64,
                     cancelled=cancelled,
+                    precompressed=matched,
                 )
             else:
                 assert out_pixels is not None
@@ -2667,6 +2810,7 @@ class ImageManager:
         target_pixels: tuple[int, int] | None = None,
         expected_dir_identity: dict[str, int] | None = None,
         expected_scratch_dir_identity: dict[str, int] | None = None,
+        strip_precompressor: png_writer.StripPrecompressor | None = None,
     ) -> None:
         if fits_header is None and fits_source is not None and is_fits_input(fits_source):
             fits_header = read_fits_header(fits_source, name=Path(fits_source).name)

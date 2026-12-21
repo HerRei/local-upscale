@@ -3033,6 +3033,7 @@ class InferenceEngine:
         keep_partial: Callable[[], bool] | None = None,
         output_bit_depth: int = 8,
         expected_scratch_dir_identity: dict[str, int] | None = None,
+        strip_precompressor: Any = None,
     ) -> OutputWriter:
         """Run the model over the image in tiles.
 
@@ -3196,6 +3197,10 @@ class InferenceEngine:
 
                         writer.write_tile(out_core_np, t.out_x, t.out_y)
                         finished.append((t.out_x, t.out_y, t.out_w, t.out_h))
+                        if strip_precompressor is not None:
+                            strip_precompressor.on_tile_completed(
+                                writer.mmap, t, w * scale, h * scale
+                            )
 
                         if tile_callback is not None:
                             tile_callback(
@@ -3212,6 +3217,8 @@ class InferenceEngine:
                         progress_callback(i + 1, total_tiles, current_tile_size)
                         self.after_tile(device, safe_memory)
 
+                    if strip_precompressor is not None:
+                        writer.strip_precompressor = strip_precompressor
                     return writer
 
                 except (RuntimeError, MemoryError) as e:
@@ -3226,6 +3233,8 @@ class InferenceEngine:
                         previous_tile_size = current_tile_size
                         current_tile_size = current_tile_size // 2
                         if current_tile_size < min_tile_size:
+                            if strip_precompressor is not None:
+                                strip_precompressor.close(cancel=True)
                             writer.cleanup()
                             self.release_model(memory_pressure=True)
                             raise DeviceOutOfMemoryError(
@@ -3249,6 +3258,8 @@ class InferenceEngine:
                                 current_tile_size,
                             )
 
+                        if strip_precompressor is not None:
+                            strip_precompressor.reset()
                         writer.cleanup()
                         writer = OutputWriter(
                             (model_info.out_channels, h * scale, w * scale),
@@ -3258,11 +3269,19 @@ class InferenceEngine:
                         )
                         continue
                     else:
+                        if strip_precompressor is not None:
+                            strip_precompressor.close(cancel=True)
                         writer.cleanup()
                         raise
 
+            if strip_precompressor is not None:
+                strip_precompressor.close(cancel=True)
             writer.cleanup()
             raise RuntimeError("Failed to process image.")
+        except BaseException:
+            if strip_precompressor is not None and writer.strip_precompressor is None:
+                strip_precompressor.close(cancel=True)
+            raise
         except TilesStopped:
             raise  # the caller saves the finished tiles, then cleans the writer up
         except Exception:
