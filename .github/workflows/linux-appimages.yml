@@ -395,14 +395,15 @@ jobs:
           import hashlib, pathlib, sys
           sys.path.insert(0, "scripts")
           import upgrade_check
-          tags = ",".join(upgrade_check.OLDER_RELEASES)
+          rels = upgrade_check.older_releases_for("${{ matrix.id }}")
+          tags = ",".join(rels)
           tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]
           probe_bytes = (
               pathlib.Path("scripts/upgrade_check/old_release_probe.rs").read_bytes()
               + pathlib.Path("scripts/upgrade_check/delta_release_probe.rs").read_bytes()
           )
           probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]
-          last_tag = upgrade_check.OLDER_RELEASES[-1]
+          last_tag = rels[-1]
           print(f"key=upgrade-probes-ubuntu-22.04-x64-{last_tag}-{tag_hash}-{probe_hash}")
           print("restore=upgrade-probes-ubuntu-22.04-x64-")
           PY
