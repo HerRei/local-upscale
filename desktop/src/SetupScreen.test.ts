@@ -66,12 +66,12 @@ it.each([
   [
     'Win32',
     'system tray',
-    'An icon in the system tray shows what is running and how many files wait, with Pause and Resume. Windows may keep it behind the ^ arrow next to the clock.',
+    'A system tray icon shows what is running and how many files wait, with Pause and Resume. Windows may keep it behind the ^ arrow.',
   ],
   [
     'Linux x86_64',
     'system tray',
-    'An icon in the system tray shows what is running and how many files wait, with Pause and Resume. Some desktops, such as GNOME without an extension, do not show tray icons.',
+    'A system tray icon shows what is running and how many files wait, with Pause and Resume. GNOME needs an extension to show it.',
   ],
 ])('shows platform wording and tips on %s', async (os, name, excerpt) => {
   platform(os);
@@ -99,15 +99,15 @@ it('opens each privacy explanation with its exact text', async () => {
   const entries = [
     [
       'Check for updates when LocalSR starts',
-      "Reads LocalSR's update feed once at launch. Nothing about you or your files is sent, and the server sees only your IP address, like any website. With this off, Check for Updates… in the LocalSR menu still works.",
+      "Reads LocalSR's update feed once at launch. The server sees only your IP address, nothing about you or your files. Check for Updates… in the LocalSR menu still works when this is off.",
     ],
     [
       'Send an anonymous count with each update check',
-      'Sends app version, platform and release channel with an update check, at most once a day. No ID, cookies, files or settings are sent, and your IP address is not stored.',
+      'Sends app version, platform and release channel with an update check, at most once a day. No ID, cookies, files or settings; your IP address is not stored.',
     ],
     [
       'Offer to report crashes',
-      'After a crash, LocalSR asks at the next start whether you want to report it. Reports stay on this computer, with file names and paths taken out, until you choose to open a GitHub issue.',
+      'After a crash, LocalSR asks at the next start whether you want to report it. Reports stay on this computer, without file names or paths, until you open a GitHub issue.',
     ],
   ];
   for (const [label, text] of entries) {

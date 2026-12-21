@@ -608,6 +608,7 @@ fn build_application(
                 commands::cancel_video_comparison,
                 commands::request_image_comparison,
                 commands::request_compare,
+                commands::set_compare_menu_mode,
                 commands::request_compare_regions,
                 commands::clear_compare_regions,
                 commands::request_preview_regions,

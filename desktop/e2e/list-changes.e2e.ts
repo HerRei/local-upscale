@@ -17,13 +17,8 @@ test.describe('when images leave the list', () => {
     await mediaTabs.getByRole('tab', { name: 'Inputs' }).click();
     await page.getByRole('button', { name: 'Remove Alpine lake 2.jpg' }).click();
     await expect(page.getByRole('button', { name: /^Alpine lake 2\.jpg/ })).toHaveCount(0);
-    // One pick is left: Compare closes and the Compare tab disables.
-    const mainTabs = page.getByRole('tablist', { name: 'Main pane' });
-    await expect(mainTabs.getByRole('tab', { name: 'Preview' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    await expect(mainTabs.getByRole('tab', { name: 'Compare' })).toBeDisabled();
+    // One pick is left: Compare closes with a status note.
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(chips).toHaveCount(0);
     const asked = await hostCalls(page, 'request_compare');
     expect(JSON.stringify(asked.at(-1)?.args)).not.toContain('photo-2');
@@ -41,9 +36,7 @@ test.describe('when images leave the list', () => {
     await page.getByRole('menuitem', { name: 'Clear', exact: true }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Clear', exact: true }).click();
     await expect(page.getByText('No files yet')).toBeVisible();
-    await expect(
-      page.getByRole('tablist', { name: 'Main pane' }).getByRole('tab', { name: 'Compare' }),
-    ).toBeDisabled();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
   });
 });
 

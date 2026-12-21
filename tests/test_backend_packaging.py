@@ -79,12 +79,16 @@ def test_registry_covers_all_backends():
         ("linux", "CPU"),
         ("linux", "CUDA"),
         ("linux", "AMD-ROCm"),
+        ("linux", "Intel-XPU"),
         ("macos", "MPS"),
     }
-    # Intel XPU and Windows ARM64 QNN stay in the source but are not distributed
-    # until their runtime redistribution terms are cleared.
+    xpu = next(t for t in entries if t["id"] == "linux-x86_64-xpu")
+    assert xpu["tier"] == "B"
+    assert xpu["labs"] is True
+    assert xpu["update"] == {"backend": "xpu", "kind": "native"}
+    # Windows ARM64 QNN stays in the source while its runtime terms remain withheld.
     registry = json.loads((ROOT / "ci" / "tauri-targets.json").read_text())
-    assert [t["backend"] for t in registry["withheld_targets"]] == ["Intel-XPU", "QNN"]
+    assert [t["backend"] for t in registry["withheld_targets"]] == ["QNN"]
     manifest = json.loads((ROOT / "ci" / "tauri-release-artifacts.json").read_text())
     validate_manifest(manifest)
     manifest["artifacts"].pop()
@@ -110,7 +114,8 @@ def test_installed_cpu_probe_rejects_gpu_runtime_identity(flavor: str, monkeypat
 )
 def test_backend_locks_satisfy_kandinsky_vsr_runtime(lock_path, monkeypatch):
     # Exercise the actual runtime version gate against each lock's metadata.
-    # CUDA/ROCm can run KVSR; the other locks share the Diffusers runtime.
+    # CUDA/ROCm can run KVSR; the other modern locks share the Diffusers runtime.
+    # Intel macOS is permanently frozen at PyTorch 2.2.2, where KVSR is deliberately unavailable.
     versions = dict(re.findall(r"^(torch|diffusers|gguf)==([^\s;]+)", lock_path.read_text(), re.M))
 
     def locked_version(package):
@@ -119,16 +124,94 @@ def test_backend_locks_satisfy_kandinsky_vsr_runtime(lock_path, monkeypatch):
         return versions[package]
 
     monkeypatch.setattr(video_engines, "version", locked_version)
-    assert video_engines.kandinsky_vsr_runtime_issue() is None, versions
+    issue = video_engines.kandinsky_vsr_runtime_issue()
+    if lock_path.stem == "macos-x86_64-cpu":
+        assert issue is not None and "PyTorch" in issue, versions
+    else:
+        assert issue is None, versions
+
+
+def test_macos_intel_backend_lock_exists_and_pins_torch22_stack(monkeypatch, tmp_path: Path):
+    import lock_backend_requirements
+
+    source_in = ROOT / "requirements/backend-macos-intel.in"
+    assert source_in.is_file(), f"missing {source_in}"
+    in_text = source_in.read_text(encoding="utf-8")
+    for pin in (
+        "torch==2.2.2",
+        "torchvision==0.17.2",
+        "numpy==1.26.4",
+        "onnxruntime==1.23.2",
+        "rawpy==0.25.1",
+        "rotary-embedding-torch==0.8.9",
+        "av==18.1.1",
+    ):
+        assert pin in in_text, f"{source_in.name} missing {pin}"
+
+    lock_path = ROOT / "requirements/locks/macos-x86_64-cpu.txt"
+    assert lock_path.is_file(), f"missing {lock_path}"
+    lock_text = lock_path.read_text(encoding="utf-8")
+    assert "--hash=sha256:" in lock_text
+    assert "--extra-index-url https://download.pytorch.org/whl/" not in lock_text
+    for pin in (
+        "\ntorch==2.2.2 ",
+        "\ntorchvision==0.17.2 ",
+        "\nnumpy==1.26.4 ",
+        "\nonnxruntime==1.23.2 ",
+        "\nrawpy==0.25.1 ",
+        "\nrotary-embedding-torch==0.8.9 ",
+        "\nav==18.1.1 ",
+        "\nopencv-python-headless==4.10.0.84 ",
+    ):
+        assert pin in lock_text, f"{lock_path.name} missing {pin.strip()}"
+    for forbidden in (
+        "coremltools==",
+        "mlx==",
+        "onnxruntime-directml==",
+        "onnxruntime-ep-openvino==",
+        "onnxruntime-qnn==",
+    ):
+        assert forbidden not in lock_text, f"{lock_path.name} must not include {forbidden}"
+
+    # Verify lock_backend_requirements.py resolves macos-x86_64-cpu for x86_64-apple-darwin.
+    commands: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        commands.append(list(cmd))
+        out_path = Path(cmd[cmd.index("--output-file") + 1])
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text("--index-url https://pypi.org/simple\n\ntorch==2.2.2 \\\n")
+
+    monkeypatch.setattr(lock_backend_requirements, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        lock_backend_requirements.subprocess, "check_output", lambda *a, **k: "uv 0.14.0"
+    )
+    monkeypatch.setattr(lock_backend_requirements.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sys, "argv", ["lock_backend_requirements.py", "--target", "macos-x86_64-cpu"]
+    )
+    lock_backend_requirements.main()
+    assert len(commands) == 1
+    cmd = commands[0]
+    assert (
+        "--python-platform" in cmd
+        and cmd[cmd.index("--python-platform") + 1] == "x86_64-apple-darwin"
+    )
+    assert "requirements/backend-macos-intel.in" in cmd
+    assert (
+        "--override" in cmd
+        and cmd[cmd.index("--override") + 1] == "requirements/backend-macos-intel.in"
+    )
+    assert "--torch-backend" not in cmd
+    written = (tmp_path / "requirements/locks/macos-x86_64-cpu.txt").read_text(encoding="utf-8")
+    assert written.startswith("# Generated by scripts/lock_backend_requirements.py; uv 0.14.0.\n")
+    assert "download.pytorch.org" not in written
 
 
 def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
     release_targets = targets()
-    release_targets.extend(
-        [
-            {"id": "linux-x86_64-xpu", "platform": "linux", "backend": "Intel-XPU", "index": "xpu"},
-            {"id": "windows-arm64-qnn", "platform": "windows", "backend": "QNN", "index": "cpu"},
-        ]
+    release_targets.append(
+        {"id": "windows-arm64-qnn", "platform": "windows", "backend": "QNN", "index": "cpu"}
     )
     for target in release_targets:
         if target["platform"] == "macos" or target.get("engine_target"):

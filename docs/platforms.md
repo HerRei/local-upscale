@@ -15,7 +15,7 @@ fetched on demand.
 | Linux · x86-64 | AMD ROCm | Published (v0.7.4-beta) | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
 | Linux · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) | GeForce RTX 5080 (#185) |
 | Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux download (CPU, CUDA and ROCm from v0.7.0-beta; CPU only before) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
-| Linux · x86-64 | Intel XPU | Withheld | — |
+| Linux · x86-64 | Intel XPU (Intel Arc and Core Ultra GPUs, Labs) | Labs (Tier B, untested) | — |
 | Windows · ARM64 | Qualcomm QNN (Snapdragon NPU, Labs) | Withheld | — |
 
 The issue numbers are reports on [GitHub Issues](https://github.com/HerRei/local-upscale/issues)
@@ -62,8 +62,15 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
   source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
   runtime archives, so their engine does not list the step and the row does not show.
-- **Intel XPU on Linux** is withheld because Intel's oneAPI runtime licence asks
-  the distributor to indemnify Intel. The source keeps XPU support.
+- **Intel XPU on Linux** ships as a Tier B (Labs, untested) AppImage edition for Intel
+  Arc and Core Ultra GPUs (`linux-x86_64-xpu`), built and attached independently so Labs
+  failures never block Tier A releases or hotfixes (Labs builds may lag Tier A). It
+  bundles an explicit runtime allowlist of Intel oneAPI libraries (`scripts/collect_xpu_runtime.py`)
+  verified byte-identical against their wheel `RECORD` SHA-256 hashes, and excludes Intel's
+  CPU OpenCL runtime (`intel-opencl-rt`). Running on the Intel GPU requires the user's
+  Linux Intel graphics compute driver and Level Zero loader (`libze_loader.so.1`); without
+  them LocalSR falls back to CPU or OpenVINO. It has not been tested on physical Intel GPU
+  hardware yet. LocalSR is not certified, guaranteed or endorsed by Intel.
 - **Windows ARM64 (Qualcomm QNN, Labs)** is withheld because Qualcomm's QTI AI Stack
   License (in `onnxruntime-qnn`) can be terminated at will, asks the distributor to
   indemnify Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU

@@ -249,6 +249,10 @@ fn c22_k3_interface_font_black_theme_and_150_scale() {
     let saved_json = serde_json::to_value(&saved).unwrap();
     assert_eq!(saved_json["interface_font"], "legible");
 
+    commands::apply_preference(&state, "interface_font", &json!("lexend")).unwrap();
+    let saved_lexend = settings::load(&state.paths).0;
+    assert_eq!(saved_lexend.interface_font, "lexend");
+
     assert!(commands::apply_preference(&state, "interface_font", &json!("comic")).is_err());
     assert!(commands::apply_preference(&state, "interface_scale", &json!(200)).is_err());
 }
@@ -565,7 +569,8 @@ fn c16_make_and_cancel_sequence_proxy_forward_to_engine_and_track_ready() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     assert_eq!(
         Path::new(url),
-        fs::canonicalize(&out_path).unwrap().as_path()
+        // Windows playback exposes a plain drive path for the WebView asset URL.
+        crate::portable_copy::plain_path(fs::canonicalize(&out_path).unwrap()).as_path()
     );
 
     // An envelope pointing outside the generated-proxy cache must be rejected.

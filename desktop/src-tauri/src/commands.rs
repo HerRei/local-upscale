@@ -3008,6 +3008,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.contrast = current.contrast.clone();
     incoming.viewer_background = current.viewer_background.clone();
     incoming.accent = current.accent.clone();
+    incoming.accent_custom = current.accent_custom.clone();
     incoming.interface_scale = current.interface_scale;
     incoming.interface_font = current.interface_font.clone();
     incoming.folder_frames = current.folder_frames.clone();
@@ -3024,6 +3025,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.auto_cache_cleanup = current.auto_cache_cleanup;
     incoming.keep_awake = current.keep_awake;
     incoming.stopped_job_result = current.stopped_job_result.clone();
+    incoming.confirm_trash_output = current.confirm_trash_output;
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
@@ -3250,6 +3252,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                     .ok_or_else(|| AppError::Validation("unknown stopped job result".into()))?;
                 settings.stopped_job_result = choice.into();
             }
+            "confirm_trash_output" => settings.confirm_trash_output = bool_value()?,
             "preview_patch" => {
                 let choice = value
                     .as_str()
@@ -3279,7 +3282,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "interface_font" => {
                 let font = value
                     .as_str()
-                    .filter(|s| matches!(*s, "plex" | "legible"))
+                    .filter(|s| matches!(*s, "plex" | "legible" | "lexend"))
                     .ok_or_else(|| AppError::Validation("unknown interface font".into()))?;
                 settings.interface_font = font.into();
             }
@@ -3314,9 +3317,18 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "accent" => {
                 let accent = value
                     .as_str()
-                    .filter(|s| matches!(*s, "system" | "localsr"))
+                    .filter(|s| matches!(*s, "system" | "localsr" | "custom"))
                     .ok_or_else(|| AppError::Validation("unknown accent".into()))?;
                 settings.accent = accent.into();
+            }
+            "accent_custom" => {
+                let hex = value
+                    .as_str()
+                    .and_then(crate::types::normalize_accent_hex)
+                    .ok_or_else(|| {
+                        AppError::Validation("accent colour must be a #rrggbb hex value".into())
+                    })?;
+                settings.accent_custom = hex;
             }
             "interface_scale" => {
                 let scale = value
@@ -6744,15 +6756,21 @@ pub fn list_all_media_results(state: State<'_, Arc<AppState>>) -> AppResult<Vec<
 }
 
 /// Replace the Compare tab's picks in slot order, using only host-owned files.
+/// Returns the new Compare generation so video preparation can wait for it.
 #[tauri::command]
 pub fn request_compare(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     picks: Vec<crate::compare::ComparePick>,
-) -> AppResult<()> {
-    request_compare_checked(&state, &picks)?;
+) -> AppResult<u64> {
+    let generation = request_compare_checked(&state, &picks)?;
     emit_state_changed(&app);
-    Ok(())
+    Ok(generation)
+}
+
+#[tauri::command]
+pub fn set_compare_menu_mode(app: AppHandle, active: bool) {
+    native_menu::set_compare_mode(&app, active);
 }
 
 /// Refuse a Compare original whose file is not a granted media input (one that became
@@ -6782,10 +6800,10 @@ fn authorize_compare_originals(
 pub(crate) fn request_compare_checked(
     state: &AppState,
     picks: &[crate::compare::ComparePick],
-) -> AppResult<()> {
+) -> AppResult<u64> {
     let _scheduler = lock(&state.scheduler)?;
     authorize_compare_originals(state, picks)?;
-    let (requests, stale) = {
+    let (requests, stale, generation) = {
         let database = lock(&state.database)?;
         let mut runtime = lock(&state.runtime)?;
         let mut stale: Vec<String> = runtime
@@ -6796,7 +6814,8 @@ pub(crate) fn request_compare_checked(
             .collect();
         stale.extend(crate::compare::compare_region_urls(&runtime.compare));
         let requests = crate::compare::plan(&database, &mut runtime.compare, picks)?;
-        (requests, stale)
+        let generation = runtime.compare.generation;
+        (requests, stale, generation)
     };
     if !stale.is_empty() {
         let database = lock(&state.database)?;
@@ -6831,7 +6850,7 @@ pub(crate) fn request_compare_checked(
             )?;
         }
     }
-    Ok(())
+    Ok(generation)
 }
 
 fn has_engine_feature(state: &AppState, name: &str) -> AppResult<bool> {
@@ -7227,7 +7246,7 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
 
     let job_id = format!("benchmark-{}", Uuid::new_v4());
     let (include_speeds, mut message) = if is_v4 {
-        let include_speeds = input.model_speeds.unwrap_or(true);
+        // Every v4 run includes the unscored phase, even for callers with the old option.
         let message = json!({"type":"benchmark_request", "data": {
             "job_id": job_id,
             "model_path": BENCHMARK_V4_MODEL_ID,
@@ -7235,9 +7254,9 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
             "model_name": BENCHMARK_V4_MODEL_NAME,
             "workload": workload,
             "device": "cpu",
-            "estimate_all": include_speeds,
+            "estimate_all": true,
         }});
-        (include_speeds, message)
+        (true, message)
     } else {
         let model_speeds_supported = engine
             .as_ref()
@@ -11234,7 +11253,10 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
             "interface scale must be 100, 110, 125, or 150 percent".into(),
         ));
     }
-    if !matches!(settings.interface_font.as_str(), "plex" | "legible") {
+    if !matches!(
+        settings.interface_font.as_str(),
+        "plex" | "legible" | "lexend"
+    ) {
         return Err(AppError::Validation("unknown interface font".into()));
     }
     if !matches!(

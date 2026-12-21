@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,3 +138,98 @@ def test_cuda_bundle_drops_the_nvshmem_network_transports_but_keeps_nvshmem():
         assert unused(f"nvidia/nvshmem/lib/nvshmem_bootstrap_{name}.so.3")
     assert not unused("nvidia/nvshmem/lib/libnvshmem_host.so.3")
     assert not unused("nvidia/cudnn/lib/libcudnn_ops.so.9")
+
+
+def _run_spec_binary_filters(entries: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """Execute the actual analysis.binaries filter block from packaging/tauri_worker.spec."""
+    spec_text = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    start = spec_text.index("# OpenCV's Windows wheel loads FFmpeg")
+    end = spec_text.index("pyz = PYZ(analysis.pure)", start)
+
+    class _FakeAnalysis:
+        def __init__(self, binaries: list[tuple[str, str, str]]) -> None:
+            self.binaries = binaries
+
+    analysis = _FakeAnalysis(list(entries))
+    namespace = {
+        "Path": Path,
+        "TOC": list,
+        "analysis": analysis,
+        "metadata": metadata,
+        "separate_mlx": False,
+        "sys": sys,
+    }
+    exec(spec_text[start:end], namespace)
+    return list(analysis.binaries)
+
+
+def test_tauri_worker_spec_excludes_windows_system_dlls_on_synthetic_toc():
+    """Licence review L-6: exclude non-redistributable Windows OS system DLLs from the engine
+    while keeping redistributable Microsoft VC++ runtime, dbghelp, and DirectML DLLs."""
+    excluded = [
+        ("WINTRUST.dll", r"C:\Windows\System32\WINTRUST.dll", "BINARY"),
+        (
+            "api-ms-win-core-fibers-l1-1-1.dll",
+            r"C:\Windows\System32\api-ms-win-core-fibers-l1-1-1.dll",
+            "BINARY",
+        ),
+        (
+            "api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+            r"C:\Windows\System32\api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+            "BINARY",
+        ),
+        (
+            "api-ms-win-core-sysinfo-l1-2-0.dll",
+            r"C:\Windows\System32\api-ms-win-core-sysinfo-l1-2-0.dll",
+            "BINARY",
+        ),
+        (
+            "api-ms-win-eventing-provider-l1-1-0.dll",
+            r"C:\Windows\System32\api-ms-win-eventing-provider-l1-1-0.dll",
+            "BINARY",
+        ),
+        (
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            r"C:\Program Files (x86)\Windows Kits\10\api-ms-win-crt-runtime-l1-1-0.dll",
+            "BINARY",
+        ),
+        (
+            "ext-ms-win-ntuser-window-l1-1-0.dll",
+            r"C:\Windows\System32\ext-ms-win-ntuser-window-l1-1-0.dll",
+            "BINARY",
+        ),
+        ("CRYPT32.dll", r"C:\Windows\System32\CRYPT32.dll", "BINARY"),
+        ("ucrtbase.dll", r"C:\Windows\System32\ucrtbase.dll", "BINARY"),
+        (r"nested\WINTRUST.dll", r"C:\Windows\System32\WINTRUST.dll", "BINARY"),
+    ]
+    kept = [
+        ("vcruntime140.dll", r"C:\Python311\vcruntime140.dll", "BINARY"),
+        ("vcruntime140_1.dll", r"C:\Python311\vcruntime140_1.dll", "BINARY"),
+        ("msvcp140.dll", r"C:\Windows\System32\msvcp140.dll", "BINARY"),
+        ("MSVCP140_1.dll", r"C:\Windows\System32\MSVCP140_1.dll", "BINARY"),
+        ("MSVCP140_ATOMIC_WAIT.dll", r"C:\Windows\System32\MSVCP140_ATOMIC_WAIT.dll", "BINARY"),
+        ("MSVCP140_CODECVT_IDS.dll", r"C:\Windows\System32\MSVCP140_CODECVT_IDS.dll", "BINARY"),
+        ("VCOMP140.DLL", r"C:\Windows\System32\VCOMP140.DLL", "BINARY"),
+        ("concrt140.dll", r"C:\Windows\System32\concrt140.dll", "BINARY"),
+        (
+            "onnx.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+            r"C:\venv\onnx.libs\msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+            "BINARY",
+        ),
+        ("dbghelp.dll", r"C:\Windows\System32\dbghelp.dll", "BINARY"),
+        (
+            "onnxruntime/capi/DirectML.dll",
+            r"C:\venv\onnxruntime\capi\DirectML.dll",
+            "BINARY",
+        ),
+        ("python311.dll", r"C:\Python311\python311.dll", "BINARY"),
+        ("torch/lib/torch_cpu.dll", r"C:\venv\torch\lib\torch_cpu.dll", "BINARY"),
+        ("av.libs/avcodec-62.dll", r"C:\venv\av.libs\avcodec-62.dll", "BINARY"),
+    ]
+
+    filtered = _run_spec_binary_filters(excluded + kept)
+    filtered_names = [entry[0] for entry in filtered]
+
+    for dest, _, _ in excluded:
+        assert dest not in filtered_names, f"Windows system DLL was not excluded: {dest}"
+    assert filtered_names == [dest for dest, _, _ in kept]

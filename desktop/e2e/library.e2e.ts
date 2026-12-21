@@ -4,7 +4,6 @@ import { empty, glass, photoTimes, ready, upscale, withEdits, withOutputs } from
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 
 const mediaTabs = (page: Page) => page.getByRole('tablist', { name: 'Media' });
-const mainTabs = (page: Page) => page.getByRole('tablist', { name: 'Main pane' });
 const tick = (page: Page, label: string) => page.getByRole('checkbox', { name: label });
 
 test.describe('Inputs and Outputs tabs', () => {
@@ -155,36 +154,34 @@ test.describe('Compare', () => {
     page,
   }) => {
     await openOutputs(page);
-    const compareTab = mainTabs(page).getByRole('tab', { name: 'Compare' });
-    const previewTab = mainTabs(page).getByRole('tab', { name: 'Preview' });
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toBeDisabled();
+    await expect(page.getByRole('tablist', { name: 'Main pane' })).toHaveCount(0);
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await tick(page, span).check();
     await expect(slots(page)).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^Compare these/ })).toHaveCount(0);
-    await expect(compareTab).toBeDisabled();
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await tick(page, hat).check();
     await expect(page.getByText('2 of 4 chosen')).toBeVisible();
     // Two picks offer the button, and the centre stays on the preview until opened.
     await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toHaveAttribute('aria-selected', 'false');
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(page.getByRole('slider')).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    await expect(compareTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.compare-pane')).toBeVisible();
     await expect(page.getByRole('button', { name: /^Compare these/ })).toHaveCount(0);
-    await previewTab.click();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await page.keyboard.press('Escape');
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await tick(page, hat).uncheck();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toBeDisabled();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await expect(page.getByText('1 of 4 chosen')).toBeVisible();
   });
 
@@ -195,10 +192,7 @@ test.describe('Compare', () => {
     await expect(page.getByText('2 of 4 chosen')).toBeVisible();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
 
-    await expect(mainTabs(page).getByRole('tab', { name: 'Compare' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
+    await expect(page.locator('.compare-pane')).toBeVisible();
     await expect(
       page.getByRole('slider', { name: /Divider between slot 1 and slot 2/ }),
     ).toBeVisible();
@@ -262,15 +256,12 @@ test.describe('Compare', () => {
     await page.getByRole('button', { name: 'Remove SPAN ×4 from the compare' }).click();
     await expect(slots(page)).toHaveCount(2);
     await page.getByRole('button', { name: 'Remove HAT-S ×4 from the compare' }).click();
-    await expect(mainTabs(page).getByRole('tab', { name: 'Preview' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    await expect(mainTabs(page).getByRole('tab', { name: 'Compare' })).toBeDisabled();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(slots(page)).toHaveCount(0);
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await expect(page.getByText('1 of 4 chosen')).toBeVisible();
   });
 });
@@ -520,9 +511,10 @@ test.describe('the WindowSeat sizes', () => {
         );
     for (const size of sizes) {
       await size.click();
-      await expect(library.getByLabel('Model details').getByRole('heading')).toContainText(
-        'WindowSeat · Q',
+      await expect(library.getByLabel('Model details').getByRole('heading')).toHaveText(
+        'WindowSeat',
       );
+      await expect(size).toHaveAttribute('aria-current', 'true');
       expect(await cutIn(library.locator('.row').filter({ hasText: 'Labs' }))).toEqual([]);
       expect(await cutIn(library.getByLabel('Model details'))).toEqual([]);
     }
@@ -645,7 +637,7 @@ test.describe('Model library examples', () => {
       .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Full detail/ })
       .click();
-    await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
+    await expect(library.getByRole('heading', { name: 'SeedVR2-3B' })).toBeVisible();
     await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /seedvr2-3b-after/,
@@ -764,8 +756,8 @@ test.describe('Model library times and sizes', () => {
       .locator('.facts > div')
       .filter({ has: page.locator('dt', { hasText: 'Time here' }) });
     const line = fact.locator('dd small');
-    await expect(line).toHaveText('1080p target · per frame · rough estimate');
-    // It wraps inside its cell instead of losing "rough estimate" to an ellipsis.
+    await expect(line).toHaveText('1080p target · per frame · estimate');
+    // It wraps inside its cell instead of losing "estimate" to an ellipsis.
     const fits = await line.evaluate((small) => {
       const cell = small.closest('dd')!.getBoundingClientRect();
       const box = small.getBoundingClientRect();
@@ -838,7 +830,7 @@ test.describe('Model library times and sizes', () => {
 
 test.describe('Coming soon models', () => {
   const COMING_SOON_TIP =
-    'These models are still being trained or tested. Each one ships in an update when it does better than what LocalSR uses today in a blind test. Until then LocalSR works as it does now.';
+    'Still being trained or tested. Each model ships in an update once it beats what LocalSR uses today in a blind test.';
 
   test('a coming-soon model can be read but not downloaded', async ({ page }) => {
     await openApp(page, {
@@ -867,10 +859,16 @@ test.describe('Coming soon models', () => {
     await page.keyboard.press('Escape');
     await expect(tip).toHaveCount(0);
 
+    const fixToggle = soonHead.getByRole('button', { name: /^Coming soon/ });
+    await expect(fixToggle).toHaveAttribute('aria-expanded', 'false');
+    await fixToggle.click();
+    await expect(fixToggle).toHaveAttribute('aria-expanded', 'true');
+
     const row = list.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     await row.scrollIntoViewIfNeeded();
     await expect(row).toContainText('Coming soon');
-    await expect(row).toContainText('Soon');
+    await expect(row.locator('.pill.soon')).toHaveCount(0);
+    await expect(row.locator('.pills .pill')).toHaveText('PolyForm-Shield-1.0.0');
     await expect(row.locator('.time')).toHaveCount(0);
 
     // Click and keyboard selection both open the stand-in details pane with no download/use button.
@@ -909,7 +907,12 @@ test.describe('Coming soon models', () => {
       /^Edit with a prompt/,
     ]) {
       await library.getByRole('button', { name: group }).click();
-      await expect(list.locator('.list-head', { hasText: 'Coming soon' })).toBeVisible();
+      const head = list.locator('.list-head', { hasText: 'Coming soon' });
+      await expect(head).toBeVisible();
+      const groupToggle = head.getByRole('button', { name: /^Coming soon/ });
+      if ((await groupToggle.getAttribute('aria-expanded')) === 'false') {
+        await groupToggle.click();
+      }
       expect(await list.locator('.row.soon').count()).toBeGreaterThan(0);
     }
     for (const group of [/^Installed/, /^Your own file/]) {
@@ -926,6 +929,10 @@ test.describe('Coming soon models', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const soonToggle = library.getByLabel('Models').getByRole('button', { name: /^Coming soon/ });
+    if ((await soonToggle.getAttribute('aria-expanded')) === 'false') {
+      await soonToggle.click();
+    }
     const row = library.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     await row.scrollIntoViewIfNeeded();
     await row.click();
@@ -961,7 +968,7 @@ test.describe('Library wording W-03', () => {
     ).toBeVisible();
     await detail.getByRole('button', { name: 'About Commercial use' }).click();
     await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText(
-      'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.',
+      'PolyForm Shield lets you use the model and its results, also for paid work, but not to build a competing upscaler or restorer.',
     );
     await page.keyboard.press('Escape');
     expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);

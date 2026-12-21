@@ -2,11 +2,15 @@ import { derived, type Readable } from 'svelte/store';
 import {
   CATALOGS,
   MIN_LOCALE_COVERAGE,
+  SHIPPED_LOCALES,
   catalogCoverage,
   isLocaleComplete,
+  isMachineTranslatedLocale,
+  localeOptionLabel,
   selectableLocales,
   type ActiveLocale,
   type Catalog,
+  type LocaleOption,
   type LocalePreference,
   type MessageKey,
 } from './catalogs';
@@ -133,6 +137,7 @@ export const t: Readable<Translator> = derived(activeLocale, ($locale) => {
 
 export {
   MIN_LOCALE_COVERAGE,
+  SHIPPED_LOCALES,
   activeLocale,
   catalogCoverage,
   detectSystemLocale,
@@ -147,7 +152,9 @@ export {
   formatTime,
   getLocale,
   isLocaleComplete,
+  isMachineTranslatedLocale,
   isPseudoLocaleEnabled,
+  localeOptionLabel,
   localePreference,
   pseudoLocalize,
   resetLocaleForTests,
@@ -155,6 +162,7 @@ export {
   setLocalePreference,
   type ActiveLocale,
   type Catalog,
+  type LocaleOption,
   type LocalePreference,
   type MessageKey,
 };

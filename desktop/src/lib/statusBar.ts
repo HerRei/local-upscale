@@ -1,6 +1,8 @@
 import type { ActionError } from './actionError';
 import type { DownloadLine } from './downloadSummary';
-import type { etaView } from './eta-display';
+import { formatEta, type etaView } from './eta-display';
+import { translate, type Translator } from './i18n';
+import type { SectionPhase } from './videoSection';
 import type { PendingDownloads } from './plan';
 import type { TrashErrorState } from './trashOutputs';
 import type { Estimate, MediaItem, ModelDownloadStatus, RuntimeStatus, UiSettings } from './types';
@@ -86,7 +88,13 @@ export interface StatusBarView {
   cancellingDownloads: boolean;
   squareOffered: boolean;
   sectionOffer: boolean;
+  sectionOn: boolean;
+  sectionState: SectionPhase;
   anyPreviewOn: boolean;
+  patchOn?: boolean;
+  patchNeedsDownload?: boolean;
+  patchDownloadSize?: string;
+  offline?: boolean;
   bothPreviewsOffered: boolean;
   footPreviewDisabled: boolean;
   footPreviewTitle: string;
@@ -140,6 +148,8 @@ export interface StatusBarActions {
   cancelPreparation: () => Promise<void>;
   cancelAllDownloads: () => Promise<void>;
   clickFootPreview: () => Promise<void>;
+  startSection: () => Promise<void>;
+  stopSection: () => Promise<void>;
   openSquarePreview: () => Promise<void>;
   openSectionPreview: () => Promise<void>;
   startScope: (batch: boolean) => Promise<void>;
@@ -147,4 +157,213 @@ export interface StatusBarActions {
   prepareAndStart: () => Promise<void>;
   armStartAfterDownload: () => Promise<void>;
   start: () => Promise<boolean>;
+}
+
+export function sectionNeedsDownload(phase: SectionPhase): boolean {
+  return (
+    (phase.kind === 'ready' || (phase.kind === 'done' && phase.stale) || phase.kind === 'failed') &&
+    Boolean(phase.download || phase.downloadNeeded)
+  );
+}
+
+/** The section command takes the place of the preview toggle while the range is open. */
+export function sectionActionFor(phase: SectionPhase, tr: Translator) {
+  switch (phase.kind) {
+    case 'ready': {
+      const eta = formatEta(phase.seconds ?? 0);
+      return {
+        action: 'start' as const,
+        label: phase.download
+          ? tr('viewer.section.downloadThenPreview', { size: phase.download })
+          : phase.downloadNeeded
+            ? tr('statusBar.downloadThenPreviewUnknown')
+            : eta
+              ? tr('viewer.section.previewEta', { eta })
+              : tr('statusBar.preview'),
+      };
+    }
+    case 'running':
+      return { action: 'stop' as const, label: tr('common.stop') };
+    case 'done': {
+      if (!phase.stale) return { action: 'close' as const, label: tr('viewer.section.closeAria') };
+      if (phase.download) {
+        return {
+          action: 'start' as const,
+          label: tr('viewer.section.downloadThenPreview', { size: phase.download }),
+        };
+      }
+      if (phase.downloadNeeded) {
+        return {
+          action: 'start' as const,
+          label: tr('statusBar.downloadThenPreviewUnknown'),
+        };
+      }
+      const eta = formatEta(phase.seconds ?? 0);
+      return {
+        action: 'start' as const,
+        label: eta
+          ? tr('viewer.section.previewAgainEta', { eta })
+          : tr('viewer.section.previewAgain'),
+      };
+    }
+    case 'failed':
+      if (phase.download) {
+        return {
+          action: 'start' as const,
+          label: tr('viewer.section.downloadThenPreview', { size: phase.download }),
+        };
+      }
+      if (phase.downloadNeeded) {
+        return {
+          action: 'start' as const,
+          label: tr('statusBar.downloadThenPreviewUnknown'),
+        };
+      }
+      return { action: 'start' as const, label: tr('common.tryAgain') };
+    case 'empty':
+      return { action: null, label: tr('statusBar.preview') };
+  }
+}
+
+export interface FootPreviewButtonState {
+  label: string;
+  active: boolean;
+  ariaPressed: boolean | undefined;
+  disabled: boolean;
+  title: string;
+  action: 'toggle' | 'download' | 'menu' | 'startSection' | 'stopSection' | 'closeSection' | null;
+  isMenu: boolean;
+}
+
+export function footPreviewButtonFor(
+  view: Pick<
+    StatusBarView,
+    | 'sectionOn'
+    | 'sectionState'
+    | 'preparing'
+    | 'anyPreviewOn'
+    | 'patchOn'
+    | 'bothPreviewsOffered'
+    | 'squareOffered'
+    | 'patchNeedsDownload'
+    | 'patchDownloadSize'
+    | 'offline'
+    | 'footPreviewDisabled'
+    | 'footPreviewTitle'
+  >,
+  tr: Translator = translate,
+): FootPreviewButtonState {
+  if (view.sectionOn) {
+    const sec = sectionActionFor(view.sectionState, tr);
+    const offlineBlocked = Boolean(
+      view.offline && sec.action === 'start' && sectionNeedsDownload(view.sectionState),
+    );
+    return {
+      label: sec.label,
+      active: sec.action === 'start' || sec.action === 'stop',
+      ariaPressed: undefined,
+      disabled:
+        sec.action === null || (sec.action === 'start' && (view.preparing || offlineBlocked)),
+      title: offlineBlocked ? tr('viewer.patch.offline') : view.footPreviewTitle,
+      action:
+        sec.action === 'start'
+          ? 'startSection'
+          : sec.action === 'stop'
+            ? 'stopSection'
+            : sec.action === 'close'
+              ? 'closeSection'
+              : null,
+      isMenu: false,
+    };
+  }
+  const downloadLabel = () =>
+    view.patchDownloadSize
+      ? tr('statusBar.downloadThenPreview', { size: view.patchDownloadSize })
+      : tr('statusBar.downloadThenPreviewUnknown');
+  if (view.anyPreviewOn) {
+    if (view.patchOn && view.patchNeedsDownload) {
+      return {
+        label: downloadLabel(),
+        active: false,
+        ariaPressed: undefined,
+        disabled: view.footPreviewDisabled || Boolean(view.offline),
+        title: view.offline ? tr('viewer.patch.offline') : view.footPreviewTitle,
+        action: 'download',
+        isMenu: false,
+      };
+    }
+    return {
+      label: tr('statusBar.previewOn'),
+      active: true,
+      ariaPressed: true,
+      disabled: view.footPreviewDisabled,
+      title: view.footPreviewTitle,
+      action: 'toggle',
+      isMenu: false,
+    };
+  }
+  if (view.bothPreviewsOffered) {
+    return {
+      label: tr('statusBar.preview'),
+      active: false,
+      ariaPressed: undefined,
+      disabled: view.footPreviewDisabled,
+      title: view.footPreviewTitle,
+      action: 'menu',
+      isMenu: true,
+    };
+  }
+  if (view.squareOffered && view.patchNeedsDownload) {
+    return {
+      label: downloadLabel(),
+      active: false,
+      ariaPressed: undefined,
+      disabled: view.footPreviewDisabled || Boolean(view.offline),
+      title:
+        view.offline && !view.footPreviewDisabled
+          ? tr('viewer.patch.offline')
+          : view.footPreviewTitle,
+      action: 'download',
+      isMenu: false,
+    };
+  }
+  return {
+    label: tr('statusBar.preview'),
+    active: false,
+    ariaPressed: false,
+    disabled: view.footPreviewDisabled,
+    title: view.footPreviewTitle,
+    action: 'toggle',
+    isMenu: false,
+  };
+}
+
+export function squareMenuItemFor(
+  view: Pick<
+    StatusBarView,
+    | 'squareDisabled'
+    | 'squareDisabledReason'
+    | 'patchNeedsDownload'
+    | 'patchDownloadSize'
+    | 'offline'
+  >,
+  tr: Translator = translate,
+): { label: string; disabled: boolean; title: string | undefined } {
+  if (view.patchNeedsDownload) {
+    const label = view.patchDownloadSize
+      ? tr('statusBar.previewSquareDownload', { size: view.patchDownloadSize })
+      : tr('statusBar.previewSquareDownloadUnknown');
+    const disabled = view.squareDisabled || Boolean(view.offline);
+    const title = view.squareDisabled
+      ? view.squareDisabledReason || undefined
+      : view.offline
+        ? tr('viewer.patch.offline')
+        : undefined;
+    return { label, disabled, title };
+  }
+  return {
+    label: tr('statusBar.previewSquare'),
+    disabled: view.squareDisabled,
+    title: view.squareDisabledReason || undefined,
+  };
 }

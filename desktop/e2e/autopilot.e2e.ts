@@ -386,10 +386,10 @@ test('Preview opens the square with side B shown, and at 1024 switches to Viewer
 
   await expect(page.locator('.patch-bar')).toHaveCount(0);
   await expect(squareControls(page)).toBeVisible();
-  // The square shows the suggestion; On/Off compares it with the original, with no A/B.
+  // The square shows the suggestion; Original | Result compares it with the original, with no A/B.
   await expect(squareControls(page).getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
   await expect(
-    squareControls(page).getByRole('switch', { name: 'Toggle enhanced preview' }),
+    squareControls(page).getByRole('radiogroup', { name: 'Toggle enhanced preview' }),
   ).toBeVisible();
   await expect(squareControls(page).getByRole('button', { name: 'Use B' })).toHaveCount(0);
   await expect(squareControls(page).getByRole('button', { name: 'Keep A' })).toHaveCount(0);
@@ -428,7 +428,7 @@ test('the square can be moved while plans are compared, and both sides follow it
   await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
   const move = controls.getByRole('button', { name: 'Drag handle to move preview square' });
   await expect(move).toBeVisible();
-  await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toBeVisible();
+  await expect(controls.getByRole('radiogroup', { name: 'Toggle enhanced preview' })).toBeVisible();
   await expect(controls.getByRole('button', { name: 'Close preview' })).toBeVisible();
   await expect(controls.getByRole('button', { name: 'Use B' })).toHaveCount(0);
   await expect(controls.getByRole('button', { name: 'Keep A' })).toHaveCount(0);
@@ -482,8 +482,9 @@ test('plan comparison uses the same square pill with no A/B and shows the progre
   await expect(
     controls.getByRole('button', { name: 'Drag handle to move preview square' }),
   ).toBeVisible();
-  const toggle = controls.getByRole('switch', { name: 'Toggle enhanced preview' });
-  await expect(toggle).toBeVisible();
+  const toggleGroup = controls.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+  const resultRadio = toggleGroup.getByRole('radio', { name: 'Result' });
+  await expect(toggleGroup).toBeVisible();
   await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
   await expect(controls.getByRole('button', { name: /^[AB] / })).toHaveCount(0);
   await expect(controls.getByRole('button', { name: 'Close preview' })).toBeVisible();
@@ -502,8 +503,8 @@ test('plan comparison uses the same square pill with no A/B and shows the progre
 
   // Wait for B to settle and capture plan-comparison screenshot.
   await expect(loading).toHaveCount(0);
-  await expect(toggle).toBeEnabled();
-  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await expect(resultRadio).toBeEnabled();
+  await expect(resultRadio).toHaveAttribute('aria-checked', 'true');
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
   await page.mouse.move(0, 0);
   if (SHOTS)
@@ -542,9 +543,11 @@ test('a suggestion shows in the square, Space and On/Off compare it with the ori
   await card(page).getByRole('button', { name: 'Preview' }).click();
   const controls = squareControls(page);
   await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
-  const toggle = controls.getByRole('switch', { name: 'Toggle enhanced preview' });
-  await expect(toggle).toBeEnabled();
-  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  const toggleGroup = controls.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+  const origRadio = toggleGroup.getByRole('radio', { name: 'Original' });
+  const resultRadio = toggleGroup.getByRole('radio', { name: 'Result' });
+  await expect(resultRadio).toBeEnabled();
+  await expect(resultRadio).toHaveAttribute('aria-checked', 'true');
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
   const srcB = await patchFrame(page).locator('img').getAttribute('src');
   // The suggestion's own picture (slot b), not the As-set one.
@@ -564,14 +567,14 @@ test('a suggestion shows in the square, Space and On/Off compare it with the ori
   await page.locator('.preview-pane .canvas-well').hover();
   await page.keyboard.press('x');
   await expect(patchFrame(page).locator('img')).toHaveAttribute('src', srcB!);
-  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await expect(resultRadio).toHaveAttribute('aria-checked', 'true');
 
   // Space shows the original, and Space again the suggestion.
   await page.keyboard.press('Space');
-  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await expect(origRadio).toHaveAttribute('aria-checked', 'true');
   await expect(patchFrame(page).locator('img')).toHaveCount(0);
   await page.keyboard.press('Space');
-  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await expect(resultRadio).toHaveAttribute('aria-checked', 'true');
   await expect(patchFrame(page).locator('img')).toHaveAttribute('src', srcB!);
 });
 
@@ -591,14 +594,15 @@ test('a suggestion whose model is missing offers download under the square, and 
   await expect(squareControls(page).getByRole('button', { name: 'Use B' })).toHaveCount(0);
   await expect(squareControls(page).getByRole('button', { name: 'Keep A' })).toHaveCount(0);
 
-  const dl = page
-    .getByRole('group', { name: 'Model download' })
-    .getByRole('button', { name: 'Download 464 MB' });
-  await expect(dl).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
+  await expect(page.locator('.patch-status-pill[role="status"]')).toContainText(
+    'is not downloaded.',
+  );
+  const dl = page.locator('.foot-preview-btn');
+  await expect(dl).toHaveText('Download 464 MB, then preview');
   await dl.click();
   await finishDownload(page, NAFNET);
 
-  await expect(dl).toHaveCount(0);
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
 });
 

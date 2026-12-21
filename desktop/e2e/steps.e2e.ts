@@ -370,10 +370,11 @@ test('Preview ends painting and opens the square on the paint with Remove object
   await expect(
     controls.getByRole('button', { name: 'Drag handle to move preview square' }),
   ).toBeFocused();
-  await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toHaveAttribute(
-    'aria-checked',
-    'true',
-  );
+  await expect(
+    controls
+      .getByRole('radiogroup', { name: 'Toggle enhanced preview' })
+      .getByRole('radio', { name: 'Result' }),
+  ).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
   const saved = (await hostCalls(page, 'set_step_strokes')).map(
     (call) => (call.args as { step: string }).step,

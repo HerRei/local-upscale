@@ -462,9 +462,7 @@ for (const appearance of ['light', 'dark'] as const) {
   }
 }
 
-test('black theme and 150% interface text scale apply from Settings > Appearance', async ({
-  page,
-}) => {
+test('black theme and 150% interface text scale apply from Settings', async ({ page }) => {
   await openApp(page, withOutputs);
   await emit(page, 'native-menu-action', 'app.settings');
   const dialog = page.getByRole('dialog', { name: 'Settings' });
@@ -478,6 +476,7 @@ test('black theme and 150% interface text scale apply from Settings > Appearance
   );
   expect(stageBg).toBe('#000000');
 
+  await dialog.getByRole('tab', { name: 'Accessibility' }).click();
   const scaleSelect = dialog.getByLabel('Interface text');
   await scaleSelect.selectOption('150');
   await expect(scaleSelect).toHaveValue('150');

@@ -130,6 +130,14 @@ export function trashMoveAllStatus(
   return '';
 }
 
+export function trashMoveOneDialogTitle(
+  name: string,
+  trash: string,
+  tr: Translator = translate,
+): string {
+  return tr('outputs.trash.confirmTitleNamed', { name, trash });
+}
+
 export function trashMoveAllDialogTitle(
   count: number,
   trash: string,

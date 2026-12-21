@@ -382,3 +382,23 @@ def test_a_run_without_running_out_neither_parks_nor_moves(tmp_path, monkeypatch
         synthesizer.synthesize(frame, frame, [0.5])
     assert fake.devices == ["mps"] * 3
     assert calls == [] and emptied == [] and notes == [] and statuses == []
+
+
+def test_load_state_passes_string_path_when_mmapping(tmp_path, monkeypatch):
+    from localsr.video_models.rife import engine as rife_engine
+
+    ckpt = save_checkpoint(tmp_path / "flownet.pkl")
+    seen_types: list[type] = []
+    real_load = torch.load
+
+    def strict_mmap_load(f, *args, **kwargs):
+        seen_types.append(type(f))
+        if kwargs.get("mmap") and not isinstance(f, str):
+            raise ValueError("f must be a string filename in order to use mmap argument")
+        return real_load(f, *args, **kwargs)
+
+    monkeypatch.setenv("LOCALSR_MMAP_WEIGHTS", "1")
+    monkeypatch.setattr(torch, "load", strict_mmap_load)
+    state = rife_engine._load_state(ckpt)
+    assert seen_types == [str]
+    assert state

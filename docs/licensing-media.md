@@ -114,19 +114,50 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
 
 ## Release gates
 
-Release builds fail closed when:
+Release builds run the following checks:
 
-1. the Python environment being frozen has a codec outside the policy
-   (`scripts/verify_codec_allowlist.py --python-env`), for example PyPI's PyAV
-   wheels with x264/x265;
-2. the frozen worker or an AppImage AppDir contains forbidden files or a GPL/
-   nonfree FFmpeg build (`verify_codec_allowlist.py --tree`);
-3. a CUDA package contains an NVIDIA library without a verified redistribution
-   basis (`scripts/verify_nvidia_redistributables.py`, policy in
-   `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026 and
-   re-checked on 18 December 2026 against NVIDIA's current CUDA Toolkit EULA,
-   cuDNN supplement and NVSHMEM's Apache-2.0 release). Multi-GPU cuSOLVER and
-   NVRTC's alternate build are not listed as distributable and are left out.
+1. an allowlist check that fails closed when the Python environment being frozen
+   has a codec outside the policy (`scripts/verify_codec_allowlist.py --python-env`),
+   for example PyPI's PyAV wheels with x264/x265;
+2. a tree scan that fails when the frozen worker or an AppImage AppDir contains
+   known forbidden codec files or a GPL/nonfree FFmpeg build
+   (`verify_codec_allowlist.py --tree`);
+3. an NVIDIA library check (`scripts/verify_nvidia_redistributables.py --output`,
+   policy in `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026
+   and re-checked on 18 December 2026 against NVIDIA's CUDA Toolkit EULA, cuDNN
+   supplement, and NVSHMEM's Apache-2.0 release) that fails when a package contains
+   a forbidden NVIDIA tool/library, an unlisted native file under `nvidia/`, a file
+   matching `nvidia_name_pattern` (including `nvfatbin`, `cudla`, `nvptxcompiler`,
+   `libdevice`, `cuobjclient`, `cusolverMg`, and `*.alt.dll`), or a Windows PE
+   binary whose `VERSIONINFO` `CompanyName` identifies NVIDIA outside the allowlist.
+   Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
+   not listed as distributable and are left out;
+4. a per-platform fail-closed allowlist for every shipped native binary
+   (`scripts/verify_shipped_binaries.py --output`, manifest in
+   `packaging/third-party/binaries.json`), wired into
+   `.github/workflows/windows-installers.yml`,
+   `.github/workflows/linux-appimages.yml`, `scripts/release_macos_beta.sh`, and
+   non-private-preview macOS builds in `scripts/build_tauri_preview.py`. The
+   gate finds native files by ELF/PE/Mach-O magic bytes and native extensions
+   (`.dll`, `.so*`, `.dylib`, `.pyd`, `.exe`, `.node`, `.a`, `.lib`, `.bc`,
+   `.ptx`, `.cubin`, `.fatbin`, `.metallib`), requires every native file to
+   match exactly one entry for its platform, checks Windows PE `CompanyName` and
+   dist/path/filename provenance for tracked vendors (NVIDIA, Intel, Microsoft,
+   Qualcomm, AMD, Arm) so a broad glob cannot hide a vendor runtime, verifies
+   declared notice paths/headings (`--check-notices`), and can diff new native
+   files against the previous release's list (`--previous-files`). On Linux,
+   AppImage host libraries under `usr/lib/` only pass when `--verify-dpkg`
+   confirms ownership by an allowed Ubuntu package. Entries marked `UNKNOWN`
+   fail in every mode; non-redistributable Windows OS system DLLs (such as
+   `WINTRUST.dll`, `CRYPT32.dll`, `ucrtbase.dll`, `api-ms-win-*`, and
+   `ext-ms-win-*`) are excluded in `packaging/tauri_worker.spec` and fail the
+   gate in every mode; entries marked `PENDING-OWNER`
+   fail in release builds and warn in `--preview` non-release CI runs. Both gates write their JSON
+   reports directly via `--output` rather than through shell pipes so a non-zero
+   exit status cannot be hidden. This gate checks the shipped file inventory,
+   vendor provenance, and declared notice presence; it does not inspect
+   statically linked symbols inside binaries and does not replace legal review
+   of vendor licence terms.
 
 `packaging/ffmpeg/install_media_runtime.py` builds and installs the compliant
 PyAV and OpenCV wheels in one step; the Linux and macOS release jobs run it
@@ -138,9 +169,6 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
 
 ## Withheld packages
 
-- **Intel XPU (Linux)** — Intel's oneAPI runtime license asks the distributor to
-  indemnify Intel. XPU support stays in the source; `ci/tauri-targets.json` lists
-  it under `withheld_targets`.
 - **Windows ARM64 (Qualcomm QNN, Labs)** — Qualcomm's QTI AI Stack License (in
   `onnxruntime-qnn`) can be terminated at will, asks the distributor to indemnify
   Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU wheel
@@ -150,16 +178,31 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
   `withheld_targets`.
 
 Published packages: macOS (Apple Silicon); Windows CPU, DirectML and NVIDIA CUDA
-installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages. The CUDA and DirectML
-packages are labelled untested wherever they are offered (see
-[Platforms](platforms.md#what-is-untested-or-withheld)).
+installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages (Tier A), plus Linux
+Intel XPU AppImage for Intel Arc and Core Ultra GPUs (Tier B, Labs). The CUDA,
+DirectML and Intel XPU packages are labelled untested wherever they are offered
+(see [Platforms](platforms.md#engines-in-detail-and-what-is-withheld)).
+
+- **Intel XPU (Linux, Labs, Tier B)** — the Linux edition for Intel Arc and Core
+  Ultra GPUs (Labs) bundles only the explicit runtime allowlist of Intel oneAPI
+  libraries required by `libtorch_xpu.so` and `libtorch_cpu.so`
+  (`scripts/collect_xpu_runtime.py`: SYCL/Unified Runtime, compiler math runtime,
+  oneMKL/oneMKL-SYCL, `libccl.so.2`, PTI, UMF and `libhwloc.so.15`), dropping
+  compiler tools (`icx-lto.so`), sanitizers, Intel OpenMP, Intel MPI and the
+  ~600 MB CPU OpenCL runtime (`intel-opencl-rt`; Ubuntu's BSD-2-Clause `ocl-icd`
+  `libOpenCL.so.1` serves the OpenCL UR adapter). The Intel GPU driver and Level
+  Zero loader (`libze_loader.so.1`) come from the user's system and are not
+  distributed. Every bundled Intel file's SHA-256 is verified byte-identical to
+  its wheel `RECORD` hash (`scripts/verify_shipped_binaries.py` and
+  `src/localsr/core/xpu_runtime.py`).
 
 - **NVIDIA CUDA** — every build runs `scripts/verify_nvidia_redistributables.py`
-  against `packaging/nvidia/redistributables.json`: only libraries that NVIDIA's
-  CUDA Toolkit EULA (Attachment A) or cuDNN supplement identify as distributable may
-  be present (the current Attachment A also lists cuFile and nvJPEG, and NVSHMEM is
-  Apache-2.0), multi-GPU cuSOLVER and NVRTC's alternate build are removed, and no
-  driver library is bundled.
+  against `packaging/nvidia/redistributables.json`, rejecting explicit `forbidden`
+  entries and any file matching `nvidia_name_pattern` that is not in the `allowed`
+  list (libraries that NVIDIA's CUDA Toolkit EULA Attachment A or cuDNN supplement
+  identify as distributable, including cuFile and nvJPEG, plus Apache-2.0 NVSHMEM).
+  Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
+  removed, and no driver library is bundled.
 - **AMD ROCm** — PyTorch's ROCm wheel carries libnuma (LGPL-2.1) and libelf
   (elfutils, LGPL-3.0-or-later or GPL-2.0-or-later) built on AlmaLinux, some of them
   twice under different file names. The build finds every copy by the soname inside
@@ -193,7 +236,8 @@ and comes with no warranty.
 No lawyer was consulted. This is the maintainer's assessment for a free,
 non-commercial project, recorded on 17 September 2026; it is not legal advice.
 Where a question stays open, the affected packages are withheld rather than
-shipped on a guess. Updated on 18 September 2026 for the GPU packages.
+shipped on a guess. Updated on 18 September 2026 for the GPU packages, on 20 December 2026 for
+Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
 
 1. **Reading MP4/Matroska without decoding H.264/HEVC/AAC.** Codec patents claim
    encoding and decoding methods, not parsing the container around the streams.
@@ -206,7 +250,8 @@ shipped on a guess. Updated on 18 September 2026 for the GPU packages.
    Fedora, whose legal review is conservative, has shipped both since. Settled.
 4. **Proprietary GPU runtimes next to AGPL LocalSR and LGPL FFmpeg.** Since 0.7.0
    LocalSR's own code is under the GNU AGPL v3. The NVIDIA CUDA and cuDNN
-   libraries, Intel's MKL (which PyTorch links into its x86 CPU builds), DirectML
+   libraries, Intel's OpenMP runtime and MKL (which PyTorch bundles or links
+   into its x86 CPU builds), DirectML
    and parts of ROCm are not System Libraries in the AGPL's sense when a package
    carries them, so the AGPL alone would not allow conveying them with LocalSR.
    The section 7 additional permission in `LICENSE-EXCEPTIONS` allows it for the
@@ -230,3 +275,78 @@ shipped on a guess. Updated on 18 September 2026 for the GPU packages.
    for use through their public APIs, which every video application on those
    systems relies on. The same holds for HEIC/HEIF photos decoded and written by
    macOS ImageIO, and for ProRes written by AVFoundation. Settled.
+7. **Intel OpenMP runtime on Windows (`libiomp5md.dll`, `libiompstubs5md.dll`).**
+   Recorded on 20 December 2026 by Hermes Reisner (project owner) for 0.8.0
+   licence-review finding L-1. PyTorch's Windows wheels (CPU, DirectML and CUDA
+   editions) bundle `_internal/torch/lib/libiomp5md.dll` and
+   `_internal/torch/lib/libiompstubs5md.dll` under the
+   [Intel End User License Agreement for Developer Tools](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html)
+   (Version August 2024; PyPI package [`intel-openmp`](https://pypi.org/project/intel-openmp/)).
+   Section 2.1.D permits redistributing Intel's Redistributables subject to:
+   - §2.1.D(1)–(2): *"Any distribution of the Redistributables must only be as
+     part of Your Product"* and *"Any Redistributables provided to You by Intel
+     in Executable Code can only be distributed (i) in Executable Code, and (ii)
+     subject to a license agreement that prohibits reverse engineering,
+     decompiling or disassembly of those Redistributables"*;
+   - §2.1.D(4)(i)–(v): sole responsibility for product support and updates, no
+     claim of Intel certification or performance guarantee, no use of Intel's
+     names or trademarks to market the product, compliance with Section 3
+     restrictions, and agreeing that you *"will indemnify, hold harmless, and
+     defend Intel and its suppliers from and against any claims or lawsuits,
+     costs, damages, and expenses, including attorney fees, that arise or result
+     from (a) Your modifications or Derivative Works of the Materials or (b)
+     Your distribution of Your Product"*.
+
+   Decision: Hermes Reisner accepts Intel's §2.1.D redistribution terms on
+   record so LocalSR keeps shipping PyTorch's Windows editions with these two
+   DLLs in 0.8.0, covered for AGPL combination by `LICENSE-EXCEPTIONS` section 7
+   and with the required end-user terms passed on in `THIRD_PARTY_NOTICES.md`.
+   Replacing Intel OpenMP with an open-source OpenMP runtime is to be checked
+   for 0.8.1. Settled for 0.8.0.
+8. **Intel GPU (XPU) oneAPI runtime on Linux (`linux-x86_64-xpu`, Labs, Tier B).**
+   Recorded on 21 December 2026 by Hermes Reisner (project owner). Extends the
+   20 December 2026 Intel acceptance to the Linux Intel XPU runtime for the
+   Tier B (Labs) AppImage edition for Intel Arc and Core Ultra GPUs:
+   - **Intel End User License Agreement for Developer Tools** (Version August
+     2024; SHA-256 `febfb69a5b058f55892dc7f341108a9ca29d50e9fe85723a57eebbb826436958`,
+     byte-identical across `intel-sycl-rt`, `intel-cmplr-lib-ur`,
+     `intel-cmplr-lib-rt`, `dpcpp-cpp-rt`, and `intel-openmp`;
+     [official text](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html)),
+     covering `libsycl.so.9`, `libur_loader.so.0`,
+     `libur_adapter_level_zero.so.0`, `libur_adapter_level_zero_v2.so.0`,
+     `libur_adapter_opencl.so.0`, `libimf.so`, `libintlc.so.5`, `libirng.so`
+     and `libsvml.so`. Acceptance covers §2.1.D(1)–(2) (executable-only
+     redistribution inside LocalSR with reverse-engineering restriction),
+     §2.1.D(4)(i)–(v) (including the distributor indemnity, descriptive wording
+     only without Intel logos or certification claims), §3.1(iv) (no
+     modification), and §7.3 (binding limitation of liability pass-through in
+     `THIRD_PARTY_NOTICES.md`).
+   - **Intel Simplified Software License** (Version October 2022; SHA-256
+     `7721633d0ddff43f...`, reproduced verbatim in `THIRD_PARTY_NOTICES.md`),
+     covering the runtime oneMKL and oneMKL-SYCL libraries (`mkl`,
+     `onemkl-sycl-blas`, `onemkl-sycl-dft`, `onemkl-sycl-lapack`) and
+     `libccl.so.2` (`oneccl`), with no distributor indemnity and redistribution
+     without modification.
+   - Permissive supporting libraries from the wheel dependency graph:
+     `libumf.so.1` (`umf`, Apache-2.0 with LLVM exceptions), `libpti_view.so.1`
+     (`intel-pti`, MIT), `pyzes` (MIT), and `libhwloc.so.15` (bundled via
+     `tcmlib`, BSD-3-Clause).
+
+   Packaging and compliance conditions enforced on every build:
+   - `scripts/collect_xpu_runtime.py` collects only the explicit ELF `DT_NEEDED`
+     and `dlopen`-verified runtime allowlist (dropping `icx-lto.so`,
+     `libarcher.so`, `*san*`, `libsycl-jit.so*`, `libsycl-preview.so*`,
+     `intel-openmp`, `impi-rt`, `tbb`, `libccl.so.1`, `onemkl-sycl-rng`,
+     `onemkl-sycl-sparse`, duplicate SONAME copies, and the ~600 MB CPU OpenCL
+     runtime `intel-opencl-rt`).
+   - `scripts/verify_shipped_binaries.py` and `src/localsr/core/xpu_runtime.py`
+     verify that every bundled Intel file's SHA-256 equals its wheel `RECORD`
+     hash (no modification by PyInstaller, `strip`, or `linuxdeploy`/`patchelf`),
+     and that all bundled Intel files match reviewed `review_on_new: true`
+     entries in `packaging/third-party/binaries.json`.
+   - Covered for AGPL combination by `LICENSE-EXCEPTIONS` section 7; required
+     end-user terms (including §2.1.D(2), §6.1, §7.1–§7.3 and §11) and full ISSL
+     text are carried in `THIRD_PARTY_NOTICES.md` and `licenses/intel/`.
+   - The Intel GPU driver and Level Zero loader (`libze_loader.so.1`) come from
+     the user's Linux system and are not distributed by LocalSR. Settled for
+     Tier B (Labs).

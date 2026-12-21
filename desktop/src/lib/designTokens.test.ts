@@ -345,7 +345,7 @@ describe('design tokens: base fixes', () => {
       'styles.css: .processing-settings:disabled select: 1',
       'styles.css: .composer-tool:disabled: 0.55',
       'styles.css: .switch:disabled: 0.45',
-      'styles.css: .patch-toggle-btn:disabled: 0.52',
+      'styles.css: .patch-view-btn:disabled: 0.52',
       'styles.css: .patch-back-btn:disabled: 0.52',
       'ModelPicker.svelte: .picker-option:disabled: 0.6',
       'ModelPicker.svelte: .picker-option.chosen:disabled: 1',

@@ -303,13 +303,31 @@
             : 0),
       }
     : null;
-  $: totalTime = totalEstimate
-    ? (timeText(totalEstimate, { form: 'line' }, $t).bareText ??
-      timeText(totalEstimate, { form: 'line' }, $t).text)
-    : '';
-  // Benchmark v4: the score needs no download, and the unscored phase tests each kind of model
-  // so every catalog model gets a time, downloaded or not.
+  // Benchmark v4: the score needs no download, and the unscored phase that every run adds tests
+  // each kind of model so every catalog model gets a time, downloaded or not.
   $: v4 = snapshot.engine?.features.includes('benchmark_v4') === true;
+  $: timesModels = v4 || modelSpeeds;
+  // v4: the whole last run as this computer measured it (a run from before every run timed model
+  // types gets the estimate for them added), else the plan's estimate; one figure, no range.
+  $: lastV4Run =
+    snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v4' &&
+    snapshot.latest_benchmark.total_elapsed_seconds > 0
+      ? snapshot.latest_benchmark
+      : null;
+  $: v4Seconds = plan
+    ? lastV4Run
+      ? lastV4Run.total_elapsed_seconds +
+        (lastV4Run.sweep_revision ? 0 : plan.model_speeds.estimate.seconds)
+      : plan.score.seconds + plan.model_speeds.estimate.seconds
+    : 0;
+  $: totalTime = v4
+    ? $t('benchmark.speeds.axisMinutes', {
+        minutes: fmtInt(Math.max(1, Math.round(v4Seconds / 60))),
+      })
+    : totalEstimate
+      ? (timeText(totalEstimate, { form: 'line' }, $t).bareText ??
+        timeText(totalEstimate, { form: 'line' }, $t).text)
+      : '';
   $: sourceCounts = sortedRows.reduce(
     (counts, row) => {
       // As the Source column reads: measured, or an estimate from this computer's tests
@@ -967,7 +985,14 @@
         {$t('statusBar.action.cancelDownload', { count: 1 })}
       </button>
     {/if}
-    {#if plan}
+    {#if plan && v4}
+      <p class="setting-desc benchmark-hw-note">
+        {$t('benchmark.plan.takesAbout', { time: totalTime })}<HelpTip
+          label={$t('benchmark.share.field.modelSpeeds')}
+          text={$t('benchmark.plan.estimateAllTip')}
+        />
+      </p>
+    {:else if plan}
       <p class="setting-desc benchmark-hw-note">
         {$t('benchmark.plan.takesAbout', { time: totalTime })}
       </p>
@@ -977,31 +1002,27 @@
             type="checkbox"
             bind:checked={modelSpeeds}
             aria-describedby="model-speeds-time"
-            disabled={running || (!v4 && (plan.model_speeds.models === 0 || noOtherModels))}
-            title={!v4 && (plan.model_speeds.models === 0 || noOtherModels)
+            disabled={running || plan.model_speeds.models === 0 || noOtherModels}
+            title={plan.model_speeds.models === 0 || noOtherModels
               ? $t('benchmark.plan.noOtherModels')
               : undefined}
             on:change={saveTicks}
           />
-          {v4 ? $t('benchmark.plan.estimateAll') : $t('benchmark.plan.timeEachModel')}
+          {$t('benchmark.plan.timeEachModel')}
         </label>
         <span id="model-speeds-time">
-          {v4
-            ? $t('benchmark.plan.estimateAllMore', {
-                time: formatRoughDuration(plan.model_speeds.estimate.seconds).replace(/^≈ /, ''),
-              })
-            : $t('benchmark.plan.modelSpeedsEstimate', {
-                count: plan.model_speeds.models,
-                formatted: fmtInt(plan.model_speeds.models),
-                time: formatRoughDuration(plan.model_speeds.estimate.seconds).replace(/^≈ /, ''),
-              })}
+          {$t('benchmark.plan.modelSpeedsEstimate', {
+            count: plan.model_speeds.models,
+            formatted: fmtInt(plan.model_speeds.models),
+            time: formatRoughDuration(plan.model_speeds.estimate.seconds).replace(/^≈ /, ''),
+          })}
         </span>
         <HelpTip
-          label={v4 ? $t('benchmark.plan.estimateAll') : $t('benchmark.plan.timeEachModel')}
-          text={v4 ? $t('benchmark.plan.estimateAllTip') : $t('benchmark.plan.timeEachModelTip')}
+          label={$t('benchmark.plan.timeEachModel')}
+          text={$t('benchmark.plan.timeEachModelTip')}
         />
       </div>
-      {#if !v4 && modelSpeeds && plan.kandinsky?.installed}<div class="benchmark-tick">
+      {#if modelSpeeds && plan.kandinsky?.installed}<div class="benchmark-tick">
           <label>
             <input
               type="checkbox"
@@ -1329,7 +1350,7 @@
                             failedRows.has(rowKey(row))
                           ? '—'
                           : running &&
-                              modelSpeeds &&
+                              timesModels &&
                               row.state !== 'measured' &&
                               !finishedRows.has(rowKey(row)) &&
                               !failedRows.has(rowKey(row))

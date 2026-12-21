@@ -2,6 +2,9 @@
 
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { expect, it, vi } from 'vitest';
+import { translate } from './i18n';
+import { sectionActionFor } from './statusBar';
+import type { SectionPhase } from './videoSection';
 import App from '../App.svelte';
 import appSource from '../App.svelte?raw';
 import * as api from './api';
@@ -75,4 +78,195 @@ it('consumes Escape while the preview menu is open and returns focus to its butt
   expect(escape.defaultPrevented).toBe(true);
   expect(screen.queryByRole('menu', { name: 'Preview options' })).toBeNull();
   expect(document.activeElement).toBe(trigger);
+});
+
+it.each<{ phase: SectionPhase; label: string; action: 'start' | 'stop' | 'close' | null }>([
+  { phase: { kind: 'ready', seconds: 110 }, label: 'Preview · about 1:50', action: 'start' },
+  { phase: { kind: 'ready', seconds: null }, label: 'Preview', action: 'start' },
+  {
+    phase: { kind: 'ready', seconds: 110, download: '1.3 GB' },
+    label: 'Download 1.3 GB, then preview',
+    action: 'start',
+  },
+  {
+    phase: { kind: 'running', frame: 10, frames: 120, seconds: 10 },
+    label: 'Stop',
+    action: 'stop',
+  },
+  {
+    phase: { kind: 'done', stale: true, seconds: 110 },
+    label: 'Preview again · about 1:50',
+    action: 'start',
+  },
+  {
+    phase: { kind: 'done', stale: true, seconds: null },
+    label: 'Preview again',
+    action: 'start',
+  },
+  {
+    phase: { kind: 'done', stale: false, seconds: 110 },
+    label: 'Close preview',
+    action: 'close',
+  },
+  { phase: { kind: 'failed', error: 'Out of memory' }, label: 'Try again', action: 'start' },
+  { phase: { kind: 'empty', reason: 'Nothing to run' }, label: 'Preview', action: null },
+])('offers $label for a section in phase $phase.kind', ({ phase, label, action }) => {
+  expect(sectionActionFor(phase, translate)).toEqual({ label, action });
+});
+
+it('drives the foot preview button state machine and square menu item across all states', async () => {
+  const mod = (await import('./statusBar')) as Record<string, unknown>;
+  expect(typeof mod.footPreviewButtonFor).toBe('function');
+  expect(typeof mod.squareMenuItemFor).toBe('function');
+
+  const footPreviewButtonFor = mod.footPreviewButtonFor as (
+    view: Record<string, unknown>,
+    tr: typeof translate,
+  ) => {
+    label: string;
+    active: boolean;
+    ariaPressed: boolean | undefined;
+    disabled: boolean;
+    title: string;
+    action: string | null;
+    isMenu: boolean;
+  };
+  const squareMenuItemFor = mod.squareMenuItemFor as (
+    view: Record<string, unknown>,
+    tr: typeof translate,
+  ) => {
+    label: string;
+    disabled: boolean;
+    title: string | undefined;
+  };
+
+  const base = {
+    sectionOn: false,
+    sectionState: { kind: 'ready' as const, seconds: null },
+    preparing: false,
+    anyPreviewOn: false,
+    patchOn: false,
+    bothPreviewsOffered: false,
+    squareOffered: true,
+    patchNeedsDownload: false,
+    patchDownloadSize: '',
+    offline: false,
+    footPreviewDisabled: false,
+    footPreviewTitle: 'Drag or place one square on this photo to preview the final output (P)',
+  };
+
+  // Closed, installed
+  expect(footPreviewButtonFor(base, translate)).toMatchObject({
+    label: 'Preview',
+    active: false,
+    ariaPressed: false,
+    disabled: false,
+    action: 'toggle',
+  });
+
+  // Closed, download needed
+  expect(
+    footPreviewButtonFor(
+      { ...base, patchNeedsDownload: true, patchDownloadSize: '120 MB' },
+      translate,
+    ),
+  ).toMatchObject({
+    label: 'Download 120 MB, then preview',
+    active: false,
+    ariaPressed: undefined,
+    disabled: false,
+    action: 'download',
+  });
+
+  // Closed, download needed, unknown size
+  expect(
+    footPreviewButtonFor({ ...base, patchNeedsDownload: true, patchDownloadSize: '' }, translate),
+  ).toMatchObject({
+    label: 'Download, then preview',
+    active: false,
+    ariaPressed: undefined,
+    action: 'download',
+  });
+
+  // Square open and healthy
+  expect(
+    footPreviewButtonFor({ ...base, anyPreviewOn: true, patchOn: true }, translate),
+  ).toMatchObject({
+    label: 'Preview on',
+    active: true,
+    ariaPressed: true,
+    action: 'toggle',
+  });
+
+  // Square open but blocked on a missing model -> unpressed, no aria-pressed
+  expect(
+    footPreviewButtonFor(
+      {
+        ...base,
+        anyPreviewOn: true,
+        patchOn: true,
+        patchNeedsDownload: true,
+        patchDownloadSize: '45 MB',
+      },
+      translate,
+    ),
+  ).toMatchObject({
+    label: 'Download 45 MB, then preview',
+    active: false,
+    ariaPressed: undefined,
+    disabled: false,
+    action: 'download',
+  });
+
+  // Both previews offered: foot stays menu, square menu item carries download size
+  expect(
+    footPreviewButtonFor(
+      {
+        ...base,
+        bothPreviewsOffered: true,
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+      },
+      translate,
+    ),
+  ).toMatchObject({
+    label: 'Preview',
+    isMenu: true,
+    ariaPressed: undefined,
+    action: 'menu',
+  });
+  expect(
+    squareMenuItemFor(
+      {
+        squareDisabled: false,
+        squareDisabledReason: '',
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+        offline: false,
+      },
+      translate,
+    ),
+  ).toEqual({
+    label: 'Square on this frame · 120 MB download',
+    disabled: false,
+    title: undefined,
+  });
+
+  // Offline disables download-dependent square menu item with explanation
+  expect(
+    squareMenuItemFor(
+      {
+        squareDisabled: false,
+        squareDisabledReason: '',
+        patchNeedsDownload: true,
+        patchDownloadSize: '120 MB',
+        offline: true,
+      },
+      translate,
+    ),
+  ).toEqual({
+    label: 'Square on this frame · 120 MB download',
+    disabled: true,
+    title: 'Connect to the internet to download the required models.',
+  });
 });

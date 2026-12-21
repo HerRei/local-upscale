@@ -232,6 +232,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Updates are not published for this preview yet.': 'backend.detail.updatePreviewShort',
   'A compatible signed update is available.': 'backend.detail.updateAvailable',
   'No newer compatible release is available in this channel.': 'backend.detail.updateCurrent',
+  "A newer LocalSR is out, but the build for this edition isn't ready yet.":
+    'backend.detail.updateEditionNotReady',
   'Signature verified. Install when your queue has finished.': 'backend.detail.updateVerified',
   'Signature verified.': 'backend.detail.updateVerifiedShort',
   'Backing up data and preparing the verified update…': 'backend.detail.updateInstalling',

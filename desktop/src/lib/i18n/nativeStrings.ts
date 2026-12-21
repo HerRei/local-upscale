@@ -27,6 +27,7 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   'native.menu.cancelQueue',
   'native.menu.clearQueue',
   'native.menu.closeWindow',
+  'native.menu.compare',
   'native.menu.copy',
   'native.menu.cut',
   'native.menu.edit',

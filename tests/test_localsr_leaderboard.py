@@ -1899,3 +1899,540 @@ def test_service_memory_limit_covers_a_full_board_rebuild():
     text = (Path(lb.__file__).parent / "localsr-leaderboard.service").read_text()
     limit = re.search(r"^MemoryMax=(\d+)M$", text, re.M)
     assert limit and int(limit.group(1)) >= 512
+
+
+# ------------------------------------------------------------ security hardening (L1)
+
+
+def test_get_responses_are_cached_per_endpoint_and_os_and_invalidated_on_submit(
+    served, sample, monkeypatch
+):
+    import hashlib
+
+    _, base = served
+    board_calls, page_calls = [], []
+    real_board, real_page = lb.board_payload, lb.render_page
+
+    def counted_board(*args, **kwargs):
+        board_calls.append(1)
+        return real_board(*args, **kwargs)
+
+    def counted_page(*args, **kwargs):
+        page_calls.append(args[1] if len(args) > 1 else kwargs.get("os_name", "all"))
+        return real_page(*args, **kwargs)
+
+    monkeypatch.setattr(lb, "board_payload", counted_board)
+    monkeypatch.setattr(lb, "render_page", counted_page)
+
+    assert post(base, sample, headers={"X-Forwarded-For": "198.51.100.1"})[0] == 200
+    page_calls.clear()
+
+    # /v1/leaderboard builds once (populated by POST) and reuses encoded bytes + ETag across GETs.
+    s1, b1, h1 = call(base + "/v1/leaderboard")
+    s2, b2, h2 = call(base + "/v1/leaderboard")
+    s3, b3, h3 = call(base + "/v1/leaderboard?os=macOS&noise=1")
+    assert (s1, s2, s3) == (200, 200, 200)
+    assert b1 == b2 == b3
+    assert h1["ETag"] == h2["ETag"] == h3["ETag"]
+    assert len(board_calls) == 1
+    assert call(base + "/v1/leaderboard", headers={"If-None-Match": h1["ETag"]})[0] == 304
+    assert len(board_calls) == 1
+
+    # / caches per allowlisted os query, folds unknown values into "all", and serves ETag + 304.
+    ps1, pb1, ph1 = call(base + "/")
+    ps2, pb2, ph2 = call(base + "/?os=not-a-real-os")
+    assert (ps1, ps2) == (200, 200)
+    assert pb1 == pb2
+    assert ph1.get("ETag") == '"' + hashlib.sha256(pb1).hexdigest()[:16] + '"'
+    assert ph1["ETag"] == ph2.get("ETag")
+    assert page_calls == ["all"]
+    assert call(base + "/", headers={"If-None-Match": ph1["ETag"]})[0] == 304
+    assert page_calls == ["all"]
+
+    ms1, mb1, mh1 = call(base + "/?os=macOS")
+    ms2, mb2, mh2 = call(base + "/?os=macOS")
+    assert (ms1, ms2) == (200, 200) and mb1 == mb2 and mh1["ETag"] == mh2["ETag"]
+    assert mh1["ETag"] != ph1["ETag"]
+    assert page_calls == ["all", "macOS"]
+    assert call(base + "/?os=macOS", headers={"If-None-Match": mh1["ETag"]})[0] == 304
+    assert call(base + "/?os=macOS", headers={"If-None-Match": ph1["ETag"]})[0] == 200
+    assert page_calls == ["all", "macOS"]
+
+    # A duplicate submission leaves cached POST/GET responses intact without rebuilding.
+    board_calls.clear()
+    assert post(base, sample, headers={"X-Forwarded-For": "198.51.100.2"})[0] == 200
+    assert call(base + "/v1/leaderboard")[0] == 200 and board_calls == []
+    assert call(base + "/")[0] == 200 and page_calls == ["all", "macOS"]
+
+    # A new accepted submission invalidates both JSON and HTML caches.
+    board_calls.clear()
+    page_calls.clear()
+    assert (
+        post(base, make("Cache Invalidate CPU", 1.2), headers={"X-Forwarded-For": "198.51.100.3"})[
+            0
+        ]
+        == 200
+    )
+
+    s4, b4, h4 = call(base + "/v1/leaderboard", headers={"If-None-Match": h1["ETag"]})
+    assert s4 == 200 and b"Cache Invalidate CPU" in b4 and h4["ETag"] != h1["ETag"]
+    assert len(board_calls) == 1
+
+    ps4, pb4, ph4 = call(base + "/", headers={"If-None-Match": ph1["ETag"]})
+    assert ps4 == 200 and b"Cache Invalidate CPU" in pb4 and ph4["ETag"] != ph1["ETag"]
+    ms4, mb4, mh4 = call(base + "/?os=macOS", headers={"If-None-Match": mh1["ETag"]})
+    assert ms4 == 200 and b"Cache Invalidate CPU" in mb4 and mh4["ETag"] != mh1["ETag"]
+    assert page_calls == ["all", "macOS"]
+
+
+def test_proxy_config_enables_zstd_and_gzip_compression():
+    text = (LB_DIR / "Caddyfile.leaderboard.snippet").read_text()
+    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    assert re.search(r"^\s*encode\s+zstd\s+gzip\s*$", code, re.M)
+
+
+# ------------------------------------------------------------ security hardening (L2)
+
+
+def test_default_global_hourly_budget_is_60_and_flag_overrides_it(monkeypatch, tmp_path):
+    assert _cli_serve_args(monkeypatch).per_hour == 60
+    assert _cli_serve_args(monkeypatch, "--per-hour", "120").per_hour == 120
+    assert _cli_serve_args(monkeypatch).per_client == 5
+    assert lb.App(lb.Store(tmp_path / "defaults.sqlite3")).global_cap == 60
+    assert lb.Limits().per_hour_global == 60
+
+
+def test_ipv6_48_prefix_has_its_own_budget_across_64_subnets():
+    # Default /48 budget is 4x the /64 budget (20/h at default per_client=5, well below 60/h global).
+    lim = lb.Limits(per_client=2)
+    for subnet in range(4):
+        assert lim.allow(f"2001:db8:aaaa:{subnet:x}::1", float(subnet * 2))
+        assert lim.allow(f"2001:db8:aaaa:{subnet:x}::2", float(subnet * 2 + 1))
+        # A refused /64 hit must not spend the /48 budget.
+        assert not lim.allow(f"2001:db8:aaaa:{subnet:x}::3", float(subnet * 2 + 1))
+    # 5th distinct /64 in the same /48 hits the /48 budget.
+    assert not lim.allow("2001:db8:aaaa:4::1", 30.0)
+    # A different /48 is unaffected.
+    assert lim.allow("2001:db8:aaab:0::1", 31.0)
+    # After the window elapses, the /48 budget resets.
+    assert lim.allow("2001:db8:aaaa:4::1", 3700.0)
+
+
+def test_ipv6_48_table_is_bounded_and_returns_429_over_http(served):
+    lim = lb.Limits(per_client=2, window=100.0, max_clients=20)
+    for i in range(60):
+        lim.allow(f"2001:db8:{i:x}:1::1", float(i) / 10)
+    assert len(lim.hits48) <= 20
+    lim.allow("192.0.2.1", 500.0)
+    assert list(lim.hits48) == []
+
+    app, base = served
+    app.limits = lb.Limits(per_client=1, per_ipv6_48=2)
+    assert (
+        post(base, make("V6 CPU 1", 1.0), headers={"X-Forwarded-For": "2001:db8:cafe:1::1"})[0]
+        == 200
+    )
+    assert (
+        post(base, make("V6 CPU 2", 1.1), headers={"X-Forwarded-For": "2001:db8:cafe:2::1"})[0]
+        == 200
+    )
+    status, _, headers = post(
+        base, make("V6 CPU 3", 1.2), headers={"X-Forwarded-For": "2001:db8:cafe:3::1"}
+    )
+    assert status == 429
+    assert headers["Cache-Control"] == "no-store"
+    assert headers["Retry-After"] == "3600"
+
+
+# ------------------------------------------------------------ security hardening (L4)
+
+
+def test_readme_elapsed_seconds_cap_matches_code():
+    readme = (LB_DIR / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"`elapsed_seconds` between 10 and (\d+)", readme)
+    assert match is not None
+    assert int(match.group(1)) == lb.MAX_ELAPSED_SECONDS
+
+
+# ------------------------------------------------------------ security hardening (URLISH)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "a" * 50_000,
+        "a@" * 25_000,
+    ],
+    ids=["50kb-nonspace", "50kb-alternating-at"],
+)
+def test_urlish_regex_stays_linear_on_50kb_adversarial_strings(subject):
+    t0 = time.perf_counter()
+    match = lb.URLISH.search(subject)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert match is None
+    assert elapsed_ms < 50.0, f"URLISH.search took {elapsed_ms:.1f} ms on {len(subject)} bytes"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "alice@example.com",
+        "GPU alice@example.com",
+        "bob.smith+tag@sub.example.co.uk",
+        "Apple M1 (user@host.io)",
+        "contact_me@company.org 4090",
+    ],
+)
+def test_ordinary_emails_in_hardware_names_are_refused(name):
+    assert lb.URLISH.search(name) is not None
+    with pytest.raises(lb.Invalid):
+        lb.validate(cpu_named(name))
+    with pytest.raises(lb.Invalid):
+        lb.validate(mutate(["hardware", "gpu", "name"], name))
+    assert lb.URLISH.search("Intel(R) Core(TM) i7-1165G7 @ 2.80GHz") is None
+
+
+# ------------------------------------------------------------ carbon review fixes
+
+
+def test_duplicate_posts_reuse_cached_board_entries_without_rebuilding(served, sample, monkeypatch):
+    _, base = served
+    board_calls, entry_calls = [], []
+    real_board, real_entry = lb.board_payload, lb.entry_json
+
+    def counted_board(*args, **kwargs):
+        board_calls.append(1)
+        return real_board(*args, **kwargs)
+
+    def counted_entry(*args, **kwargs):
+        entry_calls.append(1)
+        return real_entry(*args, **kwargs)
+
+    monkeypatch.setattr(lb, "board_payload", counted_board)
+    monkeypatch.setattr(lb, "entry_json", counted_entry)
+
+    s0, b0, _ = post(base, sample, headers={"X-Forwarded-For": "198.51.100.10"})
+    assert s0 == 200
+    first = json.loads(b0)
+    assert len(board_calls) == 1
+    assert len(entry_calls) == 1
+
+    for i in range(10):
+        status, body, _ = post(base, sample, headers={"X-Forwarded-For": f"198.51.100.{20 + i}"})
+        assert status == 200
+        assert json.loads(body) == first
+
+    assert len(board_calls) == 1
+    assert len(entry_calls) == 1
+
+    gs, gb, _ = call(base + "/v1/leaderboard")
+    assert gs == 200
+    assert json.loads(gb)["entries"] == first["entries"]
+    assert len(board_calls) == 1
+    assert len(entry_calls) == 1
+
+
+def _raw_http_response(
+    port: int, payload: bytes, timeout: float = 5.0
+) -> tuple[bytes, dict, bytes]:
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.sendall(payload)
+        chunks = []
+        while chunk := sock.recv(65536):
+            chunks.append(chunk)
+    raw = b"".join(chunks)
+    head, _, body = raw.partition(b"\r\n\r\n")
+    lines = head.split(b"\r\n")
+    headers = {}
+    for line in lines[1:]:
+        k, _, v = line.partition(b":")
+        headers[k.decode("latin1").strip().lower()] = v.decode("latin1").strip()
+    return lines[0], headers, body
+
+
+def test_early_post_refusals_drain_bounded_body_and_close_on_oversize_or_unknown_length(
+    tmp_path, monkeypatch
+):
+    readonly = tmp_path / "READONLY"
+    app = lb.App(lb.Store(tmp_path / "drain.sqlite3"), readonly, per_client=0)
+    srv = lb.Server(("127.0.0.1", 0), lb.make_handler(app))
+    unread_at_close: list[bytes] = []
+    real_close = srv.close_request
+
+    def observe_close(request):
+        try:
+            request.setblocking(False)
+            try:
+                unread_at_close.append(request.recv(1, socket.MSG_PEEK))
+            except BlockingIOError:
+                unread_at_close.append(b"")
+        except OSError:
+            unread_at_close.append(b"")
+        finally:
+            real_close(request)
+
+    monkeypatch.setattr(srv, "close_request", observe_close)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    try:
+        # 14 KiB body (> 8 KiB BufferedReader buffer, <= MAX_BODY): 429 must drain and arrive intact.
+        body_14k = b'{"pad":"' + b"x" * (14 * 1024 - 10) + b'"}'
+        assert 8 * 1024 < len(body_14k) <= lb.MAX_BODY
+        req_429 = (
+            b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {len(body_14k)}\r\n\r\n".encode()
+            + body_14k
+        )
+        unread_at_close.clear()
+        status_line, headers, body = _raw_http_response(port, req_429)
+        assert status_line.startswith(b"HTTP/1.0 429"), status_line
+        assert "Too many submissions" in json.loads(body)["message"]
+        assert headers.get("retry-after") == "3600"
+        assert unread_at_close == [b""]
+
+        # Other bounded early refusals (404, 415, 503 read-only) also drain <= MAX_BODY bodies.
+        body_12k = b"a" * (12 * 1024)
+        cases = [
+            (
+                b"POST /v1/other HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                + f"Content-Length: {len(body_12k)}\r\n\r\n".encode()
+                + body_12k,
+                b"HTTP/1.0 404",
+            ),
+            (
+                b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\n"
+                + f"Content-Length: {len(body_12k)}\r\n\r\n".encode()
+                + body_12k,
+                b"HTTP/1.0 415",
+            ),
+        ]
+        for req, expected in cases:
+            unread_at_close.clear()
+            status_line, _, body = _raw_http_response(port, req)
+            assert status_line.startswith(expected), status_line
+            assert json.loads(body)["message"]
+            assert unread_at_close == [b""]
+
+        readonly.write_text("")
+        unread_at_close.clear()
+        status_line, _, body = _raw_http_response(port, req_429)
+        assert status_line.startswith(b"HTTP/1.0 503"), status_line
+        assert "read-only" in json.loads(body)["message"]
+        assert unread_at_close == [b""]
+        readonly.unlink()
+
+        # > MAX_BODY (413) and unknown length (411/400) send Connection: close without reading.
+        oversize = (
+            b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {lb.MAX_BODY + 1}\r\n\r\n".encode()
+        )
+        status_line, headers, body = _raw_http_response(port, oversize)
+        assert status_line.startswith(b"HTTP/1.0 413"), status_line
+        assert headers.get("connection") == "close"
+        assert "too large" in json.loads(body)["message"].lower()
+
+        no_len = (
+            b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\r\n"
+        )
+        status_line, headers, _ = _raw_http_response(port, no_len)
+        assert status_line.startswith(b"HTTP/1.0 411"), status_line
+        assert headers.get("connection") == "close"
+
+        bad_len = (
+            b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            b"Content-Length: nope\r\n\r\n"
+        )
+        status_line, headers, _ = _raw_http_response(port, bad_len)
+        assert status_line.startswith(b"HTTP/1.0 400"), status_line
+        assert headers.get("connection") == "close"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.parametrize("bad", ["example.com", "evil.io", "192.168.1.1"])
+def test_backend_fields_reject_domains_and_addresses(served, sample, bad):
+    _, base = served
+    gpu_sub = copy.deepcopy(sample)
+    gpu_sub["hardware"]["gpu"]["backend"] = bad
+    with pytest.raises(lb.Invalid):
+        lb.validate(gpu_sub)
+    assert post(base, gpu_sub, headers={"X-Forwarded-For": "198.51.100.31"})[0] == 422
+
+    npu_sub = windows_pc()
+    npu_sub["hardware"]["npu"] = {"name": "Intel AI Boost", "backend": bad}
+    with pytest.raises(lb.Invalid):
+        lb.validate(npu_sub)
+    assert post(base, npu_sub, headers={"X-Forwarded-For": "198.51.100.32"})[0] == 422
+
+
+def test_real_backend_and_app_version_labels_pass_address_check(sample):
+    for backend in ("Metal", "CUDA", "CUDA 12.4", "OpenVINO 2024.1", "DirectML", "ROCm"):
+        sub = copy.deepcopy(sample)
+        sub["hardware"]["gpu"]["backend"] = backend
+        assert lb.validate(sub)["hardware"]["gpu"]["backend"] == backend
+
+    for npu_backend in ("NPU", "OpenVINO 2024.1", "QNN 2.26"):
+        sub = windows_pc()
+        sub["hardware"]["npu"] = {"name": "Intel AI Boost", "backend": npu_backend}
+        assert lb.validate(sub)["hardware"]["npu"]["backend"] == npu_backend
+
+    for ver in ("0.8.0", "0.8.0-beta.1", "0.8.0-rc.2"):
+        sub = copy.deepcopy(sample)
+        sub["app_version"] = ver
+        assert lb.validate(sub)["app_version"] == ver
+
+    bad_ver = copy.deepcopy(sample)
+    bad_ver["app_version"] = "0.8.0-evil.com"
+    with pytest.raises(lb.Invalid):
+        lb.validate(bad_ver)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "example.com.",
+        "www.example.com.",
+        "Buy at evil.io. today",
+        "example.com...",
+        "Apple M1 Pro 192.168.1.20.",
+        "GPU 2001:db8::1.",
+        "GPU ::1.",
+        "NPU fe80::1%eth0.",
+        "GPU 2001:db8::1...",
+    ],
+)
+def test_trailing_dots_in_domains_and_ip_addresses_are_rejected_cleanly(served, sample, name):
+    _, base = served
+    sub = copy.deepcopy(sample)
+    sub["hardware"]["gpu"]["name"] = name
+    with pytest.raises(lb.Invalid):
+        lb.validate(sub)
+    status, body, _ = post(base, sub, headers={"X-Forwarded-For": "198.51.100.41"})
+    assert status == 422, (name, status, body)
+    assert b"Rejected:" in body
+
+
+def test_malformed_ipv6_looking_token_with_trailing_dot_never_raises_value_error(served, sample):
+    _, base = served
+    sub = copy.deepcopy(sample)
+    sub["hardware"]["gpu"]["name"] = "GPU 2001:db8::zzzz."
+    assert lb._addressish("GPU 2001:db8::zzzz.") is False
+    status, _, _ = post(base, sub, headers={"X-Forwarded-For": "198.51.100.42"})
+    assert status != 500
+
+
+def test_default_ipv6_48_budget_stays_well_below_global_hourly_cap():
+    lim = lb.Limits()
+    allowed = sum(
+        1 for i in range(lim.per_hour_global) if lim.allow(f"2001:db8:feed:{i:x}::1", float(i))
+    )
+    assert allowed <= 20
+    assert allowed * 3 <= lim.per_hour_global
+    assert allowed >= lim.per_client
+
+
+def test_reposting_hidden_run_matches_visible_duplicate_response(served, monkeypatch):
+    app, base = served
+    fast = make("Fast CPU", 2.0)
+    mid = make("Hidden CPU", 1.0)
+    slow = make("Slow CPU", 0.5)
+
+    assert post(base, fast, headers={"X-Forwarded-For": "198.51.100.51"})[0] == 200
+    assert post(base, slow, headers={"X-Forwarded-For": "198.51.100.52"})[0] == 200
+    s_vis, b_vis, _ = post(base, mid, headers={"X-Forwarded-For": "198.51.100.53"})
+    assert s_vis == 200
+    visible_reply = json.loads(b_vis)
+    assert visible_reply["rank"] == 2
+    assert visible_reply["percentile"] == 50
+    assert visible_reply["total_entries"] == 3
+    assert len(visible_reply["entries"]) == 3
+
+    # Hide "Hidden CPU" (row 3) via the owner CLI, then warm the GET cache on the 2 visible runs.
+    assert lb.main(["hide", "--db", app.store.path, "3"]) == 0
+    board_after_hide = json.loads(call(base + "/v1/leaderboard")[1])
+    assert board_after_hide["total_entries"] == 2
+    assert all(e["hardware"]["cpu"]["name"] != "Hidden CPU" for e in board_after_hide["entries"])
+
+    board_calls = []
+    real_board = lb.board_payload
+    monkeypatch.setattr(
+        lb, "board_payload", lambda *a, **kw: (board_calls.append(1), real_board(*a, **kw))[1]
+    )
+
+    # Re-POSTing the hidden run must match the visible response without rebuilding or leaking it.
+    s_dup, b_dup, _ = post(base, mid, headers={"X-Forwarded-For": "198.51.100.54"})
+    assert s_dup == 200
+    assert json.loads(b_dup) == visible_reply
+    assert board_calls == []
+
+    # The public board cache must remain unaffected (still excludes the hidden run).
+    board_still_hidden = json.loads(call(base + "/v1/leaderboard")[1])
+    assert board_still_hidden["total_entries"] == 2
+    assert all(e["hardware"]["cpu"]["name"] != "Hidden CPU" for e in board_still_hidden["entries"])
+
+    # Also check fastest-hidden (index 0), slowest-hidden (end), and sole-entry hidden cases.
+    assert lb.main(["unhide", "--db", app.store.path, "3"]) == 0
+    assert lb.main(["hide", "--db", app.store.path, "1"]) == 0
+    s_fast, b_fast, _ = post(base, fast, headers={"X-Forwarded-For": "198.51.100.55"})
+    assert s_fast == 200
+    fast_reply = json.loads(b_fast)
+    assert fast_reply["rank"] == 1 and fast_reply["total_entries"] == 3
+    assert [e["hardware"]["cpu"]["name"] for e in fast_reply["entries"]] == [
+        "Fast CPU",
+        "Hidden CPU",
+        "Slow CPU",
+    ]
+
+    assert lb.main(["unhide", "--db", app.store.path, "1"]) == 0
+    assert lb.main(["hide", "--db", app.store.path, "2"]) == 0
+    s_slow, b_slow, _ = post(base, slow, headers={"X-Forwarded-For": "198.51.100.56"})
+    assert s_slow == 200
+    slow_reply = json.loads(b_slow)
+    assert slow_reply["rank"] == 3 and slow_reply["total_entries"] == 3
+    assert [e["hardware"]["cpu"]["name"] for e in slow_reply["entries"]] == [
+        "Fast CPU",
+        "Hidden CPU",
+        "Slow CPU",
+    ]
+
+    assert lb.main(["hide", "--db", app.store.path, "1", "2", "3"]) == 0
+    assert json.loads(call(base + "/v1/leaderboard")[1])["entries"] == []
+    s_only, b_only, _ = post(base, mid, headers={"X-Forwarded-For": "198.51.100.57"})
+    assert s_only == 200
+    only_reply = json.loads(b_only)
+    assert only_reply["rank"] == 1
+    assert only_reply["percentile"] is None
+    assert only_reply["total_entries"] == 1
+    assert len(only_reply["entries"]) == 1
+    assert only_reply["entries"][0]["hardware"]["cpu"]["name"] == "Hidden CPU"
+    assert json.loads(call(base + "/v1/leaderboard")[1])["entries"] == []
+
+
+def test_delete_racing_store_groups_does_not_raise_key_error(served, monkeypatch):
+    app, base = served
+    store = app.store
+    store.add(make("Delete Me CPU", 1.0), 1_790_000_000)
+    store.add(make("Keeper CPU", 1.2), 1_790_000_001)
+    store.add(make("Keeper CPU", 1.4), 1_790_000_002)
+
+    real_payloads = store._payloads
+    raced = {"done": False}
+
+    def racing_payloads(ids):
+        if not raced["done"]:
+            raced["done"] = True
+            # Simulate owner CLI deleting row 1 (sole run) and row 3 (rep of Keeper CPU) mid-scan.
+            store.delete([1, 3])
+        return real_payloads(ids)
+
+    monkeypatch.setattr(store, "_payloads", racing_payloads)
+    app.cache = None
+    status, body, _ = call(base + "/v1/leaderboard")
+    assert status == 200, body
+    names = [e["hardware"]["cpu"]["name"] for e in json.loads(body)["entries"]]
+    assert names == ["Keeper CPU"]
+
+    # Even if payloads vanish on every retry (continuous deletes), never raise KeyError.
+    monkeypatch.setattr(store, "_payloads", lambda _ids: {})
+    assert store.groups() == []

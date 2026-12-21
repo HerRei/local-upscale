@@ -493,6 +493,31 @@ fn profile_supports_neural_engine(model: &CatalogModel) -> bool {
         )
 }
 
+/// One scored part on one device under the frozen v4 timing rules (benchmark_v4_spec.py,
+/// docs/benchmark.md): warm-up ends by WARMUP_MAX_SECONDS (8 s), then each of the two scenes
+/// runs for MEASURE_TARGET_SECONDS (5 s).
+const V4_PART_SECONDS: f64 = 8.0 + 2.0 * 5.0;
+/// The CPU thread probe before the score: physical and logical cores, THREAD_PROBE_SECONDS each.
+const V4_THREAD_PROBE_SECONDS: f64 = 2.0 * 3.0;
+
+/// The score phase's estimate from the rows this computer will time, as
+/// benchmark_v3.enumerate_benchmark_devices and benchmark_v4_spec.BUCKET_PARTS list them: the
+/// CPU 3 parts (always run), each GPU 2, each NPU 1 (an Apple GPU brings its Neural Engine).
+fn v4_score_seconds(devices: &[crate::types::DeviceInfo]) -> f64 {
+    let accelerator_parts: usize = devices
+        .iter()
+        .map(|device| {
+            let parts = match device.device_type.to_ascii_lowercase().as_str() {
+                "mps" | "cuda" | "rocm" | "xpu" | "directml" | "openvino" => 2,
+                "coreml" | "npu" => 1,
+                _ => 0,
+            };
+            parts + usize::from(device.id == "mps" && device.neural_engine)
+        })
+        .sum();
+    (3 + accelerator_parts) as f64 * V4_PART_SECONDS + V4_THREAD_PROBE_SECONDS
+}
+
 #[tauri::command]
 pub fn benchmark_plan(
     state: tauri::State<'_, std::sync::Arc<AppState>>,
@@ -521,7 +546,7 @@ pub fn benchmark_plan(
             .map(|&ne| if neural && ne { 2 } else { 1 })
             .sum::<usize>();
         return Ok(BenchmarkPlan {
-            score: Estimate::rough("benchmark", 190.0),
+            score: Estimate::rough("benchmark", v4_score_seconds(&capabilities.devices)),
             model_speeds: ModelSpeedPlan {
                 models: routes,
                 estimate: Estimate::rough("model_speeds", (routes as f64 * 7.0).min(240.0)),
@@ -1123,6 +1148,63 @@ mod tests {
         let capped = serde_json::to_value(benchmark_plan(app.state()).unwrap()).unwrap();
         assert_eq!(capped["model_speeds"]["models"], 40);
         assert_eq!(capped["model_speeds"]["estimate"]["seconds"], 240.0);
+    }
+
+    #[test]
+    fn bench_v4_plan_estimates_the_score_from_this_computers_device_rows() {
+        use tauri::Manager;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = std::sync::Arc::new(
+            AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap(),
+        );
+        let app = tauri::test::mock_app();
+        app.manage(state.clone());
+        *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+            protocol_version: 1,
+            minimum_protocol_version: 1,
+            engine_id: "test".into(),
+            engine_version: "0.8.0".into(),
+            features: vec!["benchmark_v1".into(), "benchmark_v4".into()],
+            model_formats: vec![],
+            video_engines: vec![],
+        });
+        let device = |id: &str, kind: &str, neural_engine: bool| crate::types::DeviceInfo {
+            id: id.into(),
+            device_type: kind.into(),
+            neural_engine,
+            ..Default::default()
+        };
+        let score = |devices: Vec<crate::types::DeviceInfo>| {
+            lock(&state.capabilities).unwrap().devices = devices;
+            serde_json::to_value(benchmark_plan(app.state()).unwrap()).unwrap()["score"]["seconds"]
+                .as_f64()
+                .unwrap()
+        };
+        // 18 s a part (8 s warm-up, two scenes of 5 s) and 6 s for the CPU thread probe.
+        // The CPU alone: Quick, Best and Clean-up.
+        assert_eq!(score(vec![device("cpu", "cpu", false)]), 60.0);
+        // The CPU runs even when the capabilities do not list it yet.
+        assert_eq!(score(vec![]), 60.0);
+        // An Apple chip: CPU 3, the GPU 2 (Quick, Best), the Neural Engine 1 (Quick).
+        assert_eq!(
+            score(vec![
+                device("mps", "mps", true),
+                device("cpu", "cpu", false)
+            ]),
+            114.0
+        );
+        // Two CUDA GPUs and an OpenVINO NPU; a device type the score does not time adds nothing.
+        assert_eq!(
+            score(vec![
+                device("cpu", "cpu", false),
+                device("cuda:0", "cuda", false),
+                device("cuda:1", "cuda", false),
+                device("npu", "npu", false),
+                device("vulkan", "vulkan", false),
+            ]),
+            150.0
+        );
     }
 
     #[test]

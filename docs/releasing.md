@@ -271,6 +271,33 @@ By hand, on release day, with the published files:
 Intel XPU and Windows ARM64 QNN are listed under `withheld_targets`; see
 [media formats and licensing](licensing-media.md).
 
+### Release tiers (A and B)
+
+Each target in `ci/tauri-targets.json` has a `"tier"` (`"A"` by default, or `"B"` for Labs):
+
+- **Tier A (required):** Every release and hotfix must build, pass all gates, sign, and include
+  every Tier A target. A Tier A failure blocks attaching and publishing the release.
+- **Tier B (Labs, optional):** Best-effort availability targets (such as Linux Intel XPU, Intel
+  Mac, or Windows ARM when enabled). They are marked `"tier": "B"` in `ci/tauri-targets.json`
+  and `"optional": true` in `ci/tauri-release-artifacts.json`.
+  - **Isolated CI:** Tier B targets run in separate workflow jobs (`appimage-labs` /
+    `attach-labs` in `linux-appimages.yml`, `installer-labs` / `attach-labs` in
+    `windows-installers.yml`, and the optional B-tier hook in `release_macos_beta.sh`) with
+    `continue-on-error: true`, and are never in the `needs` of the Tier A `attach` jobs.
+  - **Same compliance gates:** Codec allowlist, NVIDIA/vendor redistribution checks,
+    corresponding source bundles, smoke reports, and update signing still apply to every Tier B
+    build. A failed gate fails that Tier B job so nothing unverified is attached, while the
+    Tier A release run stays green.
+  - **Hotfixes:** Dispatch the Linux and Windows workflows with `labs=false` (and set
+    `LOCALSR_SKIP_LABS=1` for `release_macos_beta.sh`) to skip Tier B builds completely.
+  - **Verification and late publishing:** `verify_prepared_release.py` and
+    `beta_update_signing.py platforms` require all Tier A targets and allow any subset of Tier B
+    targets. A Tier B build can be attached and merged into an existing release feed later with
+    `beta_update_signing.py platforms` without re-downloading or altering Tier A entries.
+  - **In-app updates:** If a newer release omits a Tier B edition, installed copies of that
+    edition show that the build for their edition is not ready yet (rather than reporting the
+    update server unreachable) and keep checking on later launches.
+
 `ci/tauri-release-artifacts.json`, written by `scripts/release_targets.py
 --write-manifests`, must match the registry exactly. `requirements/locks/` holds
 the reviewed Windows and Linux dependency locks with hashes; refresh them with

@@ -191,3 +191,44 @@ def test_a_patched_runtime_names_its_patch(tmp_path):
     assert "patch_sha256" not in json.loads((prebuilt / "runtime.json").read_text())
     assert build.SOURCE_PATCH.name in (patched / "SOURCE-NOTICES.txt").read_text()
     assert "Modified by LocalSR" not in (prebuilt / "SOURCE-NOTICES.txt").read_text()
+
+
+def test_prebuilt_edit_runtime_includes_libwebp_and_libwebm_notices(tmp_path):
+    source = tmp_path / "source"
+    for relative in (
+        "LICENSE",
+        "ggml/LICENSE",
+        "thirdparty/oniguruma/COPYING",
+        "thirdparty/utf8proc/LICENSE.md",
+        "thirdparty/LICENSE.darts_clone.txt",
+        "thirdparty/libwebp/COPYING",
+        "thirdparty/libwebp/PATENTS",
+        "thirdparty/libwebm/LICENSE.TXT",
+        "thirdparty/libwebm/PATENTS.TXT",
+        *(
+            f"thirdparty/{name}"
+            for name in (
+                "miniz.h",
+                "zip.h",
+                "zip.c",
+                "stb_image.h",
+                "stb_image_write.h",
+                "json.hpp",
+            )
+        ),
+    ):
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        (source / relative).write_text(f"notice for {relative}\n", encoding="utf-8")
+    destination = tmp_path / "prebuilt"
+    destination.mkdir()
+    build.write_notices(source, destination, build.REVISION, "CPU")
+
+    for copied in (
+        "thirdparty-libwebp-COPYING",
+        "thirdparty-libwebp-PATENTS",
+        "thirdparty-libwebm-LICENSE.TXT",
+        "thirdparty-libwebm-PATENTS.TXT",
+    ):
+        assert (destination / copied).is_file(), f"missing bundled notice {copied}"
+    summary = (destination / "SOURCE-NOTICES.txt").read_text(encoding="utf-8")
+    assert "libwebp" in summary and "libwebm" in summary

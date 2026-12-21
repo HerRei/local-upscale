@@ -93,12 +93,14 @@
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
   import {
+    disambiguateCompareLabels,
     outputGroups,
     resultDetails,
     pickKey,
-    toggleSlot,
+    toggleSlotOutcome,
     swapSlots,
     type CompareItem,
+    type CompareViewState,
   } from './lib/compareOutputs';
   import { keptTilesText, unfinishedMark } from './lib/unfinished';
   import {
@@ -207,6 +209,7 @@
     photoModel,
     photoModelRunsAt1x,
     type PlanStage,
+    type StageTarget,
   } from './lib/plan';
   import {
     allReady,
@@ -361,14 +364,10 @@
     patchBModelFor,
     patchBNameFor,
     patchCompareFor,
-    patchDownloadSizeFor,
     patchDragReadyFor,
     patchEstimateSecondsFor,
     patchInputFor,
-    patchMissingModelFor,
-    patchMissingStageFor,
-    patchMissingStepIdFor,
-    patchMissingTargetFor,
+    patchPendingDownloads,
     patchRowLabel,
     patchSlotStageFor,
     patchStageLimitFor,
@@ -437,6 +436,7 @@
     trashMoveAllDialogBody,
     trashMoveAllDialogTitle,
     trashMoveAllStatus,
+    trashMoveOneDialogTitle,
     trashMoveOneStatus,
     type TrashErrorState,
   } from './lib/trashOutputs';
@@ -533,13 +533,25 @@
   $: if (mainTab !== lastMainTab) {
     if (mainTab === 'compare') {
       compareMediaHidden = windowWidth > 0 && windowWidth < 1100 && comparePicks.length >= 3;
+      compareLeftNote = '';
+      compareEnteredWithPair = comparePicks.length >= 2;
     } else {
       compareMediaHidden = false;
+      compareEnteredWithPair = false;
     }
+    if (api.isTauri()) void api.setCompareMenuMode?.(mainTab === 'compare').catch(() => {});
     lastMainTab = mainTab;
+  }
+  $: if (mainTab === 'compare' && comparePicks.length >= 2 && !compareEnteredWithPair) {
+    compareEnteredWithPair = true;
   }
   $: if (compactLayout && page !== 'preview' && photoFocus) photoFocus = false;
   let mediaQueue: MediaQueue | undefined;
+  let comparePane: ComparePane | undefined;
+  let compareViewState: CompareViewState | null = null;
+  let compareEnteredWithPair = false;
+  let compareLeftNote = '';
+  let compareLeftNoteTimer: ReturnType<typeof setTimeout> | undefined;
   let compareLayout: 'slider' | 'boxes' = 'slider';
   let comparePicks: ComparePick[] = [];
   let bulkHistories: MediaResults[] = [];
@@ -550,8 +562,12 @@
   let bulkLoadedKey = '';
   let bulkRequest = 0;
   let compareRequestError: unknown = '';
+  let comparePickNote = '';
   let comparePending = false;
   let compareRevision = 0;
+  let compareAckRevision = 0;
+  let compareReturnedGeneration = 0;
+  let lastCompareWorkerState = '';
   $: desiredBulkKey = JSON.stringify([
     snapshot.media.map((m) => m.id),
     snapshot.jobs.map((j) => [j.id, j.status]),
@@ -567,80 +583,103 @@
         }));
   $: compareGroups = outputGroups(snapshot.media, filteredBulkHistories);
   $: compareHardware = groupedHardware(hardwareChoices(snapshot.capabilities));
-  $: compareItems = comparePicks.map((pick, index): CompareItem => {
-    const group = compareGroups.find((entry) => entry.media.id === pick.media_id);
-    const media = snapshot.media.find((entry) => entry.id === pick.media_id);
-    const result =
-      pick.kind === 'output'
-        ? group?.outputs.find((entry) => pickKey(entry.pick) === pickKey(pick))?.result
-        : undefined;
-    const candidate = snapshot.runtime.compare?.slots[index];
-    const slot = candidate && pickKey(candidate.pick) === pickKey(pick) ? candidate : undefined;
-    return {
-      key: pickKey(pick),
-      media_kind: media?.kind,
-      fps: result?.output_fps || media?.fps || 30,
-      has_audio: media?.has_audio,
-      framing_rounding: framingRounding(result),
-      pick,
-      media_name: media?.name ?? $t('app.compare.imageFallback'),
-      label:
-        pick.kind === 'original'
-          ? $t('modelExample.original')
-          : result?.model_label || $t('app.compare.earlierResult'),
-      meta: result
-        ? [
-            result.partial ? $t('unfinished.label') : '',
-            result.ui?.quality,
-            result.scale ? `${result.scale}×` : '',
-            result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : `${media?.width ?? 0} × ${media?.height ?? 0}`,
-      details: result
-        ? resultDetails(result, slot?.width, slot?.height, compareHardware)
-        : media?.width && media?.height
-          ? [$t('app.compare.sizeDetail', { width: media.width, height: media.height })]
-          : [],
-      unfinished: unfinishedMark(result, {
-        duration: media?.duration_seconds,
-        fps: media?.fps,
-        decoded: slot,
-        source: media,
-      }),
-      width: slot?.width || media?.width || 1,
-      height: slot?.height || media?.height || 1,
-      preview_data_url: slot?.preview_data_url ?? '',
-      preview_width: slot?.preview_width ?? 0,
-      preview_height: slot?.preview_height ?? 0,
-      region: slot?.region,
-      status: slot?.status ?? 'loading',
-      error: slot?.error ?? '',
-    };
-  });
-  let mainTabs: HTMLElement | undefined;
+  $: compareItems = disambiguateCompareLabels(
+    comparePicks.map((pick): CompareItem => {
+      const group = compareGroups.find((entry) => entry.media.id === pick.media_id);
+      const media = snapshot.media.find((entry) => entry.id === pick.media_id);
+      const key = pickKey(pick);
+      const result =
+        pick.kind === 'output'
+          ? (group?.outputs.find((entry) => pickKey(entry.pick) === key)?.result ??
+            bulkHistories
+              .find((history) => history.media_id === pick.media_id)
+              ?.results.find((row) => row.job_id === pick.job_id))
+          : undefined;
+      const slot = snapshot.runtime.compare?.slots.find(
+        (candidate) => pickKey(candidate.pick) === key,
+      );
+      return {
+        key,
+        media_kind: media?.kind,
+        fps: result?.output_fps || media?.fps || 30,
+        has_audio: media?.has_audio,
+        framing_rounding: framingRounding(result),
+        pick,
+        media_name: media?.name ?? $t('app.compare.imageFallback'),
+        label:
+          pick.kind === 'original'
+            ? $t('modelExample.original')
+            : result?.model_label || $t('app.compare.earlierResult'),
+        meta: result
+          ? [
+              result.partial ? $t('unfinished.label') : '',
+              result.ui?.quality,
+              result.scale ? `${result.scale}×` : '',
+              result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : `${media?.width ?? 0} × ${media?.height ?? 0}`,
+        details: result
+          ? resultDetails(result, slot?.width, slot?.height, compareHardware)
+          : media?.width && media?.height
+            ? [$t('app.compare.sizeDetail', { width: media.width, height: media.height })]
+            : [],
+        unfinished: unfinishedMark(result, {
+          duration: media?.duration_seconds,
+          fps: media?.fps,
+          decoded: slot,
+          source: media,
+        }),
+        width: slot?.width || media?.width || 1,
+        height: slot?.height || media?.height || 1,
+        preview_data_url: slot?.preview_data_url ?? '',
+        preview_width: slot?.preview_width ?? 0,
+        preview_height: slot?.preview_height ?? 0,
+        region: slot?.region,
+        status: slot?.status ?? 'loading',
+        error: slot?.error ?? '',
+      };
+    }),
+  );
   // The update notice docks over the bottom of the stage; what sits there moves up by this.
 
-  async function switchMainTab(next: 'preview' | 'compare', focusTab = false): Promise<void> {
-    if (next === 'compare' && comparePicks.length < 2) return;
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const shouldRestoreFocus = focusTab || Boolean(active && mainTabs?.contains(active));
-    mainTab = next;
-    if (shouldRestoreFocus) {
-      await tick();
-      mainTabs
-        ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-        [next === 'preview' ? 0 : 1]?.focus();
+  function showCompareLeftNote(text: string): void {
+    compareLeftNote = text;
+    if (compareLeftNoteTimer) clearTimeout(compareLeftNoteTimer);
+    compareLeftNoteTimer = setTimeout(() => {
+      compareLeftNote = '';
+      compareLeftNoteTimer = undefined;
+    }, 5000);
+  }
+
+  function enterCompare(selectFirstPick = true): void {
+    compareLeftNote = '';
+    compareEnteredWithPair = comparePicks.length >= 2;
+    mainTab = 'compare';
+    page = 'preview';
+    if (selectFirstPick && comparePicks.length > 0) {
+      const first = comparePicks[0].media_id;
+      if (selectedMedia?.id !== first) void selectQueueMedia(first, false);
     }
   }
 
-  async function mainTabKey(event: KeyboardEvent): Promise<void> {
-    const next = tabFromKey(event.key, mainTab === 'preview' ? 0 : 1, 2);
-    if (next === null) return;
-    if (next === 1 && comparePicks.length < 2) return;
-    event.preventDefault();
-    await switchMainTab(next === 0 ? 'preview' : 'compare', true);
+  async function leaveCompare(restoreFocus = false, note = ''): Promise<void> {
+    if (mainTab !== 'compare') return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadCompareFocus = Boolean(active?.closest?.('.compare-pane'));
+    mainTab = 'preview';
+    if (note) showCompareLeftNote(note);
+    if (restoreFocus || hadCompareFocus) {
+      await tick();
+      const current = document.activeElement;
+      if (!current || current === document.body) {
+        (
+          document.querySelector<HTMLElement>('.preview-pane button:not(:disabled)') ??
+          document.querySelector<HTMLElement>('.preview-pane .canvas-well')
+        )?.focus();
+      }
+    }
   }
 
   function exitPhotoFocus(): void {
@@ -726,14 +765,15 @@
         page = 'preview';
         await tick();
       }
-      const previewTab = mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)');
-      if (previewTab) {
-        previewTab.focus();
-        return true;
-      }
-      const fallback = document.querySelector<HTMLElement>('.main-area button:not(:disabled)');
-      if (fallback) {
-        fallback.focus();
+      const target =
+        mainTab === 'compare'
+          ? (document.querySelector<HTMLElement>('.compare-pane button.done:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.compare-pane button:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.compare-pane .compare-well'))
+          : (document.querySelector<HTMLElement>('.preview-pane button:not(:disabled)') ??
+            document.querySelector<HTMLElement>('.main-area button:not(:disabled)'));
+      if (target) {
+        target.focus();
         return true;
       }
       return false;
@@ -841,12 +881,13 @@
     setComparePicks(
       comparePicks.filter((pick) => snapshot.media.some((media) => media.id === pick.media_id)),
     );
-  // A pick whose result has left the list has nothing to show either.
+  // A pick whose result has left the list has nothing to show either; keep a result while it is saving.
   $: if (
     bulkHistories.length &&
     comparePicks.some(
       (pick) =>
         pick.kind === 'output' &&
+        !savingJobIdSet.has(pick.job_id) &&
         bulkHistories.some((history) => history.media_id === pick.media_id) &&
         !compareGroups.some((group) =>
           group.outputs.some((output) => pickKey(output.pick) === pickKey(pick)),
@@ -857,44 +898,56 @@
       comparePicks.filter(
         (pick) =>
           pick.kind === 'original' ||
+          savingJobIdSet.has(pick.job_id) ||
           compareGroups.some((group) =>
             group.outputs.some((output) => pickKey(output.pick) === pickKey(pick)),
           ),
       ),
     );
-  // Compare is open only while there is something to compare; keep focus on Preview when Compare closes.
-  $: if (mainTab === 'compare' && comparePicks.length < 2) {
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const hadCompareFocus = Boolean(
-      active && (mainTabs?.contains(active) || active.closest?.('.compare-pane')),
-    );
-    mainTab = 'preview';
-    if (hadCompareFocus) {
-      void tick().then(() => {
-        const current = document.activeElement;
-        if (!current || current === document.body) {
-          mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
-        }
-      });
+  // When an active Compare session drops below two picks, leave Compare with a short note.
+  $: if (mainTab === 'compare' && compareEnteredWithPair && comparePicks.length < 2) {
+    void leaveCompare(false, $t('compare.leftFewerThanTwo'));
+  }
+  function toggleComparePick(pick: ComparePick): void {
+    const outcome = toggleSlotOutcome(comparePicks, pick, snapshot.media, $t);
+    if (outcome.reason) {
+      comparePickNote = outcome.reason;
+      return;
     }
+    comparePickNote = '';
+    setComparePicks(outcome.picks);
   }
   function setComparePicks(picks: ComparePick[]): void {
+    comparePickNote = '';
     if (picks.length >= 3 && comparePicks.length < 3) compareLayout = 'boxes';
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const compareTabFocused = Boolean(
-      picks.length < 2 &&
-      active &&
-      mainTabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1] === active,
-    );
     comparePicks = picks;
     compareRevision++;
     void sendComparePicks();
-    if (compareTabFocused) {
-      void tick().then(() => {
-        mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
-      });
-    }
   }
+  function retryComparePicks(): void {
+    compareRequestError = '';
+    compareRevision++;
+    void sendComparePicks();
+  }
+  $: {
+    const workerNow = snapshot.runtime.worker;
+    if (
+      workerNow === 'ready' &&
+      lastCompareWorkerState !== '' &&
+      lastCompareWorkerState !== 'ready' &&
+      comparePicks.length > 0 &&
+      (Boolean(compareRequestError) ||
+        (snapshot.runtime.compare?.slots ?? []).some((slot) => slot.status === 'error'))
+    ) {
+      retryComparePicks();
+    }
+    lastCompareWorkerState = workerNow;
+  }
+  $: compareGenerationPending = compareRevision !== compareAckRevision;
+  $: effectiveCompareGeneration = Math.max(
+    snapshot.runtime.compare?.generation ?? 0,
+    compareReturnedGeneration,
+  );
   async function sendComparePicks(): Promise<void> {
     if (comparePending || !api.isTauri()) return;
     comparePending = true;
@@ -902,11 +955,18 @@
     do {
       sent = compareRevision;
       try {
-        await api.requestCompare(comparePicks);
-        if (sent === compareRevision) compareRequestError = '';
+        const nextGeneration = await api.requestCompare(comparePicks);
+        if (typeof nextGeneration === 'number' && nextGeneration > compareReturnedGeneration) {
+          compareReturnedGeneration = nextGeneration;
+        }
+        if (sent === compareRevision) {
+          compareRequestError = '';
+          compareAckRevision = sent;
+        }
       } catch (error) {
         if (sent === compareRevision) {
           compareRequestError = error || $t('errors.plain.unknownFailure');
+          compareAckRevision = sent;
         }
       }
     } while (sent !== compareRevision);
@@ -1138,16 +1198,24 @@
   /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
     label: string;
-    run: () => Promise<void>;
+    run: (dontAskAgain?: boolean) => Promise<void>;
     cancel?: () => void;
     primary?: boolean;
     /** Puts the destructive button first and keeps Cancel last as the default (ADD:273, #248). */
     cancelLast?: boolean;
+    /** Gives initial focus to the confirm button instead of Cancel (for recoverable actions). */
+    confirmDefault?: boolean;
+    /** Optional "Don't ask again" checkbox + hint; checked state is passed to `run` on confirm. */
+    dontAskAgain?: {
+      label: string;
+      hint?: string;
+    };
     /** Words the question for the list as it is now. */
     titleFor?: (count: number) => string;
     /** What the question counts; the Inputs by default. */
     countOf?: () => number;
   } | null = null;
+  let modalDontAskAgain = false;
   let stopPrompt: {
     scope: 'queue' | 'media';
     mediaId: string;
@@ -4108,8 +4176,7 @@
   }
   $: neededDownloadModelIds = new Set<string>([
     ...downloads.stages.flatMap((stage) => stageTargets(stage).map((target) => target.model_id)),
-    ...(patchOn && patchMissingStepId ? [patchMissingStepId] : []),
-    ...(patchOn && patchMissingTarget ? [patchMissingTarget.model_id] : []),
+    ...patchDownloads.targets.map((target) => target.model_id),
     ...(snapshot.runtime.autopilot?.reason?.code === 'model_missing' &&
     typeof snapshot.runtime.autopilot.reason.args?.model_id === 'string'
       ? [snapshot.runtime.autopilot.reason.args.model_id]
@@ -4761,6 +4828,7 @@
       | 'contrast'
       | 'viewer_background'
       | 'accent'
+      | 'accent_custom'
       | 'interface_font'
       | 'interface_scale'
     >,
@@ -6574,6 +6642,7 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
+      | NonNullable<UiSettings['accent_custom']>
       | NonNullable<UiSettings['interface_font']>
       | NonNullable<UiSettings['stopped_job_result']>
       | NonNullable<UiSettings['folder_frames']>
@@ -6589,6 +6658,7 @@
         name === 'contrast' ||
         name === 'viewer_background' ||
         name === 'accent' ||
+        name === 'accent_custom' ||
         name === 'interface_font' ||
         name === 'interface_scale'
       ) {
@@ -6612,6 +6682,7 @@
         name === 'contrast' ||
         name === 'viewer_background' ||
         name === 'accent' ||
+        name === 'accent_custom' ||
         name === 'interface_font' ||
         name === 'interface_scale'
       ) {
@@ -6864,7 +6935,6 @@
     await refresh();
     if (selecting?.id === id) selecting = undefined;
     ensureTaskMatchesSelection();
-    if (restoreLive) mainTab = 'preview';
     page = 'preview';
   }
 
@@ -7064,7 +7134,6 @@
     }
     if (filePaths.length || addedFromFolders) {
       if (!duringRun && !runBusy) {
-        mainTab = 'preview';
         page = 'preview';
       }
       await refresh();
@@ -7090,7 +7159,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7163,7 +7231,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7221,7 +7288,6 @@
       return;
     }
     if (!duringRun && !runBusy) {
-      mainTab = 'preview';
       page = 'preview';
     }
     await refresh();
@@ -7243,7 +7309,6 @@
       reportError($t('app.error.openSequence'), error);
       return;
     }
-    mainTab = 'preview';
     page = 'preview';
     await refresh();
     ensureTaskMatchesSelection();
@@ -7758,7 +7823,7 @@
   patchPendingStore.subscribe((value) => (patchPending = value));
   patchErrorsStore.subscribe((value) => (patchErrors = value));
   const previewSquare: PreviewSquare = new PreviewSquare({
-    isOpen: () => patchOn,
+    isOpen: () => Boolean(patchOwnerId),
     patchState: (slot) => snapshot.runtime.patches?.[slot],
     setPending: patchPendingStore.set,
     setErrors: patchErrorsStore.set,
@@ -7789,11 +7854,24 @@
   let patchBPick: PatchReplace | null = null;
   let suggestionPick: SuggestionPick | null = null;
   let patchSide: PatchSlot = 'a';
-  const patchSeen = { pick: '', shown: false };
+  const patchSeen = { pick: '' };
   // The preview is a tool that is opened and left: it is window state, never saved. Offered for
   // photos and for frame-by-frame videos (temporal video models use section clip preview instead).
-  let patchOn = false;
+  let patchOwnerId = '';
+  function isPatchOnNow(): boolean {
+    return Boolean(patchOwnerId && patchOwnerId === selectedMedia?.id && mediaMatchesTask);
+  }
+  $: patchOn = Boolean(patchOwnerId && patchOwnerId === selectedMedia?.id && mediaMatchesTask);
   $: patchShown = patchOn;
+  $: patchRunningMediaId =
+    patchOwnerId &&
+    (['a', 'b'] as const).some(
+      (slot) =>
+        snapshot.runtime.patches?.[slot]?.media_id === patchOwnerId &&
+        snapshot.runtime.patches[slot].state === 'running',
+    )
+      ? patchOwnerId
+      : '';
   let patchSettling = false;
   $: patchAvailable =
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
@@ -7822,16 +7900,23 @@
     Boolean(snapshot.runtime.active_job_id) ||
     startingJob ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
-  // A job that starts or waits, a task without the preview, painting and the Compare tab end
-  // it. It does not come back when the job is done.
-  $: if (patchOn && (patchJobBusy || !patchAvailable || paintingRepair || mainTab === 'compare')) {
+  // A job that starts or waits, removing the owner, a task without the preview, or painting ends
+  // it. Opening Compare keeps the square state so returning to Preview restores it.
+  $: if (
+    patchOwnerId &&
+    (patchJobBusy ||
+      !snapshot.media.some((media) => media.id === patchOwnerId) ||
+      (patchOn && (!patchAvailable || paintingRepair)))
+  ) {
     closePatch();
   }
   // The section preview of a video: window state like the preview on a photo, never saved. It
   // is offered for a video of a known frame count and rate (the host runs a range of frames), in
-  // Upscale or Restore with a video model; a job that runs or waits, another file, another task
-  // and the Compare tab end it.
-  let sectionOn = false;
+  // Upscale or Restore with a video model. The open range and its job belong to the video
+  // that opened the preview, even when the viewer shows another file.
+  let sectionOwnerId = '';
+  $: sectionOwnerSelected = Boolean(sectionOwnerId && sectionOwnerId === selectedMedia?.id);
+  $: sectionOn = sectionOwnerSelected && sectionOffered && !otherJobBusy;
   let sectionRanges: Record<string, SectionRange> = {};
   let sectionRun: SectionRun | null = null;
   /** The clip on show: made by `jobId` from the settings and range of `key`, starting `offset` seconds into the video. */
@@ -7852,7 +7937,8 @@
     getPreparing: () => preparing,
     getCanPrepare: () => canPrepare,
     getDownloads: () => downloads,
-    getShown: () => sectionOn,
+    getShown: () =>
+      Boolean(sectionOwnerId && sectionOwnerId === selectedMedia?.id && sectionOffered),
     getRanges: () => sectionRanges,
     getRun: () => sectionRun,
     setRun: (next) => (sectionRun = next),
@@ -7906,7 +7992,11 @@
     if (next) sectionRun = next;
   }
   $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
-    sectionClip = sectionPreview.clipFromRow(sectionRun, sectionClipRow, selectedMedia);
+    sectionClip = sectionPreview.clipFromRow(
+      sectionRun,
+      sectionClipRow,
+      snapshot.media.find((media) => media.id === sectionRun?.mediaId),
+    );
   }
   $: sectionFailure = sectionPreview.failureFor(sectionRun, sectionJob);
   $: sectionKeyNow = sectionPreview.keyNow(
@@ -7934,9 +8024,15 @@
     startSeconds: $startSeconds,
   });
 
-  const startSection = (): Promise<void> => sectionPreview.start();
+  const startSection = (): Promise<void> =>
+    offline && canPrepare && downloads.stages.length > 0
+      ? Promise.resolve()
+      : sectionPreview.start();
   const stopSection = (): Promise<void> => sectionPreview.stop();
-  const endSection = (): void => sectionPreview.end();
+  function closeSection(): void {
+    sectionOwnerId = '';
+    sectionPreview.end();
+  }
   let sectionWasOn = false;
   function restoreStatusAfterPreview(): void {
     livePreviewWarning = '';
@@ -7958,8 +8054,7 @@
       };
     }
   }
-  $: if (!sectionOn) {
-    endSection();
+  $: if (!sectionOwnerId) {
     if (sectionWasOn) {
       sectionWasOn = false;
       restoreStatusAfterPreview();
@@ -7967,23 +8062,86 @@
   } else {
     sectionWasOn = true;
   }
-  $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
-    sectionOn = false;
+  $: if (
+    sectionOwnerId &&
+    (!snapshot.media.some((media) => media.id === sectionOwnerId) ||
+      otherJobBusy ||
+      (sectionOwnerSelected && mediaMatchesTask && !sectionOffered) ||
+      (!sectionOwnerSelected && !sectionRun))
+  ) {
+    closeSection();
   }
+  let offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  let patchDownloadToken = 0;
+  let patchPreparing = false;
+  let patchPreparingIds: string[] = [];
+  let patchDownloadArmed = false;
+  let patchDownloadArmedKey = '';
   $: patchPlan = patchPlanEntries(plan, settings);
-  // A step's own bundle (Reflections' size) is the missing model of its chip too.
-  $: patchMissingStage = patchMissingStageFor(plan);
-  $: patchActiveAnswer = patchActiveAnswerFor({
+  $: patchDownloads = patchPendingDownloads({
+    plan,
+    snapshot,
     patchBPick,
     suggestionPick,
-    patchSide,
     patchAnswerA,
     patchAnswerB,
+    kept: $keptDownloadBytes,
+    termsAccepted,
   });
-  $: patchMissingStepId = patchMissingStepIdFor(patchActiveAnswer);
-  $: patchMissingModel = patchMissingModelFor(snapshot, patchMissingStepId);
-  $: patchMissingTarget = patchMissingTargetFor(patchMissingModel, patchMissingStage);
-  $: patchDownloadSize = patchDownloadSizeFor(patchMissingModel, patchMissingStage);
+  $: patchNeedsDownload =
+    patchDownloads.targets.length > 0 && !patchDownloads.hasManualOrTermsMissing;
+  $: patchDownloadSize = patchDownloads.sizeLabel;
+  $: patchDownloadRequestKey = JSON.stringify({
+    mediaId: patchMedia?.id ?? '',
+    task: settings.task,
+    plan: patchPlan.map((entry) => [entry.key, entry.modelId]),
+    b: patchBPick ? `${patchBPick.fix}|${patchBPick.model_id}` : '',
+    s: suggestionPick ? `${suggestionPick.planId}|${(suggestionPick.offers ?? []).join(',')}` : '',
+  });
+  $: if (patchDownloadArmed && patchDownloadRequestKey !== patchDownloadArmedKey) {
+    patchDownloadArmed = false;
+    previewSquare.patchForceNext = false;
+  }
+  $: patchDownloadProgress = (() => {
+    if (!patchOn) return null;
+    const relevantIds = new Set<string>([
+      ...patchDownloads.targets.map((target) => target.model_id),
+      ...patchPreparingIds,
+    ]);
+    const matching = activeDownloads.filter((item) => relevantIds.has(item.model_id));
+    if (!matching.length && !patchPreparing) return null;
+    const source = matching.length ? matching : activeDownloads;
+    const verifying = source.length > 0 && source.every((item) => item.phase === 'verifying');
+    const preparingOnly = source.length > 0 && source.every((item) => item.phase === 'preparing');
+    let percent = 0;
+    if (patchPreparing && downloadStatus) {
+      percent = downloadStatus.percent;
+    } else if (source.length > 0) {
+      let done = 0;
+      let total = 0;
+      let pctSum = 0;
+      let unknown = false;
+      for (const item of source) {
+        const size = item.total_bytes || modelDownloadSize(snapshot, item.model_id) || 0;
+        if (size > 0) {
+          total += size;
+          done += Math.min(size, item.downloaded_bytes ?? (size * item.progress) / 100);
+        } else {
+          unknown = true;
+        }
+        pctSum += item.progress;
+      }
+      percent = !unknown && total > 0 ? (done / total) * 100 : pctSum / source.length;
+    }
+    return {
+      phase: verifying
+        ? ('verifying' as const)
+        : preparingOnly
+          ? ('preparing' as const)
+          : ('downloading' as const),
+      percent: Math.max(0, Math.min(100, Math.round(percent))),
+    };
+  })();
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchFrame = patchMedia?.kind === 'video' ? (patchFrames[patchMedia.id] ?? 0) : -1;
   $: patchActive = isPatchActive({
@@ -8032,7 +8190,13 @@
   });
   // While the plan is worked out again nothing changes: the picture on screen stays and no
   // request goes out for a plan that is about to be replaced.
-  $: if ($planState.status !== 'loading') {
+  // While browsing another file, the owner keeps its requests and the host keeps answering.
+  // On return, wait for its plan instead of dropping the in-flight request for the old plan.
+  let patchSuspended = false;
+  $: if (patchOwnerId && !patchOn) {
+    patchSuspended = true;
+  } else if ($planState.status !== 'loading') {
+    patchSuspended = false;
     const installed = plan.map((stage) => (stage.installed ? '1' : '0')).join('');
     const sync = patchSyncPlanFor({
       installed,
@@ -8051,7 +8215,7 @@
     patchSeen.pick = sync.pickKey;
     syncPatch('a', sync.a.request, sync.a.installed, sync.a.renewed, sync.a.dragReady);
     syncPatch('b', sync.b.request, sync.b.installed, sync.b.renewed, sync.b.dragReady);
-  } else {
+  } else if (!patchSuspended) {
     // The plan of a newer change is being worked out: what waits for its delay, and what was
     // sent before, belongs to the settings that are going away.
     holdPatch('a');
@@ -8069,43 +8233,43 @@
   $: patchBName = patchBNameFor(patchBModel, patchBBundle);
   let patchCompareEnded = '';
   let usingSuggestion = false;
-  // The candidate ends with the plan slot it replaces, its download, or the patch being off.
-  $: if (
-    patchBPick &&
-    (!patchAvailable ||
-      !(
-        snapshot.catalog.models.some(
-          (model) => model.model_id === patchBPick?.model_id && model.installed,
-        ) ||
-        (patchBPick.fix === 'upscale' &&
-          (snapshot.catalog.photo_models ?? []).some(
-            (model) => model.model_id === patchBPick?.model_id && model.installed,
-          ))
+  let patchBInstalledSeen = false;
+  // The candidate ends with the plan slot it replaces, its removal after install, or the patch being off.
+  $: if (patchBPick && (!patchOwnerId || patchOn)) {
+    const installedNow =
+      snapshot.catalog.models.some(
+        (model) => model.model_id === patchBPick?.model_id && model.installed,
       ) ||
-      ($planState.status !== 'loading' && !patchSlotStage(patchBPick.fix)))
-  ) {
-    const slotRemoved =
-      patchOn &&
-      patchAvailable &&
-      $planState.status !== 'loading' &&
-      !patchSlotStage(patchBPick.fix);
-    patchBPick = null;
-    if (slotRemoved) patchCompareEnded = $t('app.patch.compareEnded');
-  }
-  $: if (patchShown !== patchSeen.shown) {
-    // Turning the patch off ends a comparison; a candidate chosen while it was off waits for it.
-    if (!patchShown && patchSeen.shown) {
+      (patchBPick.fix === 'upscale' &&
+        (snapshot.catalog.photo_models ?? []).some(
+          (model) => model.model_id === patchBPick?.model_id && model.installed,
+        ));
+    if (installedNow) patchBInstalledSeen = true;
+    if (
+      !patchAvailable ||
+      (patchBInstalledSeen && !installedNow) ||
+      ($planState.status !== 'loading' && !patchSlotStage(patchBPick.fix))
+    ) {
+      const slotRemoved =
+        patchOn &&
+        patchAvailable &&
+        $planState.status !== 'loading' &&
+        !patchSlotStage(patchBPick.fix);
       patchBPick = null;
-      suggestionPick = null;
-      patchCompareEnded = '';
+      patchBInstalledSeen = false;
+      if (slotRemoved) patchCompareEnded = $t('app.patch.compareEnded');
     }
-    patchSeen.shown = patchShown;
+  } else if (!patchBPick) {
+    patchBInstalledSeen = false;
   }
   $: if (
     suggestionPick &&
+    (!patchOwnerId || patchOn) &&
     (!patchAvailable ||
       patchMedia?.id !== suggestionPick.mediaId ||
-      !carriesOn(suggestionPick, snapshot.runtime.autopilot))
+      ((!snapshot.settings.suggestions ||
+        snapshot.runtime.autopilot?.media_id === suggestionPick.mediaId) &&
+        !carriesOn(suggestionPick, snapshot.runtime.autopilot)))
   ) {
     const settingsChanged =
       patchOn &&
@@ -8116,7 +8280,11 @@
       !carriesOn(suggestionPick, snapshot.runtime.autopilot);
     suggestionPick = null;
     if (settingsChanged) patchCompareEnded = $t('app.patch.compareEnded');
-  } else if (suggestionPick) {
+  } else if (
+    suggestionPick &&
+    (!patchOwnerId || patchOn) &&
+    snapshot.runtime.autopilot?.media_id === suggestionPick.mediaId
+  ) {
     const next = followAutopilotSuggestionPick(suggestionPick, snapshot.runtime.autopilot);
     if (next !== suggestionPick) suggestionPick = next;
   }
@@ -8176,9 +8344,10 @@
         measurementAnnouncement.set($t('estimate.improve.couldNotStop'));
       });
     }
-    if (patchOn) return;
-    if (sectionOn) sectionOn = false;
-    patchOn = true;
+    if (!patchMedia || patchOwnerId === patchMedia.id) return;
+    if (patchOwnerId) closePatch();
+    if (sectionOwnerId) closeSection();
+    patchOwnerId = patchMedia.id;
     void queuePatchShown(true);
   }
 
@@ -8208,14 +8377,14 @@
     previewMediaReason,
     patchSequence,
     patchPlan,
-    suggestionPick,
+    suggestionPick: patchOwnerId && !patchOn ? null : suggestionPick,
   });
   $: squareDisabledReason = squareDisabledReasonFor({
     patchJobBusy,
     previewMediaReason,
     patchSequence,
     patchPlan,
-    suggestionPick,
+    suggestionPick: patchOwnerId && !patchOn ? null : suggestionPick,
   });
   // A section is chosen in the player, and a folder of frames does not play (yet).
   $: sectionSequence = isSectionSequence(selectedMedia);
@@ -8237,6 +8406,7 @@
   });
   $: footPreviewDisabled = isFootPreviewDisabled({
     anyPreviewOn,
+    patchOn,
     bothPreviewsOffered,
     patchJobBusy,
     otherJobBusy,
@@ -8244,10 +8414,14 @@
     squareOffered,
     squareDisabled,
     sectionDisabled,
+    patchNeedsDownload,
+    offline,
   });
   $: footPreviewTitle = footPreviewTitleFor({
     anyPreviewOn,
     patchOn,
+    sectionOn,
+    sectionState,
     bothPreviewsOffered,
     patchJobBusy,
     otherJobBusy,
@@ -8259,6 +8433,9 @@
     sectionOffer,
     sectionDisabled,
     sectionDisabledReason,
+    patchNeedsDownload,
+    patchDownloadSize,
+    offline,
   });
   $: if (previewMenuOpen && (!bothPreviewsOffered || anyPreviewOn)) previewMenuOpen = false;
 
@@ -8272,8 +8449,15 @@
 
   async function openSquarePreview(): Promise<void> {
     if (!squareOffered || squareDisabled) return;
+    if (patchNeedsDownload && offline) return;
+    const shouldDownload = patchNeedsDownload;
+    const targets = shouldDownload ? [...patchDownloads.targets] : [];
     await ensurePreviewVisible();
     previewPane?.showPatch();
+    await tick();
+    if (shouldDownload && targets.length > 0) {
+      await downloadPatchTargets(targets);
+    }
   }
 
   async function openSectionPreview(): Promise<void> {
@@ -8284,8 +8468,16 @@
 
   async function clickFootPreview(): Promise<void> {
     if (anyPreviewOn) {
+      if (patchOn && patchNeedsDownload) {
+        if (offline) return;
+        await downloadPatchTargets();
+        return;
+      }
       if (patchOn) closePatch();
-      if (sectionOn) sectionOn = false;
+      if (sectionOn) {
+        if (previewPane) previewPane.toggleSection();
+        else closeSection();
+      }
       previewMenuOpen = false;
       return;
     }
@@ -8318,10 +8510,16 @@
   }
 
   function closePatch(): void {
-    const wasOn = patchOn;
-    patchOn = false;
+    const wasOn = Boolean(patchOwnerId);
+    patchDownloadToken += 1;
+    patchDownloadArmed = false;
+    patchPreparing = false;
+    patchPreparingIds = [];
+    patchOwnerId = '';
+    patchSuspended = false;
     patchOpener = '';
     patchBPick = null;
+    patchBInstalledSeen = false;
     suggestionPick = null;
     patchCompareEnded = '';
     previewSquare.patchForceNext = false;
@@ -8379,17 +8577,35 @@
   }
 
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
-  async function tryOnPhoto(model: { model_id: string }, fix: string): Promise<void> {
+  async function tryOnPhoto(model: StageTarget, fix: string, accepted?: boolean): Promise<void> {
     if (!patchMedia || !patchAvailable) return;
+    const target = findDownloadModel(snapshot, model.model_id) ?? model;
+    if (!target.installed) {
+      if (offline || !target.automated_download_allowed) return;
+      if (target.terms_acceptance_required) {
+        if (accepted) {
+          termsAccepted = { ...termsAccepted, [target.model_id]: true };
+        } else if (!termsAccepted[target.model_id]) {
+          return;
+        }
+      }
+    }
+    if (patchOwnerId && patchOwnerId !== patchMedia.id) closePatch();
     patchCompareEnded = '';
     suggestionPick = null;
-    patchBPick = { slot: 'b', fix, model_id: model.model_id };
+    patchBInstalledSeen = Boolean(target.installed);
+    patchBPick = { slot: 'b', fix, model_id: target.model_id };
     patchSide = 'b';
     libraryOpen = false;
     page = 'preview';
     await tick();
     previewPane?.showPatch();
-    if (patchOn) patchOpener = fix;
+    if (isPatchOnNow()) patchOpener = fix;
+    await tick();
+    if (!target.installed) {
+      const targets = patchDownloads.targets.length > 0 ? [...patchDownloads.targets] : [target];
+      await downloadPatchTargets(targets);
+    }
   }
 
   /** Suggestions' `Preview`: opens slot b with the suggested plan on the strongest place. */
@@ -8397,6 +8613,7 @@
     if (!patchMedia || !patchAvailable || patchJobBusy) return;
     const chosenOffers = offers?.filter(Boolean) ?? [];
     if ((plan.state !== 'suggest' || !plan.change) && chosenOffers.length === 0) return;
+    if (patchOwnerId && patchOwnerId !== patchMedia.id) closePatch();
     const baseChange: AutopilotChange = plan.change
       ? {
           ...plan.change,
@@ -8483,13 +8700,13 @@
 
   $: patchAnswerA = patchAnswer(
     snapshot.runtime.patches?.a,
-    patchErrors.a,
+    patchOn ? patchErrors.a : '',
     patchMedia?.id,
     patchRegion,
   );
   $: patchAnswerB = patchAnswer(
     snapshot.runtime.patches?.b,
-    patchErrors.b,
+    patchOn ? patchErrors.b : '',
     patchMedia?.id,
     patchRegion,
   );
@@ -8509,13 +8726,46 @@
     void tick().then(() => previewSquare.updatePatch());
   }
 
-  async function downloadPatchModel(): Promise<void> {
-    const target = patchMissingTarget;
-    if (!target) return;
-    previewSquare.patchForceNext = true;
-    await runDownload(target);
-    if (!findDownloadModel(snapshot, target.model_id)?.installed)
+  async function downloadPatchTargets(explicitTargets?: StageTarget[]): Promise<void> {
+    if (offline || preparing) return;
+    const targets = explicitTargets ?? patchDownloads.targets;
+    if (!targets.length) return;
+    const token = ++patchDownloadToken;
+    patchDownloadArmedKey = patchDownloadRequestKey;
+    patchDownloadArmed = true;
+    patchPreparing = true;
+    patchPreparingIds = targets.map((target) => target.model_id);
+    let ok = false;
+    try {
+      ok = await downloadModels(targets, $t('startReasons.verbPreview'));
+    } finally {
+      if (token === patchDownloadToken) {
+        patchPreparing = false;
+        patchPreparingIds = [];
+      }
+    }
+    if (!ok || token !== patchDownloadToken || !patchDownloadArmed || !patchOn) {
+      if (token === patchDownloadToken) {
+        patchDownloadArmed = false;
+        previewSquare.patchForceNext = false;
+      }
+      return;
+    }
+    await planClient.settled();
+    await tick();
+    if (
+      token !== patchDownloadToken ||
+      !patchDownloadArmed ||
+      !patchOn ||
+      patchDownloadRequestKey !== patchDownloadArmedKey
+    ) {
+      patchDownloadArmed = false;
       previewSquare.patchForceNext = false;
+      return;
+    }
+    patchDownloadArmed = false;
+    previewSquare.patchForceNext = true;
+    previewSquare.updatePatch();
   }
 
   const {
@@ -8589,7 +8839,7 @@
       textSensitivity,
       mainTab,
       previewPane,
-      patchOn,
+      patchOn: isPatchOnNow(),
     }),
     refresh,
     reportError,
@@ -9020,7 +9270,7 @@
       if (launchIds.length) input.launch_ids = launchIds;
       if (chosenFolder) input.ask_output_directory = chosenFolder;
       // Start runs the whole video: the section preview ends.
-      sectionOn = false;
+      closeSection();
       startingJob = true;
       const key = currentKey;
       try {
@@ -9052,7 +9302,6 @@
         unpinResults(ids);
         // An add during a run never moves the view or the selected file (EQ-2).
         if (!adding) {
-          mainTab = 'preview';
           page = 'preview';
         }
         rememberQueued(ids, key);
@@ -9210,7 +9459,6 @@
       }
       unpinResults(ids);
       if (!adding) {
-        mainTab = 'preview';
         page = 'preview';
       }
       rememberQueued(ids, key);
@@ -9696,7 +9944,7 @@
       snapshot,
       settings,
       editPrompt,
-      patchOn,
+      patchOn: isPatchOnNow(),
       workLocked,
       runnableMedia,
       selectedMedia,
@@ -9830,25 +10078,30 @@
           applyPreset('best');
           break;
         case 'view.fit':
-          previewPane?.fitView();
+          if (mainTab === 'compare') comparePane?.fitView();
+          else previewPane?.fitView();
           break;
         case 'view.actual':
-          previewPane?.actualSize();
+          if (mainTab === 'compare') comparePane?.actualSize();
+          else previewPane?.actualSize();
+          break;
+        case 'view.compare':
+          enterCompare();
           break;
         case 'view.compare-original':
-          previewPane?.setComparisonView('original');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('original');
           break;
         case 'view.compare-split':
-          previewPane?.setComparisonView('split');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('split');
           break;
         case 'view.compare-enhanced':
-          previewPane?.setComparisonView('enhanced');
+          if (mainTab !== 'compare') previewPane?.setComparisonView('enhanced');
           break;
         case 'view.previous-result':
-          stepResult('older');
+          if (mainTab !== 'compare') stepResult('older');
           break;
         case 'view.next-result':
-          stepResult('newer');
+          if (mainTab !== 'compare') stepResult('newer');
           break;
         case 'view.refresh-hardware':
           await api.refreshCapabilities();
@@ -9993,7 +10246,9 @@
       benchmarkSetup = 'starting';
       const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
       await api.startBenchmark(undefined, {
-        model_speeds: modelSpeeds,
+        // v4 always times the model types after the score; a tick cleared under 0.8.0's
+        // earlier checkbox applies to older engines only.
+        model_speeds: benchmarkV4 || modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
       });
       await refresh();
@@ -10205,6 +10460,7 @@
     modalKind = kind;
     // A new dialog replaces a question that was open, answers included.
     modalConfirm = null;
+    modalDontAskAgain = false;
     replacedCancel?.();
     // The button that had the keyboard may go with the dialog it replaces.
     void tick().then(() => {
@@ -10262,7 +10518,6 @@
     }
     await refresh();
     ensureTaskMatchesSelection();
-    mainTab = 'preview';
     await mediaQueue?.showInput(id);
   }
 
@@ -10293,6 +10548,7 @@
     modalMessage = '';
     modalDetails = [];
     modalConfirm = null;
+    modalDontAskAgain = false;
     modalKind = 'message';
     diagnostics = '';
     diagnosticsCopied = false;
@@ -10436,7 +10692,6 @@
         ...pairChoices,
         [mediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
       };
-      if (selectedMedia?.id === mediaId) mainTab = 'preview';
     }
   }
 
@@ -10502,6 +10757,51 @@
       done.delete(result.job_id);
       trashingJobIds = done;
     }
+  }
+
+  function askTrashSingleResult(
+    mediaId: string,
+    result: Pick<ResultSummary, 'job_id' | 'output_path' | 'output_name' | 'model_label'>,
+    source: 'outputs' | 'statusbar' = 'outputs',
+  ): Promise<void> {
+    if (trashingJobIds.has(result.job_id) || trashBlockReasonFor(result)) {
+      return Promise.resolve();
+    }
+    if (settings.confirm_trash_output === false) {
+      return trashSingleResult(mediaId, result, source);
+    }
+    const name = outputDisplayName(result, $t);
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      showModal(
+        trashMoveOneDialogTitle(name, trashWord, $t),
+        trashMoveAllDialogBody(trashWord, $t),
+      );
+      modalConfirm = {
+        label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
+        confirmDefault: true,
+        dontAskAgain: {
+          label: $t('stopPrompt.dontAskAgain'),
+          hint: $t('outputs.trash.dontAskHint'),
+        },
+        cancel: finish,
+        run: async (dontAsk = false) => {
+          try {
+            if (dontAsk) {
+              await setPreference('confirm_trash_output', false);
+            }
+            await trashSingleResult(mediaId, result, source);
+          } finally {
+            finish();
+          }
+        },
+      };
+    });
   }
 
   async function trashSingleResult(
@@ -10600,7 +10900,6 @@
               ...pairChoices,
               [shownMediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
             };
-            mainTab = 'preview';
           }
           const line = trashMoveAllStatus(summary.moved, summary.stayed, trashWord);
           if (line) showTrashNote(line);
@@ -10648,8 +10947,9 @@
 
   async function confirmModal(): Promise<void> {
     const confirm = modalConfirm;
+    const dontAsk = modalDontAskAgain;
     resetModal(false);
-    await confirm?.run();
+    await confirm?.run(dontAsk);
   }
 
   function resetView(): void {
@@ -10781,7 +11081,7 @@
     trashResult: () =>
       !canTrashResult || !selectedOutput || !selectedMedia
         ? Promise.resolve()
-        : trashSingleResult(selectedMedia.id, selectedOutput, 'statusbar'),
+        : askTrashSingleResult(selectedMedia.id, selectedOutput, 'statusbar'),
     retryTrashError: () => {
       const err = trashError;
       if (!err || !err.jobId || !err.mediaId) return Promise.resolve();
@@ -10815,6 +11115,8 @@
     cancelPreparation,
     cancelAllDownloads,
     clickFootPreview,
+    startSection,
+    stopSection,
     openSquarePreview,
     openSectionPreview,
     startScope,
@@ -11091,14 +11393,19 @@
     ),
     patchShown: patchOn,
     patchBlocked: patchJobBusy,
-    patchEmpty: patchPlan.length === 0 && !suggestionPick,
+    patchEmpty: patchPlan.length === 0 && (!suggestionPick || Boolean(patchOwnerId && !patchOn)),
     contentAuto,
     contentAutoReason,
     compactLayout,
   };
 </script>
 
-<svelte:window on:pointerdown={previewMenuPointerDown} on:keydown={previewMenuKeyDown} />
+<svelte:window
+  on:pointerdown={previewMenuPointerDown}
+  on:keydown={previewMenuKeyDown}
+  on:online={() => (offline = false)}
+  on:offline={() => (offline = true)}
+/>
 
 {#snippet statusBar()}
   {@const statusBarView = {
@@ -11183,7 +11490,13 @@
     cancellingDownloads: $cancellingDownloads,
     squareOffered,
     sectionOffer,
+    sectionOn,
+    sectionState,
     anyPreviewOn,
+    patchOn,
+    patchNeedsDownload,
+    patchDownloadSize,
+    offline,
     bothPreviewsOffered,
     footPreviewDisabled,
     footPreviewTitle,
@@ -11287,10 +11600,11 @@
         !snapshot.runtime.active_job_id}
       {requestThumbnail}
       picks={comparePicks}
-      togglePick={(pick) => setComparePicks(toggleSlot(comparePicks, pick, snapshot.media))}
+      togglePick={toggleComparePick}
       clearPicks={() => setComparePicks([])}
       clearOutputs={askClearOutputs}
-      trashResult={(mediaId, result) => trashSingleResult(mediaId, result, 'outputs')}
+      trashResult={(mediaId, result) => askTrashSingleResult(mediaId, result, 'outputs')}
+      retryTrashResult={(mediaId, result) => trashSingleResult(mediaId, result, 'outputs')}
       hideResult={hideSingleResult}
       trashAllOutputs={askTrashAllOutputs}
       trashBlockReason={trashBlockReasonFor}
@@ -11303,20 +11617,17 @@
       {showResult}
       openCompare={() => {
         if (comparePicks.length < 2) return;
-        mainTab = 'compare';
-        page = 'preview';
-        // The panel, the header and Start describe the selected file, so it must be the
-        // one being compared.
-        const first = comparePicks[0].media_id;
-        if (selectedMedia?.id !== first) void selectQueueMedia(first, false);
+        enterCompare();
       }}
       compareActive={mainTab === 'compare'}
+      {comparePickNote}
       historyError={bulkHistoryError}
       openerError={resultOpenerError}
       items={snapshot.media}
       jobs={snapshot.jobs}
       activeJobId={snapshot.runtime.active_job_id}
       activeProgress={snapshot.runtime.progress}
+      {patchRunningMediaId}
       {activeJobSteps}
       {stepNameSettings}
       {showJobProgress}
@@ -11328,7 +11639,13 @@
       {scopeHint}
       {benchmarkRunning}
       {inflightMediaIds}
-      {selectQueueMedia}
+      selectQueueMedia={(id) => {
+        if (mainTab === 'compare') {
+          toggleComparePick({ kind: 'original', media_id: id });
+          return Promise.resolve();
+        }
+        return selectQueueMedia(id);
+      }}
       {addFiles}
       {addFolder}
       locked={settingsLocked}
@@ -11347,45 +11664,17 @@
       aria-label={$t('shell.viewer.paneAria')}
       class:compact-hidden={page !== 'preview'}
     >
-      {#snippet paneTabs()}
-        <div
-          bind:this={mainTabs}
-          class="view-switch pane-tabs"
-          role="tablist"
-          tabindex="-1"
-          aria-label={$t('shell.mainTabs.aria')}
-          on:keydown={mainTabKey}
-        >
-          <button
-            role="tab"
-            aria-selected={mainTab === 'preview'}
-            tabindex={mainTab === 'preview' ? 0 : -1}
-            class:active={mainTab === 'preview'}
-            on:click={() => void switchMainTab('preview')}
-          >
-            {$t('shell.mainTabs.preview')}
-          </button>
-          <button
-            role="tab"
-            aria-selected={mainTab === 'compare'}
-            tabindex={mainTab === 'compare' ? 0 : -1}
-            class:active={mainTab === 'compare'}
-            disabled={comparePicks.length < 2}
-            title={comparePicks.length < 2 ? $t('shell.mainTabs.compareDisabledTitle') : undefined}
-            on:click={() => void switchMainTab('compare')}
-          >
-            {$t('shell.mainTabs.compare')}
-          </button>
-        </div>
-      {/snippet}
       {#if mainTab === 'compare'}
         {#if compareRequestError}<div class="compare-request-error">
-            <InlineMessage raw={compareRequestError} />
+            <InlineMessage raw={compareRequestError} onTryAgain={retryComparePicks} />
           </div>{/if}
         <ComparePane
+          bind:this={comparePane}
           items={compareItems}
           engineBusy={videoEngineBusy}
-          generation={snapshot.runtime.compare?.generation ?? 0}
+          generation={effectiveCompareGeneration}
+          generationPending={compareGenerationPending}
+          onRetry={retryComparePicks}
           requestRegions={(generation, regions) =>
             api.isTauri() ? api.requestCompareRegions(generation, regions) : Promise.resolve()}
           clearRegions={() => (api.isTauri() ? api.clearCompareRegions() : Promise.resolve())}
@@ -11394,7 +11683,9 @@
           swapItems={(first, second) => setComparePicks(swapSlots(comparePicks, first, second))}
           removeItem={(key) =>
             setComparePicks(comparePicks.filter((pick) => pickKey(pick) !== key))}
-          close={() => void switchMainTab('preview', true)}
+          close={() => void leaveCompare(true)}
+          savedState={compareViewState}
+          onSaveState={(next) => (compareViewState = next)}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
@@ -11416,11 +11707,11 @@
             mediaQueue?.showOutputs();
             if (compactLayout) page = 'media';
           }}
-          asTab
-        >
-          <svelte:fragment slot="tabs">{@render paneTabs()}</svelte:fragment>
-        </ComparePane>
+        />
       {:else}
+        {#if compareLeftNote}
+          <p class="viewer-note compare-left-note" role="status">{compareLeftNote}</p>
+        {/if}
         <PreviewPane
           bind:this={previewPane}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
@@ -11558,13 +11849,16 @@
           sectionBlocked={otherJobBusy}
           {sectionState}
           sectionClip={sectionOpenClip}
-          onSectionRun={() => void startSection()}
-          onSectionStop={() => void stopSection()}
           sectionEmpty={hasNothingToRun}
           sectionShown={sectionOn}
           setSectionShown={(shown) => {
-            if (shown && patchOn) closePatch();
-            sectionOn = shown;
+            if (shown && selectedMedia) {
+              if (patchOwnerId) closePatch();
+              if (sectionOwnerId && sectionOwnerId !== selectedMedia.id) closeSection();
+              sectionOwnerId = selectedMedia.id;
+            } else {
+              closeSection();
+            }
           }}
           sectionMoved={(id, range) => (sectionRanges = { ...sectionRanges, [id]: range })}
           patchAvailable={patchAvailable &&
@@ -11576,13 +11870,16 @@
           bind:videoPlayerReady={previewVideoReady}
           bind:videoWaiting={previewVideoWaiting}
           patch={patchAnswerA}
-          patchB={patchCompare ? patchAnswerB : null}
+          patchB={(!patchOwnerId || patchOn) && patchCompare ? patchAnswerB : null}
           {patchPending}
-          {patchCompare}
+          patchCompare={!patchOwnerId || patchOn ? patchCompare : null}
           bind:patchSide
           {useCandidate}
           {patchPlan}
+          {patchNeedsDownload}
           {patchDownloadSize}
+          {patchDownloadProgress}
+          {offline}
           {patchEstimateSeconds}
           patchEmptyReason={nothingToRunReason}
           {patchBackTo}
@@ -11595,12 +11892,12 @@
           patchFrameChanged={(mediaId, frame) =>
             (patchFrames = { ...patchFrames, [mediaId]: frame })}
           {updatePatch}
-          downloadPatchModel={() => void downloadPatchModel()}
+          onPatchDownloadAndPreview={() =>
+            void (patchOn ? downloadPatchTargets() : openSquarePreview())}
           hidePatchToggle={!compactLayout}
           hideSectionToggle={!compactLayout}
           {photoFocus}
           onExitPhotoFocus={exitPhotoFocus}
-          tabs={paneTabs}
         />
       {/if}
     </div>
@@ -11659,6 +11956,8 @@
       ? $t('app.tryOnFrame')
       : $t('modelLibrary.action.tryOnPhoto')}
     tryOnPhotoOpen={Boolean(patchMedia)}
+    keptDownloadBytes={$keptDownloadBytes}
+    {offline}
     useVideoForJob={useVideoModelForJob}
     usePhotoForJob={usePhotoModelForJob}
     rememberFix={rememberFixModel}
@@ -12036,6 +12335,21 @@
           : undefined}
       />
     {/if}
+    {#if modalConfirm?.dontAskAgain}
+      <label class="stop-dont-ask">
+        <input
+          type="checkbox"
+          aria-describedby={modalConfirm.dontAskAgain.hint ? 'modal-dont-ask-hint' : undefined}
+          bind:checked={modalDontAskAgain}
+        />
+        <span>{modalConfirm.dontAskAgain.label}</span>
+      </label>
+      {#if modalConfirm.dontAskAgain.hint}
+        <p class="modal-dont-ask-hint" id="modal-dont-ask-hint">
+          {modalConfirm.dontAskAgain.hint}
+        </p>
+      {/if}
+    {/if}
     <div class="modal-actions">
       {#if modalKind === 'performance'}<button class="button" on:click={showReport}>
           {$t('native.menu.reportProblem')}
@@ -12061,11 +12375,16 @@
             {$t('statusBar.action.cancel')}
           </button>
         {:else}
-          <button class="button" data-autofocus on:click={() => closeModal()}>
+          <button
+            class="button"
+            data-autofocus={modalConfirm.confirmDefault ? undefined : ''}
+            on:click={() => closeModal()}
+          >
             {$t('statusBar.action.cancel')}
           </button>
           <button
             class={modalConfirm.primary ? 'button primary' : 'button danger'}
+            data-autofocus={modalConfirm.confirmDefault ? '' : undefined}
             on:click={confirmModal}
           >
             {modalConfirm.label}

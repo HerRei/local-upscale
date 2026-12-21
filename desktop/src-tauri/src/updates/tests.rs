@@ -5457,6 +5457,244 @@ fn update_count_is_sent_once_per_utc_day_and_retried_after_a_failure() {
 }
 
 #[test]
+fn missing_edition_in_newer_feed_reports_edition_not_ready_instead_of_unreachable() {
+    let body = serde_json::json!({
+        "version": "99.0.0-beta",
+        "notes": "Release without this Labs edition",
+        "platforms": {
+            "linux-x86_64-cpu-native": {
+                "url": "https://example.invalid/LocalSR-v99.0.0-beta-Linux-CPU-x86_64.AppImage",
+                "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduCg=="
+            }
+        }
+    })
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = [0u8; 2048];
+        let _ = socket.read(&mut request);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).unwrap();
+    });
+
+    let (_bytes, _file, mut config) = fixture();
+    config.feed = format!("http://{addr}");
+    config.backend = "xpu".into();
+    config.kind = "native".into();
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().plugins.0.insert(
+        "updater".into(),
+        serde_json::json!({
+            "pubkey": config.public_key,
+            "endpoints": [],
+        }),
+    );
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(ctx)
+        .unwrap();
+    let endpoints = config.feed_urls("beta").unwrap();
+    let outcome = tauri::async_runtime::block_on(check_feed_endpoints(
+        app.handle(),
+        &config,
+        &endpoints,
+        #[cfg(target_os = "windows")]
+        None,
+        #[cfg(target_os = "windows")]
+        "",
+    ));
+    server.join().unwrap();
+    match outcome {
+        Ok(FeedCheckOutcome::EditionNotReady) => {}
+        Ok(FeedCheckOutcome::Checked(Some(update))) => {
+            panic!("expected EditionNotReady, got update {}", update.version);
+        }
+        Ok(FeedCheckOutcome::Checked(None)) => {
+            panic!("expected EditionNotReady, got up-to-date None");
+        }
+        Err(error) => {
+            panic!("expected EditionNotReady, got error: {error}");
+        }
+    }
+}
+
+#[test]
+fn unreachable_feed_still_reports_unreachable_error_and_fallback_with_edition_wins() {
+    let missing_body = serde_json::json!({
+        "version": "99.0.0-beta",
+        "notes": "Primary without this edition",
+        "platforms": {
+            "linux-x86_64-cpu-native": {
+                "url": "https://example.invalid/cpu.AppImage",
+                "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduCg=="
+            }
+        }
+    })
+    .to_string();
+    let current_body = serde_json::json!({
+        "version": "0.1.0-beta",
+        "notes": "Not newer",
+        "platforms": {}
+    })
+    .to_string();
+
+    let spawn_once = |status: &'static str, body: String| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).unwrap();
+        });
+        (addr, thread)
+    };
+
+    let (_bytes, _file, base_config) = fixture();
+    let build_app = |pubkey: &str| {
+        let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+        ctx.config_mut().plugins.0.insert(
+            "updater".into(),
+            serde_json::json!({ "pubkey": pubkey, "endpoints": [] }),
+        );
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(ctx)
+            .unwrap()
+    };
+
+    // Case 1: HTTP 503 on every endpoint still produces coded unreachable error.
+    let (err_addr, err_server) = spawn_once("503 Service Unavailable", "{}".into());
+    let mut cfg1 = base_config.clone();
+    cfg1.feed = format!("http://{err_addr}");
+    cfg1.backend = "xpu".into();
+    cfg1.kind = "native".into();
+    let app1 = build_app(&cfg1.public_key);
+    let ep1 = cfg1.feed_urls("beta").unwrap();
+    let res1 = tauri::async_runtime::block_on(check_feed_endpoints(
+        app1.handle(),
+        &cfg1,
+        &ep1,
+        #[cfg(target_os = "windows")]
+        None,
+        #[cfg(target_os = "windows")]
+        "",
+    ));
+    err_server.join().unwrap();
+    match res1 {
+        Err(AppError::Coded(payload)) => {
+            assert_eq!(payload["code"], "unreachable");
+        }
+        other => panic!("expected coded unreachable error, got {}", other.is_ok()),
+    }
+
+    // Case 2: Primary lacks target (TargetNotFound), fallback answers cleanly -> fallback wins.
+    let (addr_primary, t_primary) = spawn_once("200 OK", missing_body);
+    let (addr_fallback, t_fallback) = spawn_once("200 OK", current_body);
+    let mut cfg2 = base_config;
+    cfg2.feed = format!("http://{addr_primary},http://{addr_fallback}");
+    cfg2.backend = "xpu".into();
+    cfg2.kind = "native".into();
+    let app2 = build_app(&cfg2.public_key);
+    let ep2 = cfg2.feed_urls("beta").unwrap();
+    let res2 = tauri::async_runtime::block_on(check_feed_endpoints(
+        app2.handle(),
+        &cfg2,
+        &ep2,
+        #[cfg(target_os = "windows")]
+        None,
+        #[cfg(target_os = "windows")]
+        "",
+    ));
+    t_primary.join().unwrap();
+    t_fallback.join().unwrap();
+    assert!(matches!(res2, Ok(FeedCheckOutcome::Checked(None))));
+}
+
+#[test]
+fn chosen_engine_missing_from_release_is_informational_not_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let arch = "x86_64";
+    let id = "linux-x86_64-xpu-080";
+    engine_from_a_0_6_update(&paths.next_root, id, "xpu", "linux");
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        id,
+        &test_engine_files(&paths.next_root, id),
+        "linux",
+        arch,
+    );
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+    let (_bytes, _file, mut config) = fixture();
+    config.backend = "cpu".into();
+    config.kind = "native".into();
+    assert_eq!(chosen_backend_for(&paths, &config, "linux", arch), "xpu");
+    let contract = ReleaseContract {
+        channel: "beta".into(),
+        backend: "cpu".into(),
+        kind: "native".into(),
+        protocol: PROTOCOL_VERSION,
+        engine_id: "linux-cpu-081".into(),
+        size: 100,
+        unpacked_size: 200,
+        sha256: "0".repeat(64),
+        parts: vec![],
+        statement_v2: String::new(),
+        statement_v2_signature: String::new(),
+        engine: None,
+        app_chunks: None,
+        app_packs: vec![],
+        mlx_component: None,
+    };
+    let feed = serde_json::json!({
+        "version": "0.8.1-beta",
+        "platforms": {
+            platform_key("linux", arch, "cpu", "native"): {
+                "localsr": serde_json::to_value(&contract).unwrap()
+            }
+        }
+    });
+    let resolved = resolve_update_engine_outcome_on(
+        &feed,
+        &config,
+        &contract,
+        "beta",
+        "0.8.1-beta",
+        "0.8.0-beta",
+        &paths,
+        "linux",
+        arch,
+    )
+    .unwrap();
+    assert!(resolved.is_none());
+
+    let mut status = UpdateStatus {
+        configured: true,
+        channel: "beta".into(),
+        target: "linux-x86_64-xpu-native".into(),
+        stage: "checking".into(),
+        version: "0.8.1-beta".into(),
+        ..Default::default()
+    };
+    show_edition_not_ready(&mut status);
+    assert_eq!(status.stage, "unavailable");
+    assert!(status.version.is_empty());
+    assert_eq!(status.message, EDITION_NOT_READY_MESSAGE);
+}
+
+#[test]
 fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
     use crate::macos_bundle_installer::{check_delta_swap_bundle, BundleSwapEligibility};
     use crate::native_strings::NativeStrings;
