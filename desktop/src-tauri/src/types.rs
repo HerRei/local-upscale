@@ -155,6 +155,8 @@ pub struct CatalogVideoModel {
     pub source_url: String,
     pub min_unified_memory_gb: u64,
     pub min_vram_gb: u64,
+    #[serde(default)]
+    pub min_rocm_vram_gb: u64,
     pub temporal_window: u32,
     pub temporal_overlap: u32,
     #[serde(default)]

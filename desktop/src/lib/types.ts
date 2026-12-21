@@ -264,6 +264,7 @@ export interface CatalogVideoModel {
   source_url: string;
   min_unified_memory_gb: number;
   min_vram_gb: number;
+  min_rocm_vram_gb?: number;
   temporal_window: number;
   temporal_overlap: number;
   summary?: string;

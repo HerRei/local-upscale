@@ -373,3 +373,36 @@ it('keeps SeedVR2 out of presets when live GPU memory or host RAM cannot fit it'
   tight.system_ram_available = 5 * GIB;
   expect(videoModelUnavailable(seedQ4, seedOnly, tight, 'cuda:0')?.reason).toContain('Per frame');
 });
+
+it('lowers Kandinsky VSR to 8 GB on CUDA while keeping unmeasured ROCm at 16 GB', () => {
+  const kvsr = {
+    model_id: 'kandinsky_vsr_2_q8',
+    engine_kind: 'kandinsky_vsr',
+    min_unified_memory_gb: 16,
+    min_vram_gb: 8,
+    min_rocm_vram_gb: 16,
+  };
+  const engines = { video_engines: ['spandrel_image', 'kandinsky_vsr'] };
+  const cuda8 = {
+    devices: [{ ...device('cuda:0', 8), type: 'cuda', free_memory: Math.floor(7.2 * GIB) }],
+    system_ram_total: 16 * GIB,
+    system_ram_available: Math.floor(11.2 * GIB),
+  };
+  expect(videoModelUnavailable(kvsr, engines, cuda8, 'cuda:0')).toBeUndefined();
+
+  const rocm12 = {
+    devices: [{ ...device('cuda:0', 12), type: 'rocm', free_memory: Math.floor(10.8 * GIB) }],
+    system_ram_total: 16 * GIB,
+    system_ram_available: Math.floor(11.2 * GIB),
+  };
+  const rocmIssue = videoModelUnavailable(kvsr, engines, rocm12, 'cuda:0');
+  expect(rocmIssue?.tag).toBe('Needs 16 GB GPU');
+  expect(rocmIssue?.reason).toContain('16 GB');
+
+  const rocm16 = {
+    devices: [{ ...device('cuda:0', 16), type: 'rocm', free_memory: Math.floor(14.4 * GIB) }],
+    system_ram_total: 16 * GIB,
+    system_ram_available: Math.floor(11.2 * GIB),
+  };
+  expect(videoModelUnavailable(kvsr, engines, rocm16, 'cuda:0')).toBeUndefined();
+});

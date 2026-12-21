@@ -12,6 +12,7 @@ AVAILABLE_VIDEOS = [m for m in VIDEO_MODEL_CATALOG if m.availability == ModelAva
 def _previews_for(
     device_id: str,
     *,
+    device_type: str | None = None,
     gpu_gb: float = 0,
     free_gpu_gb: float = 0,
     ram_gb: float = 16,
@@ -24,6 +25,7 @@ def _previews_for(
             model,
             device_id=device_id,
             video_engines=FULL_ENGINES,
+            device_type=device_type,
             total_gpu_bytes=int(gpu_gb * GIB),
             free_gpu_bytes=int(free_gpu_gb * GIB),
             total_ram_bytes=int(ram_gb * GIB),
@@ -196,7 +198,13 @@ def test_seedvr2_preview_rejects_busy_gpu_and_host_even_below_1080p():
 
 
 def test_measured_streaming_video_tiers_are_available():
-    p8 = _previews_for("cuda:0", gpu_gb=8, free_gpu_gb=7.2, ram_gb=16)
-    assert {p.model_id: p for p in p8}["kandinsky_vsr_2_q8"].admitted
-    p10 = _previews_for("cuda:0", gpu_gb=10, free_gpu_gb=9, ram_gb=16)
-    assert {p.model_id: p for p in p10}["flashvsr_v11"].admitted
+    p8_cuda = _previews_for("cuda:0", device_type="cuda", gpu_gb=8, free_gpu_gb=7.2, ram_gb=16)
+    assert {p.model_id: p for p in p8_cuda}["kandinsky_vsr_2_q8"].admitted
+    p12_rocm = _previews_for("cuda:0", device_type="rocm", gpu_gb=12, free_gpu_gb=10.8, ram_gb=16)
+    by_id_rocm12 = {p.model_id: p for p in p12_rocm}
+    assert not by_id_rocm12["kandinsky_vsr_2_q8"].admitted
+    assert by_id_rocm12["kandinsky_vsr_2_q8"].reason_code == "gpu_too_small"
+    assert by_id_rocm12["flashvsr_v11"].admitted
+    p10 = _previews_for("cuda:0", device_type="cuda", gpu_gb=10, free_gpu_gb=9, ram_gb=16)
+    assert not {p.model_id: p for p in p10}["flashvsr_v11"].admitted
+    assert {p.model_id: p for p in p10}["flashvsr_v11"].reason_code == "gpu_too_small"

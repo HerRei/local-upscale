@@ -974,15 +974,15 @@ describe('Generative', () => {
 
   it('tags a variant the card cannot hold in Quantisations and disables Use for this job', async () => {
     const user = userEvent.setup();
-    renderLibrary((snapshot) => card(snapshot, { vramGb: 8 }), { slot: 'primary' });
+    renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
     const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
     const bf16 = within(quantisations).getByRole('button', { name: /^Full detail, BF16/ });
-    expect(bf16.textContent).toContain('graphics card 12 GB+ · Mac 24 GB+');
+    expect(bf16.textContent).toContain('graphics card 16 GB+ · Mac 24 GB+');
     await user.click(bf16);
-    expect(text(detail)).toContain('needs 12 GB of GPU memory. This GPU has 8 GB.');
+    expect(text(detail)).toContain('needs 16 GB of GPU memory. This GPU has 12 GB.');
     expect(
       (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
         .disabled,

@@ -4135,8 +4135,8 @@ describe('LocalSR desktop interface', () => {
       'cuda:0',
       16,
       true,
-      'Needs 10 GB GPU',
-      /^FlashVSR needs 10 GB of GPU memory\. This GPU has 8 GB\.$/,
+      'Needs 12 GB GPU',
+      /^FlashVSR needs 12 GB of GPU memory\. This GPU has 8 GB\.$/,
       true,
     ],
     [
@@ -4356,7 +4356,7 @@ describe('LocalSR desktop interface', () => {
     const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B\d sizes/ });
     expect(within(seed3bRow).getByText('Needs 8 GB GPU')).toBeTruthy();
     const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1\b/ });
-    expect(within(flashRow).getByText('Needs 10 GB GPU')).toBeTruthy();
+    expect(within(flashRow).getByText('Needs 12 GB GPU')).toBeTruthy();
   });
 
   it('shows the precision of the CPU for a model the selected NPU does not run', async () => {
@@ -21830,7 +21830,7 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
     const bf16Btn = within(quants).getByRole('button', {
-      name: /^Full detail, BF16, Installed, graphics card 12 GB\+ · Mac 24 GB\+, not enough memory here/i,
+      name: /^Full detail, BF16, Installed, graphics card 16 GB\+ · Mac 24 GB\+, not enough memory here/i,
     });
     expect(bf16Btn).toBeTruthy();
     expect(
@@ -21871,7 +21871,7 @@ describe('Kandinsky ImageSR', () => {
     expect(q8Btn.getAttribute('aria-label')).not.toContain('too heavy');
     expect(
       within(quants).getByRole('button', {
-        name: /^Full detail, BF16, Not enough memory here, graphics card 12 GB\+ · Mac 24 GB\+/i,
+        name: /^Full detail, BF16, Not enough memory here, graphics card 16 GB\+ · Mac 24 GB\+/i,
       }),
     ).toBeTruthy();
   });

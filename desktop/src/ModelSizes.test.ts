@@ -65,7 +65,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
       .getAllByRole('button')
       .find((button) => button.getAttribute('aria-current') === 'true')!;
     expect(bf16Btn.querySelector('.size-need')?.textContent).toBe(
-      'graphics card 12 GB+ · Mac 24 GB+',
+      'graphics card 16 GB+ · Mac 24 GB+',
     );
     expect(bf16Btn.querySelector('.size-box-blurb')?.textContent).toBe(
       'Original full precision for maximum fine detail.',

@@ -103,11 +103,26 @@ def _missing_bundle_bytes(model: CatalogVideoModel, installed_files: Iterable[st
     return total
 
 
+def _effective_vram_gb(model: CatalogVideoModel, is_rocm: bool) -> int:
+    if is_rocm and model.min_rocm_vram_gb > 0:
+        return model.min_rocm_vram_gb
+    return model.min_vram_gb
+
+
+def _runtime_is_rocm() -> bool:
+    try:
+        import torch
+    except Exception:
+        return False
+    return bool(getattr(torch.version, "hip", None))
+
+
 def preview_video_bundle(
     model: CatalogVideoModel,
     *,
     device_id: str,
     video_engines: Sequence[str],
+    device_type: str | None = None,
     total_gpu_bytes: int = 0,
     free_gpu_bytes: int = 0,
     total_ram_bytes: int = 0,
@@ -124,13 +139,17 @@ def preview_video_bundle(
     """
     backend = device_id.split(":", 1)[0].lower()
     is_cuda = backend == "cuda"
+    is_rocm = is_cuda and (
+        device_type.lower() == "rocm" if device_type is not None else _runtime_is_rocm()
+    )
     is_mps = backend == "mps"
     unit = "Apple GPU" if is_mps else ("GPU" if is_cuda else "")
     missing = _missing_bundle_bytes(model, installed_files)
     # SeedVR2-7B variants are manual Labs choices only, never automatic defaults (SPEC §1).
     preset_ok = not is_seedvr2_7b(model.model_id)
 
-    req_gpu = int(model.min_vram_gb * GIB) if is_cuda else 0
+    min_vram_gb = _effective_vram_gb(model, is_rocm)
+    req_gpu = int(min_vram_gb * GIB) if is_cuda else 0
     req_host = int(model.min_unified_memory_gb * GIB) if is_mps else 0
     if model.engine_kind == "seedvr2" and is_cuda:
         # Keep the measured 1080p host floors even at smaller sizes: model weights
@@ -213,17 +232,17 @@ def preview_video_bundle(
                 )
     elif is_cuda:
         installed_gpu_gb = round(total_gpu_bytes / GIB) if total_gpu_bytes > 0 else 0
-        if model.min_vram_gb > 0 and installed_gpu_gb > 0 and installed_gpu_gb < model.min_vram_gb:
+        if min_vram_gb > 0 and installed_gpu_gb > 0 and installed_gpu_gb < min_vram_gb:
             return blocked(
                 "gpu_too_small",
-                f"{model.name} needs {model.min_vram_gb} GB of GPU memory. "
+                f"{model.name} needs {min_vram_gb} GB of GPU memory. "
                 f"This card has {installed_gpu_gb} GB.",
             )
         if model.engine_kind == "seedvr2":
             # A 1080p low-memory run peaked at 5.56/5.76 GiB allocated;
             # leave room for the allocator and use the higher catalog floors
             # for unquantized models.
-            req_gpu = int(max(6.5, model.min_vram_gb * 0.75) * GIB)
+            req_gpu = int(max(6.5, min_vram_gb * 0.75) * GIB)
             if free_gpu_bytes > 0 and free_gpu_bytes < req_gpu:
                 return blocked(
                     "gpu_shortage",

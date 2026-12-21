@@ -14,7 +14,12 @@ const GIB = 1024 ** 3;
 
 type VideoModel = Pick<
   CatalogVideoModel,
-  'model_id' | 'engine_kind' | 'min_unified_memory_gb' | 'min_vram_gb' | 'unsupported_backends'
+  | 'model_id'
+  | 'engine_kind'
+  | 'min_unified_memory_gb'
+  | 'min_vram_gb'
+  | 'min_rocm_vram_gb'
+  | 'unsupported_backends'
 >;
 type Engine = Pick<EngineInfo, 'video_engines'> | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
@@ -272,8 +277,11 @@ function memoryRequirementIssue(
     if (model.unsupported_backends?.includes('cuda')) {
       return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice(engineName, tr), defaultTag);
     }
-    const needed = model.min_vram_gb;
     const cudaDevice = capabilities.devices.find((device) => device.id === deviceId);
+    const needed =
+      cudaDevice?.type === 'rocm' && (model.min_rocm_vram_gb ?? 0) > 0
+        ? model.min_rocm_vram_gb!
+        : model.min_vram_gb;
     const installed = cudaDevice ? Math.round(cudaDevice.total_memory / GIB) : 0;
     if (needed > 0 && installed > 0 && installed < needed)
       return unavailable(
