@@ -349,3 +349,8 @@ flatten_dist_info_license_entries
 
 # Called from .github/workflows/{windows-installers,linux-appimages}.yml inline Python and tested in test_tauri_release_tools.py.
 older_releases_for
+
+# Public B-tier release target helpers in scripts/release_targets.py (tested in test_tauri_release_tools.py).
+required_targets
+optional_targets
+optional_feed_targets

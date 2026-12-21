@@ -678,8 +678,12 @@ jobs:
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
           sudo apt-get update
-          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root \
-            | tee "/mnt/lsr/out/$NAME.nvidia.json"
+          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
+          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            SHIPPED_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform "linux-${{ matrix.architecture }}" \
             --destination /mnt/lsr/extra-sources)
           STEM="${NAME%.AppImage}"

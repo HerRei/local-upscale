@@ -677,9 +677,15 @@ def test_workflows_and_release_scripts_wire_shipped_binaries_gate_without_pipes(
     assert "--output" in mac_sh
     assert "verify_shipped_binaries.py" in preview_py
 
-    # Valid YAML after edits.
-    assert isinstance(yaml.safe_load(win), dict)
-    assert isinstance(yaml.safe_load(linux), dict)
+    # Valid YAML after edits, and B-tier Labs jobs wire the shipped-binaries gate too.
+    win_doc = yaml.safe_load(win)
+    linux_doc = yaml.safe_load(linux)
+    assert isinstance(win_doc, dict)
+    assert isinstance(linux_doc, dict)
+    for job_name, doc in (("installer-labs", win_doc), ("appimage-labs", linux_doc)):
+        job = doc["jobs"][job_name]
+        steps_text = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+        assert "verify_shipped_binaries.py" in steps_text, job_name
 
 
 def test_linux_dpkg_host_library_verification_fails_closed(tmp_path: Path, monkeypatch) -> None:
