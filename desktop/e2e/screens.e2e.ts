@@ -888,7 +888,7 @@ test.describe('screens @visual', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Video/ }).click();
-    await library.getByRole('button', { name: /^FlashVSR/ }).click();
+    await library.getByRole('button', { name: /^FlashVSR v1\.1\b/ }).click();
     await expect(library.getByText('Example · one video frame')).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'library-video-example');
