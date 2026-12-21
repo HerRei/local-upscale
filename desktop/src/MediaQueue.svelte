@@ -59,6 +59,7 @@
     activeJobId: string;
     /** Live progress and step list of the active job, passed without remapping `jobs`. */
     activeProgress?: number | undefined;
+    patchRunningMediaId?: string;
     activeJobSteps?: readonly JobStep[];
     stepNameSettings?: StepNameSettings | undefined;
     showJobProgress?: boolean;
@@ -115,6 +116,7 @@
     jobs,
     activeJobId,
     activeProgress = undefined,
+    patchRunningMediaId = '',
     activeJobSteps = [],
     stepNameSettings = undefined,
     showJobProgress = true,
@@ -1056,6 +1058,12 @@
               edge="bottom"
               label={$t('queue.row.progressAria', { name: media.name })}
               value={run.progress === null ? null : run.progress / 100}
+            />
+          {:else if patchRunningMediaId === media.id}
+            <Progress
+              class="row-progress"
+              edge="bottom"
+              label={$t('queue.row.progressAria', { name: media.name })}
             />
           {/if}
         </div>

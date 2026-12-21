@@ -201,7 +201,7 @@ test.describe('Compare on small windows: hide the original', () => {
     // Help tip includes the hide-original and hold-M sentence.
     await page.getByRole('button', { name: 'About Compare' }).click();
     await expect(
-      page.getByText(/Hide the original with the eye on its slot; hold M to look at it\./),
+      page.getByText(/The eye hides a slot, D folds the details; hold M for the original\./),
     ).toBeVisible();
 
     // Eye button sits before × in tab order and toggles with keyboard.

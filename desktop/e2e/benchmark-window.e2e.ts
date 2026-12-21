@@ -12,8 +12,8 @@ const estimate = (seconds: number, source: 'catalog' | 'benchmark' = 'catalog') 
   measured_at: null,
   parts: [],
 });
-// An engine with Benchmark v4: nothing to download, and an optional model-type phase that
-// estimates every model, downloaded or not.
+// An engine with Benchmark v4: nothing to download, and every run ends with a model-type phase
+// that estimates every model, downloaded or not.
 const scenario: Scenario = {
   ...ready,
   features: ['image', 'remove_find', 'benchmark_v4'],
@@ -67,16 +67,15 @@ async function panel(page: Page) {
   return settings;
 }
 
-test('the time before Run follows the tick and sends the selected option', async ({ page }) => {
+test('one Run button: the time before Run, no tick, and the run times model types', async ({
+  page,
+}) => {
   await openApp(page, scenario);
   const settings = await panel(page);
   await expect(settings.getByText(/Takes about 5 min/)).toBeVisible();
-  // v4 times model types, not installed models: no Kandinsky tick, nothing to download.
+  // v4 times model types, not installed models: no tick, no Kandinsky, nothing to download.
+  await expect(settings.locator('.benchmark-panel').getByRole('checkbox')).toHaveCount(0);
   await expect(settings.getByLabel('Include Kandinsky')).toHaveCount(0);
-  await expect(settings.getByText('About 2 min more')).toBeVisible();
-  await settings.getByRole('checkbox', { name: 'Estimate speeds for all models' }).uncheck();
-  await expect(settings.getByText(/Takes about 3 min/)).toBeVisible();
-  await settings.getByRole('checkbox', { name: 'Estimate speeds for all models' }).check();
   await settings.getByRole('button', { name: 'Run benchmark', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_benchmark')).length).toBe(1);
   const call = (await hostCalls(page, 'start_benchmark'))[0];
@@ -226,21 +225,23 @@ test('live rows fill and cancel keeps completed measurements without saving a sc
   await expect(settings.getByText('Forget all measured speeds on this computer?')).toBeVisible();
   await settings.getByRole('button', { name: 'Forget', exact: true }).click();
   await expect(settings.getByText('Measured speeds forgotten.')).toBeAttached();
-  await expect(table.getByText('rough estimate')).toHaveCount(2);
+  await expect(table.getByText('estimate', { exact: true })).toHaveCount(2);
 });
 
-test('skipping model speeds keeps the old measurements and explains the result', async ({
+test('an old cleared tick does not skip model types; a run that timed none says so', async ({
   page,
 }) => {
+  // Stored by the tick that 0.8.0 had before every v4 run timed model types.
+  await page.addInitScript(() => localStorage.setItem('localsr.benchmark.model-speeds', 'false'));
   await openApp(page, scenario);
   const settings = await panel(page);
-  await settings.getByRole('checkbox', { name: 'Estimate speeds for all models' }).uncheck();
   await settings.getByRole('button', { name: 'Run benchmark', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_benchmark')).length).toBe(1);
   expect((await hostCalls(page, 'start_benchmark'))[0].args).toMatchObject({
-    input: { model_speeds: false },
+    input: { model_speeds: true },
   });
-  await benchmarkRun(page, 'finish');
+  // The model-type phase ends without a row (cancelled after the score, or nothing fit).
+  await benchmarkRun(page, 'finish-without-model-types');
   const dialog = page.getByRole('dialog', { name: 'Share this result on the public leaderboard?' });
   const speedsLine = dialog
     .getByText('Model type speeds', { exact: true })

@@ -25,13 +25,13 @@ describe('timeText', () => {
   it('uses a range and source words for a rough estimate', () => {
     const text = timeText(estimate(), { form: 'line' });
     expect(text.text).toBe('about 2 to 8 min');
-    expect(text.label).toBe('rough estimate');
+    expect(text.label).toBe('estimate');
     expect(text.title).toContain('A rough estimate for Apple M1 Pro class.');
-    expect(text.spoken).toBe('about 2 to 8 minutes, rough estimate');
+    expect(text.spoken).toBe('about 2 to 8 minutes, estimate');
   });
   it.each([
-    ['en', 'up to 3 s', 'up to 3 seconds', 'rough estimate', 'about under'],
-    ['de', 'bis 3 s', 'bis 3 Sekunden', 'grobe Schätzung', 'etwa unter'],
+    ['en', 'up to 3 s', 'up to 3 seconds', 'estimate', 'about under'],
+    ['de', 'bis 3 s', 'bis 3 Sekunden', 'Schätzung', 'etwa unter'],
   ] as const)(
     'uses an upper bound for a subsecond range in %s',
     (locale, short, spoken, label, bad) => {
@@ -103,7 +103,7 @@ describe('timeText', () => {
     expect(text.label).toBe('old measurement');
     expect(text.label).not.toContain('5 Dec');
     expect(text.title).toBe(
-      'Measured on 5 Dec, before an update. Improve estimate measures it again.',
+      'Measured on 5 Dec, before an update. The benchmark measures it again.',
     );
   });
   it('collapses equal range ends and keeps differing units', () => {
@@ -151,7 +151,7 @@ describe('timeText', () => {
           parts: [{ ...part, source: 'probe', stale: 'version' }],
         }),
       ).title,
-    ).toBe('Measured on 12 Dec, before an update. Improve estimate measures it again.');
+    ).toBe('Measured on 12 Dec, before an update. The benchmark measures it again.');
     // The date is only in the title: the label and the spoken text say measured.
     const measured = timeText(estimate({ source: 'probe', measured_at: at }));
     expect(measured.label).toBe('measured');
@@ -227,5 +227,200 @@ describe('isOldMeasurement', () => {
       expect(old).toBe(Boolean(estimate.parts?.[0]?.stale && estimate.measured_at));
       if (old) expect(plain).not.toBe(fresh);
     }
+  });
+});
+
+describe('timeText foot form', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-13T12:00:00'));
+  });
+  afterEach(() => {
+    resetLocaleForTests();
+    vi.useRealTimers();
+  });
+
+  const foot = (
+    value: Estimate | number | null | undefined,
+    extra: Partial<Parameters<typeof timeText>[1]> = {},
+  ) => timeText(value, { form: 'foot', ...extra });
+
+  it('drops "about" and "rough" for rough/shared/stale estimates and marks them as benchmark links', () => {
+    const rough = foot(
+      estimate({
+        seconds: 110,
+        low: 40,
+        high: 180,
+        improve: { models: 1, of: 1, seconds: 15 },
+      }),
+    );
+    expect(rough.text).toBe('40 s to 3 min');
+    expect(rough.label).toBe('estimate');
+    expect(rough.action).toBe('benchmark');
+    expect(rough.title).toBe(
+      'A rough estimate for Apple M1 Pro class. Opens the benchmark, which measures this computer.',
+    );
+    expect(rough.spoken).toBe('about 40 seconds to 3 minutes, estimate');
+
+    const shared = foot(estimate({ source: 'shared', seconds: 4800, shared_count: 8 }));
+    expect(shared.text).toBe('1 h 20 min');
+    expect(shared.label).toBe('estimate');
+    expect(shared.action).toBe('benchmark');
+    expect(shared.title).toBe(
+      'Estimated from 8 shared results for Apple M1 Pro class. Opens the benchmark, which measures this computer.',
+    );
+    expect(shared.spoken).toBe('about 1 hour 20 minutes, estimate');
+
+    const at = new Date('2026-12-05T10:00:00').getTime() / 1000;
+    const staleAge = foot(
+      estimate({
+        source: 'probe',
+        seconds: 240,
+        measured_at: at,
+        parts: [
+          {
+            model_id: 'x',
+            stage: 'x',
+            seconds: 240,
+            source: 'probe',
+            measured_at: at,
+            stale: 'age',
+          },
+        ],
+      }),
+    );
+    expect(staleAge.text).toBe('4 min');
+    expect(staleAge.label).toBe('estimate');
+    expect(staleAge.action).toBe('benchmark');
+    expect(staleAge.title).toBe(
+      'Last measured on 5 Dec. The benchmark measures it again. Opens the benchmark, which measures this computer.',
+    );
+    expect(staleAge.spoken).toBe('about 4 minutes, estimate');
+
+    const staleVersion = foot(
+      estimate({
+        source: 'probe',
+        seconds: 240,
+        measured_at: at,
+        parts: [
+          {
+            model_id: 'x',
+            stage: 'x',
+            seconds: 240,
+            source: 'probe',
+            measured_at: at,
+            stale: 'version',
+          },
+        ],
+      }),
+    );
+    expect(staleVersion.label).toBe('estimate');
+    expect(staleVersion.action).toBe('benchmark');
+    expect(staleVersion.title).toBe(
+      'Measured on 5 Dec, before an update. The benchmark measures it again. Opens the benchmark, which measures this computer.',
+    );
+  });
+
+  it('labels measured, job, anchor and arch times as plain measured without "about"', () => {
+    const at = new Date('2026-12-12T10:00:00').getTime() / 1000;
+    const cases: Array<[string, Estimate | number, string]> = [
+      [
+        'probe',
+        estimate({ source: 'probe', seconds: 240, measured_at: at }),
+        'Measured on Apple GPU on 12 Dec.',
+      ],
+      [
+        'benchmark',
+        estimate({ source: 'benchmark', seconds: 240, measured_at: at }),
+        'Measured on Apple GPU on 12 Dec.',
+      ],
+      [
+        'job single',
+        estimate({
+          source: 'job',
+          seconds: 240,
+          measured_at: at,
+          parts: [
+            {
+              model_id: 'm',
+              stage: 'upscale',
+              seconds: 240,
+              source: 'job',
+              measured_at: at,
+              samples: 1,
+            },
+          ],
+        }),
+        'Measured in one of your jobs on Apple GPU on 12 Dec.',
+      ],
+      [
+        'job multi',
+        estimate({ source: 'job', seconds: 240, whole_job: true, measured_at: at }),
+        'From your own jobs on Apple GPU, last on 12 Dec.',
+      ],
+      ['scalar job', 240, 'From your own jobs on this device.'],
+      [
+        'anchor',
+        estimate({
+          source: 'anchor',
+          seconds: 240,
+          measured_at: at,
+          parts: [
+            {
+              model_id: 'm',
+              stage: 'upscale',
+              seconds: 240,
+              source: 'anchor',
+              measured_at: at,
+              anchor_model_id: 'Photo S',
+            },
+          ],
+        }),
+        'Estimated from how fast Photo S ran here on 12 Dec.',
+      ],
+      [
+        'arch',
+        estimate({ source: 'arch', seconds: 240, measured_at: at }),
+        'Estimated from speed tests of similar models on this computer.',
+      ],
+    ];
+    for (const [, value, expectedTitle] of cases) {
+      const result = foot(value);
+      expect(result.text).toBe('4 min');
+      expect(result.label).toBe('measured');
+      expect(result.action).toBeUndefined();
+      expect(result.title).toBe(expectedTitle);
+      expect(result.spoken).toBe('about 4 minutes, measured');
+    }
+  });
+
+  it('offers Measure it when no time exists and plain measuring… while the benchmark runs', () => {
+    const empty = foot(null, { deviceName: 'Apple GPU' });
+    expect(empty.text).toBe('No time yet');
+    expect(empty.label).toBe('Measure it');
+    expect(empty.action).toBe('benchmark');
+    expect(empty.title).toBe(
+      'LocalSR has not timed this on Apple GPU yet. Opens the benchmark, which measures this computer.',
+    );
+
+    const running = foot(estimate({ low: 40, high: 180 }), { benchmarkRunning: true });
+    expect(running.text).toBe('40 s to 3 min');
+    expect(running.label).toBe('measuring…');
+    expect(running.action).toBeUndefined();
+
+    setLocalePreference('de');
+    const deRough = foot(estimate({ low: 40, high: 180 }));
+    expect(deRough.text).toBe('40 s bis 3 min');
+    expect(deRough.label).toBe('Schätzung');
+    expect(deRough.action).toBe('benchmark');
+    expect(deRough.title).toContain('Öffnet den Benchmark, der diesen Computer misst.');
+
+    const deEmpty = foot(null, { deviceName: 'Apple GPU' });
+    expect(deEmpty.label).toBe('Messen');
+    expect(deEmpty.action).toBe('benchmark');
+
+    const deRunning = foot(estimate({ low: 40, high: 180 }), { benchmarkRunning: true });
+    expect(deRunning.label).toBe('Messung läuft …');
+    expect(deRunning.action).toBeUndefined();
   });
 });

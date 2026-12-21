@@ -254,7 +254,7 @@ describe('Suggestions in YOUR PHOTO', () => {
     (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
       'a',
     );
-    expect(await screen.findByText('adds about 2 to 8 min · rough estimate')).toBeTruthy();
+    expect(await screen.findByText('adds about 2 to 8 min · estimate')).toBeTruthy();
     expect(loadSpeeds).not.toHaveBeenCalled();
   });
 

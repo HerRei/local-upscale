@@ -216,16 +216,78 @@ describe('benchmark v4 in the window', () => {
     },
   ];
 
-  it('offers one tick to estimate every model, with its extra time and no Kandinsky', async () => {
+  // The plan as the host sends it before a first run: rough estimates, half to twice the figure.
+  const roughPlan = {
+    score: { ...estimate(180, 'catalog'), low: 90, high: 360 },
+    model_speeds: { models: 12, estimate: { ...estimate(120, 'catalog'), low: 60, high: 240 } },
+    kandinsky: null,
+  };
+
+  it('has no tick: every run also times each kind of model, explained in one tip', async () => {
     render(BenchmarkPanel, { snapshot: v4Snapshot(), onPlan: async () => plan });
-    const tick = await screen.findByRole('checkbox', { name: 'Estimate speeds for all models' });
-    expect((tick as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByText('About 2 min more')).toBeTruthy();
-    expect(screen.getByText(/Takes about 5 min/)).toBeTruthy();
+    expect(await screen.findByText(/Takes about 5 min/)).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText('Estimate speeds for all models')).toBeNull();
+    expect(screen.queryByText(/min more/)).toBeNull();
     expect(screen.queryByLabelText('Include Kandinsky')).toBeNull();
     expect(screen.queryByText('Time each installed model')).toBeNull();
-    await fireEvent.click(tick);
-    expect(await screen.findByText(/Takes about 3 min/)).toBeTruthy();
+    const note = screen.getByText(/Takes about 5 min/).closest('.benchmark-hw-note');
+    const tips = note?.querySelectorAll('.help-tip-text') ?? [];
+    expect(tips).toHaveLength(1);
+    expect(tips[0].textContent).toMatch(/each kind of model/);
+    expect(tips[0].textContent).toMatch(/does not change the score/);
+  });
+
+  it('gives a first run one figure from this computer, not a range', async () => {
+    render(BenchmarkPanel, { snapshot: v4Snapshot(), onPlan: async () => roughPlan });
+    const line = await screen.findByText(/Takes about/);
+    expect(line.textContent).toMatch(/Takes about 5 min\./);
+    expect(line.textContent).not.toMatch(/ to |–/);
+  });
+
+  it.each([
+    [412.3, 7],
+    [25, 1],
+    [3750, 63],
+  ])("uses the last run's measured time (%s s) for the whole run", async (seconds, minutes) => {
+    const snap = v4Snapshot(true);
+    snap.latest_benchmark!.total_elapsed_seconds = seconds;
+    snap.latest_benchmark!.sweep_revision = 1;
+    render(BenchmarkPanel, { snapshot: snap, onPlan: async () => roughPlan });
+    const line = await screen.findByText(/Takes about/);
+    expect(line.textContent).toContain(`Takes about ${minutes} min.`);
+  });
+
+  it('adds the model-type estimate to a last run that did not time model types', async () => {
+    // A run from before every run timed model types: its 62 s were the score alone.
+    render(BenchmarkPanel, { snapshot: v4Snapshot(true), onPlan: async () => roughPlan });
+    const line = await screen.findByText(/Takes about/);
+    expect(line.textContent).toMatch(/Takes about 3 min\./);
+  });
+
+  it('shows model types as waiting during a run, also after the old tick was cleared', async () => {
+    localStorage.setItem('localsr.benchmark.model-speeds', 'false');
+    const snap = v4Snapshot();
+    snap.runtime.active_job_id = 'benchmark-1';
+    snap.runtime.benchmark = {
+      phase: 'quick',
+      phases: [
+        { id: 'quick', state: 'running' },
+        { id: 'best', state: 'waiting' },
+        { id: 'cleanup', state: 'waiting' },
+        { id: 'model_speeds', state: 'waiting' },
+      ],
+    };
+    render(BenchmarkPanel, {
+      snapshot: snap,
+      running: true,
+      onPlan: async () => plan,
+      onRows: async () => rows.map((row) => ({ ...row, state: 'idle' as const })),
+    });
+    const table = await screen.findByRole('table', {
+      name: 'How long models take on this computer',
+    });
+    await waitFor(() => expect(within(table).getAllByText('waiting').length).toBeGreaterThan(0));
   });
 
   it('lists models that are not downloaded and names the source of each time', async () => {
@@ -310,7 +372,7 @@ describe('benchmark model timing controls', () => {
     });
     expect(within(table).getByRole('rowheader', { name: 'One' })).toBeTruthy();
     expect(within(table).getByText(/measured/)).toBeTruthy();
-    expect(within(table).getByText('rough estimate')).toBeTruthy();
+    expect(within(table).getByText('estimate')).toBeTruthy();
     // The column says where each time comes from: measured, or a rough estimate (GUI check 18 Dec).
     expect(within(table).getByRole('columnheader', { name: 'Source' })).toBeTruthy();
   });

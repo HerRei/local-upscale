@@ -745,7 +745,7 @@ test('Strength: the open popover and the scroll stay put while the Time row refr
   await page.getByRole('button', { name: 'Not now' }).click();
   await fix(page, 'Noise').check();
   const time = page.locator('.panel-foot .foot-cost');
-  await expect(time).toContainText('about 4 min');
+  await expect(time).toContainText('4 min');
   // Watch the foot: the Time row must never be taken out while the plan and estimate refresh.
   await page.evaluate(() => {
     const win = window as unknown as { __timeRowRemoved: number };

@@ -1890,7 +1890,7 @@ describe('Library rows', () => {
     const seed = within(screen.getByLabelText('Models')).getByRole('button', {
       name: /^SeedVR2-3B/,
     });
-    expect(seed.querySelector('.time')?.textContent).toContain('per frame · rough estimate');
+    expect(seed.querySelector('.time')?.textContent).toContain('per frame · estimate');
   });
 
   it('shows a measured edit and the Lightning add-on one edit each', async () => {
@@ -2715,7 +2715,7 @@ describe('W-03 Library wording', () => {
     await user.click(within(detail).getByRole('button', { name: 'About Commercial use' }));
     expect(
       within(detail).getByText(
-        'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.',
+        'PolyForm Shield lets you use the model and its results, also for paid work, but not to build a competing upscaler or restorer.',
       ),
     ).toBeTruthy();
 

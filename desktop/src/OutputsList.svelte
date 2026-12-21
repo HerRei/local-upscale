@@ -665,7 +665,11 @@
   {#if displayedPickNote}
     <p class="compare-pick-note" role="status">{displayedPickNote}</p>
   {/if}
-  <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
+  <div
+    class="media-actions compare-bar"
+    class:comparing={picks.length >= 2 && !compareActive}
+    class:compare-active={compareActive}
+  >
     {#if !compareActive}
       {#if picks.length >= 2}<button class="button" on:click={openCompare}>
           {$t('outputs.compareThese', { count: fmtInt(picks.length) })}
@@ -772,6 +776,14 @@
   .media-row.selected .row-trash-wrap {
     opacity: 1;
   }
+  /* While the trash button shows, the name and its line end before it (ellipsis), so the
+     button never sits on top of letters (owner, 20 Dec). Only the text box narrows; the
+     row's height and the pick box do not move. */
+  .media-row:has(.row-trash-wrap):hover .media-copy,
+  .media-row:has(.row-trash-wrap):focus-within .media-copy,
+  .media-row.selected:has(.row-trash-wrap) .media-copy {
+    padding-right: calc(var(--control-h-compact) + var(--space-2));
+  }
   .row-trash {
     width: var(--control-h-compact);
     height: var(--control-h-compact);
@@ -832,8 +844,9 @@
     opacity: 0.45;
     cursor: default;
   }
-  /* Keep Compare in column 1 when offered and the More icon button flush right in column 2,
-     matching MediaQueue's foot. The count line spans both columns. */
+  /* Keep Compare (or its hint) in column 1 when offered and the More icon button flush right in
+     column 2, matching MediaQueue's foot. The count line spans both columns under Compare or its
+     hint, and shares row 1 beside More while Compare is open. */
   .compare-bar {
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -848,14 +861,29 @@
   }
   .compare-bar .compare-hint {
     grid-column: 1;
+    grid-row: 1;
     align-self: center;
+    min-width: 0;
     color: var(--secondary);
     font-size: var(--text-md);
+    overflow-wrap: anywhere;
   }
   .compare-bar span:not(.compare-hint) {
     grid-column: 1 / -1;
+    min-width: 0;
     color: var(--secondary);
     font-size: var(--text-md);
+  }
+  .compare-bar:not(.comparing) {
+    align-items: center;
+  }
+  .compare-bar:not(.comparing) :global(.more-menu) {
+    grid-row: 1;
+  }
+  .compare-bar.compare-active span:not(.compare-hint) {
+    grid-column: 1;
+    grid-row: 1;
+    overflow-wrap: anywhere;
   }
   .compare-pick-note {
     margin: 0;

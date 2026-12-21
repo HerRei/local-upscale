@@ -1258,7 +1258,7 @@ it('Details folds the strip to one line and D toggles it', async () => {
 
     // Help tip includes the W-19 sentence.
     expect(view.container.querySelector('.compare-header .help-tip-text')?.textContent).toContain(
-      'D folds the details, and the eye on a slot hides it.',
+      'The eye hides a slot, D folds the details;',
     );
     view.unmount();
 

@@ -7234,7 +7234,7 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
 
     let job_id = format!("benchmark-{}", Uuid::new_v4());
     let (include_speeds, mut message) = if is_v4 {
-        let include_speeds = input.model_speeds.unwrap_or(true);
+        // Every v4 run includes the unscored phase, even for callers with the old option.
         let message = json!({"type":"benchmark_request", "data": {
             "job_id": job_id,
             "model_path": BENCHMARK_V4_MODEL_ID,
@@ -7242,9 +7242,9 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
             "model_name": BENCHMARK_V4_MODEL_NAME,
             "workload": workload,
             "device": "cpu",
-            "estimate_all": include_speeds,
+            "estimate_all": true,
         }});
-        (include_speeds, message)
+        (true, message)
     } else {
         let model_speeds_supported = engine
             .as_ref()

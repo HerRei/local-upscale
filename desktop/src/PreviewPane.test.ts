@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { resetHoldMHint, resetPatchKeysHint } from './lib/holdMHint';
+import { resetHoldMHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
 import { pickPatchRegion } from './lib/previewPatch';
 import { COMPARE_PATCH, dragMoveHandle, moveHandle, patchControls } from './testing/green3';
@@ -12,7 +12,6 @@ import type { MediaItem, WorkerEnvelope } from './lib/types';
 
 beforeEach(() => {
   resetHoldMHint();
-  resetPatchKeysHint();
 });
 
 afterEach(() => {
@@ -783,7 +782,7 @@ describe('image comparison', () => {
     expect(clip()).toBe(50);
   });
 
-  it('gives the preview square and main preview separate once-per-session hint claims', async () => {
+  it('gives the preview square Space+M hint its own once-per-session claim separate from main preview hold-M', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 800,
       height: 600,
@@ -840,6 +839,11 @@ describe('image comparison', () => {
     expect(
       second.container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim(),
     ).toBe('Hold M for the original');
+    second.unmount();
+
+    const third = await renderComparison();
+    await fireEvent.pointerEnter(third.container.querySelector('.canvas-well') as HTMLElement);
+    expect(third.container.querySelector('.hold-m-hint')).toBeNull();
   });
 
   it('keeps reference view titles equal to the Spec A table', async () => {
@@ -3031,8 +3035,13 @@ describe('Patch', () => {
     const { view, zoomText } = await zoomedInSplit();
     await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
     await view.rerender({ patchShown: true });
-    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
-    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+    await view.rerender({
+      selectedMedia: { ...photo, id: 'second', name: 'second.jpg' },
+      patchShown: false,
+    });
+    expect(view.setPatchShown).not.toHaveBeenCalledWith(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
     await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
     // The new file is at Fit, not at the old file's zoom.
     expect(zoomText()).toBe('100%');
@@ -3464,12 +3473,28 @@ describe('Patch', () => {
     expect(view.setPatchShown).not.toHaveBeenCalled();
   });
 
-  it('another file closes it', async () => {
-    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
-    // The first file shown does not count.
+  it('hides the original file’s preview without closing it and shows it again on return', async () => {
+    const view = await open({
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+      resultPreview: 'data:image/png;base64,result',
+    });
     expect(view.setPatchShown).not.toHaveBeenCalled();
-    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
-    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+    await view.rerender({
+      selectedMedia: { ...photo, id: 'second', name: 'second.jpg' },
+      resultPreview: '',
+      patchShown: false,
+    });
+    expect(patchControls()).toBeNull();
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    // Returning from another media kind may select the photo one tick before its task restores patchShown.
+    await view.rerender({
+      selectedMedia: photo,
+      resultPreview: 'data:image/png;base64,result',
+      patchShown: false,
+    });
+    await view.rerender({ patchShown: true });
+    expect(patchControls()).not.toBeNull();
+    expect(view.setPatchShown).not.toHaveBeenCalled();
   });
 
   it('a saved result pair closes it, and the button is not offered for the pair', async () => {
@@ -4352,7 +4377,7 @@ describe('painting the area of a step', () => {
     expect(screen.getByRole('toolbar', { name: 'Noise: area' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Invert' })).toBeTruthy();
     expect(document.getElementById('help-noise-area')?.textContent).toMatch(
-      /^Paint where Noise applies, with a soft edge and the rest of the photo left untouched/,
+      /^Paint where Noise applies; the rest of the photo stays untouched\./,
     );
   });
 
@@ -4793,9 +4818,9 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
     expect(bar).toBeTruthy();
     const tipButton = view.container.querySelector('.paint-bar .help-tip') as HTMLElement | null;
     expect(tipButton).toBeTruthy();
-    await fireEvent.mouseEnter(tipButton!);
+    await fireEvent.click(tipButton!);
     expect(view.getByRole('tooltip').textContent).toContain(
-      'Paint where the edit applies, with a soft edge. Everything left unpainted stays exactly as it is.',
+      'Paint where the edit applies; everything else stays exactly as it is.',
     );
     expect(view.getByRole('button', { name: 'Invert' })).toBeTruthy();
   });

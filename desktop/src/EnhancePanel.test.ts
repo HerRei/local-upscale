@@ -879,7 +879,7 @@ describe('EnhancePanel', () => {
     expect(within(promptSection).getByText('After')).toBeTruthy();
     await user.click(within(promptSection).getByRole('button', { name: 'About After' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Each edited photo is upscaled straight after its edit, with the settings of the Upscale & restore task and the size chosen here. The edit itself is saved too.',
+      'Upscales each edited photo straight after its edit, with the Upscale & restore settings and the size chosen here. The edit is saved too.',
     );
 
     const tick = within(promptSection).getByRole('checkbox', {
@@ -1311,7 +1311,9 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     });
     expect(row()!.querySelector('.foot-output-key')?.textContent?.trim()).toBe('Time');
     const value = row()!.querySelector('.foot-cost-time')!;
-    expect(value.textContent).toContain('about 2 s · measured');
+    expect(value.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('2 s');
+    expect(value.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
+    expect(value.textContent).not.toContain('·');
     expect(value.textContent).not.toContain('Dec');
     // The date stays in the tooltip.
     expect(value.getAttribute('title')).toBe('Measured on Apple GPU on 5 Dec.');
@@ -1335,7 +1337,7 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     expect(row()).toBe(first);
     expect(row()!.querySelector('.foot-output-key')?.textContent?.trim()).toBe('Time');
     expect(row()!.querySelector('.foot-cost-time')?.textContent?.trim()).toBe('…');
-    expect(row()!.textContent).not.toContain('about 2 s');
+    expect(row()!.textContent).not.toContain('2 s');
     expect(within(row()!).queryByRole('button')).toBeNull();
     // The plan is ready and the estimate is on its way: still held.
     await rerender({
@@ -1346,7 +1348,8 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     // The new answer arrives.
     await rerender({ view: { ...ready, startAnswer: answer(8), estimatePending: false } });
     expect(row()).toBe(first);
-    expect(row()!.querySelector('.foot-cost-time')?.textContent).toContain('about 8 s');
+    expect(row()!.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('8 s');
+    expect(row()!.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
   });
 
   it('lets the Time row go for another photo, a first load, a plan error or no estimate', async () => {
@@ -1382,6 +1385,150 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     expect(row()).not.toBeNull();
     await rerender({ view: { ...ready, startAnswer: null, estimateScope: null } });
     expect(row()).toBeNull();
+  });
+
+  it('renders estimate as a benchmark link button with no dot, about, rough, ImproveEstimate, or reserved line', async () => {
+    const user = userEvent.setup();
+    const { view } = makeView();
+    const actions = makeActions();
+    render(EnhancePanel, {
+      props: {
+        ...props({
+          ...view,
+          startAnswer: {
+            seconds: 110,
+            low: 40,
+            high: 180,
+            source: 'catalog',
+            measured_at: null,
+            parts: [],
+            device_name: 'Apple GPU',
+            class_name: 'Apple M1 Pro class',
+            improve: { models: 1, of: 1, seconds: 15 },
+          },
+          estimateScope: scope,
+        }),
+        actions,
+      },
+    });
+    const footRow = row()!;
+    expect(footRow.classList.contains('has-improve')).toBe(false);
+    expect(footRow.style.minHeight).toBe('');
+    expect(footRow.textContent).not.toContain('·');
+    const val = footRow.querySelector('.foot-cost-value')!.textContent!.trim();
+    expect(val).toBe('40 s to 3 min');
+    expect(val).not.toContain('about');
+    expect(within(footRow).queryByRole('button', { name: 'Improve estimate' })).toBeNull();
+    const btn = within(footRow).getByRole('button', { name: 'estimate' });
+    expect(btn.textContent?.trim()).toBe('estimate');
+    expect(btn.getAttribute('title')).toContain(
+      'Opens the benchmark, which measures this computer.',
+    );
+    await user.click(btn);
+    expect(actions.openSettings).toHaveBeenCalledWith('benchmark');
+  });
+
+  it('renders measured, anchor, arch and job states as plain measured with no button', () => {
+    const sources: Array<NonNullable<EnhancePanelView['startAnswer']>> = [
+      answer(240),
+      { ...answer(240), source: 'job', whole_job: true },
+      {
+        ...answer(240),
+        source: 'anchor',
+        parts: [
+          {
+            model_id: 'localsr_quick_x4_v1',
+            stage: 'upscale',
+            seconds: 240,
+            source: 'anchor',
+            measured_at: at,
+            anchor_model_id: 'localsr_best_x4_v1',
+          },
+        ],
+      },
+      { ...answer(240), source: 'arch' },
+    ];
+    for (const startAnswer of sources) {
+      cleanup();
+      const { view } = makeView();
+      render(EnhancePanel, {
+        props: props({ ...view, startAnswer, estimateScope: scope }),
+      });
+      const footRow = row()!;
+      expect(footRow.classList.contains('has-improve')).toBe(false);
+      expect(within(footRow).queryByRole('button')).toBeNull();
+      expect(footRow.textContent).not.toContain('·');
+      expect(footRow.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('4 min');
+      expect(footRow.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
+      expect(footRow.querySelector('.visually-hidden')?.textContent).toContain('measured');
+    }
+  });
+
+  it('renders stale measurement as an estimate link and no-time as a Measure it link, and measuring… during a benchmark', async () => {
+    const user = userEvent.setup();
+    const { view } = makeView();
+    const actions = makeActions();
+    const { rerender } = render(EnhancePanel, {
+      props: {
+        ...props({
+          ...view,
+          startAnswer: {
+            ...answer(240),
+            parts: [
+              {
+                model_id: 'localsr_quick_x4_v1',
+                stage: 'upscale',
+                seconds: 240,
+                source: 'probe',
+                measured_at: at,
+                stale: 'age',
+              },
+            ],
+          },
+          estimateScope: scope,
+        }),
+        actions,
+      },
+    });
+    const staleBtn = within(row()!).getByRole('button', { name: 'estimate' });
+    await user.click(staleBtn);
+    expect(actions.openSettings).toHaveBeenCalledWith('benchmark');
+
+    const probeSnap = structuredClone(view.snapshot);
+    probeSnap.engine = {
+      ...(probeSnap.engine ?? {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '1',
+        model_formats: [],
+        video_engines: [],
+        features: [],
+      }),
+      features: [...(probeSnap.engine?.features ?? []), 'speed_probe_v1'],
+    };
+    await rerender({
+      view: {
+        ...view,
+        snapshot: probeSnap,
+        startAnswer: null,
+        estimateScope: scope,
+      },
+      actions,
+    });
+    expect(row()!.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('No time yet');
+    const measureBtn = within(row()!).getByRole('button', { name: 'Measure it' });
+    await user.click(measureBtn);
+    expect(actions.openSettings).toHaveBeenCalledTimes(2);
+
+    const benchSnap = structuredClone(view.snapshot);
+    benchSnap.runtime.active_job_id = 'benchmark-1';
+    await rerender({
+      view: { ...view, snapshot: benchSnap, startAnswer: answer(70), estimateScope: scope },
+      actions,
+    });
+    expect(within(row()!).queryByRole('button')).toBeNull();
+    expect(row()!.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measuring…');
   });
 });
 
@@ -1435,7 +1582,7 @@ describe('Edit Size row (GUI check 18 Dec, item 9)', () => {
     expect(
       Array.from(modelSection.querySelectorAll('.help-tip-text')).map((node) => node.textContent),
     ).toContain(
-      'Quantisation stores the same model with less precision, so it is smaller. A smaller size downloads faster and needs less memory, but loses a little fine detail. Take the one marked Recommended; pick a larger one only if this computer has memory to spare.',
+      'Smaller sizes store the same model with less precision: less memory, slightly less fine detail. Take Recommended unless this computer has memory to spare.',
     );
 
     await user.click(sizeTrigger);

@@ -122,6 +122,8 @@ export interface Scenario {
   videoHasAudio?: boolean;
   /** What the fake video's probe says about interlacing; also makes it 768 × 576 at 25 fps. */
   videoFieldOrder?: 'progressive' | 'tff' | 'bff' | 'unknown';
+  /** HDR transfer format reported by the fake video probe (e.g. 'HLG'). */
+  videoHdrFormat?: 'HLG' | 'PQ';
   /** The fake video's frame rate when it is not the usual one (29.97 for an NTSC tape). */
   videoFps?: number;
   /** With `dust_find`: what a search of the photo finds (312 marks by default). */
@@ -1143,8 +1145,12 @@ function hostScript(scenario: Scenario): void {
     probe.state = 'stopped';
     if (probe.items[probe.done]) probe.items[probe.done].state = 'stopped';
     snapshot.runtime.active_job_id = '';
-    if (probe.done > 0 && scenario.speedProbe?.measured)
+    if (probe.done > 0 && scenario.speedProbe?.measured) {
       scenario.startEstimate = scenario.speedProbe.measured;
+      if (scenario.suggestions && scenario.suggestions.estimate !== undefined)
+        scenario.suggestions.estimate = scenario.speedProbe.measured;
+    }
+    refreshAutopilot();
     snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
     emit('state-changed', null);
   }
@@ -1163,6 +1169,12 @@ function hostScript(scenario: Scenario): void {
       if (probe.done === probe.total) {
         probe.state = 'done';
         scenario.startEstimate = scenario.speedProbe?.measured;
+        if (
+          scenario.suggestions &&
+          scenario.suggestions.estimate !== undefined &&
+          scenario.speedProbe?.measured
+        )
+          scenario.suggestions.estimate = scenario.speedProbe.measured;
         if (scenario.modelTimes)
           scenario.modelTimes = scenario.modelTimes.map((row) =>
             probe.items.some((entry: Json) => entry.model_id === row.model_id)
@@ -1176,6 +1188,7 @@ function hostScript(scenario: Scenario): void {
     }
     if (probe.state !== 'running') {
       snapshot.runtime.active_job_id = '';
+      refreshAutopilot();
       snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
     }
     emit('state-changed', null);
@@ -1249,7 +1262,9 @@ function hostScript(scenario: Scenario): void {
         };
       emit('state-changed', null);
     },
-    finishBenchmark: () => {
+    // `modelTypes: false`: the model-type phase ended without a row (cancelled after the score).
+    finishBenchmark: (modelTypes = true) => {
+      if (!modelTypes) benchmarkEnabled = false;
       snapshot.latest_benchmark = benchmarkResult();
       if (!benchmarkEnabled) {
         snapshot.latest_benchmark.model_speeds = [];
@@ -1339,7 +1354,7 @@ function hostScript(scenario: Scenario): void {
         row('mps', 'mps', 'Apple M3 Pro', 'best', 4.373, 1762, 56.4),
         row('cpu', 'cpu', 'Apple M3 Pro', 'cleanup', 0.05184, 921, null),
       ],
-      // The model-type phase is on by default: one row of it, never part of a score.
+      // Every v4 run times model types after the score: one row of it, never part of a score.
       sweep_revision: 1,
       model_speeds: [
         {
@@ -1581,6 +1596,7 @@ function hostScript(scenario: Scenario): void {
           (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
         ...(scenario.videoFieldOrder ? { field_order: scenario.videoFieldOrder } : {}),
         ...(scenario.videoScan ? { scan: scenario.videoScan } : {}),
+        ...(scenario.videoHdrFormat ? { hdr_format: scenario.videoHdrFormat } : {}),
         ...(scenario.imageSequence
           ? {
               path: '/fixture/Alpine frames',
@@ -5044,7 +5060,7 @@ type FakeHostControls = {
   failures: Record<string, unknown>;
   failOnce: Record<string, unknown>;
   startBenchmark: () => void;
-  finishBenchmark: () => void;
+  finishBenchmark: (modelTypes?: boolean) => void;
   answers: Record<string, unknown>;
   emit: (event: string, payload: unknown) => void;
   finishDownload: (modelId: string) => void;
@@ -5130,11 +5146,14 @@ export async function allow(page: Page, command: string): Promise<void> {
 }
 
 /** The benchmark run starts, or ends with the result of the scenario's Mac. */
-export async function benchmarkRun(page: Page, step: 'start' | 'finish'): Promise<void> {
+export async function benchmarkRun(
+  page: Page,
+  step: 'start' | 'finish' | 'finish-without-model-types',
+): Promise<void> {
   await page.evaluate((what) => {
     const host = (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost;
     if (what === 'start') host.startBenchmark();
-    else host.finishBenchmark();
+    else host.finishBenchmark(what === 'finish');
   }, step);
 }
 

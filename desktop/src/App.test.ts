@@ -60,6 +60,8 @@ import type {
   LaunchIntent,
   MediaItem,
   MediaResults,
+  PatchRegion,
+  PatchState,
   ModelMoveProgress,
   Recipe,
   ResultSummary,
@@ -1771,11 +1773,9 @@ describe('Edit Lightning toggle', () => {
     expect(sw.checked).toBe(true);
     await user.click(screen.getByRole('button', { name: 'About Lightning' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
-    expect(tip).toContain('Lightning runs the edit in 4 steps with a small add-on');
-    expect(tip).toContain(
-      'On a 16 GB M1 Pro Mac at 512 px, an edit takes about 2.3 minutes with Lightning and 20.6 without it.',
-    );
-    expect(tip).toContain('removing an object or replacing a background follows');
+    expect(tip).toContain('Lightning runs the edit in 4 steps instead of');
+    expect(tip).toContain('Turn it off to remove objects or replace a background.');
+    expect(tip).not.toContain('M1 Pro');
     expect(tip.endsWith(' The first Lightning edit downloads 850 MB.')).toBe(true);
   });
 
@@ -2017,7 +2017,7 @@ describe('Edit Lightning toggle', () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(footCost()?.trim() ?? '').not.toContain('about');
     await user.type(screen.getByLabelText('What to change'), 'Warmer light');
-    await waitFor(() => expect(footCost()?.trim()).toBe('about 2 min'), { timeout: 4000 });
+    await waitFor(() => expect(footCost()?.trim()).toBe('2 min measured'), { timeout: 4000 });
     // A timer left by an earlier test may also have asked; this app asked for this one.
     expect(api.estimateEdit.mock.calls.map(([input]) => input)).toContainEqual(
       expect.objectContaining({
@@ -2040,7 +2040,7 @@ describe('Edit Lightning toggle', () => {
     snapshot.settings.edit_speed = 'lightning';
     const user = await mountWith(snapshot);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
-    await waitFor(() => expect(footCost()?.trim()).toBe('about 2 min'), { timeout: 4000 });
+    await waitFor(() => expect(footCost()?.trim()).toBe('2 min measured'), { timeout: 4000 });
     await user.click(lightningSwitch());
     await waitFor(() => expect(document.querySelector('.foot-cost')).toBeNull(), { timeout: 3000 });
   });
@@ -2681,6 +2681,22 @@ describe('LocalSR desktop interface', () => {
     );
     await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
     expect(api.downloadModel).not.toHaveBeenCalled();
+  });
+
+  it('starts every v4 run with the model types, also after the old tick was cleared', async () => {
+    localStorage.setItem('localsr.benchmark.model-speeds', 'false');
+    const snapshot = readySnapshot();
+    snapshot.engine!.features.push('benchmark_v4');
+    const user = await mountWith(snapshot);
+    await chooseMenuItem('view.performance');
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Run Benchmark' }),
+    );
+    await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
+    expect(api.startBenchmark).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ model_speeds: true }),
+    );
   });
 
   it('offers a download and an installed-only benchmark when one preset is missing', async () => {
@@ -4235,7 +4251,7 @@ describe('LocalSR desktop interface', () => {
     const seedRow = within(library).getByRole('button', { name: /^SeedVR2-3B/ });
     // A model without jobs here shows the hardware estimate, marked as one, never a measured time.
     expect(flashRow.textContent).not.toContain('estimate');
-    expect(seedRow.textContent).toContain('per frame · rough estimate');
+    expect(seedRow.textContent).toContain('per frame · estimate');
     expect(seedRow.textContent).not.toMatch(/Quality|Speed/);
     await user.click(within(library).getByRole('button', { name: 'Close model library' }));
 
@@ -5406,12 +5422,14 @@ describe('LocalSR desktop interface', () => {
           settings: structuredClone(api.saveSettings.mock.lastCall?.[0] ?? snapshot.settings),
         }));
         await typeInstruction(user);
-        await waitFor(() => expect(footCost()).toBe('about 5 min for 2 edits'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('5 min for 2 edits measured'), {
+          timeout: 4000,
+        });
         expect(api.estimateEdit).toHaveBeenCalledWith(
           expect.objectContaining({ media_ids: ['photo', 'other'] }),
         );
         await user.click(screen.getByRole('button', { name: 'Edit this one' }));
-        await waitFor(() => expect(footCost()).toBe('about 2 min'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('2 min measured'), { timeout: 4000 });
       });
 
       it('offers no start and nothing to add while a queue of edits runs', async () => {
@@ -5527,7 +5545,9 @@ describe('LocalSR desktop interface', () => {
         await typeInstruction(user);
 
         // Before ticking Upscale the result, the Start button needs no upscale download and the time is edit-only.
-        await waitFor(() => expect(footCost()).toBe('about 6 min for 3 edits'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('6 min for 3 edits measured'), {
+          timeout: 4000,
+        });
         expect(startButtons()[1].textContent?.trim()).toBe('Edit all 3');
         expect(startButtons()[1].getAttribute('title')).toBe(
           'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them have a painted area and change only there.',
@@ -5535,7 +5555,9 @@ describe('LocalSR desktop interface', () => {
 
         // Ticking Upscale the result adds the chained upscale download to Start and adds its time in the foot.
         await user.click(screen.getByRole('checkbox', { name: 'Upscale the result' }));
-        await waitFor(() => expect(footCost()).toBe('about 9 min for 3 edits'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('9 min for 3 edits measured'), {
+          timeout: 4000,
+        });
         expect(startButtons()[1].textContent?.trim()).toMatch(
           /^Download [\d.]+ MB, then edit all 3$/,
         );
@@ -12120,7 +12142,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     expect(sameSizeFixes).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Clean up' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Tick what is wrong with the photo so each fix runs at the original size before enlarging. Click a ticked row to change its model, strength, or painted area, and reorder fixes under Advanced settings.',
+      'Tick what is wrong with the photo. Each fix runs at the original size, before enlarging; click a ticked row to adjust it.',
     );
 
     // Enlarging uses the same Clean up rows.
@@ -12131,7 +12153,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     expect(upscaleFixes).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Size' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Same keeps the pixel size and runs only your ticked tools. 2× to 4× enlarges after clean-up, where the model runs at its native 4× scale and resizes smaller choices down. Custom sets an exact pixel edge or a print sheet size with PPI, fitting the photo without cropping.',
+      'Same keeps the pixel size and runs only your ticked tools. 2× to 4× enlarge after clean-up. Custom sets an exact pixel edge or a print size with PPI.',
     );
     cleanup();
 
@@ -15526,7 +15548,7 @@ describe('Enhance panel foot', () => {
     await mountWith(snapshot);
     const foot = document.querySelector('.panel-foot') as HTMLElement;
     // The estimate waits for the plan and a 400 ms debounce on real timers.
-    await waitFor(() => expect(within(foot).getByText('about 40 s')).toBeTruthy(), {
+    await waitFor(() => expect(within(foot).getByText('40 s')).toBeTruthy(), {
       timeout: 4000,
     });
     expect(foot.querySelector('.foot-cost-download')).toBeNull();
@@ -15717,8 +15739,8 @@ describe('Result', () => {
     );
     await user.click(screen.getByRole('button', { name: 'About Preset' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
-    expect(tip).toContain('Quick picks faster models and Best picks slower models');
-    expect(tip).toContain('you can change any model in its row.');
+    expect(tip).toContain('Quick picks faster models, Best slower ones with finer detail');
+    expect(tip).toContain('You can change any model in its row.');
   });
 
   it('the Upscaler row names the model and opens the library', async () => {
@@ -18103,24 +18125,95 @@ describe('Patch', () => {
     expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 
-  it('14. another file closes it and no request goes out for the next one', async () => {
-    const first = patchSnapshot([image('one', true), image('two')]);
-    const user = await mountWith(first);
+  it.each([image('two'), video('two')])(
+    '14. browsing $kind media keeps the running patch and its result on the original photo',
+    async (other) => {
+      const first = patchSnapshot([image('one', true), other]);
+      const user = await mountWith(first);
+      const host = followingHost(first);
+      await openGreen2PatchPreview(user, () => expect(api.refreshSnapshot).toHaveBeenCalled());
+      await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'one' }));
+      const request = sent()[0];
+      const patch: PatchState = {
+        state: 'running',
+        media_id: 'one',
+        region: request.region as PatchRegion,
+        estimate_seconds: 20,
+        error: '',
+        steps: [
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: (request.input as StartBatchInput).model_id,
+            state: 'running',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+        ],
+      };
+      host.runtime.patches = { a: patch, b: { ...patch, media_id: '', state: 'idle' } };
+      (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+      await waitFor(() =>
+        expect(screen.getByRole('progressbar', { name: 'Progress of one.png' })).toBeTruthy(),
+      );
+      await user.click(screen.getByRole('button', { name: /^two\./ }));
+      await waitFor(() =>
+        expect(document.querySelector('.preview-header')?.textContent).toContain(other.name),
+      );
+      expect(queryGreen2PreviewButton()?.getAttribute('aria-pressed')).not.toBe('true');
+      expect(document.querySelector('.patch-frame')).toBeNull();
+      expect(api.cancelPatchPreview).not.toHaveBeenCalled();
+      expect(screen.getByRole('progressbar', { name: 'Progress of one.png' })).toBeTruthy();
+      expect(screen.queryByRole('progressbar', { name: 'Progress of ' + other.name })).toBeNull();
+      expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch_shown', false);
+      host.runtime.patches.a = {
+        ...patch,
+        state: 'ready',
+        steps: [
+          {
+            ...patch.steps[0],
+            state: 'done',
+            url: 'asset://one-preview.png',
+            width: 768,
+            height: 768,
+          },
+        ],
+      };
+      (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+      await user.click(screen.getByRole('button', { name: /^one.png/ }));
+      await waitFor(() =>
+        expect(document.querySelector('.patch-frame img')?.getAttribute('src')).toBe(
+          'asset://one-preview.png',
+        ),
+      );
+      await pause(700);
+      expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
+      expect(api.cancelPatchPreview).not.toHaveBeenCalled();
+      await user.click(green2PreviewButton());
+      await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    },
+  );
+
+  it('removing the preview owner while another photo is selected cancels its patch', async () => {
+    const snapshot = patchSnapshot([image('one', true), image('two')]);
+    const user = await mountWith(snapshot);
+    const host = followingHost(snapshot);
+    api.removeMedia.mockImplementationOnce(async () => {
+      host.media = host.media.filter((media) => media.id !== 'one');
+      return undefined;
+    });
     await openGreen2PatchPreview(user, () => expect(api.refreshSnapshot).toHaveBeenCalled());
     await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'one' }));
-    api.requestPatchPreview.mockClear();
-    api.setPreference.mockClear();
-    const next = patchSnapshot([image('one'), image('two', true)]);
-    api.refreshSnapshot.mockResolvedValue(structuredClone(next));
-    (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
-    await waitFor(() =>
-      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
-    );
+    await user.click(screen.getByRole('button', { name: /^two.png/ }));
     await waitFor(() => expect(green2PreviewButton().getAttribute('aria-pressed')).toBe('false'));
-    await pause(700);
-    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
-    expect(document.querySelector('.patch-frame')).toBeNull();
-    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(api.cancelPatchPreview).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Remove one.png' }));
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    expect(api.removeMedia).toHaveBeenCalledWith('one');
+    expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
   });
 
   it('16. an empty plan keeps the preview and a dashed square showing the original, says so and cancels the request', async () => {
@@ -18813,7 +18906,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     expect(sent().find((r) => r.slot === 'b')!.region).toEqual(originalRegion);
   });
 
-  it('another photo ends the comparison, and Try on this photo replaces it', async () => {
+  it('browsing another photo retains the suggestion comparison, and Try on this photo replaces it', async () => {
     const snapshot = suggestSnapshot();
     const user = await mountWith(snapshot);
     await user.click(
@@ -18823,14 +18916,35 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     );
     await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
 
-    // Selecting another photo ends the comparison.
+    // Selecting another photo hides the comparison while its original slot continues.
     const nextPhoto = structuredClone(snapshot);
     nextPhoto.media = [image('photo', false), image('other', true)];
     nextPhoto.runtime.autopilot = suggestPlan({ plan_id: 'ap-2', media_id: 'other' });
     api.cancelPatchPreview.mockClear();
     api.refreshSnapshot.mockResolvedValue(nextPhoto);
     stateChanged();
-    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('b'));
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull(),
+    );
+    expect(api.cancelPatchPreview).not.toHaveBeenCalled();
+    const returning = structuredClone(snapshot);
+    // The optimistic selection may briefly precede the selected photo's refreshed suggestion.
+    returning.runtime.autopilot = nextPhoto.runtime.autopilot;
+    api.refreshSnapshot.mockResolvedValue(returning);
+    stateChanged();
+    await waitFor(() =>
+      expect(screen.getByRole('group', { name: 'Preview square controls' })).toBeTruthy(),
+    );
+    api.refreshSnapshot.mockResolvedValue(snapshot);
+    stateChanged();
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('group', { name: 'Custom recipe' }))
+          .getByRole('button', { name: 'Preview' })
+          .getAttribute('aria-pressed'),
+      ).toBe('true'),
+    );
+    expect(api.cancelPatchPreview).not.toHaveBeenCalled();
     cleanup();
 
     // Try on this photo replaces a suggestion comparison.
@@ -19318,7 +19432,7 @@ describe('Scan', () => {
     const user = await mountWith(ntscSnapshot());
     await user.click(screen.getByRole('button', { name: 'About Scan' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
-    expect(tip).toContain('Film restores 23.976 fps cinema frames.');
+    expect(tip).toContain('Film restores cinema frames;');
     cleanup();
     await mountWith(tapeSnapshot());
     await user.click(screen.getByRole('button', { name: 'About Scan' }));
@@ -19947,7 +20061,7 @@ describe('Low light', () => {
     expect(rowOf().getAttribute('title')).toBe(TITLE);
     await user.click(screen.getByRole('button', { name: 'About Low light' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Lifts dark shadows before other fixes run. Keep 50% for night scenes, or raise toward 100% for underexposed daylight photos, and follow with Noise if brightening brings out grain.',
+      'Lifts dark shadows before other fixes. Keep 50% for night scenes, raise it for underexposed daylight, and add Noise if grain shows.',
     );
     await user.click(screen.getByRole('button', { name: 'About Dust & scratches' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
@@ -20484,7 +20598,7 @@ describe('Reflections', () => {
     await user.click(screen.getByRole('button', { name: 'About Reflections' }));
     const tip = screen.getByRole('tooltip').textContent!;
     expect(tip).toContain(
-      'Removes window or glass reflections from a photo taken through a pane before other fixes run, which can shift brightness a bit. Mirror reflections stay.',
+      'Removes window or glass reflections from photos taken through a pane. Mirror reflections stay.',
     );
     expect(tip).toContain(' On a 16 GB graphics card, each part takes about 12 seconds.');
     expect(tip).not.toMatch(/2900|softer|12 tiles|16 parts/);
@@ -20578,7 +20692,7 @@ describe('Reflections', () => {
     expect(text).toContain('Labs · 13.5 GB download · needs 16 GB of GPU memory');
     await user.click(within(rowOf()).getByRole('button', { name: 'About Reflections' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Removes window or glass reflections from a photo taken through a pane before other fixes run',
+      'Removes window or glass reflections from photos taken through a pane.',
     );
     expect(text).not.toMatch(/softer/);
   });
@@ -21331,6 +21445,10 @@ describe('Dust & scratches', () => {
     const startButton = () =>
       screen.queryByRole('button', { name: /^Download [\d.]+ MB, then (?!preview$)/ });
     const tip = () => toolbar()!.querySelector<HTMLElement>('.help-tip-text')!.textContent ?? '';
+    const tipParagraphs = () =>
+      [...toolbar()!.querySelectorAll<HTMLElement>('.help-tip-para')].map(
+        (para) => para.textContent?.trim() ?? '',
+      );
 
     it('ticked, 3 marks, model missing: the cost line, Start and the row title ask for 28 MB', async () => {
       await mountWith(modelSnapshot([3]));
@@ -21395,32 +21513,34 @@ describe('Dust & scratches', () => {
       const { user: painter } = await painting(modelSnapshot([3], false, false));
       void painter;
       expect(rowTitle()).toBe(OLD_TITLE);
-      expect(tip()).toContain('suits small marks on sky, walls, and skin.');
+      expect(tip()).toContain('it fills from the pixels beside it.');
       expect(tip()).not.toContain('MI-GAN');
       expect(within(foot()).queryByText(/to download/)).toBeNull();
     });
 
     it('paint bar open, model listed: About Dust & scratches holds the new tip', async () => {
       await painting(modelSnapshot([3], true));
-      expect(tip()).toContain('a speck of dust, a scratch, a spot, a stain.');
-      expect(tip()).toContain('wider ones are filled by a small model, MI-GAN');
-      expect(tip()).toContain(
-        'A mark over a face, lettering, or fine detail can still come out wrong.',
-      );
+      expect(tip()).toContain('each speck, scratch, spot or stain.');
+      expect(tip()).toContain('Wide marks are filled by MI-GAN');
+      expect(tip()).toContain('which can go wrong over faces, lettering or fine detail.');
       expect(tip()).not.toContain('smeared');
       expect(tip()).not.toContain('28 MB');
     });
 
     it("paint bar open, model missing: the tip adds the first start's download", async () => {
       await painting(modelSnapshot([3], false));
-      expect(tip().endsWith(' The first start downloads 28 MB.')).toBe(true);
+      const [body, shortcuts] = tipParagraphs();
+      expect(body.endsWith(' The first start downloads 28 MB.')).toBe(true);
+      expect(shortcuts).toBe('B paint · E erase · [ ] brush size · hold M: hide paint');
     });
 
     it("paint bar open, model missing: the tip's size is the catalog's, not a fixed 28 MB", async () => {
       const snapshot = modelSnapshot([3], false);
       snapshot.catalog.models.find((model) => model.model_id === 'migan')!.size_bytes = 41_000_000;
       await painting(snapshot);
-      expect(tip().endsWith(' The first start downloads 41 MB.')).toBe(true);
+      const [body, shortcuts] = tipParagraphs();
+      expect(body.endsWith(' The first start downloads 41 MB.')).toBe(true);
+      expect(shortcuts).toBe('B paint · E erase · [ ] brush size · hold M: hide paint');
     });
   });
 });
@@ -21858,8 +21978,8 @@ describe('Kandinsky ImageSR', () => {
     ]);
     await user.click(screen.getByRole('button', { name: 'About Creativity' }));
     const said = screen.getByRole('tooltip').textContent!.replace(/\s+/g, ' ');
-    expect(said).toContain('faces are redrawn at every level');
-    expect(said).toContain('damaged lettering can change at Creative');
+    expect(said).toContain('faces are redrawn and no longer match real people');
+    expect(said).toContain('Creative invents texture and can change damaged lettering');
   });
 
   it('saves a stop directly and updates the plan line', async () => {
@@ -22187,9 +22307,7 @@ describe('Custom size', () => {
         .getAllByRole('tooltip')
         .map((tip) => tip.textContent)
         .join(' '),
-    ).toContain(
-      'Custom sets an exact pixel edge or a print sheet size with PPI, fitting the photo without cropping.',
-    );
+    ).toContain('Custom sets an exact pixel edge or a print size with PPI.');
     cleanup();
     const videoUser = await mountWith(readySnapshot([video('clip', true)]));
     await videoUser.click(screen.getByRole('button', { name: 'About Size' }));
@@ -22451,7 +22569,7 @@ describe('Image sequence as a video', () => {
     expect(row.closest('section')?.getAttribute('aria-label')).toBe('Upscale');
     expect(row.selectedOptions[0].textContent).toBe('From the sequence · 24 fps');
     expect(document.getElementById('help-source-rate')?.textContent).toBe(
-      'Playback rate of the numbered frames, read from sequence.json or 24 fps without one, where you can pick another rate if you know how the sequence was made.',
+      'Playback rate of the numbered frames, read from sequence.json, or 24 fps without one. Pick another rate if you know it.',
     );
     cleanup();
     await mountWith(readySnapshot([video('clip', true)]));
@@ -22666,7 +22784,7 @@ describe('Remove objects', () => {
       within(toolbar()!).getByRole('combobox', { name: 'How the place is filled' }),
     ).toBeTruthy();
     expect(document.getElementById('help-remove-objects')?.textContent).toContain(
-      'Paint slightly past the edge of what should go',
+      'Paint slightly past what should go',
     );
   });
 
@@ -23038,8 +23156,9 @@ describe('The section preview of a video', () => {
       output_name: 'clip_section.mp4',
     });
 
-  async function opened() {
+  async function opened(other?: MediaItem) {
     const snapshot = clipSnapshot();
+    if (other) snapshot.media.push(other);
     const user = await mountWith(snapshot);
     await waitFor(() => expect((head() as HTMLButtonElement).disabled).toBe(false));
     await user.click(head());
@@ -23166,6 +23285,76 @@ describe('The section preview of a video', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull());
     expect(within(bar()!).queryByText('Preview failed.')).toBeNull();
   });
+
+  it.each([image('other'), { ...video('other'), fps: 30 }])(
+    'keeps section progress and the clip on its owner while browsing $kind media',
+    async (other) => {
+      const { snapshot, user } = await opened(other);
+      const host = followingHost(snapshot);
+      api.startJobs.mockImplementationOnce(async () => {
+        host.jobs = [sectionJob('running')];
+        Object.assign(host.runtime, {
+          active_job_id: 'section-1',
+          frames_processed: 34,
+          total_frames: 120,
+          estimated_remaining_seconds: 20,
+          progress: 40,
+        });
+      });
+      await user.click(
+        within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('button', {
+          name: /^Preview( ·|$)/,
+        }),
+      );
+      await waitFor(() =>
+        expect(within(bar()!).getByText('Frame 34 of 120 · 20 s left')).toBeTruthy(),
+      );
+      await user.click(screen.getByRole('button', { name: /^other\./ }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(screen.getByRole('progressbar', { name: 'Progress of clip.mp4' })).toBeTruthy(),
+      );
+      expect(screen.queryByRole('progressbar', { name: 'Progress of ' + other.name })).toBeNull();
+      await user.click(screen.getByRole('button', { name: /^clip.mp4/ }));
+      await waitFor(() =>
+        expect(within(bar()!).getByText('Frame 34 of 120 · 20 s left')).toBeTruthy(),
+      );
+      await user.click(screen.getByRole('button', { name: /^other\./ }));
+      await waitFor(() => expect(bar()).toBeNull());
+      api.listAllMediaResults.mockResolvedValue([historyOf('clip', [clipRow()])]);
+      host.jobs = [sectionJob('completed')];
+      host.runtime.active_job_id = '';
+      stateChanged();
+      await waitFor(() => expect(api.listAllMediaResults).toHaveBeenCalled());
+      expect(bar()).toBeNull();
+      expect(api.prepareVideoComparison).not.toHaveBeenCalledWith(
+        other.id,
+        expect.any(String),
+        false,
+        'section-1',
+      );
+      await user.click(screen.getByRole('button', { name: /^clip.mp4/ }));
+      await waitFor(() => expect(bar()).not.toBeNull());
+      expect(within(bar()!).queryByRole('group', { name: 'Showing' })).toBeNull();
+      const showing = await screen.findByRole('radiogroup', { name: 'Comparison view' });
+      await waitFor(() =>
+        expect(
+          (within(showing).getByRole('radio', { name: 'Split' }) as HTMLButtonElement).disabled,
+        ).toBe(false),
+      );
+      await waitFor(() =>
+        expect(api.prepareVideoComparison).toHaveBeenCalledWith(
+          'clip',
+          expect.any(String),
+          false,
+          'section-1',
+        ),
+      );
+      expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+      expect(api.startJobs).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('a clip plays on Split against the original; a plan change reads Out of date and keeps it', async () => {
     const { snapshot, user } = await opened();
@@ -29467,7 +29656,7 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     await waitFor(
       () =>
         expect(document.querySelector('.foot-cost-time [aria-hidden]')?.textContent).toContain(
-          'about 1 h 20 min',
+          '1 h 20 min',
         ),
       { timeout: 3000 },
     );
