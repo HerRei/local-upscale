@@ -942,6 +942,11 @@ pub struct UiSettings {
     /// the user turns it on.
     #[serde(default)]
     pub suggestions: bool,
+    /// Opt into driver-probed AV1 encoding and royalty-free hardware decoding.
+    #[serde(default)]
+    pub hardware_video_encode: bool,
+    #[serde(default)]
+    pub hardware_video_decode: bool,
     #[serde(default)]
     pub suggest_look: SuggestLook,
     /// Automatically guess Content (Photo/Illustration/Film/Old video) when opening media.
@@ -1308,6 +1313,8 @@ impl Default for UiSettings {
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
             suggestions: false,
+            hardware_video_encode: false,
+            hardware_video_decode: false,
             suggest_look: SuggestLook::Natural,
             auto_detect_content: true,
             hardware_aware_presets: true,

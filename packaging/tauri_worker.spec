@@ -5,6 +5,8 @@ This excludes PySide6, which the desktop app does not use. The resulting engine 
 private subprocess resource, not a second user-facing application.
 """
 
+import hashlib
+import json
 import os
 import sys
 from importlib import metadata
@@ -92,6 +94,33 @@ datas = spandrel_datas + [
         "localsr/video_models/kandinsky_vsr",
     ),
 ]
+# Optional build-time compiled FlashVSR application kernels. No NVIDIA compiler
+# tools, Triton package or external runtime files may enter the worker.
+flashvsr_aot_dir = os.environ.get("LOCALSR_FLASHVSR_AOT_DIR")
+if flashvsr_aot_dir and "+cu132" in metadata.version("torch"):
+    aot_root = Path(flashvsr_aot_dir)
+    cubins = sorted(aot_root.glob("sm*-d*-tail*.cubin"))
+    if not cubins:
+        raise RuntimeError("No FlashVSR AOT kernels in LOCALSR_FLASHVSR_AOT_DIR")
+    for cubin in cubins:
+        manifest = cubin.with_suffix(".json")
+        if not manifest.is_file():
+            raise RuntimeError(f"Missing FlashVSR AOT manifest for {cubin}")
+        binary = cubin.read_bytes()
+        kernel_info = json.loads(manifest.read_text(encoding="utf-8"))
+        # ELF EM_CUDA (190) is GPU application code, not a host compiler or
+        # runtime executable renamed with a cubin suffix.
+        if (
+            binary[:6] != b"\x7fELF\x02\x01"
+            or int.from_bytes(binary[18:20], "little") != 190
+            or kernel_info.get("abi") != 1
+            or kernel_info.get("sha256") != hashlib.sha256(binary).hexdigest()
+        ):
+            raise RuntimeError(f"Invalid FlashVSR AOT application kernel: {cubin}")
+        datas += [
+            (str(path), "localsr/video_models/flashvsr/torch_flashvsr/aot")
+            for path in (cubin, manifest)
+        ]
 edit_runtime = ROOT / ".cache" / "edit-runtime"
 if os.environ.get("LOCALSR_OMIT_EDIT_RUNTIME") != "1":
     if not edit_runtime.is_dir():
@@ -139,12 +168,22 @@ if find_spec("onnxruntime") is not None:
     if len(runtime_notices) != 2:
         raise RuntimeError("The ONNX Runtime license and third-party notices must be bundled")
     datas += runtime_notices
-    for distribution in ("onnxruntime-directml", "onnxruntime"):
+    for distribution in ("onnxruntime-directml", "onnxruntime", "onnxruntime-gpu"):
         try:
             datas += copy_metadata(distribution)
         except PackageNotFoundError:
             continue
     onnx_hidden += ["onnxruntime"]
+    try:
+        metadata.version("onnxruntime-gpu")
+    except PackageNotFoundError:
+        pass
+    else:
+        if "+cu132" not in metadata.version("torch"):
+            raise RuntimeError("ONNX Runtime GPU candidate requires the CUDA release torch wheel")
+        providers = collect_dynamic_libs("onnxruntime")
+        if not any("providers_cuda" in Path(src).name for src, _ in providers):
+            raise RuntimeError("Missing ONNX Runtime CUDA provider binary")
 openvino_package_libraries: set[str] = set()
 if find_spec("onnxruntime_ep_openvino") is not None:
     # Intel GPUs and NPUs: the OpenVINO plugin and its own OpenVINO runtime, loaded by
@@ -311,6 +350,17 @@ analysis = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[str(ROOT / "packaging" / "hooks")],
     hooksconfig={},
+    # Dynamo needs real source files for inspect when a CUDA user supplies an
+    # external Triton runtime. The compiler wheel itself stays excluded.
+    module_collection_mode=(
+        {
+            "diffusers": "pyz+py",
+            "localsr.image_models.kandinsky_sr": "pyz+py",
+            "localsr.video_models.rife": "pyz+py",
+        }
+        if "+cu132" in metadata.version("torch")
+        else {}
+    ),
     runtime_hooks=[],
     excludes=[
         "IPython",
@@ -328,9 +378,9 @@ analysis = Analysis(
         # none, and bundling it would put a GPL library in the process with PyTorch.
         "readline",
         "tkinter",
-        # Triton is only required for torch.compile/inductor. The packaged
-        # worker does not enable that path, and linuxdeploy cannot patch
-        # Triton's large native library while producing the CUDA AppImage.
+        # Do not distribute Triton's embedded NVIDIA compiler tools. Users can
+        # explicitly supply a matching external wheel for the JIT paths, or use
+        # the precompiled FlashVSR application cubin route without any compiler.
         "triton",
         # Development-only diagnostics stay out of release worker bundles.
         "localsr.devdiag",
@@ -448,12 +498,14 @@ _WINDOWS_SYSTEM_DLLS = frozenset(
         "comctl32.dll",
         "comdlg32.dll",
         "coredll.dll",
+        "d3d9.dll",
         "d3d11.dll",
         "d3d12.dll",
         "d3d12core.dll",
         "dnsapi.dll",
         "dwmapi.dll",
         "dxgi.dll",
+        "dxva2.dll",
         "gdi32.dll",
         "gdi32full.dll",
         "imagehlp.dll",

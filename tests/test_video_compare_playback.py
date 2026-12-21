@@ -361,3 +361,14 @@ def test_preview_window_preserves_exact_section_start_on_variable_rate_source(tm
     assert [slot["frames"] for slot in manifest["slots"]] == [4, 4]
     frames = list(decode_timed_frames(str(destination)))
     assert frames[0].timestamp == 0
+
+
+def test_time_window_decode_works_when_hardware_decode_is_enabled(tmp_path, monkeypatch):
+    from localsr.core import video_io
+
+    clip = _make_solid_clip(tmp_path / "clip.webm", width=32, height=32, fps=10, frames=50)
+    monkeypatch.setattr(video_io, "make_decode_hwaccel", lambda _codec: object())
+    frames = list(decode_timed_frames(str(clip), time_window=(2.0, 1.0)))
+    assert len(frames) == 10
+    assert float(frames[0].timestamp) == pytest.approx(2.0, abs=0.002)
+    assert float(frames[-1].timestamp) == pytest.approx(2.9, abs=0.002)

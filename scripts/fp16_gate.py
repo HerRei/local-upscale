@@ -31,6 +31,7 @@ from localsr.core.inference import (
     FP16_PASS_PSNR_DB,
     FP16_PASS_SPEEDUP,
     InferenceEngine,
+    UnstableRestorationError,
     fp16_backend_key,
 )
 from localsr.core.model_adapter import ModelAdapter
@@ -47,6 +48,26 @@ TIMED_PASSES = 3
 DEFAULT_MODELS_DIR = Path.home() / "Library" / "Application Support" / "LocalSR" / "models"
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "src" / "localsr" / "core" / "fp16_gate.json"
 CHECKPOINT_SUFFIXES = {".pth", ".pt", ".ckpt", ".safetensors"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
+
+
+def load_real_images(images_dir: Path, *, max_side: int = 1024) -> dict[str, torch.Tensor]:
+    """Load real RGB photos from ``images_dir`` as CHW float32 [0, 1] tensors."""
+    if not images_dir.is_dir():
+        raise FileNotFoundError(f"Images directory does not exist: {images_dir}")
+    loaded: dict[str, torch.Tensor] = {}
+    for path in sorted(images_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        with Image.open(path) as img:
+            rgb = img.convert("RGB")
+            if max(rgb.size) > max_side:
+                rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            arr = np.asarray(rgb, dtype=np.float32).transpose(2, 0, 1) / 255.0
+            loaded[f"real:{path.stem}"] = torch.from_numpy(arr.copy())
+    if not loaded:
+        raise FileNotFoundError(f"No readable images found in {images_dir}")
+    return loaded
 
 
 class _GateAdapter(ModelAdapter):
@@ -253,7 +274,15 @@ def _benchmark_timing(
     return float(np.median(elapsed_runs))
 
 
-def measure_model(model_path: Path, images: dict[str, torch.Tensor], device: str) -> dict:
+def measure_model(
+    model_path: Path,
+    images: dict[str, torch.Tensor],
+    device: str,
+    *,
+    min_psnr_db: float = PASS_PSNR_DB,
+    max_abs_error_limit: int = PASS_MAX_ABS_ERROR,
+    min_speedup: float = PASS_SPEEDUP,
+) -> dict:
     adapter = _GateAdapter(allow_unverified_checkpoints=True)
     engine = InferenceEngine(adapter)
     engine.neural_engine_enabled = False
@@ -299,6 +328,9 @@ def measure_model(model_path: Path, images: dict[str, torch.Tensor], device: str
                     halo=halo,
                     device=device,
                 )
+            except UnstableRestorationError:
+                nan_inf = True
+                continue
             except ValueError as error:
                 if "NaN or Infinity" in str(error):
                     nan_inf = True
@@ -323,6 +355,9 @@ def measure_model(model_path: Path, images: dict[str, torch.Tensor], device: str
                 engine, str(model_path), forced_info, timing_tensors, "fp16", device
             )
             speedup = fp32_s / fp16_s if fp16_s > 0 else 0.0
+        except UnstableRestorationError:
+            nan_inf = True
+            speedup = 0.0
         except ValueError as error:
             if "NaN or Infinity" in str(error):
                 nan_inf = True
@@ -333,9 +368,9 @@ def measure_model(model_path: Path, images: dict[str, torch.Tensor], device: str
 
     passed = (
         (not nan_inf)
-        and min_psnr >= PASS_PSNR_DB
-        and max_abs_err <= PASS_MAX_ABS_ERROR
-        and speedup >= PASS_SPEEDUP
+        and min_psnr >= min_psnr_db
+        and max_abs_err <= max_abs_error_limit
+        and speedup >= min_speedup
     )
     return {
         "model": model_path.name,
@@ -426,6 +461,29 @@ def main() -> int:
         default="mps",
         help="cuda also covers AMD ROCm; cpu always runs FP32 and only smoke-tests the script",
     )
+    parser.add_argument(
+        "--images-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of real photos added to the 6 deterministic gate images",
+    )
+    parser.add_argument(
+        "--min-psnr",
+        type=float,
+        default=PASS_PSNR_DB,
+        help=f"Minimum PSNR (dB) required to pass (default {PASS_PSNR_DB})",
+    )
+    parser.add_argument(
+        "--models",
+        type=str,
+        default=None,
+        help="Optional comma-separated substring filter on checkpoint filenames",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print results without updating --output",
+    )
     args = parser.parse_args()
     device = args.device
 
@@ -435,18 +493,28 @@ def main() -> int:
         raise RuntimeError(f"Could not name the {device} backend (no usable GPU properties).")
 
     models = _discover_models(args.models_dir)
+    if args.models:
+        tokens = [tok.strip().lower() for tok in args.models.split(",") if tok.strip()]
+        models = [p for p in models if any(tok in p.name.lower() for tok in tokens)]
+        if not models:
+            raise FileNotFoundError(f"No checkpoints matched --models={args.models!r}")
     images = build_test_images()
+    if args.images_dir is not None:
+        images.update(load_real_images(args.images_dir))
     measured_on = _chip_name(device)
     today = dt.date.today().isoformat()
 
-    results = [measure_model(path, images, device) for path in models]
+    results = [measure_model(path, images, device, min_psnr_db=args.min_psnr) for path in models]
     gate = aggregate_by_architecture(results, measured_on=measured_on, today=today)
-    existing = json.loads(args.output.read_text(encoding="utf-8")) if args.output.is_file() else {}
-    table = merge_backend_entry(existing, backend, gate)
-    args.output.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
     print(f"Backend: {backend} ({measured_on})")
     print_table(results, gate, device)
-    print(f"\nWrote {args.output}")
+    if not args.dry_run:
+        existing = (
+            json.loads(args.output.read_text(encoding="utf-8")) if args.output.is_file() else {}
+        )
+        table = merge_backend_entry(existing, backend, gate)
+        args.output.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
+        print(f"\nWrote {args.output}")
     return 0
 
 

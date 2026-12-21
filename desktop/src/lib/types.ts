@@ -768,6 +768,8 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
+  hardware_video_encode?: boolean;
+  hardware_video_decode?: boolean;
   suggest_look?: 'strict' | 'natural' | 'more_detail';
   /** Automatically guess Content (Photo/Illustration/Film/Old video) when opening media. */
   auto_detect_content?: boolean;

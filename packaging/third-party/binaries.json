@@ -27,6 +27,18 @@
       "reviewed": "2026-12-20"
     },
     {
+      "id": "localsr-flashvsr-aot",
+      "glob": "engine/_internal/localsr/video_models/flashvsr/torch_flashvsr/aot/sm{75,80,86,89,90,120}-{fp16,bf16}-d{64,128}-tail{0,1}.cubin",
+      "platforms": ["windows", "linux"],
+      "component": "LocalSR FlashVSR precompiled application kernel",
+      "licence": "Apache-2.0",
+      "vendor": "LocalSR",
+      "basis": "Application GPU object code built from LocalSR's Apache-2.0 FlashVSR sparse attention source, derived from OpenImagingLab/FlashVSR_Plus (https://github.com/OpenImagingLab/FlashVSR_Plus/blob/b515ffc6dba57fdc9ad84c66cadd87d05f27590a/LICENSE). No Triton wheel, NVIDIA driver or standalone compiler binary is redistributed.",
+      "notice": "engine/_internal/localsr/video_models/flashvsr/NOTICE.md",
+      "source": "localsr",
+      "reviewed": "2026-12-21"
+    },
+    {
       "id": "localsr-macos-media-helper",
       "glob": "engine/localsr-media",
       "platforms": ["macos"],
@@ -37,6 +49,35 @@
       "notice": "THIRD_PARTY_NOTICES.md#macOS system codecs",
       "source": "localsr",
       "reviewed": "2026-12-20"
+    },
+    {
+      "id": "localsr-windows-media-helper",
+      "glob": "engine/localsr-media.exe",
+      "platforms": [
+        "windows"
+      ],
+      "component": "LocalSR Windows System-Codec Media Helper",
+      "licence": "AGPL-3.0-only",
+      "vendor": "LocalSR",
+      "basis": "First-party C++ helper using Windows Media Foundation and Direct3D 11/DXGI. The codecs are supplied by Windows and the installed drivers: https://github.com/HerRei/local-upscale/blob/main/packaging/windows/media-helper/src/main.cpp.",
+      "notice": "THIRD_PARTY_NOTICES.md#Windows system codecs",
+      "source": "localsr",
+      "reviewed": "2026-12-21"
+    },
+    {
+      "id": "media-hardware-dispatchers",
+      "glob": "engine/_internal/{av.libs/{libvpl.dll,libvpl-*.so.*,libva-*.so.*,libva-drm-*.so.*,libdrm-*.so.*},libvpl.dll,libvpl-*.so.*,libva-*.so.*,libva-drm-*.so.*,libdrm-*.so.*}",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "component": "Royalty-free media hardware dispatchers (Intel VPL, libva and libdrm)",
+      "licence": "MIT",
+      "vendor": "Intel Corporation, libva contributors, Mesa / libdrm contributors",
+      "basis": "Pinned upstream source archives in packaging/ffmpeg/sources.json; MIT dispatchers load installed hardware drivers at runtime (https://github.com/intel/libvpl, https://github.com/intel/libva, https://gitlab.freedesktop.org/mesa/drm).",
+      "notice": "THIRD_PARTY_NOTICES.md#Media hardware dispatchers",
+      "source": "media-runtime",
+      "reviewed": "2026-12-21"
     },
     {
       "id": "appimage-apprun",
@@ -961,6 +1002,18 @@
       "source": "none",
       "reviewed": "2026-12-20",
       "review_on_new": true
+    },
+    {
+      "id": "onnxruntime-cuda-provider",
+      "glob": "engine/_internal/onnxruntime/capi/{onnxruntime_providers_cuda.dll,libonnxruntime_providers_cuda.so}",
+      "platforms": ["windows", "linux"],
+      "component": "ONNX Runtime CUDA Execution Provider",
+      "licence": "MIT",
+      "vendor": "Microsoft",
+      "basis": "The onnxruntime-gpu 1.32.0 x86-64 CUDA EP is Microsoft MIT code (https://github.com/microsoft/onnxruntime/blob/main/LICENSE). Uses the CUDA 13 and cuDNN 9 libraries already supplied by the CUDA Torch worker. The driver is installed by the user.",
+      "notice": "engine/_internal/onnxruntime/ThirdPartyNotices.txt",
+      "source": "none",
+      "reviewed": "2026-12-21"
     },
     {
       "id": "onnx-extension",

@@ -877,3 +877,536 @@ def test_preview_external_decode_limits_intermediate_to_pts_window(
         assert float(frames[0].timestamp) == pytest.approx(20, abs=0.002)
         assert float(frames[-1].timestamp) == pytest.approx(30 - 1 / 12, abs=0.002)
     assert not list(tmp_path.glob("localsr-external-*"))
+
+
+def test_whole_user_clip_streams_without_master(tmp_path, user_ffmpeg, monkeypatch):
+    from localsr.core import video_io
+
+    source = make_vfr(tmp_path / "source.mp4", width=128, height=128)
+    output = tmp_path / "output.mp4"
+
+    def observe_master(*args, **kwargs):
+        pytest.fail("a whole user-FFmpeg clip wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", observe_master)
+    stages = []
+    encode_video(
+        decode_timed_frames(str(source)),
+        str(output),
+        fps=25,
+        width=128,
+        height=128,
+        external_ffmpeg=user_ffmpeg,
+        video_codec="h264",
+        stream_to_system=True,
+        stage_callback=stages.append,
+    )
+    assert output.is_file()
+    assert stages == ["external_encode"]
+
+
+def test_hardware_encoder_is_preferred_and_probed_once(monkeypatch):
+    calls = []
+
+    def probe(*args):
+        calls.append(args)
+        return "quality" if args[1] == "h264_qsv" else None
+
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", probe, raising=False)
+    ffmpeg = ExternalFFmpeg(
+        "test-preference", "1", frozenset({"libx264", "h264_nvenc", "h264_qsv"})
+    )
+    assert ffmpeg.encoder_for("h264") == "h264_qsv"
+    assert ffmpeg.encoder_for("h264") == "h264_qsv"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("container", ["mp4", "mkv"])
+@pytest.mark.parametrize("overlong", [False, True])
+@pytest.mark.parametrize("separate", [False, True])
+def test_streamed_user_audio_subtitles_and_colours_match_master(
+    tmp_path, user_ffmpeg, container, overlong, separate, monkeypatch
+):
+    from localsr.core.video_io import SDR_BT709, VideoColor
+
+    srt = tmp_path / "subs.srt"
+    caption_end = "00:00:01,500" if overlong else "00:00:00,800"
+    srt.write_text(f"1\n00:00:00,100 --> {caption_end}\nHello\n", encoding="utf-8")
+    source = tmp_path / "source.mkv"
+    subprocess.run(
+        [
+            user_ffmpeg.path,
+            "-v",
+            "error",
+            *(["-itsoffset", "0.2"] if separate else []),
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-i",
+            str(srt),
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            "-c:s",
+            "srt",
+            str(source),
+        ],
+        check=True,
+    )
+    audio_source = source
+    if separate:
+        audio_source = tmp_path / "cleaned.mkv"
+        subprocess.run(
+            [
+                user_ffmpeg.path,
+                "-v",
+                "error",
+                "-i",
+                str(source),
+                "-map",
+                "0:a",
+                "-map",
+                "0:a",
+                "-c",
+                "copy",
+                str(audio_source),
+            ],
+            check=True,
+        )
+    software = ExternalFFmpeg(
+        user_ffmpeg.path, user_ffmpeg.version, frozenset({"libx264", "aac", "mov_text"})
+    )
+    launched = []
+    start = external_ffmpeg.start_child
+
+    def launch(command, **kwargs):
+        launched.append(command)
+        return start(command, **kwargs)
+
+    monkeypatch.setattr(external_ffmpeg, "start_child", launch)
+    paths = [tmp_path / f"master.{container}", tmp_path / f"stream.{container}"]
+    for streamed, output in zip((False, True), paths, strict=True):
+        encode_video(
+            decode_timed_frames(str(source)),
+            str(output),
+            fps=25,
+            width=128,
+            height=96,
+            audio_source=str(audio_source),
+            subtitle_source=str(source) if separate else None,
+            reencode_audio=separate,
+            external_ffmpeg=software,
+            video_codec="h264",
+            container_format=container,
+            stream_to_system=streamed,
+            sdr_color=VideoColor(SDR_BT709.primaries, SDR_BT709.transfer, SDR_BT709.matrix, 2),
+        )
+
+    assert len(launched) == (3 if overlong else 2)
+    assert "pipe:0" in launched[1]
+
+    def packets(path, kind):
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                kind,
+                "-show_packets",
+                "-show_entries",
+                "packet=pts_time,duration_time,size",
+                "-of",
+                "json",
+                str(path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(result.stdout)["packets"]
+
+    for kind in ("v", "a", "s"):
+        assert packets(paths[0], kind) == packets(paths[1], kind)
+    for path in paths:
+        stream = ffprobe_streams(path)[0]
+        assert stream["color_range"] == "pc"
+        assert stream["color_space"] == "bt709"
+
+    # Compare decoded pixel contents, not container or encoder metadata.
+    def decoded_hash(path):
+        return subprocess.run(
+            [
+                user_ffmpeg.path,
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-map",
+                "0:v",
+                "-f",
+                "hash",
+                "-hash",
+                "md5",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+
+    assert decoded_hash(paths[0]) == decoded_hash(paths[1])
+
+
+@pytest.mark.parametrize("keep_partial", [False, True])
+def test_streamed_external_cancel_discards_like_master(tmp_path, user_ffmpeg, keep_partial):
+    source = make_vfr(tmp_path / "source.mp4", width=128, height=96)
+    cancel = threading.Event()
+
+    def cancelled_frames():
+        for index, frame in enumerate(decode_timed_frames(str(source))):
+            if index == 3:
+                cancel.set()
+                raise InterruptedError("video job cancelled")
+            yield frame
+
+    with pytest.raises(InterruptedError):
+        encode_video(
+            cancelled_frames(),
+            str(tmp_path / "output.mp4"),
+            fps=25,
+            width=128,
+            height=96,
+            external_ffmpeg=user_ffmpeg,
+            video_codec="h264",
+            stream_to_system=True,
+            cancel_event=cancel,
+            keep_partial=keep_partial,
+        )
+    assert list(tmp_path.iterdir()) == [source]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"whole_clip": False},
+        {"hdr_format": "PQ"},
+        {"video_bit_depth": 10},
+        {"width": 127},
+        {"height": 32},
+    ],
+)
+def test_user_streaming_preserves_master_for_incompatible_exports(options):
+    from localsr.core.video_io import streams_to_user
+
+    settings = dict(
+        external_ffmpeg=ExternalFFmpeg("ffmpeg", "7", frozenset({"libx265"})),
+        video_codec="hevc",
+        container="mp4",
+        hdr_format="",
+        video_bit_depth=8,
+        width=128,
+        height=96,
+        whole_clip=True,
+    )
+    settings.update(options)
+    assert not streams_to_user(**settings)
+
+
+@pytest.mark.parametrize(
+    ("encoder", "args"),
+    [
+        ("h264_nvenc", ["-rc", "vbr", "-cq", "18", "-b:v", "0", "-preset", "p5"]),
+        ("hevc_qsv", ["-global_quality", "18"]),
+        ("h264_amf", ["-rc", "cqp", "-qp_i", "18", "-qp_p", "18"]),
+        ("hevc_videotoolbox", ["-q:v", "68", "-allow_sw", "0"]),
+        ("h264_mf", ["-rate_control", "quality", "-quality", "68", "-hw_encoding", "1"]),
+        ("libx264", ["-crf", "18", "-preset", "medium"]),
+    ],
+)
+def test_external_constant_quality_args(encoder, args):
+    assert external_ffmpeg._quality_args(encoder, 18) == args
+
+
+def test_streamed_external_process_dies_and_scrubs_paths(tmp_path, monkeypatch):
+    from localsr.core import child_processes
+
+    source = make_vfr(tmp_path / "source.mp4", width=128, height=96)
+    software = ExternalFFmpeg(sys.executable, "7", frozenset({"libx264"}))
+    secret = tmp_path / "private-video.mp4"
+
+    def die(_command, **options):
+        return child_processes.start(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stdin.buffer.read(50000); "
+                "sys.stderr.write('Failed reading ' + sys.argv[1]); sys.exit(2)",
+                str(secret),
+            ],
+            **options,
+        )
+
+    monkeypatch.setattr(external_ffmpeg, "start_child", die)
+    with pytest.raises(VideoStageError, match="External FFmpeg failed") as failure:
+        encode_video(
+            decode_timed_frames(str(source)),
+            str(tmp_path / "output.mp4"),
+            fps=25,
+            width=128,
+            height=96,
+            video_codec="h264",
+            external_ffmpeg=software,
+            stream_to_system=True,
+        )
+    assert str(tmp_path) not in str(failure.value)
+    assert "private-video.mp4" in str(failure.value)
+    assert list(tmp_path.iterdir()) == [source]
+
+
+@pytest.mark.parametrize("trimmed", [False, True])
+def test_user_route_disk_check_matches_actual_master_use(
+    tmp_path, user_ffmpeg, monkeypatch, trimmed
+):
+    from localsr.core import video_io, video_pipeline
+
+    source = make_vfr(tmp_path / "source.mp4", width=128, height=96)
+    master_calls = []
+    original = video_io._master_export
+
+    def observe(*args, **kwargs):
+        master_calls.append(True)
+        return original(*args, **kwargs)
+
+    reserved = []
+    monkeypatch.setattr(video_io, "_master_export", observe)
+    monkeypatch.setattr(
+        video_pipeline,
+        "require_video_room",
+        lambda *args, master, **kwargs: reserved.append(master),
+    )
+    software = ExternalFFmpeg(user_ffmpeg.path, user_ffmpeg.version, frozenset({"libx264"}))
+    result = run_standard(
+        source,
+        tmp_path / "output.mp4",
+        video_codec="h264",
+        external_ffmpeg=software,
+        **({"start_frame": 2, "end_frame": 6} if trimmed else {}),
+    )
+    assert Path(result.output_path).is_file()
+    assert reserved == [trimmed]
+    assert bool(master_calls) == trimmed
+
+
+def test_streaming_hardware_failure_restarts_pipeline_with_software(
+    tmp_path, user_ffmpeg, monkeypatch
+):
+    from test_video_timing import IdentityEngine
+
+    from localsr.core import child_processes
+
+    source = make_vfr(tmp_path / "source.mp4", width=256, height=256)
+    # Force a fresh probe key, and emulate a working NVENC probe followed by an
+    # actual process failure after pipe data was received.
+    ffmpeg = ExternalFFmpeg(
+        user_ffmpeg.path, "test-runtime-fallback", frozenset({"libx264", "h264_nvenc"})
+    )
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: "quality")
+    launched = []
+
+    def start(command, **options):
+        encoder = command[command.index("-c:v") + 1]
+        launched.append(encoder)
+        if encoder == "h264_nvenc":
+            return child_processes.start(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.stdin.buffer.read(50000); "
+                    "sys.stderr.write('NVENC encoder initialization failed'); sys.exit(1)",
+                ],
+                **options,
+            )
+        return child_processes.start(command, **options)
+
+    monkeypatch.setattr(external_ffmpeg, "start_child", start)
+    notes = []
+    monkeypatch.setattr(
+        IdentityEngine, "add_note", lambda self, note: notes.append(note), raising=False
+    )
+    result = run_standard(
+        source,
+        tmp_path / "output.mp4",
+        video_codec="h264",
+        external_ffmpeg=ffmpeg,
+    )
+    assert launched == ["h264_nvenc", "libx264"]
+    assert result.frames_processed == 10
+    assert notes == [external_ffmpeg._HARDWARE_FALLBACK_NOTE]
+    assert Path(result.output_path).is_file()
+    assert ffmpeg.encoder_for("h264") == "h264_nvenc"
+    assert {path.name for path in tmp_path.iterdir()} == {"source.mp4", "output.mp4"}
+
+
+def test_cancel_unblocks_a_full_frame_pipe(tmp_path, monkeypatch):
+    from localsr.core import child_processes
+
+    # The encoder never reads stdin. The bounded queue must stop the producer
+    # with only the active write, one pending frame and one waiting to enqueue.
+    cancel = threading.Event()
+    ffmpeg = ExternalFFmpeg(sys.executable, "test-blocked-pipe", frozenset({"libx264"}))
+    child = []
+
+    def start(_command, **options):
+        child.append(
+            child_processes.start([sys.executable, "-c", "import time; time.sleep(60)"], **options)
+        )
+        return child[-1]
+
+    monkeypatch.setattr(external_ffmpeg, "start_child", start)
+    produced = []
+
+    def frames():
+        for index in range(100):
+            produced.append(index)
+            yield np.zeros((512, 512, 3), dtype=np.uint8)
+
+    timer = threading.Timer(0.4, cancel.set)
+    timer.start()
+    try:
+        with pytest.raises(InterruptedError):
+            encode_video(
+                frames(),
+                str(tmp_path / "out.mp4"),
+                fps=25,
+                width=512,
+                height=512,
+                video_codec="h264",
+                external_ffmpeg=ffmpeg,
+                stream_to_system=True,
+                cancel_event=cancel,
+            )
+    finally:
+        timer.cancel()
+        timer.join()
+    assert 1 <= len(produced) <= 3
+    assert child[0].poll() is not None
+    assert not list(tmp_path.iterdir())
+
+
+def test_hardware_probe_cache_is_specific_to_binary_device_and_bit_depth(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def encode_probe(command, **options):
+        calls.append((command, len(options["input"])))
+        main10 = "main10" in command
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        # This device can encode 8 bit only, and the alternate GPU cannot encode at all.
+        return SimpleNamespace(returncode=int(main10 or visible == "1"), stdout=b"picture")
+
+    monkeypatch.setattr(external_ffmpeg.subprocess, "run", encode_probe)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    ffmpeg = ExternalFFmpeg("cache-test-ffmpeg", "9.1", frozenset({"hevc_nvenc", "libx265"}))
+    assert ffmpeg.encoder_for("hevc") == "hevc_nvenc"
+    assert ffmpeg.encoder_for("hevc") == "hevc_nvenc"
+    assert ffmpeg.encoder_for("hevc", video_bit_depth=10) == "libx265"
+    assert ffmpeg.encoder_for("hevc", video_bit_depth=10) == "libx265"
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert ffmpeg.encoder_for("hevc") == "libx265"
+    other = ExternalFFmpeg("cache-test-ffmpeg2", "9.1", ffmpeg.encoders)
+    assert other.encoder_for("hevc") == "libx265"
+    assert len(calls) == 4
+    assert calls[0][0][calls[0][0].index("-video_size") + 1] == "256x256"
+    assert calls[0][1] == 256 * 256 * 3
+    assert calls[1][1] == 256 * 256 * 6
+
+
+def test_hardware_selection_preserves_software_only_lossless_crf(monkeypatch):
+    ffmpeg = ExternalFFmpeg("lossless-test", "9.1", frozenset({"libx264", "h264_nvenc"}))
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: "quality")
+    assert external_ffmpeg._encoder_plans(ffmpeg, "h264", "", 8, None, 0) == ("libx264",)
+
+
+def test_media_foundation_can_use_bitrate_when_quality_mode_is_unavailable(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    probes = []
+
+    def probe(command, **_kwargs):
+        probes.append(command)
+        if "-quality" in command:
+            return SimpleNamespace(returncode=1, stdout=b"")
+        return SimpleNamespace(returncode=0, stdout=b"picture")
+
+    monkeypatch.setattr(external_ffmpeg.subprocess, "run", probe)
+    ffmpeg = ExternalFFmpeg("test-mf", "9.1", frozenset({"libx264", "h264_mf"}))
+    assert ffmpeg.encoder_for("h264") == "h264_mf"
+    assert ffmpeg.encoder_for("h264") == "h264_mf"
+    assert len(probes) == 2
+    launches = []
+    monkeypatch.setattr(external_ffmpeg, "_run", lambda _, args, **kw: launches.append(args))
+    for crf in (18, 24):
+        transcode_output(
+            ffmpeg,
+            tmp_path / "master.mkv",
+            tmp_path / "out.mp4",
+            video_codec="h264",
+            container="mp4",
+            crf=crf,
+            width=1920,
+            height=1080,
+            fps=30,
+        )
+    assert len(probes) == 2
+    assert all("-hw_encoding" in cmd and "-quality" not in cmd for cmd in launches)
+    bitrate = [int(cmd[cmd.index("-b:v") + 1]) for cmd in launches]
+    assert bitrate[0] == 2 * bitrate[1]
+
+
+def test_master_runtime_failure_retries_software_with_note(tmp_path, monkeypatch):
+    ffmpeg = ExternalFFmpeg("test-master-retry", "9.1", frozenset({"h264_nvenc", "libx264"}))
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: "quality")
+    encoders = []
+
+    def transcode(_, arguments, **_kwargs):
+        encoder = arguments[arguments.index("-c:v") + 1]
+        encoders.append(encoder)
+        if encoder == "h264_nvenc":
+            raise ExternalFFmpegError("NVENC encoder failed")
+
+    monkeypatch.setattr(external_ffmpeg, "_run", transcode)
+    notes, warnings = [], []
+    transcode_output(
+        ffmpeg,
+        tmp_path / "master.mkv",
+        tmp_path / "output.mp4",
+        video_codec="h264",
+        container="mp4",
+        crf=18,
+        width=1920,
+        height=1080,
+        note_callback=notes.append,
+        warning_callback=warnings.append,
+    )
+    assert encoders == ["h264_nvenc"] * 4 + ["libx264"]
+    assert notes == warnings == [external_ffmpeg._HARDWARE_FALLBACK_NOTE]
+
+
+def test_nvenc_probe_does_not_force_an_unsupported_tiny_output(monkeypatch):
+    ffmpeg = ExternalFFmpeg("test-nvenc-size", "9.1", frozenset({"libx264", "h264_nvenc"}))
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: "quality")
+    assert ffmpeg.encoder_for("h264") == "h264_nvenc"
+    assert external_ffmpeg._encoder_plans(ffmpeg, "h264", "", 8, None, 18, size=(128, 128)) == (
+        "libx264",
+    )
+    assert external_ffmpeg._encoder_plans(ffmpeg, "h264", "", 8, None, 18, size=(1920, 1080)) == (
+        "h264_nvenc",
+        "libx264",
+    )

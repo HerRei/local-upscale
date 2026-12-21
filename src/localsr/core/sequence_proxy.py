@@ -89,7 +89,7 @@ def _resolve_h264_ffmpeg(external_ffmpeg: str | None) -> tuple[ExternalFFmpeg, s
             loaded = load_external_ffmpeg(candidate)
             if loaded is None:
                 continue
-            encoder = loaded.encoder_for("h264")
+            encoder = "libx264" if "libx264" in loaded.encoders else loaded.encoder_for("h264")
             return loaded, encoder
         except ExternalFFmpegError:
             if external_ffmpeg:

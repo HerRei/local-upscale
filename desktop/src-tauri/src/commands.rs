@@ -3029,6 +3029,8 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
+    incoming.hardware_video_encode = current.hardware_video_encode;
+    incoming.hardware_video_decode = current.hardware_video_decode;
     incoming.auto_detect_content = current.auto_detect_content;
     incoming.hardware_aware_presets = current.hardware_aware_presets;
     incoming.video_compare_webgl = current.video_compare_webgl;
@@ -3266,6 +3268,8 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                 })?;
             }
             "suggestions" => settings.suggestions = bool_value()?,
+            "hardware_video_encode" => settings.hardware_video_encode = bool_value()?,
+            "hardware_video_decode" => settings.hardware_video_decode = bool_value()?,
             "auto_detect_content" => settings.auto_detect_content = bool_value()?,
             "hardware_aware_presets" => settings.hardware_aware_presets = bool_value()?,
             "video_compare_webgl" => settings.video_compare_webgl = bool_value()?,

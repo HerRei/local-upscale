@@ -175,6 +175,13 @@ def test_helper_identifies_itself(helper):
     assert helper.name == "macOS system codecs"
 
 
+def test_macos_helper_probes_actual_video_encoder(helper):
+    assert helper.version >= 3
+    assert helper.can_encode("h264", 320, 240, fps=30)
+    assert helper.can_encode("hevc", 320, 240, fps=30)
+    assert not helper.can_encode("h264", 0, 0, fps=30)
+
+
 @pytest.mark.parametrize(
     ("codec", "container", "profile", "pixel_format"),
     [
@@ -2091,17 +2098,23 @@ def test_system_route_keeps_multiple_audio_tracks(tmp_path, bridge, runtime):
         threading.Event(),
     )
     assert [rate for _, rate in audio_tracks(trimmed_out)] == [44100, 48000]
-    if runtime == "installed":
-        peaks = []
-        for audio_index in range(2):
-            with av.open(str(trimmed_out)) as check:
-                stream = check.streams.audio[audio_index]
-                chunks = [f.to_ndarray().ravel() for f in check.decode(stream)]
-                signal = np.concatenate(chunks)
-                freqs = np.fft.rfftfreq(len(signal), d=1.0 / int(stream.rate))
-                peaks.append(float(freqs[int(np.argmax(np.abs(np.fft.rfft(signal))))]))
-        assert peaks[0] == pytest.approx(800.0, abs=25.0)
-        assert peaks[1] == pytest.approx(300.0, abs=25.0)
+    # The real release PyAV has no AAC decoder. Decode the two soundtracks
+    # via the system helper in that case, and verify their frequencies just as
+    # on the development runtime (including the simulated missing-decoder case).
+    check_path = trimmed_out
+    if "aac" not in av.codecs_available:
+        check_path = tmp_path / "trimmed_audio.mkv"
+        bridge.system.convert_source(str(trimmed_out), check_path, video=False)
+    peaks = []
+    for audio_index in range(2):
+        with av.open(str(check_path)) as check:
+            stream = check.streams.audio[audio_index]
+            chunks = [f.to_ndarray().ravel() for f in check.decode(stream)]
+            signal = np.concatenate(chunks)
+            freqs = np.fft.rfftfreq(len(signal), d=1.0 / int(stream.rate))
+            peaks.append(float(freqs[int(np.argmax(np.abs(np.fft.rfft(signal))))]))
+    assert peaks[0] == pytest.approx(800.0, abs=25.0)
+    assert peaks[1] == pytest.approx(300.0, abs=25.0)
 
 
 def _ffprobe_json(path: Path) -> dict:

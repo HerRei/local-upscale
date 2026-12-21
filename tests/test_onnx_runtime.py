@@ -2485,3 +2485,41 @@ def test_automatic_npu_compile_timeout_falls_back_and_is_remembered(monkeypatch,
         "Select the CPU for this model, or restart LocalSR to try again."
     )
     assert len(children) == 1
+
+
+def test_cuda_ep_available_checks_provider_load(monkeypatch):
+    import onnxruntime as ort
+
+    from localsr.core import onnx_runtime
+
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CUDAExecutionProvider"])
+
+    def fail_session(*args, **kwargs):
+        raise RuntimeError("missing cuDNN DLL")
+
+    monkeypatch.setattr(ort, "InferenceSession", fail_session)
+    onnx_runtime.cuda_ep_available.cache_clear()
+    try:
+        assert not onnx_runtime.cuda_ep_available()
+    finally:
+        onnx_runtime.cuda_ep_available.cache_clear()
+
+
+def test_cuda_quality_gate_rejects_outlier_despite_high_psnr(monkeypatch, tmp_path):
+    from localsr.core import onnx_runtime
+
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    route = OnnxRoute("CUDAExecutionProvider", persist=False)
+    model = OnnxImageDescriptor(descriptor(), route=route).model
+    image = torch.rand(1, 3, 8, 8)
+    pixels = image.numpy()
+    monkeypatch.setattr(model, "_pattern_check", lambda *_: (80.0, 0.1, 10.0))
+    monkeypatch.setattr(model, "_compare", lambda *_: ((80.0, 0.1, 10.0), pixels))
+    monkeypatch.setattr(model, "_run", lambda *_: pixels)
+    state = {
+        "config": onnx_runtime.ROUTE_CONFIGS[route.provider][0],
+        "hash": "graph",
+        "session": None,
+    }
+    outcome, _ = model._judge(state, image, pixels)
+    assert outcome == "rejected"
