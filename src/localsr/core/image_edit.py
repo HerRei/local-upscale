@@ -455,11 +455,7 @@ def plan_or_suggest_alternative(
     *,
     bundle_dir: str | None = None,
 ) -> EditPlan:
-    """``plan_edit`` for the run, with the one hint the refusal can carry. When the free memory
-    is too low for the model but its lighter alternative (`alternative_to`) would be admitted
-    now, with the same speed add-on, placement and size, the refusal says so and whether that
-    size is already downloaded; the model library's other sizes are not suggested. Nothing
-    changes for a model without an alternative or when the alternative would fail as well."""
+    """Plan the run and name a smaller, currently admissible alternative on refusal."""
     settings = _edit_plan_options(data)
     dimension = data.get("max_dimension", 512)
     try:
@@ -468,17 +464,58 @@ def plan_or_suggest_alternative(
         )
     except MemoryError as refusal:
         alternative = lighter_alternative(model)
-        if alternative is None:
-            raise
-        try:
-            planned = plan_edit(
-                with_addon(alternative, addon) if addon else alternative,
-                memory,
-                dimension,
-                **settings,
+        planned = None
+        if alternative is not None:
+            try:
+                planned = plan_edit(
+                    with_addon(alternative, addon) if addon else alternative,
+                    memory,
+                    dimension,
+                    **settings,
+                )
+            except (MemoryError, ValueError):
+                pass
+        if planned is None:
+            # Try the closest smaller catalog size first, preserving the explicit
+            # placement, speed and reference requirements. Do not suggest a model
+            # that requires accepting additional terms.
+            candidates = [
+                candidate
+                for candidate in edit_catalog()
+                if mapped_size(candidate) < mapped_size(model)
+                and candidate.get("runtime") == model.get("runtime")
+                and candidate.get("availability", "available") == "available"
+                and not candidate.get("terms_acceptance_required")
+                and not candidate.get("alternative_to")
+                and model_max_references(candidate) >= len(data.get("reference_paths") or [])
+            ]
+            candidates.sort(
+                key=lambda candidate: (
+                    candidate["family"] == model["family"],
+                    mapped_size(candidate),
+                ),
+                reverse=True,
             )
-        except (MemoryError, ValueError):
-            raise refusal from None
+            for candidate in candidates:
+                candidate_addon = speed_addon(candidate["family"], "lightning") if addon else None
+                if addon and candidate_addon is None:
+                    continue
+                try:
+                    candidate_plan = plan_edit(
+                        with_addon(candidate, candidate_addon) if candidate_addon else candidate,
+                        memory,
+                        dimension,
+                        **settings,
+                    )
+                except (MemoryError, ValueError):
+                    continue
+                raise MemoryError(
+                    f"{refusal} {candidate['name']} would fit at {candidate_plan.max_dimension} px. "
+                    "Pick it under Change…, then retry."
+                ) from refusal
+            if "Use Fix." in str(refusal):
+                raise refusal
+            raise MemoryError(f"{refusal} Use Fix.") from refusal
         label = alternative.get("variant_name") or alternative["name"]
         file = next(entry for entry in alternative["files"] if entry["role"] == "diffusion")
         have = (

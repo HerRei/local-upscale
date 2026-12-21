@@ -101,6 +101,24 @@ fn a_new_installation_starts_on_the_gpu_and_ranks_directml_adapters() {
 }
 
 #[test]
+fn first_run_falls_back_to_an_openvino_npu_without_a_gpu() {
+    let cpu = DeviceInfo {
+        id: "cpu".into(),
+        device_type: "cpu".into(),
+        ..DeviceInfo::default()
+    };
+    let npu = DeviceInfo {
+        id: "openvino:NPU".into(),
+        device_type: "npu".into(),
+        ..DeviceInfo::default()
+    };
+    assert_eq!(
+        first_run_device(&[cpu, npu]).as_deref(),
+        Some("openvino:NPU")
+    );
+}
+
+#[test]
 fn automatic_hardware_starts_as_the_default_and_survives_an_early_settings_save() {
     let directory = tempfile::tempdir().unwrap();
     let paths = crate::paths::AppPaths::under(directory.path());

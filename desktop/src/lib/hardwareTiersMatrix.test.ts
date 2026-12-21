@@ -375,21 +375,40 @@ describe('SPEC Delivery checks row D: 84 profiles and presentation invariants', 
       expect(bestVideo?.model_id ?? '', profile.id).not.toMatch(/7b/i);
 
       if (profile.backend === 'cuda' || profile.backend === 'rocm') {
-        if (profile.vramGb < 8) {
+        if (
+          profile.vramGb < 8 ||
+          (profile.backend === 'rocm' && profile.vramGb < 12 && profile.ramGb === 8)
+        ) {
           expect(quickVideo, profile.id).toBeUndefined();
           expect(bestVideo, profile.id).toBeUndefined();
         } else if (profile.vramGb < 12) {
-          expect(quickVideo?.model_id, profile.id).toBe('seedvr2_3b_q4');
-          expect(bestVideo?.model_id, profile.id).toBe('seedvr2_3b_q4');
+          const expected = profile.ramGb === 8 ? 'kandinsky_vsr_2_q8' : 'seedvr2_3b_q4';
+          expect(quickVideo?.model_id, profile.id).toBe(expected);
+          expect(bestVideo?.model_id, profile.id).toBe(expected);
         } else if (profile.vramGb < 14) {
           expect(quickVideo?.model_id, profile.id).toBe('flashvsr_v11');
-          expect(bestVideo?.model_id, profile.id).toBe('seedvr2_3b_q4');
+          expect(bestVideo?.model_id, profile.id).toBe(
+            profile.ramGb === 8 ? 'flashvsr_v11' : 'seedvr2_3b_q4',
+          );
         } else if (profile.vramGb < 22) {
           expect(quickVideo?.model_id, profile.id).toBe('flashvsr_v11');
-          expect(bestVideo?.model_id, profile.id).toBe('seedvr2_3b_fp8');
+          expect(bestVideo?.model_id, profile.id).toBe(
+            profile.ramGb === 8 ? 'flashvsr_v11' : 'seedvr2_3b_fp8',
+          );
         } else {
           expect(quickVideo?.model_id, profile.id).toBe('flashvsr_v11');
-          expect(bestVideo?.model_id, profile.id).toBe('seedvr2_3b');
+          expect(bestVideo?.model_id, profile.id).toBe(
+            profile.ramGb === 8 ? 'flashvsr_v11' : 'seedvr2_3b',
+          );
+        }
+        const kvsr = snapshot.catalog.video_models.find(
+          (model) => model.model_id === 'kandinsky_vsr_2_q8',
+        )!;
+        const kvsrIssue = videoModelUnavailable(kvsr, engine, capabilities, device.id);
+        if (profile.backend === 'rocm' && profile.vramGb < 16) {
+          expect(kvsrIssue?.tag, profile.id).toBe('Needs 16 GB GPU');
+        } else if (profile.backend === 'cuda' && profile.vramGb >= 8) {
+          expect(kvsrIssue, profile.id).toBeUndefined();
         }
       } else if (profile.backend === 'mps') {
         expect(bestVideo?.model_id ?? '', profile.id).not.toBe('seedvr2_3b_fp8');

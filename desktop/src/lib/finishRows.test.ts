@@ -252,11 +252,11 @@ describe("the Faces row's model", () => {
     const model = faceModel(catalog);
     expect(faceNeed(model, device(1))).toEqual({
       where: 'this Mac',
-      need: 'about 3.4 GB of memory',
+      need: 'about 1.6 GB of memory',
     });
     expect(faceNeed(model, device(1, 'cuda'))).toEqual({
       where: 'this device',
-      need: 'about 3.4 GB of graphics memory',
+      need: 'about 1.6 GB of graphics memory',
     });
   });
 
@@ -268,7 +268,7 @@ describe("the Faces row's model", () => {
   });
 
   it('is blocked where it is too heavy, before the HDR reason', () => {
-    const heavy = 'Not available on this Mac: Faces needs about 3.4 GB of memory.';
+    const heavy = 'Not available on this Mac: Faces needs about 1.6 GB of memory.';
     expect(finishBlock({ id: 'faces' }, context({ faceHeavy: heavy }))).toBe(heavy);
     expect(
       finishBlock({ id: 'faces' }, context({ media: 'video', hdrSource: true, faceHeavy: heavy })),
@@ -301,11 +301,11 @@ describe("the Faces row's model", () => {
     expect(faceModel(masked)).toBeUndefined();
   });
 
-  it('excludes Faces on 2 GB and 3 GB GPUs and admits it on 4 GB GPUs', () => {
+  it('admits Faces on 2 GB and 3 GB GPUs using one face per batch', () => {
     const model = faceModel(catalog);
-    expect(model?.vram_estimate_mb).toBe(3200);
-    expect(faceFit(model, device(2 * 1024 ** 3, 'cuda'))).toBe('too_heavy');
-    expect(faceFit(model, device(3 * 1024 ** 3, 'cuda'))).toBe('too_heavy');
+    expect(model?.vram_estimate_mb).toBe(1500);
+    expect(faceFit(model, device(2 * 1024 ** 3, 'cuda'))).toBe('runs');
+    expect(faceFit(model, device(3 * 1024 ** 3, 'cuda'))).toBe('runs');
     expect(faceFit(model, device(4 * 1024 ** 3, 'cuda'))).toBe('runs');
   });
 });

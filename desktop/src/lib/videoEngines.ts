@@ -1,6 +1,7 @@
 import { available, isComingSoon } from './comingSoon';
 import { formatNumber, translate, type Translator } from './i18n';
 import { modelDescription, modelSummary } from './modelCopy';
+import { formatRefusal } from './refusals';
 import type {
   CapabilityInfo,
   CatalogManifest,
@@ -13,10 +14,16 @@ const GIB = 1024 ** 3;
 
 type VideoModel = Pick<
   CatalogVideoModel,
-  'model_id' | 'engine_kind' | 'min_unified_memory_gb' | 'min_vram_gb' | 'unsupported_backends'
+  | 'model_id'
+  | 'engine_kind'
+  | 'min_unified_memory_gb'
+  | 'min_vram_gb'
+  | 'min_rocm_vram_gb'
+  | 'unsupported_backends'
 >;
 type Engine = Pick<EngineInfo, 'video_engines'> | null | undefined;
-type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'>;
+type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
+  Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
 
 /** Why a video model cannot run here. */
 export interface VideoUnavailable {
@@ -270,8 +277,11 @@ function memoryRequirementIssue(
     if (model.unsupported_backends?.includes('cuda')) {
       return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice(engineName, tr), defaultTag);
     }
-    const needed = model.min_vram_gb;
     const cudaDevice = capabilities.devices.find((device) => device.id === deviceId);
+    const needed =
+      cudaDevice?.type === 'rocm' && (model.min_rocm_vram_gb ?? 0) > 0
+        ? model.min_rocm_vram_gb!
+        : model.min_vram_gb;
     const installed = cudaDevice ? Math.round(cudaDevice.total_memory / GIB) : 0;
     if (needed > 0 && installed > 0 && installed < needed)
       return unavailable(
@@ -288,6 +298,37 @@ function memoryRequirementIssue(
  * Why a catalog video model cannot run here, or undefined when it can. The worker has to list
  * the model's engine, and the chosen device has to suit that engine.
  */
+function liveMemoryIssue(
+  name: string,
+  capabilities: Capabilities,
+  deviceId: string,
+  gpuFloor: number,
+  hostFloor: number,
+  macFloor: number,
+  tr: Translator,
+): VideoUnavailable | undefined {
+  const freeRam = capabilities.system_ram_available ?? 0;
+  const freeGpu = capabilities.devices.find((device) => device.id === deviceId)?.free_memory ?? 0;
+  const alternative = tr('modelLibrary.alternative.perFrame');
+  const cuda = /^cuda(?::\d+)?$/.test(deviceId);
+  const refusal =
+    cuda && freeGpu > 0 && freeGpu < gpuFloor * GIB
+      ? { kind: 'busy_gpu' as const, neededBytes: gpuFloor * GIB, freeBytes: freeGpu }
+      : cuda && freeRam > 0 && freeRam < hostFloor * GIB
+        ? { kind: 'host_shortage' as const, neededBytes: hostFloor * GIB, freeBytes: freeRam }
+        : deviceId === 'mps' && freeRam > 0 && freeRam < macFloor * GIB
+          ? { kind: 'busy_mac' as const, neededBytes: macFloor * GIB, freeBytes: freeRam }
+          : undefined;
+  return (
+    refusal &&
+    unavailable(
+      formatRefusal({ ...refusal, model: name, alternative }, tr).message,
+      tr('performance.v3.unavailable'),
+      true,
+    )
+  );
+}
+
 export function videoModelUnavailable(
   model: VideoModel,
   engine: Engine,
@@ -299,7 +340,22 @@ export function videoModelUnavailable(
   const listed = engine?.video_engines.includes(model.engine_kind) === true;
   if (model.engine_kind === 'seedvr2') {
     if (!listed) return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('SeedVR2', tr), defaultTag);
-    return memoryRequirementIssue('SeedVR2', model, capabilities, deviceId, tr);
+    const issue = memoryRequirementIssue('SeedVR2', model, capabilities, deviceId, tr);
+    if (issue) return issue;
+    const hostFloor = model.model_id.includes('7b')
+      ? 11.3
+      : model.model_id.includes('q4')
+        ? 7.1
+        : 10;
+    return liveMemoryIssue(
+      'SeedVR2',
+      capabilities,
+      deviceId,
+      Math.max(6.5, model.min_vram_gb * 0.75),
+      hostFloor,
+      model.model_id.includes('7b') ? 11.3 : model.model_id.includes('q4') ? 8.8 : 13.1,
+      tr,
+    );
   }
   if (model.engine_kind === 'flashvsr') {
     if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('FlashVSR', tr), defaultTag);
@@ -322,7 +378,10 @@ export function videoModelUnavailable(
       return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('FlashVSR', tr), defaultTag);
     }
     if (deviceId === 'mps' || isCuda) {
-      return memoryRequirementIssue('FlashVSR', model, capabilities, deviceId, tr);
+      return (
+        memoryRequirementIssue('FlashVSR', model, capabilities, deviceId, tr) ??
+        liveMemoryIssue('FlashVSR', capabilities, deviceId, 9, 0, 5, tr)
+      );
     }
     if (appleGpu) {
       const needed = model.min_unified_memory_gb;
@@ -341,7 +400,10 @@ export function videoModelUnavailable(
       return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('Kandinsky VSR', tr), defaultTag);
     if (!listed)
       return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('Kandinsky VSR', tr), defaultTag);
-    return memoryRequirementIssue('Kandinsky VSR', model, capabilities, deviceId, tr);
+    return (
+      memoryRequirementIssue('Kandinsky VSR', model, capabilities, deviceId, tr) ??
+      liveMemoryIssue('Kandinsky VSR', capabilities, deviceId, 2.6, 2.25, 5.9, tr)
+    );
   }
   return listed
     ? undefined

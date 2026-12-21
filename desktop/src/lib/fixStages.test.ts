@@ -227,14 +227,17 @@ describe('bytes kept by an interrupted download', () => {
       is_integrated: false,
       recommended_tile_sizes: [256],
     });
+    const gpu1 = gpu(1);
     const gpu2 = gpu(2);
     const gpu3 = gpu(3);
     const gpu16 = gpu(16);
 
-    // FBCNN Color (2500 MiB) exceeds a 2 GB GPU: must not be chosen for Quick or Best.
-    expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu2)).toBeUndefined();
-    expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu2)).toBeUndefined();
-    // On a 3 GB GPU (3072 MiB >= 2500 MiB), FBCNN Color fits.
+    expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu1)).toBeUndefined();
+    expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu1)).toBeUndefined();
+    // FBCNN Color has a measured 1500 MiB allowance, so Quick and Best fit at 2 GB.
+    expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu2)?.model_id).toBe('fbcnn_color');
+    expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu2)?.model_id).toBe('fbcnn_color');
+    // It also fits on a 3 GB GPU.
     expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu3)?.model_id).toBe('fbcnn_color');
     expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu3)?.model_id).toBe('fbcnn_color');
 

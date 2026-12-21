@@ -383,3 +383,28 @@ def test_cancellation_interrupts_inside_a_clip_with_previews_disabled_and_remove
     # The job hook is gone even after an exception. Other models still run.
     network(torch.zeros(1))
     assert len(calls) == 4
+
+
+def test_seedvr2_refuses_tight_gpu_before_loading_weights(tmp_path, monkeypatch):
+    model_id = "seedvr2_3b_q4"
+    model = adapter.VIDEO_CATALOG_BY_ID[model_id]
+    checkpoint = next(file.filename for file in model.files if file.role == "dit")
+    (tmp_path / checkpoint).write_bytes(b"fixture")
+    monkeypatch.setattr(
+        adapter,
+        "read_memory",
+        lambda device: {
+            "device_total_memory": 8 * 2**30,
+            "device_free_memory": 2 * 2**30,
+            "system_ram_available": 16 * 2**30,
+        },
+    )
+
+    def unexpected_load(**kwargs):
+        pytest.fail("weights must not be loaded on an undersized GPU")
+
+    monkeypatch.setattr(adapter, "setup_generation_context", unexpected_load)
+    with pytest.raises(RuntimeError, match="free GPU memory"):
+        adapter.SeedVR2Engine(
+            str(tmp_path), "cuda:0", "auto", model_id=model_id, output_size=(1280, 720)
+        )

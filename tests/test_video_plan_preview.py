@@ -12,6 +12,7 @@ AVAILABLE_VIDEOS = [m for m in VIDEO_MODEL_CATALOG if m.availability == ModelAva
 def _previews_for(
     device_id: str,
     *,
+    device_type: str | None = None,
     gpu_gb: float = 0,
     free_gpu_gb: float = 0,
     ram_gb: float = 16,
@@ -24,6 +25,7 @@ def _previews_for(
             model,
             device_id=device_id,
             video_engines=FULL_ENGINES,
+            device_type=device_type,
             total_gpu_bytes=int(gpu_gb * GIB),
             free_gpu_bytes=int(free_gpu_gb * GIB),
             total_ram_bytes=int(ram_gb * GIB),
@@ -39,6 +41,7 @@ def test_video_plan_preview_matches_spec_defaults_table_and_never_defaults_7b():
     p8 = _previews_for("cuda:0", gpu_gb=8, free_gpu_gb=7.2, ram_gb=16, free_ram_gb=11.2)
     by_id8 = {p.model_id: p for p in p8}
     assert by_id8["seedvr2_3b_q4"].admitted is True
+    assert by_id8["seedvr2_3b_q4"].required_gpu_bytes <= by_id8["seedvr2_3b_q4"].available_gpu_bytes
     assert by_id8["seedvr2_3b_q4"].preset_eligible is True
     assert by_id8["seedvr2_7b_q4"].admitted is False
     assert by_id8["seedvr2_7b_q4"].reason_code == "host_shortage"
@@ -175,3 +178,33 @@ def test_video_plan_preview_missing_bytes_excludes_installed_shared_vae():
     )
     assert fresh.missing_bytes == sum(f.size_bytes for f in q4.files)
     assert partial.missing_bytes == fresh.missing_bytes - vae.size_bytes
+
+
+def test_seedvr2_preview_rejects_busy_gpu_and_host_even_below_1080p():
+    q4 = next(m for m in AVAILABLE_VIDEOS if m.model_id == "seedvr2_3b_q4")
+    for free_gpu, free_ram in [(2, 16), (7, 5)]:
+        result = preview_video_bundle(
+            q4,
+            device_id="cuda:0",
+            video_engines=FULL_ENGINES,
+            total_gpu_bytes=8 * GIB,
+            free_gpu_bytes=free_gpu * GIB,
+            total_ram_bytes=16 * GIB,
+            free_ram_bytes=free_ram * GIB,
+            target_resolution=720,
+        )
+        assert not result.admitted
+        assert not result.preset_eligible
+
+
+def test_measured_streaming_video_tiers_are_available():
+    p8_cuda = _previews_for("cuda:0", device_type="cuda", gpu_gb=8, free_gpu_gb=7.2, ram_gb=16)
+    assert {p.model_id: p for p in p8_cuda}["kandinsky_vsr_2_q8"].admitted
+    p12_rocm = _previews_for("cuda:0", device_type="rocm", gpu_gb=12, free_gpu_gb=10.8, ram_gb=16)
+    by_id_rocm12 = {p.model_id: p for p in p12_rocm}
+    assert not by_id_rocm12["kandinsky_vsr_2_q8"].admitted
+    assert by_id_rocm12["kandinsky_vsr_2_q8"].reason_code == "gpu_too_small"
+    assert by_id_rocm12["flashvsr_v11"].admitted
+    p10 = _previews_for("cuda:0", device_type="cuda", gpu_gb=10, free_gpu_gb=9, ram_gb=16)
+    assert not {p.model_id: p for p in p10}["flashvsr_v11"].admitted
+    assert {p.model_id: p for p in p10}["flashvsr_v11"].reason_code == "gpu_too_small"

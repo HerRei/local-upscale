@@ -76,6 +76,12 @@ export const backendTitleKeys: Readonly<Record<string, MessageKey>> = {
 };
 
 const detailKeys: Readonly<Record<string, MessageKey>> = {
+  'Use Fix.': 'backend.detail.useFix',
+  'Use Faithful.': 'backend.detail.useFaithful',
+  'Use Per frame.': 'backend.detail.usePerFrame',
+  'Pick it under Change…, then retry.': 'backend.detail.pickEditAlternative',
+  'Choose a smaller model or Per frame.': 'backend.detail.smallerModelOrPerFrame',
+
   'Download it, or import its files under Settings › Performance › Engine.':
     'backend.detail.engineDownloadOrImport',
   "Running this version's installer again with its engine parts beside it installs it too.":
@@ -580,6 +586,21 @@ const patterns: readonly DetailPattern[] = [
     }),
   },
   {
+    pattern: /^(.+) would fit at (\d+) px\.$/,
+    key: 'backend.format.editAlternativeFits',
+    params: (m) => ({ model: m[1], size: decimal(m[2]) }),
+  },
+  {
+    pattern: /^(.+) needs (?:about )?([\d.]+) GB of free GPU memory\.$/,
+    key: 'backend.format.modelFreeGpuNeed',
+    params: (m) => ({ model: m[1], gb: decimal(m[2]) }),
+  },
+  {
+    pattern: /^(.+) needs (?:about )?([\d.]+) GB of free memory on this Mac\.$/,
+    key: 'backend.format.modelFreeMacNeed',
+    params: (m) => ({ model: m[1], gb: decimal(m[2]) }),
+  },
+  {
     pattern: /^Edit needs ([\d.]+) GB of memory on this Mac\.$/,
     key: 'backend.format.editMacNeeds',
     params: (m) => ({ gb: decimal(m[1]) }),
@@ -619,6 +640,11 @@ const patterns: readonly DetailPattern[] = [
       name: m[1] === 'Edit' ? tr('statusBar.action.edit') : m[1],
       gb: decimal(m[2]),
     }),
+  },
+  {
+    pattern: /^(.+) needs (?:about )?([\d.]+) GB of free RAM\.$/,
+    key: 'backend.format.modelFreeRamNeed',
+    params: (m) => ({ model: m[1], gb: decimal(m[2]) }),
   },
   {
     pattern: /^Verified download · ([\d.]+)%$/,
@@ -759,15 +785,15 @@ export function backendDetail(raw: string | null | undefined, tr: Translator = t
   if (direct !== undefined) return direct;
   // Progress lines compose independent details. Completed jobs may contain several
   // notes joined by spaces. Match the individual messages without changing paths.
+  const sentences = raw.split(/(?<=\.) (?=[A-Z])/);
+  if (sentences.length > 1) {
+    return sentences.map((part) => backendDetail(part, tr)).join(' ');
+  }
   if (raw.includes(' · ')) {
     return raw
       .split(' · ')
       .map((part) => backendDetail(part, tr))
       .join(' · ');
-  }
-  const sentences = raw.split(/(?<=\.) (?=[A-Z])/);
-  if (sentences.length > 1) {
-    return sentences.map((part) => backendDetailPart(part, tr) ?? part).join(' ');
   }
   return raw;
 }

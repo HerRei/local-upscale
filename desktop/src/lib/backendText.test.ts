@@ -63,6 +63,17 @@ describe('backend text in German', () => {
     ],
   ])('translates status detail %s', (raw, expected) => expect(backendDetail(raw)).toBe(expected));
 
+  it('translates a model suggested after a memory refusal', () => {
+    expect(
+      backendDetail(
+        'Edit needs 32 GB of memory on this Mac. Qwen Image Edit 2511 · Q2_K would fit at 512 px. Pick it under Change…, then retry.',
+      ),
+    ).toBe(
+      'Bearbeiten benötigt auf diesem Mac 32 GB Speicher. Qwen Image Edit 2511 · Q2_K würde mit 512 px passen. Wähle das Modell unter „Ändern…“ und versuche es erneut.',
+    );
+    expect(backendDetail('Use Fix.')).toBe('Verwende „Korrektur“.');
+  });
+
   it('uses the host phase code even if the engine supplies no English detail', () => {
     expect(
       editProgressDetail({ detail_phase: 'editing', detail_completed: 2, detail_total: 4 }),

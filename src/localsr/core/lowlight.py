@@ -75,10 +75,9 @@ _REC709 = (0.2126, 0.7152, 0.0722)
 CPU_MEMORY_SHARE = 0.5
 # Measured lighter-analysis peak on an Apple M1 Pro GPU under a Metal cap (4.5 GiB; failed at 4.4).
 LIGHT_ANALYSIS_GPU_BYTES = int(4.5 * 1024**3)
-# Measured CPU peak per analysed megapixel (2026-11-29). Kept conservative on Windows pending
-# a measured 8 GB Windows CPU run.
-CPU_PEAK_BYTES_PER_MP = 3.67e9
-CPU_LIGHT_PEAK_BYTES = int(CPU_PEAK_BYTES_PER_MP * (SMALL_ANALYSIS_PIXELS / 1_000_000))
+# Lane 135: lighter analysis peaked at 2.72 GiB RSS under an 8 GiB Linux
+# cgroup. Round to 4 GiB for other CPU runtimes and allocator overhead.
+CPU_LIGHT_PEAK_BYTES = 4 * 1024**3
 CPU_MIN_TOTAL_BYTES = int(CPU_LIGHT_PEAK_BYTES / CPU_MEMORY_SHARE)
 # Catalog vram_estimate_mb (7450 MiB): Apple Silicon working-set floor (4.5 GiB / 0.62) and
 # Intel XPU tested GPU rule.

@@ -235,11 +235,15 @@ def test_catalog_q4_can_opt_into_local_int8_checkpoint_only_when_resident(monkey
 
     q4 = tmp_path / "seedvr2_ema_3b-Q4_K_M.gguf"
     q4.write_bytes(b"q4")
+    # Real Q4 (~2.13 GiB) and INT8 (~3.33 GiB FP32-widened) checkpoint sizes so tight-VRAM
+    # residency checks run above SeedVR2's 6.5 GiB live GPU admission floor.
+    os.truncate(q4, 2_285_000_000)
     int8 = tmp_path / "seedvr2_3b_old_int8_convrot.safetensors"
     save_file({"codes": torch.zeros(4096, dtype=torch.int8)}, str(int8))
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _selected: (7, 5))
     monkeypatch.setattr(cuda_precision, "cuda_supports_native_bf16", lambda _selected, **_kw: False)
+    monkeypatch.setattr(int8_convrot, "fp32_checkpoint_bytes", lambda _path: 3_580_000_000)
     free = 15 * 2**30
     monkeypatch.setattr(engine, "read_memory", lambda _device: {"device_free_memory": free})
     monkeypatch.setattr(engine, "load_text_embeddings", lambda *args: {})
@@ -263,9 +267,12 @@ def test_catalog_q4_can_opt_into_local_int8_checkpoint_only_when_resident(monkey
     assert selected.dit_model == int8.name
     assert not selected.ctx["dit_fp16_gemm"]
     assert selected.max_temporal_window == 33
-    free = 3 * 2**30
+    free = int(6.5 * 2**30)
     selected = build()
     assert selected.dit_model == q4.name and selected.max_temporal_window == 5
+    free = 3 * 2**30
+    with pytest.raises(RuntimeError, match="6.5 GB of free GPU memory"):
+        build()
     free = 15 * 2**30
     monkeypatch.setattr(int8_convrot, "int8_mm_available", lambda _device: False)
     assert build().dit_model == q4.name

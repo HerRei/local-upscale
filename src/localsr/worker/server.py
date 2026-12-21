@@ -1862,11 +1862,13 @@ class WorkerServer:
         engines = _video_engines()
         installed = data.get("installed_files")
         installed_files = installed if isinstance(installed, list) else []
+        device_type = data.get("device_type") if isinstance(data.get("device_type"), str) else None
         previews = [
             preview_video_bundle(
                 model,
                 device_id=device_id,
                 video_engines=engines,
+                device_type=device_type,
                 total_gpu_bytes=total_gpu,
                 free_gpu_bytes=free_gpu,
                 total_ram_bytes=total_ram,

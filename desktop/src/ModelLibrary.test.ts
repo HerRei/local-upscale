@@ -885,15 +885,15 @@ describe('Generative', () => {
   /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false. */
   function card(
     snapshot: AppSnapshot,
-    options: { feature?: boolean; installed?: string[]; chosen?: string } = {},
+    options: { feature?: boolean; installed?: string[]; chosen?: string; vramGb?: number } = {},
   ) {
     snapshot.capabilities.devices = [
       {
         id: 'cuda:0',
         type: 'cuda',
         name: 'GeForce RTX',
-        total_memory: 12 * 1024 ** 3,
-        free_memory: 11 * 1024 ** 3,
+        total_memory: (options.vramGb ?? 12) * 1024 ** 3,
+        free_memory: ((options.vramGb ?? 12) - 1) * 1024 ** 3,
         supports_fp16: true,
         is_integrated: false,
         recommended_tile_sizes: [256],

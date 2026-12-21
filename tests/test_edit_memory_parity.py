@@ -164,3 +164,23 @@ def test_the_host_cases_are_what_the_engine_admits_beside_a_dedicated_gpu():
             return True
 
         assert admitted(gb) and not admitted(gb - 1), model_id
+
+
+def test_streamed_diffusion_enables_offload_without_charging_mmap_weights_as_ram():
+    from localsr.core.edit_memory import GIB, EditMemory, plan_edit, with_addon
+    from localsr.core.image_edit import edit_catalog, speed_addon
+
+    model = next(m for m in edit_catalog() if m["model_id"] == "qwen_edit_2511_q2_k")
+    addon = speed_addon(model["family"], "lightning")
+    planned = with_addon(model, addon)
+    memory = EditMemory(
+        total_ram=16 * GIB,
+        available_ram=int(11.2 * GIB),
+        gpu_total=8 * GIB,
+        gpu_free=7 * GIB,
+    )
+    plan = plan_edit(planned, memory)
+    assert plan.offload
+    assert plan.required_ram < next(
+        f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"
+    )

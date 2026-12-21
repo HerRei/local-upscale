@@ -632,7 +632,7 @@ def test_mac_admission_reports_the_fixed_budget_for_1080p_sources(
     frame = engine.prepare_frame(np.zeros((1080, 1920, 3), np.uint8), resolution)
     with pytest.raises(TemporalEngineUnavailable, match="fixed 7 GB .*memory budget") as error:
         engine.process_frames([frame] * 33, resolution=resolution)
-    assert "Choose a smaller output size or another video model" in str(error.value)
+    assert "Choose a smaller output size. Use Per frame." in str(error.value)
     assert "Close other programs" not in str(error.value)
     assert caps == []
 
@@ -1505,14 +1505,55 @@ def test_banded_decoder_keeps_full_tile_arithmetic():
     assert torch.equal(again, reference)
 
 
-def test_current_discrete_catalog_requires_16_gb_until_the_gpu_measurements():
+def test_kandinsky_vsr_catalog_requires_8_gb_cuda_and_16_gb_rocm_and_mac():
+    from localsr.core.video_memory import preview_video_bundle
+
     model = VIDEO_CATALOG_BY_ID["kandinsky_vsr_2_q8"]
     manifest = json.loads(
         (ROOT / "desktop/src-tauri/resources/model-catalog.json").read_text(encoding="utf-8")
     )
     entry = next(m for m in manifest["video_models"] if m["model_id"] == model.model_id)
-    assert model.min_vram_gb == entry["min_vram_gb"] == 16
+    assert model.min_vram_gb == entry["min_vram_gb"] == 8
+    assert model.min_rocm_vram_gb == entry["min_rocm_vram_gb"] == 16
     assert model.min_unified_memory_gb == entry["min_unified_memory_gb"] == 16
+
+    cuda_8 = preview_video_bundle(
+        model,
+        device_id="cuda:0",
+        device_type="cuda",
+        video_engines=("kandinsky_vsr",),
+        total_gpu_bytes=8 * GIB,
+        free_gpu_bytes=int(7.2 * GIB),
+        total_ram_bytes=16 * GIB,
+        free_ram_bytes=int(11.2 * GIB),
+    )
+    assert cuda_8.admitted is True
+
+    rocm_12 = preview_video_bundle(
+        model,
+        device_id="cuda:0",
+        device_type="rocm",
+        video_engines=("kandinsky_vsr",),
+        total_gpu_bytes=12 * GIB,
+        free_gpu_bytes=int(10.8 * GIB),
+        total_ram_bytes=16 * GIB,
+        free_ram_bytes=int(11.2 * GIB),
+    )
+    assert rocm_12.admitted is False
+    assert rocm_12.reason_code == "gpu_too_small"
+    assert "16 GB" in rocm_12.reason
+
+    rocm_16 = preview_video_bundle(
+        model,
+        device_id="cuda:0",
+        device_type="rocm",
+        video_engines=("kandinsky_vsr",),
+        total_gpu_bytes=16 * GIB,
+        free_gpu_bytes=int(14.4 * GIB),
+        total_ram_bytes=16 * GIB,
+        free_ram_bytes=int(11.2 * GIB),
+    )
+    assert rocm_16.admitted is True
 
 
 @pytest.mark.parametrize("scale", [2, 4])

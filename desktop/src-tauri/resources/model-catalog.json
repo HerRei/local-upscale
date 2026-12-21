@@ -23,6 +23,7 @@
       ],
       "license_name": "MIT OR Apache-2.0",
       "license_url": "https://opensource.org/license/mit",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 1,
       "min_vram_gb": 0,
       "model_id": "deepfilternet3",
@@ -63,6 +64,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 1,
       "min_vram_gb": 0,
       "model_id": "dpdfnet8_48khz_hr",
@@ -106,6 +108,7 @@
       ],
       "license_name": "MIT",
       "license_url": "https://opensource.org/license/mit",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 8,
       "min_vram_gb": 2,
       "model_id": "rife_4_26",
@@ -853,7 +856,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.15,
       "variant": "",
-      "vram_estimate_mb": 2500
+      "vram_estimate_mb": 1500
     },
     {
       "architecture": "NAFNet",
@@ -1378,7 +1381,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 5500
     },
     {
       "architecture": "MI-GAN",
@@ -1427,7 +1430,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 1500
     },
     {
       "architecture": "HVI-CIDNet",
@@ -1525,7 +1528,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 3200
+      "vram_estimate_mb": 1500
     },
     {
       "architecture": "TreeNet",
@@ -1574,7 +1577,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 1600
     },
     {
       "architecture": "TreeNet",
@@ -1623,7 +1626,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 1400
     },
     {
       "architecture": "LocalSR Diagnosis v2",
@@ -1672,7 +1675,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 0
+      "vram_estimate_mb": 768
     },
     {
       "architecture": "U-Net / DINOv2-Dust",
@@ -2592,6 +2595,7 @@
           "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell"
         }
       ],
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 16,
       "min_vram_gb": 4,
       "model_id": "kandinsky_imagesr_2_q8",
@@ -2664,6 +2668,7 @@
           "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell"
         }
       ],
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 24,
       "min_vram_gb": 16,
       "model_id": "kandinsky_imagesr_2_bf16",
@@ -2749,6 +2754,7 @@
           "url": "https://github.com/facebookresearch/dinov2/blob/main/LICENSE"
         }
       ],
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 16,
       "min_vram_gb": 4,
       "model_id": "vosr_2",
@@ -2908,6 +2914,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 16,
       "min_vram_gb": 16,
       "model_id": "seedvr2_3b",
@@ -2955,6 +2962,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 0,
       "min_vram_gb": 12,
       "model_id": "seedvr2_3b_fp8",
@@ -3004,6 +3012,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 16,
       "min_vram_gb": 8,
       "model_id": "seedvr2_3b_q4",
@@ -3051,6 +3060,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 24,
       "min_vram_gb": 8,
       "model_id": "seedvr2_7b_q4",
@@ -3098,6 +3108,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 24,
       "min_vram_gb": 8,
       "model_id": "seedvr2_7b_sharp_q4",
@@ -3152,6 +3163,7 @@
       ],
       "license_name": "Apache-2.0",
       "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 8,
       "min_vram_gb": 12,
       "model_id": "flashvsr_v11",
@@ -3206,8 +3218,9 @@
       ],
       "license_name": "MIT",
       "license_url": "https://opensource.org/license/mit",
+      "min_rocm_vram_gb": 16,
       "min_unified_memory_gb": 16,
-      "min_vram_gb": 16,
+      "min_vram_gb": 8,
       "model_id": "kandinsky_vsr_2_q8",
       "name": "Kandinsky VSR 2.0 \u2014 Labs",
       "quality_tier": 3,
@@ -3241,6 +3254,7 @@
       "files": [],
       "license_name": "PolyForm-Shield-1.0.0",
       "license_url": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 0,
       "min_vram_gb": 0,
       "model_id": "localsr_video_denoise",
@@ -3275,6 +3289,7 @@
       "files": [],
       "license_name": "PolyForm-Shield-1.0.0",
       "license_url": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 0,
       "min_vram_gb": 0,
       "model_id": "localsr_vsr_x2",
@@ -3309,6 +3324,7 @@
       "files": [],
       "license_name": "PolyForm-Shield-1.0.0",
       "license_url": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 0,
       "min_vram_gb": 0,
       "model_id": "localsr_vsr_x4",
@@ -3343,6 +3359,7 @@
       "files": [],
       "license_name": "PolyForm-Shield-1.0.0",
       "license_url": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 0,
       "min_vram_gb": 0,
       "model_id": "localsr_deint_clean",
@@ -3377,6 +3394,7 @@
       "files": [],
       "license_name": "PolyForm-Shield-1.0.0",
       "license_url": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 0,
       "min_vram_gb": 0,
       "model_id": "localsr_analog_vhs_dvd",
@@ -3411,6 +3429,7 @@
       "files": [],
       "license_name": "PolyForm-Shield-1.0.0",
       "license_url": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
+      "min_rocm_vram_gb": 0,
       "min_unified_memory_gb": 0,
       "min_vram_gb": 0,
       "model_id": "localsr_video_flicker",

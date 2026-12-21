@@ -774,7 +774,9 @@ MODEL_CATALOG = (
         time_factor=1.15,
         speed_factor=0.45,
         relative_time=3,
-        vram_estimate_mb=2500,
+        # RX 9060 XT, app worker FP32 256 px tiles: 0.5 GiB allocated.
+        # Lane 135 CPU probe: 919 MiB RSS. Keep a 1500 MiB allowance.
+        vram_estimate_mb=1500,
     ),
     CatalogModel(
         model_id="nafnet_gopro_deblur",
@@ -1098,6 +1100,8 @@ MODEL_CATALOG = (
         source_url="https://huggingface.co/ZhengPeng7/BiRefNet",
         license_name="MIT",
         author="ZhengPeng et al.",
+        # RX 9060 XT, app worker peak 3.0–4.6 GiB at 1–12 MP.
+        vram_estimate_mb=5500,
         preset_eligible=False,
     ),
     CatalogModel(
@@ -1125,6 +1129,9 @@ MODEL_CATALOG = (
         source_url="https://huggingface.co/andraniksargsyan/migan",
         license_name="MIT",
         author="Andranik Sargsyan et al. · Picsart AI Research",
+        # The 512 px ONNX CPU path peaked at 0.9 GB before arena tuning;
+        # whole 24 MP repair about 1.1 GB. Allow 1500 MiB.
+        vram_estimate_mb=1500,
         preset_eligible=False,
     ),
     CatalogModel(
@@ -1199,7 +1206,8 @@ MODEL_CATALOG = (
         # Peak driver memory on an Apple M1 Pro GPU, fp32, 512 px crops in batches of 4
         # (the engine's batch off Core ML): 3,171 MiB (3.33 GB); one crop at a time 1,123 MiB
         # (1.18 GB). Median MPS fp32 time: 0.25 s (batch 1), 0.83 s (batch 4) (2026-12-02).
-        vram_estimate_mb=3200,
+        # Tight GPUs use single-crop batches; allow 1500 MiB above the measured 1123 MiB.
+        vram_estimate_mb=1500,
         preset_eligible=False,
         commercial_use_status="allowed",
     ),
@@ -1232,6 +1240,8 @@ MODEL_CATALOG = (
         source_url=_RAWFORGE_URL,
         license_name="MIT",
         author=_RAWFORGE_AUTHOR,
+        # Lane 36: 1240 MiB peak RSS at 24.2 MP; allow 1600 MiB.
+        vram_estimate_mb=1600,
         preset_eligible=False,
     ),
     CatalogModel(
@@ -1258,6 +1268,8 @@ MODEL_CATALOG = (
         source_url=_RAWFORGE_URL,
         license_name="MIT",
         author=_RAWFORGE_AUTHOR,
+        # Lane 36: 904 MiB peak RSS on X-Trans; allow 1400 MiB.
+        vram_estimate_mb=1400,
         preset_eligible=False,
     ),
 )
@@ -1291,6 +1303,8 @@ PENDING_DIAGNOSIS_MODEL = CatalogModel(
     source_url="https://github.com/HerRei/localsr-app-models",
     license_name="PolyForm-Shield-1.0.0",
     author="Hermes Reisner",
+    # Lane 44: 522 MB peak for the CPU photo check; allow 768 MiB.
+    vram_estimate_mb=768,
     preset_eligible=False,
 )
 
@@ -1988,6 +2002,8 @@ class CatalogVideoModel:
     detail: ModelDetail = ModelDetail.TEXTURE
     # Backends this checkpoint cannot run on (e.g. ("mps",) for FP8 weights on Apple GPUs).
     unsupported_backends: tuple[str, ...] = ()
+    # Optional stricter AMD ROCm floor when real-hardware low-VRAM measurements exist only for CUDA.
+    min_rocm_vram_gb: int = 0
 
     @property
     def total_size_bytes(self) -> int:
@@ -2041,7 +2057,10 @@ _KVSR_BASE = (
     "https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/resolve/"
     "5932d05392420b67c1dac144d74212c442f0079e"
 )
-KVSR_MIN_VRAM_GB = 16
+# Lane 131 measured real CUDA streams on Tesla T4 down to 3 GiB (backing 8 GB CUDA);
+# AMD ROCm stays at 16 GB until real-weight ROCm cap runs confirm smaller tiers.
+KVSR_MIN_VRAM_GB = 8
+KVSR_MIN_ROCM_VRAM_GB = 16
 KVSR_DESCRIPTION = (
     "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2× and 2.25× "
     "on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4× on CUDA and ROCm. "
@@ -2326,6 +2345,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         source_url="https://github.com/kandinskylab/kandinsky-6-sr",
         min_unified_memory_gb=16,
         min_vram_gb=KVSR_MIN_VRAM_GB,
+        min_rocm_vram_gb=KVSR_MIN_ROCM_VRAM_GB,
         # One window of the largest plan (plans.py): 33 frames, 8 shared with the next.
         temporal_window=33,
         temporal_overlap=8,
