@@ -103,7 +103,7 @@ export function recommendedEngineOffer(
 ): EngineOffer | null {
   if (!engines || !engines.supported || engines.managed_by_store) return null;
   if (settings.privacy_choice_made === false) return null;
-  // Windows on ARM ships a single Snapdragon (QNN) engine holding CPU, Adreno GPU and NPU.
+  // Windows on ARM ships a single Snapdragon (QNN) engine holding CPU and Qualcomm Hexagon NPU.
   if (
     engines.bundled_backend === 'qnn' ||
     engines.active_backend === 'qnn' ||
