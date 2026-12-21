@@ -185,6 +185,8 @@ class _MLXKVAEBase:
         if t_out > 1 and t_out * h_out * w_out * c_out >= 4_000_000:
             z_t = int(y_lat.shape[1])
             parts = []
+            reuse_film = os.environ.get("LOCALSR_KVSR_MLX_REUSE_FILM") == "1"
+            previous_z_idx = -1
             for frame in range(t_out):
                 if first_seg:
                     z_idx = (
@@ -194,8 +196,10 @@ class _MLXKVAEBase:
                     )
                 else:
                     z_idx = (frame * z_t) // t_out
-                y_f = _nearest_3d_ndhwc(y_lat[:, z_idx : z_idx + 1], 1, h_out, w_out)
-                b_f = _nearest_3d_ndhwc(b_lat[:, z_idx : z_idx + 1], 1, h_out, w_out)
+                if not reuse_film or z_idx != previous_z_idx:
+                    y_f = _nearest_3d_ndhwc(y_lat[:, z_idx : z_idx + 1], 1, h_out, w_out)
+                    b_f = _nearest_3d_ndhwc(b_lat[:, z_idx : z_idx + 1], 1, h_out, w_out)
+                    previous_z_idx = z_idx
                 normed_f = _rms_norm_ndhwc(x[:, frame : frame + 1], gamma)
                 out_f = normed_f * y_f + b_f
                 mx.eval(out_f)

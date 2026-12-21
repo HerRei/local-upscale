@@ -684,3 +684,39 @@ def test_rife_coreml_dynamic_timestep_matches_pytorch(tmp_path, monkeypatch):
     for cm_f, cpu_f in zip(outs_cm, outs_cpu, strict=True):
         assert int(np.abs(cm_f.astype(int) - cpu_f.astype(int)).max()) <= 1
     assert not np.array_equal(outs_cm[0], outs_cm[1])
+
+
+@_MLX_GPU
+@pytest.mark.parametrize(("first_segment", "frames"), [(True, 5), (False, 4)])
+def test_kvsr_mlx_spatial_norm_reuses_repeated_film_maps(monkeypatch, first_segment, frames):
+    import mlx.core as mx
+
+    from localsr.video_models.kandinsky_vsr import mlx_kvae
+
+    with mx.stream(mx.cpu):
+        x = mx.random.normal((1, frames, 128, 128, 64), dtype=mx.bfloat16)
+        zq = mx.random.normal((1, 2, 8, 8, 4), dtype=mx.bfloat16)
+        weights = {
+            "norm.conv_y.weight": mx.random.normal((64, 1, 1, 1, 4), dtype=mx.bfloat16),
+            "norm.conv_b.weight": mx.random.normal((64, 1, 1, 1, 4), dtype=mx.bfloat16),
+            "norm.norm_layer.gamma": mx.ones((64,), dtype=mx.bfloat16),
+        }
+        model = mlx_kvae._MLXKVAEBase(weights, mx.bfloat16)
+        monkeypatch.setenv("LOCALSR_KVSR_MLX_REUSE_FILM", "0")
+        expected = model._spatial_norm(x, zq, "norm", {"is_first_segment": first_segment})
+        mx.eval(expected)
+        calls = []
+        nearest = mlx_kvae._nearest_3d_ndhwc
+
+        def record(*args, **kwargs):
+            calls.append(args[0].shape)
+            return nearest(*args, **kwargs)
+
+        monkeypatch.setattr(mlx_kvae, "_nearest_3d_ndhwc", record)
+        monkeypatch.setenv("LOCALSR_KVSR_MLX_REUSE_FILM", "1")
+        actual = model._spatial_norm(x, zq, "norm", {"is_first_segment": first_segment})
+        mx.eval(actual)
+        assert bool(mx.array_equal(expected, actual).item())
+        # One y and one b map per latent is enough for both the first (1+4)
+        # segment and the following segments.
+        assert len(calls) == 4
