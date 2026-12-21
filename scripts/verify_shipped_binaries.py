@@ -956,6 +956,15 @@ def validate_manifest(manifest: dict) -> list[str]:
             not isinstance(pattern, str) or not pattern for pattern in exclusions
         ):
             errors.append(f"entry[{index}] ({entry_id}) exclude_globs must contain glob strings")
+        reviewed_new = entry.get("reviewed_new_files", [])
+        if not isinstance(reviewed_new, list) or any(
+            not isinstance(rel, str) or not rel.strip() or any(ch in rel for ch in "*?{}[]")
+            for rel in reviewed_new
+        ):
+            errors.append(
+                f"entry[{index}] ({entry_id}) reviewed_new_files must contain exact paths "
+                "without wildcards"
+            )
         owner = entry.get("require_dpkg_owner", False)
         if not isinstance(owner, (bool, str)) or owner == "":
             errors.append(f"entry[{index}] ({entry_id}) invalid require_dpkg_owner")
@@ -1214,7 +1223,11 @@ def verify_trees(
             lookup = canonical.lower() if case_insensitive else canonical
             if lookup not in prev_normalized:
                 new_native_files.append(canonical)
-                if entry.get("review_on_new"):
+                reviewed_new_set = {
+                    normalize_relpath(p).lower() if case_insensitive else normalize_relpath(p)
+                    for p in entry.get("reviewed_new_files", [])
+                }
+                if entry.get("review_on_new") and lookup not in reviewed_new_set:
                     review_record = {
                         "file": canonical,
                         "entry": entry_id,
