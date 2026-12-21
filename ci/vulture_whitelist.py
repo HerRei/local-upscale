@@ -343,3 +343,6 @@ device_slot
 estimate_all
 pinned_precision_state
 spec_digest
+
+# Called by packaging/tauri_worker.spec (not parsed by vulture) and tested in test_media_licensing_tools.py.
+flatten_dist_info_license_entries
