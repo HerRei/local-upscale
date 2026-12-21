@@ -204,10 +204,13 @@ def preview_video_bundle(
                     "host_shortage",
                     f"{model.name} needs about {req_host / GIB:.1f} GB of free memory on this Mac. Use Per frame.",
                 )
-        elif model.engine_kind == "flashvsr" and 0 < free_ram_bytes < 5 * GIB:
-            return blocked(
-                "host_shortage", "FlashVSR needs 5 GB of free memory on this Mac. Use Per frame."
-            )
+        elif model.engine_kind == "flashvsr":
+            req_host = 5 * GIB
+            if 0 < free_ram_bytes < req_host:
+                return blocked(
+                    "host_shortage",
+                    "FlashVSR needs 5 GB of free memory on this Mac. Use Per frame.",
+                )
     elif is_cuda:
         installed_gpu_gb = round(total_gpu_bytes / GIB) if total_gpu_bytes > 0 else 0
         if model.min_vram_gb > 0 and installed_gpu_gb > 0 and installed_gpu_gb < model.min_vram_gb:
@@ -220,11 +223,11 @@ def preview_video_bundle(
             # A 1080p low-memory run peaked at 5.56/5.76 GiB allocated;
             # leave room for the allocator and use the higher catalog floors
             # for unquantized models.
-            live_floor = int(max(6.5, model.min_vram_gb * 0.75) * GIB)
-            if free_gpu_bytes > 0 and free_gpu_bytes < live_floor:
+            req_gpu = int(max(6.5, model.min_vram_gb * 0.75) * GIB)
+            if free_gpu_bytes > 0 and free_gpu_bytes < req_gpu:
                 return blocked(
                     "gpu_shortage",
-                    f"{model.name} needs {live_floor / GIB:.1f} GB of free GPU memory. "
+                    f"{model.name} needs {req_gpu / GIB:.1f} GB of free GPU memory. "
                     "Close GPU apps or use Per frame.",
                 )
         if req_host > 0 and free_ram_bytes > 0 and free_ram_bytes < req_host:
@@ -235,11 +238,13 @@ def preview_video_bundle(
                 f"{model.name} needs {needed_gb:.1f} GB of free RAM. {free_gb:.1f} GB is free now. Use Per frame.",
             )
 
-    if model.engine_kind == "flashvsr" and is_cuda and 0 < free_gpu_bytes < 9 * GIB:
-        return blocked(
-            "gpu_shortage",
-            "FlashVSR needs about 9 GB of free GPU memory for 1080p. Choose a smaller output or Per frame.",
-        )
+    if model.engine_kind == "flashvsr" and is_cuda:
+        req_gpu = 9 * GIB
+        if 0 < free_gpu_bytes < req_gpu:
+            return blocked(
+                "gpu_shortage",
+                "FlashVSR needs about 9 GB of free GPU memory for 1080p. Choose a smaller output or Per frame.",
+            )
     if model.engine_kind == "kandinsky_vsr":
         from localsr.video_models.kandinsky_vsr.plans import choose_plan, plan_host_need_bytes
 

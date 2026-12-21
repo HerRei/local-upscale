@@ -39,6 +39,7 @@ def test_video_plan_preview_matches_spec_defaults_table_and_never_defaults_7b():
     p8 = _previews_for("cuda:0", gpu_gb=8, free_gpu_gb=7.2, ram_gb=16, free_ram_gb=11.2)
     by_id8 = {p.model_id: p for p in p8}
     assert by_id8["seedvr2_3b_q4"].admitted is True
+    assert by_id8["seedvr2_3b_q4"].required_gpu_bytes <= by_id8["seedvr2_3b_q4"].available_gpu_bytes
     assert by_id8["seedvr2_3b_q4"].preset_eligible is True
     assert by_id8["seedvr2_7b_q4"].admitted is False
     assert by_id8["seedvr2_7b_q4"].reason_code == "host_shortage"

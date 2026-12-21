@@ -1756,6 +1756,20 @@ def collect_findings(rows: list[AuditRow]) -> list[Finding]:
             )
 
     for r in rows:
+        if r.category == "video" and r.admitted:
+            gpu_over = not r.unified and (r.plan_need_gb or 0) > r.free_vram_gb + 0.01
+            host_over = (r.host_ram_need_gb or 0) > r.free_ram_gb + 0.01
+            if gpu_over or host_over:
+                findings.append(
+                    Finding(
+                        kind="over_budget_admission",
+                        severity="high",
+                        model_id=r.model_id,
+                        machine_id=r.machine_id,
+                        location=f"video/{r.model_id}",
+                        detail="Admitted video plan reports more required memory than is available.",
+                    )
+                )
         if r.offered and not r.admitted:
             findings.append(
                 Finding(
