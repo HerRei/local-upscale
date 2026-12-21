@@ -37,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -49,6 +50,7 @@ from release_targets import (
     expected_update_identity,
     protocol_version,
     target,
+    target_tier,
     update_files,
     version,
 )
@@ -752,6 +754,24 @@ def fetch_release_seed(
     return engine_dir, files_path, app_bundle
 
 
+def fetch_release_seed_if_present(
+    tag: str,
+    target_id: str,
+    dest: Path,
+    *,
+    include_app: bool = False,
+) -> tuple[Path, Path, Path | None] | None:
+    """Like `fetch_release_seed`, returning None on HTTP 404 for optional B-tier targets."""
+    entry = target(target_id)
+    try:
+        return fetch_release_seed(tag, target_id, dest, include_app=include_app)
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and target_tier(entry) == "B":
+            shutil.rmtree(dest, ignore_errors=True)
+            return None
+        raise
+
+
 def check_delta_from(
     tag: str,
     target_id: str,
@@ -1090,9 +1110,16 @@ def main() -> int:
                 if seed_engine is None:
                     fetched_dir = work / f"fetched-seed-{tag}"
                     include_app = bool(args.app_archive and entry["platform"] == "macos")
-                    seed_engine, seed_files, fetched_app = fetch_release_seed(
+                    fetched = fetch_release_seed_if_present(
                         tag, args.target, fetched_dir, include_app=include_app
                     )
+                    if fetched is None:
+                        print(
+                            f"skip delta  {tag} -> {release_version} ({args.target}): "
+                            f"B-tier target was not published in {tag}"
+                        )
+                        continue
+                    seed_engine, seed_files, fetched_app = fetched
                     if seed_app is None:
                         seed_app = fetched_app
                 try:

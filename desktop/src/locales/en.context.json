@@ -292,6 +292,7 @@
   "backend.detail.updateCancelled": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.updateCurrent": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.updateDeb": "Localized text for a host or engine message displayed in the desktop interface.",
+  "backend.detail.updateEditionNotReady": "Status message in the Software update dialog when a newer LocalSR release is out, but the build for the installed edition is not ready yet.",
   "backend.detail.updateInstalling": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.updatePreview": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.updatePreviewShort": "Localized text for a host or engine message displayed in the desktop interface.",

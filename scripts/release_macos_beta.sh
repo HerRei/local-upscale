@@ -353,5 +353,25 @@ print("feed entry written")
 PY
 # The app trusts the entry's version, channel and identity only as this signed statement says.
 python scripts/beta_update_signing.py statement "$OUT/beta.json"
+
+step "optional macOS B-tier (Labs) targets"
+# B-tier targets never block an A-tier release or hotfix. Set LOCALSR_SKIP_LABS=1 for
+# hotfixes; when enabled, a failure logs a warning and leaves the A-tier release intact.
+if [[ "${LOCALSR_SKIP_LABS:-0}" == "1" ]]; then
+  echo "skipping macOS B-tier (Labs) targets (LOCALSR_SKIP_LABS=1)"
+else
+  MACOS_BTIER_TARGETS=$(python3 scripts/release_targets.py --platform macos --tier B | python3 -c 'import json, sys; print(" ".join(t["id"] for t in json.load(sys.stdin).get("include", [])))')
+  LABS_SCRIPT="${LOCALSR_MACOS_LABS_SCRIPT:-scripts/release_macos_labs.sh}"
+  for btier_id in $MACOS_BTIER_TARGETS; do
+    if [[ -x "$LABS_SCRIPT" ]]; then
+      if ! "$LABS_SCRIPT" "$btier_id" "$OUT"; then
+        echo "warning: macOS B-tier (Labs) target $btier_id failed; continuing with A-tier release" >&2
+      fi
+    else
+      echo "note: macOS B-tier (Labs) target $btier_id configured, but $LABS_SCRIPT is not executable; skipping" >&2
+    fi
+  done
+fi
+
 step "done"
 cat "$OUT/SHA256SUMS"

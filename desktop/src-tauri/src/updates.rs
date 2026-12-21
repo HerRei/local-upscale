@@ -33,6 +33,8 @@ use tauri_plugin_updater::UpdaterExt;
 pub(crate) const DEBIAN_PACKAGE_KIND: &str = "deb";
 const PACKAGE_MANAGER_UPDATES: &str =
     "This copy of LocalSR was installed as a .deb package. Download the new .deb from the download page and install it with apt.";
+pub(crate) const EDITION_NOT_READY_MESSAGE: &str =
+    "A newer LocalSR is out, but the build for this edition isn't ready yet.";
 
 pub(crate) const DEFAULT_PRIMARY_FEED: &str = "https://localsr.com/updates";
 /// Secondary signed feed host used when `localsr.com` cannot be reached (C23).
@@ -1162,6 +1164,69 @@ fn windows_updater_installer_args(install_dir: &str, update_token: &str) -> Vec<
         .collect()
 }
 
+fn show_edition_not_ready(status: &mut UpdateStatus) {
+    status.stage = "unavailable".into();
+    status.version.clear();
+    status.notes.clear();
+    status.discover_url.clear();
+    status.size = 0;
+    status.downloaded = 0;
+    status.message = EDITION_NOT_READY_MESSAGE.into();
+}
+
+enum FeedCheckOutcome {
+    Checked(Option<tauri_plugin_updater::Update>),
+    EditionNotReady,
+}
+
+async fn check_feed_endpoints<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    config: &UpdateConfig,
+    endpoints: &[reqwest::Url],
+    #[cfg(target_os = "windows")] windows_install_dir: Option<&Path>,
+    #[cfg(target_os = "windows")] windows_update_token: &str,
+) -> AppResult<FeedCheckOutcome> {
+    let mut target_not_found = false;
+    for endpoint in endpoints {
+        let builder = app
+            .updater_builder()
+            .pubkey(&config.public_key)
+            .target(config.target());
+        #[cfg(target_os = "windows")]
+        let builder = {
+            let builder = builder.restart_after_install(false);
+            if let Some(dir) = windows_install_dir {
+                builder.installer_args(windows_updater_installer_args_os(dir, windows_update_token))
+            } else {
+                builder
+            }
+        };
+        let checked = builder
+            .endpoints(vec![endpoint.clone()])
+            .map_err(|e| invalid(e.to_string()))?
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| invalid(e.to_string()))?
+            .check()
+            .await;
+        match checked {
+            Ok(update) => return Ok(FeedCheckOutcome::Checked(update)),
+            Err(
+                tauri_plugin_updater::Error::TargetNotFound(_)
+                | tauri_plugin_updater::Error::TargetsNotFound(_),
+            ) => {
+                target_not_found = true;
+            }
+            Err(_) => {}
+        }
+    }
+    if target_not_found {
+        Ok(FeedCheckOutcome::EditionNotReady)
+    } else {
+        Err(unreachable_feed_error(feed_host_labels(endpoints)))
+    }
+}
+
 #[tauri::command]
 pub async fn check_update(
     state: State<'_, Arc<AppState>>,
@@ -1204,44 +1269,21 @@ pub async fn check_update(
     let (windows_install_dir, windows_update_token) =
         (windows_install_dir(), uuid::Uuid::new_v4().to_string());
     publish(&state, &app, &mut status);
-    let result = async {
-        for endpoint in &endpoints {
-            let builder = app
-                .updater_builder()
-                .pubkey(&config.public_key)
-                .target(config.target());
-            #[cfg(target_os = "windows")]
-            let builder = {
-                let builder = builder.restart_after_install(false);
-                if let Some(dir) = windows_install_dir.as_deref() {
-                    builder.installer_args(windows_updater_installer_args_os(
-                        dir,
-                        &windows_update_token,
-                    ))
-                } else {
-                    builder
-                }
-            };
-            let checked = builder
-                .endpoints(vec![endpoint.clone()])
-                .map_err(|e| invalid(e.to_string()))?
-                .timeout(Duration::from_secs(30))
-                .build()
-                .map_err(|e| invalid(e.to_string()))?
-                .check()
-                .await;
-            if let Ok(update) = checked {
-                return Ok(update);
-            }
-        }
-        Err(unreachable_feed_error(feed_host_labels(&endpoints)))
-    }
+    let result = check_feed_endpoints(
+        &app,
+        &config,
+        &endpoints,
+        #[cfg(target_os = "windows")]
+        windows_install_dir.as_deref(),
+        #[cfg(target_os = "windows")]
+        &windows_update_token,
+    )
     .await;
     if result.is_ok() && !config.allow_loopback_http() {
         send_usage_ping(&state, &app, &installed, &channel);
     }
-    let update = match result {
-        Ok(update) => update,
+    let outcome = match result {
+        Ok(outcome) => outcome,
         Err(error) => {
             status.stage = "error".into();
             status.message = error.to_string();
@@ -1254,24 +1296,59 @@ pub async fn check_update(
     // The engine catalog this check read from the feed, if it could.
     let mut catalog_read = None;
     let validated = (|| -> AppResult<()> {
-        if let Some(update) = update {
-            let contract: ReleaseContract = serde_json::from_value(
-                update.raw_json["platforms"][config.target()]["localsr"].clone(),
-            )?;
-            validate_contract(&config, &channel, &update.version, &contract)?;
-            let installed_version = app.package_info().version.to_string();
-            verify_statement(
-                &config,
-                &config.target(),
-                &channel,
-                &update.version,
-                &installed_version,
-                &contract,
-            )?;
-            if installed.installed_by_package_manager() || portable {
-                // apt installs it, or the user replaces the portable app: report the signed
-                // release, keep the engine catalog current, and keep nothing to download
-                // or install.
+        match outcome {
+            FeedCheckOutcome::EditionNotReady => {
+                show_edition_not_ready(&mut status);
+                return update_storage::write_atomic(
+                    &state.paths.next_root.join("update-channel.json"),
+                    channel.as_bytes(),
+                );
+            }
+            FeedCheckOutcome::Checked(Some(update)) => {
+                let contract: ReleaseContract = serde_json::from_value(
+                    update.raw_json["platforms"][config.target()]["localsr"].clone(),
+                )?;
+                validate_contract(&config, &channel, &update.version, &contract)?;
+                let installed_version = app.package_info().version.to_string();
+                verify_statement(
+                    &config,
+                    &config.target(),
+                    &channel,
+                    &update.version,
+                    &installed_version,
+                    &contract,
+                )?;
+                if installed.installed_by_package_manager() || portable {
+                    // apt installs it, or the user replaces the portable app: report the signed
+                    // release, keep the engine catalog current, and keep nothing to download
+                    // or install.
+                    catalog_read = crate::engine_manager::update_catalog_from_feed(
+                        &state,
+                        &update.raw_json,
+                        &config,
+                        &channel,
+                        &installed_version,
+                    );
+                    status.version = update.version.clone();
+                    status.notes = update.body.clone().unwrap_or_default();
+                    status.discover_url = discover_url_for(&update.raw_json, &update.version);
+                    status.managed_by_package_manager = installed.installed_by_package_manager();
+                    status.portable = portable;
+                    show_report_only_update(&mut status, installed.installed_by_package_manager());
+                    return update_storage::write_atomic(
+                        &state.paths.next_root.join("update-channel.json"),
+                        channel.as_bytes(),
+                    );
+                }
+                let resolved_engine = resolve_update_engine_outcome(
+                    &update.raw_json,
+                    &config,
+                    &contract,
+                    &channel,
+                    &update.version,
+                    &installed_version,
+                    &state.paths,
+                )?;
                 catalog_read = crate::engine_manager::update_catalog_from_feed(
                     &state,
                     &update.raw_json,
@@ -1279,83 +1356,66 @@ pub async fn check_update(
                     &channel,
                     &installed_version,
                 );
+                let Some(resolved_engine) = resolved_engine else {
+                    show_edition_not_ready(&mut status);
+                    return update_storage::write_atomic(
+                        &state.paths.next_root.join("update-channel.json"),
+                        channel.as_bytes(),
+                    );
+                };
                 status.version = update.version.clone();
                 status.notes = update.body.clone().unwrap_or_default();
                 status.discover_url = discover_url_for(&update.raw_json, &update.version);
-                status.managed_by_package_manager = installed.installed_by_package_manager();
-                status.portable = portable;
-                show_report_only_update(&mut status, installed.installed_by_package_manager());
-                return update_storage::write_atomic(
+                status.size = contract.size
+                    + resolved_engine
+                        .engine
+                        .as_ref()
+                        .filter(|e| {
+                            engine_needs_package_for(
+                                &state.paths.next_root,
+                                &config,
+                                &e.id,
+                                &resolved_engine.backend,
+                            )
+                        })
+                        .map_or(0, |e| {
+                            let source =
+                                engine_source(&state, &config, &resolved_engine.backend, e);
+                            engine_downloads(e, source)
+                                .iter()
+                                .map(|file| file.size)
+                                .sum::<u64>()
+                        });
+                status.stage = "available".into();
+                status.message = "A compatible signed update is available.".into();
+                // The install checks the entry against this file: write it first, so a
+                // failed write never leaves an update that no longer matches its channel.
+                update_storage::write_atomic(
                     &state.paths.next_root.join("update-channel.json"),
                     channel.as_bytes(),
-                );
+                )?;
+                *lock(&state.updates.checked)? = Some(CheckedUpdate {
+                    update,
+                    contract,
+                    config,
+                    engine_backend: resolved_engine.backend,
+                    engine_id: resolved_engine.engine_id,
+                    engine_package: resolved_engine.engine,
+                    engine_unpacked_size: resolved_engine.unpacked_size,
+                    #[cfg(target_os = "windows")]
+                    windows_install_dir,
+                    #[cfg(target_os = "windows")]
+                    windows_update_token,
+                });
             }
-            let resolved_engine = resolve_update_engine_for_backend(
-                &update.raw_json,
-                &config,
-                &contract,
-                &channel,
-                &update.version,
-                &installed_version,
-                &state.paths,
-            )?;
-            catalog_read = crate::engine_manager::update_catalog_from_feed(
-                &state,
-                &update.raw_json,
-                &config,
-                &channel,
-                &installed_version,
-            );
-            status.version = update.version.clone();
-            status.notes = update.body.clone().unwrap_or_default();
-            status.discover_url = discover_url_for(&update.raw_json, &update.version);
-            status.size = contract.size
-                + resolved_engine
-                    .engine
-                    .as_ref()
-                    .filter(|e| {
-                        engine_needs_package_for(
-                            &state.paths.next_root,
-                            &config,
-                            &e.id,
-                            &resolved_engine.backend,
-                        )
-                    })
-                    .map_or(0, |e| {
-                        let source = engine_source(&state, &config, &resolved_engine.backend, e);
-                        engine_downloads(e, source)
-                            .iter()
-                            .map(|file| file.size)
-                            .sum::<u64>()
-                    });
-            status.stage = "available".into();
-            status.message = "A compatible signed update is available.".into();
-            // The install checks the entry against this file: write it first, so a
-            // failed write never leaves an update that no longer matches its channel.
-            update_storage::write_atomic(
-                &state.paths.next_root.join("update-channel.json"),
-                channel.as_bytes(),
-            )?;
-            *lock(&state.updates.checked)? = Some(CheckedUpdate {
-                update,
-                contract,
-                config,
-                engine_backend: resolved_engine.backend,
-                engine_id: resolved_engine.engine_id,
-                engine_package: resolved_engine.engine,
-                engine_unpacked_size: resolved_engine.unpacked_size,
-                #[cfg(target_os = "windows")]
-                windows_install_dir,
-                #[cfg(target_os = "windows")]
-                windows_update_token,
-            });
-        } else {
-            status.stage = "current".into();
-            status.message = "No newer compatible release is available in this channel.".into();
-            update_storage::write_atomic(
-                &state.paths.next_root.join("update-channel.json"),
-                channel.as_bytes(),
-            )?;
+            FeedCheckOutcome::Checked(None) => {
+                status.stage = "current".into();
+                status.message = "No newer compatible release is available in this channel.".into();
+                update_storage::write_atomic(
+                    &state.paths.next_root.join("update-channel.json"),
+                    channel.as_bytes(),
+                )?;
+            }
         }
         Ok(())
     })();
@@ -1365,7 +1425,7 @@ pub async fn check_update(
         publish(&state, &app, &mut status);
         return Err(error);
     }
-    if status.stage == "current" {
+    if matches!(status.stage.as_str(), "current" | "unavailable") && catalog_read.is_none() {
         if let Ok(feed_json) =
             crate::engine_manager::fetch_feed_json(&catalog_config, &channel).await
         {
@@ -3793,7 +3853,7 @@ pub(crate) struct ResolvedUpdateEngine {
     pub unpacked_size: u64,
 }
 
-pub(crate) fn resolve_update_engine_for_backend(
+pub(crate) fn resolve_update_engine_outcome(
     raw_json: &serde_json::Value,
     config: &UpdateConfig,
     base_contract: &ReleaseContract,
@@ -3801,8 +3861,8 @@ pub(crate) fn resolve_update_engine_for_backend(
     version: &str,
     installed_version: &str,
     paths: &crate::paths::AppPaths,
-) -> AppResult<ResolvedUpdateEngine> {
-    resolve_update_engine_for_backend_on(
+) -> AppResult<Option<ResolvedUpdateEngine>> {
+    resolve_update_engine_outcome_on(
         raw_json,
         config,
         base_contract,
@@ -3815,6 +3875,7 @@ pub(crate) fn resolve_update_engine_for_backend(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_update_engine_for_backend_on(
     raw_json: &serde_json::Value,
@@ -3827,21 +3888,50 @@ pub(crate) fn resolve_update_engine_for_backend_on(
     os: &str,
     arch: &str,
 ) -> AppResult<ResolvedUpdateEngine> {
+    resolve_update_engine_outcome_on(
+        raw_json,
+        config,
+        base_contract,
+        channel,
+        version,
+        installed_version,
+        paths,
+        os,
+        arch,
+    )?
+    .ok_or_else(|| {
+        let chosen = chosen_backend_for(paths, config, os, arch);
+        invalid(format!(
+            "This release does not include the {chosen} engine for this platform"
+        ))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_update_engine_outcome_on(
+    raw_json: &serde_json::Value,
+    config: &UpdateConfig,
+    base_contract: &ReleaseContract,
+    channel: &str,
+    version: &str,
+    installed_version: &str,
+    paths: &crate::paths::AppPaths,
+    os: &str,
+    arch: &str,
+) -> AppResult<Option<ResolvedUpdateEngine>> {
     let chosen = chosen_backend_for(paths, config, os, arch);
     if chosen.is_empty() || chosen == config.backend {
-        return Ok(ResolvedUpdateEngine {
+        return Ok(Some(ResolvedUpdateEngine {
             backend: config.backend.clone(),
             engine_id: base_contract.engine_id.clone(),
             engine: base_contract.engine.clone(),
             unpacked_size: base_contract.unpacked_size,
-        });
+        }));
     }
     let target = platform_key(os, arch, &chosen, &config.kind);
     let chosen_value = &raw_json["platforms"][&target]["localsr"];
     if chosen_value.is_null() {
-        return Err(invalid(format!(
-            "This release does not include the {chosen} engine for this platform"
-        )));
+        return Ok(None);
     }
     let chosen_contract: ReleaseContract = serde_json::from_value(chosen_value.clone())?;
     validate_contract_for_backend(config, &chosen, channel, version, &chosen_contract, false)?;
@@ -3868,14 +3958,14 @@ pub(crate) fn resolve_update_engine_for_backend_on(
             "The {chosen} release entry supplies no compatible engine package"
         )));
     }
-    Ok(ResolvedUpdateEngine {
+    Ok(Some(ResolvedUpdateEngine {
         backend: chosen,
         engine_id: chosen_contract.engine_id,
         engine: chosen_contract.engine,
         unpacked_size: base_contract
             .unpacked_size
             .max(chosen_contract.unpacked_size),
-    })
+    }))
 }
 
 /// Whether the update must bring the engine package. A different engine id always does.
