@@ -508,8 +508,11 @@ LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
   `44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9`.
   The pinned SHA256SUMS records the digest. The VAE is the same Apache-2.0 FLUX.1-schnell
   VAE listed above.
-- Code adapted from kandinsky-image-sr 1.2.0 (MIT), the wheel in the
-  [Flash release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash/tree/18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6).
+- Code adapted from kandinsky-image-sr 1.2.0 (MIT, copyright 2026 kandinskylab and gen-ai-team),
+  `python/kandinsky_image_sr-1.2.0-py3-none-any.whl` in the
+  [Flash release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash/tree/18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6),
+  29,172 bytes, SHA-256 `f72576fed4d05af863aa91ae14290848c02b753da9ec3f200910512863455cea`.
+  File size is from the Hugging Face API and the SHA-256 is computed from the pinned wheel.
   The MLX cache is derived locally from the verified GGUF.
 - The optional TAEF1 preview decoder (MIT, Ollin Boer Bohan) works with both ImageSR models.
   [Pinned release](https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb),
