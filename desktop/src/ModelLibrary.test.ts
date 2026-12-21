@@ -2440,6 +2440,10 @@ describe('Coming soon', () => {
       /^Edit with a prompt/,
     ]) {
       await openGroup(user, groupPattern);
+      const toggle = within(list).getByRole('button', { name: /^Coming soon/ });
+      if (toggle.getAttribute('aria-expanded') === 'false') {
+        await user.click(toggle);
+      }
       const items = [...list.querySelectorAll('.list-head, .row, .list-more')];
       const soonHeadIdx = items.findIndex(
         (node) => node.classList.contains('list-head') && node.textContent?.includes('Coming soon'),
@@ -2461,7 +2465,8 @@ describe('Coming soon', () => {
         expect(row.querySelector('.row-fit')).toBeNull();
         expect(row.querySelector('.right b')).toBeNull();
         expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
-        expect(row.querySelector('.pill.soon')?.textContent?.trim()).toBe('Soon');
+        expect(row.querySelector('.pill.soon')).toBeNull();
+        expect(row.querySelector('.pills .pill')?.textContent?.trim()).toBeTruthy();
         const name = row.querySelector('.name')?.textContent?.trim() ?? '';
         expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
       }
@@ -2539,6 +2544,12 @@ describe('Coming soon', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    const fixSoonToggle = within(screen.getByLabelText('Models')).getByRole('button', {
+      name: /^Coming soon/,
+    });
+    if (fixSoonToggle.getAttribute('aria-expanded') === 'false') {
+      await user.click(fixSoonToggle);
+    }
     const row = screen.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     await user.click(row);
 
@@ -2628,6 +2639,12 @@ describe('Coming soon', () => {
       );
     const beforeCount = fixCount();
     await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    const toggle = within(screen.getByLabelText('Models')).getByRole('button', {
+      name: /^Coming soon/,
+    });
+    if (toggle.getAttribute('aria-expanded') === 'false') {
+      await user.click(toggle);
+    }
     const soonRow = screen.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     expect(soonRow.classList.contains('soon')).toBe(true);
 
@@ -2665,6 +2682,59 @@ describe('Coming soon', () => {
         name: 'Download 240 MB',
       }),
     ).toBeTruthy();
+  });
+
+  it('collapses coming-soon groups with more than 3 models by default, shows count, and expands on click', async () => {
+    const user = userEvent.setup();
+    renderLibrary();
+
+    // Fix has > 3 coming-soon models -> collapsed by default with a count
+    await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    const list = screen.getByLabelText('Models');
+    const fixToggle = within(list).getByRole('button', { name: /^Coming soon/ });
+    expect(fixToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
+    const soonHead = fixToggle.closest('.list-head');
+    expect(soonHead?.textContent).toMatch(/\b\d+\b/);
+
+    // Expanding shows the coming-soon rows in one group at the end of the list
+    await user.click(fixToggle);
+    expect(fixToggle.getAttribute('aria-expanded')).toBe('true');
+    const expandedRows = list.querySelectorAll('.row.soon');
+    expect(expandedRows.length).toBeGreaterThan(3);
+
+    // Every available row comes strictly before the single Coming soon header
+    const items = [...list.querySelectorAll('.list-head, .row')];
+    const soonHeads = items.filter(
+      (node) => node.classList.contains('list-head') && node.textContent?.includes('Coming soon'),
+    );
+    expect(soonHeads).toHaveLength(1);
+    const soonHeadIdx = items.indexOf(soonHeads[0]);
+    for (const row of list.querySelectorAll('.row:not(.soon)')) {
+      expect(items.indexOf(row)).toBeLessThan(soonHeadIdx);
+    }
+    for (const row of expandedRows) {
+      expect(items.indexOf(row)).toBeGreaterThan(soonHeadIdx);
+    }
+
+    // Upscale photos has <= 3 coming-soon models -> expanded by default with a count
+    await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
+    const photoToggle = within(list).getByRole('button', { name: /^Coming soon/ });
+    expect(photoToggle.getAttribute('aria-expanded')).toBe('true');
+    const photoSoonRows = list.querySelectorAll('.row.soon');
+    expect(photoSoonRows.length).toBeGreaterThan(0);
+    expect(photoSoonRows.length).toBeLessThanOrEqual(3);
+
+    // Clicking the expanded header collapses it
+    await user.click(photoToggle);
+    expect(photoToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
+
+    // Video (Labs) has 6 coming-soon models (> 3) -> collapsed by default
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    const videoToggle = within(list).getByRole('button', { name: /^Coming soon/ });
+    expect(videoToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
   });
 });
 

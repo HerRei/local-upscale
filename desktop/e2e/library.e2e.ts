@@ -868,10 +868,16 @@ test.describe('Coming soon models', () => {
     await page.keyboard.press('Escape');
     await expect(tip).toHaveCount(0);
 
+    const fixToggle = soonHead.getByRole('button', { name: /^Coming soon/ });
+    await expect(fixToggle).toHaveAttribute('aria-expanded', 'false');
+    await fixToggle.click();
+    await expect(fixToggle).toHaveAttribute('aria-expanded', 'true');
+
     const row = list.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     await row.scrollIntoViewIfNeeded();
     await expect(row).toContainText('Coming soon');
-    await expect(row).toContainText('Soon');
+    await expect(row.locator('.pill.soon')).toHaveCount(0);
+    await expect(row.locator('.pills .pill')).toHaveText('PolyForm-Shield-1.0.0');
     await expect(row.locator('.time')).toHaveCount(0);
 
     // Click and keyboard selection both open the stand-in details pane with no download/use button.
@@ -910,7 +916,12 @@ test.describe('Coming soon models', () => {
       /^Edit with a prompt/,
     ]) {
       await library.getByRole('button', { name: group }).click();
-      await expect(list.locator('.list-head', { hasText: 'Coming soon' })).toBeVisible();
+      const head = list.locator('.list-head', { hasText: 'Coming soon' });
+      await expect(head).toBeVisible();
+      const groupToggle = head.getByRole('button', { name: /^Coming soon/ });
+      if ((await groupToggle.getAttribute('aria-expanded')) === 'false') {
+        await groupToggle.click();
+      }
       expect(await list.locator('.row.soon').count()).toBeGreaterThan(0);
     }
     for (const group of [/^Installed/, /^Your own file/]) {
@@ -927,6 +938,10 @@ test.describe('Coming soon models', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const soonToggle = library.getByLabel('Models').getByRole('button', { name: /^Coming soon/ });
+    if ((await soonToggle.getAttribute('aria-expanded')) === 'false') {
+      await soonToggle.click();
+    }
     const row = library.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
     await row.scrollIntoViewIfNeeded();
     await row.click();

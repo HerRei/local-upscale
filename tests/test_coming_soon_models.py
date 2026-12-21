@@ -77,6 +77,11 @@ def test_catalog_exposes_availability_state_and_all_planned_coming_soon_models()
         "localsr_raw_bayer_x1",
         "localsr_raw_xtrans_x1",
         "localsr_raw_linear_x1",
+        "localsr_manga_x4",
+        "localsr_cgi_art_x4",
+        "localsr_deblur_x1",
+        "localsr_recover_klein_x4",
+        "localsr_reflections_x1",
     }
     coming_by_id = {model.model_id: model for model in COMING_SOON_MODELS}
     assert expected_image_ids <= set(coming_by_id)
@@ -109,6 +114,21 @@ def test_catalog_exposes_availability_state_and_all_planned_coming_soon_models()
     assert coming_by_id["localsr_raw_xtrans_x1"].stage_kind == "raw"
     assert coming_by_id["localsr_raw_linear_x1"].stage_kind == "raw"
     assert coming_by_id["localsr_raw_linear_x1"].display_name == "LocalSR RAW Linear"
+    for model_id in (
+        "localsr_manga_x4",
+        "localsr_cgi_art_x4",
+        "localsr_deblur_x1",
+        "localsr_recover_klein_x4",
+        "localsr_reflections_x1",
+    ):
+        planned = coming_by_id[model_id]
+        assert planned.license_name == "PolyForm-Shield-1.0.0"
+        assert planned.source_url == "https://github.com/HerRei/localsr-app-models"
+    assert coming_by_id["localsr_deblur_x1"].fixes == ("blur",)
+    assert coming_by_id["localsr_manga_x4"].native_scale == 4
+    assert coming_by_id["localsr_cgi_art_x4"].native_scale == 4
+    assert coming_by_id["localsr_recover_klein_x4"].native_scale == 4
+    assert coming_by_id["localsr_reflections_x1"].native_scale == 1
 
     expected_video_ids = {
         "localsr_video_denoise",
