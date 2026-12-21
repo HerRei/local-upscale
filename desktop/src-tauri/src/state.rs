@@ -225,6 +225,7 @@ pub struct AppState {
     pub native_strings: Mutex<crate::native_strings::NativeStrings>,
     /// Whether the View menu currently labels the comparison sides as Reference / Showing Result.
     pub compare_reference_is_result: AtomicBool,
+    pub compare_mode_active: AtomicBool,
 }
 
 impl AppState {
@@ -402,6 +403,7 @@ impl AppState {
             snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
             native_strings: Mutex::new(crate::native_strings::NativeStrings::default()),
             compare_reference_is_result: AtomicBool::new(false),
+            compare_mode_active: AtomicBool::new(false),
         })
     }
 

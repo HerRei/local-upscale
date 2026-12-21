@@ -38,8 +38,7 @@ const box = async (locator: Locator) => (await locator.boundingBox())!;
 
 async function centreHeader(page: Page) {
   const header = page.locator('.preview-header');
-  const tabs = header.getByRole('tablist', { name: 'Main pane' });
-  return { header, tabs, name: header.locator('.header-file') };
+  return { header, name: header.locator('.header-file') };
 }
 
 test.describe('pane headers', () => {
@@ -139,7 +138,7 @@ test.describe('pane headers', () => {
     expect(tabs.y + tabs.height).toBeLessThanOrEqual(row.y + 52);
   });
 
-  test('keeps the centre header on one row with pane tabs and 16 px text edges in Preview and Compare', async ({
+  test('keeps the centre header on one row without pane tabs in Preview and Compare', async ({
     page,
   }) => {
     await openApp(page, {
@@ -152,23 +151,16 @@ test.describe('pane headers', () => {
       },
     });
     await showPane(page, 'preview');
-    const { header, tabs, name } = await centreHeader(page);
-    await expect(tabs).toBeVisible();
-    const compareTab = tabs.getByRole('tab', { name: 'Compare' });
-    await expect(compareTab).toBeDisabled();
-    await expect(compareTab).toHaveAttribute('title', 'Tick two outputs to compare');
+    const { header, name } = await centreHeader(page);
+    await expect(header.getByRole('tablist', { name: 'Main pane' })).toHaveCount(0);
     const row = await box(header);
     expect(row.height).toBe(52);
-    const previewTabLeft = (await textEdges(tabs.getByRole('tab', { name: 'Preview' }))).left;
-    expect(Math.round(previewTabLeft - row.x)).toBe(16);
     if (row.width >= 560) {
       const previewLastWordRight = (await textEdges(header.getByRole('button', { name: '1:1' })))
         .right;
       expect(Math.round(row.x + row.width - previewLastWordRight)).toBe(16);
     } else {
       await expect(header.locator('.viewer-zoom-header')).toBeHidden();
-      const toolsBox = await box(header.locator('.header-tools'));
-      expect(Math.round(row.x + row.width - (toolsBox.x + toolsBox.width))).toBe(8);
     }
 
     await showPane(page, 'media');
@@ -176,29 +168,19 @@ test.describe('pane headers', () => {
       .getByRole('tablist', { name: 'Media' })
       .getByRole('tab', { name: /^Outputs/ })
       .click();
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     for (const label of ['Original', 'HAT-S ×4'])
       await page.getByRole('checkbox', { name: `${label}, Alpine lake 1.jpg` }).check();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     const compareHeader = page.locator('.compare-header');
     const compareRow = await box(compareHeader);
-    const compareTabs = compareHeader.getByRole('tablist', { name: 'Main pane' });
+    await expect(compareHeader.getByRole('tablist', { name: 'Main pane' })).toHaveCount(0);
     const views = compareHeader.getByRole('radiogroup', { name: 'Compare layout' });
+    const done = compareHeader.getByRole('button', { name: 'Done' });
     await expect(views).toBeVisible();
-    const compareTabLeft = (await textEdges(compareTabs.getByRole('tab', { name: 'Preview' })))
-      .left;
-    expect(Math.round(compareTabLeft - compareRow.x)).toBe(16);
+    await expect(done).toBeVisible();
     const firstSlotBox = await box(page.locator('.compare-slots .compare-slot').first());
     expect(Math.round(firstSlotBox.x - compareRow.x)).toBe(16);
-    if (compareRow.width >= 560) {
-      const compareLastWordRight = (
-        await textEdges(compareHeader.getByRole('button', { name: 'Fit' }))
-      ).right;
-      expect(Math.round(compareRow.x + compareRow.width - compareLastWordRight)).toBe(16);
-    } else {
-      await expect(compareHeader.locator('.viewer-zoom-header')).toBeHidden();
-      const toolsBox = await box(compareHeader.locator('.compare-tools'));
-      expect(Math.round(compareRow.x + compareRow.width - (toolsBox.x + toolsBox.width))).toBe(8);
-    }
 
     const inRow = async (parts: Locator[]) => {
       let left = compareRow.x;
@@ -210,7 +192,7 @@ test.describe('pane headers', () => {
         left = x;
       }
     };
-    await inRow([compareTabs, compareHeader.locator('.compare-names'), views]);
+    await inRow([compareHeader.locator('.compare-names'), views, done]);
     expect(name).toBeTruthy();
   });
 });
@@ -872,7 +854,7 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     await page.locator('.status-bar .foot-preview-btn').click();
     await expect(page.locator('.patch-handle-bar')).toBeVisible();
     await expect(page.locator('.patch-status-pill').first()).toBeVisible();
-    for (const selector of ['.patch-handle-bar', '.patch-status-pill', '.patch-toggle-btn']) {
+    for (const selector of ['.patch-handle-bar', '.patch-status-pill', '.patch-view-btn']) {
       const style = await page
         .locator(selector)
         .first()
@@ -937,12 +919,18 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     }
   });
 
-  test('photo with no output hides the view switch, divider and divider labels', async ({
+  test('photo with no output keeps the view switch disabled with a reason and hides the divider', async ({
     page,
   }) => {
     await openApp(page, ready);
     await showPane(page, 'preview');
-    await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
+    const viewGroup = page.getByRole('radiogroup', { name: 'Comparison view' });
+    await expect(viewGroup).toHaveCount(1);
+    for (const name of ['Original', 'Split', 'Result']) {
+      const btn = viewGroup.getByRole('radio', { name });
+      await expect(btn).toBeDisabled();
+      await expect(btn).toHaveAttribute('title', 'Run Enhance to compare with a result');
+    }
     await expect(page.locator('.divider-labels')).toHaveCount(0);
     await expect(page.locator('.compare-line')).toHaveCount(0);
   });
@@ -1025,8 +1013,10 @@ test.describe('hold M and hint (spec A)', () => {
       await page.locator('.preview-header .patch-toggle').first().click();
     }
     const frame = page.getByTestId('patch-frame');
-    const toggle = page.getByRole('switch', { name: 'Toggle enhanced preview' });
-    await expect(toggle).toBeEnabled({ timeout: 10_000 });
+    const toggleGroup = page.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    const origRadio = toggleGroup.getByRole('radio', { name: 'Original' });
+    const resultRadio = toggleGroup.getByRole('radio', { name: 'Result' });
+    await expect(resultRadio).toBeEnabled({ timeout: 10_000 });
     const pill = page.locator('.patch-hold-m-hint');
     await expect(pill).toHaveCount(0);
     await page.locator('.preview-pane .canvas-well').hover();
@@ -1036,21 +1026,21 @@ test.describe('hold M and hint (spec A)', () => {
     const fBox = await box(frame);
     await page.mouse.click(fBox.x + fBox.width * 0.5, fBox.y + fBox.height * 0.5);
     await expect(pill).toHaveCount(0);
-    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(resultRadio).toHaveAttribute('aria-checked', 'true');
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.press('Space');
-    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(origRadio).toHaveAttribute('aria-checked', 'true');
     await page.keyboard.press('Space');
-    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(resultRadio).toHaveAttribute('aria-checked', 'true');
 
-    // Holding M peeks at the original from On, and peeks at the result from Off.
+    // Holding M peeks at the original from Result, and peeks at the result from Original.
     await page.keyboard.down('m');
     await expect(frame.locator('img')).toHaveCount(0);
     await page.keyboard.up('m');
     await expect(frame.locator('img')).toHaveCount(1);
 
-    await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await origRadio.click();
+    await expect(origRadio).toHaveAttribute('aria-checked', 'true');
     await expect(frame.locator('img')).toHaveCount(0);
     await page.keyboard.down('m');
     await expect(frame.locator('img')).toHaveCount(1);
@@ -1241,18 +1231,12 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     await expect(mediaToggle).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('.media-pane')).toBeHidden();
 
-    await page
-      .getByRole('tablist', { name: 'Main pane' })
-      .getByRole('tab', { name: 'Preview' })
-      .click();
+    await page.locator('.compare-pane').getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('.media-pane')).toBeVisible();
 
     // Above 1280 px, the Media toggle is not shown in Compare.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page
-      .getByRole('tablist', { name: 'Main pane' })
-      .getByRole('tab', { name: 'Compare' })
-      .click();
+    await page.getByRole('button', { name: 'Compare these 3' }).click();
     await expect(page.locator('.compare-pane').getByRole('button', { name: 'Media' })).toHaveCount(
       0,
     );
@@ -1284,7 +1268,7 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     await expect(page.locator('.enhance-pane')).toBeVisible();
   });
 
-  test('picks survive switching to Preview tab and view switch changes view in one click', async ({
+  test('picks survive leaving Compare and floating view switch changes view in one click', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1299,19 +1283,17 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     for (const label of ['Original', 'SPAN ×4']) {
       await page.getByRole('checkbox', { name: `${label}, Alpine lake 1.jpg` }).check();
     }
-    const mainTabs = page.getByRole('tablist', { name: 'Main pane' });
-    await expect(mainTabs.getByRole('tab', { name: 'Compare' })).toBeEnabled();
-    await mainTabs.getByRole('tab', { name: 'Compare' }).click();
+    await page.getByRole('button', { name: 'Compare these 2' }).click();
     await expect(page.locator('.compare-pane')).toBeVisible();
 
-    // Return to Preview: picks remain checked and one-click view switch works.
-    await mainTabs.getByRole('tab', { name: 'Preview' }).click();
+    // Return to Preview via Done: picks remain checked and one-click view switch works.
+    await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('.preview-pane')).toBeVisible();
     await expect(page.getByRole('checkbox', { name: 'Original, Alpine lake 1.jpg' })).toBeChecked();
     await expect(page.getByRole('checkbox', { name: 'SPAN ×4, Alpine lake 1.jpg' })).toBeChecked();
-    await expect(mainTabs.getByRole('tab', { name: 'Compare' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
 
-    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+    const views = page.locator('.canvas-well').getByRole('radiogroup', { name: 'Comparison view' });
     await expect(views).toBeVisible();
     await views.getByRole('radio', { name: 'Original' }).click();
     await expect(views.getByRole('radio', { name: 'Original' })).toHaveAttribute(
@@ -1362,7 +1344,9 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     const moveBox = await box(
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
     );
-    const toggleBox = await box(controls.getByRole('switch', { name: 'Toggle enhanced preview' }));
+    const toggleBox = await box(
+      controls.getByRole('radiogroup', { name: 'Toggle enhanced preview' }),
+    );
     const closeBox = await box(controls.getByRole('button', { name: 'Close preview' }));
 
     // Below 1100 px it is a 28 px icon button at the pill's left end with no overlap.

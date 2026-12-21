@@ -4,7 +4,6 @@ import { empty, glass, photoTimes, ready, upscale, withEdits, withOutputs } from
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 
 const mediaTabs = (page: Page) => page.getByRole('tablist', { name: 'Media' });
-const mainTabs = (page: Page) => page.getByRole('tablist', { name: 'Main pane' });
 const tick = (page: Page, label: string) => page.getByRole('checkbox', { name: label });
 
 test.describe('Inputs and Outputs tabs', () => {
@@ -155,36 +154,34 @@ test.describe('Compare', () => {
     page,
   }) => {
     await openOutputs(page);
-    const compareTab = mainTabs(page).getByRole('tab', { name: 'Compare' });
-    const previewTab = mainTabs(page).getByRole('tab', { name: 'Preview' });
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toBeDisabled();
+    await expect(page.getByRole('tablist', { name: 'Main pane' })).toHaveCount(0);
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await tick(page, span).check();
     await expect(slots(page)).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^Compare these/ })).toHaveCount(0);
-    await expect(compareTab).toBeDisabled();
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await tick(page, hat).check();
     await expect(page.getByText('2 of 4 chosen')).toBeVisible();
     // Two picks offer the button, and the centre stays on the preview until opened.
     await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toHaveAttribute('aria-selected', 'false');
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(page.getByRole('slider')).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    await expect(compareTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.compare-pane')).toBeVisible();
     await expect(page.getByRole('button', { name: /^Compare these/ })).toHaveCount(0);
-    await previewTab.click();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await page.keyboard.press('Escape');
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await tick(page, hat).uncheck();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toBeDisabled();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await expect(page.getByText('1 of 4 chosen')).toBeVisible();
   });
 
@@ -195,10 +192,7 @@ test.describe('Compare', () => {
     await expect(page.getByText('2 of 4 chosen')).toBeVisible();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
 
-    await expect(mainTabs(page).getByRole('tab', { name: 'Compare' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
+    await expect(page.locator('.compare-pane')).toBeVisible();
     await expect(
       page.getByRole('slider', { name: /Divider between slot 1 and slot 2/ }),
     ).toBeVisible();
@@ -262,15 +256,12 @@ test.describe('Compare', () => {
     await page.getByRole('button', { name: 'Remove SPAN ×4 from the compare' }).click();
     await expect(slots(page)).toHaveCount(2);
     await page.getByRole('button', { name: 'Remove HAT-S ×4 from the compare' }).click();
-    await expect(mainTabs(page).getByRole('tab', { name: 'Preview' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    await expect(mainTabs(page).getByRole('tab', { name: 'Compare' })).toBeDisabled();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(slots(page)).toHaveCount(0);
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await expect(page.getByText('1 of 4 chosen')).toBeVisible();
   });
 });
@@ -764,8 +755,8 @@ test.describe('Model library times and sizes', () => {
       .locator('.facts > div')
       .filter({ has: page.locator('dt', { hasText: 'Time here' }) });
     const line = fact.locator('dd small');
-    await expect(line).toHaveText('1080p target · per frame · rough estimate');
-    // It wraps inside its cell instead of losing "rough estimate" to an ellipsis.
+    await expect(line).toHaveText('1080p target · per frame · estimate');
+    // It wraps inside its cell instead of losing "estimate" to an ellipsis.
     const fits = await line.evaluate((small) => {
       const cell = small.closest('dd')!.getBoundingClientRect();
       const box = small.getBoundingClientRect();

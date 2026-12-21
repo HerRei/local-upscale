@@ -4575,7 +4575,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
         ),
         (
             "request_compare",
-            request_compare_checked(&state, &ungranted_original),
+            request_compare_checked(&state, &ungranted_original).map(drop),
         ),
         (
             "request_compare_regions",
@@ -5168,8 +5168,10 @@ fn compare_refuses_an_original_that_is_ungranted_or_became_a_link() {
     assert!(lock(&state.runtime).unwrap().compare.slots.is_empty());
 
     // Granted, then swapped for a link to a file nobody granted.
-    request_compare_checked(&state, &[original("m")]).unwrap();
+    let returned_generation = request_compare_checked(&state, &[original("m")]).unwrap();
     let generation = lock(&state.runtime).unwrap().compare.generation;
+    assert_eq!(returned_generation, generation);
+    assert!(returned_generation > 0);
     fs::remove_file(&photo).unwrap();
     std::os::unix::fs::symlink(&private, &photo).unwrap();
     assert!(request_compare_regions_checked(&state, generation, &[None]).is_err());

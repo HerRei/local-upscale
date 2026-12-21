@@ -58,24 +58,21 @@ test.describe('keyboard navigation', () => {
     await expect(page.getByRole('group', { name: 'Outputs' })).toBeVisible();
   });
 
-  test('the Compare tab is disabled until two outputs are ticked, and an arrow key returns to the preview', async ({
+  test('Outputs guides Compare until two outputs are ticked, and Escape returns to the preview', async ({
     page,
   }) => {
-    const list = tabsNamed(page, 'Main pane');
-    await expect(list).toBeVisible();
-    await expect(list.getByRole('tab', { name: 'Compare' })).toBeDisabled();
+    await expect(page.getByRole('tablist', { name: 'Main pane' })).toHaveCount(0);
     await tabsNamed(page, 'Media').getByRole('tab', { name: 'Inputs' }).focus();
     await page.keyboard.press('ArrowRight');
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     for (const label of ['Original, Alpine lake 1.jpg', 'HAT-S ×4, Alpine lake 1.jpg'])
       await page.getByRole('checkbox', { name: label }).check();
-    await expect(list.getByRole('tab', { name: 'Compare' })).toBeEnabled();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    await list.getByRole('tab', { name: 'Compare' }).focus();
-    await page.keyboard.press('ArrowLeft');
-    await expect(list.getByRole('tab', { name: 'Preview' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
+    await expect(page.locator('.compare-pane')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Done' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
+    await expect(page.locator('.preview-pane')).toBeVisible();
   });
 
   test('Tab reaches the checkboxes and buttons of Outputs with a visible focus ring', async ({
@@ -257,9 +254,18 @@ test.describe('keyboard navigation, the preview on the photo', () => {
       },
     });
     const compact = await isCompactLayout(page);
-    const headLead = compact
-      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
-      : page.locator('.preview-header button:visible:not(:disabled)').last();
+    const focusLead = async () => {
+      if (compact) {
+        await page.getByRole('button', { name: 'Preview on photo', exact: true }).focus();
+        return;
+      }
+      const headerButtons = page.locator('.preview-header button:visible:not(:disabled)');
+      const lead =
+        (await headerButtons.count()) > 0
+          ? headerButtons.last()
+          : page.locator('.media-pane button:visible:not(:disabled)').last();
+      await lead.focus();
+    };
 
     // Single-square preview: floating square controls and status pill in reading order.
     await showPane(page, 'preview');
@@ -278,7 +284,7 @@ test.describe('keyboard navigation, the preview on the photo', () => {
       .getByRole('group', { name: 'Preview update' })
       .getByRole('button', { name: /^Update preview/ });
     await expect(updatePill).toBeVisible();
-    await headLead.focus();
+    await focusLead();
     for (const stop of [
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
       controls.getByRole('button', { name: 'Close preview' }),
@@ -311,12 +317,13 @@ test.describe('keyboard navigation, the preview on the photo', () => {
 
     await expect(controls.getByRole('group', { name: 'Compare models' })).toBeVisible();
     await expect(controls.getByRole('button', { name: 'Use B' })).toBeEnabled();
-    await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toBeEnabled();
-    await headLead.focus();
+    const viewGroup = controls.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    await expect(viewGroup.getByRole('radio', { name: 'Result' })).toBeEnabled();
+    await focusLead();
     const order = [
       ...(compact ? [controls.getByRole('button', { name: 'Back to Noise' })] : []),
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
-      controls.getByRole('switch', { name: 'Toggle enhanced preview' }),
+      viewGroup.getByRole('radio', { name: 'Result' }),
       controls.getByRole('button', { name: /^A\s*RealPLKSR Denoise/ }),
       controls.getByRole('button', { name: /^B\s*SCUNet Color/ }),
       controls.getByRole('button', { name: 'Use B' }),
@@ -584,7 +591,7 @@ test.describe('pane cycling, skip link, and U26 Tab guard (R5-04)', () => {
     }
 
     const selectedRow = page.locator('.media-list .media-row.selected .media-select');
-    const previewTab = tabsNamed(page, 'Main pane').getByRole('tab', { name: 'Preview' });
+    const viewerRegion = page.getByRole('region', { name: 'Viewer', exact: true });
     const checkedTask = page
       .getByRole('radiogroup', { name: 'Task' })
       .locator('[role="radio"][aria-checked="true"]');
@@ -600,7 +607,7 @@ test.describe('pane cycling, skip link, and U26 Tab guard (R5-04)', () => {
     // F6 four times from the selected row visits Viewer -> Enhance -> Actions -> Media.
     await selectedRow.focus();
     await page.keyboard.press('F6');
-    await expect(previewTab).toBeFocused();
+    expect(await viewerRegion.evaluate((node) => node.contains(document.activeElement))).toBe(true);
     await page.keyboard.press('F6');
     await expect(checkedTask).toBeFocused();
     await page.keyboard.press('F6');

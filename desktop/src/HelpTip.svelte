@@ -282,22 +282,14 @@
     }, HOVER_DELAY_MS);
   }
 
-  function onTriggerMouseLeave(event: MouseEvent): void {
+  function onTriggerMouseLeave(): void {
+    // A hover tip closes the moment the pointer leaves its "?": it never holds the pointer, so
+    // moving down a column of controls is not blocked (owner, 20 Dec). Click pins a tip instead.
     clearHoverTimer();
     if (!open || pinned) return;
     if (Date.now() - lastClickAt < CLICK_LEAVE_IGNORE_MS) return;
-    const next = event.relatedTarget as Node | null;
-    if (
-      next &&
-      (next === tip || tip?.contains(next) || next === trigger || trigger?.contains(next))
-    ) {
-      return;
-    }
     clearGraceTimer();
-    graceTimer = setTimeout(() => {
-      graceTimer = null;
-      if (open && !pinned) closeSelf();
-    }, LEAVE_GRACE_MS);
+    closeSelf();
   }
 
   function onTipMouseEnter(): void {
@@ -425,6 +417,7 @@
   bind:this={tip}
   class="help-tip-text"
   class:above
+  class:hover-only={open && !pinned}
   style:left={insetLeft || undefined}
   style:right={insetRight || undefined}
   role="tooltip"

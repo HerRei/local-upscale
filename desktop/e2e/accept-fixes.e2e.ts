@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane, openUpscalerLibrary } from './app';
-import { hostCalls, type Scenario } from './fake-host';
+import { answer, hostCalls, type Scenario } from './fake-host';
 import { ready } from './fixtures';
 import { explanation, quicker } from './apx-fixture';
 import type { Estimate } from '../src/lib/types';
@@ -100,7 +100,7 @@ test('2 trials replace the estimate and restore focus after Stop', async ({ page
   await page.keyboard.press('Space');
   await advance(page);
   await expect(summary).toContainText('2 of 2');
-  await expect(summary).not.toContainText('rough estimate in total');
+  await expect(summary).not.toContainText('estimate in total');
   await expect(
     summary.locator('.progress-text').locator('xpath=ancestor::*[@aria-live="polite"]'),
   ).toHaveCount(0);
@@ -126,28 +126,24 @@ test('3 library measurement ends on the result line', async ({ page }) => {
   await expect(lib.locator('.time-basis')).toBeFocused();
 });
 
-test('4 wrapped foot stays in place throughout measurement', async ({ page }) => {
+test('4 foot stays compact and stable across estimate and measured states', async ({ page }) => {
   await open(page, {
     ...basic(),
+    installed: [model, best],
     startEstimate: { ...rough, seconds: 6000, low: 3000, high: 13800 },
-    speedProbe: { models: [best, naf], measured },
   });
   const foot = page.locator('.panel-foot');
   const line = page.locator('.foot-cost');
-  await expect(line).toContainText('50 min to 3 h 50 min');
+  await expect(line.locator('.foot-cost-value')).toHaveText('50 min to 3 h 50 min');
+  await expect(line.getByRole('button', { name: 'estimate' })).toBeVisible();
   const box = async () => {
     const r = await foot.boundingBox();
     return [r?.y, r?.height];
   };
   const before = await box();
-  await line.getByRole('button', { name: 'Improve estimate' }).click();
-  await expect(line).toContainText('1 of 2');
-  expect(await box()).toEqual(before);
-  await advance(page);
-  await expect(line).toContainText('2 of 2');
-  expect(await box()).toEqual(before);
-  await advance(page);
-  await expect(line).toContainText('about 4 min · measured');
+  await answer(page, 'estimate_start', measured);
+  await page.getByRole('radio', { name: 'Best', exact: true }).click();
+  await expect(line).toContainText(/4 min\s*measured/);
   expect(await box()).toEqual(before);
 });
 
@@ -155,7 +151,7 @@ test('5 card time exposes spoken duration and description', async ({ page }) => 
   await suggest(page);
   const cost = page.locator('.suggestion-cost');
   await expect(cost.locator('[aria-describedby] .visually-hidden')).toHaveText(
-    'adds about 2 to 8 minutes, rough estimate',
+    'adds about 2 to 8 minutes, estimate',
   );
   await expect(cost.locator('[aria-description], [aria-describedby]')).toHaveCount(1);
 });
@@ -209,14 +205,17 @@ for (const theme of ['light', 'dark'] as const) {
 }
 
 test('fixture retry assigns a new probe ID', async ({ page }) => {
-  await open(page, { ...basic(), speedProbe: { models: [model], measured, fail: 'memory' } });
-  const line = page.locator('.foot-cost');
-  await line.getByRole('button', { name: 'Improve estimate' }).focus();
+  await suggest(page, {
+    ...suggestion(),
+    speedProbe: { models: [model], measured, fail: 'memory' },
+  });
+  const card = page.getByRole('group', { name: 'Custom recipe' });
+  await card.getByRole('button', { name: 'Improve estimate' }).focus();
   await page.keyboard.press('Space');
   await advance(page);
-  await expect(line.getByRole('button', { name: 'Try again' })).toBeFocused();
+  await expect(card.getByRole('button', { name: 'Try again' })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(line.getByRole('button', { name: 'Stop' })).toBeFocused();
+  await expect(card.getByRole('button', { name: 'Stop' })).toBeFocused();
   expect(await hostCalls(page, 'improve_estimate')).toHaveLength(2);
 });
 
@@ -275,30 +274,31 @@ test('3 keyboard focus reveals Improve above the pinned library actions', async 
 });
 
 test('5 measurement status speaks full duration at start and result at end', async ({ page }) => {
-  await open(page);
+  await suggest(page);
   const status = page.getByRole('status', { name: 'Estimate measurement' });
-  await page.locator('.foot-cost').getByRole('button', { name: 'Improve estimate' }).click();
+  const card = page.getByRole('group', { name: 'Custom recipe' });
+  await card.getByRole('button', { name: 'Improve estimate' }).click();
   await expect(status).toHaveText('Measuring 1 model, about 15 seconds.');
   await advance(page);
   await expect(status).toHaveText('Measured. about 4 minutes, measured.');
 });
 
 test('2 Stop announces the partial result once', async ({ page }) => {
-  await open(page, { ...basic(), speedProbe: { models: [model, naf], measured } });
-  const line = page.locator('.foot-cost');
+  await suggest(page, { ...suggestion(), speedProbe: { models: [model, naf], measured } });
+  const card = page.getByRole('group', { name: 'Custom recipe' });
   const status = page.getByRole('status', { name: 'Estimate measurement' });
-  await line.getByRole('button', { name: 'Improve estimate' }).click();
+  await card.getByRole('button', { name: 'Improve estimate' }).click();
   await advance(page);
-  await expect(line).toContainText('2 of 2');
-  await line.getByRole('button', { name: 'Stop' }).click();
+  await expect(card).toContainText('2 of 2');
+  await card.getByRole('button', { name: 'Stop' }).click();
   await expect(status).toContainText('1 of 2 measured.');
 });
 
 test('2 Stop before the first model announces no measurements', async ({ page }) => {
-  await open(page, { ...basic(), speedProbe: { models: [model, naf], measured } });
-  const line = page.locator('.foot-cost');
+  await suggest(page, { ...suggestion(), speedProbe: { models: [model, naf], measured } });
+  const card = page.getByRole('group', { name: 'Custom recipe' });
   const status = page.getByRole('status', { name: 'Estimate measurement' });
-  await line.getByRole('button', { name: 'Improve estimate' }).click();
-  await line.getByRole('button', { name: 'Stop' }).click();
-  await expect(status).toHaveText('0 of 2 measured. about 2 to 8 minutes, rough estimate.');
+  await card.getByRole('button', { name: 'Improve estimate' }).click();
+  await card.getByRole('button', { name: 'Stop' }).click();
+  await expect(status).toHaveText('0 of 2 measured. about 2 to 8 minutes, estimate.');
 });
