@@ -337,6 +337,17 @@ analysis = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[str(ROOT / "packaging" / "hooks")],
     hooksconfig={},
+    # Dynamo needs real source files for inspect when a CUDA user supplies an
+    # external Triton runtime. The compiler wheel itself stays excluded.
+    module_collection_mode=(
+        {
+            "diffusers": "pyz+py",
+            "localsr.image_models.kandinsky_sr": "pyz+py",
+            "localsr.video_models.rife": "pyz+py",
+        }
+        if "+cu132" in metadata.version("torch")
+        else {}
+    ),
     runtime_hooks=[],
     excludes=[
         "IPython",
@@ -354,9 +365,9 @@ analysis = Analysis(
         # none, and bundling it would put a GPL library in the process with PyTorch.
         "readline",
         "tkinter",
-        # Triton is only required for torch.compile/inductor. The packaged
-        # worker does not enable that path, and linuxdeploy cannot patch
-        # Triton's large native library while producing the CUDA AppImage.
+        # Do not distribute Triton's embedded NVIDIA compiler tools. Users can
+        # explicitly supply a matching external wheel for the JIT paths, or use
+        # the precompiled FlashVSR application cubin route without any compiler.
         "triton",
         # Development-only diagnostics stay out of release worker bundles.
         "localsr.devdiag",

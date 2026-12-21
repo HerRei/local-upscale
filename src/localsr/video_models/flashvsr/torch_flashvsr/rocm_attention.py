@@ -863,7 +863,7 @@ def sparse_attention(q, k, v, mask):
             q, k, v, mask, dynamic=(backend == "flex_dynamic"), precision=precision
         )
     except Exception as error:  # noqa: BLE001
-        if not auto_selected or backend != "flex":
+        if not auto_selected or (backend != "flex" and torch.version.hip):
             raise
         logger.warning("FlashVSR FlexAttention failed on %s (%s); using gather.", q.device, error)
         _FAILED_DEFAULT_FLEX.add((_device_arch_key(q.device)[0], q.dtype))

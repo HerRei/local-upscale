@@ -21,7 +21,7 @@ try:
     import triton.language as tl
 
     _HAS_TRITON = True
-except ImportError:  # pragma: no cover - Triton is optional
+except (ImportError, OSError, RuntimeError):  # pragma: no cover - Triton is optional
     triton = None  # type: ignore[assignment]
     tl = None  # type: ignore[assignment]
     _HAS_TRITON = False
