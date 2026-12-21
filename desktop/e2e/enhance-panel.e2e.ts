@@ -439,7 +439,7 @@ test('a hand-picked temporal video model has its own controls', async ({ page })
   await showPane(page, 'enhance');
   await openUpscalerLibrary(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
-  const flash = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flash = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await flash.click();
   await flash.click();
   await library.getByRole('button', { name: 'Use for this job' }).click();
