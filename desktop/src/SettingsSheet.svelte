@@ -8,7 +8,9 @@
   import ThemePicker from './ThemePicker.svelte';
   import {
     activeLocale,
+    isMachineTranslatedLocale,
     isPseudoLocaleEnabled,
+    localeOptionLabel,
     selectableLocales,
     setLocalePreference,
     t,
@@ -134,6 +136,7 @@
   $: labsBuildTitle = $t('common.labsBuildTitle');
   const pseudoAvailable = isPseudoLocaleEnabled();
   const languageOptions = selectableLocales({ includeIncomplete: pseudoAvailable });
+  $: activeLanguageMachineTranslated = isMachineTranslatedLocale($activeLocale);
   $: languageValue =
     $activeLocale === 'pseudo' && pseudoAvailable
       ? 'pseudo'
@@ -403,17 +406,24 @@
             <p class="setting-desc" id="settings-language-desc">
               {$t('settings.general.language.desc')}
             </p>
+            {#if activeLanguageMachineTranslated}
+              <p class="setting-desc" id="settings-language-machine-note">
+                {$t('settings.general.language.machineNote')}
+              </p>
+            {/if}
           </div>
           <div class="setting-control">
             <select
               id="settings-language"
-              aria-describedby="settings-language-desc"
+              aria-describedby={activeLanguageMachineTranslated
+                ? 'settings-language-desc settings-language-machine-note'
+                : 'settings-language-desc'}
               value={languageValue}
               on:change={onLanguageChange}
             >
               <option value="system">{$t('settings.general.language.system')}</option>
               {#each languageOptions as option (option.id)}
-                <option value={option.id}>{option.nativeName}</option>
+                <option value={option.id}>{localeOptionLabel(option)}</option>
               {/each}
               {#if pseudoAvailable}
                 <option value="pseudo">Pseudo [Þšëüðö]</option>
