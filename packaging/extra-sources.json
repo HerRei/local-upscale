@@ -24,14 +24,26 @@
       ],
       "note": "The sdist contains external/LibRaw at the bundled version (0.22.1)."
     },
+    "libraw-macos-x86_64": {
+      "extra_source": "libraw",
+      "rawpy_version": "0.25.1",
+      "component": "LibRaw 0.21.4 (LGPL-2.1 or CDDL-1.0), bundled by rawpy 0.25.1",
+      "url": "https://www.libraw.org/data/LibRaw-0.21.4.tar.gz",
+      "sha256": "6be43f19397e43214ff56aab056bf3ff4925ca14012ce5a1538a172406a09e63",
+      "platforms": [
+        "macos-x86_64"
+      ],
+      "note": "rawpy 0.25.1 published no PyPI sdist; letmaik/rawpy tag v0.25.1 pins external/LibRaw to commit 9646d776c7c61976080a8f2be67928df0750493e (LibRaw tag 0.21.4), matching rawpy/.dylibs/libraw_r.23.0.0.dylib (0.21.4-Release)."
+    },
     "gcc-runtime": {
       "component": "libquadmath (LGPL-2.1) from GCC 11.3.0, bundled by NumPy 1.26.4's OpenBLAS",
       "url": "https://github.com/isuruf/gcc/archive/refs/tags/gcc-11.3.0-2.tar.gz",
       "sha256": "988ea53f1ce77d057919dd2322cbe2d5e2b21a30e17c312cf6a4c2389c28c321",
       "platforms": [
-        "macos-arm64"
+        "macos-arm64",
+        "macos-x86_64"
       ],
-      "evidence": "numpy v1.26.4 tools/wheels/gfortran_utils.sh downloads gfortran from isuruf/gcc release gcc-11.3.0-2; tools/openblas_support.py selects openblas ...macosx_11_0_arm64-gf_5272328."
+      "evidence": "numpy v1.26.4 tools/wheels/gfortran_utils.sh downloads gfortran from isuruf/gcc release gcc-11.3.0-2 for both macOS arches; tools/openblas_support.py selects openblas ...macosx_11_0_arm64-gf_5272328 and ...macosx_10_9_x86_64-gf_c469a42."
     },
     "gcc-runtime-linux": {
       "extra_source": "gcc-runtime",
