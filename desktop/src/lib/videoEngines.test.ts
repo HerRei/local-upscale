@@ -68,11 +68,21 @@ describe('FlashVSR availability', () => {
   });
 
   it('runs FlashVSR+ on CUDA but not on a Mac', () => {
-    const plus = { ...flash, model_id: 'flashvsr_plus_turbo' };
+    const plus = {
+      ...flash,
+      model_id: 'flashvsr_plus_turbo',
+      min_unified_memory_gb: 0,
+      unsupported_backends: ['mps'],
+    };
     expect(videoModelUnavailable(plus, macEngine, pc, 'cuda:0')).toBeUndefined();
-    expect(videoModelUnavailable(plus, macEngine, mac(64), 'mps')?.reason).toMatch(
-      /NVIDIA and AMD GPUs only/,
-    );
+    const expected = {
+      reason:
+        'This checkpoint needs an NVIDIA or AMD graphics card. Choose another size or a frame-by-frame model.',
+      tag: 'Not on Mac',
+    };
+    expect(videoModelUnavailable(plus, macEngine, mac(64), 'mps')).toEqual(expected);
+    // Even without MLX installed on Mac, report "Not on Mac" rather than asking for MLX.
+    expect(videoModelUnavailable(plus, seedOnly, mac(64), 'mps')).toEqual(expected);
   });
 
   it('does not run on the CPU or unsupported backends', () => {
