@@ -84,9 +84,7 @@ CPU_RAM_TIERS_GB = (8, 16, 32, 64)
 # Desktop UI mirrors (desktop/src/lib/modelTime.ts, editing.ts, fixRows.ts, neuralEngine.ts).
 M1_PRO_MPS_S_PER_OUTPUT_MP = 0.8337
 M1_PRO_COREML_S_PER_OUTPUT_MP = 0.3878
-LOWLIGHT_CPU_MEMORY_BYTES = (3.67e9 * 1.333) / 0.5
 HEAVY_SHARE = 2.0 / 3.0
-MAC_DEFAULT_EDIT_SHARE = 0.35
 FIXED_RUN_M1_PRO_SECONDS: dict[str, float] = {
     "ddcolor_modelscope": 14.3,
     "birefnet_general": 25.3,
@@ -100,13 +98,6 @@ FIXED_RUN_M1_PRO_SECONDS: dict[str, float] = {
 FALLBACK_RELATIVE_TIME: dict[str, float] = {
     "nafnet_reds_deblur": 6.9,
 }
-EDIT_FAMILY_ORDER = (
-    "qwen-image-edit-2511",
-    "flux2-klein-4b",
-    "mage-flow-edit-turbo",
-    "flux-3-image-klein",
-    "kandinsky-5-i2i-lite",
-)
 NEURAL_ENGINE_ARCHS = frozenset({"SPAN", "ESRGAN", "RealESRGAN", "FBCNN", "PULSE"})
 
 

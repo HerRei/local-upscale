@@ -482,6 +482,8 @@ def plan_or_suggest_alternative(
                 candidate
                 for candidate in edit_catalog()
                 if mapped_size(candidate) < mapped_size(model)
+                and candidate.get("runtime") == model.get("runtime")
+                and candidate.get("availability", "available") == "available"
                 and not candidate.get("terms_acceptance_required")
                 and not candidate.get("alternative_to")
                 and model_max_references(candidate) >= len(data.get("reference_paths") or [])
