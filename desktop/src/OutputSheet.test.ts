@@ -231,9 +231,7 @@ describe('DNG in the Format list', () => {
   it('the Format tip describes DNG only where it is listed', async () => {
     renderSheet({ task: 'upscale', output_format: 'png' }, dngEngine, { rawQueued: true });
     const tip = document.getElementById('help-format')?.textContent ?? '';
-    expect(tip).toContain(
-      'DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.',
-    );
+    expect(tip).toContain('DNG is for camera RAW photos; other files save as 16-bit TIFF.');
     cleanup();
     renderSheet({ task: 'upscale', output_format: 'png' }, base);
     expect(document.getElementById('help-format')?.textContent ?? '').not.toContain('DNG');
@@ -434,7 +432,7 @@ describe('Image sequence and ProRes 422 HQ output', () => {
   it('the Container tip describes the sequence only where it is listed', () => {
     renderSheet(video(), base, { features: FEATURES });
     expect(document.getElementById('help-container')?.textContent).toContain(
-      ' Image sequence writes one 16-bit frame per file into a folder, with WAV audio beside it.',
+      ' Image sequence writes one 16-bit file per frame plus WAV audio.',
     );
     cleanup();
     renderSheet(video(), base, { features: [] });
@@ -540,7 +538,7 @@ describe('SDR to HDR in Colour output', () => {
     expect(colour()!.value).toBe('sdr');
     expect(screen.queryByLabelText('HDR strength')).toBeNull();
     expect(document.getElementById('help-colour-output')?.textContent).toBe(
-      'SDR keeps the brightness range as it is. HDR10 and HLG lift highlights for HDR screens in 10-bit, and shadows, mid-tones, and skin keep their brightness.',
+      'SDR keeps the brightness range as it is. HDR10 and HLG lift highlights for HDR screens; shadows, mid-tones and skin keep their brightness.',
     );
   });
 
@@ -743,7 +741,7 @@ describe('Bit depth row', () => {
     ).toBeTruthy();
     expect(row()!.compareDocumentPosition(crf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.getElementById('help-bit-depth')?.textContent).toBe(
-      '10-bit keeps smoother gradients in skies and shadows for editing, and runs in full precision so it needs more time and memory. Needs AV1, VP9, FFV1, or HEVC. De-flicker, added frames, and Colour work in 8-bit and turn off.',
+      '10-bit keeps smoother gradients and needs more time and memory. It needs AV1, VP9, FFV1 or HEVC, and turns off De-flicker, added frames and Colour.',
     );
   });
 
@@ -1012,7 +1010,7 @@ it('offers all three Save to modes and writes the selected mode', async () => {
   ]);
   expect(select.value).toBe('folder');
   expect(document.getElementById('help-save-to')?.textContent).toBe(
-    'Next to each original puts every result in the folder of its photo or video. One folder collects all results in the folder below. Ask when I start opens a folder picker each time you start. Results get new names, existing files are never replaced, and originals stay untouched.',
+    'Where results are saved. They always get new names: existing files are never replaced and originals stay untouched.',
   );
   await fireEvent.change(select, { target: { value: 'beside' } });
   expect(update).toHaveBeenCalledWith({ output_location: 'beside' });
@@ -1087,7 +1085,7 @@ describe('photo Bit depth row (W-07)', () => {
     expect(segment('16-bit').getAttribute('aria-checked')).toBe('false');
     expect(segment('16-bit').tabIndex).toBe(-1);
     expect(document.getElementById('help-bit-depth')?.textContent).toBe(
-      'Automatic keeps 16 bits when the photo has them, such as a 16-bit TIFF, a RAW or a FITS, and writes 8 bits otherwise. 16-bit files are about twice as large and hold smoother gradients for further editing.',
+      'Automatic keeps 16 bits when the photo has them, otherwise 8. 16-bit files are about twice as large and better for further editing.',
     );
 
     await fireEvent.click(segment('8-bit'));
@@ -1141,7 +1139,7 @@ describe('photo Bit depth row (W-07)', () => {
     renderSheet({ task: 'upscale', output_format: 'png' }, base, { features: [] });
     expect(options('Format')).not.toContain('fits');
     expect(document.getElementById('help-format')?.textContent).not.toContain(
-      'FITS writes 32-bit values',
+      'FITS keeps 32-bit values',
     );
     cleanup();
 
@@ -1157,7 +1155,7 @@ describe('photo Bit depth row (W-07)', () => {
     expect(disabledOpt?.textContent).toBe('FITS · FITS photos only');
     expect(disabledOpt?.disabled).toBe(true);
     expect(document.getElementById('help-format')?.textContent).toContain(
-      "FITS writes 32-bit values for stacking and astro programs and keeps the file's header.",
+      'FITS keeps 32-bit values for astro programs.',
     );
     cleanup();
 

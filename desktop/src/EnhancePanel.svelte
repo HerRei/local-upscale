@@ -824,12 +824,6 @@
       fast: formatNumber(editAddon?.default_steps ?? 4, { useGrouping: false }),
       default: formatNumber(editModel?.default_steps ?? 40, { useGrouping: false }),
     }),
-    editingDevice?.id === 'mps'
-      ? $t('enhance.panel.edit.lightningTipMac')
-      : editingDevice && !editingDevice.is_integrated
-        ? $t('enhance.panel.edit.lightningTipGpu')
-        : '',
-    $t('enhance.panel.edit.lightningTipCaveat'),
     addonDownload ? $t('enhance.panel.edit.lightningTipDownload', { size: addonDownload }) : '',
   ]
     .filter(Boolean)
