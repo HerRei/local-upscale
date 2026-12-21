@@ -109,6 +109,11 @@ PREPARE_BUDGET_SECONDS = 120.0
 # A week lets a one-off slow compile on a busy Mac try again, but spares every
 # job the wait for a program that never compiles.
 TIMEOUT_RETRY_SECONDS = 7 * 86400
+# A speed rejection can reflect a busy Neural Engine or GPU during the probe, so
+# re-probe once after a week or after this many uses, whichever comes first.
+SPEED_REJECTION_RETRY_SECONDS = 7 * 86400
+SPEED_REJECTION_MAX_USES = 20
+SPEED_REJECTION_REASON = "slower than PyTorch"
 # A load after a late finish that takes no longer than this came from the system's
 # compile cache, so the next job can use the program at once.
 CACHED_LOAD_SECONDS = 15.0
@@ -445,6 +450,21 @@ def _timeout_holds(value: dict) -> bool:
     return value.get("app") == APP_VERSION and _now() < retry_after
 
 
+def _is_speed_rejection(value: dict) -> bool:
+    return not value.get("accepted") and value.get("reason") == SPEED_REJECTION_REASON
+
+
+def _speed_rejection_holds(value: dict) -> bool:
+    uses = value.get("uses", 0)
+    if not isinstance(uses, int) or isinstance(uses, bool) or uses >= SPEED_REJECTION_MAX_USES:
+        return False
+    try:
+        recorded = datetime.fromisoformat(str(value["recorded"]))
+    except (KeyError, ValueError):
+        return False
+    return _now() < recorded + timedelta(seconds=SPEED_REJECTION_RETRY_SECONDS)
+
+
 def _load_compiled(path: Path, unit: str):
     """Load a compiled program; the Neural Engine compiles it on first load.
 
@@ -522,6 +542,8 @@ class _Program:
         # Rejections stored by older builds for a resource failure are not trusted.
         if not value.get("accepted") and _is_resource_failure(str(value.get("reason", ""))):
             return None
+        if _is_speed_rejection(value):
+            return value if _speed_rejection_holds(value) else None
         return value
 
     def store_verdict(self, unit: str, verdict: dict) -> None:
@@ -531,15 +553,18 @@ class _Program:
                 verdicts = {}
         except (OSError, ValueError):
             verdicts = {}
-        verdicts[self._verdict_key(unit)] = {
+        entry = {
             **verdict,
             "gate_version": GATE_VERSION,
             "unit": unit,
             "shape": list(self.shape),
             "chip": self.chip,
             "macos": self.macos,
-            "recorded": datetime.now(UTC).isoformat(timespec="seconds"),
+            "recorded": _now().isoformat(timespec="seconds"),
         }
+        if _is_speed_rejection(entry):
+            entry.setdefault("uses", 0)
+        verdicts[self._verdict_key(unit)] = entry
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             temporary = self.verdicts_path.with_suffix(".tmp")
@@ -547,6 +572,34 @@ class _Program:
             os.replace(temporary, self.verdicts_path)
         except OSError:
             logger.warning("Could not store the Core ML verdict", exc_info=True)
+
+    def record_verdict_use(self, unit: str) -> int | None:
+        """Increment the use count of a stored speed-rejection verdict."""
+        try:
+            verdicts = json.loads(self.verdicts_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(verdicts, dict):
+            return None
+        value = verdicts.get(self._verdict_key(unit))
+        if (
+            not isinstance(value, dict)
+            or value.get("gate_version") != GATE_VERSION
+            or not _is_speed_rejection(value)
+        ):
+            return None
+        uses = value.get("uses", 0)
+        if not isinstance(uses, int) or isinstance(uses, bool):
+            uses = 0
+        uses += 1
+        value["uses"] = uses
+        try:
+            temporary = self.verdicts_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(verdicts, indent=2), encoding="utf-8")
+            os.replace(temporary, self.verdicts_path)
+        except OSError:
+            logger.warning("Could not update the Core ML verdict use count", exc_info=True)
+        return uses
 
     def clear_timeouts(self, units) -> None:
         """Forget stored timeouts of these units, after the program finished late."""
@@ -778,6 +831,9 @@ class _CoreMLImage(torch.nn.Module):
         for state in self.states.values():
             if state.pop("retry", False) and state["runner"] is None:
                 state["remaining"] = list(self.units)
+                skipped = state.get("skipped_speed_units")
+                if isinstance(skipped, list):
+                    skipped.clear()
         current = self.shape
         # Keep a larger existing program for smaller tiles (the OOM retry), but not
         # one so much larger that padding would waste most of the work.
@@ -788,6 +844,29 @@ class _CoreMLImage(torch.nn.Module):
             or current[0] * current[1] > 1.5 * shape[0] * shape[1]
         ):
             self.shape = shape
+        active = self.states.get(self.shape) if self.shape is not None else None
+        if active is not None and active["runner"] is not None:
+            skipped = active.get("skipped_speed_units")
+            program: _Program | None = active["program"]
+            if skipped and program is not None:
+                expired = False
+                for unit in list(skipped):
+                    verdict = program.verdict(unit)
+                    if verdict is None:
+                        expired = True
+                        break
+                    if _is_speed_rejection(verdict):
+                        record_use = getattr(program, "record_verdict_use", None)
+                        if callable(record_use):
+                            record_use(unit)
+                if expired:
+                    active["runner"] = None
+                    active["unit"] = None
+                    active["pending"] = False
+                    active["remaining"] = list(self.units)
+                    skipped.clear()
+                    if self.batch_shape == self.shape:
+                        self.batch_runners.clear()
 
     def load_program(self) -> None:
         """Convert or read and load the program for the prepared shape, as the first tile
@@ -799,7 +878,7 @@ class _CoreMLImage(torch.nn.Module):
         state = self._state(shape)
         if state["runner"] is None and state["remaining"]:
             try:
-                self._next_runner(state)
+                self._next_runner(state, count_use=False)
             except InterruptedError:
                 # The prepare was stopped: the job tries the units again (prepare()).
                 state["retry"] = True
@@ -1144,19 +1223,29 @@ class _CoreMLImage(torch.nn.Module):
         logger.warning("Core ML: %s, for %s: %s", reason, self.architecture, error)
         self._note(f"Running on the standard path: {reason}.")
 
-    def _next_runner(self, state: dict) -> None:
+    def _next_runner(self, state: dict, *, count_use: bool = True) -> None:
         """Load the next candidate unit, honouring stored verdicts."""
         program: _Program = state["program"]
         state["runner"], state["unit"], state["pending"] = None, None, False
         skipped_for_timeout = False
+        skipped_for_speed = False
         while state["remaining"]:
             unit = state["remaining"].pop(0)
             verdict = program.verdict(unit)
             if verdict is not None and not verdict.get("accepted"):
-                if _coreml_forced() and verdict.get("reason") == "slower than PyTorch":
+                if _coreml_forced() and _is_speed_rejection(verdict):
                     verdict = None
                 else:
                     skipped_for_timeout |= bool(verdict.get("timed_out"))
+                    if _is_speed_rejection(verdict):
+                        skipped_for_speed = True
+                        skipped = state.setdefault("skipped_speed_units", [])
+                        if unit not in skipped:
+                            skipped.append(unit)
+                        if count_use:
+                            record_use = getattr(program, "record_verdict_use", None)
+                            if callable(record_use):
+                                record_use(unit)
                     continue
             if not (program.compiled / "coremldata.bin").exists():
                 try:
@@ -1195,6 +1284,8 @@ class _CoreMLImage(torch.nn.Module):
             if not state["pending"]:
                 self._announce(unit)
             return
+        if skipped_for_speed:
+            state["retry"] = True
         if skipped_for_timeout:
             # Every later job looks again: the stored timeout may have expired or been lifted,
             # and each result that ran without Core ML for this reason says so.
@@ -1237,7 +1328,7 @@ class _CoreMLImage(torch.nn.Module):
                     program=program, runner=None, unit=None, pending=False, remaining=[unit]
                 )
                 try:
-                    self._next_runner(state)
+                    self._next_runner(state, count_use=unit != NEURAL_ENGINE)
                     if state["runner"] is not None and state["pending"]:
                         self._gate(state, sample)
                     runner = state["runner"]
@@ -1329,7 +1420,7 @@ class _CoreMLImage(torch.nn.Module):
                 else ("matched (forced)" if forced else "matched and fast enough")
             )
             if accepted
-            else ("slower than PyTorch" if coreml_ms is not None else "did not match PyTorch")
+            else (SPEED_REJECTION_REASON if coreml_ms is not None else "did not match PyTorch")
         )
         program.store_verdict(
             unit,
@@ -1356,6 +1447,11 @@ class _CoreMLImage(torch.nn.Module):
             self._drop_fast_fallback()
             self._park_fallback()
             return candidate
+        if reason == SPEED_REJECTION_REASON:
+            state["retry"] = True
+            skipped = state.setdefault("skipped_speed_units", [])
+            if unit not in skipped:
+                skipped.append(unit)
         self._next_runner(state)
         return None
 

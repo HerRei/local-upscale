@@ -2212,3 +2212,220 @@ def test_auto_pulse_whole_frame_rejection_retries_as_tiles(fake_coreml, monkeypa
         expected_video_frames=100,
     )
     assert counts[-1] > 1
+
+
+def test_pulse_compact_and_fp16_io_verdicts_are_keyed_and_invalidated_by_gate_version(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(
+        __import__("sys").modules, "coremltools", SimpleNamespace(__version__="test")
+    )
+    monkeypatch.delenv("LOCALSR_COREML_FP16_IO", raising=False)
+    monkeypatch.delenv(coreml_runtime.FORCE_ENV, raising=False)
+    for arch, shape in (("PULSE", (432, 704)), ("RealESRGAN Compact", (288, 288))):
+        program = coreml_runtime._Program(tmp_path, arch, "v1-stale", shape)
+        program.torch_tag = "float16"
+        program.directory.mkdir(parents=True, exist_ok=True)
+        program.verdicts_path.write_text(
+            json.dumps(
+                {
+                    program._verdict_key(NEURAL_ENGINE): {
+                        "accepted": True,
+                        "gate_version": 1,
+                        "reason": "matched and fast enough",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert program.verdict(NEURAL_ENGINE) is None
+
+        program.store_verdict(
+            NEURAL_ENGINE, {"accepted": True, "reason": "matched and fast enough"}
+        )
+        assert program.verdict(NEURAL_ENGINE)["accepted"] is True
+
+        # FP16 I/O, torch_tag, and forced runs each stay isolated under distinct verdict keys.
+        monkeypatch.setenv("LOCALSR_COREML_FP16_IO", "1")
+        fp16_io_program = coreml_runtime._Program(tmp_path, arch, "v1-stale", shape)
+        fp16_io_program.torch_tag = "float16"
+        assert fp16_io_program.verdict(NEURAL_ENGINE) is None
+        monkeypatch.delenv("LOCALSR_COREML_FP16_IO")
+
+        fp32_program = coreml_runtime._Program(tmp_path, arch, "v1-stale", shape)
+        fp32_program.torch_tag = ""
+        assert fp32_program.verdict(NEURAL_ENGINE) is None
+
+        monkeypatch.setenv(coreml_runtime.FORCE_ENV, "1")
+        assert program.verdict(NEURAL_ENGINE) is None
+        monkeypatch.delenv(coreml_runtime.FORCE_ENV)
+
+
+def test_speed_rejection_verdict_expires_after_7_days_or_20_uses_while_accuracy_stays_permanent(
+    real_program, monkeypatch
+):
+    now = datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: now)
+
+    real_program.store_verdict(
+        CORE_ML_GPU,
+        {"accepted": False, "reason": "slower than PyTorch", "coreml_ms": 45.0, "torch_ms": 25.0},
+    )
+    real_program.store_verdict(
+        NEURAL_ENGINE,
+        {"accepted": False, "reason": "did not match PyTorch", "psnr": 12.0},
+    )
+
+    stored = real_program.verdict(CORE_ML_GPU)
+    assert stored is not None and stored["accepted"] is False
+
+    # Time expiry: holds just under 7 days, expires after 7 days (even with 0 uses).
+    week = 7 * 86400
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: now + timedelta(seconds=week - 60))
+    assert real_program.verdict(CORE_ML_GPU) is not None
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: now + timedelta(seconds=week + 60))
+    assert real_program.verdict(CORE_ML_GPU) is None
+
+    # Accuracy rejections stay permanent regardless of age.
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: now + timedelta(days=30))
+    assert real_program.verdict(NEURAL_ENGINE)["accepted"] is False
+
+    # Use expiry: holds for 20 uses, expires after 20 uses (even within the same day).
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: now + timedelta(hours=1))
+    assert real_program.verdict(CORE_ML_GPU) is not None
+    for _ in range(19):
+        real_program.record_verdict_use(CORE_ML_GPU)
+        assert real_program.verdict(CORE_ML_GPU) is not None
+    real_program.record_verdict_use(CORE_ML_GPU)
+    assert real_program.verdict(CORE_ML_GPU) is None
+
+    # Accuracy rejections stay permanent even if record_verdict_use is called.
+    for _ in range(25):
+        real_program.record_verdict_use(NEURAL_ENGINE)
+    assert real_program.verdict(NEURAL_ENGINE)["accepted"] is False
+
+
+def test_coreml_reprobes_once_after_speed_rejection_expires_by_uses_or_age(tmp_path, monkeypatch):
+    monkeypatch.setitem(
+        __import__("sys").modules, "coremltools", SimpleNamespace(__version__="test")
+    )
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.delenv(coreml_runtime.FORCE_ENV, raising=False)
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV, raising=False)
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+
+    current_time = [datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC)]
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: current_time[0])
+
+    # Pre-seed compiled program markers so ensure_compiled is skipped.
+    original = tiny_descriptor("SPAN")
+    loads: list[str] = []
+    behaviours = {NEURAL_ENGINE: "match", CORE_ML_GPU: "match"}
+
+    def fake_load(_path, unit):
+        loads.append(unit)
+        return FakeRunner(unit, behaviours[unit], original)
+
+    monkeypatch.setattr(coreml_runtime, "_load_compiled", fake_load)
+
+    def seed_compiled(arch, identity, shape=(32, 32)):
+        prog = coreml_runtime._Program(tmp_path, arch, identity, shape)
+        prog.compiled.mkdir(parents=True, exist_ok=True)
+        (prog.compiled / "coremldata.bin").write_bytes(b"ok")
+        return prog
+
+    # 1. Use-based expiry: ANE initially busy -> falls back to GPU; after 20 uses, re-probes ANE.
+    seed_compiled("SPAN", "ane-busy")
+    timings = iter([45.0, 25.0, 20.0, 25.0])  # ANE slow (45 vs 25), GPU fast (20 vs 25)
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=3: next(timings)),
+    )
+    desc = CoreMLImageDescriptor(original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="ane-busy")
+    run(desc)
+    assert desc.model.active_unit == CORE_ML_GPU
+    assert loads == [NEURAL_ENGINE, CORE_ML_GPU]
+
+    # 20 subsequent jobs (10 on the same descriptor + 10 on fresh descriptors) reuse GPU without
+    # re-probing ANE.
+    loads.clear()
+    for _ in range(10):
+        run(desc)
+        assert desc.model.active_unit == CORE_ML_GPU
+    assert loads == []
+    for _ in range(10):
+        fresh = CoreMLImageDescriptor(
+            original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="ane-busy"
+        )
+        run(fresh)
+        assert fresh.model.active_unit == CORE_ML_GPU
+    assert loads == [CORE_ML_GPU] * 10
+
+    # After 20 uses, ANE is idle again: next job re-probes ANE once and accepts it.
+    loads.clear()
+    timings = iter([14.0, 25.0])  # ANE now faster than PyTorch
+    run(desc)
+    assert desc.model.active_unit == NEURAL_ENGINE
+    assert loads == [NEURAL_ENGINE]
+
+    # 2. Time-based expiry: single-unit route rejected for speed -> re-probes once after 7 days;
+    # if still slower, waits another 7 days / 20 uses instead of re-probing every job.
+    seed_compiled("PLKSR", "gpu-busy")
+    plksr_orig = tiny_descriptor("PLKSR")
+    monkeypatch.setattr(
+        coreml_runtime,
+        "_load_compiled",
+        lambda _path, unit: (loads.append(unit), FakeRunner(unit, "match", plksr_orig))[1],
+    )
+    loads.clear()
+    timings = iter([335.0, 290.0])  # slower than PyTorch
+    plksr = CoreMLImageDescriptor(plksr_orig, units=(CORE_ML_GPU,), identity="gpu-busy")
+    run(plksr)
+    assert plksr.model.active_unit is None
+    assert loads == [CORE_ML_GPU]
+
+    # 6 days later: still cached, no re-probe.
+    loads.clear()
+    current_time[0] += timedelta(days=6)
+    run(plksr)
+    assert plksr.model.active_unit is None
+    assert loads == []
+
+    # Past 7 days: re-probes once; still slow -> caches fresh rejection and does not re-probe next.
+    current_time[0] += timedelta(days=1, minutes=5)
+    timings = iter([330.0, 290.0])
+    run(plksr)
+    assert plksr.model.active_unit is None
+    assert loads == [CORE_ML_GPU]
+
+    loads.clear()
+    run(plksr)
+    assert plksr.model.active_unit is None
+    assert loads == []
+
+    # After another 7 days, GPU is now faster -> accepts on re-probe.
+    current_time[0] += timedelta(days=7, minutes=5)
+    timings = iter([250.0, 290.0])
+    run(plksr)
+    assert plksr.model.active_unit == CORE_ML_GPU
+    assert loads == [CORE_ML_GPU]
+
+    # 3. Accuracy rejection stays permanent even after 30 days and 25 jobs.
+    seed_compiled("SPAN", "bad-acc")
+    monkeypatch.setattr(
+        coreml_runtime,
+        "_load_compiled",
+        lambda _path, unit: (loads.append(unit), FakeRunner(unit, "garbage", original))[1],
+    )
+    loads.clear()
+    bad = CoreMLImageDescriptor(original, units=(NEURAL_ENGINE,), identity="bad-acc")
+    run(bad)
+    assert bad.model.active_unit is None
+    assert loads == [NEURAL_ENGINE]
+
+    loads.clear()
+    current_time[0] += timedelta(days=30)
+    for _ in range(25):
+        run(bad)
+    assert loads == []
