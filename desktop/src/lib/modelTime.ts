@@ -225,13 +225,14 @@ export function hardwareDurationMultiplier(deviceId: string, hardware?: Hardware
   if (dev?.is_integrated) {
     return 2.2;
   }
+  const backendFactor = /^(directml|openvino)/.test(type) ? 1.5 : 1;
   const vramGb = (dev?.total_memory ?? 0) / 1024 ** 3;
-  if (vramGb >= 20) return 0.24;
-  if (vramGb >= 14) return 0.38;
-  if (vramGb >= 10) return 0.52;
-  if (vramGb >= 7) return 0.76;
-  if (vramGb > 0) return 1.15;
-  return 0.75;
+  if (vramGb >= 20) return 0.24 * backendFactor;
+  if (vramGb >= 14) return 0.38 * backendFactor;
+  if (vramGb >= 10) return 0.52 * backendFactor;
+  if (vramGb >= 7) return 0.76 * backendFactor;
+  if (vramGb > 0) return 1.15 * backendFactor;
+  return 0.75 * backendFactor;
 }
 
 /**
@@ -443,7 +444,7 @@ export function hardwareBundleEstimate(
   if (kind === 'video') {
     if (id === 'kandinsky_vsr_2_q8') return undefined;
     let baseM1PerFrame = 38;
-    if (id.includes('flashvsr')) baseM1PerFrame = 42;
+    if (id.includes('flashvsr')) baseM1PerFrame = 25;
     else if (id.includes('7b')) baseM1PerFrame = id.includes('q4') ? 68 : 82;
     else if (id.includes('3b')) baseM1PerFrame = id.includes('q4') ? 36 : 44;
     const seconds = Math.max(0.2, baseM1PerFrame * mult);
@@ -480,8 +481,17 @@ export function hardwareBundleEstimate(
   if (kind === 'photo_bundle') {
     // VOSR 2.0 was measured at ~34.7 s for 4096^2 (25 tiles) on RX 9060 XT (ratio 0.38):
     // 3.65 s/tile * 25 tiles = 91.25 s at M1 Pro baseline (1.0).
-    const baseM1 = id.includes('vosr') ? 25 * 3.65 : id.includes('bf16') ? 115 : 80;
-    const seconds = Math.max(5, baseM1 * mult);
+    // ImageSR at 4× uses about 30 tiles; the M1 Pro's newer MLX path took
+    // 20–21 s/tile. RX 9060 XT took ~10 s/tile. Streamed small cards need
+    // extra time for host transfers and banded decode.
+    const streaming =
+      !id.includes('vosr') &&
+      deviceId.startsWith('cuda') &&
+      (hardware?.device?.total_memory ?? Infinity) < 8 * 1024 ** 3
+        ? 1.6
+        : 1;
+    const baseM1 = id.includes('vosr') ? 25 * 3.65 : id.includes('bf16') ? 900 : 650;
+    const seconds = Math.max(5, baseM1 * mult * streaming);
     const text = formatRoughDuration(seconds, false, tr);
     if (!text) return undefined;
     const duration = spokenRoughDuration(seconds, false, tr);
@@ -504,7 +514,7 @@ export function hardwareBundleEstimate(
     };
   }
   if (kind === 'reflection') {
-    const baseM1 = id.includes('q4') ? 125 : id.includes('q3') ? 105 : 85;
+    const baseM1 = id.includes('q4') ? 400 : id.includes('q3') ? 320 : 300;
     const seconds = Math.max(5, baseM1 * mult);
     const text = formatRoughDuration(seconds, false, tr);
     if (!text) return undefined;

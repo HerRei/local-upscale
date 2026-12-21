@@ -370,4 +370,21 @@ describe('the words of a time', () => {
     );
     expect(vosrEst?.cell.text).toBe('≈ 35 s');
   });
+  it('uses measured photo and reflection times on an M1 Pro', async () => {
+    const { hardwareBundleEstimate } = await import('./modelTime');
+    const device = {
+      id: 'mps',
+      type: 'mps',
+      name: 'Apple M1 Pro',
+      total_memory: 12 * 1024 ** 3,
+      free_memory: 10 * 1024 ** 3,
+      supports_fp16: true,
+      is_integrated: true,
+      recommended_tile_sizes: [256],
+    };
+    const estimate = (kind: 'photo_bundle' | 'reflection', id: string) =>
+      hardwareBundleEstimate(kind, id, 'mps', device.name, { device })?.cell.text;
+    expect(estimate('photo_bundle', 'kandinsky_imagesr_2_q8')).toBe('≈ 11 min');
+    expect(estimate('reflection', 'windowseat_q2')).toBe('≈ 5 min');
+  });
 });
