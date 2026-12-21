@@ -926,7 +926,7 @@ def test_fetch_extra_sources_verify_only_rejects_mismatched_bytes_without_downlo
         )
 
 
-def test_l1_intel_notices_and_xpu_withholding_wording():
+def test_l1_intel_notices_and_xpu_labs_wording():
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     collapsed = " ".join(notices.split())
     # L-1: Intel OpenMP and oneMKL notices must be present with verbatim ISSL text.
@@ -942,22 +942,101 @@ def test_l1_intel_notices_and_xpu_withholding_wording():
     ):
         assert snippet in collapsed, f"THIRD_PARTY_NOTICES.md missing L-1 notice text: {snippet!r}"
 
-    # XPU withholding wording must not contradict Windows torch shipping Intel OpenMP/MKL.
-    targets = json.loads((ROOT / "ci/tauri-targets.json").read_text(encoding="utf-8"))
-    xpu = next(t for t in targets["withheld_targets"] if t["id"] == "linux-x86_64-xpu")
-    assert "conflicts with LGPL relinking" not in xpu["reason"]
-    assert "indemnify Intel" not in xpu["reason"]
-    assert "oneAPI" in xpu["reason"]
-
     licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
-    xpu_doc = licensing_doc.split("**Intel XPU (Linux)**", 1)[1].split("- **Windows ARM64", 1)[0]
-    assert "indemnify Intel" not in xpu_doc
+    xpu_doc = licensing_doc.split("**Intel XPU (Linux", 1)[1].split("\n- **", 1)[0]
+    assert "conflicts with LGPL relinking" not in xpu_doc
     assert "oneAPI" in xpu_doc
+    assert "Labs" in xpu_doc
 
     platforms_doc = (ROOT / "docs/platforms.md").read_text(encoding="utf-8")
     xpu_plat = platforms_doc.split("**Intel XPU on Linux**", 1)[1].split("- **Windows ARM64", 1)[0]
-    assert "indemnify Intel" not in xpu_plat
+    assert "conflicts with LGPL relinking" not in xpu_plat
     assert "oneAPI" in xpu_plat
+    assert "Level Zero" in xpu_plat
+    assert "Labs" in xpu_plat
+
+
+def test_intel_xpu_owner_acceptance_notices_and_eula_section_7_3_passthrough():
+    eula_url = (
+        "https://www.intel.com/content/www/us/en/developer/articles/license/"
+        "end-user-license-agreement.html"
+    )
+    passthrough_quote = (
+        "Any Redistributables provided to You by Intel in Executable Code can only be "
+        "distributed (i) in Executable Code, and (ii) subject to a license agreement that "
+        "prohibits reverse engineering, decompiling or disassembly of those Redistributables"
+    )
+
+    licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
+    collapsed_doc = " ".join(licensing_doc.split())
+    withheld_section = collapsed_doc.split("## Withheld packages", 1)[1].split(
+        "Published packages:", 1
+    )[0]
+    assert "Intel XPU" not in withheld_section
+    assessment = collapsed_doc.split("## Legal assessment", 1)[1]
+    for snippet in (
+        "21 December 2026",
+        "Hermes Reisner",
+        "linux-x86_64-xpu",
+        "Intel End User License Agreement for Developer Tools",
+        "Intel Simplified Software License",
+        "febfb69a5b058f55",
+        "7.3",
+        eula_url,
+        "collect_xpu_runtime.py",
+        "RECORD",
+    ):
+        assert snippet in assessment, (
+            f"docs/licensing-media.md missing 21 Dec XPU acceptance term: {snippet!r}"
+        )
+
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed_notices = " ".join(notices.split())
+    xpu_section = collapsed_notices.split(
+        "**Intel XPU oneAPI runtime (Linux Intel XPU Labs edition)**", 1
+    )[1].split("- **macOS system codecs**", 1)[0]
+    for snippet in (
+        "Intel Arc and Core Ultra GPUs (Labs)",
+        "Intel End User License Agreement for Developer Tools",
+        "Version August 2024",
+        eula_url,
+        passthrough_quote,
+        "libsycl.so.9",
+        "libur_loader.so.0",
+        "libur_adapter_level_zero.so.0",
+        "libur_adapter_level_zero_v2.so.0",
+        "libur_adapter_opencl.so.0",
+        "libmkl_sycl_blas.so.6",
+        "libccl.so.2",
+        "libpti_view.so.1",
+        "libumf.so.1",
+        "libhwloc.so.15",
+        "Intel Simplified Software License (Version October 2022)",
+        "Section 6.1",
+        "disclaims all warranties of any kind",
+        "Section 7",
+        "7.3",
+        "binding",
+        "loss of revenue",
+        "loss of, damage to, or corruption of data",
+        "indirect, incidental, special or consequential",
+        "$100",
+        "U.S. Government",
+        "libze_loader.so.1",
+        "ocl-icd",
+    ):
+        assert snippet in xpu_section, (
+            f"THIRD_PARTY_NOTICES.md XPU notice missing required clause: {snippet!r}"
+        )
+    # Descriptive wording only (EULA §2.1.D(4)(ii)-(iii)): no marketing/certification claims.
+    lower_xpu = xpu_section.lower()
+    assert "optimised by intel" not in lower_xpu
+    assert "optimized by intel" not in lower_xpu
+    assert "not certified, guaranteed or endorsed by intel" in lower_xpu
+
+    exceptions = " ".join((ROOT / "LICENSE-EXCEPTIONS").read_text(encoding="utf-8").split())
+    for term in ("SYCL/DPC++", "Unified Runtime", "oneCCL", "UMF", "PTI"):
+        assert term in exceptions, f"LICENSE-EXCEPTIONS missing explicit XPU runtime term: {term!r}"
 
 
 def test_l1_intel_openmp_owner_acceptance_and_passthrough_terms():

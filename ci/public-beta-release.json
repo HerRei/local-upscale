@@ -81,6 +81,15 @@
       "coverage": "main-path",
       "package": "candidate",
       "signing": "sha256-and-update-signature"
+    },
+    {
+      "id": "linux-x86_64-xpu",
+      "platform": "linux",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "coverage": "labs",
+      "package": "candidate",
+      "signing": "sha256-and-update-signature"
     }
   ]
 }
