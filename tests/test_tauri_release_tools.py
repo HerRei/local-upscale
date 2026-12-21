@@ -3104,3 +3104,256 @@ def test_windows_installers_workflow_smokes_074_update_and_keeps_regression_chai
     )
     assert '--update-from $installers["v0.7.1-beta"]' in workflow
     assert '--update-from $installers["v0.7.4-beta"]' in workflow
+
+
+def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
+    import release_targets as rt_mod
+
+    registry = json.loads((ROOT / "ci" / "tauri-targets.json").read_text(encoding="utf-8"))
+    registry["targets"].append(
+        {
+            "id": "windows-arm64-qnn",
+            "tier": "B",
+            "labs": True,
+            "portable_zip": True,
+            "platform": "windows",
+            "architecture": "arm64",
+            "backend": "QNN",
+            "index": "cpu",
+            "suffix": "Windows-QNN-arm64.exe",
+            "signing": "authenticode-valid",
+            "scratch_peak_gib": 20,
+            "update": {"backend": "qnn", "kind": "native"},
+        }
+    )
+    path = tmp_path / "btier-targets.json"
+    path.write_text(json.dumps(registry), encoding="utf-8")
+    monkeypatch.setattr(release_targets, "REGISTRY", path)
+    monkeypatch.setattr(rt_mod, "REGISTRY", path)
+    return path
+
+
+def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Default registry targets are all tier A.
+    for entry in release_targets.targets():
+        assert release_targets.target_tier(entry) == "A"
+    assert [t["id"] for t in release_targets.required_targets()] == [
+        t["id"] for t in release_targets.targets()
+    ]
+
+    path = _registry_with_btier_target(tmp_path, monkeypatch)
+    all_ids = [t["id"] for t in release_targets.targets()]
+    req_ids = [t["id"] for t in release_targets.required_targets()]
+    feed_ids = [t["id"] for t in release_targets.feed_targets()]
+    req_feed_ids = [t["id"] for t in release_targets.required_feed_targets()]
+    assert "windows-arm64-qnn" in all_ids
+    assert "windows-arm64-qnn" not in req_ids
+    assert "windows-arm64-qnn" in feed_ids
+    assert "windows-arm64-qnn" not in req_feed_ids
+
+    artifacts = {item["id"]: item for item in release_targets.artifact_entries("1.2.3-beta")}
+    assert artifacts["windows-arm64-qnn"]["optional"] is True
+    assert artifacts["windows-arm64-qnn"]["tier"] == "B"
+    assert "optional" not in artifacts["linux-x86_64-cpu"]
+
+    assert [
+        t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="B")["include"]
+    ] == ["windows-arm64-qnn"]
+    assert "windows-arm64-qnn" not in [
+        t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="A")["include"]
+    ]
+
+    bad = json.loads(path.read_text(encoding="utf-8"))
+    bad["targets"][-1]["tier"] = "C"
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="tier"):
+        release_targets.targets()
+
+
+def test_btier_verify_prepared_release_requires_all_a_and_allows_optional_b(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _registry_with_btier_target(tmp_path, monkeypatch)
+    manifest_data = {
+        "schema_version": 1,
+        "version": "1.2.3-beta",
+        "artifacts": release_targets.artifact_entries("1.2.3-beta"),
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
+    prev_list = tmp_path / "previous-engine-files.txt"
+    prev_list.write_text("# Releases: 0.7.4-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+
+    def write_prepared(folder: Path, installer_ids: list[str], source_ids: list[str]) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        payload = folder / "payload.bin"
+        payload.write_bytes(b"ok")
+        digest = hashlib.sha256(b"ok").hexdigest()
+        index = {
+            "repository_commit": COMMIT,
+            "version": "1.2.3-beta",
+            "installers": [{"id": tid} for tid in installer_ids],
+            "source_matrix": {tid: "source.tar.gz" for tid in source_ids},
+            "public_assets": [{"filename": "payload.bin", "sha256": digest, "size": 2}],
+        }
+        (folder / "release-index.json").write_text(json.dumps(index), encoding="utf-8")
+        (folder / "SHA256SUMS").write_text(f"{digest}  payload.bin\n", encoding="utf-8")
+        (folder / "release-files.txt").write_text(
+            "\n".join(str(folder / n) for n in ("payload.bin", "SHA256SUMS", "release-index.json"))
+            + "\n",
+            encoding="utf-8",
+        )
+
+    a_ids = [t["id"] for t in release_targets.required_targets()]
+    all_ids = [t["id"] for t in release_targets.targets()]
+
+    # All A without B passes.
+    a_only = tmp_path / "a-only"
+    write_prepared(a_only, a_ids, a_ids)
+    verify_prepared.verify(a_only, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # All A plus B (with source) passes.
+    with_b = tmp_path / "with-b"
+    write_prepared(with_b, all_ids, all_ids)
+    verify_prepared.verify(with_b, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # Missing an A target fails.
+    missing_a = tmp_path / "missing-a"
+    write_prepared(missing_a, a_ids[:-1], a_ids[:-1])
+    with pytest.raises(ValueError, match="missing targets"):
+        verify_prepared.verify(missing_a, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # B installer without matching B source fails (licence gates still apply).
+    b_no_source = tmp_path / "b-no-source"
+    write_prepared(b_no_source, all_ids, a_ids)
+    with pytest.raises(ValueError, match="missing targets"):
+        verify_prepared.verify(b_no_source, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # Unknown target fails.
+    unknown = tmp_path / "unknown"
+    write_prepared(unknown, [*a_ids, "linux-x86_64-bogus"], [*a_ids, "linux-x86_64-bogus"])
+    with pytest.raises(ValueError, match="missing targets"):
+        verify_prepared.verify(unknown, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+
+def test_btier_signing_skips_absent_b_verify_feed_allows_missing_b_and_late_b_publish_merges(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _registry_with_btier_target(tmp_path, monkeypatch)
+    all_downloads = platform_downloads(tmp_path)
+    # Move the B-tier download aside so the initial release only has A-tier targets.
+    late_downloads = tmp_path / "late-downloads"
+    late_downloads.mkdir()
+    shutil.move(str(all_downloads / "windows-arm64-qnn"), str(late_downloads / "windows-arm64-qnn"))
+
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path)
+    skipped: list[str] = []
+    update_signing.add_platforms(
+        all_downloads,
+        feed_path,
+        COMMIT,
+        release_version="1.2.3-beta",
+        sign=fake_sign,
+        skipped_optional=skipped,
+    )
+    assert skipped == ["windows-arm64-qnn"]
+    feed_a_only = json.loads(feed_path.read_text(encoding="utf-8"))
+    assert "windows-aarch64-qnn-native" not in feed_a_only["platforms"]
+
+    # Feed verification succeeds with all A targets and optional B absent.
+    verify_feed(feed_path, [all_downloads, mac])
+
+    # Missing an A target still fails feed verification.
+    broken = json.loads(json.dumps(feed_a_only))
+    del broken["platforms"]["linux-x86_64-cpu-native"]
+    broken_path = tmp_path / "broken-beta.json"
+    broken_path.write_text(json.dumps(broken), encoding="utf-8")
+    with pytest.raises(ValueError, match="linux-x86_64-cpu-native"):
+        verify_feed(broken_path, [all_downloads, mac])
+
+    # Present but tampered B-tier folder must fail signing (never silently skipped).
+    bad_b = tmp_path / "bad-b"
+    shutil.copytree(late_downloads, bad_b)
+    (bad_b / "windows-arm64-qnn" / "LocalSR-v1.2.3-beta-Windows-QNN-arm64.exe.sha256").write_text(
+        "0" * 64 + "  LocalSR-v1.2.3-beta-Windows-QNN-arm64.exe\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="checksum"):
+        update_signing.add_platforms(
+            bad_b, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+        )
+
+    # Late B-tier publishing merges into the existing A-only feed without touching A entries.
+    late_sigs = update_signing.add_platforms(
+        late_downloads,
+        feed_path,
+        COMMIT,
+        release_version="1.2.3-beta",
+        sign=fake_sign,
+    )
+    assert late_sigs
+    merged = json.loads(feed_path.read_text(encoding="utf-8"))
+    assert "windows-aarch64-qnn-native" in merged["platforms"]
+    for key, entry in feed_a_only["platforms"].items():
+        assert merged["platforms"][key] == entry
+    verify_feed(feed_path, [all_downloads, late_downloads, mac])
+
+
+def test_btier_previous_engine_files_and_upgrade_check_use_last_release_with_target(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _registry_with_btier_target(tmp_path, monkeypatch)
+    list_file = tmp_path / "previous-engine-files.txt"
+    list_file.write_text(
+        "# Releases: 0.7.3-beta\nlocalsr-engine-id.txt\n",
+        encoding="utf-8",
+    )
+    # 0.7.4-beta was a hotfix without windows-arm64-qnn; 0.7.3-beta was the last release with it.
+    verify_prepared.check_previous_engine_files(
+        "0.8.0-beta",
+        list_path=list_file,
+        older_releases=("v0.7.3-beta", "v0.7.4-beta"),
+        target_id="windows-arm64-qnn",
+        target_releases={"windows-arm64-qnn": ("v0.7.3-beta",)},
+    )
+    # If even 0.7.3-beta (the last release with that B target) is missing, it fails.
+    empty_list = tmp_path / "empty-previous-engine-files.txt"
+    empty_list.write_text("# Releases: 0.7.2-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="0.7.3-beta"):
+        verify_prepared.check_previous_engine_files(
+            "0.8.0-beta",
+            list_path=empty_list,
+            older_releases=("v0.7.3-beta", "v0.7.4-beta"),
+            target_id="windows-arm64-qnn",
+            target_releases={"windows-arm64-qnn": ("v0.7.3-beta",)},
+        )
+    # A B-tier target that never shipped before passes without requiring a previous release.
+    verify_prepared.check_previous_engine_files(
+        "0.8.0-beta",
+        list_path=empty_list,
+        older_releases=("v0.7.3-beta", "v0.7.4-beta"),
+        target_id="windows-arm64-qnn",
+        target_releases={"windows-arm64-qnn": ()},
+    )
+
+    # upgrade_check skips HTTP 404 delta seeds for B-tier targets, but fails for A-tier.
+    import urllib.error
+
+    upgrade = load_script("upgrade_check")
+
+    def raise_404(*_args, **_kwargs):
+        raise urllib.error.HTTPError("https://example.invalid/x", 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(upgrade, "fetch_release_seed", raise_404)
+    assert (
+        upgrade.fetch_release_seed_if_present(
+            "v0.7.4-beta", "windows-arm64-qnn", tmp_path / "seed-b"
+        )
+        is None
+    )
+    with pytest.raises(urllib.error.HTTPError):
+        upgrade.fetch_release_seed_if_present(
+            "v0.7.4-beta", "linux-x86_64-cpu", tmp_path / "seed-a"
+        )
