@@ -875,3 +875,17 @@ def test_fits_save_memory_rejects_reported_large_case_and_admits_normal_case(tmp
     with pytest.raises(ValueError, match="needs about .* GB of memory.*8 GB"):
         disk_space.require_image_room(base, 6000, 4000, scale=4)
     disk_space.require_image_room(base, 2048, 2048, scale=2)
+
+
+def test_streamed_prores_hq_reserves_two_high_bitrate_outputs(tmp_path, monkeypatch):
+    claims = []
+    monkeypatch.setattr(disk_space, "require_room", claims.extend)
+    pixels = 1920 * 1080 * 300
+    disk_space.require_video_room(
+        {"output_video_path": str(tmp_path / "result.mov"), "video_codec": "prores_hq"},
+        1920,
+        1080,
+        300,
+    )
+    # At around 220 Mbit/s for 1080p30, reserve half a byte per pixel for each copy.
+    assert claims == [(tmp_path, pixels + 2 * (1 << 20))]

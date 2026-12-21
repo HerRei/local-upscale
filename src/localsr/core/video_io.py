@@ -1416,18 +1416,25 @@ def _remove_system_sidecars(final: Path) -> None:
 
 
 def _user_stream_provider(
-    external_ffmpeg, video_codec, container, hdr_format, video_bit_depth, width, height, whole_clip
+    external_ffmpeg,
+    video_codec,
+    container,
+    hdr_format,
+    video_bit_depth,
+    width,
+    height,
+    whole_clip,
+    *,
+    fps=0.0,
+    hdr_metadata=None,
 ):
-    """Raw Matroska accepts 8-bit YUV420 and carries the same millisecond PTS as the master."""
-    from .external_ffmpeg import ExternalFFmpeg, ExternalFFmpegError
+    """Select the user encoder using the same depth and provider priority as the master."""
+    from .external_ffmpeg import ExternalFFmpeg, ExternalFFmpegError, _encoder_works
     from .media_bridge import as_bridge
 
     if (
         external_ffmpeg is None
-        or not whole_clip
-        or hdr_format
-        or video_bit_depth != 8
-        or video_codec not in EXTERNAL_OUTPUT_CODECS
+        or video_codec not in EXTERNAL_OUTPUT_CODECS + ("prores_hq",)
         or width <= 0
         or height <= 0
         or (video_codec == "hevc" and (width < 64 or height < 64))
@@ -1435,18 +1442,56 @@ def _user_stream_provider(
         or height % 2
     ):
         return None
+    high_depth = bool(hdr_format) or video_bit_depth == 10 or video_codec == "prores_hq"
+    if high_depth:
+        try:
+            if not av.format.ContainerFormat("nut", "w").is_output:
+                return None
+        except ValueError:
+            return None
     bridge = as_bridge(external_ffmpeg)
     try:
         provider = bridge.export_provider(
-            video_codec, container=normalize_container(container), size=(width, height)
+            video_codec,
+            hdr=bool(hdr_format),
+            video_bit_depth=video_bit_depth,
+            container=normalize_container(container),
+            size=(width, height),
+            fps=fps,
         )
     except ExternalFFmpegError:
         return None
-    return provider if isinstance(provider, ExternalFFmpeg) else None
+    if not isinstance(provider, ExternalFFmpeg):
+        return None
+    if high_depth and video_codec == "hevc":
+        if (
+            hdr_metadata is not None
+            and hdr_metadata.x265_params()
+            and "libx265" not in provider.encoders
+        ):
+            return None
+        if not any(
+            _encoder_works(provider, name, True)
+            for name in provider.encoder_candidates(
+                video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
+            )
+        ):
+            return None
+    return provider
 
 
 def streams_to_user(
-    external_ffmpeg, video_codec, container, hdr_format, video_bit_depth, width, height, whole_clip
+    external_ffmpeg,
+    video_codec,
+    container,
+    hdr_format,
+    video_bit_depth,
+    width,
+    height,
+    whole_clip,
+    *,
+    fps=0.0,
+    hdr_metadata=None,
 ) -> bool:
     return (
         _user_stream_provider(
@@ -1458,6 +1503,8 @@ def streams_to_user(
             width,
             height,
             whole_clip,
+            fps=fps,
+            hdr_metadata=hdr_metadata,
         )
         is not None
     )
@@ -1500,7 +1547,7 @@ def _stream_auxiliary_tracks(
                 continue
             if kind == "subtitle" and (
                 (
-                    container_format == "mp4"
+                    container_format in {"mp4", "mov"}
                     and (not subtitle_is_text(stream) or "mov_text" not in encoders)
                 )
                 or not stream_copy_supported(stream, "mkv")
@@ -1522,6 +1569,37 @@ def _stream_auxiliary_tracks(
     return tracks
 
 
+def _matroska_milliseconds(seconds: Fraction) -> int:
+    """FFmpeg's positive timestamp rescaling rounds half a millisecond upwards."""
+    return int(seconds * 1000 + Fraction(1, 2))
+
+
+def _raw_export_pixels(rgb, pixel_format, hdr_format, color, reformatter):
+    """The planar samples the corresponding FFV1 master would carry."""
+    if hdr_format:
+        if rgb.dtype != np.float32 or not np.isfinite(rgb).all():
+            raise ValueError(
+                "HDR export requires finite float32 HDR RGB; 8-bit frames are refused."
+            )
+        rgb = np.clip(rgb, 0.0, 1.0)
+        rgb_format = "gbrpf32le"
+    elif pixel_format != "yuv420p":
+        rgb = rgb16(rgb)
+        rgb_format = "rgb48le"
+    else:
+        rgb = rgb8(rgb)
+        rgb_format = "rgb24"
+    matrix = "BT2020" if hdr_format else _SWSCALE_MATRIX[color.matrix]
+    return reformatter.reformat(
+        av.VideoFrame.from_ndarray(rgb, format=rgb_format),
+        format=pixel_format,
+        src_colorspace=matrix,
+        dst_colorspace=matrix,
+        src_color_range=2,
+        dst_color_range=1 if hdr_format else color.range,
+    )
+
+
 def _write_raw_video_pipe(
     pipe,
     frames,
@@ -1535,79 +1613,99 @@ def _write_raw_video_pipe(
     color,
     tracks,
     source_start_seconds,
+    hdr_format="",
+    pixel_format="yuv420p",
+    auxiliary_path=None,
 ):
-    """Mux uncompressed YUV420 packets and the source's auxiliary packets directly to stdin.
+    """Mux raw planar packets and copy the source auxiliary streams.
 
-    LocalSR's codec policy includes the rawvideo decoder and Matroska muxer. A tiny
-    YUV4MPEG header supplies the raw stream parameters without needing an encoder or
-    changing the shipped runtime. A separate input per auxiliary track keeps packet
-    lookahead bounded even when one track is sparse.
+    A YUV4MPEG header supplies the raw stream parameters without a raw encoder.
+    Matroska accepts 8-bit YUV420, while NUT preserves the 10-bit format tags.
+    NUT cannot carry all Matroska subtitles, so high-depth exports write only
+    the small auxiliary streams to a separate Matroska file for packet remuxing.
+    A separate input per auxiliary track keeps packet lookahead bounded.
     """
     fps_fraction = Fraction(str(float(fps))).limit_denominator(100_000) if fps else Fraction(25)
     start = float(origin) if timed else source_start_seconds
+    chroma = {"yuv420p": "420", "yuv420p10le": "420p10", "yuv422p10le": "422p10"}[pixel_format]
+    high_depth = pixel_format != "yuv420p"
     header = (
         f"YUV4MPEG2 W{width} H{height} F{fps_fraction.numerator}:{fps_fraction.denominator} "
-        "Ip A1:1 C420\n"
+        f"Ip A1:1 C{chroma}\n"
     ).encode()
     with (
+        ExitStack() as stack,
         av.open(io.BytesIO(header), format="yuv4mpegpipe") as template,
         av.open(
             pipe,
             mode="w",
-            format="matroska",
-            options={"live": "1", "flush_packets": "1", "max_interleave_delta": "1"},
+            format="nut" if high_depth else "matroska",
+            options={"flush_packets": "1", "max_interleave_delta": "1"}
+            if high_depth
+            else {"live": "1", "flush_packets": "1", "max_interleave_delta": "1"},
         ) as output,
     ):
         video = add_parameter_copy(output, template.streams.video[0])
-        video.time_base = time_base
+        video.time_base = Fraction(1, 1000) if high_depth else time_base
+        aux_output = (
+            stack.enter_context(av.open(str(auxiliary_path), "w", format="matroska"))
+            if auxiliary_path is not None and tracks
+            else output
+        )
         auxiliary = []
         subtitle_end = 0.0
+        auxiliary_written = False
         for source, stream in tracks:
-            target = add_copied_stream(output, stream)
+            target = add_copied_stream(aux_output, stream)
             packets = iter(source.demux(stream))
             packet = _next_trimmed_packet(packets, start, float("inf"))
             auxiliary.append([target, packets, packet])
 
         def mux_auxiliary(end):
-            nonlocal subtitle_end
+            nonlocal subtitle_end, auxiliary_written
             for entry in auxiliary:
                 target, packets, packet = entry
                 while packet is not None and _packet_time(packet) < end:
                     if target.type == "subtitle":
                         subtitle_end = max(subtitle_end, _packet_end_time(packet))
                     packet.stream = target
-                    output.mux(packet)
+                    aux_output.mux(packet)
+                    auxiliary_written = True
                     packet = _next_trimmed_packet(packets, start, float("inf"))
                 entry[2] = packet
 
         reformatter = VideoReformatter()
-        matrix = _SWSCALE_MATRIX[color.matrix]
         last_pts = -1
         end = 0.0
         for index, item in enumerate(frames):
-            rgb = rgb8(item.rgb if timed else item)
+            rgb = item.rgb if isinstance(item, TimedVideoFrame) else item
             if rgb.shape != (height, width, 3):
                 raise ValueError(
                     f"frame {index} has shape {rgb.shape}; expected ({height}, {width}, 3)"
                 )
-            pixels = reformatter.reformat(
-                av.VideoFrame.from_ndarray(rgb, format="rgb24"),
-                format="yuv420p",
-                src_colorspace=matrix,
-                dst_colorspace=matrix,
-                src_color_range=2,
-                dst_color_range=color.range,
-            )
+            pixels = _raw_export_pixels(rgb, pixel_format, hdr_format, color, reformatter)
             pts = round((item.timestamp - origin if timed else index / fps_fraction) / time_base)
             duration = max(1, round((item.duration if timed else 1 / fps_fraction) / time_base))
             if pts <= last_pts:
                 raise ValueError("Output presentation timestamps must increase.")
-            packet = av.Packet(pixels.to_ndarray().tobytes())
+            sample_bytes = 2 if high_depth else 1
+            packet = av.Packet(
+                b"".join(
+                    np.frombuffer(plane, dtype=np.uint8)[: plane.height * plane.line_size]
+                    .reshape(plane.height, plane.line_size)[:, : plane.width * sample_bytes]
+                    .tobytes()
+                    for plane in pixels.planes
+                )
+            )
             packet.stream = video
             packet.pts = packet.dts = pts
             packet.time_base = time_base
             packet.duration = duration
             packet.is_keyframe = True
+            if high_depth:
+                packet.pts = packet.dts = _matroska_milliseconds(pts * time_base)
+                packet.duration = max(1, _matroska_milliseconds(duration * time_base))
+                packet.time_base = Fraction(1, 1000)
             output.mux(packet)
             last_pts = pts
             end = float((packet.pts + packet.duration) * packet.time_base)
@@ -1616,7 +1714,34 @@ def _write_raw_video_pipe(
     # A subtitle can outlast an unexpectedly short clip. Emit it at its actual
     # timestamp (players read Matroska sequentially), then clip its duration in a
     # packet-only remux if necessary, once we know the end of the restored video.
-    return end if subtitle_end > end else None
+    return end, (end if subtitle_end > end else None), auxiliary_written
+
+
+def _restore_prores_last_duration(source_path, output_path, end, cancel_event):
+    """NUT carries PTS, but infers duration from its nominal rate. For intra-frame
+    ProRes, restore a different final frame duration by copying compressed packets."""
+    with (
+        av.open(str(source_path), options={"protocol_whitelist": "file"}) as source,
+        av.open(str(output_path), "w", format="mov", options={"movflags": "+faststart"}) as output,
+    ):
+        video = source.streams.video[0]
+        target = add_parameter_copy(output, video)
+        output.metadata.update(source.metadata)
+        target.metadata.update(video.metadata)
+        last = None
+        for packet in source.demux(video):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            if packet.pts is None:
+                continue
+            if last is not None:
+                last.stream = target
+                output.mux(last)
+            last = packet
+        if last is not None:
+            last.duration = max(1, round(end / last.time_base) - last.pts)
+            last.stream = target
+            output.mux(last)
 
 
 def _clip_streamed_subtitles(
@@ -1673,6 +1798,10 @@ def _user_stream_export(
     source_start_seconds,
     warning_callback,
     note_callback,
+    hdr_format,
+    hdr_metadata,
+    video_bit_depth,
+    preserve_timing,
 ):
     from . import external_ffmpeg as user_ffmpeg
 
@@ -1685,7 +1814,7 @@ def _user_stream_export(
     color = _resolve_encode_sdr_color(
         sdr_bt709=sdr_bt709, sdr_color=sdr_color, first=first, width=width, height=height
     )
-    timed = isinstance(first, TimedVideoFrame)
+    timed = isinstance(first, TimedVideoFrame) and preserve_timing
     origin = first.timestamp if timed else Fraction(0)
     time_base = (
         first.time_base
@@ -1696,7 +1825,14 @@ def _user_stream_export(
     first = None
     final = _owned_output_temporary(destination, "external", temporary_directory)
     muxed = None
+    auxiliary_path = None
+    high_depth = bool(hdr_format) or video_bit_depth == 10
+    pixel_format = (
+        "yuv422p10le" if video_codec == "prores_hq" else "yuv420p10le" if high_depth else "yuv420p"
+    )
+    last_end = 0.0
     trim_subtitles_at = None
+    auxiliary_written = False
     try:
         with ExitStack() as stack:
             tracks = _stream_auxiliary_tracks(
@@ -1709,9 +1845,14 @@ def _user_stream_export(
                 note_callback,
             )
 
+            if high_depth and tracks:
+                auxiliary_path = _owned_output_temporary(
+                    destination, "auxiliary", temporary_directory
+                )
+
             def write(pipe, items):
-                nonlocal trim_subtitles_at
-                trim_subtitles_at = _write_raw_video_pipe(
+                nonlocal last_end, trim_subtitles_at, auxiliary_written
+                last_end, trim_subtitles_at, auxiliary_written = _write_raw_video_pipe(
                     pipe,
                     items,
                     timed=timed,
@@ -1723,6 +1864,9 @@ def _user_stream_export(
                     color=color,
                     tracks=tracks,
                     source_start_seconds=source_start_seconds,
+                    hdr_format=hdr_format,
+                    pixel_format=pixel_format,
+                    auxiliary_path=auxiliary_path,
                 )
 
             user_ffmpeg.stream_output(
@@ -1737,12 +1881,37 @@ def _user_stream_export(
                 height=height,
                 fps=fps,
                 sdr_tags=color.ffmpeg_names(),
+                hdr_format=hdr_format,
+                hdr_metadata=hdr_metadata,
+                video_bit_depth=video_bit_depth,
                 cancel_event=cancel_event,
                 note_callback=note_callback,
                 warning_callback=warning_callback,
                 on_draining=(lambda: stage_callback("external_encode")) if stage_callback else None,
             )
+        if video_codec == "prores_hq" and abs(written_seconds(str(final)) - last_end) > 0.0005:
+            muxed = _owned_output_temporary(destination, "mux", temporary_directory)
+            _restore_prores_last_duration(
+                final, muxed, Fraction(round(last_end * 1000), 1000), cancel_event
+            )
+            final, muxed = muxed, final
+        if auxiliary_path is not None and auxiliary_written:
+            if muxed is None:
+                muxed = _owned_output_temporary(destination, "mux", temporary_directory)
+            user_ffmpeg.mux_streamed_auxiliary(
+                ffmpeg,
+                final,
+                auxiliary_path,
+                muxed,
+                container=container_format,
+                cancel_event=cancel_event,
+                note_callback=note_callback,
+                warning_callback=warning_callback,
+            )
+            final, muxed = muxed, final
         if trim_subtitles_at is not None:
+            if muxed is not None:
+                muxed.unlink(missing_ok=True)
             muxed = _owned_output_temporary(destination, "mux", temporary_directory)
             _clip_streamed_subtitles(
                 ffmpeg,
@@ -1767,6 +1936,8 @@ def _user_stream_export(
         final.unlink(missing_ok=True)
         if muxed is not None:
             muxed.unlink(missing_ok=True)
+        if auxiliary_path is not None:
+            auxiliary_path.unlink(missing_ok=True)
 
 
 def _external_export(
@@ -1788,6 +1959,9 @@ def _external_export(
 ) -> str:
     """Choose a streaming encoder for compatible clips, or write a lossless master."""
     stream_to_system = master_options.pop("stream_to_system", False)
+    whole_clip = master_options.pop("whole_clip", True)
+    hdr_metadata = master_options.get("hdr_metadata")
+    can_stream = stream_to_system and (hdr_metadata is None or hdr_metadata.light_known_upfront)
     keep_partial = master_options.pop("keep_partial", False)
     video_bit_depth = master_options.get("video_bit_depth", 8)
     require_even_dimensions(video_codec, width, height)
@@ -1806,11 +1980,50 @@ def _external_export(
         video_bit_depth,
         width,
         height,
-        stream_to_system,
+        can_stream and whole_clip and master_options.get("preserve_timing", True),
     )
+    original_audio_source = master_options.pop("audio_source", None)
+    if (
+        can_stream
+        and not streamed
+        and _streams_to_system_pictures(
+            external_ffmpeg,
+            video_codec,
+            container_format,
+            hdr_format,
+            video_bit_depth,
+            width,
+            height,
+            audio_source=original_audio_source,
+            subtitle_source=master_options.get("subtitle_source"),
+            fps=fps,
+        )
+    ):
+        from .media_bridge import as_bridge
+
+        return _system_picture_stream_export(
+            frames,
+            destination,
+            system=as_bridge(external_ffmpeg).system,
+            video_codec=video_codec,
+            container_format=container_format,
+            crf=crf,
+            fps=fps,
+            width=width,
+            height=height,
+            hdr_format=hdr_format,
+            hdr_metadata=hdr_metadata,
+            video_bit_depth=video_bit_depth,
+            preserve_timing=master_options.get("preserve_timing", True),
+            sdr_bt709=master_options.get("sdr_bt709", False),
+            sdr_color=master_options.get("sdr_color"),
+            cancel_event=cancel_event,
+            temporary_directory=temporary_directory,
+            stage_callback=stage_callback,
+        )
     user = (
         None
-        if streamed
+        if streamed or not can_stream
         else _user_stream_provider(
             external_ffmpeg,
             video_codec,
@@ -1819,10 +2032,11 @@ def _external_export(
             video_bit_depth,
             width,
             height,
-            stream_to_system,
+            whole_clip,
+            fps=fps,
+            hdr_metadata=hdr_metadata,
         )
     )
-    original_audio_source = master_options.pop("audio_source", None)
     # Where this route copies the source's audio unchanged; None where it decodes it.
     if streamed:
         # A kept part's soundtrack is remuxed afterwards; otherwise the helper takes PCM.
@@ -1898,6 +2112,10 @@ def _external_export(
                 sdr_bt709=master_options.get("sdr_bt709", False),
                 sdr_color=master_options.get("sdr_color"),
                 source_start_seconds=master_options.get("source_start_seconds", 0.0),
+                hdr_format=hdr_format,
+                hdr_metadata=hdr_metadata,
+                video_bit_depth=video_bit_depth,
+                preserve_timing=master_options.get("preserve_timing", True),
                 warning_callback=master_options.get("warning_callback"),
                 note_callback=master_options.get("note_callback"),
             )
@@ -1919,6 +2137,163 @@ def _external_export(
             copy_audio=copy_container is not None,
             **master_options,
         )
+
+
+def _has_auxiliary_tracks(*sources) -> bool:
+    for path in sources:
+        if path is None or not Path(path).is_file():
+            continue
+        try:
+            with av.open(str(path), options={"protocol_whitelist": "file"}) as source:
+                if source.streams.audio or source.streams.subtitles:
+                    return True
+        except av.FFmpegError:
+            # An undecodable source may still carry sound via the system helper.
+            return True
+    return False
+
+
+def _streams_to_system_pictures(
+    external_ffmpeg,
+    video_codec,
+    container,
+    hdr_format,
+    video_bit_depth,
+    width,
+    height,
+    *,
+    audio_source,
+    subtitle_source=None,
+    fps=0.0,
+):
+    """The native master-equivalent pipe, where no auxiliary mux is needed."""
+    from .external_ffmpeg import ExternalFFmpegError
+    from .media_bridge import as_bridge
+    from .system_codecs import SystemCodecs
+
+    bridge = as_bridge(external_ffmpeg)
+    if (
+        bridge is None
+        or not isinstance(bridge.system, SystemCodecs)
+        or width <= 0
+        or height <= 0
+        or width % 2
+        or height % 2
+        or _has_auxiliary_tracks(audio_source, subtitle_source)
+    ):
+        return False
+    try:
+        provider = bridge.export_provider(
+            video_codec,
+            container=container,
+            hdr=bool(hdr_format),
+            video_bit_depth=video_bit_depth,
+            size=(width, height),
+            fps=fps,
+        )
+    except ExternalFFmpegError:
+        return False
+    return isinstance(provider, SystemCodecs)
+
+
+def _system_picture_stream_export(
+    frames,
+    destination,
+    *,
+    system,
+    video_codec,
+    container_format,
+    crf,
+    fps,
+    width,
+    height,
+    hdr_format,
+    hdr_metadata,
+    video_bit_depth,
+    preserve_timing,
+    sdr_bt709,
+    sdr_color,
+    cancel_event,
+    temporary_directory,
+    stage_callback,
+):
+    """Feed the native helper the same planar samples and millisecond schedule as its master."""
+    iterator = iter(frames)
+    first = next(iterator, None)
+    if first is None:
+        raise VideoStageError("encode", "the inference pipeline produced no frames")
+    timed = isinstance(first, TimedVideoFrame) and preserve_timing
+    origin = first.timestamp if timed else Fraction(0)
+    rate = Fraction(str(float(fps))).limit_denominator(100_000) if fps else Fraction(25)
+    time_base = first.time_base if timed else 1 / rate
+    color = _resolve_encode_sdr_color(
+        sdr_bt709=sdr_bt709, sdr_color=sdr_color, first=first, width=width, height=height
+    )
+    pixel_format = (
+        "yuv422p10le"
+        if video_codec == "prores_hq"
+        else "yuv420p10le"
+        if hdr_format or video_bit_depth == 10
+        else "yuv420p"
+    )
+    millisecond = Fraction(1, 1000)
+    replay = itertools.chain((first,), iterator)
+    first = None
+
+    def scheduled():
+        previous = -1
+        for index, item in enumerate(replay):
+            rgb = item.rgb if isinstance(item, TimedVideoFrame) else item
+            pts = round((item.timestamp - origin) / time_base) if timed else index
+            duration = max(1, round((item.duration if timed else time_base) / time_base))
+            if rgb.shape != (height, width, 3):
+                raise ValueError(
+                    f"frame {index} has shape {rgb.shape}; expected ({height}, {width}, 3)"
+                )
+            stamp = _matroska_milliseconds(pts * time_base)
+            if stamp <= previous:
+                raise ValueError("Output presentation timestamps must increase.")
+            previous = stamp
+            yield TimedVideoFrame(
+                index,
+                rgb,
+                stamp * millisecond,
+                max(1, _matroska_milliseconds(duration * time_base)) * millisecond,
+                millisecond,
+                color=color,
+            )
+        if stage_callback is not None:
+            stage_callback("external_encode")
+
+    from .system_codecs import SystemCodecsError
+
+    final = _owned_output_temporary(destination, "external", temporary_directory)
+    try:
+        system.encode_frames(
+            scheduled(),
+            final,
+            video_codec=video_codec,
+            container=container_format,
+            crf=crf,
+            fps=fps,
+            master_pixel_format=pixel_format,
+            hdr_format=hdr_format,
+            hdr_metadata=hdr_metadata,
+            color=color.color_names(),
+            full_range=color.range == 2,
+            cancel_event=cancel_event,
+        )
+        publish_output(final, destination, cancel_event)
+        return str(destination)
+    except SystemCodecsError as error:
+        raise VideoStageError("external encode", str(error)) from error
+    except (InterruptedError, VideoStageError, OutputExistsError, ClipStageFallback):
+        raise
+    except Exception as error:
+        raise VideoStageError("encode", str(error)) from error
+    finally:
+        final.unlink(missing_ok=True)
+        _remove_system_sidecars(final)
 
 
 def streams_to_system(
@@ -2217,6 +2592,7 @@ def _encode_video(
     fast: bool = False,
     stage_callback: Callable[[str], None] | None = None,
     stream_to_system: bool = False,
+    whole_clip: bool = True,
     replace_existing: bool = False,
     keep_partial: bool | Callable[[], bool] = False,
     declare_frame_rate: bool = True,
@@ -2235,15 +2611,14 @@ def _encode_video(
     enhanced picture is encoded to an app-owned temporary container, then
     remuxed with source audio/subtitles. Compatible audio streams are copied;
     audio the container cannot carry is converted to Opus (PCM in MOV). H.264/HEVC exports
-    are delegated to the system or user's FFmpeg from a lossless FFV1 master; with
-    ``stream_to_system`` (a whole, untrimmed clip of timed frames) a compatible
-    encoder receives the frames directly. The final destination appears
+    are delegated to the system or user's FFmpeg. With ``stream_to_system``, a
+    compatible encoder receives the frames directly; other exports use a lossless FFV1 master. The final destination appears
     only through one atomic publication that fails if the name is already taken;
     ``replace_existing`` is for an app-owned temporary destination that is
     expected to exist. Without ``copy_audio`` (a master the system encoder decodes the
     soundtrack of) audio LocalSR's runtime cannot decode is left out instead of copied.
     ``hdr_metadata`` (HDR10 static metadata of a PQ export) reaches SVT-AV1, and the HEVC
-    encoders that read the finished master; VP9 and FFV1 carry the colour tags only.
+    encoders; VP9 and FFV1 carry the colour tags only.
     """
     container_format = normalize_container(container_format)
     if hdr_format:
@@ -2304,7 +2679,8 @@ def _encode_video(
             sdr_bt709=sdr_bt709,
             sdr_color=sdr_color,
             encoder_threads=encoder_threads,
-            stream_to_system=stream_to_system and preserve_timing,
+            stream_to_system=stream_to_system,
+            whole_clip=whole_clip,
             keep_partial=keep_partial,
             hdr_metadata=hdr_metadata,
             video_bit_depth=10 if high_depth else video_bit_depth,

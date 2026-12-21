@@ -1081,15 +1081,33 @@ class SystemCodecs:
         full_range: bool | None = None,
         sar: tuple[int, int] | None = None,
         cancel_event: threading.Event | None = None,
+        master_pixel_format: str | None = None,
+        hdr_format: str = "",
+        hdr_metadata=None,
     ) -> int:
         """Stream timed RGB frames straight into the system's hardware encoder.
 
-        Unlike ``transcode_output`` there is no lossless master: each frame is
-        converted to NV12 and piped to the helper as soon as it is restored.
+        Each restored frame is converted to NV12, P010 or P210 and sent to the
+        helper. A master pixel format requests the same planar conversion and
+        encoder settings as the file-based route.
         """
-        from .video_io import resolve_sdr_color
+        import av
 
-        self.encoder_for(video_codec, container=container)
+        from .video_io import _raw_export_pixels, resolve_sdr_color
+
+        pixel_format = "nv12"
+        if master_pixel_format is not None:
+            pixel_format = {"yuv420p": "nv12", "yuv420p10le": "p010le", "yuv422p10le": "p210le"}[
+                master_pixel_format
+            ]
+            self.encoder_for(
+                video_codec,
+                container=container,
+                hdr=bool(hdr_format),
+                video_bit_depth=10 if pixel_format != "nv12" else 8,
+            )
+        else:
+            self.encoder_for(video_codec, container=container)
         arguments = [
             "encode",
             "--output",
@@ -1101,8 +1119,23 @@ class SystemCodecs:
             "--quality",
             f"{_quality(crf):.3f}",
         ]
-        if video_codec != "prores":
+        if master_pixel_format is None and video_codec != "prores":
             arguments.append("--no-reordering")
+        if hdr_format:
+            arguments += ["--hdr", hdr_format]
+            color = {
+                "primaries": "bt2020",
+                "transfer": "smpte2084" if hdr_format == "PQ" else "arib-std-b67",
+                "matrix": "bt2020nc",
+            }
+            full_range = False
+            if hdr_metadata is not None:
+                mastering, light = hdr_metadata.sei_payloads()
+                if mastering is not None:
+                    arguments += ["--mastering-display", mastering.hex()]
+                if light is not None:
+                    arguments += ["--content-light", light.hex()]
+        reformatter = av.video.reformatter.VideoReformatter()
         if audio is not None:
             audio_paths = [audio] if isinstance(audio, (str, os.PathLike)) else list(audio)
             for item in audio_paths:
@@ -1138,7 +1171,7 @@ class SystemCodecs:
                             "stream": STREAM_TAG,
                             "width": width,
                             "height": height,
-                            "format": "nv12",
+                            "format": pixel_format,
                             "timescale": timescale,
                             "full_range": active_full_range,
                             "color": active_color,
@@ -1152,9 +1185,20 @@ class SystemCodecs:
                         ):
                             header["sar"] = [int(sar[0]), int(sar[1])]
                         stdin.write(json.dumps(header).encode("utf-8") + b"\n")
-                    import av
-
                     pts = int(round((frame.timestamp - origin) * timescale))
+                    if master_pixel_format is not None:
+                        picture = _raw_export_pixels(
+                            frame.rgb, master_pixel_format, hdr_format, frame.color, reformatter
+                        )
+                        payload = payload_from_frame(picture, pixel_format)
+                        stdin.write(
+                            FRAME_HEADER.pack(
+                                pts, int(round(frame.duration * timescale)), len(payload)
+                            )
+                        )
+                        stdin.write(payload)
+                        count += 1
+                        continue
                     picture = av.VideoFrame.from_ndarray(frame.rgb, format="rgb24")
                     dst_matrix = {
                         "bt709": av.video.reformatter.Colorspace.ITU709,
