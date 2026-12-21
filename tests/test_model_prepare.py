@@ -1201,6 +1201,49 @@ def test_flashvsr_prepare_rejects_mismatched_catalog_engine_kind(tmp_path, monke
     assert calls == []
 
 
+@pytest.mark.parametrize("model_id", ["flashvsr_plus_turbo", "flashvsr_plus_base"])
+def test_flashvsr_plus_skips_mlx_cache_prepare(tmp_path, monkeypatch, model_id):
+    from localsr.video_models.flashvsr import mlx_cache as flashvsr_mlx_cache
+
+    model, store, expected_dir, _elsewhere = _install_catalog_bundle(
+        tmp_path, VIDEO_CATALOG_BY_ID[model_id], tamper_last=False
+    )
+    monkeypatch.setitem(VIDEO_CATALOG_BY_ID, model.model_id, model)
+    monkeypatch.setitem(server_module.VIDEO_CATALOG_BY_ID, model.model_id, model)
+    calls: list = []
+    sent: list = []
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=32 * GIB, total=64 * GIB),
+    )
+    monkeypatch.setattr(flashvsr_mlx_cache, "cache_enabled", lambda: True)
+    monkeypatch.setattr(flashvsr_mlx_cache, "is_cache_valid", lambda _d: False)
+    monkeypatch.setattr(
+        flashvsr_mlx_cache,
+        "prepare_bundle",
+        lambda bundle_dir, **_kw: calls.append(Path(bundle_dir)),
+    )
+    monkeypatch.setattr(server_module, "send_message", sent.append)
+    server = WorkerServer(requests=[])
+    server.model_store = store
+
+    for install_prepare in (True, False):
+        server._prepare_model(
+            _request(
+                str(expected_dir),
+                bundle_dir=str(expected_dir),
+                model_id=model.model_id,
+                model_kind="flashvsr",
+                device="mps",
+                install_prepare=install_prepare,
+            ),
+            threading.Event(),
+        )
+    assert calls == []
+    assert any(isinstance(m, ModelPrepareProgress) and m.phase == "skipped" for m in sent)
+
+
 def test_unverified_bundle_kind_skips_speculative_prepare(tmp_path, monkeypatch):
     bundle_dir = tmp_path / "kandinsky_vsr_2"
     bundle_dir.mkdir()

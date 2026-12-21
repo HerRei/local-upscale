@@ -980,6 +980,10 @@ class WorkerServer:
                 if stop.is_set():
                     self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
                     return
+                catalog_entry = VIDEO_CATALOG_BY_ID.get(model_id)
+                if catalog_entry is not None and "mps" in catalog_entry.unsupported_backends:
+                    self._emit_prepare_progress(data, "skipped", 100.0, "")
+                    return
                 from localsr.video_models.flashvsr.mlx_cache import prepare_bundle
 
                 prepare_bundle(verified_dir, status=_on_status, cancel_event=stop)
@@ -1236,6 +1240,9 @@ class WorkerServer:
         if model_kind == "flashvsr":
             import localsr.video_models.flashvsr.mlx_cache as mlx_cache
 
+            catalog_entry = VIDEO_CATALOG_BY_ID.get(str(data.get("model_id") or ""))
+            if catalog_entry is not None and "mps" in catalog_entry.unsupported_backends:
+                return
             if device.startswith("mps") and mlx_cache.cache_enabled():
                 verified_dir = self._verify_temporal_bundle(
                     data,
