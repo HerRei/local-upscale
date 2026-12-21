@@ -174,6 +174,17 @@ def plan_mac_memory(
     )
 
 
+def compact_prefix_decode_enabled(bits: int | None, dtype: str, chip: str) -> bool:
+    if bits != 4:
+        return False
+    override = os.environ.get("LOCALSR_FLASHVSR_COMPACT_PREFIX")
+    if override is not None:
+        return override == "1"
+    # RC2 real-weight M1 Pro Q4/BF16, 13/8 windows: 5.9% less processing time,
+    # identical uint8 frames and unchanged MLX peak under the 8 GiB simulation.
+    return dtype == "bfloat16" and chip == "Apple M1 Pro"
+
+
 @contextmanager
 def _mlx_limits(cache_limit: int, memory_limit: int | None = None):
     import mlx.core as mx
@@ -966,6 +977,14 @@ class FlashVSREngine:
             plan = plan_mac_memory("mps", available_bytes=available, working_set_bytes=working_set)
             self._mac_plan = plan
             self.max_temporal_window = plan.max_temporal_window
+            self._compact_prefix_decode = (
+                plan.quantization_bits is not None
+                and compact_prefix_decode_enabled(
+                    plan.quantization_bits,
+                    mlx_dtype_name,
+                    str(mx.device_info(mx.gpu).get("device_name", "")),
+                )
+            )
             cache_bytes = (
                 MAC_COMPACT_CACHE_BYTES if plan.quantization_bits else MPS_CACHE_LIMIT_BYTES
             )
@@ -1179,6 +1198,9 @@ class FlashVSREngine:
             mx.eval(lq_arr)
             del lq_np
 
+        decode_options = (
+            {"output_frames": n_in} if getattr(self, "_compact_prefix_decode", False) else {}
+        )
         out_tensor = self.pipeline(
             height=tile.height,
             width=tile.width,
@@ -1192,6 +1214,7 @@ class FlashVSREngine:
             local_range=11,
             color_fix=True,
             progress_callback=step_callback,
+            **decode_options,
         )
 
         if isinstance(out_tensor, np.ndarray):

@@ -394,6 +394,7 @@ class FlashVSRTinyPipeline:
         color_fix_method: str = "adain",
         return_latents: bool = False,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        output_frames: Optional[int] = None,
     ) -> mx.array:
         assert cfg_scale == 1.0, "cfg_scale must be 1.0"
         if self.prompt_emb_posi is None or "context" not in self.prompt_emb_posi:
@@ -515,6 +516,16 @@ class FlashVSRTinyPipeline:
 
         try:
             cond = LQ_video[:, :, :lq_cur_idx, :, :] if LQ_video is not None else None
+            if output_frames is not None:
+                # The decoder is causal and each latent grows to four frames, with
+                # the initial three frames trimmed. Keep all DiT inputs unchanged:
+                # the first six latents attend to one another.
+                latent_count = (output_frames + 6) // 4
+                if output_frames < 1 or latent_count > latents.shape[2]:
+                    raise ValueError("Requested output exceeds the decoded frame range.")
+                latents = latents[:, :, :latent_count]
+                if cond is not None:
+                    cond = cond[:, :, : 4 * latent_count - 3]
             frames = decoder.decode_video(
                 latents.transpose(0, 2, 1, 3, 4),
                 parallel=False,
@@ -522,6 +533,8 @@ class FlashVSRTinyPipeline:
                 cond=cond,
             )
             frames = frames.transpose(0, 2, 1, 3, 4) * 2.0 - 1.0
+            if output_frames is not None:
+                frames = frames[:, :, :output_frames]
             mx.eval(frames)
         finally:
             latents = None  # type: ignore[assignment]

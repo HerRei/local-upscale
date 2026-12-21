@@ -79,3 +79,24 @@ def test_compact_engine_uses_measured_tiles(monkeypatch, width, height, resoluti
 
     with pytest.raises(TilePlanReached):
         model.process_frames([np.zeros((height, width, 3), dtype=np.uint8)], resolution=resolution)
+
+
+@pytest.mark.parametrize(
+    ("bits", "dtype", "chip", "override", "expected"),
+    [
+        (4, "bfloat16", "Apple M1 Pro", None, True),
+        (4, "bfloat16", "Apple M1 Pro", "0", False),
+        (4, "float16", "Apple M1 Pro", None, False),
+        (4, "bfloat16", "Apple M1 Max", None, False),
+        (4, "bfloat16", "Apple M1 Max", "1", True),
+        (None, "bfloat16", "Apple M1 Pro", "1", False),
+    ],
+)
+def test_compact_prefix_default_is_measured_scope(
+    monkeypatch, bits, dtype, chip, override, expected
+):
+    if override is None:
+        monkeypatch.delenv("LOCALSR_FLASHVSR_COMPACT_PREFIX", raising=False)
+    else:
+        monkeypatch.setenv("LOCALSR_FLASHVSR_COMPACT_PREFIX", override)
+    assert engine.compact_prefix_decode_enabled(bits, dtype, chip) is expected

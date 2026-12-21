@@ -486,6 +486,13 @@ def native_conv3d_decode_context(device: torch.device) -> Iterator[None]:
         yield
 
 
+def gfx906_banded_decode_enabled(device: torch.device) -> bool:
+    """Opt in to the halo-preserving, bounded-workspace native decoder on gfx906."""
+    return os.environ.get("LOCALSR_KVSR_GFX906_BANDED_DECODE") == "1" and is_rocm_gfx906(
+        device.type, device.index, torch_module=torch
+    )
+
+
 def decode_latents(vae: nn.Module, latents: torch.Tensor, segment: int) -> torch.Tensor:
     """Decode causal segments, moving pixels to the host as each segment finishes."""
     if segment < 4 or segment % 4:
@@ -2058,7 +2065,7 @@ def run_windows(
         fused_kvae_norms(vae.decoder, device),
         (
             band_convolutions(vae.decoder)
-            if models.stream_blocks
+            if models.stream_blocks or gfx906_banded_decode_enabled(device)
             else conv3d_by_taps(vae.decoder, device, restore=restore_taps)
         ),
         host_causal_padding(vae.decoder, device) if models.host_decode_cache else nullcontext(),
