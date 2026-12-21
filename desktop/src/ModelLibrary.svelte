@@ -365,6 +365,8 @@
   }
   let termsAccepted = false;
   let showHeavyEdit = false;
+  const COMING_SOON_COLLAPSE_THRESHOLD = 3;
+  let soonOpenByGroup: Partial<Record<GroupId, boolean>> = {};
   let selectedOwnPath = '';
   let trialIds: string[] = [];
   let trialEstimates: TrialEstimate[] = [];
@@ -2385,17 +2387,53 @@
       {/snippet}
       {#snippet soonSection(list: ComingSoonModel[])}
         {#if list.length}
-          <div class="list-head">
+          {@const expanded =
+            soonOpenByGroup[group] ?? list.length <= COMING_SOON_COLLAPSE_THRESHOLD}
+          <div class="list-head soon-head">
             <div class="label-with-tip">
-              {$t('modelLibrary.comingSoon.heading')}<HelpTip
+              <button
+                class="soon-toggle"
+                type="button"
+                aria-expanded={expanded}
+                on:click={() =>
+                  (soonOpenByGroup = {
+                    ...soonOpenByGroup,
+                    [group]: !expanded,
+                  })}
+              >
+                <svg
+                  class="soon-chevron"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 4.5 6 7.5l3-3" />
+                </svg>
+                {$t('modelLibrary.comingSoon.heading')}
+              </button><HelpTip
                 label={$t('modelLibrary.comingSoon.heading')}
                 text={comingSoonTip($t)}
               />
             </div>
+            <span>
+              {$t('modelLibrary.listHead.modelCount', {
+                count: list.length,
+                formatted: fmtInt(list.length),
+              })}
+            </span>
           </div>
-          {#each list as model (model.model_id)}
-            {@render soonRow(model)}
-          {/each}
+          {#if expanded}
+            {#each list as model (model.model_id)}
+              {@render soonRow(model)}
+            {/each}
+          {/if}
         {/if}
       {/snippet}
       {#if context.slot === 'try'}
