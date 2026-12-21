@@ -400,3 +400,97 @@ def test_amf_header_source_bundle_excludes_precompiled_samples(tmp_path):
     # Rebuild from corresponding-source without the upstream package.
     upstream.unlink()
     assert media.fetch_amf_headers(entry, tmp_path) == built
+
+
+@pytest.mark.parametrize("system", ["Windows", "Linux"])
+def test_libvpl_dispatcher_guard_and_corresponding_source(tmp_path, monkeypatch, system):
+    import argparse
+    import json
+
+    monkeypatch.setattr(media.platform, "system", lambda: system)
+    monkeypatch.setattr(media.platform, "machine", lambda: "x86_64")
+    builder = media.Builder(
+        argparse.Namespace(
+            work_dir=tmp_path / "work",
+            output_dir=tmp_path / "dist",
+            source_cache=tmp_path / "cache",
+            jobs=1,
+            enable_hw_codecs=True,
+        )
+    )
+    # The actual libvpl 2.16.0 patch context, including the problematic fallback.
+    relative = "libvpl/src/windows/mfx_dispatcher_defs.h"
+    original = (
+        "#define MAX_PLUGIN_PATH 4096\n"
+        "#define MAX_PLUGIN_NAME 4096\n"
+        "\n"
+        "#if _MSC_VER < 1400\n"
+        "    #define wcscpy_s(to, to_size, from) \\\n"
+        "        (void)(to_size);                \\\n"
+        "        wcscpy(to, from)\n"
+        "#endif\n"
+    )
+    patched = original.replace("#if _MSC_VER < 1400", "#if defined(_MSC_VER) && _MSC_VER < 1400")
+    archive = _make_tar_gz(
+        tmp_path / "libvpl.tar.gz", {f"libvpl-2.16.0/{relative}": original.encode()}
+    )
+    builder.sources = {
+        "libvpl": {**builder.sources["libvpl"], "sha256": media.sha256_file(archive)}
+    }
+    builder.archives = {"libvpl": archive}
+    options = ["-DBUILD_TESTS=OFF"]
+    calls = []
+
+    def cmake(command, *, cwd, **kwargs):
+        calls.append(command)
+        assert (cwd / relative).read_text() == (patched if system == "Windows" else original)
+        return ""
+
+    monkeypatch.setattr(builder, "sh", cmake)
+    builder.build_cmake_package("libvpl", options)
+    assert len(calls) == 3
+    builder.build_cmake_package("libvpl", options)
+    assert len(calls) == 3  # Patched inputs are cached too.
+    if system == "Windows":
+        # An old successful package stamp must not bypass the Windows patch.
+        builder.write_stamp(
+            "libvpl",
+            {
+                "sha256": media.sha256_file(archive),
+                "options": options,
+                "common": builder.cmake_common(),
+            },
+        )
+        builder.build_cmake_package("libvpl", options)
+        assert len(calls) == 6
+    with tarfile.open(archive) as source:
+        assert source.extractfile(f"libvpl-2.16.0/{relative}").read() == original.encode()
+
+    monkeypatch.setattr(builder, "build_tool_versions", lambda: {})
+    builder.output.mkdir()
+    wheel = _make_minimal_av_wheel(builder.output / "av.whl")
+    builder.write_outputs(
+        wheel,
+        {
+            "library_meta": {},
+            "av_version": "test",
+            "ffmpeg_version_info": "test",
+            "library_versions": {},
+            "codecs_available": [],
+        },
+    )
+    corresponding = builder.output / "corresponding-source"
+    manifest = json.loads((builder.output / "manifest.json").read_text())
+    if system == "Windows":
+        patch = builder.sources["libvpl"]["windows_patch"]
+        assert manifest["patches"] == [patch]
+        patch_file = corresponding / patch["filename"]
+        assert media.sha256_file(patch_file) == patch["sha256"]
+        assert patch["url"] in (corresponding / "README.md").read_text()
+        # The bundled patch can rebuild the same guarded header from the pristine archive.
+        rebuild = media.extract_fresh(corresponding / archive.name, tmp_path / "rebuild")
+        subprocess.run(["git", "apply", str(patch_file)], cwd=rebuild, check=True)
+        assert (rebuild / relative).read_text() == patched
+    else:
+        assert manifest["patches"] == []
+        assert not list(corresponding.glob("*.patch"))

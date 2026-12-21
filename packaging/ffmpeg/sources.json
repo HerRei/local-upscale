@@ -91,6 +91,11 @@
       "url": "https://codeload.github.com/intel/libvpl/tar.gz/refs/tags/v2.16.0",
       "sha256": "d60931937426130ddad9f1975c010543f0da99e67edb1c6070656b7947f633b6",
       "license": "MIT",
+      "windows_patch": {
+        "filename": "libvpl-mingw.patch",
+        "url": "https://github.com/intel/libvpl/commit/412c5cffe3022d5ebb8a955c3b30afe7bd2e3929.patch",
+        "sha256": "9c21598dc127975c78a1289d4954481c6dc548a32a9756979e850d8735da6673"
+      },
       "hardware_platforms": [
         "Linux",
         "Windows"

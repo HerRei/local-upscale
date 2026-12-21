@@ -417,6 +417,13 @@ def load_sources(path: Path = SOURCES_PATH) -> dict[str, dict]:
     return {entry["name"]: entry for entry in data["sources"]}
 
 
+def read_source_patch(patch: dict) -> bytes:
+    data = (HERE / patch["filename"]).read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(data).hexdigest() != patch["sha256"]:
+        raise BuildError(f"{patch['filename']}: unexpected SHA-256")
+    return data
+
+
 def derive_component_selection(
     policy: dict, available: dict[str, set[str]]
 ) -> tuple[dict[str, list[str]], list[str]]:
@@ -740,6 +747,11 @@ class Builder:
                 and (not entry.get("hardware_x86_only") or self.machine in {"x86_64", "amd64"})
             )
         }
+        self.patches = {
+            name: entry["windows_patch"]
+            for name, entry in self.sources.items()
+            if self.windows and "windows_patch" in entry
+        }
         self.archives: dict[str, Path] = {}
         self.notes: list[str] = []
         self.ffmpeg_args: list[str] = []
@@ -848,6 +860,8 @@ class Builder:
             if not (MSYS2_ROOT / "usr" / "bin" / "bash.exe").exists():
                 raise BuildError(f"MSYS2 was not found in {MSYS2_ROOT} (set LOCALSR_MSYS2_ROOT)")
             self.tool("lib.exe")  # from the MSVC developer environment
+            if self.patches:
+                self.tool("git")
             tool_list = [
                 str(self.windows_toolchain["cc"]),
                 "make",
@@ -1081,6 +1095,10 @@ class Builder:
             "options": options,
             "common": self.cmake_common(),
         }
+        patch = self.patches.get(name)
+        if patch:
+            patch_data = read_source_patch(patch)
+            signature["patch"] = patch["sha256"]
         if self.stamp_ok(name, signature):
             return
         log(f"building {name}")
@@ -1088,6 +1106,16 @@ class Builder:
         src = extract_fresh(self.archives[name], self.work / "src" / name)
         build = src / "_build"
         lp = self.logs / f"{name}.log"
+        if patch:
+            # The pinned libvpl backport restores MinGW's secure wide-string functions.
+            patch_path = src.parent / patch["filename"]
+            patch_path.write_bytes(patch_data)
+            run(
+                ["git", "apply", "--no-index", str(patch_path)],
+                cwd=src,
+                env={**env, "GIT_CEILING_DIRECTORIES": str(src.parent)},
+                log_path=lp,
+            )
         self.sh(
             [
                 "cmake",
@@ -1267,6 +1295,8 @@ class Builder:
                 if name not in {"ffmpeg", "pyav"}
             ],
         }
+        if self.patches:
+            signature["patches"] = {name: patch["sha256"] for name, patch in self.patches.items()}
         config_mak = build / "ffbuild" / "config.mak"
         if self.stamp_ok("ffmpeg", signature) and config_mak.exists():
             self.inspect_ffmpeg_configuration(build, (build / "configure.out").read_text())
@@ -1688,6 +1718,8 @@ class Builder:
         (corresponding / "ffmpeg-configure.txt").write_text(configure_line + "\n")
         # No FFmpeg or PyAV patches are applied; keep the file so the set is explicit.
         (corresponding / "changes.diff").write_text("")
+        for patch in self.patches.values():
+            (corresponding / patch["filename"]).write_bytes(read_source_patch(patch))
         shutil.copy2(Path(__file__).resolve(), corresponding / "build_lgpl_media.py")
         shutil.copy2(POLICY_PATH, corresponding / "codec-policy.json")
         shutil.copy2(SOURCES_PATH, corresponding / "sources.json")
@@ -1727,7 +1759,7 @@ class Builder:
             "ffmpeg_configure_argv": self.ffmpeg_args,
             "enabled_components": self.enabled_components,
             "policy_deviations": self.notes,
-            "patches": [],
+            "patches": list(self.patches.values()),
             "python_build_requirements": BUILD_REQUIREMENTS + self.repair_requirements(),
             "build_tools": self.build_tool_versions(),
             "av_version": runtime["av_version"],
@@ -1776,6 +1808,11 @@ class Builder:
             f"({entry['license']}), sha256 `{entry['sha256']}`, from <{entry['url']}>"
             for name, entry in self.sources.items()
         )
+        for name, patch in self.patches.items():
+            names += (
+                f"\n- `{patch['filename']}`: {name} build patch, sha256 `{patch['sha256']}`, "
+                f"from <{patch['url']}>"
+            )
         return f"""# Corresponding source for `{wheel.name}`
 
 This directory is the complete corresponding source for the FFmpeg libraries
@@ -1792,7 +1829,7 @@ permissively licensed codec libraries and PyAV itself.
 ## Rebuilding
 
 Requirements: a C/C++ toolchain, meson, ninja, cmake, make, pkg-config, Python 3.11+ and
-(optionally) uv; nasm on x86. On Windows: MSYS2 with the UCRT64 toolchain for the native
+(optionally) uv; nasm on x86. On Windows: Git, MSYS2 with the UCRT64 toolchain for the native
 libraries and the MSVC build tools (`lib.exe`, `cl.exe`) for PyAV. Place the archives above in a directory and run:
 
 ```

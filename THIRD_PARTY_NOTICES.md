@@ -220,6 +220,8 @@ notice, not a replacement for their license texts.
 - **Media hardware dispatchers** — NVIDIA nv-codec-headers n13.0.19.0, AMD AMF 1.4.36
   (SDK headers), Intel libvpl 2.16.0, libva 2.23.0 and libdrm 2.4.130 are MIT-licensed.
   The pinned archive digests and URLs are in `packaging/ffmpeg/sources.json`.
+  Windows builds apply Intel's upstream [MinGW compatibility patch](https://github.com/intel/libvpl/commit/412c5cffe3022d5ebb8a955c3b30afe7bd2e3929)
+  to libvpl 2.16.0. Its digest, source URL and patch are recorded in the corresponding-source bundle.
   The LGPL PyAV/FFmpeg runtime includes header-derived dispatch code and the applicable
   dispatch libraries. The corresponding-source bundle and wheel licence directory carry
   the upstream notices. GPU drivers and their codec implementations are supplied by the
@@ -240,7 +242,7 @@ notice, not a replacement for their license texts.
   (BSD-3-Clause with its royalty-free patent licenses); on Windows, the media runtime also
   bundles MSYS2's `libwinpthread-1.dll` (mingw-w64 winpthreads, MIT and BSD-3-Clause) and zlib
   (zlib License). The codec and winpthreads notices are reproduced below and bundled in
-  `av-*.dist-info/licenses/`. The exact source archives, configure line, patches (none) and
+  `av-*.dist-info/licenses/`. The exact source archives, configure line, applicable patches and
   rebuild/relinking instructions are published with every download as corresponding source.
 - **OpenCV runtime** — OpenCV 4.10.0 (`opencv-python-headless` 4.10.0.84) is Apache-2.0 and is
   used for CPU face detection, SeedVR2's drawing helpers, image filtering/resampling, optical flow
