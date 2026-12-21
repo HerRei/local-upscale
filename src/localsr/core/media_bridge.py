@@ -140,6 +140,33 @@ def as_bridge(value: MediaBridge | Provider | None) -> MediaBridge | None:
 
 _implicit: dict[str, ExternalFFmpeg | None] = {}
 _implicit_lock = threading.Lock()
+_media_probe_started = False
+_media_probe_lock = threading.Lock()
+
+
+def start_media_probe() -> None:
+    """Warm system-codec and external-FFmpeg probes in a daemon thread at worker startup.
+
+    Both probes spawn short external subprocesses (which release the GIL), so running them
+    early overlaps them with the host handshake and Torch import before capabilities_request.
+    """
+    global _media_probe_started
+    with _media_probe_lock:
+        if _media_probe_started:
+            return
+        _media_probe_started = True
+
+    def _probe() -> None:
+        try:
+            detect_system_codecs()
+        except Exception:  # noqa: BLE001 - capability report will retry on demand
+            pass
+        try:
+            implicit_user_ffmpeg()
+        except Exception:  # noqa: BLE001 - capability report will retry on demand
+            pass
+
+    threading.Thread(target=_probe, name="media-probe", daemon=True).start()
 
 
 def implicit_user_ffmpeg(*, refresh: bool = False) -> ExternalFFmpeg | None:
