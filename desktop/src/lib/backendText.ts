@@ -380,12 +380,6 @@ const patterns: readonly DetailPattern[] = [
   },
   {
     pattern:
-      /^Your (.+) cannot run DirectML \(it needs Direct3D 12\)\. Use the CPU engine \(slower than a graphics card\) on this computer\.$/,
-    key: 'backend.format.directmlUnavailable',
-    params: (m) => ({ device: m[1] }),
-  },
-  {
-    pattern:
       /^For (.+) output, audio that the container cannot carry unchanged is converted to (.+)\.$/,
     key: 'backend.format.audioConvert',
     params: (m) => ({ format: m[1], target: m[2] }),
@@ -631,25 +625,40 @@ const patterns: readonly DetailPattern[] = [
   },
 ];
 
-function backendDetailPart(raw: string, tr: Translator): string | undefined {
-  const oldGpu =
-    /^Your (.+) (is|are) below compute capability ([\d.]+), which LocalSR's CUDA engine needs \(Turing, including the RTX 20 series, or newer\)(.*?)\. Use the (.+) on this computer\.$/.exec(
-      raw,
-    );
+const OLD_GPU_REASON =
+  /^Your (.+) (is|are) below compute capability ([\d.]+), which LocalSR's CUDA engine needs \(Turing, including the RTX 20 series, or newer\)(.*?)\. Use the (.+) on this computer\.$/;
+
+const OLD_DRIVER_REASON =
+  /^Your NVIDIA driver \(([^)]+)\) is older than (\d+), which LocalSR's CUDA engine needs for your (.+?)(, and DirectML cannot run \(it needs Direct3D 12\))?\. Update your NVIDIA driver, or use the (.+) on this computer\.$/;
+
+const DIRECTML_UNAVAILABLE_REASON =
+  /^Your (.+) cannot run DirectML \(it needs Direct3D 12\)\. Use the CPU engine \(slower than a graphics card\) on this computer\.$/;
+
+function formatCudaUnavailableReason(
+  raw: string,
+  recommendedActive: boolean,
+  tr: Translator,
+): string | undefined {
+  const oldGpu = OLD_GPU_REASON.exec(raw);
   if (oldGpu) {
-    return tr(oldGpu[2] === 'is' ? 'backend.format.gpuOldOne' : 'backend.format.gpuOldMany', {
+    const key =
+      oldGpu[2] === 'is'
+        ? recommendedActive
+          ? 'backend.format.gpuOldOneActive'
+          : 'backend.format.gpuOldOne'
+        : recommendedActive
+          ? 'backend.format.gpuOldManyActive'
+          : 'backend.format.gpuOldMany';
+    return tr(key, {
       device: oldGpu[1],
       capability: oldGpu[3],
       clause: lookup(detailKeys, oldGpu[4], tr) ?? oldGpu[4],
       engine: lookup(detailKeys, oldGpu[5], tr) ?? oldGpu[5],
     });
   }
-  const oldDriver =
-    /^Your NVIDIA driver \(([^)]+)\) is older than (\d+), which LocalSR's CUDA engine needs for your (.+?)(, and DirectML cannot run \(it needs Direct3D 12\))?\. Update your NVIDIA driver, or use the (.+) on this computer\.$/.exec(
-      raw,
-    );
+  const oldDriver = OLD_DRIVER_REASON.exec(raw);
   if (oldDriver) {
-    return tr('backend.format.gpuDriver', {
+    return tr(recommendedActive ? 'backend.format.gpuDriverActive' : 'backend.format.gpuDriver', {
       driver: oldDriver[1],
       minimum: oldDriver[2],
       device: oldDriver[3],
@@ -657,6 +666,21 @@ function backendDetailPart(raw: string, tr: Translator): string | undefined {
       engine: lookup(detailKeys, oldDriver[5], tr) ?? oldDriver[5],
     });
   }
+  const noDirectml = DIRECTML_UNAVAILABLE_REASON.exec(raw);
+  if (noDirectml) {
+    return tr(
+      recommendedActive
+        ? 'backend.format.directmlUnavailableActive'
+        : 'backend.format.directmlUnavailable',
+      { device: noDirectml[1] },
+    );
+  }
+  return undefined;
+}
+
+function backendDetailPart(raw: string, tr: Translator): string | undefined {
+  const cudaReason = formatCudaUnavailableReason(raw, false, tr);
+  if (cudaReason !== undefined) return cudaReason;
   const stopped = /^Stopped, kept (.+?)(\.)?$/.exec(raw);
   if (stopped) return stoppedKeptText(stopped[1], tr) + (stopped[2] ?? '');
   const direct = lookup(detailKeys, raw, tr) ?? lookup(backendTitleKeys, raw, tr);
@@ -666,6 +690,15 @@ function backendDetailPart(raw: string, tr: Translator): string | undefined {
     if (match) return tr(entry.key, entry.params(match, tr));
   }
   return undefined;
+}
+
+export function cudaUnavailableText(
+  raw: string | null | undefined,
+  recommendedActive: boolean,
+  tr: Translator = translate,
+): string {
+  if (!raw) return '';
+  return formatCudaUnavailableReason(raw, recommendedActive, tr) ?? backendDetail(raw, tr);
 }
 
 export function backendDetail(raw: string | null | undefined, tr: Translator = translate): string {
