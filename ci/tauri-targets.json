@@ -124,7 +124,7 @@
     {
       "id": "linux-x86_64-xpu",
       "backend": "Intel-XPU",
-      "reason": "Intel's oneAPI runtime license requires the distributor to indemnify Intel and restricts reverse engineering, which conflicts with LGPL relinking terms. The source keeps Intel XPU support; no package is distributed until the license question is resolved. See docs/licensing-media.md."
+      "reason": "Intel XPU's oneAPI runtime (SYCL/DPC++, Level Zero, Unified Runtime and GPU oneMKL libraries) is a separate, much larger set of Intel runtime components than the CPU libraries bundled in PyTorch wheels, and its terms and packaging scope have not been cleared for distribution. The source keeps Intel XPU support; no package is distributed while XPU remains withheld. See docs/licensing-media.md."
     },
     {
       "id": "windows-arm64-qnn",

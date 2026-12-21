@@ -62,8 +62,10 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
   source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
   runtime archives, so their engine does not list the step and the row does not show.
-- **Intel XPU on Linux** is withheld because Intel's oneAPI runtime licence asks
-  the distributor to indemnify Intel. The source keeps XPU support.
+- **Intel XPU on Linux** is withheld because its oneAPI GPU runtime (SYCL/DPC++,
+  Level Zero, Unified Runtime and GPU oneMKL libraries) is a separate, much
+  larger set of Intel runtime components whose terms and packaging scope have
+  not been cleared for distribution. The source keeps XPU support.
 - **Windows ARM64 (Qualcomm QNN, Labs)** is withheld because Qualcomm's QTI AI Stack
   License (in `onnxruntime-qnn`) can be terminated at will, asks the distributor to
   indemnify Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU

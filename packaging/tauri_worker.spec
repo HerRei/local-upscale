@@ -32,6 +32,7 @@ datas = spandrel_datas + [
     (str(ROOT / "LICENSE"), "."),
     (str(ROOT / "LICENSE-EXCEPTIONS"), "."),
     (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
+    (str(ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"), "."),
     (str(ROOT / "protocol" / "worker-protocol.schema.json"), "protocol"),
     (
         str(SOURCE / "localsr" / "core" / "benchmark_references.json"),
@@ -302,21 +303,6 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
     for distribution_name in runtime.metadata_names:
         datas += copy_metadata(distribution_name)
 
-# Filter out deeply nested license and third-party vendor subtrees in wheel
-# dist-info (notably kineto/dynolog/civetweb inside torch.dist-info) that exceed
-# the Win32 MAX_PATH (260 characters) limit during PyInstaller assembly.
-# Distribution metadata needed for runtime version checks (METADATA, entry_points.txt,
-# top-level license files) is preserved.
-filtered_datas = []
-for src, dst in datas:
-    normalized_dst = dst.replace("\\", "/")
-    if "/licenses/third_party" in normalized_dst or normalized_dst.startswith("licenses/third_party"):
-        continue
-    if "licenses" in normalized_dst and normalized_dst.count("/") > 3:
-        continue
-    filtered_datas.append((src, dst))
-datas = filtered_datas
-
 analysis = Analysis(
     [str(ROOT / "packaging" / "worker_entrypoint.py")],
     pathex=[str(SOURCE)],
@@ -437,23 +423,23 @@ executable = EXE(
     console=True,
     target_arch=target_arch,
 )
-# Filter analysis.datas after Analysis and all built-in PyInstaller hooks have
-# run to remove deeply nested license and vendor trees in wheel dist-info
-# (notably kineto/dynolog/civetweb inside torch.dist-info) that exceed
-# Win32 MAX_PATH (260 characters) during COLLECT assembly on Windows.
-filtered_analysis_datas = []
-for entry in analysis.datas:
-    dest_name = entry[0].replace("\\", "/")
-    if _is_unused_bundle_entry(dest_name):
-        continue
-    if "/licenses/third_party" in dest_name or dest_name.startswith("licenses/third_party"):
-        continue
-    if "licenses" in dest_name and dest_name.count("/") > 3:
-        continue
-    if len(entry[0]) > 140 and "dist-info" in dest_name:
-        continue
-    filtered_analysis_datas.append(entry)
-analysis.datas = TOC(filtered_analysis_datas)
+# Keep wheel dist-info third-party license texts (notably PyTorch's ~60 bundled
+# third-party licenses under torch-*.dist-info/licenses/third_party/) while
+# flattening deeply nested paths into short filenames under
+# <dist-info>/licenses/third-party/ so COLLECT stays well under Win32 MAX_PATH
+# (260 characters) and build_source_bundle.py collects every license file.
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+import dist_info_licenses  # noqa: E402
+
+kept_analysis_datas = [
+    entry
+    for entry in analysis.datas
+    if not _is_unused_bundle_entry(entry[0].replace("\\", "/"))
+]
+analysis.datas = TOC(
+    dist_info_licenses.flatten_dist_info_license_entries(kept_analysis_datas)
+)
 
 collection = COLLECT(
     executable,

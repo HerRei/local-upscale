@@ -19,6 +19,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +40,7 @@ LINUX_APPIMAGE_PAYLOAD_COMPRESSOR = "gzip"
 APPIMAGE_HOMEPAGE = "https://localsr.com"
 APPIMAGE_NAME = "LocalSR"
 APPIMAGE_UPDATE_URL = "https://github.com/HerRei/local-upscale/releases"
+APPIMAGE_RUNTIME_PIN = ROOT / "packaging" / "linux" / "appimage-runtime.json"
 CPU_APPIMAGE_UPDATE_INFO = (
     "gh-releases-zsync|HerRei|local-upscale|latest|*linux*cpu*.AppImage.zsync"
 )
@@ -872,8 +874,68 @@ def read_appimage_update_information(image: Path) -> str:
     return raw.split(b"\x00", 1)[0].decode("utf-8")
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_pinned_appimage_runtime(
+    arch: str,
+    *,
+    cache_dir: Path | None = None,
+    pin_path: Path | None = None,
+) -> Path:
+    """Return a SHA-256-verified copy of the pinned AppImage type2-runtime binary."""
+    resolved_pin = APPIMAGE_RUNTIME_PIN if pin_path is None else pin_path
+    pin = json.loads(resolved_pin.read_text(encoding="utf-8"))
+    binaries = pin.get("binaries") or {}
+    entry = binaries.get(arch)
+    if not isinstance(entry, dict):
+        raise SystemExit(f"no pinned AppImage runtime for architecture {arch!r} in {resolved_pin}")
+    expected_sha = str(entry["sha256"]).lower()
+    release_tag = str(pin["release_tag"])
+    override = os.environ.get("LOCALSR_APPIMAGE_RUNTIME_PATH", "").strip()
+    if override:
+        local = Path(override)
+        if not local.is_file():
+            raise SystemExit(f"LOCALSR_APPIMAGE_RUNTIME_PATH does not exist: {local}")
+        actual_sha = _sha256_file(local)
+        if actual_sha != expected_sha:
+            raise SystemExit(
+                f"LOCALSR_APPIMAGE_RUNTIME_PATH SHA-256 mismatch: {actual_sha} != {expected_sha}"
+            )
+        return local
+
+    dest_dir = (ROOT / ".cache" / "appimage-runtime") if cache_dir is None else cache_dir
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / f"runtime-{arch}-{release_tag}"
+    if target.is_file() and _sha256_file(target) == expected_sha:
+        return target
+
+    partial = target.with_name(target.name + ".partial")
+    request = urllib.request.Request(entry["url"], headers={"User-Agent": "LocalSR-build/1"})
+    with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as out:
+        shutil.copyfileobj(response, out)
+    actual_sha = _sha256_file(partial)
+    if actual_sha != expected_sha:
+        partial.unlink(missing_ok=True)
+        raise SystemExit(
+            f"pinned AppImage runtime {entry['url']} SHA-256 mismatch: "
+            f"{actual_sha} != {expected_sha}"
+        )
+    partial.chmod(0o755)
+    partial.replace(target)
+    return target
+
+
 def _repack_linux_appimages_with_system_mksquashfs(
-    bundle_root: Path, *, target: str | None = None
+    bundle_root: Path,
+    *,
+    target: str | None = None,
+    runtime_path: Path | None = None,
 ) -> list[Path]:
     """Rebuild Linux AppImage payloads with system gzip-capable mksquashfs.
 
@@ -959,9 +1021,9 @@ def _repack_linux_appimages_with_system_mksquashfs(
             flush=True,
         )
     update_info = appimage_update_information()
+    pinned_runtime_bytes = runtime_path.read_bytes() if runtime_path is not None else None
     repacked: list[Path] = []
     for image in images:
-        offset = _find_appimage_squashfs_offset(image)
         squashfs = image.with_name(f"{image.name}.localsr-repacked.squashfs")
         replacement = image.with_name(f"{image.name}.localsr-repacked")
         squashfs.unlink(missing_ok=True)
@@ -977,7 +1039,13 @@ def _repack_linux_appimages_with_system_mksquashfs(
                 "-no-duplicates",
             ]
         )
-        if update_info is not None:
+        if pinned_runtime_bytes is not None:
+            runtime = bytearray(pinned_runtime_bytes)
+            if update_info is not None:
+                _write_elf_upd_info(runtime, update_info)
+            replacement.write_bytes(runtime)
+        elif update_info is not None:
+            offset = _find_appimage_squashfs_offset(image)
             with image.open("rb") as stream:
                 runtime = bytearray(stream.read(offset))
             if len(runtime) != offset:
@@ -985,6 +1053,7 @@ def _repack_linux_appimages_with_system_mksquashfs(
             _write_elf_upd_info(runtime, update_info)
             replacement.write_bytes(runtime)
         else:
+            offset = _find_appimage_squashfs_offset(image)
             _copy_bytes(image, replacement, limit=offset)
         _copy_bytes(squashfs, replacement)
         replacement.chmod(image.stat().st_mode | 0o111)
@@ -1800,7 +1869,10 @@ def main() -> int:
             linuxdeploy_backup = _wrap_linuxdeploy_for_appimage()
         run(command, cwd=DESKTOP, env=environment)
         if args.bundles == "appimage":
-            _repack_linux_appimages_with_system_mksquashfs(bundles, target=args.target)
+            pinned_runtime = ensure_pinned_appimage_runtime(appimage_arch(args.target))
+            _repack_linux_appimages_with_system_mksquashfs(
+                bundles, target=args.target, runtime_path=pinned_runtime
+            )
     finally:
         _restore_linuxdeploy_wrapper(linuxdeploy_backup)
         removed_linuxdeploy_symlinks = False

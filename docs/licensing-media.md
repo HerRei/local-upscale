@@ -114,19 +114,23 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
 
 ## Release gates
 
-Release builds fail closed when:
+Release builds run the following checks:
 
-1. the Python environment being frozen has a codec outside the policy
-   (`scripts/verify_codec_allowlist.py --python-env`), for example PyPI's PyAV
-   wheels with x264/x265;
-2. the frozen worker or an AppImage AppDir contains forbidden files or a GPL/
-   nonfree FFmpeg build (`verify_codec_allowlist.py --tree`);
-3. a CUDA package contains an NVIDIA library without a verified redistribution
-   basis (`scripts/verify_nvidia_redistributables.py`, policy in
-   `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026 and
-   re-checked on 18 December 2026 against NVIDIA's current CUDA Toolkit EULA,
-   cuDNN supplement and NVSHMEM's Apache-2.0 release). Multi-GPU cuSOLVER and
-   NVRTC's alternate build are not listed as distributable and are left out.
+1. an allowlist check that fails closed when the Python environment being frozen
+   has a codec outside the policy (`scripts/verify_codec_allowlist.py --python-env`),
+   for example PyPI's PyAV wheels with x264/x265;
+2. a tree scan that fails when the frozen worker or an AppImage AppDir contains
+   known forbidden codec files or a GPL/nonfree FFmpeg build
+   (`verify_codec_allowlist.py --tree`);
+3. an NVIDIA library check on CUDA packages (`scripts/verify_nvidia_redistributables.py`,
+   policy in `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026
+   and re-checked on 18 December 2026 against NVIDIA's current CUDA Toolkit EULA,
+   cuDNN supplement and NVSHMEM's Apache-2.0 release). It rejects explicit
+   `forbidden` rules and any file whose basename matches `nvidia_name_pattern`
+   without matching an `allowed` entry; files whose names do not match
+   `nvidia_name_pattern` or a `forbidden` rule are not caught by this script alone.
+   Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
+   not listed as distributable and are left out.
 
 `packaging/ffmpeg/install_media_runtime.py` builds and installs the compliant
 PyAV and OpenCV wheels in one step; the Linux and macOS release jobs run it
@@ -138,9 +142,12 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
 
 ## Withheld packages
 
-- **Intel XPU (Linux)** — Intel's oneAPI runtime license asks the distributor to
-  indemnify Intel. XPU support stays in the source; `ci/tauri-targets.json` lists
-  it under `withheld_targets`.
+- **Intel XPU (Linux)** — Intel XPU's oneAPI runtime (SYCL/DPC++, Level Zero,
+  Unified Runtime and GPU oneMKL libraries) is a separate, much larger set of
+  Intel runtime components than the CPU libraries bundled in PyTorch wheels, and
+  its terms and packaging scope have not been cleared for distribution. XPU
+  support stays in the source; `ci/tauri-targets.json` lists it under
+  `withheld_targets`.
 - **Windows ARM64 (Qualcomm QNN, Labs)** — Qualcomm's QTI AI Stack License (in
   `onnxruntime-qnn`) can be terminated at will, asks the distributor to indemnify
   Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU wheel
@@ -155,11 +162,12 @@ packages are labelled untested wherever they are offered (see
 [Platforms](platforms.md#what-is-untested-or-withheld)).
 
 - **NVIDIA CUDA** — every build runs `scripts/verify_nvidia_redistributables.py`
-  against `packaging/nvidia/redistributables.json`: only libraries that NVIDIA's
-  CUDA Toolkit EULA (Attachment A) or cuDNN supplement identify as distributable may
-  be present (the current Attachment A also lists cuFile and nvJPEG, and NVSHMEM is
-  Apache-2.0), multi-GPU cuSOLVER and NVRTC's alternate build are removed, and no
-  driver library is bundled.
+  against `packaging/nvidia/redistributables.json`, rejecting explicit `forbidden`
+  entries and any file matching `nvidia_name_pattern` that is not in the `allowed`
+  list (libraries that NVIDIA's CUDA Toolkit EULA Attachment A or cuDNN supplement
+  identify as distributable, including cuFile and nvJPEG, plus Apache-2.0 NVSHMEM).
+  Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
+  removed, and no driver library is bundled.
 - **AMD ROCm** — PyTorch's ROCm wheel carries libnuma (LGPL-2.1) and libelf
   (elfutils, LGPL-3.0-or-later or GPL-2.0-or-later) built on AlmaLinux, some of them
   twice under different file names. The build finds every copy by the soname inside
