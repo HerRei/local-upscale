@@ -252,6 +252,7 @@
   "backend.detail.gpuRetry": "Versuche es mit der CPU oder einer kleineren Kachel.",
   "backend.detail.gpuRocmEngine": "ROCm-Engine",
   "backend.detail.greyProfile": "Das Graufarbprofil der Quelle kann kein Farbbild beschreiben. Daher besitzt die 16-Bit-Ausgabe kein Farbprofil.",
+  "backend.detail.hardwareEncoderFallback": "Ein anderer Videoencoder wird verwendet, weil der Hardwareencoder nicht verfügbar ist.",
   "backend.detail.jobFailedChain": "Nicht gestartet: Die Bearbeitung ist fehlgeschlagen.",
   "backend.detail.jpegTransparency": "JPEG unterstützt keine Transparenz: Die transparenten Bereiche wurden auf Weiß gespeichert.",
   "backend.detail.loadingEngine": "Der Inferenzprozess wird geladen.",

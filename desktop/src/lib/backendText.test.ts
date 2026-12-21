@@ -24,6 +24,10 @@ describe('backend text in German', () => {
     ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6.400 × 4.800 (31 MP) wird geschrieben.'],
     ['The LZW TIFF was read at 8 bits.', 'Die LZW-TIFF-Datei wurde mit 8 Bit eingelesen.'],
     [
+      'Trying another video encoder because the hardware encoder is unavailable.',
+      'Ein anderer Videoencoder wird verwendet, weil der Hardwareencoder nicht verfügbar ist.',
+    ],
+    [
       'Tile size reduced from 512 to 256 after running out of memory.',
       'Kachelgröße wegen Speichermangels von 512 auf 256 verkleinert.',
     ],

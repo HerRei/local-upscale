@@ -252,6 +252,7 @@
   "backend.detail.gpuRetry": "Try CPU or a smaller tile.",
   "backend.detail.gpuRocmEngine": "ROCm engine",
   "backend.detail.greyProfile": "The grey colour profile of the source cannot describe a colour picture, so the 16-bit output has none.",
+  "backend.detail.hardwareEncoderFallback": "Trying another video encoder because the hardware encoder is unavailable.",
   "backend.detail.jobFailedChain": "Not started: the edit failed.",
   "backend.detail.jpegTransparency": "JPEG cannot store transparency: the transparent parts were saved on white.",
   "backend.detail.loadingEngine": "The inference process is loading.",
