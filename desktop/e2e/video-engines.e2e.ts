@@ -394,16 +394,14 @@ test.describe('SDR to HDR', () => {
   });
 });
 
-test('the view switch enables with the first result', async ({ page }) => {
+test('the view switch appears with the first result', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp(page, { ...videoScenario, worker: 'ready', videoSource: true });
   await showPane(page, 'preview');
-  // Before the video has any output or finished section preview, Original | Split | Result stays visible but disabled.
-  const emptyViews = page.getByRole('radiogroup', { name: 'Comparison view' });
-  await expect(emptyViews).toBeVisible();
-  for (const radio of await emptyViews.getByRole('radio').all()) await expect(radio).toBeDisabled();
+  // Before the video has any output or finished section preview, Original | Split | Result is hidden.
+  await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
 
-  // With a completed video result, Original | Split | Result is enabled in the floating canvas pill.
+  // With a completed video result, Original | Split | Result appears in the Preview header.
   await openApp(page, {
     photos: 0,
     video: true,
@@ -415,7 +413,6 @@ test('the view switch enables with the first result', async ({ page }) => {
   const views = page.getByRole('radiogroup', { name: 'Comparison view' });
   await expect(views).toBeVisible();
   await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
-  for (const radio of await views.getByRole('radio').all()) await expect(radio).toBeEnabled();
 });
 
 test('a multi-frame upscaler with tuning keeps Scan and Frames', async ({ page }) => {

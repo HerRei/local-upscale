@@ -15,19 +15,16 @@ test.describe('showing a result from the Outputs list', () => {
       .getByRole('tab', { name: /^Outputs/ })
       .click();
     await page.getByRole('button', { name: /^Show Original\b.*Alpine lake 1\.jpg$/ }).click();
-    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
-    await expect(views).toBeVisible();
-    for (const radio of await views.getByRole('radio').all()) await expect(radio).toBeDisabled();
+    await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
     await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
     await expect(page.getByText('Loading SPAN ×4…')).toBeVisible();
     await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toHaveCount(0);
-    await expect(views).toBeVisible();
-    for (const radio of await views.getByRole('radio').all()) await expect(radio).toBeDisabled();
+    await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
     await expect(page.locator('.side-placeholder')).toHaveCount(0);
     if (shots) await page.screenshot({ path: `${shots}/loading-${info.project.name}.png` });
+    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+    await expect(views).toBeVisible({ timeout: 5000 });
     await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
-    for (const radio of await views.getByRole('radio').all())
-      await expect(radio).toBeEnabled({ timeout: 5000 });
     await expect(page.getByText('Loading SPAN ×4…')).toHaveCount(0);
     if (shots) await page.screenshot({ path: `${shots}/result-${info.project.name}.png` });
   });
