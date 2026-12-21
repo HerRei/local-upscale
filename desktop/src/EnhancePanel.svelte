@@ -3663,7 +3663,7 @@
           placement="sheet"
           label={$t('recipes.field.output')}
           triggerClass="foot-line foot-output foot-trigger"
-          triggerTitle={outputLineTitle}
+          triggerTitle={outputLineTitle !== outputLineText ? outputLineTitle : undefined}
           let:close
         >
           <svelte:fragment slot="trigger">

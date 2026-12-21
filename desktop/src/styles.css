@@ -1536,6 +1536,8 @@ select:focus-visible {
   column-gap: var(--space-3);
   row-gap: 2px;
   text-align: right;
+  /* End where the Advanced settings and Output values end, left of their 12px chevron column. */
+  margin-right: calc(12px + var(--space-2));
 }
 .foot-cost-visual {
   display: contents;
