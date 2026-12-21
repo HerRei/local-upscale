@@ -822,6 +822,9 @@ class CompatibleDiT(torch.nn.Module):
         
         # Convert ALL parameters to target dtype
         for name, param in self.dit_model.named_parameters():
+            # Modified for LocalSR: packed INT8 ConvRot weights stay integer.
+            if not param.is_floating_point():
+                continue
             if original_dtype is None:
                 original_dtype = param.dtype
             if param.dtype != target_dtype:
@@ -838,6 +841,9 @@ class CompatibleDiT(torch.nn.Module):
         for name, buffer in self.dit_model.named_buffers():
             # Skip GGUF quantized buffers - these must stay in packed format for on-the-fly dequantization
             if hasattr(buffer, 'tensor_type'):
+                continue
+            # INT8 ConvRot per-row scales stay FP32 (Modified for LocalSR).
+            if name.endswith('weight_scale'):
                 continue
             if buffer.is_floating_point() and buffer.dtype != target_dtype:
                 if buffer.device.type == "mps":

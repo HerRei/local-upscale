@@ -596,7 +596,16 @@ def _load_model_weights(model: torch.nn.Module, checkpoint_path: str, target_dev
     if checkpoint_path.endswith('.gguf'):
         model = _load_gguf_weights(model, state, used_meta, model_type_lower, debug)
     else:
-        model = _load_standard_weights(model, state, used_meta, model_type, model_type_lower, debug)
+        # Modified for LocalSR: ComfyUI INT8 ConvRot checkpoints keep int8 codes
+        # and per-row scales in INT8 linears instead of float nn.Linear weights.
+        from ...int8_convrot import is_int8_convrot_state, prepare_int8_convrot
+
+        if is_int8_convrot_state(state):
+            replaced = prepare_int8_convrot(model, state)
+            model.load_state_dict(state, strict=True, assign=True)
+            debug.log(f"Loaded {replaced} INT8 ConvRot linears", category=model_type_lower)
+        else:
+            model = _load_standard_weights(model, state, used_meta, model_type, model_type_lower, debug)
     
     # Clean up state dict
     del state
@@ -615,7 +624,8 @@ def _convert_state_dtype(state: Dict[str, torch.Tensor], target_dtype: torch.dty
     debug.start_timer(f"{model_type.lower()}_dtype_convert")
     
     for key in state:
-        if torch.is_tensor(state[key]) and state[key].is_floating_point():
+        if (torch.is_tensor(state[key]) and state[key].is_floating_point()
+                and not (key.endswith(".weight_scale") and key.removesuffix(".weight_scale") + ".comfy_quant" in state)):
             state[key] = state[key].to(target_dtype)
     
     debug.end_timer(f"{model_type.lower()}_dtype_convert", f"{model_type} weights converted to {target_dtype}")
