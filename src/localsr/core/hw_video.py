@@ -429,6 +429,7 @@ def resolve_av1_encode_spec(
     width: int = 256,
     height: int = 144,
     fps: float = 30.0,
+    software_spec: VideoEncodeSpec | None = None,
 ) -> VideoEncodeSpec:
     """Return a hardware AV1 :class:`VideoEncodeSpec` when opted in and verified, else SVT-AV1.
 
@@ -438,7 +439,7 @@ def resolve_av1_encode_spec(
     - the model is too slow for hardware encoding to save meaningful wall time; or
     - every hardware candidate fails the real runtime frame probe.
     """
-    software = encode_spec(
+    software = software_spec or encode_spec(
         "av1",
         crf=crf,
         hdr=hdr,

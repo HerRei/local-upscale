@@ -2280,6 +2280,16 @@ def _encode_video(
         if (encoder_threads > 0 or int(width) * int(height) >= _1080P_THREAD_CAP_PIXELS)
         else 0
     )
+    spec = encode_spec(
+        video_codec,
+        crf=crf,
+        hdr=bool(hdr_format),
+        threads=svt_threads,
+        fast=fast,
+        video_bit_depth=video_bit_depth,
+        ffv1_pixel_format=ffv1_pixel_format,
+        av1_film_grain=av1_film_grain if video_codec == "av1" else 0,
+    )
     if video_codec == "av1":
         spec = resolve_av1_encode_spec(
             crf=crf,
@@ -2295,17 +2305,7 @@ def _encode_video(
             width=int(width),
             height=int(height),
             fps=float(fps or 25),
-        )
-    else:
-        spec = encode_spec(
-            video_codec,
-            crf=crf,
-            hdr=bool(hdr_format),
-            threads=svt_threads,
-            fast=fast,
-            video_bit_depth=video_bit_depth,
-            ffv1_pixel_format=ffv1_pixel_format,
-            av1_film_grain=0,
+            software_spec=spec,
         )
     require_bundled_encoder(spec)
     pixel_format = spec.pixel_format
