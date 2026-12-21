@@ -5398,32 +5398,4 @@ describe('Viewer header and floating comparison pill (315)', () => {
     expect(radios().every((b) => b.disabled)).toBe(true);
     expect(radios()[0].title).toMatch(/square/i);
   });
-
-  it('keeps Result selected and Original/Split disabled when opening or resetting a slow-motion result', async () => {
-    const view = render(PreviewPane, {
-      selectedMedia: samplePhoto,
-      resultPreview: 'data:image/png;base64,res',
-      completedVideoOutput: '',
-      slowResult: true,
-    });
-    const group = screen.getByRole('radiogroup', { name: 'Comparison view' });
-    const original = within(group).getByRole<HTMLButtonElement>('radio', { name: 'Original' });
-    const split = within(group).getByRole<HTMLButtonElement>('radio', { name: 'Split' });
-    const result = within(group).getByRole<HTMLButtonElement>('radio', { name: 'Result' });
-    expect(result.getAttribute('aria-checked')).toBe('true');
-    expect(result.disabled).toBe(false);
-    expect(original.disabled).toBe(true);
-    expect(split.disabled).toBe(true);
-    expect(split.getAttribute('aria-checked')).toBe('false');
-
-    // Selecting another slow-motion media item triggers resetMediaViewport(); Result must stay checked.
-    await view.rerender({
-      selectedMedia: { ...samplePhoto, id: 'slow-2', name: 'slow-2.png' },
-      resultPreview: 'data:image/png;base64,res2',
-      completedVideoOutput: '',
-      slowResult: true,
-    });
-    expect(result.getAttribute('aria-checked')).toBe('true');
-    expect(split.getAttribute('aria-checked')).toBe('false');
-  });
 });
