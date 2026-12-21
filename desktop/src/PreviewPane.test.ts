@@ -5402,4 +5402,28 @@ describe('Viewer header and floating comparison pill (315)', () => {
     expect(radios().every((b) => b.disabled)).toBe(true);
     expect(radios()[0].title).toMatch(/square/i);
   });
+
+  it('keeps Result checked when mounting with a slow-motion video result', () => {
+    render(PreviewPane, {
+      selectedMedia: {
+        ...samplePhoto,
+        id: 'video-slow',
+        name: 'clip.mp4',
+        kind: 'video',
+        fps: 24,
+        duration_seconds: 4,
+      },
+      resultPreview: 'data:image/png;base64,res',
+      completedVideoOutput: '/out/clip_slow.mp4',
+      slowResult: true,
+    });
+    const pill = screen.getByRole('radiogroup', { name: 'Comparison view' });
+    expect(pill.querySelector('[role="radio"][aria-checked="true"]')?.textContent?.trim()).toBe(
+      'Result',
+    );
+    expect((screen.getByRole('radio', { name: 'Original' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((screen.getByRole('radio', { name: 'Split' }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });

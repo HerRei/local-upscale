@@ -1549,7 +1549,7 @@ select:focus-visible {
   color: var(--secondary);
 }
 .foot-cost-link {
-  padding: 4px 0;
+  padding: var(--space-2) 0;
   margin: -4px 0;
   border: 0;
   background: transparent;
@@ -8436,68 +8436,6 @@ label.setting-label {
   background: color-mix(in srgb, var(--border) 85%, transparent);
   flex: 0 0 auto;
 }
-.patch-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 22px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--secondary);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.patch-toggle-btn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-}
-.patch-toggle-btn:disabled {
-  opacity: 0.52;
-  cursor: default;
-}
-.patch-toggle-btn.on {
-  color: var(--text);
-}
-.patch-switch-track {
-  position: relative;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  width: 22px;
-  height: 12px;
-  padding: 1px;
-  border: 1px solid var(--accent-line);
-  border-radius: 999px;
-  background: var(--recess);
-  transition:
-    background var(--dur-1) var(--ease),
-    border-color var(--dur-1) var(--ease);
-}
-.patch-toggle-btn.on .patch-switch-track {
-  border-color: var(--text);
-  background: var(--text);
-}
-.patch-switch-thumb {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text);
-  transform: translateX(0);
-  transition: transform var(--dur-1) var(--ease);
-}
-.patch-toggle-btn.on .patch-switch-thumb {
-  background: var(--base);
-  transform: translateX(10px);
-}
-.patch-switch-label {
-  min-width: 18px;
-  text-align: left;
-  font-variant-numeric: tabular-nums;
-}
 .patch-view-switch {
   display: inline-flex;
   align-items: center;
@@ -8508,7 +8446,7 @@ label.setting-label {
   display: inline-flex;
   align-items: center;
   min-height: 22px;
-  padding: 0 6px;
+  padding: 0 var(--space-3);
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
@@ -8668,7 +8606,7 @@ label.setting-label {
   bottom: calc(max(16px, var(--notice-room, 0px)) + 42px);
 }
 .canvas-well:has(.video-hud):has(.comparison-view-pill) > .hold-m-hint {
-  bottom: calc(max(14px, var(--notice-room, 0px)) + 86px);
+  bottom: calc(var(--video-hud-room, calc(max(14px, var(--notice-room, 0px)) + 44px)) + 42px);
 }
 .comparison-view-pill {
   position: absolute;
@@ -8688,7 +8626,7 @@ label.setting-label {
   min-height: 24px;
 }
 .canvas-well:has(.video-hud) .comparison-view-pill {
-  bottom: calc(max(14px, var(--notice-room, 0px)) + 44px);
+  bottom: var(--video-hud-room, calc(max(14px, var(--notice-room, 0px)) + 44px));
 }
 .canvas-well .patch-layer .hold-m-hint {
   left: auto;

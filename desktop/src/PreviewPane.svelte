@@ -1414,6 +1414,27 @@
     void repairSelectedPreview();
   }
 
+  let videoHudEl: HTMLElement | null = null;
+  let videoHudObserver: ResizeObserver | undefined;
+  function syncVideoHudRoom(): void {
+    if (!canvasWell) return;
+    const hud = canvasWell.querySelector<HTMLElement>('.video-hud');
+    if (hud !== videoHudEl) {
+      if (videoHudEl) videoHudObserver?.unobserve(videoHudEl);
+      videoHudEl = hud;
+      if (hud) videoHudObserver?.observe(hud);
+    }
+    const height = hud ? Math.ceil(hud.getBoundingClientRect().height) : 0;
+    if (height > 0) canvasWell.style.setProperty('--video-hud-room', `${height + 10}px`);
+    else canvasWell.style.removeProperty('--video-hud-room');
+  }
+  $: if (canvasWell) {
+    void videoComparison;
+    void patchBar;
+    void sectionPressed;
+    void tick().then(syncVideoHudRoom);
+  }
+
   onMount(() => {
     const preparationClock = setInterval(() => {
       if (videoPreparation)
@@ -1422,8 +1443,14 @@
     const observer =
       typeof ResizeObserver === 'undefined'
         ? undefined
-        : new ResizeObserver(() => updateViewport());
+        : new ResizeObserver(() => {
+            updateViewport();
+            syncVideoHudRoom();
+          });
+    videoHudObserver =
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(syncVideoHudRoom);
     if (canvasWell) observer?.observe(canvasWell);
+    syncVideoHudRoom();
     scheduleViewportReset();
     return () => {
       disposed = true;
@@ -1431,6 +1458,8 @@
       if (videoRequestId) void api.cancelVideoComparison(videoRequestId).catch(() => {});
       void playbackListener?.then((unlisten) => unlisten()).catch(() => {});
       observer?.disconnect();
+      videoHudObserver?.disconnect();
+      videoHudEl = null;
       progressiveGeneration += 1;
       clearTimeout(stagePreviewTimer);
       stagePreviewTimer = undefined;
@@ -2565,14 +2594,14 @@
 
   /** New media selected: fit it in Split while keeping the last divider position (FINAL U1 / F-3). */
   function resetMediaViewport(): void {
-    comparisonView = 'split';
+    comparisonView = slowResult || stabilisedVideoResult ? 'enhanced' : 'split';
     fitView();
   }
 
   /** New media or a new result: fit it and return to a centred split. */
   export function resetView(): void {
     compare = 50;
-    comparisonView = 'split';
+    comparisonView = slowResult || stabilisedVideoResult ? 'enhanced' : 'split';
     fitView();
   }
 
