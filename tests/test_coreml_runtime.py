@@ -2117,3 +2117,98 @@ def test_rejected_coreml_descriptor_uses_gpu_ahead_queue(fake_coreml, monkeypatc
     )
     assert isinstance(ahead, inference._GpuAhead)
     ahead.close()
+
+
+def test_compact_coreml_route_requires_explicit_opt_in(monkeypatch):
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.delenv("LOCALSR_COREML_COMPACT", raising=False)
+    assert coreml_runtime.coreml_units_for("RealESRGAN Compact") == ()
+    monkeypatch.setenv("LOCALSR_COREML_COMPACT", "1")
+    assert coreml_runtime.coreml_units_for("RealESRGAN Compact") == (NEURAL_ENGINE, CORE_ML_GPU)
+
+
+def test_pulse_whole_frame_opt_in_is_memory_and_shape_gated(fake_coreml, monkeypatch):
+    import psutil
+
+    monkeypatch.setenv("LOCALSR_COREML_PULSE_WHOLE", "1")
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=6 * 1024**3))
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"), units=(NEURAL_ENGINE,), identity="p"
+    )
+    monkeypatch.setattr(converted.model, "_room_to_compile", lambda shape: True)
+    assert converted.whole_frame_shape(360, 640, 32) == (432, 704)
+    assert converted.whole_frame_shape(1080, 1920, 32) is None
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=2 * 1024**3))
+    assert converted.whole_frame_shape(360, 640, 32) is None
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE")
+    assert converted.whole_frame_shape(360, 640, 32) is None
+
+
+def test_coreml_fp16_input_verdict_does_not_reuse_fp32_verdict(real_program, monkeypatch):
+    real_program.store_verdict(NEURAL_ENGINE, {"accepted": True, "reason": "matched"})
+    monkeypatch.setenv("LOCALSR_COREML_FP16_IO", "1")
+    half_program = coreml_runtime._Program(
+        real_program.directory.parent, "PLKSR", "abc", (400, 400)
+    )
+    assert half_program.compiled == real_program.compiled
+    assert half_program.verdict(NEURAL_ENGINE) is None
+    half_program.store_verdict(NEURAL_ENGINE, {"accepted": False, "reason": "did not match"})
+    assert real_program.verdict(NEURAL_ENGINE)["accepted"]
+
+
+def test_measured_pulse_whole_frame_auto_requires_amortization(fake_coreml, monkeypatch):
+    import psutil
+
+    from localsr.core.model_catalog import CATALOG_BY_ID
+
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M1 Pro")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3),
+    )
+    identity = CATALOG_BY_ID["localsr_quick_x4_v1"].sha256
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"), units=(NEURAL_ENGINE, CORE_ML_GPU), identity=identity
+    )
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(converted.model, "_room_to_compile", lambda shape: True)
+    assert converted.whole_frame_shape(360, 640, 32, expected_frames=100) == (432, 704)
+    assert converted.whole_frame_shape(360, 640, 32, expected_frames=10) is None
+    assert converted.whole_frame_shape(720, 1280, 32, expected_frames=100) is None
+    monkeypatch.setenv("LOCALSR_COREML_PULSE_WHOLE", "0")
+    assert converted.whole_frame_shape(360, 640, 32, expected_frames=100) is None
+
+
+def test_auto_pulse_whole_frame_rejection_retries_as_tiles(fake_coreml, monkeypatch):
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
+    fake_coreml.behaviours[NEURAL_ENGINE] = "garbage"
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"), units=(NEURAL_ENGINE,), identity="rejected"
+    )
+    monkeypatch.setattr(converted, "whole_frame_shape", lambda *args, **kwargs: (48, 48))
+    engine = InferenceEngine(model_adapter=None)
+    engine._loaded_models["pulse"] = (converted, torch.device("cpu"), torch.float32)
+    engine._active_path = "pulse"
+    engine._sync_legacy_fields()
+    info = SimpleNamespace(
+        architecture="PULSE",
+        scale=2,
+        out_channels=3,
+        size_requirements_mult=1,
+        size_requirements_min=0,
+    )
+    counts = []
+    engine.process_frame(
+        image(30, 40),
+        info,
+        tile_size=16,
+        halo=4,
+        cancel_event=threading.Event(),
+        progress_callback=lambda _, total, __: counts.append(total),
+        safe_memory=False,
+        whole_frame=True,
+        expected_video_frames=100,
+    )
+    assert counts[-1] > 1

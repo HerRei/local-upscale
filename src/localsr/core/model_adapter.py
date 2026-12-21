@@ -169,18 +169,20 @@ class _SingleReadLoader(spandrel.ModelLoader):
 
     def _load_pth(self, path):
         if os.environ.get("LOCALSR_MMAP_WEIGHTS", "1").strip() != "0":
-            from spandrel.__helpers.unpickler import RestrictedUnpickle
-
             try:
                 return torch.load(
                     path,
                     map_location=self.device,
-                    pickle_module=RestrictedUnpickle,
+                    weights_only=True,
                     mmap=True,
                 )
             except (OSError, RuntimeError, TypeError):
                 pass
-        return super()._load_pth(path)
+        return torch.load(
+            path,
+            map_location=self.device,
+            weights_only=True,
+        )
 
     def forget(self) -> None:
         self._last = None

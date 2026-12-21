@@ -785,3 +785,27 @@ def test_non_gfx906_never_runs_bad_output_guard(monkeypatch, caplog, label, devi
     assert guard_calls == [], label
     assert caplog.records == [], label
     assert out.shape == (5, 128, 128, 3)
+
+
+@pytest.mark.parametrize(
+    ("arch", "hip", "enabled", "expected"),
+    [
+        ("gfx906", "7.2", "1", True),
+        ("gfx906", "7.2", "0", False),
+        ("gfx906", "7.2", None, False),
+        ("gfx1200", "7.2", "1", False),
+        ("gfx906", None, "1", False),
+    ],
+)
+def test_banded_native_decode_requires_explicit_opt_in_and_gfx906(
+    monkeypatch, arch, hip, enabled, expected
+):
+    _patch_fake_gpu(
+        monkeypatch, hip=hip, devices={0: SimpleNamespace(gcnArchName=arch, major=9, minor=0)}
+    )
+    if enabled is None:
+        monkeypatch.delenv("LOCALSR_KVSR_GFX906_BANDED_DECODE", raising=False)
+    else:
+        monkeypatch.setenv("LOCALSR_KVSR_GFX906_BANDED_DECODE", enabled)
+    assert kp.gfx906_banded_decode_enabled(torch.device("cuda:0")) is expected
+    assert not kp.gfx906_banded_decode_enabled(torch.device("cpu"))

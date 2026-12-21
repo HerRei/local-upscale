@@ -402,3 +402,192 @@ def test_load_state_passes_string_path_when_mmapping(tmp_path, monkeypatch):
     state = rife_engine._load_state(ckpt)
     assert seen_types == [str]
     assert state
+
+
+@pytest.mark.parametrize(
+    ("shape", "frames", "free_gib", "steps", "expected"),
+    [
+        ((768, 1280), 800, 6, 1, True),
+        ((1088, 1920), 500, 6, 1, True),
+        ((768, 1280), 100, 6, 1, False),
+        ((768, 1280), 500, 6, 1, False),
+        ((768, 1280), 800, 6, 3, True),
+        ((1088, 1920), 350, 6, 3, True),
+        ((1088, 1920), 350, 6, 2, False),
+        ((768, 1280), None, 6, 1, False),
+        ((1088, 1920), 500, 2, 1, False),
+        ((2160, 3840), 500, 8, 1, False),
+    ],
+)
+def test_coreml_auto_route_measured_workloads(shape, frames, free_gib, steps, expected):
+    from localsr.video_models.rife.coreml_rife import should_use_coreml_rife
+
+    assert (
+        should_use_coreml_rife(
+            shape,
+            frames,
+            steps,
+            free_bytes=free_gib * 1024**3,
+            chip="Apple M1 Pro",
+            total_bytes=16 * 1024**3,
+            env={},
+        )
+        is expected
+    )
+
+
+def test_coreml_auto_route_respects_overrides_and_chip():
+    from localsr.video_models.rife.coreml_rife import should_use_coreml_rife
+
+    def select(env, chip="Apple M1 Pro"):
+        return should_use_coreml_rife(
+            (768, 1280),
+            800,
+            1,
+            free_bytes=6 * 1024**3,
+            chip=chip,
+            total_bytes=16 * 1024**3,
+            env=env,
+        )
+
+    assert select({})
+    assert not select({}, "Apple M2 Pro")
+    assert not select({"LOCALSR_RIFE_COREML": "0"})
+    assert not select({"LOCALSR_DISABLE_COREML": "1"})
+    assert not select({"LOCALSR_RIFE_MLX": "0"})
+    assert not select({"LOCALSR_RIFE_MLX_FP16": "1"})
+    assert should_use_coreml_rife(
+        (768, 1280),
+        160,
+        3,
+        free_bytes=6 * 1024**3,
+        chip="Apple M1 Pro",
+        total_bytes=16 * 1024**3,
+        env={},
+        cache_warm=True,
+    )
+
+
+def test_coreml_execution_failure_falls_back_for_job(tmp_path, monkeypatch):
+    from localsr.video_models.rife import coreml_rife
+
+    monkeypatch.delenv("LOCALSR_RIFE_COREML", raising=False)
+    monkeypatch.setattr(
+        RifeSynthesizer, "_try_build_mlx", staticmethod(lambda model: (object(), None))
+    )
+    monkeypatch.setattr(coreml_rife, "auto_route_for_job", lambda *args: True)
+
+    class FailingRunner:
+        def synthesize_pair(self, *args, **kwargs):
+            attempts.append(1)
+            raise RuntimeError("Core ML prediction failed")
+
+        def clear(self):
+            pass
+
+    attempts = []
+    monkeypatch.setattr(
+        RifeSynthesizer, "_try_build_coreml", staticmethod(lambda *args: FailingRunner())
+    )
+    monkeypatch.setattr(RifeSynthesizer, "_synthesize_mlx", lambda self, first, *args: [first])
+    synth = RifeSynthesizer(save_checkpoint(tmp_path / "flownet.pkl"), "mps")
+    synth.configure_for_job(500)
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    for _ in range(2):
+        assert synth.synthesize(frame, frame, [0.5])[0] is frame
+    assert len(attempts) == 1
+    synth.configure_for_job(500)
+    assert synth.synthesize(frame, frame, [0.5])[0] is frame
+    assert len(attempts) == 2
+
+
+def test_coreml_disk_key_includes_checkpoint_shape_scale_and_toolchain(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from localsr.video_models.rife.coreml_rife import CoreMLRifeRunner
+
+    monkeypatch.setenv("LOCALSR_COREML_CACHE", str(tmp_path / "cache"))
+    first = save_checkpoint(tmp_path / "first.pkl")
+    second = save_checkpoint(tmp_path / "second.pkl")
+    runner = CoreMLRifeRunner(IFNet(), first)
+    other = CoreMLRifeRunner(IFNet(), second)
+    ct = SimpleNamespace(__version__="9.0")
+    key = (768, 1280, (16.0, 8.0, 4.0, 2.0, 1.0))
+    path = runner._disk_path(key, ct)
+    assert path == CoreMLRifeRunner(IFNet(), first)._disk_path(key, ct)
+    assert path != other._disk_path(key, ct)
+    assert path != runner._disk_path((1088, 1920, key[2]), ct)
+    assert path != runner._disk_path((768, 1280, (32.0,)), ct)
+    assert path != runner._disk_path(key, SimpleNamespace(__version__="9.1"))
+
+
+def test_coreml_disk_hit_loads_compiled_model_without_retracing(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from localsr.video_models.rife.coreml_rife import CoreMLRifeRunner
+
+    monkeypatch.setenv("LOCALSR_COREML_CACHE", str(tmp_path / "cache"))
+    checkpoint = save_checkpoint(tmp_path / "flownet.pkl")
+    runner = CoreMLRifeRunner(IFNet(), checkpoint)
+    key = (768, 1280, (16.0, 8.0, 4.0, 2.0, 1.0))
+    unit = object()
+    compiled = object()
+    loaded = []
+
+    def load(path, *, compute_units):
+        loaded.append((Path(path), compute_units))
+        return compiled
+
+    ct = SimpleNamespace(
+        __version__="9.0",
+        ComputeUnit=SimpleNamespace(CPU_AND_GPU=unit),
+        models=SimpleNamespace(CompiledMLModel=load),
+    )
+    monkeypatch.setitem(sys.modules, "coremltools", ct)
+    path = runner._disk_path(key, ct)
+    path.mkdir(parents=True)
+
+    def unexpected_trace(*args, **kwargs):
+        raise AssertionError("Disk cache hit must not trace IFNet")
+
+    monkeypatch.setattr(torch.jit, "trace", unexpected_trace)
+    assert runner._get_compiled(*key)[0] is compiled
+    runner.clear()
+    assert runner._get_compiled(*key)[0] is compiled
+    assert loaded == [(path, unit), (path, unit)]
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("cache is corrupt")
+
+    ct.models.CompiledMLModel = unavailable
+    runner.clear()
+    with pytest.raises(RuntimeError, match="cached RIFE program"):
+        runner._get_compiled(*key, allow_compile=False)
+
+
+def test_coreml_job_uses_warm_threshold_only_for_exact_compiled_shape(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+
+    from localsr.video_models.rife import coreml_rife
+
+    monkeypatch.delenv("LOCALSR_RIFE_COREML", raising=False)
+    monkeypatch.setenv("LOCALSR_COREML_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(coreml_rife, "coreml_available", lambda: True)
+    monkeypatch.setattr(coreml_rife, "_chip_name", lambda: "Apple M1 Pro")
+    monkeypatch.setattr(coreml_rife, "_query_free_memory_bytes", lambda *_: 6 * 1024**3)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * 1024**3))
+    monkeypatch.setattr(coreml_rife, "version", lambda *_: "9.0")
+    checkpoint = save_checkpoint(tmp_path / "flownet.pkl")
+    assert not coreml_rife.auto_route_for_job((768, 1280), 400, 1, checkpoint)
+    runner = coreml_rife.CoreMLRifeRunner(IFNet(), checkpoint)
+    path = runner._disk_path(
+        (768, 1280, coreml_rife._SCALE_ONE), SimpleNamespace(__version__="9.0")
+    )
+    path.mkdir(parents=True)
+    (path / "coremldata.bin").touch()
+    assert coreml_rife.auto_route_for_job((768, 1280), 400, 1, checkpoint)
+    assert not coreml_rife.auto_route_for_job((1088, 1920), 200, 1, checkpoint)
+    assert not coreml_rife.auto_route_for_job((768, 1280), 159, 1, checkpoint)

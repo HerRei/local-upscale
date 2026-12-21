@@ -392,13 +392,13 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
                     next_tensor = None
                 else:
                     next_tensor = (
-                        torch.from_numpy(np.array(output, copy=True)).float()
+                        torch.from_numpy(output).to(torch.float32, copy=True)
                         if ctx.float_frames
-                        else torch.from_numpy(np.array(output, copy=True)).float().div_(255.0)
+                        else torch.from_numpy(output).to(torch.float32, copy=True).div_(255.0)
                     )
                 yield replace(item, out_chw=output, tensor=next_tensor)
             else:
-                yield item.with_pixels(uint8_chw_to_rgb_hwc(output))
+                yield item.with_pixels(_native_scale_sdr_rgb(output))
 
     return _stage
 
@@ -443,7 +443,7 @@ def _build_colour_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> Vid
                 )
 
             result = _run_gpu_unit(ctx, _run_colour)
-            return uint8_chw_to_rgb_hwc(result)
+            return _native_scale_sdr_rgb(result)
 
         for coloured in colour_frames(input_pixels(), colourise, interval=interval):
             first_output = True
@@ -768,6 +768,7 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
                             safe_memory=ctx.config.safe_memory,
                             tile_callback=_tile,
                             whole_frame=True,
+                            expected_video_frames=ctx.total_frames,
                             **float_options,
                         )
 
@@ -787,6 +788,7 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
                         safe_memory=ctx.config.safe_memory,
                         tile_callback=_tile,
                         whole_frame=True,
+                        expected_video_frames=ctx.total_frames,
                         **float_options,
                     )
 
@@ -839,7 +841,7 @@ def _resize_and_anchor_frame(item: StreamFrame, ctx: VideoChainContext) -> Strea
             else:
                 out_rgb = item.frame.rgb
         else:
-            out_rgb = uint8_chw_to_rgb_hwc(out_chw) if out_chw is not None else item.frame.rgb
+            out_rgb = _native_scale_sdr_rgb(out_chw) if out_chw is not None else item.frame.rgb
     elif ctx.float_frames:
         assert out_chw is not None
         out_rgb = out_chw.transpose(1, 2, 0)
@@ -1051,15 +1053,19 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
                 return active_restorer.process(_source)
 
             restored = _run_gpu_unit(ctx, _run_faces, rebuild=_rebuild_faces)
+            if restored is source:
+                yield item
+                continue
             touched = np.any(restored != source, axis=2)
-            if touched.any():
+            has_touched = bool(touched.any())
+            if has_touched:
                 rgb = rgb.copy()
                 rgb[touched] = (
                     restored[touched].astype(rgb.dtype, copy=False)
                     if is_float
                     else np.rint(restored[touched] * 255.0).astype(np.uint8)
                 )
-            yield item.with_pixels(rgb) if touched.any() else item
+            yield item.with_pixels(rgb) if has_touched else item
         # Every frame went through: say so when no face was restored, as a photo does.
         add_note = getattr(ctx.engine, "add_note", None)
         if restorer is not None and not restorer.faces_restored and callable(add_note):

@@ -135,6 +135,7 @@ _.gname  # tarfile.TarInfo
 _.mtime  # tarfile.TarInfo
 _.uname  # tarfile.TarInfo
 _._model  # spandrel descriptor internals
+_._load_pth  # spandrel.ModelLoader._load_pth override in core/model_adapter.py
 
 # PyInstaller hooks and spec-file imports.
 hiddenimports

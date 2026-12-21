@@ -378,3 +378,38 @@ def test_staging_preserves_random_pipeline_output(tmp_path):
     assert decoder_ref is not None and decoder_ref() is None
     assert staged.TCDecoder is None
     assert "LQ_proj_in" not in staged.dit
+
+
+@pytest.mark.parametrize("requested", [1, 8, 13, 21])
+def test_compact_pipeline_decodes_only_requested_prefix(requested, monkeypatch):
+    _require_mlx()
+    import mlx.core as mx
+
+    from localsr.video_models.flashvsr.mlx_flashvsr.model import WanModel
+    from localsr.video_models.flashvsr.mlx_flashvsr.pipeline import FlashVSRTinyPipeline
+    from localsr.video_models.flashvsr.mlx_flashvsr.tcdecoder import build_tcdecoder
+
+    mx.random.seed(32)
+    dit = WanModel(dim=128, num_heads=1, num_layers=1, ffn_dim=256, text_dim=128)
+    dit.set_dtype(mx.bfloat16)
+    decoder = build_tcdecoder(
+        new_channels=(16, 16, 16, 16), dtype=mx.float16, new_latent_channels=16 + 768
+    )
+    pipe = FlashVSRTinyPipeline(dit=dit, tcdecoder=decoder)
+    pipe.init_cross_kv(context_tensor=mx.random.normal((1, 8, 128), dtype=mx.bfloat16))
+    video = mx.random.uniform(-1, 1, (1, 3, 25, 128, 128), dtype=mx.bfloat16)
+    args = dict(height=128, width=128, num_frames=25, seed=8, LQ_video=video, if_buffer=True)
+    expected = pipe(**args)
+    calls = []
+    original = decoder.decode_video
+
+    def record(latents, **kwargs):
+        calls.append((latents.shape[1], kwargs["cond"].shape[2]))
+        return original(latents, **kwargs)
+
+    monkeypatch.setattr(decoder, "decode_video", record)
+    actual = pipe(**args, output_frames=requested)
+    needed = (requested + 6) // 4
+    assert calls == [(needed, 4 * needed - 3)]
+    assert actual.shape == (3, requested, 128, 128)
+    assert bool(mx.array_equal(expected[:, :requested], actual).item())

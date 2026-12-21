@@ -1597,19 +1597,52 @@ pub fn can_write_bundle_parent(parent: &Path) -> bool {
     }
 }
 
+/// Why the running macOS `.app` bundle can or cannot be updated in place without privileges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BundleSwapEligibility {
+    /// Real `.app` bundle whose parent folder is directly writable by this user.
+    Eligible(PathBuf),
+    /// Real `.app` bundle whose parent folder cannot be written without administrator rights.
+    ParentNotWritable,
+    /// Not a normal replaceable `.app` bundle (plain binary, symlink, or App Translocation).
+    NotReplaceable(String),
+}
+
+/// Inspect whether the currently running macOS `.app` can be updated in place without
+/// administrator rights, distinguishing permission failures from non-bundle locations.
+pub fn check_delta_swap_bundle(current_exe: &Path) -> BundleSwapEligibility {
+    let bundle = match running_macos_app_bundle(current_exe) {
+        Ok(bundle) => bundle,
+        Err(error) => return BundleSwapEligibility::NotReplaceable(error.to_string()),
+    };
+    let Some(parent) = bundle.parent() else {
+        return BundleSwapEligibility::NotReplaceable(
+            "App bundle has no parent directory".to_owned(),
+        );
+    };
+    if is_reparse_or_symlink(parent)
+        || !fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_dir())
+    {
+        return BundleSwapEligibility::NotReplaceable(
+            "App bundle parent folder is a link or not a directory".to_owned(),
+        );
+    }
+    if !can_write_bundle_parent(parent) {
+        return BundleSwapEligibility::ParentNotWritable;
+    }
+    BundleSwapEligibility::Eligible(bundle)
+}
+
 /// Check whether the currently running macOS `.app` can be updated via Step 2 delta swap
 /// (inside a real non-translocated `.app` whose parent folder is directly writable by this user).
 pub fn can_delta_swap_bundle(current_exe: &Path) -> AppResult<PathBuf> {
-    let bundle = running_macos_app_bundle(current_exe)?;
-    let parent = bundle
-        .parent()
-        .ok_or_else(|| invalid("App bundle has no parent directory"))?;
-    if !can_write_bundle_parent(parent) {
-        return Err(invalid(
+    match check_delta_swap_bundle(current_exe) {
+        BundleSwapEligibility::Eligible(bundle) => Ok(bundle),
+        BundleSwapEligibility::ParentNotWritable => Err(invalid(
             "App bundle parent folder is not writable without administrator rights",
-        ));
+        )),
+        BundleSwapEligibility::NotReplaceable(reason) => Err(invalid(reason)),
     }
-    Ok(bundle)
 }
 
 /// Scan the running `.app` bundle (if any) and local installed engines read-only for whole-file
