@@ -1199,7 +1199,8 @@ MODEL_CATALOG = (
         # Peak driver memory on an Apple M1 Pro GPU, fp32, 512 px crops in batches of 4
         # (the engine's batch off Core ML): 3,171 MiB (3.33 GB); one crop at a time 1,123 MiB
         # (1.18 GB). Median MPS fp32 time: 0.25 s (batch 1), 0.83 s (batch 4) (2026-12-02).
-        vram_estimate_mb=3200,
+        # Tight GPUs use single-crop batches; allow 1500 MiB above the measured 1123 MiB.
+        vram_estimate_mb=1500,
         preset_eligible=False,
         commercial_use_status="allowed",
     ),

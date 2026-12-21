@@ -1525,7 +1525,7 @@
       "terms_acceptance_required": false,
       "time_factor": 1.0,
       "variant": "",
-      "vram_estimate_mb": 3200
+      "vram_estimate_mb": 1500
     },
     {
       "architecture": "TreeNet",

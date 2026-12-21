@@ -385,11 +385,14 @@ export function faceModel(
  */
 export function faceFit(model: CatalogModel | undefined, device: DeviceInfo | undefined): Fit {
   if (!model || !device?.total_memory) return 'unknown';
+  if (device.free_memory > 0 && device.free_memory < model.vram_estimate_mb * 1024 ** 2) {
+    return 'too_heavy';
+  }
   const fit = fitFor(model, device);
   return fit === 'heavy' ? 'runs' : fit;
 }
 
-/** Where Faces cannot run and what it needs there, for the row's title: `this Mac`, `about 3.4 GB`. */
+/** Where Faces cannot run and what it needs there, for the row's title: `this Mac`, `about 1.6 GB`. */
 export function faceNeed(
   model: CatalogModel | undefined,
   device: DeviceInfo | undefined,
