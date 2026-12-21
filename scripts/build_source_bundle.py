@@ -445,8 +445,23 @@ def copy_tree(source: Path, destination: Path) -> None:
     shutil.copytree(source, destination, dirs_exist_ok=True)
 
 
+def _registered_libraw_archives(rawpy_version: str) -> set[str]:
+    """Registered upstream LibRaw archive names for rawpy releases without a PyPI sdist."""
+    registry_path = ROOT / "packaging" / "extra-sources.json"
+    if not registry_path.is_file():
+        return set()
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    archives: set[str] = set()
+    for key, entry in registry.get("sources", {}).items():
+        if entry.get("extra_source", key) != "libraw":
+            continue
+        if entry.get("rawpy_version") == rawpy_version:
+            archives.add(entry["url"].rsplit("/", 1)[-1])
+    return archives
+
+
 def _verify_libraw_extra_source(files: list[str], supplied: Path) -> None:
-    """Refuse a rawpy sdist whose version differs from the bundled rawpy dist-info."""
+    """Refuse a libraw archive whose version differs from the bundled rawpy dist-info."""
     versions = sorted({m.group(1) for f in files if (m := RAWPY_DIST_INFO.search(f))})
     if not versions:
         return
@@ -454,12 +469,16 @@ def _verify_libraw_extra_source(files: list[str], supplied: Path) -> None:
         raise SystemExit(f"inventory contains multiple rawpy versions: {', '.join(versions)}")
     version = versions[0]
     prefix = f"rawpy-{version}"
+    registered = _registered_libraw_archives(version)
+
+    def _matches_name(name: str) -> bool:
+        return name == prefix or name.startswith((f"{prefix}.", f"{prefix}-")) or name in registered
+
     if supplied.is_file():
-        matches = supplied.name == prefix or supplied.name.startswith((f"{prefix}.", f"{prefix}-"))
+        matches = _matches_name(supplied.name)
     else:
-        matches = supplied.name == prefix or any(
-            child.name == prefix or child.name.startswith((f"{prefix}.", f"{prefix}-"))
-            for child in supplied.iterdir()
+        matches = _matches_name(supplied.name) or any(
+            _matches_name(child.name) for child in supplied.iterdir()
         )
     if not matches:
         raise SystemExit(

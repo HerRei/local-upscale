@@ -498,10 +498,44 @@ def test_source_bundle_rejects_mismatched_rawpy_extra_source(tmp_path: Path):
     assert "libraw" in report["components"]
 
 
+def test_source_bundle_accepts_registered_libraw_tarball_for_rawpy_without_sdist(tmp_path: Path):
+    inventory = tmp_path / "engine"
+    _touch(inventory / "_internal/libraw_r.23.0.0.dylib")
+    _touch(
+        inventory / "_internal/rawpy-0.25.1.dist-info/METADATA", "Name: rawpy\nVersion: 0.25.1\n"
+    )
+    wrong = _touch(tmp_path / "rawpy-0.28.0.tar.gz", "wrong version")
+    with pytest.raises(SystemExit, match="rawpy 0.25.1"):
+        build_source_bundle.build(
+            _bundle_arguments(inventory, tmp_path / "out-wrong", extra_source=[f"libraw={wrong}"])
+        )
+    matching = _touch(tmp_path / "LibRaw-0.21.4.tar.gz", "matching LibRaw 0.21.4")
+    output = tmp_path / "out-ok"
+    report = build_source_bundle.build(
+        _bundle_arguments(inventory, output, extra_source=[f"libraw={matching}"])
+    )
+    assert (output / "extra-sources/libraw/LibRaw-0.21.4.tar.gz").exists()
+    assert "libraw" in report["components"]
+
+    # LibRaw-0.21.4.tar.gz must NOT be accepted for rawpy 0.28.0.
+    inventory_28 = tmp_path / "engine-28"
+    _touch(inventory_28 / "_internal/libraw_r.25.dylib")
+    _touch(
+        inventory_28 / "_internal/rawpy-0.28.0.dist-info/METADATA", "Name: rawpy\nVersion: 0.28.0\n"
+    )
+    with pytest.raises(SystemExit, match="rawpy 0.28.0"):
+        build_source_bundle.build(
+            _bundle_arguments(
+                inventory_28, tmp_path / "out-mismatch", extra_source=[f"libraw={matching}"]
+            )
+        )
+
+
 def test_every_platform_registers_its_extra_sources():
     registry = json.loads((ROOT / "packaging/extra-sources.json").read_text())
     expected = {
         "macos-arm64": ["gcc-runtime", "libraw"],
+        "macos-x86_64": ["gcc-runtime", "libraw"],
         "linux-x86_64": ["appimage-runtime", "gcc-runtime", "libfuse", "libraw", "squashfuse"],
         "windows-x86_64": ["gcc-runtime", "libraw"],
         "windows-arm64": ["libraw"],
@@ -548,6 +582,7 @@ def test_extra_sources_libraw_matches_every_platform_lock():
 
     locks_by_platform: dict[str, list[tuple[str, str]]] = {
         "macos-arm64": [("uv.lock", mac_versions[0])],
+        "macos-x86_64": [],
         "linux-x86_64": [],
         "windows-x86_64": [],
         "windows-arm64": [],
@@ -557,7 +592,7 @@ def test_extra_sources_libraw_matches_every_platform_lock():
         matched_platform = next(
             (
                 plat
-                for plat in ("linux-x86_64", "windows-x86_64", "windows-arm64")
+                for plat in ("macos-x86_64", "linux-x86_64", "windows-x86_64", "windows-arm64")
                 if stem.startswith(f"{plat}-")
             ),
             None,
@@ -577,12 +612,25 @@ def test_extra_sources_libraw_matches_every_platform_lock():
             f"{platform} missing libraw entry in packaging/extra-sources.json"
         )
         libraw = entries["libraw"]
-        expected_archive = f"rawpy-{locked_version}.tar.gz"
-        assert libraw["url"].rsplit("/", 1)[-1] == expected_archive, (
-            f"{platform} locks rawpy {locked_version}, but extra-sources.json points to {libraw['url']}"
-        )
+        archive_name = libraw["url"].rsplit("/", 1)[-1]
+        if libraw.get("rawpy_version"):
+            assert libraw["rawpy_version"] == locked_version, (
+                f"{platform} locks rawpy {locked_version}, but extra-sources.json declares "
+                f"rawpy_version {libraw['rawpy_version']}"
+            )
+            assert archive_name.startswith("LibRaw-") and archive_name.endswith(".tar.gz"), (
+                f"{platform} extra-sources.json URL should be an upstream LibRaw archive: "
+                f"{libraw['url']}"
+            )
+        else:
+            expected_archive = f"rawpy-{locked_version}.tar.gz"
+            assert archive_name == expected_archive, (
+                f"{platform} locks rawpy {locked_version}, but extra-sources.json points to "
+                f"{libraw['url']}"
+            )
         assert f"rawpy {locked_version}" in libraw["component"], (
-            f"{platform} extra-sources component should name rawpy {locked_version}: {libraw['component']}"
+            f"{platform} extra-sources component should name rawpy {locked_version}: "
+            f"{libraw['component']}"
         )
 
     mac_archive = f"rawpy-{mac_versions[0]}.tar.gz"
