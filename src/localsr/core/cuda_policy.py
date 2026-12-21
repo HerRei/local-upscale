@@ -2,7 +2,7 @@
 
 These are hardware candidates. A product Auto choice still needs a per-model
 quality and speed verdict. In particular FP8 storage and FP8 GEMM are separate,
-and upstream Triton 3.3+ (PyTorch 2.13 ships Triton 3.7) requires sm_80+.
+and upstream Triton 3.3+ (PyTorch 2.15 / CUDA 13.2 pins Triton 3.9) requires sm_80+.
 """
 
 from dataclasses import dataclass
