@@ -512,8 +512,9 @@
               />
             {:else}
               <h3 class="recipe-detail-title">
-                <span title={selectedRecipe.name}>{selectedRecipe.name}</span
-                >{#if selectedPinned}<span class="recipe-pin" aria-hidden="true">
+                <span title={selectedRecipe.name}>
+                  {selectedRecipe.name}
+                </span>{#if selectedPinned}<span class="recipe-pin" aria-hidden="true">
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
                       width="12"
@@ -687,8 +688,9 @@
         <div class="detail-scroll">
           <div>
             <h3 class="recipe-detail-title">
-              <span title={selectedWorkflowTitle}>{selectedWorkflowTitle}</span
-              >{#if selectedPinned}<span class="recipe-pin" aria-hidden="true">
+              <span title={selectedWorkflowTitle}>
+                {selectedWorkflowTitle}
+              </span>{#if selectedPinned}<span class="recipe-pin" aria-hidden="true">
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
                     width="12"

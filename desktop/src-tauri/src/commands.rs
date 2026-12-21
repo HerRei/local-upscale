@@ -11253,7 +11253,10 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
             "interface scale must be 100, 110, 125, or 150 percent".into(),
         ));
     }
-    if !matches!(settings.interface_font.as_str(), "plex" | "legible" | "lexend") {
+    if !matches!(
+        settings.interface_font.as_str(),
+        "plex" | "legible" | "lexend"
+    ) {
         return Err(AppError::Validation("unknown interface font".into()));
     }
     if !matches!(
