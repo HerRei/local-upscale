@@ -412,6 +412,62 @@ def test_vendored_torch_from_pretrained_loads_safetensors_and_ckpt_without_promp
     assert pipe.dit is not None and pipe.dit._cross_kv_initialized
 
 
+def test_flashvsr_plus_turbo_streams_chunks_with_per_layer_kv_cache(tmp_path, monkeypatch):
+    _setup_tiny_pretrained_bundle(tmp_path, monkeypatch)
+    pipeline_mod = importlib.import_module("localsr.video_models.flashvsr.torch_flashvsr.pipeline")
+    cfg = {**pipeline_mod.WAN_1_3B_CONFIG, "num_layers": 2}
+    monkeypatch.setattr(pipeline_mod, "WAN_1_3B_CONFIG", cfg)
+    monkeypatch.setattr(pipeline_mod, "PLUS_TURBO_GLOBAL_LAYERS", frozenset({0}))
+    # FlashVSR+ checkpoint names: head.proj, LQ norm*.weight, safetensors files.
+    dit_sd = {
+        key.replace("head.head", "head.proj"): value
+        for key, value in WanModel(**cfg).state_dict().items()
+    }
+    save_safetensors_file(dit_sd, str(tmp_path / "dit.safetensors"))
+    lq_sd = torch.load(tmp_path / "LQ_proj_in.ckpt", weights_only=True)
+    save_safetensors_file(
+        {key.replace(".gamma", ".weight"): value.contiguous() for key, value in lq_sd.items()},
+        str(tmp_path / "lq_proj_in.safetensors"),
+    )
+
+    cache_blocks: list[list[int]] = []
+    real_model_fn = pipeline_mod.model_fn_wan_video
+
+    def spy_model_fn(*args, **kwargs):
+        out = real_model_fn(*args, **kwargs)
+        cache_blocks.append([k.shape[0] for k in out[1]])
+        return out
+
+    monkeypatch.setattr(pipeline_mod, "model_fn_wan_video", spy_model_fn)
+    pipe = VendoredTorchPipeline.from_pretrained(
+        tmp_path, device="cpu", dtype=torch.float32, layout="plus_turbo"
+    )
+    frames = 33
+    lq = torch.rand(1, 3, frames, 128, 256) * 2 - 1
+    out = pipe(height=128, width=256, num_frames=frames, seed=1, LQ_video=lq, local_range=11)
+
+    assert tuple(out.shape) == (3, frames - 4, 128, 256)
+    # 2 spatial blocks per temporal window, 2 windows per chunk. Layer 0 keeps 3 windows,
+    # sliding layer 1 keeps 1.
+    assert cache_blocks == [[4, 2], [6, 2]]
+
+    # Batched LQ projection (enabled on CUDA sm_80+) must also run and match serial output.
+    batched_calls: list[int] = []
+    orig_batched = pipe.dit.LQ_proj_in.stream_forward_batched
+
+    def spy_batched(video_clips):
+        batched_calls.append(int(video_clips.shape[2]))
+        return orig_batched(video_clips)
+
+    monkeypatch.setattr(pipe.dit.LQ_proj_in, "stream_forward_batched", spy_batched)
+    pipe.batched_lq_proj = True
+    out_batched = pipe(
+        height=128, width=256, num_frames=frames, seed=1, LQ_video=lq, local_range=11
+    )
+    assert batched_calls == [17, 16]
+    assert torch.allclose(out_batched, out, atol=1e-4, rtol=1e-4)
+
+
 def test_gather_attention_matches_reference_on_random_and_lcsa_masks(monkeypatch):
     monkeypatch.delenv("FLASHVSR_ATTENTION", raising=False)
     monkeypatch.delenv("FLASHVSR_ROCM_PRECISION", raising=False)
@@ -597,10 +653,11 @@ def test_engine_routing_mps_cuda_rocm_and_refusals(monkeypatch, tmp_path):
                 progress_callback(1, 1)
             return LQ_video[0, :, : num_frames - 4, :, :]
 
-    def fake_from_pretrained(cls, bundle_dir, *, device, dtype):
+    def fake_from_pretrained(cls, bundle_dir, *, device, dtype, layout):
         created["bundle_dir"] = Path(bundle_dir)
         created["device"] = device
         created["dtype"] = dtype
+        created["layout"] = layout
         return FakeTorchPipeline()
 
     monkeypatch.setattr(
@@ -614,6 +671,9 @@ def test_engine_routing_mps_cuda_rocm_and_refusals(monkeypatch, tmp_path):
     assert engine.device == "cuda:1"
     assert created["device"] == "cuda:1"
     assert created["dtype"] == torch.bfloat16
+    assert created["layout"] == "v11"
+    FlashVSREngine(str(tmp_path), device="cuda:1", precision="bf16", model_id="flashvsr_plus_turbo")
+    assert created["layout"] == "plus_turbo"
 
     orig_to = torch.Tensor.to
     seen_to_devices: list[object] = []
@@ -694,7 +754,7 @@ def test_explicit_cuda_dtype_reaches_weights_and_tile_upload(monkeypatch, tmp_pa
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     seen = {}
 
-    def preload(_cls, _bundle, *, device, dtype):
+    def preload(_cls, _bundle, *, device, dtype, layout="v11"):
         seen["weights"] = dtype
 
         def infer(*, LQ_video, **_options):
@@ -812,7 +872,7 @@ def test_cuda_and_rocm_runtime_issue_and_server_device_guard(monkeypatch):
         fake_server = SimpleNamespace(
             _verify_temporal_bundle=lambda _data, _job_id: None,
             _run_temporal_video_job=lambda job_id, data, factory, out=reached: out.append(
-                (str(data["device"]), factory.__name__)
+                (str(data["device"]), factory.func.__name__)
             ),
         )
         WorkerServer._run_video_job(

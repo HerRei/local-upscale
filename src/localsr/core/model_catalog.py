@@ -2067,6 +2067,42 @@ KVSR_DESCRIPTION = (
     "Other sizes use a final resize. SDR output only."
 )
 
+# Immutable revision-pinned URLs: ruchangyao/FlashVSR_plus at commit
+# 46b79520946ac67dec94d1566490690953c7debc (model card: Apache-2.0). Sizes and SHA-256
+# digests are the HuggingFace LFS metadata of that revision. TCDecoder.ckpt is the same
+# file as FlashVSR v1.1's. The bundle leaves out the unused Wan2.1 VAE.
+_FLASHVSR_PLUS_BASE = (
+    "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/"
+    "46b79520946ac67dec94d1566490690953c7debc"
+)
+
+
+def _flashvsr_plus_files(preset: str, dit_sha256: str, lq_sha256: str) -> tuple[ModelFile, ...]:
+    return (
+        ModelFile(
+            role="dit",
+            filename="dit.safetensors",
+            size_bytes=5_676_070_392,
+            sha256=dit_sha256,
+            download_url=f"{_FLASHVSR_PLUS_BASE}/{preset}/dit.safetensors?download=true",
+        ),
+        ModelFile(
+            role="lq_proj",
+            filename="lq_proj_in.safetensors",
+            size_bytes=1_151_384_272,
+            sha256=lq_sha256,
+            download_url=f"{_FLASHVSR_PLUS_BASE}/{preset}/lq_proj_in.safetensors?download=true",
+        ),
+        ModelFile(
+            role="tcdecoder",
+            filename="TCDecoder.ckpt",
+            size_bytes=189_018_333,
+            sha256="e224bdcf2f52745cbf4d393ff5374c2ba09e90285d5d19062d2bf63b915b6161",
+            download_url=f"{_FLASHVSR_PLUS_BASE}/TCDecoder.ckpt?download=true",
+        ),
+    )
+
+
 VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="seedvr2_3b",
@@ -2352,6 +2388,64 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=0,
         scales=(2, 4),
+    ),
+    CatalogVideoModel(
+        model_id="flashvsr_plus_turbo",
+        detail=ModelDetail.GENERATIVE,
+        name="FlashVSR+ Turbo — Labs",
+        description=(
+            "Experimental one-step diffusion video upscaling that invents fine detail. Turbo "
+            "uses local attention in most layers, so large frames run faster than with Base. "
+            "NVIDIA CUDA and AMD ROCm only. Tiles large frames, so jobs can take hours. Needs "
+            "12 GB GPU memory. SDR output only."
+        ),
+        summary="Faster video upscaling in one diffusion step",
+        family="flashvsr_plus_turbo",
+        engine_kind="flashvsr",
+        files=_flashvsr_plus_files(
+            "turbo",
+            dit_sha256="7862b92178176fa3aebc34c6c071daca6b56ab1dddb8e7ff9a01c47f5226ec8b",
+            lq_sha256="e77b378ae12342eefbb58f924256f362a151b93ce73dd32808fcdaca9c051496",
+        ),
+        license_name="Apache-2.0",
+        author="Ruchang Yao et al. · OpenImagingLab",
+        source_url="https://github.com/OpenImagingLab/FlashVSR_Plus",
+        min_unified_memory_gb=0,
+        min_vram_gb=12,
+        # 45 frames + 4 repeated = 49 = 16*3 + 1: the stream yields exactly 45 frames.
+        temporal_window=45,
+        temporal_overlap=8,
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.SLOW,
+        unsupported_backends=("mps",),
+    ),
+    CatalogVideoModel(
+        model_id="flashvsr_plus_base",
+        detail=ModelDetail.GENERATIVE,
+        name="FlashVSR+ Base — Labs",
+        description=(
+            "Experimental one-step diffusion video upscaling that invents fine detail, with "
+            "global attention in every layer. NVIDIA CUDA and AMD ROCm only. Tiles large "
+            "frames, so jobs can take hours. Needs 12 GB GPU memory. SDR output only."
+        ),
+        summary="Video upscaling in one diffusion step",
+        family="flashvsr_plus_base",
+        engine_kind="flashvsr",
+        files=_flashvsr_plus_files(
+            "base",
+            dit_sha256="58d64c1f1b3a559bafb69bb014f3ab2745e800c89435afdc154966eb96bc7459",
+            lq_sha256="a1fe997f19060171db8dd4d58c30debc78ddfcc357b63481798792a38a356d8d",
+        ),
+        license_name="Apache-2.0",
+        author="Ruchang Yao et al. · OpenImagingLab",
+        source_url="https://github.com/OpenImagingLab/FlashVSR_Plus",
+        min_unified_memory_gb=0,
+        min_vram_gb=12,
+        temporal_window=45,
+        temporal_overlap=8,
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.SLOW,
+        unsupported_backends=("mps",),
     ),
 )
 VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}

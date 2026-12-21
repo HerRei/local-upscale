@@ -3240,6 +3240,118 @@
       "variant": ""
     },
     {
+      "architecture": "",
+      "attribution_required": true,
+      "author": "Ruchang Yao et al. \u00b7 OpenImagingLab",
+      "automated_download_allowed": true,
+      "availability": "available",
+      "commercial_use_allowed": true,
+      "description": "Experimental one-step diffusion video upscaling that invents fine detail. Turbo uses local attention in most layers, so large frames run faster than with Base. NVIDIA CUDA and AMD ROCm only. Tiles large frames, so jobs can take hours. Needs 12 GB GPU memory. SDR output only.",
+      "detail": "generative",
+      "engine_id": "localsr.video.flashvsr",
+      "engine_kind": "flashvsr",
+      "family": "flashvsr_plus_turbo",
+      "files": [
+        {
+          "download_url": "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/46b79520946ac67dec94d1566490690953c7debc/turbo/dit.safetensors?download=true",
+          "filename": "dit.safetensors",
+          "role": "dit",
+          "sha256": "7862b92178176fa3aebc34c6c071daca6b56ab1dddb8e7ff9a01c47f5226ec8b",
+          "size_bytes": 5676070392
+        },
+        {
+          "download_url": "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/46b79520946ac67dec94d1566490690953c7debc/turbo/lq_proj_in.safetensors?download=true",
+          "filename": "lq_proj_in.safetensors",
+          "role": "lq_proj",
+          "sha256": "e77b378ae12342eefbb58f924256f362a151b93ce73dd32808fcdaca9c051496",
+          "size_bytes": 1151384272
+        },
+        {
+          "download_url": "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/46b79520946ac67dec94d1566490690953c7debc/TCDecoder.ckpt?download=true",
+          "filename": "TCDecoder.ckpt",
+          "role": "tcdecoder",
+          "sha256": "e224bdcf2f52745cbf4d393ff5374c2ba09e90285d5d19062d2bf63b915b6161",
+          "size_bytes": 189018333
+        }
+      ],
+      "license_name": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_unified_memory_gb": 0,
+      "min_vram_gb": 12,
+      "model_id": "flashvsr_plus_turbo",
+      "name": "FlashVSR+ Turbo \u2014 Labs",
+      "quality_tier": 3,
+      "redistribution_allowed": false,
+      "scales": [],
+      "source_url": "https://github.com/OpenImagingLab/FlashVSR_Plus",
+      "speed_tier": 1,
+      "summary": "Faster video upscaling in one diffusion step",
+      "support_tier": "labs",
+      "temporal_overlap": 8,
+      "temporal_window": 45,
+      "terms_acceptance_required": false,
+      "unsupported_backends": [
+        "mps"
+      ],
+      "variant": ""
+    },
+    {
+      "architecture": "",
+      "attribution_required": true,
+      "author": "Ruchang Yao et al. \u00b7 OpenImagingLab",
+      "automated_download_allowed": true,
+      "availability": "available",
+      "commercial_use_allowed": true,
+      "description": "Experimental one-step diffusion video upscaling that invents fine detail, with global attention in every layer. NVIDIA CUDA and AMD ROCm only. Tiles large frames, so jobs can take hours. Needs 12 GB GPU memory. SDR output only.",
+      "detail": "generative",
+      "engine_id": "localsr.video.flashvsr",
+      "engine_kind": "flashvsr",
+      "family": "flashvsr_plus_base",
+      "files": [
+        {
+          "download_url": "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/46b79520946ac67dec94d1566490690953c7debc/base/dit.safetensors?download=true",
+          "filename": "dit.safetensors",
+          "role": "dit",
+          "sha256": "58d64c1f1b3a559bafb69bb014f3ab2745e800c89435afdc154966eb96bc7459",
+          "size_bytes": 5676070392
+        },
+        {
+          "download_url": "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/46b79520946ac67dec94d1566490690953c7debc/base/lq_proj_in.safetensors?download=true",
+          "filename": "lq_proj_in.safetensors",
+          "role": "lq_proj",
+          "sha256": "a1fe997f19060171db8dd4d58c30debc78ddfcc357b63481798792a38a356d8d",
+          "size_bytes": 1151384272
+        },
+        {
+          "download_url": "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/46b79520946ac67dec94d1566490690953c7debc/TCDecoder.ckpt?download=true",
+          "filename": "TCDecoder.ckpt",
+          "role": "tcdecoder",
+          "sha256": "e224bdcf2f52745cbf4d393ff5374c2ba09e90285d5d19062d2bf63b915b6161",
+          "size_bytes": 189018333
+        }
+      ],
+      "license_name": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_unified_memory_gb": 0,
+      "min_vram_gb": 12,
+      "model_id": "flashvsr_plus_base",
+      "name": "FlashVSR+ Base \u2014 Labs",
+      "quality_tier": 3,
+      "redistribution_allowed": false,
+      "scales": [],
+      "source_url": "https://github.com/OpenImagingLab/FlashVSR_Plus",
+      "speed_tier": 1,
+      "summary": "Video upscaling in one diffusion step",
+      "support_tier": "labs",
+      "temporal_overlap": 8,
+      "temporal_window": 45,
+      "terms_acceptance_required": false,
+      "unsupported_backends": [
+        "mps"
+      ],
+      "variant": ""
+    },
+    {
       "architecture": "Gated Shift-NAFNet",
       "attribution_required": true,
       "author": "Hermes Reisner",

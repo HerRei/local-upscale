@@ -129,9 +129,12 @@ def test_video_plan_preview_matches_spec_defaults_table_and_never_defaults_7b():
     )
     for ram in (16, 24, 32, 36):
         p_mac = _previews_for("mps", ram_gb=ram, free_ram_gb=ram * 0.7)
-        assert {p.model_id: p for p in p_mac}[
-            "seedvr2_3b_fp8"
-        ].reason_code == "fp8_unsupported_on_mac"
+        by_id_mac = {p.model_id: p for p in p_mac}
+        assert by_id_mac["seedvr2_3b_fp8"].reason_code == "fp8_unsupported_on_mac"
+        for plus_id in ("flashvsr_plus_turbo", "flashvsr_plus_base"):
+            assert by_id_mac[plus_id].admitted is False
+            assert by_id_mac[plus_id].reason_code == "unsupported_on_mac"
+            assert "FP8" not in by_id_mac[plus_id].reason
         assert (
             choose_video_bundle_from_preview(
                 p_mac, "quick", device_id="mps", total_ram_bytes=ram * GIB

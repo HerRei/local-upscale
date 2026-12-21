@@ -604,6 +604,34 @@ author sets those.
   `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`. The adaptation uses the existing FlashVSR
   v1.1 weights. [Upstream source](https://github.com/OpenImagingLab/FlashVSR_Plus/tree/b515ffc6dba57fdc9ad84c66cadd87d05f27590a/operators/flashvsr_attn)
 
+### FlashVSR+ Turbo and Base (`flashvsr_plus_turbo`, `flashvsr_plus_base`)
+
+- Model and code: FlashVSR+ by Ruchang Yao et al.
+  ([OpenImagingLab/FlashVSR_Plus](https://github.com/OpenImagingLab/FlashVSR_Plus), commit
+  `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`), Apache-2.0. The stream schedule, joint top-k
+  block selection, and Turbo sliding-window layers are ported into `torch_flashvsr/` (see
+  `src/localsr/video_models/flashvsr/NOTICE.md`).
+- Weights (not bundled): downloaded from
+  [ruchangyao/FlashVSR_plus](https://huggingface.co/ruchangyao/FlashVSR_plus/tree/46b79520946ac67dec94d1566490690953c7debc)
+  at revision `46b79520946ac67dec94d1566490690953c7debc` (model card: `license: apache-2.0`,
+  ungated). Sizes and SHA-256 digests are verified against that revision's Hugging Face LFS
+  metadata. The unused `Wan2.1_VAE.pth` is not downloaded.
+  - `turbo/dit.safetensors` (`dit.safetensors`): `5,676,070,392` bytes, SHA-256
+    `7862b92178176fa3aebc34c6c071daca6b56ab1dddb8e7ff9a01c47f5226ec8b`.
+  - `turbo/lq_proj_in.safetensors` (`lq_proj_in.safetensors`): `1,151,384,272` bytes, SHA-256
+    `e77b378ae12342eefbb58f924256f362a151b93ce73dd32808fcdaca9c051496`.
+  - `base/dit.safetensors` (`dit.safetensors`): `5,676,070,392` bytes, SHA-256
+    `58d64c1f1b3a559bafb69bb014f3ab2745e800c89435afdc154966eb96bc7459`.
+  - `base/lq_proj_in.safetensors` (`lq_proj_in.safetensors`): `1,151,384,272` bytes, SHA-256
+    `a1fe997f19060171db8dd4d58c30debc78ddfcc357b63481798792a38a356d8d`.
+  - `TCDecoder.ckpt` (both bundles, byte-identical to FlashVSR v1.1): `189,018,333` bytes,
+    SHA-256 `e224bdcf2f52745cbf4d393ff5374c2ba09e90285d5d19062d2bf63b915b6161`.
+- Training data: the model card cites `Wan-AI/Wan2.1-T2V-1.3B` as the base model and
+  `ruchangyao/FlashVSR_Plus_Dataset`; LocalSR has not audited that dataset separately and follows
+  the authors' Apache-2.0 grant for the weights.
+- Policy: optional checksum-pinned Labs downloads for NVIDIA CUDA and AMD ROCm (12 GB VRAM);
+  not supported on Apple Silicon (no MLX port).
+
 ### SeedVR2-3B FP16, FP8 and Q4 (`seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4`)
 
 - Model: SeedVR2 by ByteDance Seed ([ByteDance-Seed/SeedVR2-3B](https://huggingface.co/ByteDance-Seed/SeedVR2-3B)),

@@ -643,7 +643,7 @@ test.describe('Model library examples', () => {
       /seedvr2-3b-after/,
     );
     await expect(library.getByRole('button', { name: 'About this picture' })).toBeVisible();
-    await library.getByRole('button', { name: /^FlashVSR/ }).click();
+    await library.getByRole('button', { name: /^FlashVSR v1\.1\b/ }).click();
     await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /flashvsr-v11-after/,

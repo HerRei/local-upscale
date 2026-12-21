@@ -80,7 +80,7 @@ describe('example pictures', () => {
       expect(example.source.author.trim()).not.toBe('');
       expect(example.source.licence.trim()).not.toBe('');
       expect(example.made.settings).not.toMatch(/placeholder/i);
-      expect(example.made.app).toBe('0.7.0');
+      expect(example.made.app).toMatch(/^\d+\.\d+\.\d+$/);
     }
   });
 

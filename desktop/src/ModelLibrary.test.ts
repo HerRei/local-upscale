@@ -2153,7 +2153,7 @@ describe('Sizes', () => {
     const user = userEvent.setup();
     renderLibrary(timedMac);
     const videoRail = screen.getByRole('button', { name: /^Video \(Labs\)/ });
-    expect(videoRail.textContent).toBe('Video (Labs)5');
+    expect(videoRail.textContent).toBe('Video (Labs)7');
     await user.click(videoRail);
     const list = within(screen.getByLabelText('Models'));
     expect(list.getAllByRole('button', { name: /^Kandinsky VSR 2\.0/ })).toHaveLength(1);
@@ -3020,7 +3020,7 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
     );
     // A one-size family is a plain row.
     expect(
-      text(screen.getByRole('button', { name: /^FlashVSR/ }).querySelector('.name')),
+      text(screen.getByRole('button', { name: /^FlashVSR v1\.1/ }).querySelector('.name')),
     ).not.toMatch(/sizes?$/);
   });
 
@@ -3671,5 +3671,53 @@ describe('ModelLibrary local quant and optimisation notes', () => {
     } finally {
       resetLocaleForTests();
     }
+  });
+
+  it('does not offer the MLX runtime download for FlashVSR+ on a Mac without MLX', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        configureMac(snapshot, { mlx: false });
+        snapshot.engines = {
+          ...(snapshot.engines ?? {
+            supported: true,
+            managed_by_store: false,
+            configured: true,
+            active_backend: 'mps',
+            active_engine_id: 'mps',
+            bundled_backend: 'mps',
+            installed: [],
+            recommendation: {
+              backend: 'mps',
+            },
+            catalog: [],
+            download: {
+              stage: 'idle',
+              backend: '',
+              engine_id: '',
+              downloaded: 0,
+              total: 0,
+            },
+          }),
+          mlx_component: {
+            available: true,
+            installed: false,
+            stage: 'idle',
+            downloaded: 0,
+            total: 0,
+            size: 120_000_000,
+            error: null,
+          },
+        };
+      },
+      { slot: 'browse' },
+    );
+    await user.click(screen.getByRole('button', { name: /^Video/ }));
+    await user.click(screen.getByRole('button', { name: /^FlashVSR\+ Turbo/ }));
+    expect(screen.queryByRole('button', { name: /MLX/i })).toBeNull();
+    expect(screen.getByText(/NVIDIA or AMD graphics card/)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /^FlashVSR v1\.1/ }));
+    expect(screen.getByRole('button', { name: /MLX/i })).toBeTruthy();
   });
 });

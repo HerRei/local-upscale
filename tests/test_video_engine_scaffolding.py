@@ -287,6 +287,38 @@ def test_flashvsr_catalog_bundle_is_pinned_and_complete():
     assert 0 < model.temporal_overlap < model.temporal_window
 
 
+def test_flashvsr_plus_catalog_bundles_are_pinned_and_cuda_rocm_only():
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID, ModelDetail
+
+    for model_id, preset in (
+        ("flashvsr_plus_turbo", "turbo"),
+        ("flashvsr_plus_base", "base"),
+    ):
+        model = VIDEO_CATALOG_BY_ID[model_id]
+        assert model.engine_kind == "flashvsr"
+        assert model.detail == ModelDetail.GENERATIVE
+        assert model.min_unified_memory_gb == 0
+        assert model.min_vram_gb == 12
+        assert model.unsupported_backends == ("mps",)
+        assert model.license_name == "Apache-2.0"
+        assert {file.role for file in model.files} == {"dit", "lq_proj", "tcdecoder"}
+        assert {file.filename for file in model.files} == {
+            "dit.safetensors",
+            "lq_proj_in.safetensors",
+            "TCDecoder.ckpt",
+        }
+        for file in model.files:
+            assert len(file.sha256) == 64
+            assert file.download_url.startswith(
+                "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/"
+                "46b79520946ac67dec94d1566490690953c7debc/"
+            )
+            if file.role in ("dit", "lq_proj"):
+                assert f"/{preset}/" in file.download_url
+        assert (model.temporal_window + 4) % 16 == 1  # 16n+1 input frames give 16n-3 outputs
+        assert 0 < model.temporal_overlap < model.temporal_window
+
+
 def test_video_job_request_defaults_stay_frame_by_frame_compatible():
     request = VideoJobRequest(
         job_id="j",

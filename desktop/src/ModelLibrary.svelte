@@ -3581,7 +3581,7 @@
               <i aria-hidden="true" class="warn"></i>{videoUnavailable[selectedVideo.model_id]
                 ?.reason}
             </div>
-            {#if selectedVideo.engine_kind === 'flashvsr' && snapshot.engines?.mlx_component?.available && !snapshot.engines.mlx_component.installed}
+            {#if selectedVideo.engine_kind === 'flashvsr' && !selectedVideo.unsupported_backends?.includes('mps') && snapshot.engines?.mlx_component?.available && !snapshot.engines.mlx_component.installed}
               {@const mlx = snapshot.engines.mlx_component}
               {@const mlxBusy = mlx.stage === 'downloading' || mlx.stage === 'installing'}
               <div class="actions">

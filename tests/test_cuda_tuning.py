@@ -524,7 +524,7 @@ def test_flashvsr_engine_selects_turing_fp16_and_ada_lq_batched(monkeypatch, tmp
             self.batched_lq_proj = False
 
         @classmethod
-        def from_pretrained(cls, _dir, *, device, dtype):
+        def from_pretrained(cls, _dir, *, device, dtype, layout="v11"):
             pipe = cls(dtype)
             created.append((dtype, pipe))
             return pipe

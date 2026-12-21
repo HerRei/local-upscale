@@ -67,6 +67,24 @@ describe('FlashVSR availability', () => {
     expect(videoModelUnavailable(flash, macEngine, mac(64), 'mps')).toBeUndefined();
   });
 
+  it('runs FlashVSR+ on CUDA but not on a Mac', () => {
+    const plus = {
+      ...flash,
+      model_id: 'flashvsr_plus_turbo',
+      min_unified_memory_gb: 0,
+      unsupported_backends: ['mps'],
+    };
+    expect(videoModelUnavailable(plus, macEngine, pc, 'cuda:0')).toBeUndefined();
+    const expected = {
+      reason:
+        'This checkpoint needs an NVIDIA or AMD graphics card. Choose another size or a frame-by-frame model.',
+      tag: 'Not on Mac',
+    };
+    expect(videoModelUnavailable(plus, macEngine, mac(64), 'mps')).toEqual(expected);
+    // Even without MLX installed on Mac, report "Not on Mac" rather than asking for MLX.
+    expect(videoModelUnavailable(plus, seedOnly, mac(64), 'mps')).toEqual(expected);
+  });
+
   it('does not run on the CPU or unsupported backends', () => {
     const wrongDevice = {
       reason:
@@ -232,11 +250,17 @@ describe('per-model availability and library helpers', () => {
     expect(new Set(comingSoon(allVideoModels).map((model) => model.model_id)).size).toBe(6);
     const state = videoAvailability(shipped, macEngine, mac(16), 'mps');
     expect(Object.keys(state)).toContain('flashvsr_v11');
-    expect(ids(state)).toEqual(['seedvr2_3b_fp8', 'seedvr2_7b_q4', 'seedvr2_7b_sharp_q4']);
+    expect(ids(state)).toEqual([
+      'seedvr2_3b_fp8',
+      'seedvr2_7b_q4',
+      'seedvr2_7b_sharp_q4',
+      'flashvsr_plus_turbo',
+      'flashvsr_plus_base',
+    ]);
     expect(state.seedvr2_7b_q4?.tag).toBe('Needs 24 GB memory');
 
     const onMac32 = videoAvailability(shipped, macEngine, mac(32), 'mps');
-    expect(ids(onMac32)).toEqual(['seedvr2_3b_fp8']);
+    expect(ids(onMac32)).toEqual(['seedvr2_3b_fp8', 'flashvsr_plus_turbo', 'flashvsr_plus_base']);
 
     const pc4 = { devices: [device('cpu', 16), device('cuda:0', 4)], system_ram_total: 16 * GIB };
     const onCuda4 = videoAvailability(shipped, macEngine, pc4, 'cuda:0');
@@ -295,7 +319,7 @@ describe('per-model availability and library helpers', () => {
   it('lists video models only for video Upscale and skips coming-soon entries', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
     const listed = videoModelsForJob(catalog, 'video', 'upscale');
-    expect(listed).toHaveLength(7);
+    expect(listed).toHaveLength(9);
     expect(listed.some((model) => model.model_id === 'kandinsky_vsr_2_q8')).toBe(true);
     expect(listed.every((model) => model.availability !== 'coming_soon')).toBe(true);
     expect(videoModelsForJob(catalog, 'video', 'denoise')).toEqual([]);
@@ -309,7 +333,7 @@ describe('per-model availability and library helpers', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
     const listed = videoModelsForJob(catalog, 'video', 'upscale', true);
     const ids = listed.map((model) => model.model_id);
-    expect(listed).toHaveLength(9);
+    expect(listed).toHaveLength(11);
     for (const sameSize of [
       'localsr_video_denoise',
       'localsr_deint_clean',

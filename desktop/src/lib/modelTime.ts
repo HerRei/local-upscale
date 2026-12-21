@@ -444,7 +444,10 @@ export function hardwareBundleEstimate(
   if (kind === 'video') {
     if (id === 'kandinsky_vsr_2_q8') return undefined;
     let baseM1PerFrame = 38;
-    if (id.includes('flashvsr')) baseM1PerFrame = 25;
+    // FlashVSR+ scaled from v1.1 by one 1920×1024 clip on an RTX 4060 Ti: 79 s, Turbo 42 s, Base 63 s.
+    if (id.includes('flashvsr_plus_turbo')) baseM1PerFrame = 13;
+    else if (id.includes('flashvsr_plus_base')) baseM1PerFrame = 20;
+    else if (id.includes('flashvsr')) baseM1PerFrame = 25;
     else if (id.includes('7b')) baseM1PerFrame = id.includes('q4') ? 68 : 82;
     else if (id.includes('3b')) baseM1PerFrame = id.includes('q4') ? 36 : 44;
     const seconds = Math.max(0.2, baseM1PerFrame * mult);

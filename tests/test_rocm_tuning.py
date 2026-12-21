@@ -298,7 +298,7 @@ def test_rocm_flashvsr_mixed_tcd_fp16_is_opt_in_on_gfx1200_and_switches(monkeypa
     monkeypatch.setattr(
         FlashVSRTinyPipeline,
         "from_pretrained",
-        classmethod(lambda cls, _dir, *, device, dtype: _FakePipe(dtype)),
+        classmethod(lambda cls, _dir, *, device, dtype, layout="v11": _FakePipe(dtype)),
     )
     _mock_rocm_gpu(monkeypatch, "gfx1200", major=12, minor=0)
     monkeypatch.setattr(torch.cuda, "device", lambda _dev: nullcontext())

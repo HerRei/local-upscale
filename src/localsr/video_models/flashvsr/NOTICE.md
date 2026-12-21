@@ -1,4 +1,4 @@
-# FlashVSR v1.1 Tiny (MLX and PyTorch/ROCm ports) — attribution
+# FlashVSR v1.1 Tiny (MLX and PyTorch/ROCm ports) and FlashVSR+ — attribution
 
 `mlx_flashvsr/` is vendored from `flashvsr-mlx` (branch `mlx`, commit
 `752cb90`, by Hermes Reisner), an MLX port of FlashVSR
@@ -26,6 +26,11 @@ FlexAttention" by flowerinheart) and 16 GB ROCm memory fixes.
   `2aa7e1f3ab50e743537d1eca243fb0bff442b336` under the Apache License 2.0
   (`diffusion_pytorch_model_streaming_dmd.safetensors`, `LQ_proj_in.ckpt`,
   `TCDecoder.ckpt`).
+- **FlashVSR+ weights (not bundled)**: downloaded from
+  `https://huggingface.co/ruchangyao/FlashVSR_plus` at revision
+  `46b79520946ac67dec94d1566490690953c7debc` under the Apache License 2.0
+  (`turbo/` and `base/` `dit.safetensors` and `lq_proj_in.safetensors`, and
+  `TCDecoder.ckpt`, which is byte-identical to v1.1's).
 
 ## Modifications for LocalSR
 
@@ -66,8 +71,24 @@ FlexAttention" by flowerinheart) and 16 GB ROCm memory fixes.
     `safetensors.torch.load_file`; retains pre-decode KV-cache/LQ release and
     enables `TCDecoder.set_rocm_cache_release(True)` on ROCm; reports progress
     via `progress_callback` instead of `tqdm` or banner prints.
+- `torch_flashvsr/` FlashVSR+ layout, ported from OpenImagingLab/FlashVSR_Plus
+  (https://github.com/OpenImagingLab/FlashVSR_Plus, commit
+  `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`, Apache License 2.0) into the v1.1 code above rather
+  than vendored:
+  - `pipeline.py`: the stream schedule of `inference/runners/stream.py` (4-latent
+    chunks after a one-frame LQ warm-up, noise drawn per chunk, RoPE offset of 4
+    latents per chunk, top-k ratio 2.5) and loading of the FlashVSR+ checkpoint
+    names (`head.proj`, LQ `norm*.weight`, `lq_proj_in.safetensors`).
+  - `wan_video_dit.py`: joint top-k over both temporal windows of a chunk and a
+    KV cache of whole temporal windows (`models/attention_backends/sparse.py`),
+    and Turbo's sliding local layers (3×3 block range, one cached temporal
+    window) outside layers 0, 6, 12, 18 and 24 (`inference/config.py`).
+  - FlashVSR+'s BSA kernels, temporal compression and segment decoding are not
+    ported. Attention runs through `rocm_attention.py` (including
+    `triton_attention.py` where enabled).
 - `posi_prompt.safetensors`: byte-for-byte `bfloat16` `(1, 512, 4096)` tensor
-  conversion of `examples/WanVSR/prompt_tensor/posi_prompt.pth` (loaded once
+  conversion of `examples/WanVSR/prompt_tensor/posi_prompt.pth` (FlashVSR+'s
+  `prompt_tensor/posi_prompt.pth` is the same file) (loaded once
   with `torch.load(..., weights_only=True)`).
   - Source `posi_prompt.pth` SHA-256:
     `4601107a11e4e11a936a6b79df579e54dbc99872132bf542151f0ffd65b4b1ef`

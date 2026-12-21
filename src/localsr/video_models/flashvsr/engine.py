@@ -64,6 +64,9 @@ DEFAULT_TEMPORAL_WINDOW = 37
 DEFAULT_TEMPORAL_OVERLAP = 8
 MAX_TEMPORAL_WINDOW = 61
 
+# FlashVSR+ presets by catalog model_id. Every other FlashVSR model is v1.1.
+PLUS_LAYOUTS = {"flashvsr_plus_turbo": "plus_turbo", "flashvsr_plus_base": "plus_base"}
+
 # Memory model: budget = 0.85 * mps_recommended_working_set - host_buffers;
 # max_tile_area = (effective_budget - FIXED_MEMORY_BYTES) / scaled_per_pixel.
 # Fitted from two bfloat16 measurements on Apple M1 Pro (16 GB, 37-frame window / n_pad = 41,
@@ -212,14 +215,16 @@ def ceil_multiple(value: int, multiple: int = SPATIAL_MULTIPLE) -> int:
     return ((value + multiple - 1) // multiple) * multiple
 
 
-def padded_frame_count(n_frames: int) -> int:
-    """Smallest 8n + 1 (n >= 3, >= 25) whose decoded output covers n_frames.
+def padded_frame_count(n_frames: int, layout: str = "v11") -> int:
+    """Smallest frame count the stream takes whose decoded output covers n_frames.
 
-    FlashVSRTinyPipeline produces F - 4 output frames when given F = 8n + 1
-    input frames, so F must satisfy F >= max(25, n_frames + 4).
+    Both streams produce F - 4 output frames from F input frames. v1.1 takes
+    F = 8n + 1 with n >= 3, FlashVSR+ takes F = 16n + 1.
     """
     if n_frames <= 0:
         raise ValueError(f"frames must be non-empty, got {n_frames}")
+    if layout != "v11":
+        return 16 * ((n_frames + 3 + 15) // 16) + 1
     n = max(3, (n_frames + 10) // 8)
     return 8 * n + 1
 
@@ -564,12 +569,13 @@ def plan_tiles(
     budget_bytes: int | None = None,
     max_tile_side: int = MAX_TILE_SIDE,
     tile_size_override: tuple[int, int] | None = None,
+    layout: str = "v11",
 ) -> FlashVSRTilePlan:
     """Plan 128-aligned output tiles and feather weights from the backend memory budget."""
     if backend not in _MEMORY_MODELS:
         raise ValueError(f"Unsupported FlashVSR memory model backend: {backend!r}")
     fixed_bytes, per_pixel_bytes, calibrated_pad_frames, unified_memory = _MEMORY_MODELS[backend]
-    n_pad = padded_frame_count(n_frames)
+    n_pad = padded_frame_count(n_frames, layout)
     scaled_per_pixel = per_pixel_bytes * max(1.0, float(n_pad) / float(calibrated_pad_frames))
 
     pad_w = ceil_multiple(out_width, SPATIAL_MULTIPLE)
@@ -937,7 +943,7 @@ def resolve_torch_dtype(
 
 
 class FlashVSREngine:
-    """One job's worth of FlashVSR v1.1 Tiny state (MLX on MPS or PyTorch on CUDA/ROCm) and tiling."""
+    """One job's worth of FlashVSR v1.1 or FlashVSR+ Tiny state (MLX on MPS or PyTorch on CUDA/ROCm) and tiling."""
 
     temporary_directory: str | os.PathLike | None = None
 
@@ -946,12 +952,16 @@ class FlashVSREngine:
         bundle_dir: str,
         device: str = "mps",
         precision: str = "bf16",
+        model_id: str = "",
         *,
         cuda_dtype: torch.dtype | None = None,
     ) -> None:
         resolved_device, backend_kind = _resolve_device_and_backend(device)
         if cuda_dtype is not None and backend_kind != "cuda":
             raise ValueError("The FlashVSR CUDA dtype override requires NVIDIA CUDA.")
+        self._layout = PLUS_LAYOUTS.get(model_id, "v11")
+        if self._layout != "v11" and backend_kind == "mps":
+            raise ValueError("FlashVSR+ runs on NVIDIA CUDA or AMD ROCm GPUs only.")
         self.bundle_dir = Path(bundle_dir)
         self.device = resolved_device
         self._backend = backend_kind
@@ -1028,6 +1038,7 @@ class FlashVSREngine:
                 self.bundle_dir,
                 device=self.device,
                 dtype=self.dtype,
+                layout=self._layout,
             )
             if hasattr(self.pipeline, "batched_lq_proj"):
                 self.pipeline.batched_lq_proj = batched_lq
@@ -1303,7 +1314,8 @@ class FlashVSREngine:
 
         in_h, in_w = frames[0].shape[:2]
         n_in = len(frames)
-        n_pad = padded_frame_count(n_in)
+        layout = getattr(self, "_layout", "v11")
+        n_pad = padded_frame_count(n_in, layout)
         final_w, final_h = output_size(in_w, in_h, resolution)
         out_w, out_h = model_size(in_w, in_h, final_w, final_h)
         mac_plan = getattr(self, "_mac_plan", None)
@@ -1337,6 +1349,7 @@ class FlashVSREngine:
             device=getattr(self, "device", "mps"),
             budget_bytes=budget_bytes,
             tile_size_override=tile_size,
+            layout=layout,
         )
 
         resample = getattr(self, "_upscale_resample", Image.Resampling.BICUBIC)
