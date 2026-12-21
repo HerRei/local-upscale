@@ -859,8 +859,11 @@ jobs:
           if ($sources.Count -ne 1) { throw "Expected 1 NSIS installer, found $($sources.Count)" }
           Move-Item -LiteralPath $sources[0].FullName -Destination $artifact
           python scripts/verify_codec_allowlist.py --tree build/tauri-preview/worker-dist --output "$artifact.codec-policy.json"
-          python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist |
-            Out-File -FilePath "$artifact.nvidia.json" -Encoding utf8
+          python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist --output "$artifact.nvidia.json"
+          $labsHostExe = if ($isArm) { "desktop/src-tauri/target/$rustTarget/release/localsr-next.exe" } else { "desktop/src-tauri/target/release/localsr-next.exe" }
+          $labsBinariesArgs = @('build/tauri-preview/worker-dist', $labsHostExe, '--platform', 'windows', '--check-notices')
+          if ('${{ inputs.release_tag }}' -eq '') { $labsBinariesArgs += '--preview' }
+          python scripts/verify_shipped_binaries.py @labsBinariesArgs --output "$artifact.shipped-binaries.json"
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 1800 `
             --artifact-glob $artifact --report "$artifact.smoke.json" `
             --update-target "${{ matrix.id }}" --commit $env:GITHUB_SHA

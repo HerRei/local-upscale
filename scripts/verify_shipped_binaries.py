@@ -12,7 +12,9 @@ and new files matching ``review_on_new`` entries fail in release mode and warn i
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
+import hashlib
 import json
 import os
 import re
@@ -82,7 +84,9 @@ VENDOR_FILENAME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "Intel",
         re.compile(
-            r"^(?:lib)?(?:iomp|mkl|openvino|tbb|sycl|ur_adapter_level_zero|ze_)",
+            r"^(?:lib)?(?:iomp|mkl|openvino|tbb|sycl|ur_loader|ur_adapter_|ze_|"
+            r"imf\.so|intlc\.so|irng\.so|svml\.so|ccl(?:_|\.so)|pti(?:_|\.so)|"
+            r"umf(?:_|\.so)|icx-lto|intelocl|omptarget|archer|xptifw|tcm(?:_|\.so))",
             re.IGNORECASE,
         ),
     ),
@@ -559,6 +563,220 @@ def parse_dist_info_owners(tree: Path) -> dict[str, str]:
     return owners
 
 
+def _normalize_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _decode_record_sha256(hash_field: str) -> str | None:
+    if not hash_field.startswith("sha256="):
+        return None
+    value = hash_field[len("sha256=") :]
+    if not value:
+        return None
+    padding = "=" * ((4 - len(value) % 4) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(value + padding)
+    except ValueError:
+        return None
+    return raw.hex() if len(raw) == 32 else None
+
+
+def parse_dist_info_hashes(
+    tree: Path,
+) -> tuple[dict[tuple[str, str], str], dict[tuple[str, str], set[str]]]:
+    """Read PEP 376 RECORD sha256 digests bundled under ``tree``.
+
+    Returns ``(by_record_path, by_basename)`` keyed by normalized distribution name.
+    """
+    by_record_path: dict[tuple[str, str], str] = {}
+    by_basename: dict[tuple[str, str], set[str]] = {}
+    if not tree.is_dir():
+        return by_record_path, by_basename
+    for record in sorted(tree.rglob("*.dist-info/RECORD")):
+        dist_dir = record.parent
+        raw_dist = dist_dir.name.removesuffix(".dist-info").split("-", 1)[0]
+        dist_name = _normalize_dist_name(raw_dist)
+        try:
+            with record.open("r", encoding="utf-8", errors="replace", newline="") as handle:
+                for row in csv.reader(handle):
+                    if len(row) < 2 or not row[0]:
+                        continue
+                    digest = _decode_record_sha256(row[1].strip())
+                    if digest is None:
+                        continue
+                    rec_path = row[0].replace("\\", "/")
+                    by_record_path[(dist_name, rec_path)] = digest
+                    by_basename.setdefault((dist_name, Path(rec_path).name), set()).add(digest)
+        except OSError:
+            continue
+    return by_record_path, by_basename
+
+
+def _find_xpu_runtime_manifests(trees: list[Path]) -> list[Path]:
+    manifests: list[Path] = []
+    for tree in trees:
+        if not tree.is_dir():
+            continue
+        for rel in (
+            "localsr/xpu-runtime.json",
+            "engine/_internal/localsr/xpu-runtime.json",
+            "usr/lib/LocalSR/engine/_internal/localsr/xpu-runtime.json",
+        ):
+            candidate = tree / rel
+            if candidate.is_file() and candidate not in manifests:
+                manifests.append(candidate)
+    return manifests
+
+
+def _verify_intel_xpu_byte_identity(
+    trees: list[Path],
+    xpu_matched_files: list[tuple[str, Path, str]],
+) -> list[dict]:
+    """Verify every bundled Intel XPU runtime file is byte-identical to its wheel RECORD SHA-256."""
+    manifests = _find_xpu_runtime_manifests(trees)
+    if not xpu_matched_files and not manifests:
+        return []
+
+    mismatches: list[dict] = []
+    if not manifests:
+        for canonical, _path, entry_id in xpu_matched_files:
+            mismatches.append(
+                {
+                    "file": canonical,
+                    "entry": entry_id,
+                    "reason": "missing localsr/xpu-runtime.json wheel RECORD hash manifest",
+                }
+            )
+        return mismatches
+
+    by_record_path: dict[tuple[str, str], str] = {}
+    by_basename: dict[tuple[str, str], set[str]] = {}
+    for tree in trees:
+        rp, bn = parse_dist_info_hashes(tree)
+        by_record_path.update(rp)
+        for key, digests in bn.items():
+            by_basename.setdefault(key, set()).update(digests)
+
+    manifest_file_hashes: dict[str, dict] = {}
+    manifest_roots: dict[str, Path] = {}
+    for manifest_path in manifests:
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            mismatches.append(
+                {
+                    "file": manifest_path.as_posix(),
+                    "entry": "xpu-runtime.json",
+                    "reason": f"invalid xpu-runtime.json: {exc}",
+                }
+            )
+            continue
+        fh = data.get("file_hashes")
+        if not isinstance(fh, dict) or not fh:
+            mismatches.append(
+                {
+                    "file": manifest_path.as_posix(),
+                    "entry": "xpu-runtime.json",
+                    "reason": "xpu-runtime.json is missing wheel RECORD file_hashes",
+                }
+            )
+            continue
+        internal_root = manifest_path.parent.parent
+        for filename, info in fh.items():
+            manifest_file_hashes[filename] = info
+            manifest_roots[filename] = internal_root
+
+    sha_re = re.compile(r"^[0-9a-f]{64}$")
+    checked_names: set[str] = set()
+
+    def check_one(canonical: str, file_path: Path, entry_id: str) -> None:
+        filename = file_path.name
+        checked_names.add(filename)
+        info = manifest_file_hashes.get(filename)
+        if not isinstance(info, dict):
+            mismatches.append(
+                {
+                    "file": canonical,
+                    "entry": entry_id,
+                    "reason": f"no wheel RECORD SHA-256 entry for {filename} in xpu-runtime.json",
+                }
+            )
+            return
+        expected = info.get("sha256")
+        dist_name = _normalize_dist_name(str(info.get("distribution", "")))
+        record_path = str(info.get("record_path", "")).replace("\\", "/")
+        if not isinstance(expected, str) or not sha_re.fullmatch(expected):
+            mismatches.append(
+                {
+                    "file": canonical,
+                    "entry": entry_id,
+                    "reason": f"invalid SHA-256 in xpu-runtime.json for {filename}",
+                }
+            )
+            return
+        if not file_path.is_file():
+            mismatches.append(
+                {
+                    "file": canonical,
+                    "entry": entry_id,
+                    "reason": f"listed XPU runtime file is missing on disk: {filename}",
+                }
+            )
+            return
+        with file_path.open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual != expected:
+            mismatches.append(
+                {
+                    "file": canonical,
+                    "entry": entry_id,
+                    "expected_sha256": expected,
+                    "actual_sha256": actual,
+                    "reason": (
+                        "bundled Intel file SHA-256 differs from wheel RECORD hash "
+                        "(file was modified after collection)"
+                    ),
+                }
+            )
+            return
+        # Cross-check against bundled .dist-info/RECORD whenever present in the tree.
+        record_digest = by_record_path.get((dist_name, record_path)) if record_path else None
+        if record_digest is not None:
+            if actual != record_digest or expected != record_digest:
+                mismatches.append(
+                    {
+                        "file": canonical,
+                        "entry": entry_id,
+                        "record_sha256": record_digest,
+                        "actual_sha256": actual,
+                        "reason": (
+                            f"bundled Intel file SHA-256 differs from {dist_name} dist-info/RECORD"
+                        ),
+                    }
+                )
+        elif (dist_name, filename) in by_basename:
+            allowed_digests = by_basename[(dist_name, filename)]
+            if actual not in allowed_digests:
+                mismatches.append(
+                    {
+                        "file": canonical,
+                        "entry": entry_id,
+                        "record_sha256s": sorted(allowed_digests),
+                        "actual_sha256": actual,
+                        "reason": (
+                            f"bundled Intel file SHA-256 differs from {dist_name} dist-info/RECORD"
+                        ),
+                    }
+                )
+
+    for canonical, full_path, entry_id in xpu_matched_files:
+        check_one(canonical, full_path, entry_id)
+    for filename, internal_root in sorted(manifest_roots.items()):
+        if filename not in checked_names:
+            check_one(f"engine/_internal/{filename}", internal_root / filename, "xpu-runtime.json")
+    return mismatches
+
+
 def detect_tracked_vendor(
     canonical: str,
     path: Path,
@@ -574,11 +792,14 @@ def detect_tracked_vendor(
                 return vendor, f"PE CompanyName={company!r}"
 
     if owning_dist:
-        if owning_dist.startswith("nvidia_") or owning_dist.startswith("nvidia-"):
+        norm_dist = _normalize_dist_name(owning_dist)
+        if norm_dist.startswith("nvidia-"):
             return "NVIDIA", f"dist-info={owning_dist}"
-        if owning_dist in {"intel_openmp", "intel-openmp", "mkl"}:
+        if norm_dist in {"mkl", "tbb", "umf", "dpcpp-cpp-rt", "impi-rt"} or norm_dist.startswith(
+            ("intel-", "onemkl-", "oneccl")
+        ):
             return "Intel", f"dist-info={owning_dist}"
-        if owning_dist in {"onnxruntime_qnn", "onnxruntime-qnn"}:
+        if norm_dist == "onnxruntime-qnn":
             return "Qualcomm", f"dist-info={owning_dist}"
 
     if "/nvidia/" in f"/{canonical}" or canonical.startswith("nvidia/"):
@@ -816,6 +1037,7 @@ def verify_trees(
     new_review_required: list[dict] = []
     missing_notices: list[dict] = []
     missing_sources: list[dict] = []
+    xpu_matched_files: list[tuple[str, Path, str]] = []
 
     notices_text = _load_notices_text(trees, repo_root) if check_notices else ""
     checked_notice_ids: set[str] = set()
@@ -865,6 +1087,8 @@ def verify_trees(
         entry = hits[0]
         entry_id = entry["id"]
         matched_counts[entry_id] = matched_counts.get(entry_id, 0) + 1
+        if entry_id.startswith("intel-xpu-"):
+            xpu_matched_files.append((canonical, full_path, entry_id))
 
         detected_vendor, evidence = detect_tracked_vendor(
             canonical, full_path, fmt, dist_owners.get(canonical)
@@ -930,6 +1154,8 @@ def verify_trees(
                         {"file": canonical, "entry": entry_id, "source": src_key}
                     )
 
+    byte_identity_mismatches = _verify_intel_xpu_byte_identity(trees, xpu_matched_files)
+
     passed = not (
         unmatched
         or ambiguous
@@ -940,6 +1166,7 @@ def verify_trees(
         or new_review_required
         or missing_notices
         or missing_sources
+        or byte_identity_mismatches
     )
     return {
         "passed": passed,
@@ -957,6 +1184,7 @@ def verify_trees(
         "new_review_required": new_review_required,
         "missing_notices": missing_notices,
         "missing_sources": missing_sources,
+        "byte_identity_mismatches": byte_identity_mismatches,
         "warnings": warnings,
     }
 
@@ -1083,6 +1311,7 @@ def main(argv: list[str] | None = None) -> int:
             ("new review_on_new files (release mode)", "new_review_required"),
             ("missing notices", "missing_notices"),
             ("missing sources", "missing_sources"),
+            ("Intel XPU wheel RECORD byte-identity mismatches", "byte_identity_mismatches"),
         ):
             items = report[key]
             if items:
