@@ -287,6 +287,8 @@ export interface Scenario {
   pairs?: boolean;
   /** The host takes this long to prepare the preview of a saved result for a pair. */
   pairDelayMs?: number;
+  /** Hold non-original `request_image_comparison` answers until `releasePair` is called. */
+  holdPair?: boolean;
   welcome?: boolean;
   privacyPending?: boolean;
   /** An update the feed offers; without it the feed is not configured. */
@@ -600,6 +602,8 @@ function hostScript(scenario: Scenario): void {
   });
   let snapshot: Json | null = null;
   let compareGeneration = 0;
+  let pairRequestSeq = 0;
+  let pairReleaseWaiters: (() => void)[] = [];
   let editRuns = 0;
   /** What the host puts in a job's `label`: the instruction's first 40 characters. */
   const editLabel = (prompt: unknown): string => {
@@ -1262,6 +1266,9 @@ function hostScript(scenario: Scenario): void {
     playSave,
     finishSave: () => endSave({}),
     failSave: (message: string) => endSave({ fail: message }),
+    releasePair: () => {
+      for (const resolve of pairReleaseWaiters.splice(0)) resolve();
+    },
     setPlan: (plan: Scenario['plan']) => (scenario.plan = plan),
     startBenchmark: () => {
       benchmarkEnabled = true;
@@ -3335,8 +3342,14 @@ function hostScript(scenario: Scenario): void {
         );
       case 'request_image_comparison': {
         if (!args.showing) return null;
-        if (scenario.pairDelayMs && args.showing !== 'original')
+        const seq = ++pairRequestSeq;
+        if (scenario.holdPair && args.showing !== 'original')
+          await new Promise<void>((resolve) => {
+            pairReleaseWaiters.push(resolve);
+          });
+        else if (scenario.pairDelayMs && args.showing !== 'original')
           await new Promise((resolve) => setTimeout(resolve, scenario.pairDelayMs));
+        if (seq !== pairRequestSeq) return null;
         snapshot.runtime.comparison_pair = {
           media_id: args.mediaId,
           generation: ++compareGeneration,
@@ -5127,6 +5140,7 @@ type FakeHostControls = {
   playSave: () => Promise<void>;
   finishSave: () => Promise<void>;
   failSave: (message: string) => Promise<void>;
+  releasePair: () => void;
   failures: Record<string, unknown>;
   failOnce: Record<string, unknown>;
   startBenchmark: () => void;
@@ -5260,6 +5274,13 @@ export async function failSave(page: Page, message: string): Promise<void> {
     (text) =>
       (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failSave(text as string),
     message,
+  );
+}
+
+/** Release held `request_image_comparison` answers (`Scenario.holdPair`). */
+export async function releasePair(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.releasePair(),
   );
 }
 

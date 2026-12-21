@@ -1417,6 +1417,7 @@
       requestedThumbnails.clear();
       previewPane?.allowPreviewRetry();
       pairKey = '';
+      pairRequest += 1;
       imageComparisonKey = '';
       compareRevision += 1;
       await refresh();
@@ -3266,6 +3267,7 @@
   let historyKey = '';
   let historyRequest = 0;
   let pairKey = '';
+  let pairRequest = 0;
   let pairError: unknown = '';
   $: selectedImage = selectedMedia?.kind === 'image' ? selectedMedia : undefined;
   // Any new, finished or cancelled job of this image can change its history.
@@ -6971,14 +6973,16 @@
 
   async function requestPair(key: string): Promise<void> {
     pairKey = key;
+    const request = ++pairRequest;
     pairError = '';
     if (!key || !api.isTauri()) return;
     const [mediaId, showing, against] = key.split('|');
     try {
       await api.requestImageComparison(mediaId, { showing, against });
-      if (key === pairKey) await refresh();
+      if (request === pairRequest && key === pairKey) await refresh();
     } catch (error) {
-      if (key === pairKey) pairError = error || $t('errors.plain.unknownFailure');
+      if (request === pairRequest && key === pairKey)
+        pairError = error || $t('errors.plain.unknownFailure');
     }
   }
 
