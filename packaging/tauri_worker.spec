@@ -394,6 +394,100 @@ def _is_unused_bundle_entry(dest_name: str) -> bool:
     return False
 
 
+# Licence review finding L-6 (release-review-1220/opus-L-licences.md):
+# "These are Windows system components. They are not in the UCRT redistributable
+# list or the Windows SDK redist.txt... PyInstaller collected them as binary
+# dependencies. Windows loads its own copies regardless."
+# PyInstaller's dylib._win_includes overrides WinExcludeList for api-ms-win-core*,
+# api-ms-win-crt*, and ucrtbase.dll (for legacy Windows 7/8.1), and WinExcludeList
+# only filters paths under %WINDIR%, so DLLs resolved from Windows Kits or MSVC on
+# PATH (notably WINTRUST.dll and api-ms-win-eventing-provider-l1-1-0.dll) also
+# enter analysis.binaries. Every supported Windows (10/11) ships these OS DLLs and
+# UCRT in System32. Redistributable VC++ runtime DLLs (vcruntime140*, msvcp140*,
+# vcomp140.dll, concrt140.dll), dbghelp.dll, and DirectML.dll are NOT excluded.
+_WINDOWS_SYSTEM_DLL_PREFIXES = (
+    "api-ms-win-",
+    "ext-ms-win-",
+)
+_WINDOWS_SYSTEM_DLLS = frozenset(
+    {
+        "ucrtbase.dll",
+        "wintrust.dll",
+        "crypt32.dll",
+        "cryptbase.dll",
+        "cryptsp.dll",
+        "bcrypt.dll",
+        "bcryptprimitives.dll",
+        "ncrypt.dll",
+        "secur32.dll",
+        "sspicli.dll",
+        "advapi32.dll",
+        "cabinet.dll",
+        "cfgmgr32.dll",
+        "combase.dll",
+        "comctl32.dll",
+        "comdlg32.dll",
+        "coredll.dll",
+        "d3d11.dll",
+        "d3d12.dll",
+        "d3d12core.dll",
+        "dnsapi.dll",
+        "dwmapi.dll",
+        "dxgi.dll",
+        "gdi32.dll",
+        "gdi32full.dll",
+        "imagehlp.dll",
+        "imm32.dll",
+        "iphlpapi.dll",
+        "kernel32.dll",
+        "kernelbase.dll",
+        "mf.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
+        "mfuuid.dll",
+        "mpr.dll",
+        "msimg32.dll",
+        "msvcrt.dll",
+        "mswsock.dll",
+        "netapi32.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "oleacc.dll",
+        "oleaut32.dll",
+        "powrprof.dll",
+        "profapi.dll",
+        "propsys.dll",
+        "psapi.dll",
+        "rpcrt4.dll",
+        "sechost.dll",
+        "setupapi.dll",
+        "shcore.dll",
+        "shell32.dll",
+        "shlwapi.dll",
+        "user32.dll",
+        "userenv.dll",
+        "usp10.dll",
+        "uxtheme.dll",
+        "version.dll",
+        "wevtapi.dll",
+        "win32u.dll",
+        "winhttp.dll",
+        "wininet.dll",
+        "winmm.dll",
+        "wldap32.dll",
+        "ws2_32.dll",
+        "wtsapi32.dll",
+    }
+)
+
+
+def _is_windows_system_dll(dest_name: str) -> bool:
+    name = Path(dest_name.replace("\\", "/")).name.lower()
+    if not name.endswith(".dll"):
+        return False
+    return name.startswith(_WINDOWS_SYSTEM_DLL_PREFIXES) or name in _WINDOWS_SYSTEM_DLLS
+
+
 analysis.binaries = TOC(
     entry
     for entry in analysis.binaries
@@ -406,6 +500,7 @@ analysis.binaries = TOC(
         )
         or Path(entry[0]).name.lower().endswith(".alt.dll")
         or _is_unused_bundle_entry(entry[0])
+        or _is_windows_system_dll(entry[0])
     )
 )
 
