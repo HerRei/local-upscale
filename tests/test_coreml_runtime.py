@@ -1826,3 +1826,294 @@ def test_benchmark_gate_verdicts_are_never_read_by_a_job(real_program):
         real_program.store_verdict(NEURAL_ENGINE, {"accepted": True, "reason": "matched"})
         assert real_program.verdict(NEURAL_ENGINE)["accepted"]
     assert real_program.verdict(NEURAL_ENGINE) is None
+
+
+def test_coreml_probe_times_optimized_pytorch_path_at_real_tile_shape(fake_coreml, monkeypatch):
+    from spandrel.architectures.ESRGAN.__arch.RRDB import RRDBNet
+    from spandrel.architectures.NAFNet.__arch.NAFNet_arch import NAFNet
+    from spandrel.architectures.PLKSR import RealPLKSR
+    from spandrel.architectures.SPAN import SPAN
+
+    from localsr.core import fast_cnn, restore_kernels
+
+    monkeypatch.delenv(fast_cnn.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(fast_cnn.DISABLE_ARCHS_ENV, raising=False)
+    monkeypatch.delenv(restore_kernels.DISABLE_ACCEL_ENV, raising=False)
+
+    torch.manual_seed(0)
+    plksr_net = RealPLKSR(
+        dim=16, n_blocks=2, upscaling_factor=2, kernel_size=17, split_ratio=0.25
+    ).eval()
+    with torch.no_grad():
+        for parameter in plksr_net.parameters():
+            parameter.mul_(0.2)
+    plksr_desc = spandrel.ModelLoader().load_from_state_dict(plksr_net.state_dict()).eval()
+    assert plksr_desc.architecture.name == "PLKSR"
+
+    # Load through InferenceEngine.load_model (the production path) with Core ML active.
+    class Adapter:
+        def load(self, path, device, precision, *, coreml_units=(), **_options):
+            assert coreml_units == (CORE_ML_GPU,)
+            return CoreMLImageDescriptor(plksr_desc, units=coreml_units, identity="plksr-opt"), None
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.setattr(
+        "localsr.core.inference._resolve_torch_device", lambda _id: torch.device("mps")
+    )
+    monkeypatch.setattr("localsr.core.inference._apply_gpu_memory_limit", lambda *_: None)
+    engine = InferenceEngine(Adapter())
+    info = SimpleNamespace(architecture="PLKSR", half_supported=False)
+    engine.load_model("4xNomosWebPhoto_RealPLKSR.pth", "mps", "auto", info)
+    converted = engine.active_model
+    # The Core ML fallback must carry LocalSR's fast PyTorch optimizations.
+    plk_convs = [m for m in converted.model.fallback.modules() if type(m).__name__ == "PLKConv2d"]
+    assert plk_convs and all(hasattr(m, "_lsr_orig_forward") for m in plk_convs)
+
+    # Probe runs at the real prepared tile+halo shape and invokes the timed PyTorch path.
+    seen_shapes: list[tuple[int, int]] = []
+    seen_optimized: list[bool] = []
+    orig_fallback = converted.model._run_fallback
+
+    def spy_fallback(tensor, **kwargs):
+        seen_shapes.append(tuple(int(d) for d in tensor.shape[-2:]))
+        seen_optimized.append(all(hasattr(m, "_lsr_orig_forward") for m in plk_convs))
+        return orig_fallback(tensor, **kwargs)
+
+    monkeypatch.setattr(converted.model, "_run_fallback", spy_fallback)
+
+    def fake_load(_path, unit):
+        def ref(x):
+            with torch.no_grad():
+                return plksr_desc.model(x)
+
+        return FakeRunner(unit, "match", ref)
+
+    monkeypatch.setattr(coreml_runtime, "_load_compiled", fake_load)
+
+    # Execute both timed functions (Core ML, then PyTorch) and report PyTorch faster.
+    timings = iter([335.0, 290.0])
+
+    def run_and_time(function, synchronize=None, repeats=2):
+        function()
+        return next(timings)
+
+    monkeypatch.setattr(coreml_runtime._CoreMLImage, "_time", staticmethod(run_and_time))
+    converted.prepare_tiles(48, 8)  # 48 + 2*8 = 64x64
+    sample = image(64, 64)[None]
+    with torch.no_grad():
+        converted(sample)
+
+    assert seen_shapes and set(seen_shapes) == {(64, 64)}
+    assert all(seen_optimized)
+    verdict = FakeProgram.stores[("plksr-opt", (64, 64))][CORE_ML_GPU]
+    assert verdict["accepted"] is False and verdict["reason"] == "slower than PyTorch"
+    assert converted.model.active_unit is None
+    assert converted.fixed_input_shape is None
+
+    # Every other Core ML-covered architecture with PyTorch optimizations also gets them.
+    span_net = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
+    span_desc = spandrel.ModelLoader().load_from_state_dict(span_net.state_dict()).eval()
+    span_cm = CoreMLImageDescriptor(span_desc, units=(NEURAL_ENGINE,), identity="span-opt")
+    assert hasattr(span_cm.model.fallback, "_lsr_orig_forward")
+    assert any(hasattr(m, "_fused_from") for m in span_cm.model.fallback.modules())
+
+    rrdb_net = RRDBNet(in_nc=3, out_nc=3, num_filters=8, num_blocks=1, scale=4).eval()
+    rrdb_desc = spandrel.ModelLoader().load_from_state_dict(rrdb_net.state_dict()).eval()
+    rrdb_cm = CoreMLImageDescriptor(rrdb_desc, units=(NEURAL_ENGINE,), identity="rrdb-opt")
+    assert hasattr(rrdb_cm.model.fallback, "_lsr_rrdb_wrapped")
+
+    naf_net = NAFNet(
+        img_channel=3, width=8, middle_blk_num=1, enc_blk_nums=[1, 1], dec_blk_nums=[1, 1]
+    ).eval()
+    naf_desc = spandrel.ModelLoader().load_from_state_dict(naf_net.state_dict()).eval()
+    naf_cm = CoreMLImageDescriptor(naf_desc, units=(NEURAL_ENGINE,), identity="naf-opt")
+    assert any(getattr(m, "_localsr_accel", False) for m in naf_cm.model.fallback.modules())
+
+
+def test_coreml_probe_times_auto_fp16_pytorch_path_when_production_would_use_fp16(
+    fake_coreml, monkeypatch
+):
+    from spandrel.architectures.SPAN import SPAN
+
+    torch.manual_seed(0)
+    span_net = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
+    with torch.no_grad():
+        for parameter in span_net.parameters():
+            parameter.mul_(0.2)
+    span_desc = spandrel.ModelLoader().load_from_state_dict(span_net.state_dict()).eval()
+
+    class Adapter:
+        def load(self, path, device, precision, *, coreml_units=(), **_options):
+            return CoreMLImageDescriptor(span_desc, units=coreml_units, identity="span-fp16"), None
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.setattr(
+        "localsr.core.inference._resolve_torch_device", lambda _id: torch.device("mps")
+    )
+    monkeypatch.setattr("localsr.core.inference._apply_gpu_memory_limit", lambda *_: None)
+    engine = InferenceEngine(Adapter())
+    info = SimpleNamespace(architecture="SPAN", half_supported=True)
+    _dev, prec = engine.load_model("4xNomosUni_span_multijpg.pth", "mps", "auto", info)
+    assert prec == torch.float32
+    converted = engine.active_model
+    assert converted.model.fallback_dtype == torch.float32
+    assert converted.model.fallback_fast_dtype == torch.float16
+
+    timed_dtypes: list[torch.dtype] = []
+
+    def fake_load(_path, unit):
+        def ref(x):
+            with torch.no_grad():
+                return span_desc.model(x)
+
+        return FakeRunner(unit, "match", ref)
+
+    monkeypatch.setattr(coreml_runtime, "_load_compiled", fake_load)
+
+    def spy_time_torch(padded):
+        timed_dtypes.append(converted.model.fallback_fast_dtype)
+        return 12.0
+
+    monkeypatch.setattr(converted.model, "_time_torch_path", spy_time_torch)
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: 20.0),
+    )
+    converted.prepare_tiles(16, 4)
+    with torch.no_grad():
+        converted(image(32, 32)[None])
+    assert timed_dtypes == [torch.float16, torch.float16]  # NEURAL_ENGINE, then CORE_ML_GPU
+    assert converted.model.active_unit is None
+
+
+def test_coreml_gate_version_invalidates_stale_v1_verdicts(tmp_path, monkeypatch):
+    monkeypatch.setitem(
+        __import__("sys").modules, "coremltools", SimpleNamespace(__version__="test")
+    )
+    assert coreml_runtime.GATE_VERSION >= 2
+    program = coreml_runtime._Program(tmp_path, "PLKSR", "stale", (288, 288))
+    program.directory.mkdir(parents=True)
+    program.verdicts_path.write_text(
+        json.dumps(
+            {
+                program._verdict_key(CORE_ML_GPU): {
+                    "accepted": True,
+                    "gate_version": 1,
+                    "coreml_ms": 335.0,
+                    "torch_ms": 481.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert program.verdict(CORE_ML_GPU) is None
+
+
+def test_coreml_force_and_disable_switches(fake_coreml, monkeypatch):
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.setenv(coreml_runtime.DISABLE_ENV, "1")
+    assert coreml_runtime.coreml_units_for("PLKSR") == ()
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV)
+
+    # Without force, slower Core ML is rejected.
+    timings = iter([335.0, 290.0])
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+    )
+    default_desc = CoreMLImageDescriptor(fake_coreml.original, units=(CORE_ML_GPU,), identity="sw")
+    run(default_desc)
+    assert default_desc.model.active_unit is None
+
+    # With LOCALSR_FORCE_COREML=1, Core ML is forced even when slower.
+    monkeypatch.setenv(coreml_runtime.FORCE_ENV, "1")
+    forced_desc = CoreMLImageDescriptor(
+        fake_coreml.original, units=(CORE_ML_GPU,), identity="sw-forced"
+    )
+    run(forced_desc)
+    assert forced_desc.model.active_unit == CORE_ML_GPU
+    monkeypatch.delenv(coreml_runtime.FORCE_ENV)
+
+
+def test_coreml_forced_verdicts_are_never_read_by_a_default_job(real_program, monkeypatch):
+    monkeypatch.setenv(coreml_runtime.FORCE_ENV, "1")
+    real_program.store_verdict(CORE_ML_GPU, {"accepted": True, "reason": "matched (forced)"})
+    assert real_program.verdict(CORE_ML_GPU)["accepted"] is True
+    monkeypatch.delenv(coreml_runtime.FORCE_ENV)
+    assert real_program.verdict(CORE_ML_GPU) is None
+
+
+def test_coreml_conversion_strips_runtime_patches_and_preserves_fallback(monkeypatch):
+    from spandrel.architectures.PLKSR import RealPLKSR
+
+    from localsr.core import fast_cnn, restore_kernels
+    from localsr.core.onnx_runtime import _RawImage
+
+    monkeypatch.delenv(fast_cnn.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(restore_kernels.DISABLE_ACCEL_ENV, raising=False)
+
+    torch.manual_seed(0)
+    plksr_net = RealPLKSR(
+        dim=16, n_blocks=2, upscaling_factor=2, kernel_size=17, split_ratio=0.25
+    ).eval()
+    plksr_desc = spandrel.ModelLoader().load_from_state_dict(plksr_net.state_dict()).eval()
+    converted = CoreMLImageDescriptor(plksr_desc, units=(CORE_ML_GPU,), identity="strip-check")
+    plk_convs = [m for m in converted.model.fallback.modules() if type(m).__name__ == "PLKConv2d"]
+    assert plk_convs and all(hasattr(m, "_lsr_orig_forward") for m in plk_convs)
+
+    with coreml_runtime._without_runtime_patches(converted.model.source_descriptor.model):
+        raw = _RawImage(converted.model.source_descriptor).eval()
+    # The copied export model has no runtime patches or closures, while the live fallback keeps them.
+    raw_convs = [m for m in raw.model.modules() if type(m).__name__ == "PLKConv2d"]
+    assert raw_convs and all("_lsr_orig_forward" not in m.__dict__ for m in raw_convs)
+    assert all(hasattr(m, "_lsr_orig_forward") for m in plk_convs)
+    with torch.no_grad():
+        traced = torch.jit.trace(raw, torch.rand(1, 3, 32, 32), check_trace=False)
+    assert traced is not None
+
+
+def test_rejected_coreml_descriptor_uses_gpu_ahead_queue(fake_coreml, monkeypatch):
+    from localsr.core import inference
+
+    timings = iter([335.0, 290.0])
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+    )
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(CORE_ML_GPU,), identity="qa")
+    run(converted)
+    assert converted.fixed_input_shape is None
+    assert converted.input_device is None
+
+    engine = InferenceEngine(model_adapter=None)
+    monkeypatch.setattr(
+        inference,
+        "_queue_backend",
+        lambda _dev: (lambda: SimpleNamespace(synchronize=lambda: None), lambda: None),
+    )
+    monkeypatch.setattr(inference, "_quantises_like_cpu", lambda _dev: False)
+    img = image(40, 40)
+    tiles = list(generate_tiles(40, 40, 16, 4, 2))
+    info = SimpleNamespace(
+        architecture="PLKSR",
+        scale=2,
+        out_channels=3,
+        size_requirements_mult=1,
+        size_requirements_min=0,
+    )
+    ahead = engine._tiles_ahead(
+        converted,
+        tiles,
+        img,
+        info,
+        torch.device("cpu"),
+        torch.float32,
+        4,
+        safe_memory=False,
+        photo=True,
+    )
+    assert isinstance(ahead, inference._GpuAhead)
+    ahead.close()

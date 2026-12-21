@@ -1709,6 +1709,16 @@ class InferenceEngine:
             coreml_active=bool(coreml_units),
             device_index=getattr(device, "index", None),
         )
+        torch_precision = precision
+        if coreml_units:
+            torch_precision, _ = resolve_precision(
+                precision_str,
+                device.type,
+                architecture,
+                bool(model_info.half_supported),
+                coreml_active=False,
+                device_index=getattr(device, "index", None),
+            )
         backend_id = (
             f"{device_str}+ort-cuda"
             if (onnx_route is not None and onnx_route.provider == "CUDAExecutionProvider")
@@ -1743,6 +1753,10 @@ class InferenceEngine:
                 self._active_path = model_path
                 self._sync_legacy_fields()
                 self._attach_status(cached_model)
+                if coreml_units:
+                    setter = getattr(cached_model, "set_fallback_fast_dtype", None)
+                    if callable(setter):
+                        setter(torch_precision)
                 if auto_fp16:
                     self.add_note(_auto_fp16_note(device))
                 return device, precision
@@ -1758,6 +1772,9 @@ class InferenceEngine:
             model, _ = self.model_adapter.load(
                 model_path, device, precision, coreml_units=coreml_units
             )
+            setter = getattr(model, "set_fallback_fast_dtype", None)
+            if callable(setter):
+                setter(torch_precision)
         else:
             model, _ = self.model_adapter.load(model_path, device, precision)
             if architecture == "SPAN":
@@ -2272,7 +2289,9 @@ class InferenceEngine:
         and ROCm behind GPU_QUEUE_CUDA_SWITCH). Safe mode keeps one tile at a time."""
         if len(tiles) < 2:
             return None
-        if callable(getattr(model, "batch_lanes", None)):
+        if callable(getattr(model, "batch_lanes", None)) and (
+            getattr(model, "fixed_input_shape", None) is not None
+        ):
             # Video frames keep one runner: lanes per frame would load and announce them again.
             if float_output or safe_memory or not photo:
                 return None

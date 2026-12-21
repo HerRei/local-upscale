@@ -115,9 +115,10 @@ CACHED_LOAD_SECONDS = 15.0
 COREML_SLOT = "coreml"
 # Bump when the conversion recipe changes so stale programs are not reused.
 RECIPE_VERSION = 1
-GATE_VERSION = 1
+GATE_VERSION = 2
 CACHE_ENV = "LOCALSR_COREML_CACHE"
 DISABLE_ENV = "LOCALSR_DISABLE_COREML"
+FORCE_ENV = "LOCALSR_FORCE_COREML"
 
 UNIT_LABELS = {NEURAL_ENGINE: "the Neural Engine", CORE_ML_GPU: "the GPU (Core ML)"}
 
@@ -149,6 +150,81 @@ def coreml_available() -> bool:
 
 def _coreml_disabled() -> bool:
     return os.environ.get(DISABLE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _coreml_forced() -> bool:
+    return not _coreml_disabled() and os.environ.get(FORCE_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+_RUNTIME_PATCH_MARKERS = (
+    "_lsr_orig_forward",
+    "_lsr_rrdb_wrapped",
+    "_fused_from",
+    "_localsr_accel",
+)
+_RUNTIME_PATCH_ATTRS = (
+    "forward",
+    "calculate_mask",
+    "_lsr_orig_forward",
+    "_lsr_orig_calc_mask",
+    "_lsr_rrdb_wrapped",
+    "_lsr_rrdb_scratch",
+    "_lsr_fft_cache",
+    "_lsr_rpb_cache",
+    "_lsr_mask_cache",
+    "_lsr_cat_weights",
+    "_fused_from",
+    "_localsr_accel",
+)
+
+
+def _optimize_torch_fallback(module: torch.nn.Module, architecture: str) -> None:
+    """Apply LocalSR's inference-only PyTorch optimizations to the Core ML fallback."""
+    from types import SimpleNamespace
+
+    from . import fast_cnn
+    from .inference import _fuse_span_once
+    from .restore_kernels import accelerate_restoration_model
+
+    # Some architectures (e.g. RRDBNet) expose an inner ``.model`` Sequential; wrap
+    # the root module so helpers that unwrap descriptors target ``module`` itself.
+    wrapper = SimpleNamespace(model=module)
+    if architecture == "SPAN":
+        _fuse_span_once(wrapper)
+    else:
+        accelerate_restoration_model(module, architecture)
+    fast_cnn.optimize_model(wrapper, architecture)
+
+
+@contextlib.contextmanager
+def _without_runtime_patches(root: torch.nn.Module):
+    """Temporarily strip instance-level runtime forward patches before deepcopy/tracing."""
+    saved: list[tuple[torch.nn.Module, dict[str, object]]] = []
+    saved_inplace: list[torch.nn.Module] = []
+    for module in root.modules():
+        if isinstance(module, torch.nn.Mish) and module.inplace:
+            saved_inplace.append(module)
+            module.inplace = False
+        if not any(marker in module.__dict__ for marker in _RUNTIME_PATCH_MARKERS):
+            continue
+        stashed: dict[str, object] = {}
+        for attr in _RUNTIME_PATCH_ATTRS:
+            if attr in module.__dict__:
+                stashed[attr] = module.__dict__.pop(attr)
+        if stashed:
+            saved.append((module, stashed))
+    try:
+        yield
+    finally:
+        for module, stashed in saved:
+            module.__dict__.update(stashed)
+        for module in saved_inplace:
+            module.inplace = True
 
 
 def coreml_units_for(architecture: str) -> tuple[str, ...]:
@@ -397,6 +473,7 @@ class _Program:
         self.compiled = self.directory / "model.mlmodelc"
         self.verdicts_path = self.directory / "verdicts.json"
         self.trace_shape: tuple[int, int] | None = None
+        self.torch_tag: str = ""
 
     def _trace_shape(self) -> tuple[int, int]:
         if self.architecture not in SMALL_TRACE_ARCHITECTURES:
@@ -408,7 +485,13 @@ class _Program:
 
     def _verdict_key(self, unit: str) -> str:
         key = f"{unit}|{self.chip}|{self.macos}"
-        return key if _benchmark_floor is None else f"{key}|benchmark-{_benchmark_floor:g}"
+        if self.torch_tag:
+            key = f"{key}|{self.torch_tag}"
+        if _benchmark_floor is not None:
+            return f"{key}|benchmark-{_benchmark_floor:g}"
+        if _coreml_forced():
+            return f"{key}|forced"
+        return key
 
     def verdict(self, unit: str) -> dict | None:
         try:
@@ -577,16 +660,28 @@ class _Program:
 class _CoreMLImage(torch.nn.Module):
     """Run a Spandrel model through Core ML at one fixed, padded input shape."""
 
-    def __init__(self, descriptor, units: tuple[str, ...], identity: str):
+    def __init__(
+        self,
+        descriptor,
+        units: tuple[str, ...],
+        identity: str,
+        *,
+        fallback_fast_dtype: torch.dtype | None = None,
+    ):
         super().__init__()
         self.fallback = descriptor.model
         self.fallback_call = descriptor._call_fn
         reference = next(descriptor.model.parameters())
         self.fallback_device, self.fallback_dtype = reference.device, reference.dtype
+        self.fallback_fast_dtype = (
+            fallback_fast_dtype if fallback_fast_dtype is not None else self.fallback_dtype
+        )
         # The fallback is the gate's reference and the path for anything Core ML cannot run.
         # Once Core ML is accepted it waits on the CPU and returns to fallback_device on demand.
         self._fallback_parked = False
+        self._fast_fallback: torch.nn.Module | None = None
         self.architecture = descriptor.architecture.name
+        _optimize_torch_fallback(self.fallback, self.architecture)
         factor = getattr(descriptor.model, "shuffle_factor", None)
         self.window_phase = factor if isinstance(factor, int) and factor > 0 else 1
         self.scale = descriptor.scale
@@ -624,9 +719,15 @@ class _CoreMLImage(torch.nn.Module):
             "shape": self.shape,
             "batch_shape": self.batch_shape,
             "batch_runners": self.batch_runners,
+            "fallback_fast_dtype": self.fallback_fast_dtype,
         }
 
     def restore_state(self, saved: dict) -> None:
+        if (
+            "fallback_fast_dtype" in saved
+            and saved["fallback_fast_dtype"] != self.fallback_fast_dtype
+        ):
+            return
         self.states = saved["states"]
         self.active_unit = saved["active_unit"]
         self.unit_message = saved.get("unit_message")
@@ -773,6 +874,47 @@ class _CoreMLImage(torch.nn.Module):
         image = image.to(self.fallback_device, self.fallback_dtype)
         return self.fallback_call(self.fallback, image)
 
+    def _run_fast_fallback(self, image: torch.Tensor) -> torch.Tensor:
+        if self.fallback_fast_dtype == self.fallback_dtype or self.fallback_device.type == "cpu":
+            return self._run_fallback(image)
+        if self._fast_fallback is None:
+            self._unpark_fallback()
+            with _without_runtime_patches(self.fallback):
+                fast_model = copy.deepcopy(self.fallback)
+            self._fast_fallback = fast_model.to(
+                self.fallback_device, self.fallback_fast_dtype
+            ).eval()
+            _optimize_torch_fallback(self._fast_fallback, self.architecture)
+            self._park_fallback()
+        image = image.to(self.fallback_device, self.fallback_fast_dtype)
+        return self.fallback_call(self._fast_fallback, image)
+
+    def _drop_fast_fallback(self) -> None:
+        if self._fast_fallback is not None:
+            self._fast_fallback = None
+            if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            elif self.fallback_device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    def set_fallback_fast_dtype(self, dtype: torch.dtype) -> None:
+        if self.fallback_fast_dtype != dtype:
+            self.fallback_fast_dtype = dtype
+            self._drop_fast_fallback()
+            self.states.clear()
+            self.active_unit = None
+            self.unit_message = None
+
+    def _torch_tag(self) -> str:
+        from . import fast_cnn, restore_kernels
+
+        tags: list[str] = []
+        if self.fallback_fast_dtype != torch.float32:
+            tags.append(str(self.fallback_fast_dtype).removeprefix("torch."))
+        if fast_cnn._disabled() or restore_kernels.accel_disabled():
+            tags.append("nofast")
+        return "-".join(tags)
+
     def _park_fallback(self) -> None:
         """Move the PyTorch fallback to the CPU while Core ML runs the tiles.
 
@@ -817,6 +959,7 @@ class _CoreMLImage(torch.nn.Module):
             return state
         try:
             program = _Program(cache_directory(), self.architecture, self.identity, shape)
+            program.torch_tag = self._torch_tag()
             if self.architecture in SMALL_TRACE_ARCHITECTURES:
                 program.trace_shape = self._shape_for(SMALL_TRACE_SIDE, SMALL_TRACE_SIDE)
         except Exception:  # noqa: BLE001
@@ -903,7 +1046,9 @@ class _CoreMLImage(torch.nn.Module):
         from .onnx_runtime import _RawImage
 
         def convert() -> None:
-            program.ensure_compiled(_RawImage(self.source_descriptor).eval(), self.input_channels)
+            with _without_runtime_patches(self.source_descriptor.model):
+                raw = _RawImage(self.source_descriptor).eval()
+            program.ensure_compiled(raw, self.input_channels)
 
         def finished_late(kind: str, _value) -> None:
             if kind == "ok":
@@ -939,8 +1084,11 @@ class _CoreMLImage(torch.nn.Module):
             unit = state["remaining"].pop(0)
             verdict = program.verdict(unit)
             if verdict is not None and not verdict.get("accepted"):
-                skipped_for_timeout |= bool(verdict.get("timed_out"))
-                continue
+                if _coreml_forced() and verdict.get("reason") == "slower than PyTorch":
+                    verdict = None
+                else:
+                    skipped_for_timeout |= bool(verdict.get("timed_out"))
+                    continue
             if not (program.compiled / "coremldata.bin").exists():
                 try:
                     self._convert(state, unit)
@@ -1095,19 +1243,22 @@ class _CoreMLImage(torch.nn.Module):
             return None
         psnr = _psnr(candidate.numpy(), reference_cpu.numpy())
         floor = _benchmark_floor
+        forced = _coreml_forced()
         accepted = bool(np.isfinite(candidate.numpy()).all()) and psnr >= (
             MINIMUM_PSNR if floor is None else floor
         )
         coreml_ms = torch_ms = None
-        if accepted and floor is None:
+        if accepted and floor is None and not forced:
             coreml_ms = self._time(lambda: self._predict(runner, padded))
-            torch_ms = self._time(
-                lambda: self._run_fallback(padded), synchronize=self.fallback_device
-            )
+            torch_ms = self._time_torch_path(padded)
             margin = NEURAL_ENGINE_SPEED_MARGIN if unit == NEURAL_ENGINE else 1.0
             accepted = coreml_ms <= torch_ms * margin
         reason = (
-            ("matched" if floor is not None else "matched and fast enough")
+            (
+                "matched"
+                if floor is not None
+                else ("matched (forced)" if forced else "matched and fast enough")
+            )
             if accepted
             else ("slower than PyTorch" if coreml_ms is not None else "did not match PyTorch")
         )
@@ -1133,23 +1284,51 @@ class _CoreMLImage(torch.nn.Module):
         if accepted:
             state["pending"] = False
             self._announce(unit)
+            self._drop_fast_fallback()
             self._park_fallback()
             return candidate
         self._next_runner(state)
         return None
 
+    def _time_torch_path(self, padded: torch.Tensor) -> float:
+        """Time the PyTorch path production would run for this tile shape."""
+        if self.fallback_fast_dtype == self.fallback_dtype or self.fallback_device.type == "cpu":
+            return self._time(lambda: self._run_fallback(padded), synchronize=self.fallback_device)
+        self._unpark_fallback()
+        with _without_runtime_patches(self.fallback):
+            fast_model = copy.deepcopy(self.fallback)
+        try:
+            fast_model = fast_model.to(self.fallback_device, self.fallback_fast_dtype).eval()
+            _optimize_torch_fallback(fast_model, self.architecture)
+
+            def run_fast(_model=fast_model):
+                return self.fallback_call(
+                    _model, padded.to(self.fallback_device, self.fallback_fast_dtype)
+                )
+
+            return self._time(run_fast, synchronize=self.fallback_device)
+        finally:
+            del fast_model
+            if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            elif self.fallback_device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
     @staticmethod
-    def _time(function, *, synchronize: torch.device | None = None, repeats: int = 2) -> float:
+    def _time(function, *, synchronize: torch.device | None = None, repeats: int = 3) -> float:
         def run():
             function()
             if synchronize is not None and synchronize.type == "mps":
                 torch.mps.synchronize()
 
         run()
-        started = time.perf_counter()
+        samples = []
         for _ in range(repeats):
+            started = time.perf_counter()
             run()
-        return (time.perf_counter() - started) / repeats * 1000
+            samples.append((time.perf_counter() - started) * 1000)
+        samples.sort()
+        return samples[len(samples) // 2]
 
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         self._check_cancelled()
@@ -1198,16 +1377,28 @@ class _CoreMLImage(torch.nn.Module):
                 self._status(f"{self.architecture} runs on the GPU, not the Neural Engine.")
             else:
                 self._status(f"{self.architecture} runs on the GPU.")
-        return self._run_fallback(image)
+        return self._run_fast_fallback(image)
 
 
 class CoreMLImageDescriptor:
     """A Spandrel descriptor whose network runs through Core ML when it can."""
 
-    def __init__(self, descriptor, *, units: tuple[str, ...], identity: str):
+    def __init__(
+        self,
+        descriptor,
+        *,
+        units: tuple[str, ...],
+        identity: str,
+        fallback_fast_dtype: torch.dtype | None = None,
+    ):
         self.descriptor = copy.copy(descriptor)
-        self.descriptor._model = _CoreMLImage(descriptor, units, identity).eval()
+        self.descriptor._model = _CoreMLImage(
+            descriptor, units, identity, fallback_fast_dtype=fallback_fast_dtype
+        ).eval()
         self.descriptor._call_fn = lambda model, image: model(image)
+
+    def set_fallback_fast_dtype(self, dtype: torch.dtype) -> None:
+        self.model.set_fallback_fast_dtype(dtype)
 
     def __getattr__(self, name):
         return getattr(self.descriptor, name)
