@@ -333,7 +333,7 @@ describe('per-model availability and library helpers', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
     const listed = videoModelsForJob(catalog, 'video', 'upscale', true);
     const ids = listed.map((model) => model.model_id);
-    expect(listed).toHaveLength(9);
+    expect(listed).toHaveLength(11);
     for (const sameSize of [
       'localsr_video_denoise',
       'localsr_deint_clean',

@@ -3020,7 +3020,7 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
     );
     // A one-size family is a plain row.
     expect(
-      text(screen.getByRole('button', { name: /^FlashVSR/ }).querySelector('.name')),
+      text(screen.getByRole('button', { name: /^FlashVSR v1\.1/ }).querySelector('.name')),
     ).not.toMatch(/sizes?$/);
   });
 
