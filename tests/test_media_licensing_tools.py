@@ -110,16 +110,50 @@ def test_nvidia_policy_allows_attachment_a_and_rejects_unlisted_libraries():
     }
     assert set(blocked["unknown"]) == {
         "_internal/nvidia/cu13/lib/libnvblas.so.13",
+        "_internal/nvidia/unknown/lib/libnvfuture.so.1",
         "_internal/torch/lib/cusolverMg64_11.dll",
         "_internal/torch/lib/nvrtc64_120_0.alt.dll",
     }
 
 
+def test_nvidia_policy_rejects_unlisted_nvidia_libraries_and_paths():
+    policy = json.loads((ROOT / "packaging/nvidia/redistributables.json").read_text())
+    unlisted = [
+        "_internal/nvidia/unknown/lib/libnvfuture.so.1",
+        "_internal/nvidia/cu13/lib/libnvfatbin.so.13",
+        "_internal/torch/lib/nvfatbin_120_0.dll",
+        "_internal/torch/lib/cudla64_1.dll",
+        "_internal/nvidia/cu13/lib/libnvptxcompiler_static.a",
+        "_internal/nvidia/cu13/lib/libdevice.10.bc",
+        "_internal/nvidia/cu13/lib/libcuobjclient.so.13",
+    ]
+    report = nvidia.classify(unlisted, policy)
+    assert not report["ok"]
+    assert set(report["unknown"]) == set(unlisted)
+
+    # PyTorch's own CUDA bridge libraries under torch/lib are not NVIDIA SDK libraries.
+    pytorch_cuda = [
+        "_internal/torch/lib/torch_cuda.dll",
+        "_internal/torch/lib/c10_cuda.dll",
+        "_internal/torch/lib/caffe2_nvrtc.dll",
+        "_internal/torch/lib/libtorch_cuda.so",
+        "_internal/torch/lib/libc10_cuda.so",
+        "_internal/torch/lib/libcaffe2_nvrtc.so",
+    ]
+    clean = nvidia.classify(pytorch_cuda, policy)
+    assert clean["ok"]
+    assert clean["forbidden"] == []
+    assert clean["unknown"] == []
+
+
 def test_nvidia_verifier_cli_exit_status(tmp_path: Path, capsys):
     _touch(tmp_path / "engine/nvidia/cufft/lib/libcufft.so.11")
-    assert nvidia.main([str(tmp_path)]) == 0
+    report_path = tmp_path / "nvidia.json"
+    assert nvidia.main([str(tmp_path), "--output", str(report_path)]) == 0
+    assert json.loads(report_path.read_text(encoding="utf-8"))["ok"] is True
     _touch(tmp_path / "engine/torch/lib/cusolverMg64_11.dll")
-    assert nvidia.main([str(tmp_path)]) == 1
+    assert nvidia.main([str(tmp_path), "--output", str(report_path)]) == 1
+    assert json.loads(report_path.read_text(encoding="utf-8"))["ok"] is False
     assert "redistribution check failed" in capsys.readouterr().err
 
 

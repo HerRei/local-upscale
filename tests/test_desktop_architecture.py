@@ -81,6 +81,7 @@ jobs:
           python scripts/smoke_tauri_installer.py
           python scripts/verify_tauri_release_package.py
           python scripts/verify_nvidia_redistributables.py
+          python scripts/verify_shipped_binaries.py
           python scripts/build_source_bundle.py
   attach:
     runs-on: ubuntu-24.04

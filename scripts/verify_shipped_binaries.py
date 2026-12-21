@@ -1,0 +1,985 @@
+#!/usr/bin/env python3
+"""Fail-closed allowlist gate for every native binary in a shipped LocalSR tree.
+
+Every native file (detected by ELF/PE/Mach-O magic bytes or native file extension)
+must match exactly one entry in ``packaging/third-party/binaries.json`` for the target
+platform. Unknown files, overlapping manifest globs, Windows PE / ELF / Mach-O vendor
+mismatches, and entries marked ``UNKNOWN`` always fail. Entries marked ``PENDING-OWNER``
+and new files matching ``review_on_new`` entries fail in release mode and warn in
+``--preview`` mode.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MANIFEST = ROOT / "packaging" / "third-party" / "binaries.json"
+VALID_PLATFORMS = frozenset({"windows", "linux", "macos"})
+TRACKED_VENDORS = frozenset({"NVIDIA", "Intel", "Microsoft", "Qualcomm", "AMD", "Arm"})
+
+MACHO_FIXED_MAGICS = (
+    b"\xfe\xed\xfa\xce",  # MH_MAGIC
+    b"\xce\xfa\xed\xfe",  # MH_CIGAM
+    b"\xfe\xed\xfa\xcf",  # MH_MAGIC_64
+    b"\xcf\xfa\xed\xfe",  # MH_CIGAM_64
+    b"\xca\xfe\xba\xbf",  # FAT_MAGIC_64
+    b"\xbf\xba\xfe\xca",  # FAT_CIGAM_64
+)
+MACHO_FAT_MAGICS = (
+    b"\xca\xfe\xba\xbe",  # FAT_MAGIC (shared with Java class files; check nfat_arch)
+    b"\xbe\xba\xfe\xca",  # FAT_CIGAM
+)
+
+PE_EXTENSIONS = frozenset({".dll", ".exe", ".pyd", ".sys", ".ocx", ".cpl", ".drv"})
+NATIVE_EXTENSIONS = frozenset(
+    {
+        ".dll",
+        ".pyd",
+        ".exe",
+        ".dylib",
+        ".node",
+        ".a",
+        ".lib",
+        ".bc",
+        ".ptx",
+        ".cubin",
+        ".fatbin",
+        ".metallib",
+    }
+)
+VERSIONED_SO_RE = re.compile(r"\.so(\.[0-9][0-9A-Za-z._-]*)?$")
+
+COMPANY_VENDOR_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("NVIDIA", re.compile(r"\bnvidia\b", re.IGNORECASE)),
+    ("Intel", re.compile(r"\bintel\b", re.IGNORECASE)),
+    ("Microsoft", re.compile(r"\bmicrosoft\b", re.IGNORECASE)),
+    ("Qualcomm", re.compile(r"\bqualcomm\b", re.IGNORECASE)),
+    ("AMD", re.compile(r"\b(?:amd|advanced micro devices)\b", re.IGNORECASE)),
+    ("Arm", re.compile(r"\barm\b(?:\s+(?:limited|ltd|holdings|inc))?", re.IGNORECASE)),
+)
+
+# Filename/path provenance patterns so broad globs cannot hide vendor runtimes on ELF/Mach-O.
+VENDOR_FILENAME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "NVIDIA",
+        re.compile(
+            r"^(?:lib)?(?:cudart|cublas|cufft|curand|cusolver|cusparse|cudnn|cupti|cufile|"
+            r"nvrtc|nvjitlink|nvtoolsext|nvtx|nvshmem|nccl|npp|nvjpeg|nvblas|nvvm|nvperf|"
+            r"nvfatbin|nvptxcompiler|cudla|cuobjclient|checkpoint|pcsamplingutil|nvcuda|"
+            r"nvml|nvidia-|cuda\.so|ptxas|cuobjdump|nvdisasm|nvlink|fatbinary|nvcc|libdevice)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Intel",
+        re.compile(
+            r"^(?:lib)?(?:iomp|mkl|openvino|tbb|sycl|ur_adapter_level_zero|ze_)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Microsoft",
+        re.compile(
+            r"^(?:directml|wintrust|api-ms-win-|ucrtbase|vcruntime|msvcp|vcomp|concrt|"
+            r"dbghelp|webview2loader)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Qualcomm",
+        re.compile(r"^(?:lib)?(?:qnn|htp|snpe)", re.IGNORECASE),
+    ),
+    (
+        "AMD",
+        re.compile(
+            r"^(?:lib)?(?:roc(?:blas|fft|m|profiler|rand|roller|solver|sparse|tracer|tx)|"
+            r"hip(?:blas|fft|rand|rtc|solver|sparse)|hsa-|miopen|rccl|aotriton|"
+            r"amd_comgr|amdhip|drm_amdgpu)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Arm",
+        re.compile(r"^(?:lib)?armpl", re.IGNORECASE),
+    ),
+)
+
+# Ubuntu host packages that must never pass under a dpkg-owned host library rule.
+FORBIDDEN_DPKG_PACKAGES = re.compile(
+    r"^(?:libavcodec|libavformat|libavfilter|libavutil|libavdevice|libswscale|libswresample|"
+    r"libpostproc|libx264|libx265|libopenh264|libfdk-aac|libfaad|liba52|libmpeg2|libdvdread|"
+    r"libxvidcore|libopencore-amr|libvo-amrwbenc|libtwolame|libdca|libde265|"
+    r"nvidia-|libnvidia-|cuda-|libcuda|gstreamer1\.0-libav|gstreamer1\.0-plugins-ugly)",
+    re.IGNORECASE,
+)
+
+REQUIRED_ENTRY_FIELDS = (
+    "id",
+    "glob",
+    "platforms",
+    "component",
+    "licence",
+    "vendor",
+    "basis",
+    "notice",
+    "source",
+    "reviewed",
+)
+
+
+class GateError(RuntimeError):
+    """Configuration or invocation error (exit code 2)."""
+
+
+def detect_binary_format(path: Path) -> str | None:
+    """Detect ELF, Mach-O, or PE binary format from file header magic bytes."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(64)
+            if len(head) < 4:
+                return None
+            if head[:4] == b"\x7fELF":
+                return "ELF"
+            if head[:4] in MACHO_FIXED_MAGICS:
+                return "Mach-O"
+            if head[:4] in MACHO_FAT_MAGICS and len(head) >= 8:
+                endian = "big" if head[:4] == b"\xca\xfe\xba\xbe" else "little"
+                nfat_arch = int.from_bytes(head[4:8], endian)
+                if 1 <= nfat_arch <= 20:
+                    return "Mach-O"
+            if head[:2] == b"MZ":
+                if len(head) >= 64:
+                    pe_off = struct.unpack_from("<I", head, 0x3C)[0]
+                    if 0x40 <= pe_off <= 16 * 1024 * 1024:
+                        stream.seek(pe_off)
+                        if stream.read(4) == b"PE\x00\x00":
+                            return "PE"
+                if path.suffix.lower() in PE_EXTENSIONS:
+                    return "PE"
+    except OSError:
+        return None
+    return None
+
+
+def is_native_extension(name: str) -> bool:
+    """Return True when the filename carries a native library, executable, or object suffix."""
+    lower = name.lower()
+    suffix = Path(lower).suffix
+    if suffix in NATIVE_EXTENSIONS:
+        return True
+    return bool(VERSIONED_SO_RE.search(name))
+
+
+def is_native_file(path: Path, rel_posix: str) -> tuple[bool, str | None]:
+    """Return (is_native, detected_format) using magic bytes first and extension second."""
+    fmt = detect_binary_format(path)
+    if fmt is not None:
+        return True, fmt
+    if is_native_extension(Path(rel_posix).name):
+        return True, None
+    return False, None
+
+
+def _rva_to_offset(rva: int, sections: list[tuple[int, int, int, int]]) -> int | None:
+    for vsize, vrva, raw_size, raw_ptr in sections:
+        span = max(vsize, raw_size)
+        if vrva <= rva < vrva + span:
+            offset = raw_ptr + (rva - vrva)
+            return offset
+    return None
+
+
+def _align4(pos: int) -> int:
+    return (pos + 3) & ~3
+
+
+def _read_utf16z(data: bytes, offset: int, limit: int) -> tuple[str, int] | None:
+    pos = offset
+    while pos + 1 < limit:
+        if data[pos] == 0 and data[pos + 1] == 0:
+            try:
+                text = data[offset:pos].decode("utf-16-le")
+            except UnicodeDecodeError:
+                return None
+            return text, pos + 2
+        pos += 2
+    return None
+
+
+def _parse_version_strings(data: bytes) -> dict[str, str]:
+    """Extract StringFileInfo key/value pairs from a VS_VERSION_INFO resource payload."""
+    strings: dict[str, str] = {}
+
+    def walk_node(start: int, limit: int) -> None:
+        if start + 6 > limit:
+            return
+        w_length, w_value_length, w_type = struct.unpack_from("<HHH", data, start)
+        if w_length < 6 or start + w_length > limit:
+            return
+        node_end = start + w_length
+        key_res = _read_utf16z(data, start + 6, node_end)
+        if key_res is None:
+            return
+        key, after_key = key_res
+        val_pos = _align4(after_key)
+        val_bytes = (w_value_length * 2) if w_type == 1 else w_value_length
+        val_end = min(val_pos + val_bytes, node_end)
+        child_pos = _align4(val_end)
+
+        if key in {"VS_VERSION_INFO", "StringFileInfo"}:
+            pos = child_pos
+            while pos + 6 <= node_end:
+                child_len = struct.unpack_from("<H", data, pos)[0]
+                if child_len < 6 or pos + child_len > node_end:
+                    break
+                walk_node(pos, node_end)
+                pos = _align4(pos + child_len)
+        elif key != "VarFileInfo" and w_value_length == 0 and child_pos < node_end:
+            # Language/codepage StringTable block (e.g. 040904b0).
+            pos = child_pos
+            while pos + 6 <= node_end:
+                child_len = struct.unpack_from("<H", data, pos)[0]
+                if child_len < 6 or pos + child_len > node_end:
+                    break
+                walk_node(pos, node_end)
+                pos = _align4(pos + child_len)
+        elif w_type == 1 and w_value_length > 0 and val_pos < val_end:
+            raw = data[val_pos:val_end]
+            try:
+                value = raw.decode("utf-16-le").rstrip("\x00").strip()
+            except UnicodeDecodeError:
+                value = ""
+            if key and value and key not in strings:
+                strings[key] = value
+
+    walk_node(0, len(data))
+    if "CompanyName" not in strings:
+        marker = "CompanyName".encode("utf-16-le") + b"\x00\x00"
+        idx = data.find(marker)
+        if idx >= 0:
+            val_pos = _align4(idx + len(marker))
+            val_res = _read_utf16z(data, val_pos, len(data))
+            if val_res and val_res[0].strip():
+                strings["CompanyName"] = val_res[0].strip()
+    return strings
+
+
+def read_pe_company_name(path: Path) -> str | None:
+    """Read PE RT_VERSION CompanyName from a Windows PE32/PE32+ file without external tools."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return None
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_off + 24 > len(data) or data[pe_off : pe_off + 4] != b"PE\x00\x00":
+        return None
+    num_sections = struct.unpack_from("<H", data, pe_off + 6)[0]
+    size_opt = struct.unpack_from("<H", data, pe_off + 20)[0]
+    opt_off = pe_off + 24
+    if opt_off + size_opt > len(data) or size_opt < 2:
+        return None
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic == 0x10B:  # PE32
+        dd_count_off, dd_off = opt_off + 92, opt_off + 96
+    elif magic == 0x20B:  # PE32+
+        dd_count_off, dd_off = opt_off + 108, opt_off + 112
+    else:
+        return None
+    if dd_count_off + 4 > opt_off + size_opt:
+        return None
+    num_rva = struct.unpack_from("<I", data, dd_count_off)[0]
+    if num_rva <= 2 or dd_off + 24 > opt_off + size_opt:
+        return None
+    rsrc_rva, rsrc_size = struct.unpack_from("<II", data, dd_off + 16)
+    if rsrc_rva == 0 or rsrc_size == 0:
+        return None
+
+    sec_off = opt_off + size_opt
+    sections: list[tuple[int, int, int, int]] = []
+    for idx in range(num_sections):
+        entry_off = sec_off + idx * 40
+        if entry_off + 40 > len(data):
+            break
+        vsize, vrva, raw_size, raw_ptr = struct.unpack_from("<IIII", data, entry_off + 8)
+        sections.append((vsize, vrva, raw_size, raw_ptr))
+
+    rsrc_file_off = _rva_to_offset(rsrc_rva, sections)
+    if rsrc_file_off is None or rsrc_file_off + 16 > len(data):
+        return None
+
+    def read_dir_entries(dir_off: int) -> list[tuple[int, int]]:
+        if dir_off + 16 > len(data):
+            return []
+        num_named, num_id = struct.unpack_from("<HH", data, dir_off + 12)
+        entries: list[tuple[int, int]] = []
+        base = dir_off + 16
+        for i in range(num_named + num_id):
+            pos = base + i * 8
+            if pos + 8 > len(data):
+                break
+            entries.append(struct.unpack_from("<II", data, pos))
+        return entries
+
+    # Level 1: resource type 16 (RT_VERSION).
+    for type_id, type_data in read_dir_entries(rsrc_file_off):
+        if type_id != 16 or not (type_data & 0x80000000):
+            continue
+        lvl2_off = rsrc_file_off + (type_data & 0x7FFFFFFF)
+        for _res_id, res_data in read_dir_entries(lvl2_off):
+            if not (res_data & 0x80000000):
+                continue
+            lvl3_off = rsrc_file_off + (res_data & 0x7FFFFFFF)
+            for _lang_id, leaf_data in read_dir_entries(lvl3_off):
+                if leaf_data & 0x80000000:
+                    continue
+                leaf_off = rsrc_file_off + leaf_data
+                if leaf_off + 16 > len(data):
+                    continue
+                ver_rva, ver_size = struct.unpack_from("<II", data, leaf_off)
+                ver_off = _rva_to_offset(ver_rva, sections)
+                if ver_off is None or ver_off + ver_size > len(data):
+                    continue
+                strings = _parse_version_strings(data[ver_off : ver_off + ver_size])
+                if "CompanyName" in strings:
+                    return strings["CompanyName"]
+    return None
+
+
+def detect_tracked_vendor_from_company(company_name: str) -> str | None:
+    """Map a PE CompanyName string to a tracked vendor name, or None."""
+    for vendor, pattern in COMPANY_VENDOR_RULES:
+        if pattern.search(company_name):
+            return vendor
+    return None
+
+
+def normalize_relpath(rel_posix: str) -> str:
+    """Normalize bundle-specific engine prefixes to canonical ``engine/...`` paths."""
+    norm = rel_posix.replace("\\", "/").lstrip("./")
+    for prefix in ("Contents/Resources/engine/", "usr/lib/LocalSR/engine/"):
+        if norm.startswith(prefix):
+            return "engine/" + norm[len(prefix) :]
+    if norm.startswith("engine/"):
+        return norm
+    if norm.startswith("_internal/"):
+        return "engine/" + norm
+    if norm in {"localsr-worker", "localsr-worker.exe", "localsr-media"}:
+        return "engine/" + norm
+    return norm
+
+
+def _glob_to_regex(pattern: str) -> str:
+    """Translate a POSIX glob with ``**`` and nested ``{a,b}`` directly to a linear regex."""
+    out: list[str] = ["^"]
+    brace_depth = 0
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        elif ch == "{":
+            brace_depth += 1
+            out.append("(?:")
+            i += 1
+        elif ch == "," and brace_depth > 0:
+            out.append("|")
+            i += 1
+        elif ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+            out.append(")")
+            i += 1
+        elif ch == "[":
+            end = pattern.find("]", i + 1)
+            if end == -1:
+                out.append(re.escape(ch))
+                i += 1
+            else:
+                body = pattern[i + 1 : end]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append(f"[{body}]")
+                i = end + 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    if brace_depth != 0:
+        raise GateError(f"unbalanced braces in glob pattern: {pattern!r}")
+    out.append("$")
+    return "".join(out)
+
+
+def compile_glob(pattern: str, *, case_insensitive: bool = False) -> re.Pattern[str]:
+    """Compile a POSIX glob pattern with ``**`` and ``{a,b}`` support to a regex."""
+    flags = re.IGNORECASE if case_insensitive else 0
+    return re.compile(_glob_to_regex(pattern), flags)
+
+
+def parse_dist_info_owners(tree: Path) -> dict[str, str]:
+    """Map canonical relative file paths inside ``tree`` to their owning Python dist name."""
+    owners: dict[str, str] = {}
+    if not tree.is_dir():
+        return owners
+    for record in tree.rglob("*.dist-info/RECORD"):
+        dist_dir = record.parent
+        dist_name = dist_dir.name.removesuffix(".dist-info").split("-", 1)[0].lower()
+        site_root = dist_dir.parent
+        try:
+            site_rel = site_root.relative_to(tree).as_posix()
+        except ValueError:
+            continue
+        try:
+            with record.open("r", encoding="utf-8", errors="replace", newline="") as handle:
+                for row in csv.reader(handle):
+                    if not row:
+                        continue
+                    member = row[0].replace("\\", "/").lstrip("./")
+                    if not member or member.startswith(".."):
+                        continue
+                    joined = f"{site_rel}/{member}" if site_rel != "." else member
+                    owners[normalize_relpath(joined)] = dist_name
+        except OSError:
+            continue
+    return owners
+
+
+def detect_tracked_vendor(
+    canonical: str,
+    path: Path,
+    binary_format: str | None,
+    owning_dist: str | None,
+) -> tuple[str | None, str | None]:
+    """Identify whether a file belongs to a tracked vendor (NVIDIA, Intel, Microsoft, Qualcomm, AMD, Arm)."""
+    if binary_format == "PE" or path.suffix.lower() in PE_EXTENSIONS:
+        company = read_pe_company_name(path)
+        if company:
+            vendor = detect_tracked_vendor_from_company(company)
+            if vendor:
+                return vendor, f"PE CompanyName={company!r}"
+
+    if owning_dist:
+        if owning_dist.startswith("nvidia_") or owning_dist.startswith("nvidia-"):
+            return "NVIDIA", f"dist-info={owning_dist}"
+        if owning_dist in {"intel_openmp", "intel-openmp", "mkl"}:
+            return "Intel", f"dist-info={owning_dist}"
+        if owning_dist in {"onnxruntime_qnn", "onnxruntime-qnn"}:
+            return "Qualcomm", f"dist-info={owning_dist}"
+
+    if "/nvidia/" in f"/{canonical}" or canonical.startswith("nvidia/"):
+        return "NVIDIA", "path under nvidia/"
+
+    name = Path(canonical).name
+    for vendor, pattern in VENDOR_FILENAME_RULES:
+        if pattern.search(name):
+            return vendor, f"filename={name}"
+    return None, None
+
+
+def load_previous_files(path: Path) -> set[str]:
+    """Load previous-release file paths from a newline list or an ``engine-files.json`` file."""
+    if not path.is_file():
+        raise GateError(f"previous-files path does not exist: {path}")
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".json":
+        data = json.loads(text)
+        entries = data.get("files", data) if isinstance(data, dict) else data
+        if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+            raw_paths = [str(item["path"]) for item in entries if "path" in item]
+        elif isinstance(entries, dict):
+            raw_paths = [str(k) for k in entries]
+        else:
+            raw_paths = [str(item) for item in entries]
+    else:
+        raw_paths = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+    return {normalize_relpath(item) for item in raw_paths}
+
+
+def dpkg_owner(canonical_path: str) -> str | None:
+    """Return the Ubuntu package owning a host library path under ``usr/lib/``, or None."""
+    name = Path(canonical_path).name
+    candidates = [f"/{canonical_path}"]
+    if canonical_path.startswith("usr/lib/") and not canonical_path.startswith(
+        "usr/lib/x86_64-linux-gnu/"
+    ):
+        candidates.append(f"/usr/lib/x86_64-linux-gnu/{canonical_path[len('usr/lib/') :]}")
+    candidates.extend([f"/usr/lib/x86_64-linux-gnu/{name}", f"/lib/x86_64-linux-gnu/{name}"])
+    for candidate in candidates:
+        try:
+            proc = subprocess.run(
+                ["dpkg", "-S", candidate],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            return None
+        if proc.returncode != 0:
+            continue
+        for line in proc.stdout.splitlines():
+            if line.startswith("diversion by ") or ": " not in line:
+                continue
+            pkg = line.split(": ", 1)[0].split(",", 1)[0].split(":", 1)[0].strip()
+            if not pkg or FORBIDDEN_DPKG_PACKAGES.search(pkg):
+                return None
+            return pkg
+    return None
+
+
+def validate_manifest(manifest: dict) -> list[str]:
+    """Validate the structure of ``packaging/third-party/binaries.json``."""
+    errors: list[str] = []
+    if not isinstance(manifest, dict):
+        return ["manifest root must be a JSON object"]
+    if manifest.get("schema_version") != 1:
+        errors.append("manifest schema_version must be 1")
+    entries = manifest.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return errors + ["manifest must contain a non-empty 'entries' list"]
+    seen_ids: set[str] = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            errors.append(f"entry[{index}] must be an object")
+            continue
+        for field in REQUIRED_ENTRY_FIELDS:
+            val = entry.get(field)
+            if val is None or (isinstance(val, str) and not val.strip()):
+                errors.append(f"entry[{index}] ({entry.get('id', '?')}) missing '{field}'")
+        entry_id = entry.get("id")
+        if isinstance(entry_id, str):
+            if entry_id in seen_ids:
+                errors.append(f"duplicate entry id: {entry_id}")
+            seen_ids.add(entry_id)
+        platforms = entry.get("platforms")
+        if not isinstance(platforms, list) or not platforms:
+            errors.append(f"entry[{index}] ({entry_id}) platforms must be a non-empty list")
+        else:
+            bad = sorted(set(platforms) - VALID_PLATFORMS)
+            if bad:
+                errors.append(f"entry[{index}] ({entry_id}) invalid platforms: {bad}")
+        licence = str(entry.get("licence", ""))
+        basis = str(entry.get("basis", ""))
+        if (
+            licence not in {"UNKNOWN", "PENDING-OWNER"}
+            and "http://" not in basis
+            and "https://" not in basis
+        ):
+            errors.append(
+                f"entry[{index}] ({entry_id}) basis must include a URL when licence is {licence!r}"
+            )
+    return errors
+
+
+def load_manifest(path: Path) -> dict:
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise GateError(f"cannot read manifest {path}: {exc}") from exc
+    errors = validate_manifest(manifest)
+    if errors:
+        raise GateError("invalid manifest:\n  - " + "\n  - ".join(errors))
+    return manifest
+
+
+def _load_notices_text(trees: list[Path], repo_root: Path) -> str:
+    for tree in trees:
+        for candidate in (
+            tree / "THIRD_PARTY_NOTICES.md",
+            tree / "Contents/Resources/THIRD_PARTY_NOTICES.md",
+            tree / "engine/_internal/THIRD_PARTY_NOTICES.md",
+            tree / "usr/lib/LocalSR/engine/_internal/THIRD_PARTY_NOTICES.md",
+        ):
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8", errors="replace")
+    fallback = repo_root / "THIRD_PARTY_NOTICES.md"
+    if fallback.is_file():
+        return fallback.read_text(encoding="utf-8", errors="replace")
+    return ""
+
+
+def _notice_present(notice: str, trees: list[Path], notices_text: str) -> bool:
+    if notice == "none":
+        return True
+    if notice.startswith("THIRD_PARTY_NOTICES.md#"):
+        heading = notice.split("#", 1)[1].strip().lower()
+        return bool(heading) and heading in notices_text.lower()
+    if notice == "THIRD_PARTY_NOTICES.md":
+        return bool(notices_text)
+    if notice == "LICENSE":
+        return any(
+            (tree / rel).is_file()
+            for tree in trees
+            for rel in (
+                "LICENSE",
+                "Contents/Resources/LICENSE",
+                "engine/_internal/LICENSE",
+                "usr/lib/LocalSR/engine/_internal/LICENSE",
+            )
+        )
+    # Glob or relative path inside one of the scanned trees.
+    pattern = compile_glob(notice, case_insensitive=False)
+    for tree in trees:
+        if not tree.is_dir():
+            continue
+        for candidate in tree.rglob("*"):
+            if not candidate.is_file():
+                continue
+            rel = normalize_relpath(candidate.relative_to(tree).as_posix())
+            if pattern.match(rel):
+                return True
+    return False
+
+
+def verify_trees(
+    trees: list[Path],
+    *,
+    platform_name: str,
+    manifest: dict,
+    preview: bool = False,
+    previous_files: set[str] | None = None,
+    verify_dpkg: bool = False,
+    check_notices: bool = False,
+    source_report: dict | None = None,
+    repo_root: Path = ROOT,
+) -> dict:
+    """Scan ``trees`` and verify every native file against ``manifest``."""
+    case_insensitive = platform_name == "windows"
+    compiled_entries: list[tuple[dict, re.Pattern[str]]] = [
+        (entry, compile_glob(entry["glob"], case_insensitive=case_insensitive))
+        for entry in manifest["entries"]
+        if platform_name in entry["platforms"]
+    ]
+
+    dist_owners: dict[str, str] = {}
+    for tree in trees:
+        if tree.is_dir():
+            dist_owners.update(parse_dist_info_owners(tree))
+
+    native_files: list[tuple[str, str, Path, str | None]] = []
+    seen_canonical: set[str] = set()
+    for tree in trees:
+        if not tree.exists():
+            raise GateError(f"path does not exist: {tree}")
+        if tree.is_file():
+            rel = tree.name
+            is_nat, fmt = is_native_file(tree, rel)
+            if is_nat:
+                canonical = normalize_relpath(rel)
+                if canonical not in seen_canonical:
+                    seen_canonical.add(canonical)
+                    native_files.append((rel, canonical, tree, fmt))
+            continue
+        for dirpath, dirnames, filenames in os.walk(tree, followlinks=False):
+            dirnames.sort()
+            for filename in sorted(filenames):
+                full = Path(dirpath) / filename
+                rel = full.relative_to(tree).as_posix()
+                is_nat, fmt = is_native_file(full, rel)
+                if not is_nat:
+                    continue
+                canonical = normalize_relpath(rel)
+                if canonical in seen_canonical:
+                    continue
+                seen_canonical.add(canonical)
+                native_files.append((rel, canonical, full, fmt))
+
+    matched_counts: dict[str, int] = {}
+    unmatched: list[str] = []
+    ambiguous: list[dict] = []
+    vendor_mismatches: list[dict] = []
+    unknown_licence: list[dict] = []
+    pending_owner: list[dict] = []
+    warnings: list[dict] = []
+    new_native_files: list[str] = []
+    new_review_required: list[dict] = []
+    missing_notices: list[dict] = []
+    missing_sources: list[dict] = []
+
+    notices_text = _load_notices_text(trees, repo_root) if check_notices else ""
+    checked_notice_ids: set[str] = set()
+    source_components = set((source_report or {}).get("components", {}).keys())
+
+    prev_normalized: set[str] | None = None
+    if previous_files is not None:
+        prev_normalized = {p.lower() if case_insensitive else p for p in previous_files}
+
+    for _rel, canonical, full_path, fmt in native_files:
+        hits: list[dict] = []
+        for entry, regex in compiled_entries:
+            if not regex.match(canonical):
+                continue
+            if entry.get("require_dpkg_owner"):
+                if not verify_dpkg:
+                    continue
+                pkg = dpkg_owner(canonical)
+                if pkg is None:
+                    continue
+            hits.append(entry)
+
+        if not hits:
+            unmatched.append(canonical)
+            continue
+        if len(hits) > 1:
+            ambiguous.append({"file": canonical, "entries": [e["id"] for e in hits]})
+            continue
+
+        entry = hits[0]
+        entry_id = entry["id"]
+        matched_counts[entry_id] = matched_counts.get(entry_id, 0) + 1
+
+        detected_vendor, evidence = detect_tracked_vendor(
+            canonical, full_path, fmt, dist_owners.get(canonical)
+        )
+        if detected_vendor in TRACKED_VENDORS:
+            if entry["vendor"].strip().lower() != detected_vendor.lower():
+                vendor_mismatches.append(
+                    {
+                        "file": canonical,
+                        "entry": entry_id,
+                        "detected_vendor": detected_vendor,
+                        "manifest_vendor": entry["vendor"],
+                        "evidence": evidence,
+                    }
+                )
+
+        licence = entry["licence"]
+        if licence == "UNKNOWN":
+            unknown_licence.append(
+                {"file": canonical, "entry": entry_id, "component": entry["component"]}
+            )
+        elif licence == "PENDING-OWNER":
+            record = {
+                "file": canonical,
+                "entry": entry_id,
+                "component": entry["component"],
+                "vendor": entry["vendor"],
+                "reason": "PENDING-OWNER",
+            }
+            if preview:
+                warnings.append(record)
+            else:
+                pending_owner.append(record)
+
+        if prev_normalized is not None:
+            lookup = canonical.lower() if case_insensitive else canonical
+            if lookup not in prev_normalized:
+                new_native_files.append(canonical)
+                if entry.get("review_on_new"):
+                    review_record = {
+                        "file": canonical,
+                        "entry": entry_id,
+                        "component": entry["component"],
+                        "vendor": entry["vendor"],
+                        "reason": "new native file matched review_on_new entry",
+                    }
+                    if preview:
+                        warnings.append(review_record)
+                    else:
+                        new_review_required.append(review_record)
+
+        if check_notices and entry_id not in checked_notice_ids:
+            checked_notice_ids.add(entry_id)
+            if not _notice_present(entry["notice"], trees, notices_text):
+                missing_notices.append({"entry": entry_id, "notice": entry["notice"]})
+
+        if source_report is not None:
+            src_key = entry["source"]
+            if src_key not in {"none", "wheel-sdist", "localsr", "stable-diffusion.cpp"}:
+                expected_key = "ubuntu-sources" if src_key == "ubuntu-src" else src_key
+                if expected_key not in source_components:
+                    missing_sources.append(
+                        {"file": canonical, "entry": entry_id, "source": src_key}
+                    )
+
+    passed = not (
+        unmatched
+        or ambiguous
+        or vendor_mismatches
+        or unknown_licence
+        or pending_owner
+        or new_review_required
+        or missing_notices
+        or missing_sources
+    )
+    return {
+        "passed": passed,
+        "platform": platform_name,
+        "mode": "preview" if preview else "release",
+        "native_files_checked": len(native_files),
+        "matched_entries": matched_counts,
+        "unmatched": unmatched,
+        "ambiguous": ambiguous,
+        "vendor_mismatches": vendor_mismatches,
+        "unknown_licence": unknown_licence,
+        "pending_owner": pending_owner,
+        "new_native_files": new_native_files,
+        "new_review_required": new_review_required,
+        "missing_notices": missing_notices,
+        "missing_sources": missing_sources,
+        "warnings": warnings,
+    }
+
+
+def _infer_platform() -> str:
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "trees",
+        nargs="+",
+        type=Path,
+        help="Shipped tree(s) or executable file(s) to verify",
+    )
+    parser.add_argument(
+        "--platform",
+        choices=sorted(VALID_PLATFORMS),
+        default=_infer_platform(),
+        help="Target platform (defaults to current OS)",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST,
+        help="Path to packaging/third-party/binaries.json",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Write the JSON report directly to this file (never pipe through tee/Out-File)",
+    )
+    parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Warn instead of failing on PENDING-OWNER entries and new review_on_new files",
+    )
+    parser.add_argument(
+        "--previous-files",
+        type=Path,
+        help="Optional previous-release file list (.txt or .engine-files.json) to diff new natives",
+    )
+    parser.add_argument(
+        "--verify-dpkg",
+        action="store_true",
+        help="On Linux, verify require_dpkg_owner entries against Ubuntu dpkg -S",
+    )
+    parser.add_argument(
+        "--check-notices",
+        action="store_true",
+        help="Verify that declared notice paths/headings exist",
+    )
+    parser.add_argument(
+        "--source-report",
+        type=Path,
+        help="Optional build_source_bundle.py JSON report for checking copyleft source keys",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        manifest = load_manifest(args.manifest)
+        prev = load_previous_files(args.previous_files) if args.previous_files else None
+        src_rep = (
+            json.loads(args.source_report.read_text(encoding="utf-8"))
+            if args.source_report
+            else None
+        )
+        report = verify_trees(
+            args.trees,
+            platform_name=args.platform,
+            manifest=manifest,
+            preview=args.preview,
+            previous_files=prev,
+            verify_dpkg=args.verify_dpkg,
+            check_notices=args.check_notices,
+            source_report=src_rep,
+        )
+    except (GateError, OSError, json.JSONDecodeError) as exc:
+        err_report = {"passed": False, "error": str(exc)}
+        text = json.dumps(err_report, indent=2) + "\n"
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(text, encoding="utf-8")
+        print(text, end="")
+        print(f"shipped-binaries gate error: {exc}", file=sys.stderr)
+        return 2
+
+    text = json.dumps(report, indent=2) + "\n"
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(text, encoding="utf-8")
+    else:
+        print(text, end="")
+
+    if report["new_native_files"]:
+        print(
+            f"New native files vs previous release ({len(report['new_native_files'])}):",
+            file=sys.stderr,
+        )
+        for item in report["new_native_files"][:40]:
+            print(f"  + {item}", file=sys.stderr)
+    if report["warnings"]:
+        print(f"Warnings ({len(report['warnings'])}):", file=sys.stderr)
+        for item in report["warnings"][:40]:
+            print(
+                f"  WARN [{item.get('entry')}] {item.get('file')}: {item.get('reason')}",
+                file=sys.stderr,
+            )
+
+    if not report["passed"]:
+        print("FAIL: shipped-binaries licence gate failed:", file=sys.stderr)
+        for label, key in (
+            ("unmatched native files", "unmatched"),
+            ("ambiguous multi-entry matches", "ambiguous"),
+            ("vendor mismatches", "vendor_mismatches"),
+            ("UNKNOWN licence entries", "unknown_licence"),
+            ("PENDING-OWNER entries (release mode)", "pending_owner"),
+            ("new review_on_new files (release mode)", "new_review_required"),
+            ("missing notices", "missing_notices"),
+            ("missing sources", "missing_sources"),
+        ):
+            items = report[key]
+            if items:
+                print(f"  {label} ({len(items)}):", file=sys.stderr)
+                for item in items[:40]:
+                    print(f"    - {item}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

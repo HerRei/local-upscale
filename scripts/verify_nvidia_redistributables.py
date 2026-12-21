@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Fail when a package contains forbidden or unrecognized matched NVIDIA libraries.
 
-The policy is ``packaging/nvidia/redistributables.json``. Explicit ``forbidden``
-entries and any file whose basename matches ``nvidia_name_pattern`` without
-matching an ``allowed`` entry fail the check. Files outside ``nvidia_name_pattern``
-and ``forbidden`` are not classified by this script.
+The policy is ``packaging/nvidia/redistributables.json``. Every forbidden file,
+every unrecognized native/binary file under ``nvidia/``, every file matching
+``nvidia_name_pattern``, and (when scanning a directory tree) every PE binary
+whose VERSIONINFO ``CompanyName`` identifies NVIDIA must match an allowed entry.
 """
 
 from __future__ import annotations
@@ -18,9 +18,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "packaging" / "nvidia" / "redistributables.json"
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-def classify(names: list[str], policy: dict) -> dict:
-    nvidia = re.compile(policy["nvidia_name_pattern"])
+from verify_shipped_binaries import (  # noqa: E402
+    PE_EXTENSIONS,
+    detect_binary_format,
+    detect_tracked_vendor_from_company,
+    is_native_extension,
+    read_pe_company_name,
+)
+
+
+def classify(names: list[str], policy: dict, *, tree: Path | None = None) -> dict:
+    nvidia = re.compile(policy["nvidia_name_pattern"], re.IGNORECASE)
+    nvidia_path = re.compile(policy.get("nvidia_path_pattern", r"(?:^|/)nvidia/"))
     allowed = [(entry, [re.compile(p) for p in entry["patterns"]]) for entry in policy["allowed"]]
     forbidden = [
         (
@@ -51,16 +63,38 @@ def classify(names: list[str], policy: dict) -> dict:
         entry = next((e for e, ps in allowed if any(p.search(name) for p in ps)), None)
         if entry is not None:
             report["allowed"].setdefault(entry["component"], []).append(path)
-        elif nvidia.search(name):
+            continue
+
+        is_unknown_nvidia = bool(nvidia.search(name))
+        if not is_unknown_nvidia and nvidia_path.search(normalized):
+            if is_native_extension(name):
+                is_unknown_nvidia = True
+            elif tree is not None and detect_binary_format(tree / path) is not None:
+                is_unknown_nvidia = True
+
+        if not is_unknown_nvidia and tree is not None:
+            full = tree / path
+            if full.suffix.lower() in PE_EXTENSIONS or detect_binary_format(full) == "PE":
+                company = read_pe_company_name(full)
+                if company and detect_tracked_vendor_from_company(company) == "NVIDIA":
+                    is_unknown_nvidia = True
+
+        if is_unknown_nvidia:
             report["unknown"].append(path)
+
     report["ok"] = not report["forbidden"] and not report["unknown"]
     return report
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("tree", type=Path, help="frozen worker, engine payload or AppDir")
     parser.add_argument("--policy", type=Path, default=POLICY)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Write the JSON report directly to this file (never pipe through tee/Out-File)",
+    )
     arguments = parser.parse_args(argv)
     policy = json.loads(arguments.policy.read_text(encoding="utf-8"))
     names = sorted(
@@ -68,8 +102,13 @@ def main(argv: list[str] | None = None) -> int:
         for p in arguments.tree.rglob("*")
         if p.is_file() or p.is_symlink()
     )
-    report = classify(names, policy)
-    print(json.dumps(report, indent=2))
+    report = classify(names, policy, tree=arguments.tree)
+    text = json.dumps(report, indent=2) + "\n"
+    if arguments.output:
+        arguments.output.parent.mkdir(parents=True, exist_ok=True)
+        arguments.output.write_text(text, encoding="utf-8")
+    else:
+        print(text, end="")
     if not report["ok"]:
         print(
             "NVIDIA redistribution check failed: remove the listed libraries or record a verified "

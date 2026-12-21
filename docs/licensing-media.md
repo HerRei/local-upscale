@@ -122,15 +122,40 @@ Release builds run the following checks:
 2. a tree scan that fails when the frozen worker or an AppImage AppDir contains
    known forbidden codec files or a GPL/nonfree FFmpeg build
    (`verify_codec_allowlist.py --tree`);
-3. an NVIDIA library check on CUDA packages (`scripts/verify_nvidia_redistributables.py`,
+3. an NVIDIA library check (`scripts/verify_nvidia_redistributables.py --output`,
    policy in `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026
-   and re-checked on 18 December 2026 against NVIDIA's current CUDA Toolkit EULA,
-   cuDNN supplement and NVSHMEM's Apache-2.0 release). It rejects explicit
-   `forbidden` rules and any file whose basename matches `nvidia_name_pattern`
-   without matching an `allowed` entry; files whose names do not match
-   `nvidia_name_pattern` or a `forbidden` rule are not caught by this script alone.
+   and re-checked on 18 December 2026 against NVIDIA's CUDA Toolkit EULA, cuDNN
+   supplement, and NVSHMEM's Apache-2.0 release) that fails when a package contains
+   a forbidden NVIDIA tool/library, an unlisted native file under `nvidia/`, a file
+   matching `nvidia_name_pattern` (including `nvfatbin`, `cudla`, `nvptxcompiler`,
+   `libdevice`, `cuobjclient`, `cusolverMg`, and `*.alt.dll`), or a Windows PE
+   binary whose `VERSIONINFO` `CompanyName` identifies NVIDIA outside the allowlist.
    Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
-   not listed as distributable and are left out.
+   not listed as distributable and are left out;
+4. a per-platform fail-closed allowlist for every shipped native binary
+   (`scripts/verify_shipped_binaries.py --output`, manifest in
+   `packaging/third-party/binaries.json`), wired into
+   `.github/workflows/windows-installers.yml`,
+   `.github/workflows/linux-appimages.yml`, `scripts/release_macos_beta.sh`, and
+   non-private-preview macOS builds in `scripts/build_tauri_preview.py`. The
+   gate finds native files by ELF/PE/Mach-O magic bytes and native extensions
+   (`.dll`, `.so*`, `.dylib`, `.pyd`, `.exe`, `.node`, `.a`, `.lib`, `.bc`,
+   `.ptx`, `.cubin`, `.fatbin`, `.metallib`), requires every native file to
+   match exactly one entry for its platform, checks Windows PE `CompanyName` and
+   dist/path/filename provenance for tracked vendors (NVIDIA, Intel, Microsoft,
+   Qualcomm, AMD, Arm) so a broad glob cannot hide a vendor runtime, verifies
+   declared notice paths/headings (`--check-notices`), and can diff new native
+   files against the previous release's list (`--previous-files`). On Linux,
+   AppImage host libraries under `usr/lib/` only pass when `--verify-dpkg`
+   confirms ownership by an allowed Ubuntu package. Entries marked `UNKNOWN`
+   fail in every mode; entries marked `PENDING-OWNER` (open review items such as
+   Intel OpenMP and non-redistributable Windows OS stubs) fail in release builds
+   and warn in `--preview` non-release CI runs. Both gates write their JSON
+   reports directly via `--output` rather than through shell pipes so a non-zero
+   exit status cannot be hidden. This gate checks the shipped file inventory,
+   vendor provenance, and declared notice presence; it does not inspect
+   statically linked symbols inside binaries and does not replace legal review
+   of vendor licence terms.
 
 `packaging/ffmpeg/install_media_runtime.py` builds and installs the compliant
 PyAV and OpenCV wheels in one step; the Linux and macOS release jobs run it
