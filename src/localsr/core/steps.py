@@ -248,6 +248,7 @@ STEPS: tuple[StepDefinition, ...] = (
             # one step may move from the photo, 0 faithful to 8 inventive; 4 is the release
             # default. The engine refuses it on any other upscaler.
             StepParameter(name="creativity", kind="int", default=4, minimum=0, maximum=8),
+            StepParameter(name="fast_preview_decoder", kind="bool", default=False),
         ),
     ),
     StepDefinition(

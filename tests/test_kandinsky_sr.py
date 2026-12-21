@@ -636,7 +636,7 @@ def test_out_of_memory_advice_points_to_the_smaller_variant():
 
 
 def test_the_catalog_pins_both_variants_and_their_shared_vae():
-    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.engine_kind == "kandinsky_sr"]
+    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.family == "kandinsky_imagesr_2"]
     assert [model.model_id for model in kandinsky] == [
         "kandinsky_imagesr_2_q8",
         "kandinsky_imagesr_2_bf16",

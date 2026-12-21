@@ -38,6 +38,10 @@ def _fast_q8_convert_enabled() -> bool:
 def _expected_layout(config: TransformerConfig) -> tuple[dict[str, tuple[int, ...]], set[str]]:
     """Analytical tensor shapes & linear weight names matching KandinskyImageSRBakedTransformer,
     without importing Diffusers or instantiating PyTorch modules."""
+    from .flash import FlashConfig
+
+    if isinstance(config, FlashConfig):
+        return _expected_flash_layout(config)
     patch_elems = math.prod(config.patch_size)
     n_t = len(config.baked_timesteps)
     dim = config.model_dim
@@ -74,6 +78,47 @@ def _expected_layout(config: TransformerConfig) -> tuple[dict[str, tuple[int, ..
         shapes[w_out] = (dim, ff)
         linears.add(w_in)
         linears.add(w_out)
+    return shapes, linears
+
+
+def _expected_flash_layout(config) -> tuple[dict[str, tuple[int, ...]], set[str]]:
+    """The same for flash.KandinskyImageSRFlashTransformer: per-block widths and the bridge."""
+    patch_elems = math.prod(config.patch_size)
+    n_t = len(config.baked_timesteps)
+    dim = config.model_dim
+    head = config.head_dim
+    shapes: dict[str, tuple[int, ...]] = {
+        "time_embed_table": (n_t, config.time_dim),
+        "visual_embeddings.in_layer.weight": (dim, config.in_visual_dim * patch_elems),
+        "visual_embeddings.in_layer.bias": (dim,),
+        "bridge.weight": (dim, dim),
+        "bridge_bias": (dim,),
+        "out_layer.modulation.out_layer.weight": (2 * dim, config.time_dim),
+        "out_layer.modulation.out_layer.bias": (2 * dim,),
+        "out_layer.out_layer.weight": (config.out_visual_dim * patch_elems, dim),
+        "out_layer.out_layer.bias": (config.out_visual_dim * patch_elems,),
+    }
+    linears: set[str] = {
+        "visual_embeddings.in_layer.weight",
+        "bridge.weight",
+        "out_layer.modulation.out_layer.weight",
+        "out_layer.out_layer.weight",
+    }
+    for idx, (heads, width) in enumerate(config.layout):
+        p = f"visual_transformer_blocks.{idx}"
+        inner = heads * head
+        shapes[f"{p}.visual_modulation_table"] = (n_t, 6 * dim)
+        shapes[f"{p}.xattn_bias_table"] = (n_t, dim)
+        for proj, shape in (("qkv", (3 * inner, dim)), ("out_layer", (dim, inner))):
+            shapes[f"{p}.self_attention.{proj}.weight"] = shape
+            shapes[f"{p}.self_attention.{proj}.bias"] = (shape[0],)
+            linears.add(f"{p}.self_attention.{proj}.weight")
+        shapes[f"{p}.self_attention.query_norm.weight"] = (head,)
+        shapes[f"{p}.self_attention.key_norm.weight"] = (head,)
+        shapes[f"{p}.feed_forward.in_layer.weight"] = (width, dim)
+        shapes[f"{p}.feed_forward.out_layer.weight"] = (dim, width)
+        linears.add(f"{p}.feed_forward.in_layer.weight")
+        linears.add(f"{p}.feed_forward.out_layer.weight")
     return shapes, linears
 
 
@@ -160,7 +205,7 @@ def _convert(
             else:
                 mx.eval(*converted.values())
         elif entry.tensor_type in (gguf.GGMLQuantizationType.F16, gguf.GGMLQuantizationType.F32):
-            dtype = mx.float32 if keeps_fp32(name) else mx.bfloat16
+            dtype = mx.float32 if keeps_fp32(name) or name == "bridge_bias" else mx.bfloat16
             if name.endswith(".visual_modulation_table"):
                 dtype = mx.bfloat16
             plain = mx.array(entry.data).astype(dtype)

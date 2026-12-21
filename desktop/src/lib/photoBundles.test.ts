@@ -132,13 +132,14 @@ describe('Kandinsky ImageSR names', () => {
     ).toBe('MIT');
   });
 
-  it('lists both variants for Upscale and Same size with the feature, and none otherwise', () => {
+  it('lists the three ImageSR variants for Upscale and Same size with the feature, and none otherwise', () => {
     const features = [PHOTO_BUNDLE_FEATURE];
     expect(listedPhotoModels(catalog, 'upscale', features).map((model) => model.model_id)).toEqual([
       'kandinsky_imagesr_2_q8',
       'kandinsky_imagesr_2_bf16',
+      'kandinsky_imagesr_2_flash_q8',
     ]);
-    expect(listedPhotoModels(catalog, 'denoise', features)).toHaveLength(2);
+    expect(listedPhotoModels(catalog, 'denoise', features)).toHaveLength(3);
     expect(listedPhotoModels(catalog, 'upscale', ['image'])).toEqual([]);
     expect(listedPhotoModels(catalog, 'video', features)).toEqual([]);
     expect(listedPhotoModels(catalog, 'edit', features)).toEqual([]);

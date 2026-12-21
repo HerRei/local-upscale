@@ -325,6 +325,12 @@ notice, not a replacement for their license texts.
   transformer's MIT license. The MLX implementation uses the published ConvRot method and the
   existing Apple MLX runtime. Model provenance and reference releases are listed in
   [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-kandinsky_imagesr_2_q8-kandinsky_imagesr_2_bf16--labs).
+- **Kandinsky ImageSR 2.0 Flash** (Labs photo model): adapted from kandinsky-image-sr
+  1.2.0 (MIT, copyright 2026 kandinskylab and gen-ai-team). The Q8 transformer
+  weights are MIT and the shared FLUX.1-schnell VAE is Apache-2.0. Optional
+  TAEF1 weights (MIT, Ollin Boer Bohan) are a separate pinned download from
+  https://huggingface.co/madebyollin/taef1.
+  See `src/localsr/image_models/kandinsky_sr/NOTICE.md`.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2 weights (Apache-2.0, ByteDance Seed; the 3B FP16 and FP8
   from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via

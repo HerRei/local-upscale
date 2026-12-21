@@ -941,13 +941,16 @@ describe('Generative', () => {
       }
       return rows;
     };
-    expect(rowsAfterHead()).toEqual(['Kandinsky ImageSR 2.02 sizes']);
+    expect(rowsAfterHead()).toEqual([
+      'Kandinsky ImageSR 2.02 sizes',
+      'Kandinsky ImageSR 2.0 Flash Q8 — Labs',
+    ]);
     const withRows = counts();
     cleanup();
     renderLibrary((snapshot) => card(snapshot, { feature: false }), { slot: 'primary' });
     const without = counts();
-    expect(withRows['For this job']).toBe(without['For this job'] + 1);
-    expect(withRows['Upscale photos']).toBe(without['Upscale photos'] + 1);
+    expect(withRows['For this job']).toBe(without['For this job'] + 2);
+    expect(withRows['Upscale photos']).toBe(without['Upscale photos'] + 2);
     expect(screen.queryByText('Generative · Labs')).toBeNull();
     await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
     expect(screen.queryByRole('button', { name: /^Kandinsky/ })).toBeNull();
@@ -956,7 +959,7 @@ describe('Generative', () => {
     renderLibrary((snapshot) => card(snapshot), { task: 'edit', slot: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
     expect(screen.getByText('Generative · Labs')).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(2);
   });
 
   it('is not listed in For this job for a video, a fix or Edit', () => {
@@ -974,7 +977,7 @@ describe('Generative', () => {
   it('tags a variant the card cannot hold in Quantisations and disables Use for this job', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
-    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
@@ -991,7 +994,7 @@ describe('Generative', () => {
   it('shows the facts, Creativity example stops, the licences of both parts and two files, and no video lines', async () => {
     const user = userEvent.setup();
     const { openLicense } = renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
-    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }));
     const detail = screen.getByLabelText('Model details');
     expect(
       within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
@@ -1036,7 +1039,7 @@ describe('Generative', () => {
     renderLibrary((snapshot) => card(snapshot, { chosen: 'kandinsky_imagesr_2_q8' }), {
       slot: 'primary',
     });
-    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     expect(within(row).getByText('Chosen')).toBeTruthy();
     expect(row.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' })).toBeTruthy();
@@ -1190,6 +1193,7 @@ describe('Examples', () => {
       'flux3_image_klein_q8_0',
       'kandinsky_5_i2i_lite_int8', // new 0.8.0 Labs Kandinsky 5.0 I2I Lite: no own picture yet
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
+      'kandinsky_imagesr_2_flash_q8', // new Flash Labs model: no own picture yet
       'kandinsky_vsr_2_q8', // the benchmark clip is local and no example is bundled
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
       'localsr_diagnosis_v2', // photo check: scores nine crops, makes no picture
@@ -1219,6 +1223,7 @@ describe('Examples', () => {
       'flux3_image_klein_q4_k_m',
       'flux3_image_klein_q8_0',
       'kandinsky_5_i2i_lite_int8',
+      'kandinsky_imagesr_2_flash_q8',
       'kandinsky_vsr_2_q8',
       'localsr_anime_x4_v1',
       'localsr_diagnosis_v2',
