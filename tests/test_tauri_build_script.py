@@ -1463,3 +1463,159 @@ def test_repack_stages_untouched_engine_after_linuxdeploy_for_all_backends(
     assert (
         staged / "_internal" / "nvidia" / "cu13" / "lib" / "libcudart.so.13"
     ).read_bytes() == original_cuda
+
+
+def test_linux_deb_and_appimage_prune_gstreamer_plugins_with_same_allowlist(
+    monkeypatch, tmp_path: Path
+) -> None:
+    assert "tauriasset" not in build.LINUX_GSTREAMER_PLUGIN_ALLOWLIST
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    assert build._includes_linux_deb_bundle("deb")
+    assert build._includes_linux_deb_bundle("appimage,deb")
+    assert build._includes_linux_deb_bundle("all")
+    assert build._includes_linux_deb_bundle(None)
+    assert not build._includes_linux_deb_bundle("appimage")
+    assert not build._includes_linux_deb_bundle("deb", no_bundle=True)
+
+    # Case 1: typical Tauri 2.13 .deb carrying only libgsttauriasset.so (plus a forbidden plugin).
+    deb_dir = tmp_path / "bundle" / "deb"
+    deb_dir.mkdir(parents=True)
+    deb_file = deb_dir / "LocalSR_0.8.0-beta_amd64.deb"
+    deb_file.write_bytes(b"original-deb-bytes")
+
+    repacked_trees: list[dict[str, object]] = []
+    dpkg_commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        dpkg_commands.append(list(command))
+        if command[1] == "-R":
+            dest = Path(command[3])
+            (dest / "DEBIAN").mkdir(parents=True, exist_ok=True)
+            (dest / "DEBIAN" / "control").write_text("Package: local-sr\n", encoding="utf-8")
+            (dest / "DEBIAN" / "md5sums").write_text(
+                "11111111111111111111111111111111  usr/lib/LocalSR/gstreamer-1.0/libgsttauriasset.so\n"
+                "22222222222222222222222222222222  usr/lib/LocalSR/gstreamer-1.0/libgstlibav.so\n"
+                "33333333333333333333333333333333  usr/lib/LocalSR/engine/localsr-worker\n",
+                encoding="utf-8",
+            )
+            plugin_dir = dest / "usr" / "lib" / "LocalSR" / "gstreamer-1.0"
+            plugin_dir.mkdir(parents=True)
+            (plugin_dir / "libgsttauriasset.so").write_bytes(b"\x7fELFtauriasset")
+            (plugin_dir / "libgstlibav.so").write_bytes(b"\x7fELFlibav")
+            worker = dest / "usr" / "lib" / "LocalSR" / "engine" / "localsr-worker"
+            worker.parent.mkdir(parents=True)
+            worker.write_bytes(b"\x7fELFworker")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[1:3] == ["--root-owner-group", "-b"]:
+            src = Path(command[3])
+            out = Path(command[4])
+            repacked_trees.append(
+                {
+                    "files": sorted(
+                        p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()
+                    ),
+                    "gstreamer_dir_exists": (
+                        src / "usr" / "lib" / "LocalSR" / "gstreamer-1.0"
+                    ).exists(),
+                    "md5sums": (src / "DEBIAN" / "md5sums").read_text(encoding="utf-8"),
+                }
+            )
+            out.write_bytes(b"pruned-deb-bytes")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/dpkg-deb" if name == "dpkg-deb" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+
+    pruned = build._prune_linux_deb_packages(tmp_path / "bundle")
+
+    assert pruned == [deb_file]
+    assert deb_file.read_bytes() == b"pruned-deb-bytes"
+    assert len(repacked_trees) == 1
+    assert repacked_trees[0]["files"] == [
+        "DEBIAN/control",
+        "DEBIAN/md5sums",
+        "usr/lib/LocalSR/engine/localsr-worker",
+    ]
+    assert repacked_trees[0]["gstreamer_dir_exists"] is False
+    assert repacked_trees[0]["md5sums"] == (
+        "33333333333333333333333333333333  usr/lib/LocalSR/engine/localsr-worker\n"
+    )
+    assert dpkg_commands[0][:2] == ["/usr/bin/dpkg-deb", "-R"]
+    assert dpkg_commands[1][:3] == ["/usr/bin/dpkg-deb", "--root-owner-group", "-b"]
+
+    # Case 2: both AppImage and .deb enforce LINUX_GSTREAMER_PLUGIN_ALLOWLIST identically
+    # (keeping allowlisted plugins and stripping non-allowlisted ones like libgsttauriasset.so).
+    appdir = tmp_path / "LocalSR.AppDir"
+    app_plugins = appdir / "usr" / "lib" / "gstreamer-1.0"
+    app_plugins.mkdir(parents=True)
+    (app_plugins / "libgstvpx.so").write_bytes(b"\x7fELFvpx")
+    (app_plugins / "libgsttauriasset.so").write_bytes(b"\x7fELFtauriasset")
+    app_removed = build.prune_patent_encumbered_media(appdir)
+    assert [p.name for p in app_removed] == ["libgsttauriasset.so"]
+    assert sorted(p.name for p in app_plugins.iterdir()) == ["libgstvpx.so"]
+
+    mixed_trees: list[list[str]] = []
+
+    def fake_run_mixed(command, **kwargs):
+        if command[1] == "-R":
+            dest = Path(command[3])
+            plugin_dir = dest / "usr" / "lib" / "LocalSR" / "gstreamer-1.0"
+            plugin_dir.mkdir(parents=True)
+            (plugin_dir / "libgstvpx.so").write_bytes(b"\x7fELFvpx")
+            (plugin_dir / "libgsttauriasset.so").write_bytes(b"\x7fELFtauriasset")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[1:3] == ["--root-owner-group", "-b"]:
+            src = Path(command[3])
+            mixed_trees.append(
+                sorted(p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file())
+            )
+            Path(command[4]).write_bytes(b"mixed-pruned-deb")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(build.subprocess, "run", fake_run_mixed)
+    build._prune_linux_deb_packages(tmp_path / "bundle")
+    assert mixed_trees == [["usr/lib/LocalSR/gstreamer-1.0/libgstvpx.so"]]
+
+
+def test_main_prunes_linux_deb_packages_when_building_deb(monkeypatch, tmp_path: Path) -> None:
+    desktop = tmp_path / "desktop"
+    (desktop / "node_modules").mkdir(parents=True)
+    (desktop / "dist").mkdir(parents=True)
+    engine = tmp_path / "engine"
+    engine.mkdir(parents=True)
+    cargo_target = tmp_path / "cargo-target"
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build.os, "name", "posix")
+    monkeypatch.setattr(build, "DESKTOP", desktop)
+    monkeypatch.setattr(build, "ENGINE_DIR", engine)
+    monkeypatch.setattr(build, "write_bundle_overlay", lambda **kwargs: None)
+    monkeypatch.setattr(build, "npm_executable", lambda: "npm")
+    monkeypatch.setattr(
+        build,
+        "tauri_build_environment",
+        lambda: {"CARGO_TARGET_DIR": str(cargo_target)},
+    )
+    monkeypatch.setattr(build, "run", lambda command, **kwargs: None)
+
+    pruned_bundles: list[Path] = []
+    monkeypatch.setattr(
+        build,
+        "_prune_linux_deb_packages",
+        lambda bundles: pruned_bundles.append(bundles) or [],
+    )
+    monkeypatch.setattr(
+        build.sys,
+        "argv",
+        ["build_tauri_preview.py", "--skip-worker", "--skip-checks", "--bundles", "deb"],
+    )
+
+    assert build.main() == 0
+    assert pruned_bundles == [cargo_target / "release" / "bundle"]
