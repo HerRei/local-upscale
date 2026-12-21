@@ -71,69 +71,94 @@ async function advance(page: Page) {
   );
 }
 
-test('the panel foot keeps its height when a model change adds or removes Improve estimate', async ({
+async function suggestCard(page: Page, extra: Partial<Scenario> = {}) {
+  const base = scenario();
+  await open(page, {
+    ...base,
+    ...extra,
+    features: [...(extra.features ?? base.features ?? []), 'diagnosis'],
+    settings: { ...ready.settings, ...(extra.settings ?? {}), suggestions: true },
+    suggestions: extra.suggestions ?? { estimate: extra.startEstimate ?? rough },
+  });
+  await page.getByRole('button', { name: 'Suggest', exact: true }).click();
+  const card = page.getByRole('group', { name: 'Custom recipe' });
+  await expect(card).toBeVisible();
+  return card;
+}
+
+test('the panel foot keeps its compact height without a reserved Improve estimate row', async ({
   page,
 }) => {
   await open(page, { ...scenario(), installed: [model, 'realplksr_nomoswebphoto_x4'] });
   const foot = page.locator('.panel-foot');
-  const improve = foot.getByRole('button', { name: 'Improve estimate' });
-  await expect(improve).toBeVisible();
+  const line = foot.locator('.foot-cost');
+  const estimateLink = line.getByRole('button', { name: 'estimate' });
+  await expect(estimateLink).toBeVisible();
+  await expect(line.getByRole('button', { name: 'Improve estimate' })).toHaveCount(0);
+  await expect(line.locator('.foot-cost-value')).toHaveText('2 to 8 min');
+  await expect(line).not.toContainText('·');
   const height = (await foot.boundingBox())!.height;
+  // Compact single-row Time line: no permanent two-line reservation.
+  expect((await line.boundingBox())!.height).toBeLessThan(36);
 
   await answer(page, 'estimate_start', measured);
   await page.getByRole('radio', { name: 'Best', exact: true }).click();
-  await expect(foot).toContainText('about 4 min · measured');
-  await expect(improve).toHaveCount(0);
+  await expect(line).toContainText(/4 min\s*measured/);
+  await expect(line.getByRole('button')).toHaveCount(0);
   expect((await foot.boundingBox())!.height).toBe(height);
 
   await answer(page, 'estimate_start', rough);
   await page.getByRole('radio', { name: 'Quick', exact: true }).click();
-  await expect(improve).toBeVisible();
+  await expect(estimateLink).toBeVisible();
   expect((await foot.boundingBox())!.height).toBe(height);
 });
 
-test('fresh estimate shows its range and measures without downloading', async ({ page }) => {
-  await open(page);
+test('fresh estimate links to Benchmark settings and measured shows plain measured without date', async ({
+  page,
+}) => {
+  await open(page, { ...scenario(), installed: [model, 'realplksr_nomoswebphoto_x4'] });
   const line = page.locator('.foot-cost');
-  await expect(line).toContainText('about 2 to 8 min · rough estimate');
-  const initialHeight = (await line.boundingBox())?.height;
-  const button = line.getByRole('button', { name: 'Improve estimate' });
+  await expect(line.locator('.foot-cost-value')).toHaveText('2 to 8 min');
+  const button = line.getByRole('button', { name: 'estimate' });
+  await expect(button).toHaveAttribute(
+    'title',
+    'A rough estimate for Apple M1 Pro class. Opens the benchmark, which measures this computer.',
+  );
   await button.focus();
   await page.keyboard.press('Enter');
-  await expect(line.getByRole('button', { name: 'Stop' })).toBeFocused();
-  await expect(line).toContainText('Measuring');
-  expect((await line.boundingBox())?.height).toBe(initialHeight);
-  await advance(page);
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await expect(settings).toBeVisible();
+  await expect(settings.getByRole('tab', { name: 'Benchmark' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await page.keyboard.press('Escape');
+  await expect(settings).toHaveCount(0);
+
+  await answer(page, 'estimate_start', measured);
+  await page.getByRole('radio', { name: 'Best', exact: true }).click();
   // The Time row's value carries no date (GUI check 18 Dec, item 3).
-  await expect(line).toContainText(/Time\s*about 4 min · measured/);
+  await expect(line).toContainText(/Time\s*4 min\s*measured/);
   // The date stays in the title and its description, not in the value shown.
   await expect(line.locator('.foot-cost-time > [aria-hidden="true"]')).not.toContainText('today');
   await expect(line.locator('.foot-cost-time')).toHaveAttribute('title', /today/);
-  await expect(line.getByRole('button', { name: 'Improve estimate' })).toHaveCount(0);
-  expect((await line.boundingBox())?.height).toBe(initialHeight);
-  await expect(line).toBeFocused();
-  await expect(page.getByRole('status', { name: 'Estimate measurement' })).toHaveText(
-    'Measured. about 4 minutes, measured.',
-  );
-  expect(await hostCalls(page, 'improve_estimate')).toHaveLength(1);
+  await expect(line.getByRole('button')).toHaveCount(0);
   expect(await hostCalls(page, 'download_model')).toHaveLength(0);
 });
 
 test('Stop keeps a completed part', async ({ page }) => {
-  await open(page, {
-    ...scenario(),
+  const card = await suggestCard(page, {
     speedProbe: { models: [model, 'nafnet_sidd_width64'], measured: partial },
   });
-  const line = page.locator('.foot-cost');
-  await line.getByRole('button', { name: 'Improve estimate' }).focus();
+  await card.getByRole('button', { name: 'Improve estimate' }).focus();
   await page.keyboard.press('Enter');
-  await expect(line.getByRole('button', { name: 'Stop' })).toBeFocused();
+  await expect(card.getByRole('button', { name: 'Stop' })).toBeFocused();
   await advance(page);
-  await expect(line).toContainText('2 of 2');
+  await expect(card).toContainText('2 of 2');
   await page.keyboard.press('Enter');
-  await expect(line).toContainText('about 4 min · estimate');
-  await expect(line.getByRole('button', { name: 'Improve estimate' })).toBeFocused();
-  await expect(line.locator('.foot-cost-time')).toHaveAttribute(
+  await expect(card).toContainText('about 4 min · estimate');
+  await expect(card.getByRole('button', { name: 'Improve estimate' })).toBeFocused();
+  await expect(card.locator('.suggestion-cost [title]').first()).toHaveAttribute(
     'title',
     /LocalSR Photo S measured today; NAFNet SIDD Width64 estimate/,
   );
@@ -141,23 +166,21 @@ test('Stop keeps a completed part', async ({ page }) => {
 });
 
 test('Start during a measurement queues the job and stops the measurement', async ({ page }) => {
-  await open(page, {
-    ...scenario(),
+  const card = await suggestCard(page, {
     speedProbe: { models: [model, 'nafnet_sidd_width64'], measured: partial },
   });
-  const line = page.locator('.foot-cost');
-  await line.getByRole('button', { name: 'Improve estimate' }).click();
-  await expect(line.getByRole('button', { name: 'Stop' })).toBeVisible();
+  await card.getByRole('button', { name: 'Improve estimate' }).click();
+  await expect(card.getByRole('button', { name: 'Stop' })).toBeVisible();
   await advance(page);
-  await expect(line).toContainText('2 of 2');
+  await expect(card).toContainText('2 of 2');
   const start = page.locator('.status-actions button.primary.start');
   await expect(start).toBeEnabled();
   await start.click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
   await expect(page.locator('.app-shell > [role="status"]')).toHaveText('');
   await showPane(page, 'enhance');
-  await expect(line).toContainText('about 4 min · estimate');
-  await expect(line.locator('.foot-cost-time')).toHaveAttribute(
+  await expect(card).toContainText('about 4 min · estimate');
+  await expect(card.locator('.suggestion-cost [title]').first()).toHaveAttribute(
     'title',
     /LocalSR Photo S measured today; NAFNet SIDD Width64 estimate/,
   );
@@ -166,13 +189,11 @@ test('Start during a measurement queues the job and stops the measurement', asyn
 test('opening Preview stops a measurement before asking the host for the square', async ({
   page,
 }) => {
-  await open(page, {
-    ...scenario(),
+  const card = await suggestCard(page, {
     features: [...(ready.features ?? []), 'speed_probe_v1', 'patch_preview'],
   });
-  const line = page.locator('.foot-cost');
-  await line.getByRole('button', { name: 'Improve estimate' }).click();
-  await expect(line).toContainText('Measuring LocalSR Photo S');
+  await card.getByRole('button', { name: 'Improve estimate' }).click();
+  await expect(card).toContainText('Measuring LocalSR Photo S');
   const compact = await isCompactLayout(page);
   if (compact) await showPane(page, 'preview');
   const preview = compact
@@ -187,26 +208,28 @@ test('opening Preview stops a measurement before asking the host for the square'
 });
 
 test('a failed measurement retains the estimate and explains the failure', async ({ page }) => {
-  await open(page, { ...scenario(), speedProbe: { models: [model], measured, fail: 'memory' } });
-  const line = page.locator('.foot-cost');
-  await line.getByRole('button', { name: 'Improve estimate' }).click();
-  await expect(line.getByRole('button', { name: 'Stop' })).toBeVisible();
+  const card = await suggestCard(page, {
+    speedProbe: { models: [model], measured, fail: 'memory' },
+  });
+  await card.getByRole('button', { name: 'Improve estimate' }).click();
+  await expect(card.getByRole('button', { name: 'Stop' })).toBeVisible();
   await advance(page);
-  await expect(line).toContainText('about 2 to 8 min');
-  await expect(line.getByText('Could not measure.')).toHaveAttribute(
+  await expect(card).toContainText('about 2 to 8 min');
+  await expect(card.getByText('Could not measure.')).toHaveAttribute(
     'title',
     'There was not enough free memory.',
   );
-  await expect(line.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Try again' })).toBeVisible();
 });
 
 test('a running queue leaves the estimate visible and explains the disabled control', async ({
   page,
 }) => {
   await open(page, { ...scenario(), running: true, photos: 2 });
-  const line = page.locator('.foot-cost');
-  await expect(line).toContainText('rough estimate');
-  const link = line.getByRole('button', { name: 'Improve estimate' });
+  await openUpscalerLibrary(page);
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await expect(library).toContainText('estimate');
+  const link = library.getByRole('button', { name: 'Improve estimate' });
   await expect(link).toHaveAttribute('aria-disabled', 'true');
   await expect(link).toHaveAttribute(
     'title',
@@ -224,22 +247,29 @@ for (const [blocked, explanation] of [
   ['benchmark_running', 'The benchmark is measuring this now.'],
 ] as const) {
   test(`a ${blocked} host gate explains why measurement cannot start`, async ({ page }) => {
-    await open(page, {
-      ...scenario(),
-      startEstimate: { ...rough, improve: { ...rough.improve!, blocked } },
+    const blockedRough = { ...rough, improve: { ...rough.improve!, blocked } };
+    const card = await suggestCard(page, {
+      startEstimate: blockedRough,
+      suggestions: { estimate: blockedRough },
     });
-    const link = page.locator('.foot-cost').getByRole('button', { name: 'Improve estimate' });
+    const link = card.getByRole('button', { name: 'Improve estimate' });
     await expect(link).toHaveAttribute('aria-disabled', 'true');
     await expect(link).toHaveAttribute('title', explanation);
     await link.focus();
     await page.keyboard.press('Enter');
     expect(await hostCalls(page, 'improve_estimate')).toHaveLength(0);
+    if (blocked === 'benchmark_running') {
+      const foot = page.locator('.foot-cost');
+      await expect(foot.locator('.foot-cost-word')).toHaveText('measuring…');
+      await expect(foot.getByRole('button')).toHaveCount(0);
+    }
   });
 }
 
 test('library uses the same host estimate and offers to measure the model', async ({ page }) => {
   await open(page);
-  await expect(page.locator('.foot-cost')).toContainText('about 2 to 8 min · rough estimate');
+  await expect(page.locator('.foot-cost .foot-cost-value')).toHaveText('2 to 8 min');
+  await expect(page.locator('.foot-cost').getByRole('button', { name: 'estimate' })).toBeVisible();
   await openUpscalerLibrary(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
   const rowTime = library.getByText('≈ 2 to 8 min').first();
@@ -269,8 +299,7 @@ test('a fresh host supplies an estimate for each available library row', async (
   await openUpscalerLibrary(page);
   const rows = page.getByRole('dialog', { name: 'Model library' }).locator('.list button.row');
   await expect.poll(async () => rows.count()).toBeGreaterThan(1);
-  for (const row of await rows.all())
-    await expect(row.locator('.time')).toContainText('rough estimate');
+  for (const row of await rows.all()) await expect(row.locator('.time')).toContainText('estimate');
 });
 
 test('a fixed-size model keeps the size-independent explanation', async ({ page }) => {
@@ -298,7 +327,7 @@ test('model trials use the host estimates and start the trials scope', async ({ 
   await library.getByRole('checkbox', { name: /LocalSR Photo S/ }).check();
   await library.getByRole('checkbox', { name: /LocalSR Photo M/ }).check();
   await expect(library.locator('.trial-summary')).toContainText(
-    'about 4 to 16 min · rough estimate in total',
+    'about 4 to 16 min · estimate in total',
   );
   await library.getByRole('button', { name: 'Improve estimate' }).click();
   await expect(library.getByRole('button', { name: 'Stop' })).toBeVisible();
@@ -318,12 +347,12 @@ test('a Suggested plan uses its host estimate and starts a plan probe', async ({
   });
   await page.getByRole('button', { name: 'Suggest', exact: true }).click();
   const card = page.getByRole('group', { name: 'Custom recipe' });
-  await expect(card).toContainText('adds about 2 to 8 min · rough estimate');
+  await expect(card).toContainText('adds about 2 to 8 min · estimate');
   await card.getByRole('button', { name: 'Improve estimate' }).click();
   await expect(card.getByRole('button', { name: 'Stop' })).toBeVisible();
   await expect(
-    page.locator('.foot-cost').getByRole('button', { name: 'Measuring…' }),
-  ).toHaveAttribute('aria-disabled', 'true');
+    page.locator('.foot-cost').getByRole('button', { name: 'Improve estimate' }),
+  ).toHaveCount(0);
   expect((await hostCalls(page, 'improve_estimate'))[0].args).toMatchObject({
     scope: { kind: 'plan' },
   });
@@ -334,33 +363,36 @@ test('an older host scalar remains a whole-job estimate without a measurement co
 }) => {
   await open(page, { ...ready, estimateSeconds: 240 });
   const line = page.locator('.foot-cost');
-  await expect(line).toContainText('about 4 min');
-  await expect(line.getByRole('button', { name: 'Improve estimate' })).toHaveCount(0);
+  await expect(line).toContainText(/4 min\s*measured/);
+  await expect(line.getByRole('button')).toHaveCount(0);
 });
 
-test('an empty estimate offers measurement without inventing a duration', async ({ page }) => {
+test('an empty estimate offers Measure it linking to the benchmark without inventing a duration', async ({
+  page,
+}) => {
   await open(page, { ...scenario(), startEstimate: null, estimateSeconds: undefined });
   const line = page.locator('.foot-cost');
-  await expect(line.getByRole('button', { name: 'Measure it' })).toBeVisible();
+  const btn = line.getByRole('button', { name: 'Measure it' });
+  await expect(btn).toBeVisible();
   await expect(line).toContainText('No time yet');
-  await expect(line.getByRole('button', { name: 'Measure it' })).toHaveAttribute(
+  await expect(btn).toHaveAttribute(
     'title',
-    'Times the available models on this computer. Nothing is downloaded.',
+    'LocalSR has not timed this on Apple GPU yet. Opens the benchmark, which measures this computer.',
   );
+  await btn.click();
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
 });
 
 test('a missing model remains an estimate and is named without a download', async ({ page }) => {
   const partial: Estimate = { ...rough, source: 'anchor', low: 240, high: 240, improve: undefined };
-  await open(page, {
-    ...scenario(),
+  const card = await suggestCard(page, {
     speedProbe: { models: [model], missing: ['nafnet_sidd_width64'], measured: partial },
   });
-  const line = page.locator('.foot-cost');
-  await line.getByRole('button', { name: 'Improve estimate' }).click();
-  await expect(line.getByRole('button', { name: 'Stop' })).toBeVisible();
+  await card.getByRole('button', { name: 'Improve estimate' }).click();
+  await expect(card.getByRole('button', { name: 'Stop' })).toBeVisible();
   await advance(page);
-  await expect(line).toContainText('about 4 min · estimate');
-  await expect(line.locator('.foot-cost-time')).toHaveAttribute(
+  await expect(card).toContainText('about 4 min · estimate');
+  await expect(card.locator('.suggestion-cost [title]').first()).toHaveAttribute(
     'title',
     /1 of 2 models measured today\..*not downloaded/,
   );
@@ -368,15 +400,13 @@ test('a missing model remains an estimate and is named without a download', asyn
 });
 
 test('an immediate missing-only probe leaves no measurement button', async ({ page }) => {
-  await open(page, {
-    ...scenario(),
-    startEstimate: null,
+  const card = await suggestCard(page, {
+    suggestions: { estimate: null },
     speedProbe: { models: [], missing: [model], measured },
   });
-  const line = page.locator('.foot-cost');
-  await line.getByRole('button', { name: 'Measure it' }).click();
-  await expect(line.getByRole('button', { name: 'Measure it' })).toHaveCount(0);
-  await expect(line.locator('.foot-cost-time')).toHaveAttribute(
+  await card.getByRole('button', { name: 'Measure it' }).click();
+  await expect(card.getByRole('button', { name: 'Measure it' })).toHaveCount(0);
+  await expect(card.locator('.suggestion-cost [title]').first()).toHaveAttribute(
     'title',
     /0 of 1 models measured today\..*not downloaded/,
   );
@@ -414,6 +444,11 @@ for (const appearance of ['light', 'dark'] as const) {
       const scene = scenario();
       scene.settings = { ...ready.settings, appearance };
       if (state === 'measured') scene.startEstimate = measured;
+      if (state === 'measuring')
+        scene.startEstimate = {
+          ...rough,
+          improve: { ...rough.improve!, blocked: 'benchmark_running' },
+        };
       if (state === 'old') scene.startEstimate = old;
       if (state === 'busy') {
         scene.running = true;
@@ -422,20 +457,23 @@ for (const appearance of ['light', 'dark'] as const) {
       await open(page, scene);
       const line = page.locator('.foot-cost');
       await expect(line).toBeVisible();
-      if (state === 'rough' || state === 'measuring' || state === 'busy')
-        await expect(line).toContainText('about 2 to 8 min · rough estimate');
-      if (state === 'measured') await expect(line).toContainText('about 4 min · measured');
-      if (state === 'measuring') {
-        await line.getByRole('button', { name: 'Improve estimate' }).click();
-        await expect(line.getByRole('button', { name: 'Stop' })).toBeVisible();
+      if (state === 'rough' || state === 'busy') {
+        await expect(line.locator('.foot-cost-value')).toHaveText('2 to 8 min');
+        await expect(line.getByRole('button', { name: 'estimate' })).toBeVisible();
       }
-      if (state === 'busy')
-        await expect(line.getByRole('button', { name: 'Improve estimate' })).toHaveAttribute(
-          'aria-disabled',
-          'true',
-        );
+      if (state === 'measuring') {
+        await expect(line.locator('.foot-cost-value')).toHaveText('2 to 8 min');
+        await expect(line.locator('.foot-cost-word')).toHaveText('measuring…');
+        await expect(line.getByRole('button')).toHaveCount(0);
+      }
+      if (state === 'measured') {
+        await expect(line.locator('.foot-cost-value')).toHaveText('4 min');
+        await expect(line.locator('.foot-cost-word')).toHaveText('measured');
+        await expect(line.getByRole('button')).toHaveCount(0);
+      }
       if (state === 'old') {
-        await expect(line).toContainText('about 4 min · old measurement');
+        await expect(line.locator('.foot-cost-value')).toHaveText('4 min');
+        await expect(line.getByRole('button', { name: 'estimate' })).toBeVisible();
         // The date stays in the title and its description, not in the value shown.
         await expect(line.locator('.foot-cost-time > [aria-hidden="true"]')).not.toContainText(
           '3 Aug',
@@ -464,23 +502,23 @@ for (const appearance of ['light', 'dark'] as const) {
     await open(page, scene);
     await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
-    await expect(library.getByText('rough estimate').first()).toBeVisible();
     await expect(library.getByText('measured', { exact: true }).first()).toBeVisible();
     await expect(library.getByText('estimate', { exact: true }).first()).toBeVisible();
     await expect(library).toHaveScreenshot(`library-times-labels-${appearance}.png`);
   });
-  test(`estimate wraps at narrow width ${appearance} @visual`, async ({ page }, testInfo) => {
+  test(`estimate wraps at narrow width ${appearance} @visual`, async ({ page }) => {
     const scene = scenario();
     scene.settings = { ...ready.settings, appearance };
     scene.startEstimate = { ...rough, seconds: 6000, low: 3000, high: 13800 };
     await open(page, scene);
     const line = page.locator('.foot-cost');
-    await expect(line).toContainText('about 50 min to 3 h 50 min · rough estimate');
-    const time = await line.locator('.foot-cost-time').boundingBox();
-    const link = await line.getByRole('button', { name: 'Improve estimate' }).boundingBox();
-    expect(time && link).toBeTruthy();
-    if (testInfo.project.name.endsWith('1024'))
-      expect(link!.y).toBeGreaterThanOrEqual(time!.y + time!.height - 1);
+    await expect(line.locator('.foot-cost-value')).toHaveText('50 min to 3 h 50 min');
+    const box = await line.boundingBox();
+    const val = await line.locator('.foot-cost-value').boundingBox();
+    const link = await line.getByRole('button', { name: 'estimate' }).boundingBox();
+    expect(box && val && link).toBeTruthy();
+    expect(link!.x >= box!.x && link!.x + link!.width <= box!.x + box!.width + 1).toBeTruthy();
+    expect(link!.x >= val!.x + val!.width - 1 || link!.y >= val!.y + val!.height - 1).toBeTruthy();
     await expect(line).toHaveScreenshot(`estimate-foot-wrap-${appearance}.png`);
   });
 }

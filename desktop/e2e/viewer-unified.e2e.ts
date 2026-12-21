@@ -109,9 +109,17 @@ test('B-3 view-switch segments use roving tabindex and E-5 moves readout+Fit+1:1
   await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
   await showPane(page, 'preview');
 
-  // B-3: view-switch uses .seg-inline and roving tabindex.
-  const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+  // B-3: floating view-switch pill sits inside .canvas-well (not the header) and uses .seg-inline + roving tabindex.
+  await expect(
+    page
+      .locator('.preview-pane .preview-header')
+      .getByRole('radiogroup', { name: 'Comparison view' }),
+  ).toHaveCount(0);
+  const views = page
+    .locator('.preview-pane .canvas-well')
+    .getByRole('radiogroup', { name: 'Comparison view' });
   await expect(views).toHaveClass(/seg-inline/);
+  await expect(views).toHaveClass(/comparison-view-pill/);
   const splitRadio = views.getByRole('radio', { name: 'Split' });
   const origRadio = views.getByRole('radio', { name: 'Original' });
   const resultRadio = views.getByRole('radio', { name: 'Result' });

@@ -1175,7 +1175,7 @@ fn show_edition_not_ready(status: &mut UpdateStatus) {
 }
 
 enum FeedCheckOutcome {
-    Checked(Option<tauri_plugin_updater::Update>),
+    Checked(Option<Box<tauri_plugin_updater::Update>>),
     EditionNotReady,
 }
 
@@ -1210,7 +1210,7 @@ async fn check_feed_endpoints<R: tauri::Runtime>(
             .check()
             .await;
         match checked {
-            Ok(update) => return Ok(FeedCheckOutcome::Checked(update)),
+            Ok(update) => return Ok(FeedCheckOutcome::Checked(update.map(Box::new))),
             Err(
                 tauri_plugin_updater::Error::TargetNotFound(_)
                 | tauri_plugin_updater::Error::TargetsNotFound(_),
@@ -1305,6 +1305,7 @@ pub async fn check_update(
                 );
             }
             FeedCheckOutcome::Checked(Some(update)) => {
+                let update = *update;
                 let contract: ReleaseContract = serde_json::from_value(
                     update.raw_json["platforms"][config.target()]["localsr"].clone(),
                 )?;

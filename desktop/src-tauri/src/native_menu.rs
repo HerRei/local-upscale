@@ -64,6 +64,34 @@ fn update_items() -> &'static [&'static str] {
 const PREVIOUS_RESULT_ACCELERATOR: &str = "CmdOrCtrl+Alt+Left";
 const NEXT_RESULT_ACCELERATOR: &str = "CmdOrCtrl+Alt+Right";
 
+/// View menu items that only apply to Preview and are disabled while Compare is open.
+pub const COMPARE_PREVIEW_ONLY_ITEMS: &[&str] = &[
+    "view.compare-original",
+    "view.compare-split",
+    "view.compare-enhanced",
+    "view.previous-result",
+    "view.next-result",
+];
+
+/// Enable or disable the Preview-only View menu items when entering or leaving Compare mode.
+pub fn set_compare_mode<R: Runtime>(app: &AppHandle<R>, active: bool) {
+    if let Some(state) = app.try_state::<std::sync::Arc<crate::state::AppState>>() {
+        state.compare_mode_active.store(active, Ordering::Relaxed);
+    }
+    let Some(menu) = app.menu() else { return };
+    let Ok(items) = menu.items() else { return };
+    for id in COMPARE_PREVIEW_ONLY_ITEMS {
+        for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+            if let Some(item) = submenu
+                .get(*id)
+                .and_then(|item| item.as_menuitem().cloned())
+            {
+                let _ = item.set_enabled(!active);
+            }
+        }
+    }
+}
+
 /// The View menu names the two single-side views after what they show: the
 /// Original and the result, or the reference and Showing when both are results.
 fn comparison_labels_with(reference_is_result: bool, strings: &NativeStrings) -> (String, String) {
@@ -158,7 +186,15 @@ pub fn set_start_label<R: Runtime>(app: &AppHandle<R>, job_running: bool) {
 }
 
 pub fn install<R: Runtime>(app: &App<R>, recipes: &[Recipe], pins: &[String]) -> tauri::Result<()> {
-    install_for_manager(app, recipes, pins, &NativeStrings::default(), false, false)
+    install_for_manager(
+        app,
+        recipes,
+        pins,
+        &NativeStrings::default(),
+        false,
+        false,
+        false,
+    )
 }
 
 pub fn rebuild<R: Runtime>(
@@ -166,19 +202,21 @@ pub fn rebuild<R: Runtime>(
     recipes: &[Recipe],
     pins: &[String],
 ) -> tauri::Result<()> {
-    let (strings, job_running, reference_is_result) =
+    let (strings, job_running, reference_is_result, compare_mode) =
         if let Some(state) = app.try_state::<std::sync::Arc<crate::state::AppState>>() {
             let job_running = crate::state::lock(&state.runtime)
                 .map(|runtime| !runtime.active_job_id.is_empty())
                 .unwrap_or(false);
             let reference_is_result = state.compare_reference_is_result.load(Ordering::Relaxed);
+            let compare_mode = state.compare_mode_active.load(Ordering::Relaxed);
             (
                 state.native_strings_snapshot(),
                 job_running,
                 reference_is_result,
+                compare_mode,
             )
         } else {
-            (NativeStrings::default(), false, false)
+            (NativeStrings::default(), false, false, false)
         };
     rebuild_with(
         app,
@@ -187,6 +225,7 @@ pub fn rebuild<R: Runtime>(
         &strings,
         job_running,
         reference_is_result,
+        compare_mode,
     )
 }
 
@@ -197,6 +236,7 @@ pub fn rebuild_with<R: Runtime>(
     strings: &NativeStrings,
     job_running: bool,
     reference_is_result: bool,
+    compare_mode: bool,
 ) -> tauri::Result<()> {
     install_for_manager(
         app,
@@ -205,6 +245,7 @@ pub fn rebuild_with<R: Runtime>(
         strings,
         job_running,
         reference_is_result,
+        compare_mode,
     )
 }
 
@@ -215,6 +256,7 @@ fn install_for_manager<R: Runtime, M: Manager<R>>(
     strings: &NativeStrings,
     job_running: bool,
     reference_is_result: bool,
+    compare_mode: bool,
 ) -> tauri::Result<()> {
     let menu = build_menu(
         manager,
@@ -223,6 +265,7 @@ fn install_for_manager<R: Runtime, M: Manager<R>>(
         strings,
         job_running,
         reference_is_result,
+        compare_mode,
     )?;
     manager.app_handle().set_menu(menu)?;
     Ok(())
@@ -463,6 +506,12 @@ fn menu_layout_with(
         ),
         LayoutEntry::Separator,
         entry(
+            "view.compare",
+            strings.get("native.menu.compare", "Compare"),
+            None,
+        ),
+        LayoutEntry::Separator,
+        entry(
             "view.models",
             strings.get("native.menu.models", "Models…"),
             Some("CmdOrCtrl+Shift+M"),
@@ -649,6 +698,7 @@ fn build_menu<R: Runtime, M: Manager<R>>(
     strings: &NativeStrings,
     job_running: bool,
     reference_is_result: bool,
+    compare_mode: bool,
 ) -> tauri::Result<Menu<R>> {
     let mut menu_builder = MenuBuilder::new(manager);
     for submenu in menu_layout_with(
@@ -667,7 +717,9 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                     label,
                     accelerator,
                 } => {
-                    let mut item_builder = MenuItemBuilder::with_id(id, label);
+                    let enabled =
+                        !(compare_mode && COMPARE_PREVIEW_ONLY_ITEMS.contains(&id.as_str()));
+                    let mut item_builder = MenuItemBuilder::with_id(id, label).enabled(enabled);
                     if let Some(accel) = accelerator {
                         item_builder = item_builder.accelerator(accel);
                     }
@@ -755,6 +807,7 @@ pub fn reconcile(app: &AppHandle) {
             .map(|runtime| !runtime.active_job_id.is_empty())
             .unwrap_or(false);
         let reference_is_result = state.compare_reference_is_result.load(Ordering::Relaxed);
+        let compare_mode = state.compare_mode_active.load(Ordering::Relaxed);
         let strings = state.native_strings_snapshot();
         if let Err(error) = rebuild_with(
             &handle,
@@ -763,6 +816,7 @@ pub fn reconcile(app: &AppHandle) {
             &strings,
             job_running,
             reference_is_result,
+            compare_mode,
         ) {
             eprintln!("LocalSR: could not refresh the menu: {error}");
         }
@@ -1366,5 +1420,23 @@ mod tests {
         let localized = menu_layout_with(&[], &[], &strings, false, false, "macos");
         assert_eq!(localized[2].title, "Bearbeiten");
         assert_eq!(localized[2].items, mac_layout[2].items);
+    }
+
+    #[test]
+    fn view_menu_includes_compare_and_tracks_preview_only_items() {
+        let layout = menu_layout(&[], &[]);
+        let view_menu = layout.iter().find(|s| s.title == "View").unwrap();
+        let ids: Vec<&str> = view_menu
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                LayoutEntry::Item { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(ids.contains(&"view.compare"));
+        for preview_only in COMPARE_PREVIEW_ONLY_ITEMS {
+            assert!(ids.contains(preview_only), "missing {preview_only}");
+        }
     }
 }

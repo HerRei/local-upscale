@@ -10,7 +10,13 @@
   import { resultActionLabels, trashName } from './lib/outputFormats';
   import { plainError } from './lib/plainError';
   import { fileManagerName, systemPlatform } from './lib/platform';
-  import { sectionActionFor, type StatusBarActions, type StatusBarView } from './lib/statusBar';
+  import {
+    footPreviewButtonFor,
+    sectionActionFor,
+    squareMenuItemFor,
+    type StatusBarActions,
+    type StatusBarView,
+  } from './lib/statusBar';
   import { isCouldNotFinishTitle, isReadyTitle, translateRuntimeTitle } from './lib/statusText';
   import { timeText } from './lib/timeText';
   import { trashErrorMessage, type TrashErrorState } from './lib/trashOutputs';
@@ -59,6 +65,8 @@
   $: hasPreview = Boolean(view.squareOffered || view.sectionOffer || view.anyPreviewOn);
   $: sectionAction = sectionActionFor(view.sectionState, $t);
   $: sectionRunning = view.sectionOn && view.sectionState.kind === 'running';
+  $: footPreview = footPreviewButtonFor(view, $t);
+  $: squareMenuItem = squareMenuItemFor(view, $t);
 
   let pressedButton: string | null = null;
   function pressStart(id: string): void {
@@ -509,10 +517,10 @@
         if (view.bothPreviewsOffered && !view.anyPreviewOn) {
           items.push({
             id: 'preview-square',
-            label: $t('statusBar.previewSquare'),
+            label: squareMenuItem.label,
             shortcut: 'P',
-            disabled: view.squareDisabled,
-            title: view.squareDisabledReason || undefined,
+            disabled: squareMenuItem.disabled,
+            title: squareMenuItem.title,
             onSelect: () => void actions.openSquarePreview(),
           });
           items.push({
@@ -526,10 +534,10 @@
         } else {
           items.push({
             id: 'preview-toggle',
-            label: view.anyPreviewOn ? $t('statusBar.previewOn') : $t('statusBar.preview'),
+            label: footPreview.label,
             shortcut: 'P',
-            disabled: view.footPreviewDisabled,
-            title: view.footPreviewTitle || undefined,
+            disabled: footPreview.disabled,
+            title: footPreview.title || undefined,
             onSelect: () => void actions.clickFootPreview(),
           });
         }
@@ -674,39 +682,25 @@
           bind:this={button}
           type="button"
           class="button foot-preview-btn"
-          class:active={view.sectionOn
-            ? sectionAction.action === 'start' || sectionAction.action === 'stop'
-            : view.anyPreviewOn}
-          aria-pressed={view.sectionOn || (view.bothPreviewsOffered && !view.anyPreviewOn)
-            ? undefined
-            : view.anyPreviewOn}
-          aria-haspopup={view.bothPreviewsOffered && !view.anyPreviewOn ? 'menu' : undefined}
-          aria-expanded={view.bothPreviewsOffered && !view.anyPreviewOn
-            ? previewMenuOpen
-            : undefined}
-          disabled={view.sectionOn
-            ? sectionAction.action === null || (sectionAction.action === 'start' && view.preparing)
-            : view.footPreviewDisabled}
-          title={view.footPreviewTitle}
+          class:active={footPreview.active}
+          aria-pressed={footPreview.ariaPressed}
+          aria-haspopup={footPreview.isMenu ? 'menu' : undefined}
+          aria-expanded={footPreview.isMenu ? previewMenuOpen : undefined}
+          disabled={footPreview.disabled}
+          title={footPreview.title}
           on:click={() => {
-            if (!view.sectionOn || sectionAction.action === 'close')
-              void actions.clickFootPreview();
-            else if (sectionAction.action === 'start') void actions.startSection();
-            else if (sectionAction.action === 'stop') void actions.stopSection();
+            if (footPreview.action === 'startSection') void actions.startSection();
+            else if (footPreview.action === 'stopSection') void actions.stopSection();
+            else void actions.clickFootPreview();
           }}
         >
-          <span>
-            {view.sectionOn
-              ? sectionAction.label
-              : view.anyPreviewOn
-                ? $t('statusBar.previewOn')
-                : $t('statusBar.preview')}
-          </span>
-          {#if view.bothPreviewsOffered && !view.anyPreviewOn}
-            <Icon name="chevron-up" size={12} class="pop-chevron" />
-          {/if}
+          <span>{footPreview.label}</span>{#if footPreview.isMenu}<Icon
+              name="chevron-up"
+              size={12}
+              class="pop-chevron"
+            />{/if}
         </button>
-        {#if previewMenuOpen && view.bothPreviewsOffered && !view.anyPreviewOn}
+        {#if previewMenuOpen && footPreview.isMenu}
           <div
             class="pop above preview-menu"
             role="menu"
@@ -715,14 +709,14 @@
             <button
               type="button"
               role="menuitem"
-              disabled={view.squareDisabled}
-              title={view.squareDisabledReason || undefined}
+              disabled={squareMenuItem.disabled}
+              title={squareMenuItem.title}
               on:click={() => {
                 previewMenuOpen = false;
                 void actions.openSquarePreview();
               }}
             >
-              <span>{$t('statusBar.previewSquare')}</span>
+              <span>{squareMenuItem.label}</span>
               <kbd>P</kbd>
             </button>
             <button

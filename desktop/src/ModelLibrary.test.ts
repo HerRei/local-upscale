@@ -1890,7 +1890,7 @@ describe('Library rows', () => {
     const seed = within(screen.getByLabelText('Models')).getByRole('button', {
       name: /^SeedVR2-3B/,
     });
-    expect(seed.querySelector('.time')?.textContent).toContain('per frame · rough estimate');
+    expect(seed.querySelector('.time')?.textContent).toContain('per frame · estimate');
   });
 
   it('shows a measured edit and the Lightning add-on one edit each', async () => {
@@ -2715,7 +2715,7 @@ describe('W-03 Library wording', () => {
     await user.click(within(detail).getByRole('button', { name: 'About Commercial use' }));
     expect(
       within(detail).getByText(
-        'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.',
+        'PolyForm Shield lets you use the model and its results, also for paid work, but not to build a competing upscaler or restorer.',
       ),
     ).toBeTruthy();
 
@@ -3155,5 +3155,48 @@ describe('Model library rows, sizes and pictures (GUI check 18 Dec, item 7)', ()
     expect(cancelButtons).toHaveLength(1);
     await user.click(cancelButtons[0]);
     expect(cancelDownload).toHaveBeenCalledWith(other.model_id);
+  });
+
+  it('enables Download {{size}}, then try for uninstalled models, honours resumable bytes, terms, and offline state', async () => {
+    const user = userEvent.setup();
+    const tryOnPhoto = vi.fn();
+    renderLibrary(
+      (snapshot) => {
+        const target = snapshot.catalog.models.find((m) => m.model_id === 'hat_s_x4')!;
+        target.installed = false;
+        target.size_bytes = 120_000_000;
+        target.automated_download_allowed = true;
+        target.terms_acceptance_required = false;
+      },
+      { slot: 'primary', task: 'upscale', content: 'photo', quality: 'quick' },
+      { tryOnPhoto, keptDownloadBytes: { hat_s_x4: 20_000_000 } },
+    );
+
+    await user.click(screen.getByRole('button', { name: /^HAT-S ×4/ }));
+    const detail = screen.getByLabelText('Model details');
+    const tryBtn = within(detail).getByRole('button', {
+      name: 'Download 100 MB, then try',
+    }) as HTMLButtonElement;
+    expect(tryBtn.disabled).toBe(false);
+    await user.click(tryBtn);
+    expect(tryOnPhoto).toHaveBeenCalledTimes(1);
+
+    // Offline disables download-dependent try action with explanation.
+    cleanup();
+    renderLibrary(
+      (snapshot) => {
+        const target = snapshot.catalog.models.find((m) => m.model_id === 'hat_s_x4')!;
+        target.installed = false;
+        target.size_bytes = 120_000_000;
+      },
+      { slot: 'primary', task: 'upscale', content: 'photo', quality: 'quick' },
+      { tryOnPhoto: vi.fn(), offline: true },
+    );
+    await user.click(screen.getByRole('button', { name: /^HAT-S ×4/ }));
+    const offlineBtn = within(screen.getByLabelText('Model details')).getByRole('button', {
+      name: 'Download 120 MB, then try',
+    }) as HTMLButtonElement;
+    expect(offlineBtn.disabled).toBe(true);
+    expect(offlineBtn.title).toBe('Connect to the internet to download the required models.');
   });
 });

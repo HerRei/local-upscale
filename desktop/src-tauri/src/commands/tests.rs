@@ -862,6 +862,42 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
 }
 
 #[test]
+fn confirm_trash_output_defaults_true_and_round_trips() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    fs::create_dir_all(&paths.next_root).unwrap();
+    fs::create_dir_all(&paths.model_root).unwrap();
+    let state = AppState::from_paths(paths).unwrap();
+
+    // Default is true on a fresh settings file.
+    assert!(UiSettings::default().confirm_trash_output);
+    assert!(crate::settings::load(&state.paths).0.confirm_trash_output);
+
+    // Persists through apply_preference and rejects non-bool values.
+    apply_preference(&state, "confirm_trash_output", &serde_json::json!(false)).unwrap();
+    assert!(!crate::settings::load(&state.paths).0.confirm_trash_output);
+    assert!(apply_preference(&state, "confirm_trash_output", &serde_json::json!("no")).is_err());
+
+    // A full settings save preserves the host-owned preference.
+    let current = UiSettings {
+        confirm_trash_output: false,
+        ..UiSettings::default()
+    };
+    let mut incoming = UiSettings::default();
+    keep_update_switches(&current, &mut incoming);
+    assert!(!incoming.confirm_trash_output);
+
+    // Older settings files without confirm_trash_output deserialize as true.
+    let mut saved = serde_json::to_value(UiSettings::default()).unwrap();
+    saved
+        .as_object_mut()
+        .unwrap()
+        .remove("confirm_trash_output");
+    let loaded = serde_json::from_value::<UiSettings>(saved).unwrap();
+    assert!(loaded.confirm_trash_output);
+}
+
+#[test]
 fn crash_reports_switch_saves_while_a_job_runs_and_full_save_keeps_it() {
     let directory = tempfile::tempdir().unwrap();
     let paths = crate::paths::AppPaths::under(directory.path());
@@ -4539,7 +4575,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
         ),
         (
             "request_compare",
-            request_compare_checked(&state, &ungranted_original),
+            request_compare_checked(&state, &ungranted_original).map(drop),
         ),
         (
             "request_compare_regions",
@@ -5132,8 +5168,10 @@ fn compare_refuses_an_original_that_is_ungranted_or_became_a_link() {
     assert!(lock(&state.runtime).unwrap().compare.slots.is_empty());
 
     // Granted, then swapped for a link to a file nobody granted.
-    request_compare_checked(&state, &[original("m")]).unwrap();
+    let returned_generation = request_compare_checked(&state, &[original("m")]).unwrap();
     let generation = lock(&state.runtime).unwrap().compare.generation;
+    assert_eq!(returned_generation, generation);
+    assert!(returned_generation > 0);
     fs::remove_file(&photo).unwrap();
     std::os::unix::fs::symlink(&private, &photo).unwrap();
     assert!(request_compare_regions_checked(&state, generation, &[None]).is_err());

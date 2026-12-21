@@ -199,11 +199,13 @@ test('a section runs with the frame range of the bar and the result plays in Spl
   expect(input.media_ids).toEqual(['video-1']);
   await expect(bar).toContainText(/Frame \d+ of 96/);
   await expect(previewButton(page)).toHaveText('Stop');
-  // Done: the clip against the original, on Split, with the three views.
-  const showing = bar.getByRole('group', { name: 'Showing' });
+  // Done: the clip against the original, on Split, with the floating three-view pill.
+  await expect(bar.getByRole('group', { name: 'Showing' })).toHaveCount(0);
+  const showing = page.getByRole('radiogroup', { name: 'Comparison view' });
   await expect(showing).toBeVisible();
-  await expect(showing.getByRole('button', { name: 'Split' })).toHaveAttribute(
-    'aria-pressed',
+  await expect(showing.getByRole('radio', { name: 'Split' })).toBeEnabled();
+  await expect(showing.getByRole('radio', { name: 'Split' })).toHaveAttribute(
+    'aria-checked',
     'true',
   );
   await expect(page.locator('.video-comparison video')).toHaveCount(2);
@@ -211,7 +213,7 @@ test('a section runs with the frame range of the bar and the result plays in Spl
     'style',
     /inset\(0(px)? 0(px)? 0(px)? 50%\)/,
   );
-  await showing.getByRole('button', { name: 'Result' }).click();
+  await showing.getByRole('radio', { name: 'Result' }).click();
   await expect(page.locator('.enhanced-clip')).toHaveAttribute(
     'style',
     /inset\(0(px)? 0(px)? 0(px)? 0(%|px)\)/,
@@ -226,11 +228,12 @@ test('a plan change after the run reads Out of date and keeps the result until P
 }) => {
   const bar = await openSection(page, sectionClip);
   await previewButton(page).click();
-  await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+  const showing = page.getByRole('radiogroup', { name: 'Comparison view' });
+  await expect(showing.getByRole('radio', { name: 'Split' })).toBeEnabled();
   await expect(bar.getByText('Out of date', { exact: true })).toHaveCount(0);
   await expect(previewButton(page)).toHaveText('Close preview');
   await showPane(page, 'enhance');
-  await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'De-flicker', exact: true }).check();
   await showPane(page, 'preview');
   await expect(bar.getByText('Out of date', { exact: true })).toBeVisible();
   await expect(previewButton(page)).toHaveText(/^Preview again/);
@@ -238,7 +241,7 @@ test('a plan change after the run reads Out of date and keeps the result until P
   await expect(page.locator('.video-comparison video')).toHaveCount(2);
   await previewButton(page).click();
   expect(await hostCalls(page, 'start_jobs')).toHaveLength(2);
-  await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+  await expect(showing.getByRole('radio', { name: 'Split' })).toBeEnabled();
   await expect(bar.getByText('Out of date', { exact: true })).toHaveCount(0);
 });
 
@@ -288,6 +291,7 @@ test('browsing a photo leaves a section running on its video', async ({ page }) 
   ).toHaveCount(0);
   await page.getByRole('button', { name: /^Alpine lake\.mp4/ }).click();
   await showPane(page, 'preview');
+  await expect(bar).toBeVisible();
   await expect(previewButton(page)).toHaveText('Stop');
   expect(await hostCalls(page, 'start_jobs')).toHaveLength(1);
   await previewButton(page).click();
@@ -327,7 +331,9 @@ test('closing returns the player to the time and rate it had, and the range stay
   await page.locator('.status-bar .foot-preview-btn').click();
   await expect(bar).toBeVisible();
   await previewButton(page).click();
-  await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+  await expect(
+    page.getByRole('radiogroup', { name: 'Comparison view' }).getByRole('radio', { name: 'Split' }),
+  ).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(bar).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Playback speed' })).toHaveText('1.5×');

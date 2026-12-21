@@ -10,6 +10,7 @@
   import { claimPatchKeysHint } from './lib/holdMHint';
   import { cropStyle } from './lib/compareRegions';
   import { activeLocale, formatNumber, t, translateTemplate } from './lib/i18n';
+  import { radioGroupKeydown } from './lib/keyboard';
   import { plainError } from './lib/plainError';
   import {
     matchedSteps,
@@ -86,8 +87,11 @@
       target.closest('.patch-layer, .preview-pane') !== null
     );
   };
-  /** Size shown on the download button, such as `30 MB`; empty when not known. */
-  export let downloadSize = '';
+  /** Aggregate download progress for this square's missing models; null when not downloading. */
+  export let downloadProgress: {
+    phase: 'downloading' | 'verifying' | 'preparing';
+    percent: number;
+  } | null = null;
   /** Expected patch duration in seconds from device speed estimates, for 8s+ ETA display. */
   export let expectedSeconds = 0;
   /** The panel's line for a plan with nothing in it. */
@@ -103,7 +107,6 @@
   export let onMove: (region: PatchRegion) => void = () => {};
   /** `Update preview`: ask again and run even when the host would wait. */
   export let onUpdate: () => void = () => {};
-  export let onDownload: () => void = () => {};
   export let onRetry: () => void = () => {};
   export let onClose: () => void = () => {};
 
@@ -218,6 +221,7 @@
     return -1;
   })();
   $: endResultReady =
+    !downloadProgress &&
     !slotPending &&
     current?.state === 'ready' &&
     pictureHere &&
@@ -250,6 +254,7 @@
   $: peekResultIndex = compare ? shownStep(steps, null) : endResultReady ? finalDoneIndex : -1;
   $: showOriginal =
     moving !== null ||
+    Boolean(downloadProgress) ||
     !pictureHere ||
     (holdingOriginal ? !pickedOriginal || peekResultIndex < 0 : shownIndex < 0);
   $: picture = showOriginal
@@ -388,6 +393,7 @@
   $: completedUnits = Math.min(totalSteps, doneSteps + stepFraction);
   $: patchComputing = Boolean(
     !loadingPhoto &&
+    !downloadProgress &&
     !failed &&
     slotPlan.length > 0 &&
     (missingIndex < 0 || current?.state === 'running') &&
@@ -582,6 +588,12 @@
     picked = pickedOriginal ? null : 'original';
   }
 
+  function selectPreviewOriginal(showOriginal: boolean): void {
+    if (loadingPhoto || failed || slotPlan.length === 0 || (!compare && !endResultReady)) return;
+    dismissHint();
+    picked = showOriginal ? 'original' : null;
+  }
+
   function handlePointerDown(event: PointerEvent): void {
     if (event.button !== 0 || !canDragHandle) return;
     if (stage.width <= 0 || stage.height <= 0 || zoom <= 0) return;
@@ -654,14 +666,22 @@
   /** What the status pill under the square says. */
   type SquareState =
     | { kind: 'idle' }
+    | { kind: 'downloading'; phase: 'downloading' | 'verifying' | 'preparing'; percent: number }
     | { kind: 'running'; text: string }
     | { kind: 'waiting'; seconds: number }
-    | { kind: 'missing'; size: string }
+    | { kind: 'missing'; name: string }
     | { kind: 'needsFile'; name: string; openEnhance: boolean }
     | { kind: 'failed'; error: string }
     | { kind: 'empty'; reason: string };
   $: barState = ((): SquareState => {
     if (loadingPhoto) return { kind: 'idle' };
+    if (downloadProgress) {
+      return {
+        kind: 'downloading',
+        phase: downloadProgress.phase,
+        percent: Math.max(0, Math.min(100, Math.round(downloadProgress.percent))),
+      };
+    }
     if (failed) {
       return {
         kind: 'failed',
@@ -673,7 +693,11 @@
     if (missingIndex >= 0 && current?.state !== 'running') {
       return missingEntry?.needsPanel
         ? { kind: 'needsFile', name: missingEntry.name, openEnhance }
-        : { kind: 'missing', size: downloadSize };
+        : {
+            kind: 'missing',
+            name:
+              missingEntry?.modelName || missingEntry?.name || $t('viewer.patch.sideModelFallback'),
+          };
     }
     if (current?.state === 'stale') return { kind: 'waiting', seconds: staleSeconds };
     if (runningText) return { kind: 'running', text: runningText };
@@ -851,31 +875,46 @@
           </span>
         </button>
         <span class="patch-handle-sep" aria-hidden="true"></span>
-        <button
-          type="button"
-          role="switch"
-          class="patch-toggle-btn"
-          class:on={switchOn}
-          aria-checked={switchOn}
-          disabled={!endResultReady}
-          aria-label={$t('viewer.patch.toggleAria')}
-          aria-keyshortcuts={painting ? undefined : 'Space'}
-          title={!endResultReady
-            ? patchComputing
-              ? $t('viewer.patch.generatingTitle')
-              : $t('viewer.patch.notReadyTitle')
-            : pickedOriginal
-              ? $t('viewer.patch.showResultPeekTitle')
+        <div class="patch-view-switch" role="radiogroup" aria-label={$t('viewer.patch.toggleAria')}>
+          <button
+            type="button"
+            role="radio"
+            class="patch-view-btn"
+            class:active={endResultReady ? originalNow : true}
+            aria-checked={endResultReady ? originalNow : true}
+            tabindex={originalNow || !endResultReady ? 0 : -1}
+            disabled={!endResultReady}
+            aria-keyshortcuts={painting ? undefined : 'Space'}
+            title={!endResultReady
+              ? patchComputing
+                ? $t('viewer.patch.generatingTitle')
+                : $t('viewer.patch.notReadyTitle')
               : $t('viewer.patch.showOriginalPeekTitle')}
-          on:click={togglePreviewResult}
-        >
-          <span class="patch-switch-track" aria-hidden="true">
-            <span class="patch-switch-thumb"></span>
-          </span>
-          <span class="patch-switch-label">
-            {switchOn ? $t('common.on') : $t('common.off')}
-          </span>
-        </button>
+            on:keydown={radioGroupKeydown}
+            on:click={() => selectPreviewOriginal(true)}
+          >
+            {$t('modelExample.original')}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="patch-view-btn"
+            class:active={switchOn}
+            aria-checked={switchOn}
+            tabindex={switchOn ? 0 : -1}
+            disabled={!endResultReady}
+            aria-keyshortcuts={painting ? undefined : 'Space'}
+            title={!endResultReady
+              ? patchComputing
+                ? $t('viewer.patch.generatingTitle')
+                : $t('viewer.patch.notReadyTitle')
+              : $t('viewer.patch.showResultPeekTitle')}
+            on:keydown={radioGroupKeydown}
+            on:click={() => selectPreviewOriginal(false)}
+          >
+            {$t('modelExample.resultFallback')}
+          </button>
+        </div>
         {#if compare && compare.kind !== 'plan'}
           <!-- A suggestion's Preview shows the suggestion; On/Off compares it with the original.
                Two models cannot be said with On/Off, so a model comparison keeps A/B and Use B. -->
@@ -987,6 +1026,26 @@
             </div>
           {/if}
         </div>
+      {:else if barState.kind === 'downloading'}
+        <div
+          class="patch-status-pill"
+          role="status"
+          aria-live="off"
+          style={`left:${statusPos.x}px;top:${statusPos.y}px`}
+          on:pointerdown|stopPropagation
+        >
+          <span class="patch-status-text">
+            {barState.phase === 'verifying'
+              ? $t('download.phase.verifying')
+              : barState.phase === 'preparing'
+                ? $t('modelLibrary.download.preparingMacPercent', {
+                    percent: fmtInt(barState.percent),
+                  })
+                : $t('viewer.patch.downloadingPercent', {
+                    percent: fmtInt(barState.percent),
+                  })}
+          </span>
+        </div>
       {:else if barState.kind === 'waiting'}
         <div
           class="patch-status-pill"
@@ -1011,16 +1070,13 @@
       {:else if barState.kind === 'missing'}
         <div
           class="patch-status-pill"
-          role="group"
-          aria-label={$t('viewer.patch.modelDownloadAria')}
+          role="status"
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          <button type="button" class="patch-status-btn" on:click={onDownload}>
-            {downloadSize
-              ? $t('viewer.patch.downloadSize', { size: downloadSize })
-              : $t('viewer.patch.downloadModel')}
-          </button>
+          <span class="patch-status-text">
+            {$t('viewer.patch.sideNotDownloaded', { name: barState.name })}
+          </span>
         </div>
       {:else if barState.kind === 'needsFile'}
         <div

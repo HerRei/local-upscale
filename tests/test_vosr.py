@@ -5,7 +5,11 @@ from pathlib import Path
 import pytest
 
 from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID, ModelDetail
+from localsr.core.vosr_sr import runtime_issue as vosr_runtime_issue
 from localsr.worker.server import _engine_features
+
+_VOSR_ISSUE = vosr_runtime_issue()
+_NEEDS_VOSR_RUNTIME = pytest.mark.skipif(_VOSR_ISSUE is not None, reason=_VOSR_ISSUE or "")
 
 MODEL_ID = "vosr_2"
 GIB = 1024**3
@@ -39,7 +43,7 @@ def test_catalog_pins_all_three_licensed_components():
 
 
 def test_worker_advertises_vosr():
-    assert "image_vosr" in _engine_features()
+    assert ("image_vosr" in _engine_features()) is (vosr_runtime_issue() is None)
 
 
 @pytest.mark.parametrize(
@@ -280,6 +284,7 @@ def photo():
         torch.set_num_threads(previous)
 
 
+@_NEEDS_VOSR_RUNTIME
 def test_tiny_pipeline_is_deterministic_with_vae_mode_pinned(photo):
     from hashlib import sha256
 
@@ -296,6 +301,7 @@ def test_tiny_pipeline_is_deterministic_with_vae_mode_pinned(photo):
     assert digests[0] == digests[1]
 
 
+@_NEEDS_VOSR_RUNTIME
 @pytest.mark.parametrize("settings", [{"offload": True}, {"stream_blocks": True}])
 def test_stage_and_block_offload_preserve_tiny_output(photo, settings):
     import torch
@@ -308,6 +314,7 @@ def test_stage_and_block_offload_preserve_tiny_output(photo, settings):
         assert torch.equal(streamed, baseline)
 
 
+@_NEEDS_VOSR_RUNTIME
 def test_chunked_attention_keeps_all_keys_and_query_rows():
     import torch
     from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -327,6 +334,7 @@ def test_chunked_attention_keeps_all_keys_and_query_rows():
     assert (one_key_short - expected).abs().max() > 1e-2
 
 
+@_NEEDS_VOSR_RUNTIME
 def test_cancel_during_dit(photo):
     import threading
 
@@ -341,6 +349,7 @@ def test_cancel_during_dit(photo):
         pipeline.run(photo, 2, cancel_event=cancel, on_step=on_step)
 
 
+@_NEEDS_VOSR_RUNTIME
 def test_run_configures_rocm_through_shared_helper(monkeypatch, tmp_path):
     import os
     from types import SimpleNamespace
@@ -380,6 +389,7 @@ def test_run_configures_rocm_through_shared_helper(monkeypatch, tmp_path):
     assert os.environ["TORCHDYNAMO_DISABLE"] == "1"
 
 
+@_NEEDS_VOSR_RUNTIME
 def test_load_admits_16gb_mps_with_tiled_vae(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -412,6 +422,7 @@ def test_load_admits_16gb_mps_with_tiled_vae(monkeypatch, tmp_path):
     assert loaded == [(torch.device("mps"), torch.bfloat16, 512, False)]
 
 
+@_NEEDS_VOSR_RUNTIME
 def test_worker_job_resolves_vosr_and_emits_preview_tiles(tmp_path, monkeypatch, photo):
     from PIL import Image
     from test_kandinsky_sr import job_data, make_runner

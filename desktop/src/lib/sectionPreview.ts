@@ -303,6 +303,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
       ),
       download:
         input.canPrepare && input.downloads.bytes > 0 ? formatBytes(input.downloads.bytes) : '',
+      downloadNeeded: input.canPrepare && input.downloads.stages.length > 0,
       estimate:
         input.sectionRangeNow && input.selectedMedia
           ? sectionEstimate(

@@ -112,14 +112,16 @@ def torch_device_for(device_str: str) -> torch.device:
 
 
 def _load_state(path: Path) -> dict[str, torch.Tensor]:
+    # PyTorch 2.2 requires a str filename when mmap=True (Path raises ValueError).
+    file_path = os.fspath(path)
     use_mmap = os.environ.get("LOCALSR_MMAP_WEIGHTS", "1").strip() != "0"
     if use_mmap:
         try:
-            state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+            state = torch.load(file_path, map_location="cpu", weights_only=True, mmap=True)
         except (OSError, RuntimeError, TypeError):
-            state = torch.load(path, map_location="cpu", weights_only=True)
+            state = torch.load(file_path, map_location="cpu", weights_only=True)
     else:
-        state = torch.load(path, map_location="cpu", weights_only=True)
+        state = torch.load(file_path, map_location="cpu", weights_only=True)
     if not isinstance(state, dict):
         raise ValueError("The RIFE checkpoint is not a state dict.")
     return {name.removeprefix("module."): value for name, value in state.items()}

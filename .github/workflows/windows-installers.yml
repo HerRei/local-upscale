@@ -258,7 +258,7 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          python -c "import hashlib, pathlib, sys; sys.path.insert(0, 'scripts'); import upgrade_check; tags = ','.join(upgrade_check.OLDER_RELEASES); tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]; probe_bytes = pathlib.Path('scripts/upgrade_check/old_release_probe.rs').read_bytes() + pathlib.Path('scripts/upgrade_check/delta_release_probe.rs').read_bytes(); probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]; last_tag = upgrade_check.OLDER_RELEASES[-1]; print(f'key=upgrade-probes-windows-2022-x64-{last_tag}-{tag_hash}-{probe_hash}'); print('restore=upgrade-probes-windows-2022-x64-')" |
+          python -c "import hashlib, pathlib, sys; sys.path.insert(0, 'scripts'); import upgrade_check; rels = upgrade_check.older_releases_for('${{ matrix.id }}'); tags = ','.join(rels); tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]; probe_bytes = pathlib.Path('scripts/upgrade_check/old_release_probe.rs').read_bytes() + pathlib.Path('scripts/upgrade_check/delta_release_probe.rs').read_bytes(); probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]; last_tag = rels[-1]; print(f'key=upgrade-probes-windows-2022-x64-{last_tag}-{tag_hash}-{probe_hash}'); print('restore=upgrade-probes-windows-2022-x64-')" |
             Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       # Restore and save are separate steps so the probes survive a failed or timed-out check:
@@ -858,12 +858,12 @@ jobs:
           $sources = @(Get-ChildItem -Path $bundle -Filter '*.exe' -File)
           if ($sources.Count -ne 1) { throw "Expected 1 NSIS installer, found $($sources.Count)" }
           Move-Item -LiteralPath $sources[0].FullName -Destination $artifact
+          $hostExe = if ($isArm) { "desktop/src-tauri/target/$rustTarget/release/localsr-next.exe" } else { "desktop/src-tauri/target/release/localsr-next.exe" }
           python scripts/verify_codec_allowlist.py --tree build/tauri-preview/worker-dist --output "$artifact.codec-policy.json"
           python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist --output "$artifact.nvidia.json"
-          $labsHostExe = if ($isArm) { "desktop/src-tauri/target/$rustTarget/release/localsr-next.exe" } else { "desktop/src-tauri/target/release/localsr-next.exe" }
-          $labsBinariesArgs = @('build/tauri-preview/worker-dist', $labsHostExe, '--platform', 'windows', '--check-notices')
-          if ('${{ inputs.release_tag }}' -eq '') { $labsBinariesArgs += '--preview' }
-          python scripts/verify_shipped_binaries.py @labsBinariesArgs --output "$artifact.shipped-binaries.json"
+          $binariesArgs = @('build/tauri-preview/worker-dist', $hostExe, '--platform', 'windows', '--check-notices')
+          if ('${{ inputs.release_tag }}' -eq '') { $binariesArgs += '--preview' }
+          python scripts/verify_shipped_binaries.py @binariesArgs --output "$artifact.shipped-binaries.json"
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 1800 `
             --artifact-glob $artifact --report "$artifact.smoke.json" `
             --update-target "${{ matrix.id }}" --commit $env:GITHUB_SHA
@@ -872,7 +872,6 @@ jobs:
             --report "$artifact.architecture.json"
           $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name" | Out-File -FilePath "$artifact.sha256" -Encoding ascii
-          $hostExe = if ($isArm) { "desktop/src-tauri/target/$rustTarget/release/localsr-next.exe" } else { "desktop/src-tauri/target/release/localsr-next.exe" }
           if ("${{ matrix.portable_zip }}" -eq "true") {
             python scripts/make_portable_zip.py build --target "${{ matrix.id }}" --out "$env:LSR\out" `
               --host $hostExe --engine "build/tauri-preview/worker-dist/engine"

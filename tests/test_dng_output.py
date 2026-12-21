@@ -1206,3 +1206,23 @@ def test_dng_output_writes_requested_ppi(raw_photo, developed, tmp_path, preserv
         assert sub.tags[296].value == 2
     with rawpy.imread(str(out)) as reread:
         assert (reread.sizes.width, reread.sizes.height) == (512, 384)
+
+
+def test_read_raw_metadata_tolerates_rawpy_without_other_or_lens(raw_photo, monkeypatch):
+    from contextlib import nullcontext
+
+    from localsr.core.raw_metadata import read_raw_metadata
+
+    class LegacyRawPy:
+        def extract_thumb(self):
+            raise rawpy.LibRawNoThumbnailError()
+
+    monkeypatch.setattr(rawpy, "imread", lambda _path: nullcontext(LegacyRawPy()))
+    metadata = read_raw_metadata(raw_photo)
+    assert metadata.make == "Testcam"
+    assert metadata.model == "Testcam One"
+    assert metadata.date_time == "2024:05:06 07:08:09"
+    assert metadata.artist == "A. Photographer"
+    assert metadata.copyright == "(c) A. Photographer"
+    assert metadata.iso is None
+    assert metadata.lens_model == ""

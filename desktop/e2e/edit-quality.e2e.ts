@@ -163,7 +163,7 @@ test.describe('Edit quality', () => {
     await tip.click();
     const text = page.getByRole('tooltip').filter({ visible: true });
     await expect(text).toHaveCount(1);
-    await expect(text).toContainText('On a 16 GB M1 Pro Mac at 512 px');
+    await expect(text).toContainText('Turn it off to remove objects or replace a background.');
     const [scroll, client] = await text.evaluate((node) => [node.scrollWidth, node.clientWidth]);
     expect(scroll).toBeLessThanOrEqual(client);
     const shown = await box(text);
@@ -249,7 +249,7 @@ test.describe('Edit quality', () => {
     await start.click();
     await expect.poll(() => startsEdits(page)).toBe(2);
     await showPane(page, 'enhance');
-    await expect(page.locator('.foot-cost-time [aria-hidden="true"]')).toHaveText('about 2 min');
+    await expect(page.locator('.foot-cost-time [aria-hidden="true"]')).toHaveText('2 min measured');
     // Turning Lightning off is other work: no time until it has run twice.
     await lightning(page).click();
     await expect(page.locator('.foot-cost')).toHaveCount(0);

@@ -419,6 +419,8 @@ describe('FinishList', () => {
       const user = userEvent.setup();
       const paintText = vi.fn();
       const baseStages: StepStageSelection[] = [{ step: 'text' }];
+      const SECTION_TIP =
+        'Last steps on the finished picture, at its final size, after fixes and enlargement. Each row has its own ?.';
 
       // Without text_mask or text_detect the value is absent.
       for (const features of [
@@ -428,9 +430,7 @@ describe('FinishList', () => {
       ]) {
         render(FinishList, props('image', baseStages, { features, paintText }));
         expect(document.querySelector('[data-paints="text"]')).toBeNull();
-        expect(document.getElementById('help-finish')?.textContent).not.toContain(
-          'Its value shows the lines',
-        );
+        expect(document.getElementById('help-finish')?.textContent).toBe(SECTION_TIP);
         cleanup();
       }
 
@@ -443,9 +443,8 @@ describe('FinishList', () => {
           paintText,
         }),
       );
-      expect(document.getElementById('help-finish')?.textContent).toContain(
-        'Its value shows the lines found on the open photo and lets you add or take out text.',
-      );
+      // The section `?` stays one sentence: the Text row explains itself.
+      expect(document.getElementById('help-finish')?.textContent).toBe(SECTION_TIP);
       const btn = document.querySelector('[data-paints="text"]') as HTMLButtonElement;
       expect(btn.textContent?.trim()).toBe('Check…');
       expect(btn.disabled).toBe(false);

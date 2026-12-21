@@ -116,21 +116,23 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
 
 Release builds run the following checks:
 
-1. the Python environment being frozen has a codec outside the policy
-   (`scripts/verify_codec_allowlist.py --python-env`), for example PyPI's PyAV
-   wheels with x264/x265;
-2. the frozen worker or an AppImage AppDir contains forbidden files or a GPL/
-   nonfree FFmpeg build (`verify_codec_allowlist.py --tree`);
-3. a package contains a forbidden NVIDIA tool/library, an unlisted native file
-   under `nvidia/`, a file matching `nvidia_name_pattern` (including `nvfatbin`,
-   `cudla`, `nvptxcompiler`, `libdevice`, `cuobjclient`, `cusolverMg`, and
-   `*.alt.dll`), or a Windows PE binary whose `VERSIONINFO` `CompanyName`
-   identifies NVIDIA outside the allowlist
-   (`scripts/verify_nvidia_redistributables.py --output`, policy in
-   `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026 and
-   re-checked on 18 December 2026 against NVIDIA's CUDA Toolkit EULA, cuDNN
-   supplement, and NVSHMEM's Apache-2.0 release);
-4. any shipped native binary fails the per-platform allowlist
+1. an allowlist check that fails closed when the Python environment being frozen
+   has a codec outside the policy (`scripts/verify_codec_allowlist.py --python-env`),
+   for example PyPI's PyAV wheels with x264/x265;
+2. a tree scan that fails when the frozen worker or an AppImage AppDir contains
+   known forbidden codec files or a GPL/nonfree FFmpeg build
+   (`verify_codec_allowlist.py --tree`);
+3. an NVIDIA library check (`scripts/verify_nvidia_redistributables.py --output`,
+   policy in `packaging/nvidia/redistributables.json`, reviewed on 18 September 2026
+   and re-checked on 18 December 2026 against NVIDIA's CUDA Toolkit EULA, cuDNN
+   supplement, and NVSHMEM's Apache-2.0 release) that fails when a package contains
+   a forbidden NVIDIA tool/library, an unlisted native file under `nvidia/`, a file
+   matching `nvidia_name_pattern` (including `nvfatbin`, `cudla`, `nvptxcompiler`,
+   `libdevice`, `cuobjclient`, `cusolverMg`, and `*.alt.dll`), or a Windows PE
+   binary whose `VERSIONINFO` `CompanyName` identifies NVIDIA outside the allowlist.
+   Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
+   not listed as distributable and are left out;
+4. a per-platform fail-closed allowlist for every shipped native binary
    (`scripts/verify_shipped_binaries.py --output`, manifest in
    `packaging/third-party/binaries.json`), wired into
    `.github/workflows/windows-installers.yml`,
