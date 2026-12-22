@@ -2582,3 +2582,143 @@ def test_system_preview_decodes_only_requested_pts_window(tmp_path, helper):
     assert len(frames) == 100
     assert float(frames[0].timestamp) == pytest.approx(20, abs=0.002)
     assert float(frames[-1].timestamp) == pytest.approx(29.9, abs=0.002)
+
+
+@pytest.mark.parametrize(
+    ("codec", "container", "depth", "hdr", "preserve_timing"),
+    [
+        ("hevc", "mp4", 10, "", True),
+        ("hevc", "mp4", 8, "PQ", True),
+        ("hevc", "mp4", 8, "HLG", True),
+        ("prores_hq", "mov", 10, "", True),
+        ("h264", "mp4", 8, "", False),
+        ("h264", "mp4", 8, "", True),
+    ],
+)
+def test_native_extended_stream_matches_master(
+    tmp_path, bridge, monkeypatch, codec, container, depth, hdr, preserve_timing
+):
+    from test_external_ffmpeg import ffprobe_streams
+
+    from localsr.core import video_io
+    from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
+    from localsr.core.video_io import TimedVideoFrame
+
+    frames = []
+    for i, stamp in enumerate((0, 40, 120, 160)):
+        rgb = np.broadcast_to(
+            np.linspace(0.1, 0.7, 128, dtype=np.float32)[None, :, None], (96, 128, 3)
+        ).copy()
+        rgb[:, :, i % 3] += 0.1
+        frames.append(
+            TimedVideoFrame(
+                i,
+                rgb,
+                Fraction(200 + stamp, 1000),
+                Fraction(40 if i != 1 else 80, 1000),
+                Fraction(1, 1000),
+            )
+        )
+    metadata = HdrMetadata(ContentLight(max_cll=600, max_fall=120), light_known_upfront=True)
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec=codec,
+        container_format=container,
+        video_bit_depth=depth,
+        hdr_format=hdr,
+        hdr_metadata=metadata if hdr == "PQ" else None,
+        preserve_timing=preserve_timing,
+        external_ffmpeg=bridge,
+    )
+    master = tmp_path / f"master.{container}"
+    stream = tmp_path / f"stream.{container}"
+    encode_video(iter(frames), str(master), **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("compatible native export wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    encode_video(iter(frames), str(stream), stream_to_system=True, whole_clip=False, **options)
+    tags = ("pix_fmt", "color_range", "color_space", "color_transfer", "color_primaries")
+    master_video, stream_video = (ffprobe_streams(path)[0] for path in (master, stream))
+    assert {tag: master_video.get(tag) for tag in tags} == {
+        tag: stream_video.get(tag) for tag in tags
+    }
+    assert master_video["nb_frames"] == stream_video["nb_frames"] == "4"
+
+    def read(path):
+        decoded = tmp_path / f"{path.stem}-decoded.mkv"
+        bridge.system.convert_source(str(path), decoded, audio=False)
+        with av.open(str(decoded)) as source:
+            return [
+                (float(frame.pts * frame.time_base), frame.to_ndarray(format="rgb48le"))
+                for frame in source.decode(video=0)
+            ]
+
+    old, new = read(master), read(stream)
+    assert [pts for pts, _ in old] == pytest.approx([pts for pts, _ in new], abs=0.002)
+    for (_, expected), (_, actual) in zip(old, new, strict=True):
+        assert np.abs(expected.astype(float) - actual).mean() / 65535 < 0.015
+
+
+def test_native_high_depth_trim_with_sound_keeps_master_audio_window(tmp_path, bridge, monkeypatch):
+    import wave
+
+    from localsr.core import video_io
+
+    source = tmp_path / "source.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            str(source),
+        ],
+        check=True,
+    )
+    wav = bridge.system.source_audio(source, tmp_path / "whole.wav", None)
+    with wave.open(str(wav), "rb") as audio:
+        assert audio.getnframes() / audio.getframerate() == pytest.approx(2, abs=0.01)
+
+    master_calls = []
+    original = video_io._master_export
+
+    def observe(*args, **kwargs):
+        master_calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(video_io, "_master_export", observe)
+    frames = list(decode_timed_frames(str(source)))[4:8]
+    output = tmp_path / "trim.mp4"
+    encode_video(
+        frames,
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        video_bit_depth=10,
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        whole_clip=False,
+    )
+    assert master_calls == [True]
+    with av.open(str(output)) as result:
+        video, audio = result.streams.video[0], result.streams.audio[0]
+        assert float(video.duration * video.time_base) == pytest.approx(0.16, abs=0.002)
+        assert float(audio.duration * audio.time_base) == pytest.approx(0.16, abs=0.03)

@@ -32,7 +32,7 @@
     "mov", "matroska", "avi", "mpegps", "mpegts", "mpegvideo", "ogg", "flac", "wav", "mp3", "ac3",
     "asf", "ivf", "obu", "yuv4mpegpipe"
   ],
-  "muxers": ["mp4", "mov", "matroska", "webm"],
+  "muxers": ["mp4", "mov", "matroska", "webm", "nut"],
   "filters": [
     "buffer", "buffersink", "abuffer", "abuffersink", "aformat", "aresample", "asetnsamples",
     "anull", "null", "format", "scale", "bwdif", "fieldmatch", "decimate", "idet"

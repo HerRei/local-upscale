@@ -47,6 +47,7 @@ from .video_io import (
     TimedVideoFrame,
     VideoStageError,
     _should_keep_partial,
+    _streams_to_system_pictures,
     check_video_scan,
     count_video_frames,
     decode_timed_frames,
@@ -615,13 +616,33 @@ def _run_video_job(
         whole_clip,
     )
     needs_master = config.video_codec in (EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS) and not (
-        streams_to_system(*stream_args) or streams_to_user(*stream_args)
+        streams_to_system(*stream_args)
+        or (
+            not (sdr_to_hdr is not None and sdr_to_hdr.hdr_format == "PQ")
+            and (
+                streams_to_user(
+                    *stream_args,
+                    fps=export_fps,
+                    hdr_metadata=probe.hdr_metadata
+                    if preserve_hdr and probe.hdr_format == "PQ"
+                    else None,
+                )
+                or _streams_to_system_pictures(
+                    *stream_args[:-1],
+                    audio_source=raw_audio_source
+                    if rate_unchanged and not config.slow_motion
+                    else None,
+                    fps=export_fps,
+                )
+            )
+        )
     )
     require_video_room(
         {
             "temporary_directory": config.temporary_directory,
             "output_video_path": config.output_video_path,
             "container": config.container,
+            "video_codec": config.video_codec,
         },
         output_width,
         output_height,
@@ -1415,9 +1436,8 @@ def _run_video_frames(
                     temporary_directory=config.temporary_directory,
                     external_ffmpeg=config.external_ffmpeg,
                     stage_callback=stage_cb,
-                    # A whole compatible clip can stream to its encoder; trims keep the
-                    # lossless master, which carries their trimmed audio.
-                    stream_to_system=config.start_frame is None and config.end_frame is None,
+                    stream_to_system=True,
+                    whole_clip=config.start_frame is None and config.end_frame is None,
                     keep_partial=encode_keep_partial,
                     compute_device=config.device_str,
                 )

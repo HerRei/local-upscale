@@ -1092,16 +1092,16 @@ def test_streamed_external_cancel_discards_like_master(tmp_path, user_ffmpeg, ke
 
 
 @pytest.mark.parametrize(
-    "options",
+    ("options", "streamed"),
     [
-        {"whole_clip": False},
-        {"hdr_format": "PQ"},
-        {"video_bit_depth": 10},
-        {"width": 127},
-        {"height": 32},
+        ({"whole_clip": False}, True),
+        ({"hdr_format": "PQ"}, True),
+        ({"video_bit_depth": 10}, True),
+        ({"width": 127}, False),
+        ({"height": 32}, False),
     ],
 )
-def test_user_streaming_preserves_master_for_incompatible_exports(options):
+def test_user_streaming_eligibility(options, streamed):
     from localsr.core.video_io import streams_to_user
 
     settings = dict(
@@ -1115,7 +1115,7 @@ def test_user_streaming_preserves_master_for_incompatible_exports(options):
         whole_clip=True,
     )
     settings.update(options)
-    assert not streams_to_user(**settings)
+    assert streams_to_user(**settings) is streamed
 
 
 @pytest.mark.parametrize(
@@ -1169,9 +1169,11 @@ def test_streamed_external_process_dies_and_scrubs_paths(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [source]
 
 
-@pytest.mark.parametrize("trimmed", [False, True])
+@pytest.mark.parametrize(
+    "overrides", [{}, {"start_frame": 2, "end_frame": 6}, {"fps_override": 48.0}]
+)
 def test_user_route_disk_check_matches_actual_master_use(
-    tmp_path, user_ffmpeg, monkeypatch, trimmed
+    tmp_path, user_ffmpeg, monkeypatch, overrides
 ):
     from localsr.core import video_io, video_pipeline
 
@@ -1196,11 +1198,11 @@ def test_user_route_disk_check_matches_actual_master_use(
         tmp_path / "output.mp4",
         video_codec="h264",
         external_ffmpeg=software,
-        **({"start_frame": 2, "end_frame": 6} if trimmed else {}),
+        **overrides,
     )
     assert Path(result.output_path).is_file()
-    assert reserved == [trimmed]
-    assert bool(master_calls) == trimmed
+    assert reserved == [False]
+    assert not master_calls
 
 
 def test_streaming_hardware_failure_restarts_pipeline_with_software(
@@ -1410,3 +1412,331 @@ def test_nvenc_probe_does_not_force_an_unsupported_tiny_output(monkeypatch):
         "h264_nvenc",
         "libx264",
     )
+
+
+@pytest.mark.parametrize(
+    ("codec", "container", "depth", "hdr", "preserve_timing"),
+    [
+        ("hevc", "mp4", 10, "", True),
+        ("hevc", "mp4", 8, "PQ", True),
+        ("hevc", "mp4", 8, "HLG", True),
+        ("prores_hq", "mov", 10, "", True),
+        ("h264", "mp4", 8, "", False),
+        ("hevc", "mp4", 10, "", False),
+    ],
+)
+def test_streamed_depth_hdr_and_rate_match_master(
+    tmp_path, user_ffmpeg, monkeypatch, codec, container, depth, hdr, preserve_timing
+):
+    from fractions import Fraction
+
+    from localsr.core import video_io
+    from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
+    from localsr.core.video_io import TimedVideoFrame
+
+    software = ExternalFFmpeg(
+        user_ffmpeg.path, user_ffmpeg.version, frozenset({"libx264", "libx265", "prores_ks"})
+    )
+    rng = np.random.default_rng(383)
+    frames = [
+        TimedVideoFrame(
+            i,
+            rng.random((96, 128, 3), dtype=np.float32),
+            Fraction(200 + stamp, 1000),
+            Fraction(duration, 1000),
+            Fraction(1, 1000),
+        )
+        for i, (stamp, duration) in enumerate([(0, 40), (40, 80), (120, 40), (160, 120)])
+    ]
+    metadata = HdrMetadata(ContentLight(max_cll=600, max_fall=120), light_known_upfront=True)
+    options = dict(
+        fps=25 if preserve_timing else 24000 / 1001,
+        width=128,
+        height=96,
+        video_codec=codec,
+        container_format=container,
+        video_bit_depth=depth,
+        hdr_format=hdr,
+        hdr_metadata=metadata if hdr == "PQ" else None,
+        preserve_timing=preserve_timing,
+        external_ffmpeg=software,
+    )
+    master = tmp_path / f"master.{container}"
+    streamed = tmp_path / f"streamed.{container}"
+    encode_video(iter(frames), str(master), **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("compatible export wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    encode_video(iter(frames), str(streamed), stream_to_system=True, **options)
+
+    def decoded(path):
+        return subprocess.run(
+            [
+                user_ffmpeg.path,
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-map",
+                "0:v",
+                "-f",
+                "framemd5",
+                "-",
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout
+
+    assert decoded(master) == decoded(streamed)
+    tags = ("pix_fmt", "color_range", "color_space", "color_transfer", "color_primaries")
+    master_video, streamed_video = (ffprobe_streams(path)[0] for path in (master, streamed))
+    assert {tag: master_video[tag] for tag in tags} == {tag: streamed_video[tag] for tag in tags}
+    assert master_video["nb_frames"] == streamed_video["nb_frames"] == "4"
+
+    def frame_info(path):
+        return json.loads(
+            subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_frames",
+                    "-show_entries",
+                    "frame=pts_time,duration_time:frame_side_data",
+                    "-of",
+                    "json",
+                    str(path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )["frames"]
+
+    old_frames, new_frames = (frame_info(path) for path in (master, streamed))
+    expected_pts = [0, 0.04, 0.12, 0.16] if preserve_timing else [0, 0.042, 0.083, 0.125]
+    assert [float(frame["pts_time"]) for frame in new_frames] == pytest.approx(
+        expected_pts, abs=0.001
+    )
+    for old, new in zip(old_frames, new_frames, strict=True):
+        assert old["pts_time"] == new["pts_time"]
+        assert old["duration_time"] == new["duration_time"]
+    if hdr == "PQ":
+        side_data = {item["side_data_type"]: item for item in new_frames[0]["side_data_list"]}
+        assert side_data["Content light level metadata"]["max_content"] == 600
+        assert side_data["Content light level metadata"]["max_average"] == 120
+        assert (
+            side_data["Mastering display metadata"]
+            == {item["side_data_type"]: item for item in old_frames[0]["side_data_list"]}[
+                "Mastering display metadata"
+            ]
+        )
+
+
+@pytest.mark.parametrize(
+    ("codec", "container", "depth"),
+    [
+        ("h264", "mp4", 8),
+        ("hevc", "mp4", 10),
+        ("hevc", "mkv", 10),
+        ("prores_hq", "mov", 10),
+    ],
+)
+def test_trimmed_user_stream_audio_and_subtitles_match_master(
+    tmp_path, user_ffmpeg, monkeypatch, codec, container, depth
+):
+    from localsr.core import video_io
+
+    srt = tmp_path / "sub.srt"
+    srt.write_text("1\n00:00:00,120 --> 00:00:01,500\nCaption\n")
+    source = tmp_path / "source.mkv"
+    subprocess.run(
+        [
+            user_ffmpeg.path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1",
+            "-itsoffset",
+            "0.24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-i",
+            str(srt),
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            "-c:s",
+            "srt",
+            str(source),
+        ],
+        check=True,
+    )
+    software = ExternalFFmpeg(
+        user_ffmpeg.path,
+        user_ffmpeg.version,
+        frozenset({"libx264", "libx265", "prores_ks", "aac", "mov_text"}),
+    )
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        audio_source=str(source),
+        video_codec=codec,
+        container_format=container,
+        external_ffmpeg=software,
+        video_bit_depth=depth,
+    )
+    master = tmp_path / f"master.{container}"
+    stream = tmp_path / f"stream.{container}"
+    frames = list(decode_timed_frames(str(source)))[4:16]
+    if codec == "prores_hq":
+        from dataclasses import replace
+        from fractions import Fraction
+
+        frames[-1] = replace(frames[-1], duration=Fraction(120, 1000))
+    encode_video(iter(frames), str(master), **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("trimmed clip wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    encode_video(iter(frames), str(stream), stream_to_system=True, whole_clip=False, **options)
+
+    def packets(path, kind):
+        return json.loads(
+            subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    kind,
+                    "-show_packets",
+                    "-show_entries",
+                    "packet=pts_time,duration_time,size",
+                    "-of",
+                    "json",
+                    str(path),
+                ],
+                capture_output=True,
+                check=True,
+                text=True,
+            ).stdout
+        )["packets"]
+
+    for kind in ("v", "a", "s"):
+        assert packets(master, kind) == packets(stream, kind), kind
+    assert float(packets(stream, "a")[0]["pts_time"]) == pytest.approx(0.08, abs=0.025)
+
+
+def test_high_depth_stream_with_no_auxiliary_packets(tmp_path, user_ffmpeg):
+    source = tmp_path / "late-audio.mkv"
+    subprocess.run(
+        [
+            user_ffmpeg.path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1",
+            "-itsoffset",
+            "0.8",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            str(source),
+        ],
+        check=True,
+    )
+    software = ExternalFFmpeg(user_ffmpeg.path, user_ffmpeg.version, frozenset({"libx265", "aac"}))
+    output = tmp_path / "stream.mp4"
+    frames = list(decode_timed_frames(str(source)))[:4]
+    encode_video(
+        frames,
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        video_bit_depth=10,
+        audio_source=str(source),
+        external_ffmpeg=software,
+        stream_to_system=True,
+        whole_clip=False,
+    )
+    assert [stream["codec_type"] for stream in ffprobe_streams(output)] == ["video"]
+
+
+def test_stream_request_preserves_late_measured_pq_metadata(tmp_path, user_ffmpeg, monkeypatch):
+    from localsr.core import video_io
+    from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
+
+    software = ExternalFFmpeg(user_ffmpeg.path, user_ffmpeg.version, frozenset({"libx265"}))
+    light = ContentLight()
+    metadata = HdrMetadata(light)
+
+    def frames():
+        light.max_cll = 200
+        light.max_fall = 100
+        yield np.full((96, 128, 3), 0.4, np.float32)
+        light.max_cll = 620
+        light.max_fall = 150
+        yield np.full((96, 128, 3), 0.6, np.float32)
+
+    def reject_pipe(*args, **kwargs):
+        pytest.fail("a live HDR10 peak measurement cannot be supplied before encoding starts")
+
+    monkeypatch.setattr(video_io, "_user_stream_export", reject_pipe)
+    output = tmp_path / "measured.mp4"
+    encode_video(
+        frames(),
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        hdr_format="PQ",
+        hdr_metadata=metadata,
+        external_ffmpeg=software,
+        stream_to_system=True,
+    )
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_frames",
+            "-show_entries",
+            "frame_side_data",
+            "-of",
+            "json",
+            str(output),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    side_data = json.loads(result.stdout)["frames"][0]["side_data_list"]
+    light_data = next(
+        item for item in side_data if item["side_data_type"] == "Content light level metadata"
+    )
+    assert (light_data["max_content"], light_data["max_average"]) == (620, 150)

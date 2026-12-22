@@ -264,6 +264,8 @@ def configure_lists(policy: dict) -> dict[str, set[str]]:
 def test_build_derivation_matches_policy(policy):
     selected, notes = builder.derive_component_selection(policy, configure_lists(policy))
     assert selected["encoders"] == policy["encoders"]
+    assert "nut" in selected["muxers"]
+    assert "rawvideo" not in selected["encoders"]
     assert "buffer" not in selected["filters"]
     assert len(notes) == len(builder.ALWAYS_BUILT_FILTERS)
     args = builder.ffmpeg_configure_args(Path("/opt/prefix"), selected, "Linux")

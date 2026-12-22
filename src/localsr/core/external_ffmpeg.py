@@ -1134,31 +1134,49 @@ def stream_output(
     fps,
     sdr_tags,
     cancel_event,
+    hdr_format="",
+    hdr_metadata=None,
+    video_bit_depth=8,
     note_callback=None,
     warning_callback=None,
     on_draining=None,
 ):
-    """Encode the raw Matroska stream (including its auxiliary packets) in one FFmpeg call."""
-    candidates = _encoder_plans(ffmpeg, video_codec, "", 8, None, crf, size=(width, height))
+    """Encode the timestamped raw Matroska or high-depth NUT input."""
+    high_depth = bool(hdr_format) or video_bit_depth == 10 or video_codec == "prores_hq"
+    candidates = _encoder_plans(
+        ffmpeg, video_codec, hdr_format, video_bit_depth, hdr_metadata, crf, size=(width, height)
+    )
     encoder = candidates[0]
-    if crf > 0 and encoder != ffmpeg.encoder_candidates(video_codec)[0]:
+    if (
+        crf > 0
+        and not (hdr_metadata is not None and hdr_metadata.x265_params())
+        and encoder
+        != ffmpeg.encoder_candidates(
+            video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
+        )[0]
+    ):
         _emit_note(_HARDWARE_FALLBACK_NOTE, note_callback, warning_callback)
     video = _video_encode_args(
         encoder=encoder,
         video_codec=video_codec,
         container=container,
         crf=crf,
-        hdr_format="",
-        video_bit_depth=8,
+        hdr_format=hdr_format,
+        video_bit_depth=video_bit_depth,
         source=destination,
         width=width,
         height=height,
         fps=fps,
-        hdr_metadata=None,
+        hdr_metadata=hdr_metadata,
         pad_size=None,
         sdr_tags=sdr_tags,
-        bitrate_only=_hardware_verdicts.get(_hardware_key(ffmpeg, encoder, False)) == "bitrate",
+        bitrate_only=_hardware_verdicts.get(
+            _hardware_key(ffmpeg, encoder, bool(hdr_format) or video_bit_depth == 10)
+        )
+        == "bitrate",
     )
+    if hdr_format:
+        sdr_tags = (*_HDR_COLOR[hdr_format], "tv")
     quicktime = container in {"mp4", "mov"}
     audio = (
         ["-c:a", "aac", "-b:a", "192k"]
@@ -1172,7 +1190,7 @@ def stream_output(
             ffmpeg,
             [
                 "-f",
-                "matroska",
+                "nut" if high_depth else "matroska",
                 "-i",
                 "pipe:0",
                 "-vf",
@@ -1182,7 +1200,7 @@ def stream_output(
                 "-fps_mode",
                 "passthrough",
                 "-enc_time_base:v",
-                "demux",
+                "1/1000" if high_depth else "demux",
                 "-map",
                 "0:a?",
                 *audio,
@@ -1204,9 +1222,70 @@ def stream_output(
         raise
 
 
+def mux_streamed_auxiliary(
+    ffmpeg,
+    video,
+    auxiliary,
+    destination,
+    *,
+    container,
+    cancel_event,
+    note_callback=None,
+    warning_callback=None,
+):
+    """Attach the Matroska soundtrack/captions to the already compressed NUT-fed video."""
+    quicktime = container in {"mp4", "mov"}
+    aac = ["-c:a", "aac", "-b:a", "192k"]
+    copy = ["-c:a", "copy"]
+    preferred, fallback = (aac, copy) if container == "mp4" else (copy, aac)
+    if container == "mov":
+        preferred, fallback = ["-c:a", "pcm_s16le"], copy
+    if container == "mp4" and "aac" not in ffmpeg.encoders:
+        preferred, fallback = copy, aac
+    muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
+    head = [
+        "-copyts",
+        "-i",
+        _file(video),
+        "-i",
+        _file(auxiliary),
+        "-map",
+        "0:v",
+        "-map",
+        "1:a?",
+        "-c:v",
+        "copy",
+    ]
+    captions = ["-map", "1:s?", "-c:s", "mov_text" if quicktime else "copy"]
+    tail = [*muxer, _file(destination)]
+    try:
+        chosen = _run_with_fallbacks(
+            ffmpeg,
+            [
+                [*head, *audio, *subtitles, *tail]
+                for subtitles in (captions, ["-sn"])
+                for audio in (preferred, fallback)
+            ],
+            cancel_event=cancel_event,
+            progress=None,
+            stage="audio/subtitle remux",
+            output=destination,
+        )
+    except ExternalFFmpegError as error:
+        raise ExternalFFmpegError(
+            _scrub_paths(str(error), (video, auxiliary, destination, Path(ffmpeg.path)))
+        ) from error
+    if chosen >= 2:
+        _emit_note(subtitle_omitted_note(container), note_callback, warning_callback)
+
+
 def remux_subtitles(ffmpeg, source, subtitles, destination, *, container, cancel_event):
     """Copy the compressed streams; only the subtitle packets have been shortened."""
-    muxer = ["-f", "mp4", "-movflags", "+faststart"] if container == "mp4" else ["-f", "matroska"]
+    muxer = (
+        ["-f", container, "-movflags", "+faststart"]
+        if container in {"mp4", "mov"}
+        else ["-f", "matroska"]
+    )
     try:
         _run(
             ffmpeg,

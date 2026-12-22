@@ -506,6 +506,11 @@ def require_video_room(
         # per-image headers and the sidecar; scratch sits beside the result.
         require_room([(folder, (6 * width * height + 2 * height + 4096) * max(frames, 1))])
         return
+    if data.get("video_codec") == "prores_hq" and not master:
+        # ProRes HQ needs a much larger compressed-output allowance than inter-frame
+        # video. Two half-byte-per-pixel encodes can coexist during the final mux.
+        require_room([(folder, width * height * max(frames, 1) + 2 * _SLACK)])
+        return
     require_room([(folder, video_bytes(width, height, frames, master))])
 
 
