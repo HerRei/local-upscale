@@ -381,3 +381,7 @@ resolve_device_for_family
 
 # Public single-platform signed feed merge helper in scripts/beta_update_signing.py (tested in test_tauri_release_tools.py).
 merge_platform
+
+# SeedVR2 Recover (Labs, off by default): the photo entry point for the worker's photo job, not
+# wired into image_job.py yet (tested in test_seedvr2_photo.py).
+recover_photo
