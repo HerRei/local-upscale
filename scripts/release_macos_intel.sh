@@ -269,8 +269,12 @@ fi
 step "verify licensing-clean x86_64 media runtime"
 run_x86_py scripts/verify_codec_allowlist.py --python-env "$X86_PY"
 run_x86_py scripts/verify_opencv_api.py --python-env "$X86_PY"
-run_x86_py scripts/verify_macos_deployment.py --minimum 14.0 \
-  --tree "<x86_venv_platlib>"
+if [[ "$DRY_RUN" == "1" ]]; then
+  X86_PLATLIB="<x86_venv_platlib>"
+else
+  X86_PLATLIB="$(arch -x86_64 "$X86_PY" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"
+fi
+run_x86_py scripts/verify_macos_deployment.py --minimum 14.0 --tree "$X86_PLATLIB"
 run_cmd uv pip freeze --python "$X86_PY"
 
 step "build x86_64 worker and app (no edit runtime)"
