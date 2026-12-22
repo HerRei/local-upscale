@@ -5333,10 +5333,12 @@ class WorkerServer:
         hdr_transfer = 18 if hdr_format == "HLG" else 16
         current_frame = -1
 
+        from localsr.core.live_preview import video_proxy_stride
+
         def display_pixels(pixels):
             # Bound the display proxy before copying or tone mapping a 16K HDR
             # output. The export continues to use the original float array.
-            stride = max(1, math.ceil(max(pixels.shape[:2]) / 640))
+            stride = video_proxy_stride(*pixels.shape[:2])
             proxy = pixels[::stride, ::stride]
             return tone_map_to_sdr(proxy, hdr_transfer, 9) if hdr_format else rgb8(proxy)
 
@@ -5370,6 +5372,9 @@ class WorkerServer:
                     active_tile_size=size,
                     **geometry,
                 )
+
+        # The chain anchors an HDR tile only when the preview will take it (~2 a second).
+        tile_preview.wants_pixels = lambda final: preview_encoder.accepts(force=final)
 
         def tile_progress(frame, total_frames, done, count, elapsed, remaining, size):
             send_message(

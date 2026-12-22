@@ -289,3 +289,71 @@ def test_video_job_closes_source_preview_before_sending_cancelled(
     cancel_idx = order.index("msg:JobCancelled")
     source_close_idx = order.index("close:source")
     assert source_close_idx < cancel_idx, f"source encoder closed after JobCancelled: {order}"
+
+
+def test_video_tile_preview_tells_the_chain_whether_the_preview_takes_pixels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # The chain anchors an HDR tile for the live preview only when the preview will take it.
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"fake")
+    model = tmp_path / "model.pth"
+    model.write_bytes(b"fake")
+    asked: list[bool] = []
+
+    class ThrottledPreviewEncoder:
+        enabled = True
+
+        def accepts(self, force: bool = False) -> bool:
+            asked.append(force)
+            return force
+
+        def submit(self, *_args, **_kwargs):
+            pass
+
+        def clear(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        worker_server.WorkerServer,
+        "_create_video_preview_encoders",
+        staticmethod(
+            lambda _self, _job_id, _data: (ThrottledPreviewEncoder(), ThrottledPreviewEncoder())
+        ),
+    )
+    callbacks = []
+
+    def fake_run(**kwargs):
+        callbacks.append(kwargs["tile_callback"])
+        raise InterruptedError("stop after setup")
+
+    monkeypatch.setattr(worker_server, "_run_video_job_fn", lambda: fake_run)
+    monkeypatch.setattr(worker_server, "send_message", lambda _m: None)
+    worker = worker_server.WorkerServer()
+    worker._engine = SimpleNamespace(take_notes=lambda: [], release_models_except=lambda _k: None)
+    worker.model_adapter = SimpleNamespace(
+        inspect=lambda _p: SimpleNamespace(scale=4, in_channels=3, out_channels=3),
+        release=lambda: None,
+    )
+    worker._run_video_job(
+        "vid-preview-gate",
+        {
+            "job_id": "vid-preview-gate",
+            "video_path": str(video),
+            "model_path": str(model),
+            "output_video_path": str(tmp_path / "out.mp4"),
+            "model_kind": "spandrel_image",
+            "device": "cpu",
+            "precision": "fp32",
+            "tile_size": 128,
+            "halo": 16,
+            "output_scale": 4,
+            "preview_enabled": True,
+        },
+    )
+    wants_pixels = callbacks[0].wants_pixels
+    assert wants_pixels(False) is False and wants_pixels(True) is True
+    assert asked == [False, True]

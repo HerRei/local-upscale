@@ -20,8 +20,9 @@ from . import sleep_recovery
 from .deflicker import AnalysisFrame, prepare_analysis_frame
 from .frame_interpolation import InterpolationTarget, interpolate_frames
 from .grain import add_grain_to_frame
-from .hdr import anchor_hdr_detail, tone_map_to_sdr
+from .hdr import anchor_hdr_detail, anchor_hdr_preview, tone_map_to_sdr
 from .inference import InferenceEngine, UnstableRestorationError, VideoFixTileCache
+from .live_preview import video_proxy_stride
 from .sharpen_steps import SHARPENING_STEPS, FrameFilter
 from .stabilise import build_stabilise_stage
 from .steps import PHASES, STEPS_BY_ID, resolved_step_params
@@ -247,13 +248,24 @@ class VideoChainContext:
                 )
             if forward_tiles and self.tile_callback is not None:
                 if pixels is not None and self.preserve_hdr:
-                    core = source_rgb[
-                        tile.core_y : tile.core_y + tile.core_h,
-                        tile.core_x : tile.core_x + tile.core_w,
-                    ]
-                    pixels = anchor_hdr_detail(
-                        core, pixels.transpose(1, 2, 0).copy(), self.transfer
-                    ).transpose(2, 0, 1)
+                    # The HDR anchor of a whole 4K tile took ~1 s in the inference thread, and
+                    # the live preview keeps ~2 tiles a second and shows a <= 640 px proxy: ask
+                    # it first (``wants_pixels(final)`` on the callback), then anchor only the
+                    # proxy's samples. The export's own anchor runs later on the whole frame.
+                    wants_pixels = getattr(self.tile_callback, "wants_pixels", None)
+                    if wants_pixels is not None and not wants_pixels(done >= count):
+                        pixels = None
+                    else:
+                        core = source_rgb[
+                            tile.core_y : tile.core_y + tile.core_h,
+                            tile.core_x : tile.core_x + tile.core_w,
+                        ]
+                        pixels = anchor_hdr_preview(
+                            core,
+                            pixels.transpose(1, 2, 0),
+                            self.transfer,
+                            video_proxy_stride(*pixels.shape[1:]),
+                        ).transpose(2, 0, 1)
                 self.tile_callback(phase, tile, pixels, done, count, image_w, image_h, size)
 
         return _callback

@@ -302,3 +302,29 @@ def test_hdr_anchor_runs_row_bands_in_parallel_with_the_serial_bytes(
     if height > 64:
         # A 4K HDR frame took ~1.1 s on one core (lane 403): row bands go to a thread pool.
         assert threading.get_ident() not in threads and len(threads) >= 2
+
+
+@pytest.mark.parametrize("transfer", [16, 18])
+@pytest.mark.parametrize("planar", [False, True])
+@pytest.mark.parametrize(
+    ("height", "width", "scale", "stride"),
+    [(135, 240, 4, 6), (77, 131, 3, 5), (64, 64, 2, 7), (100, 37, 4, 4), (20, 30, 4, 2)],
+)
+def test_hdr_preview_anchor_samples_give_the_full_anchors_bytes(
+    transfer, planar, height, width, scale, stride
+):
+    from localsr.core.hdr import anchor_hdr_preview
+
+    rng = np.random.default_rng(height + width + scale)
+    # A tile's core is a strided view into the source frame.
+    frame = rng.uniform(0, 1, (height + 9, width + 5, 3)).astype(np.float32)
+    source = frame[4 : 4 + height, 2 : 2 + width]
+    enhanced = rng.uniform(0, 1, (height * scale, width * scale, 3)).astype(np.float32)
+    if planar:
+        # The chain's tiles arrive as (C, H, W) and are seen as (H, W, C).
+        enhanced = np.ascontiguousarray(enhanced.transpose(2, 0, 1)).transpose(1, 2, 0)
+    # What the preview showed before: the whole tile anchored, then strided.
+    expected = anchor_hdr_detail(source, enhanced.copy(), transfer)[::stride, ::stride]
+    preview = anchor_hdr_preview(source, enhanced, transfer, stride)
+    assert preview.shape == expected.shape
+    assert preview.tobytes() == np.ascontiguousarray(expected).tobytes()

@@ -115,6 +115,39 @@ def anchor_hdr_detail(source: np.ndarray, enhanced: np.ndarray, transfer: int) -
     return result
 
 
+def anchor_hdr_preview(
+    source: np.ndarray, enhanced: np.ndarray, transfer: int, stride: int
+) -> np.ndarray:
+    """``anchor_hdr_detail(source, enhanced, transfer)[::stride, ::stride]`` for a live preview.
+
+    Only the blocks the stride samples are anchored, gathered into contiguous arrays (the
+    anchor's float rounding follows the memory layout), so the bytes are the same.
+    ``enhanced`` may be a strided view, such as a (C, H, W) tile seen as (H, W, C).
+    """
+    h, w = source.shape[:2]
+    scale = enhanced.shape[0] // h if h else 1
+    if stride <= scale or scale < 1:
+        return anchor_hdr_detail(source, np.ascontiguousarray(enhanced), transfer)[
+            ::stride, ::stride
+        ]
+    rows = np.arange(0, h * scale, stride)
+    columns = np.arange(0, w * scale, stride)
+    within = np.arange(scale)
+    block_rows = ((rows // scale)[:, None] * scale + within).ravel()
+    block_columns = ((columns // scale)[:, None] * scale + within).ravel()
+    sampled = anchor_hdr_detail(
+        np.ascontiguousarray(source[np.ix_(rows // scale, columns // scale)]),
+        np.ascontiguousarray(enhanced[np.ix_(block_rows, block_columns)]),
+        transfer,
+    )
+    return sampled[
+        np.ix_(
+            np.arange(rows.size) * scale + rows % scale,
+            np.arange(columns.size) * scale + columns % scale,
+        )
+    ]
+
+
 def hdr_to_linear_nits(rgb: np.ndarray, transfer: int) -> np.ndarray:
     """Decode BT.2100 HLG (1000-nit reference display) or ST 2084 PQ."""
     signal = np.clip(np.asarray(rgb, dtype=np.float32), 0, 1)
