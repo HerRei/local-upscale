@@ -210,7 +210,8 @@ export function hardwareDurationMultiplier(deviceId: string, hardware?: Hardware
     return 6.5;
   }
   if (type === 'mps' || deviceId === 'mps') {
-    const genBoost = /\bm4\b/.test(name)
+    // M5 uses M4's multiplier as a stand-in until measured.
+    const genBoost = /\bm[45]\b/.test(name)
       ? 0.72
       : /\bm3\b/.test(name)
         ? 0.84

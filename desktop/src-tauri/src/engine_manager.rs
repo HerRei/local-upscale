@@ -112,11 +112,12 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
     let rank = match backend {
         "cuda" => 0,
         "rocm" => 1,
-        "directml" => 2,
-        "qnn" => 3,
-        "mps" => 4,
-        "cpu" => 5,
-        _ => 6,
+        "xpu" => 2,
+        "directml" => 3,
+        "qnn" => 4,
+        "mps" => 5,
+        "cpu" => 6,
+        _ => 7,
     };
     (rank, backend)
 }
@@ -124,7 +125,7 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
 pub(crate) fn backend_supported_on_os(os: &str, backend: &str) -> bool {
     match os {
         "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "qnn"),
-        "linux" => matches!(backend, "cpu" | "cuda" | "rocm"),
+        "linux" => matches!(backend, "cpu" | "cuda" | "rocm" | "xpu"),
         "macos" => matches!(backend, "mps"),
         _ => backend == "cpu",
     }
@@ -134,6 +135,7 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
     match value {
         "CUDA" => Ok("cuda".into()),
         "ROCM" => Ok("rocm".into()),
+        "XPU" => Ok("xpu".into()),
         "DIRECTML" => Ok("directml".into()),
         "QNN" => Ok("qnn".into()),
         "CPU" => Ok("cpu".into()),
@@ -143,7 +145,7 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
 }
 
 fn infer_backend_from_id(id: &str) -> Option<String> {
-    for backend in ["cuda", "rocm", "directml", "qnn", "mps", "cpu"] {
+    for backend in ["cuda", "rocm", "xpu", "directml", "qnn", "mps", "cpu"] {
         if id.contains(&format!("-{backend}-")) {
             return Some(backend.into());
         }
@@ -670,12 +672,12 @@ pub(crate) fn snapshot_for(
     }
 }
 
-/// The file that names the kind of graphics engine (`cuda`, `rocm`, `directml`) a portable
+/// The file that names the kind of graphics engine (`cuda`, `rocm`, `xpu`, `directml`) a portable
 /// copy's data folder brought from another version of LocalSR.
 const ENGINE_AFTER_MOVE: &str = "engine-after-move.txt";
 
 fn graphics_backend(backend: &str) -> bool {
-    matches!(backend, "cuda" | "rocm" | "directml")
+    matches!(backend, "cuda" | "rocm" | "xpu" | "directml")
 }
 
 /// The first start of this version on a portable copy's data folder that another version

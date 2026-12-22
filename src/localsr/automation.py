@@ -251,11 +251,15 @@ def _prepare_output_directory(path: Path) -> Path:
 def select_device(requested: str) -> str:
     if requested == "cpu":
         return "cpu"
-    from localsr.core.hardware import get_capability_report
+    from localsr.core.hardware import _device_choice, get_capability_report
 
-    devices = get_capability_report()["devices"]
+    report = get_capability_report()
+    devices = report["devices"]
     if requested == "auto":
-        return str(next((device["id"] for device in devices if device["id"] != "cpu"), "cpu"))
+        choice = report.get("device_choice")
+        if isinstance(choice, dict) and isinstance(choice.get("device_id"), str):
+            return choice["device_id"]
+        return str(_device_choice(devices)["device_id"])
     available = {str(device["id"]) for device in devices} | {"cpu"}
     if requested not in available:
         listed = ", ".join(sorted(available))

@@ -391,4 +391,26 @@ describe('the words of a time', () => {
     expect(estimate('photo_bundle', 'kandinsky_imagesr_2_q8')).toBe('≈ 11 min');
     expect(estimate('reflection', 'windowseat_q2')).toBe('≈ 5 min');
   });
+
+  it('gives Apple M5 the same cold-start multiplier as M4 until measured', async () => {
+    const { hardwareDurationMultiplier } = await import('./modelTime');
+    const mac = (chip: string) => ({
+      device: {
+        id: 'mps',
+        type: 'mps',
+        name: 'Apple GPU (Metal)',
+        chip,
+        total_memory: 24 * 1024 ** 3,
+        free_memory: 18 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: true,
+        recommended_tile_sizes: [256, 512],
+      },
+    });
+    expect(hardwareDurationMultiplier('mps', mac('Apple M5'))).toBeCloseTo(
+      hardwareDurationMultiplier('mps', mac('Apple M4')),
+    );
+    expect(hardwareDurationMultiplier('mps', mac('Apple M5 Pro'))).toBeCloseTo(0.72);
+    expect(hardwareDurationMultiplier('mps', mac('Apple M5 Max'))).toBeCloseTo(0.56 * 0.72);
+  });
 });

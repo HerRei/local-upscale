@@ -976,3 +976,67 @@ def test_watch_skips_candidate_deleted_or_modified_while_earlier_file_processes(
         ("01_first.png", b"initial"),
         ("03_rewritten.png", b"updated mid-batch"),
     ]
+
+
+def test_select_device_auto_prefers_discrete_gpu_over_integrated_gpu(monkeypatch):
+    from localsr.automation import select_device
+
+    devices = [
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "Intel(R) UHD Graphics 620 (DirectML)",
+            "total_memory": 16 * 1024**3,
+            "is_integrated": True,
+        },
+        {
+            "id": "directml:1",
+            "type": "directml",
+            "name": "NVIDIA GeForce RTX 4060 Laptop GPU (DirectML)",
+            "total_memory": 8 * 1024**3,
+            "is_integrated": False,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * 1024**3,
+            "is_integrated": False,
+        },
+    ]
+    monkeypatch.setattr("localsr.core.hardware._read_verdicts", lambda: {})
+    monkeypatch.setattr("localsr.core.hardware.get_capability_report", lambda: {"devices": devices})
+    assert select_device("auto") == "directml:1"
+
+
+def test_select_device_auto_skips_igpu_measured_slower_than_cpu(monkeypatch):
+    from localsr.automation import select_device
+
+    devices = [
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "Intel(R) UHD Graphics 620 (DirectML)",
+            "total_memory": 16 * 1024**3,
+            "is_integrated": True,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * 1024**3,
+            "is_integrated": False,
+        },
+    ]
+    verdicts = {
+        "span_photo_x4": {
+            "accepted": True,
+            "device_id": "directml:0",
+            "device": "Intel UHD Graphics 620 (DirectML)",
+            "gpu_ms": 950.0,
+            "cpu_ms": 420.0,
+        }
+    }
+    monkeypatch.setattr("localsr.core.hardware._read_verdicts", lambda: verdicts)
+    monkeypatch.setattr("localsr.core.hardware.get_capability_report", lambda: {"devices": devices})
+    assert select_device("auto") == "cpu"

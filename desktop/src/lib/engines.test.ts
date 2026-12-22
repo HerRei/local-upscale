@@ -6,6 +6,7 @@ import {
   engineListRows,
   engineShortName,
   engineUsable,
+  isGpuBackend,
   plainEngineError,
   recommendedEngineOffer,
 } from './engines';
@@ -16,9 +17,12 @@ describe('engine helpers', () => {
     expect(engineDisplayName('directml')).toBe('DirectML');
     expect(engineDisplayName('cuda')).toBe('NVIDIA CUDA');
     expect(engineDisplayName('rocm')).toBe('AMD ROCm');
+    expect(engineDisplayName('xpu')).toBe('Intel XPU');
     expect(engineShortName('cuda')).toBe('NVIDIA');
     expect(engineShortName('rocm')).toBe('AMD');
+    expect(engineShortName('xpu')).toBe('Intel XPU');
     expect(engineShortName('directml')).toBe('DirectML');
+    expect(isGpuBackend('xpu')).toBe(true);
   });
 
   it('offers the recommended GPU engine only after setup and when not installed or dismissed', () => {
@@ -219,6 +223,34 @@ describe('engine helpers', () => {
       bundled: true,
       removable: false,
     });
+  });
+
+  it('orders xpu after rocm and before cpu in engine rows', () => {
+    const engines = structuredClone(demoSnapshot().engines!);
+    engines.recommendation = { backend: 'cpu' };
+    engines.catalog = [
+      {
+        backend: 'xpu',
+        engine_id: 'linux-x86_64-xpu-080',
+        version: '0.8.0-beta',
+        size: 1,
+        manifest_url: 'https://example.test/xpu/engine-payload.json',
+        parts_count: 1,
+        installed: false,
+        active: false,
+      },
+      {
+        backend: 'rocm',
+        engine_id: 'linux-x86_64-rocm-080',
+        version: '0.8.0-beta',
+        size: 1,
+        manifest_url: 'https://example.test/rocm/engine-payload.json',
+        parts_count: 1,
+        installed: false,
+        active: false,
+      },
+    ];
+    expect(engineListRows(engines).map((row) => row.backend)).toEqual(['rocm', 'xpu', 'cpu']);
   });
 
   it('maps technical error prefixes into plain wording', () => {

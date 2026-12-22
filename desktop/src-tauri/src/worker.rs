@@ -5240,6 +5240,7 @@ fn backend_name(backend: &str) -> &'static str {
     match backend {
         "cuda" => "NVIDIA CUDA",
         "rocm" => "AMD ROCm",
+        "xpu" => "Intel XPU",
         "directml" => "DirectML",
         "mps" => "Apple Silicon (MPS)",
         _ => "CPU",

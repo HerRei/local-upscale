@@ -15,11 +15,11 @@ across sessions or place the I2I case on a larger scratch volume.
 | Kaggle P100 | `p100.yaml` | CUDA 12.6 wheel with sm_60. CUDA 13 wheels exclude Pascal. |
 | Kaggle or Colab T4 | `t4.yaml` | CUDA 12.6 or 13.x with sm_75. |
 | Colab L4 | `l4.yaml` | CUDA 12.6 or 13.x with Ada-compatible sm_86+ binaries. |
-| RTX PRO 6000 | `rtxpro6000.yaml` | PyTorch 2.13 CUDA 13.0 or a newer compatible build with sm_120. |
+| RTX PRO 6000 | `rtxpro6000.yaml` | PyTorch 2.15 CUDA 13.2 or a newer compatible build with sm_120. |
 
 Use the notebook's working GPU build or install the project's PyTorch / TorchVision versions
 from the appropriate PyTorch wheel index before installing the remaining dependencies.
-For example, the RC2 pins are PyTorch 2.13.0 and TorchVision 0.28.0. P100 and T4 require
+For example, the RC2 pins are PyTorch 2.15.0 (CUDA 13.2) and TorchVision 0.29.2. P100 and T4 require
 different wheel choices when starting from the CUDA 13 release lock.
 [PyTorch CUDA support matrix](https://github.com/pytorch/pytorch/blob/main/RELEASE.md#pytorch-cuda-support-matrix)
 
