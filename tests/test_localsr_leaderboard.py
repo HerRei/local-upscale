@@ -2172,6 +2172,15 @@ def test_early_post_refusals_drain_bounded_body_and_close_on_oversize_or_unknown
             real_close(request)
 
     monkeypatch.setattr(srv, "close_request", observe_close)
+
+    def closes_seen() -> list[bytes]:
+        # The client reads to the end once the server shuts its side; the server thread
+        # closes the socket just after, so wait for that close to be observed.
+        deadline = time.monotonic() + 5
+        while not unread_at_close and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return unread_at_close
+
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_address[1]
     try:
@@ -2188,7 +2197,7 @@ def test_early_post_refusals_drain_bounded_body_and_close_on_oversize_or_unknown
         assert status_line.startswith(b"HTTP/1.0 429"), status_line
         assert "Too many submissions" in json.loads(body)["message"]
         assert headers.get("retry-after") == "3600"
-        assert unread_at_close == [b""]
+        assert closes_seen() == [b""]
 
         # Other bounded early refusals (404, 415, 503 read-only) also drain <= MAX_BODY bodies.
         body_12k = b"a" * (12 * 1024)
@@ -2211,14 +2220,14 @@ def test_early_post_refusals_drain_bounded_body_and_close_on_oversize_or_unknown
             status_line, _, body = _raw_http_response(port, req)
             assert status_line.startswith(expected), status_line
             assert json.loads(body)["message"]
-            assert unread_at_close == [b""]
+            assert closes_seen() == [b""]
 
         readonly.write_text("")
         unread_at_close.clear()
         status_line, _, body = _raw_http_response(port, req_429)
         assert status_line.startswith(b"HTTP/1.0 503"), status_line
         assert "read-only" in json.loads(body)["message"]
-        assert unread_at_close == [b""]
+        assert closes_seen() == [b""]
         readonly.unlink()
 
         # > MAX_BODY (413) and unknown length (411/400) send Connection: close without reading.
