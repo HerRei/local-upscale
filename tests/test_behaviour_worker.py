@@ -191,10 +191,21 @@ def test_m15_child_process_census_detects_stray_child_and_passes_when_clean():
     )
 
 
+def _worker_interpreter(env: dict[str, str]) -> str:
+    """The interpreter that is the worker process itself. In a Windows virtual environment
+    sys.executable is a launcher that runs the base interpreter as its child, which the M15
+    census rightly counts as a stray child; start the base interpreter as the launcher does."""
+    base = getattr(sys, "_base_executable", sys.executable)
+    if sys.platform == "win32" and sys.prefix != sys.base_prefix and base != sys.executable:
+        env["__PYVENV_LAUNCHER__"] = sys.executable
+        return base
+    return sys.executable
+
+
 def test_behaviour_worker_runs_real_cpu_photo_and_video_jobs_end_to_end():
     env = dict(os.environ, PYTHONPATH=str((ROOT / "src").resolve()))
     report = bw.run_behaviour_check(
-        [sys.executable, "-m", "localsr.worker.server"],
+        [_worker_interpreter(env), "-m", "localsr.worker.server"],
         env=env,
         run_import_check=False,
         timeout=120.0,
