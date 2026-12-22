@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -2069,3 +2070,26 @@ def test_ubuntu_host_rule_rejects_gpl_only_packages(
     else:
         assert f"usr/lib/{library}" in report["unmatched"]
         assert report["passed"] is False
+
+
+# Entries that pointed at the whole notices file without a section naming them (lane 420).
+# microsoft-dbghelp is not here: Microsoft publishes its redistribution terms only inside the
+# Windows SDK installer, so there is no text to quote yet.
+_NOTICE_SECTIONS = {
+    "openssl-3": "OpenSSL 3 Apache-2.0 notice",
+    "vulkan-loader": "Khronos Vulkan Loader Apache-2.0 notice",
+    "gcc-runtime-exception-libs": "GCC Runtime Library Exception 3.1 notice",
+    "microsoft-vcpp-redist": "Microsoft Visual C++ runtime redistribution notice",
+    "image-codec-libwebp": "libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices",
+    "image-codec-libpng": "libpng 1.6.56",
+}
+
+
+@pytest.mark.parametrize("entry_id", sorted(_NOTICE_SECTIONS))
+def test_entry_notice_names_a_section_of_the_notices_file(entry_id: str) -> None:
+    manifest = json.loads((ROOT / "packaging/third-party/binaries.json").read_text("utf-8"))
+    entry = next(e for e in manifest["entries"] if e["id"] == entry_id)
+    heading = _NOTICE_SECTIONS[entry_id]
+    assert entry["notice"] == f"THIRD_PARTY_NOTICES.md#{heading}"
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    assert re.search(rf"^#+ {re.escape(heading)}$", notices, re.M), heading

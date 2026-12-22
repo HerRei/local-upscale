@@ -148,7 +148,7 @@
       "licence": "Apache-2.0",
       "vendor": "OpenSSL",
       "basis": "OpenSSL 3.x is licensed under the Apache License 2.0 (https://www.openssl.org/source/apache-license-2.0.txt).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#OpenSSL 3 Apache-2.0 notice",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -256,7 +256,7 @@
       "licence": "Apache-2.0",
       "vendor": "Khronos Group",
       "basis": "Vulkan-Loader is licensed under Apache-2.0 (https://github.com/KhronosGroup/Vulkan-Loader/blob/main/LICENSE.txt).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#Khronos Vulkan Loader Apache-2.0 notice",
       "source": "ubuntu-src",
       "reviewed": "2026-12-20"
     },
@@ -268,7 +268,7 @@
       "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
       "vendor": "GCC",
       "basis": "GCC Runtime Library Exception 3.1 permits linking and redistribution with any license (https://www.gnu.org/licenses/gcc-exception-3.1.en.html).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#GCC Runtime Library Exception 3.1 notice",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -317,7 +317,7 @@
       "licence": "LicenseRef-Microsoft-Visual-C++-Redistributable",
       "vendor": "Microsoft",
       "basis": "Listed in Microsoft Visual Studio redist.txt as redistributable runtime DLLs (https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#Microsoft Visual C++ runtime redistribution notice",
       "source": "none",
       "reviewed": "2026-12-22",
       "review_on_new": true,
@@ -893,7 +893,7 @@
       "licence": "BSD-3-Clause",
       "vendor": "Google / WebM",
       "basis": "libwebp is licensed under BSD-3-Clause (https://chromium.googlesource.com/webm/libwebp/+/refs/heads/main/COPYING).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -905,7 +905,7 @@
       "licence": "Libpng",
       "vendor": "libpng",
       "basis": "PNG Reference Library License version 2 (https://www.libpng.org/pub/png/src/libpng-LICENSE.txt).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#libpng 1.6.56",
       "source": "none",
       "reviewed": "2026-12-20"
     },
