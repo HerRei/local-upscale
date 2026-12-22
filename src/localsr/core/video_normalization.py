@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
@@ -316,29 +317,31 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
                 )
             )
 
-    for number, frame in enumerate(_chain_first(first, frames)):
-        if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError("video job cancelled")
-        if frame.width != first.width or frame.height != first.height:
-            break
-        frame.pts = number
-        # Full vertical resolution preserves even/odd fields for cadence and comb checks;
-        # a quarter of the columns is enough.
-        luma = frame.to_ndarray(format="gray")[:, ::4].astype(np.float32)
-        if previous is not None:
-            changes.append(float(np.abs(luma - previous).mean()))
-            if luma.shape[0] >= 4:
-                top_diffs.append(float(np.abs(luma[0::2] - previous[0::2]).mean()))
-                bot_diffs.append(float(np.abs(luma[1::2] - previous[1::2]).mean()))
-                inter = np.abs(luma[1:-1] - 0.5 * (luma[:-2] + luma[2:]))
-                intra = 0.5 * np.abs(luma[2:] - luma[:-2])
-                motion = np.abs(luma[1:-1] - previous[1:-1]) > _COMB_MOTION_THRESHOLD
-                if int(motion.sum()) >= _COMB_MIN_MOVING_PIXELS:
-                    moving_combs.append(float((inter - intra)[motion].mean()))
-        previous = luma
-        for name, graph in graphs.items():
-            graph.push(frame)
-            collect(name)
+    def push(name, frame):
+        graphs[name].push(frame)
+        collect(name)
+
+    # The graphs share nothing and FFmpeg filters with the GIL released: each frame goes to
+    # all three at once (fieldmatch alone took ~23 ms a 1080p frame per field order), while
+    # the next frame is decoded. Each graph still gets every frame in order.
+    pool = ThreadPoolExecutor(max_workers=len(graphs), thread_name_prefix="localsr-scan")
+    pushed: list[Future] = []
+    try:
+        for number, frame in enumerate(_chain_first(first, frames)):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            if frame.width != first.width or frame.height != first.height:
+                break
+            luma = frame.to_ndarray(format="gray")[:, ::4].astype(np.float32)
+            for done in pushed:
+                done.result()
+            frame.pts = number
+            pushed = [pool.submit(push, name, frame) for name in graphs]
+            previous = _scan_motion(luma, previous, changes, top_diffs, bot_diffs, moving_combs)
+        for done in pushed:
+            done.result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     for name, graph in graphs.items():
         graph.push(None)
         collect(name)
@@ -354,6 +357,24 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
     if found.kind in {"progressive", "unknown"} and _repeats_every_fifth(changes):
         return replace(found, kind="film", field_order="tff", duplicates=True)
     return found
+
+
+def _scan_motion(luma, previous, changes, top_diffs, bot_diffs, moving_combs):
+    """Add one frame's change, field and comb measures; return it as the next ``previous``.
+
+    Full vertical resolution preserves even/odd fields for cadence and comb checks; a quarter
+    of the columns is enough."""
+    if previous is not None:
+        changes.append(float(np.abs(luma - previous).mean()))
+        if luma.shape[0] >= 4:
+            top_diffs.append(float(np.abs(luma[0::2] - previous[0::2]).mean()))
+            bot_diffs.append(float(np.abs(luma[1::2] - previous[1::2]).mean()))
+            inter = np.abs(luma[1:-1] - 0.5 * (luma[:-2] + luma[2:]))
+            intra = 0.5 * np.abs(luma[2:] - luma[:-2])
+            motion = np.abs(luma[1:-1] - previous[1:-1]) > _COMB_MOTION_THRESHOLD
+            if int(motion.sum()) >= _COMB_MIN_MOVING_PIXELS:
+                moving_combs.append(float((inter - intra)[motion].mean()))
+    return luma
 
 
 def _has_3_2_cadence(top_diffs: list[float], bot_diffs: list[float], field_order: str) -> bool:
