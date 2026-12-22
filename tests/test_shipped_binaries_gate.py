@@ -1844,7 +1844,9 @@ def test_windows_cudnn_entry_covers_every_linux_cudnn_component():
     entries = {
         e["id"]: e
         for e in json.loads(
-            (Path(__file__).resolve().parents[1] / "packaging/third-party/binaries.json").read_text()
+            (
+                Path(__file__).resolve().parents[1] / "packaging/third-party/binaries.json"
+            ).read_text()
         )["entries"]
     }
     linux = set(re.findall(r"libcudnn(_[a-z_]+)?\.so", entries["nvidia-cudnn-linux"]["glob"]))
