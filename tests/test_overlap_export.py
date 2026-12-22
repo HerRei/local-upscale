@@ -252,3 +252,40 @@ def test_strip_precompressor_mismatch_is_discarded_safely(tmp_path):
             arr = np.asarray(im.convert("RGB"))
             assert np.array_equal(arr[:, :, 0], arr[:, :, 1])
             assert np.array_equal(arr[:, :, 1], arr[:, :, 2])
+
+
+@pytest.mark.parametrize("drop", ["reset", "cancel"])
+def test_dropping_the_precompressor_waits_for_running_strips(tmp_path, monkeypatch, drop):
+    # The caller unmaps the writer right after reset() / close(cancel=True) (OOM retry, stop,
+    # error). A strip worker still reading the memmap then would crash the process.
+    import threading
+    import time
+    import types
+
+    started = threading.Event()
+    running = []
+    real_strip = png_writer._strip
+
+    def slow_strip(*args, **kwargs):
+        running.append(1)
+        started.set()
+        time.sleep(0.3)
+        try:
+            return real_strip(*args, **kwargs)
+        finally:
+            running.pop()
+
+    monkeypatch.setattr(png_writer, "_strip", slow_strip)
+    width, height = 256, 128
+    pre = png_writer.StripPrecompressor(
+        fmt="png", size=(width, height), bit_depth=8, channels=3, max_workers=2
+    )
+    planes = _make_planes(width, height, np.uint8)
+    tile = types.SimpleNamespace(out_x=0, out_w=width, out_y=0, out_h=height)
+    pre.on_tile_completed(planes, tile, width, height)
+    assert started.wait(5)
+    if drop == "reset":
+        pre.reset()
+    else:
+        pre.close(cancel=True)
+    assert running == []
