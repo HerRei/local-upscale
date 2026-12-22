@@ -271,10 +271,14 @@ ROCM_TUNING_TABLE: tuple[RocmTuningRule, ...] = (
         model="tiled_gpu_queue",
         setting="queue_tiles",
         value=True,
-        arches=("gfx906",),
+        arches=("gfx906", "gfx1200"),
         min_free_vram_mib=0,
         switch=GPU_QUEUE_CUDA_SWITCH,
-        measured_gain="VII 2.13+rocm7.2 PULSE-S 720p 1.09x / 1080p 1.06x, bit-identical",
+        measured_gain=(
+            "VII 2.13+rocm7.2 PULSE-S 720p 1.09x / 1080p 1.06x, bit-identical; RX9060 "
+            "2.13+rocm7.2 (lane 410, FIND_MODE=FAST, real 2.4/9.8 MP photos, 4 paired runs) "
+            "PULSE 1.19-1.47x, SPAN 1.13-1.73x, bit-identical, +12 MiB peak"
+        ),
     ),
     RocmTuningRule(
         model="flashvsr_v11",

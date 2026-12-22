@@ -172,7 +172,7 @@ def test_detect_rocm_device_info_accepts_hip_and_rejects_nvidia_and_cpu(monkeypa
     )
 
 
-def test_rocm_transfer_queue_defaults_on_gfx906_and_stays_opt_in_on_gfx1200(monkeypatch):
+def test_rocm_transfer_queue_defaults_on_gfx906_and_gfx1200(monkeypatch):
     monkeypatch.delenv(GPU_QUEUE_CUDA_SWITCH, raising=False)
     monkeypatch.delenv(DISABLE_ROCM_TUNING_ENV, raising=False)
     monkeypatch.delenv(DISABLE_CUDA_TUNING_ENV, raising=False)
@@ -182,14 +182,15 @@ def test_rocm_transfer_queue_defaults_on_gfx906_and_stays_opt_in_on_gfx1200(monk
     rdna3 = _rocm("gfx1100")
 
     assert select_cuda_tile_queue(rocm_info=vii) is True
-    assert select_cuda_tile_queue(rocm_info=rx9060) is False
+    assert select_cuda_tile_queue(rocm_info=rx9060) is True
     assert select_cuda_tile_queue(rocm_info=rdna3) is False
 
     # Explicit env switch overrides in both directions.
     monkeypatch.setenv(GPU_QUEUE_CUDA_SWITCH, "0")
     assert select_cuda_tile_queue(rocm_info=vii) is False
+    assert select_cuda_tile_queue(rocm_info=rx9060) is False
     monkeypatch.setenv(GPU_QUEUE_CUDA_SWITCH, "1")
-    assert select_cuda_tile_queue(rocm_info=rx9060) is True
+    assert select_cuda_tile_queue(rocm_info=rdna3) is True
     monkeypatch.delenv(GPU_QUEUE_CUDA_SWITCH)
 
     # Master disable switches turn off the gfx906 default.
@@ -352,7 +353,7 @@ def test_rocm_tuning_table_is_populated_and_documented():
     keys = {(r.model, r.setting, r.arches) for r in ROCM_TUNING_TABLE}
     assert ("PULSE", "tile_size", ("gfx906",)) in keys
     assert ("SPAN", "tile_size", ("gfx906",)) in keys
-    assert ("tiled_gpu_queue", "queue_tiles", ("gfx906",)) in keys
+    assert ("tiled_gpu_queue", "queue_tiles", ("gfx906", "gfx1200")) in keys
     # FlashVSR FP16 TCDecoder is on for the RX 9060 XT (gfx1200) only.
     assert ("flashvsr_v11", "tcd_dtype", ("gfx1200",)) in keys
 
