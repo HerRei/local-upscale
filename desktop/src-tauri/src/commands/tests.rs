@@ -5845,7 +5845,10 @@ fn a_queued_quick_edit_of_your_own_model_is_sent_as_best() {
     };
     // A queue row that asks for Quick with your own files runs them in Best.
     let mut own = queued(crate::editing::CUSTOM_EDIT_MODEL_ID);
+    // An ordinary edit never carries Expand's photo model, whatever the row holds.
+    own["data"]["expand_upscale_model_path"] = json!("/elsewhere/photo.safetensors");
     use_current_programs(&state, &mut own).unwrap();
+    assert!(own["data"].get("expand_upscale_model_path").is_none(), "{own}");
     assert!(own["data"].get("speed").is_none(), "{own}");
     assert!(own["data"].get("lightning_lora_path").is_none(), "{own}");
     // A Qwen bundle of the catalog keeps Quick, with the file installed now.
@@ -10303,6 +10306,33 @@ mod lowlight {
         // 5. Switched off again: refused again, the file does not matter.
         lock(&state.settings).unwrap().expand = false;
         assert!(expand_lora_path(&state, family).is_err());
+    }
+
+    #[test]
+    fn expand_enlarges_its_new_area_with_localsr_photo_s_when_it_is_installed() {
+        let (directory, state) = estimate_state();
+        let set = |installed: bool, path: Option<String>| {
+            for model in &mut lock(&state.catalog).unwrap().models {
+                if model.model_id == EXPAND_PHOTO_MODEL_ID {
+                    model.installed = installed;
+                    model.installed_path = path.clone();
+                }
+            }
+        };
+        assert!(lock(&state.catalog)
+            .unwrap()
+            .models
+            .iter()
+            .any(|model| model.model_id == EXPAND_PHOTO_MODEL_ID));
+        set(false, None);
+        assert_eq!(expand_upscale_model_path(&state).unwrap(), None);
+        let path = directory.path().join("4xLocalSRPhoto_PULSE-64x8.safetensors");
+        fs::write(&path, "weights").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        set(true, Some(path.clone()));
+        assert_eq!(expand_upscale_model_path(&state).unwrap(), Some(path));
+        set(true, Some(String::new()));
+        assert_eq!(expand_upscale_model_path(&state).unwrap(), None);
     }
 
     #[test]

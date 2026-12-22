@@ -846,11 +846,27 @@ fn build_edit_request(
         expand_lora_path: expand
             .and_then(|(_, path)| path)
             .map(|path| path.to_string_lossy().into_owned()),
+        // Resolved when the job is sent (`use_current_programs`), like the add-on.
+        expand_upscale_model_path: None,
     })
 }
 
 /// The engine feature for `expand` and `expand_lora_path` on an edit request.
 pub(crate) const EDIT_EXPAND_FEATURE: &str = "edit_expand";
+
+/// The photo model that enlarges Expand's new area: the app's own small photo upscaler.
+pub(crate) const EXPAND_PHOTO_MODEL_ID: &str = "localsr_quick_x4_v1";
+
+/// Where LocalSR Photo S is installed, for Expand's new area; `None` when it is not (the engine
+/// then enlarges the new area bicubically). The engine checks the file against the catalog.
+pub(crate) fn expand_upscale_model_path(state: &AppState) -> AppResult<Option<String>> {
+    Ok(lock(&state.catalog)?
+        .models
+        .iter()
+        .find(|model| model.model_id == EXPAND_PHOTO_MODEL_ID && model.installed)
+        .and_then(|model| model.installed_path.clone())
+        .filter(|path| !path.is_empty()))
+}
 
 /// The installed Expand add-on for a model family. Refused while Settings › Labs › Expand is
 /// off, on an engine without the feature, and when the add-on is not downloaded; the
@@ -5340,8 +5356,17 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
                     "expand_lora_path".into(),
                     Value::String(lora.to_string_lossy().into_owned()),
                 );
+                match expand_upscale_model_path(state)? {
+                    Some(path) => {
+                        data.insert("expand_upscale_model_path".into(), Value::String(path));
+                    }
+                    None => {
+                        data.remove("expand_upscale_model_path");
+                    }
+                }
             } else {
                 data.remove("expand_lora_path");
+                data.remove("expand_upscale_model_path");
             }
         }
         "job_request" => {

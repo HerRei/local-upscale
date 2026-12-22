@@ -568,6 +568,10 @@ pub struct EditJobRequest {
     /// The installed Expand add-on; resolved again from the catalog when the job is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expand_lora_path: Option<String>,
+    /// Expand (Labs): the installed photo model (LocalSR Photo S) that enlarges the new area;
+    /// resolved only when the job is sent, and left out when it is not installed (bicubic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand_upscale_model_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

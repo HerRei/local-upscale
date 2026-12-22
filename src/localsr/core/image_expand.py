@@ -51,6 +51,9 @@ COARSE_SIGMA_SHARE = 0.05  # the slow part: the model's colour offset along the 
 COARSE_LIMIT = 40.0  # levels; the slow part never moves the new area further than this
 RING_DEPTH = 3  # model pixels along the photo's edge where the seam correction is measured
 MONOCHROME_CHROMA = 12  # 99th percentile of max-min over RGB, 8-bit levels
+SR_TILE = 256  # model-picture pixels per tile of the photo model
+SR_HALO = 16  # context round each tile
+SR_MIN_FACTOR = 1.5  # below this enlargement the photo model is not worth its load
 LUMA = np.array([0.299, 0.587, 0.114], np.float32)
 CHUNK_ROWS = 256
 
@@ -213,8 +216,11 @@ def compose(
     truth = reference_f[y0:y1, x0:x1]
 
     # 1. A black-and-white photo: the model's colour is dropped, its light and dark kept.
-    if is_monochrome(truth):
+    monochrome = is_monochrome(truth)
+    tint = None
+    if monochrome:
         model_f = _neutral(model_f, truth)
+        tint = (truth - (truth @ LUMA)[..., None]).mean((0, 1))
 
     # 2. The seam: the photo minus the model's redraw of it, as two smooth fields carried out
     # from the photo's edge: the slow part (the model's colour offset there) over the whole new
@@ -279,6 +285,8 @@ def compose(
         if weight.any():
             correction += field_rows(channels[1], top, bottom) * weight[..., None]
         view = out[top:bottom].astype(np.float32)
+        if tint is not None:
+            view = (view @ LUMA)[..., None] + tint
         out[top:bottom] = np.rint(np.clip(view + correction, 0.0, 255.0)).astype(np.uint8)
 
     # 5. The photo itself, untouched.
@@ -290,6 +298,77 @@ def compose(
         return Image.fromarray(result, mode="RGBA")
     out[oy0:oy1, ox0:ox1] = original
     return Image.fromarray(out, mode="RGB")
+
+
+def _torch_device(device: str):
+    import torch
+
+    kind = device.partition(":")[0]
+    if kind == "cuda" and torch.cuda.is_available():
+        return torch.device(device)
+    if kind == "mps" and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def model_upscaler(path: str, device: str, *, log: Callable[[str], None] | None = None):
+    """``compose``'s ``upscale`` through the app's photo model at ``path``: the model picture is
+    enlarged by the network (in tiles), then brought to the canvas size with Lanczos. The file
+    goes through the same checks as any upscale (catalog SHA-256, no unverified pickles).
+
+    A failure while enlarging (memory, a driver) falls back to bicubic and says so in ``log``."""
+    import torch
+
+    from localsr.core.model_adapter import ModelAdapter
+
+    torch_device = _torch_device(device)
+    dtype = torch.float16 if torch_device.type == "cuda" else torch.float32
+    adapter = ModelAdapter(allow_unverified_checkpoints=False)
+    network, parsed = adapter.load(path, torch_device, dtype)
+    scale = int(parsed.scale)
+
+    def enlarge(picture: np.ndarray) -> np.ndarray:
+        height, width = picture.shape[:2]
+        out = np.empty((height * scale, width * scale, 3), np.uint8)
+        with torch.inference_mode():
+            for y0 in range(0, height, SR_TILE):
+                for x0 in range(0, width, SR_TILE):
+                    y1, x1 = min(height, y0 + SR_TILE), min(width, x0 + SR_TILE)
+                    ya, xa = max(0, y0 - SR_HALO), max(0, x0 - SR_HALO)
+                    yb, xb = min(height, y1 + SR_HALO), min(width, x1 + SR_HALO)
+                    tile = torch.from_numpy(
+                        np.ascontiguousarray(picture[ya:yb, xa:xb].transpose(2, 0, 1))
+                    )
+                    tile = (tile.to(torch_device, torch.float32) / 255.0).to(dtype)[None]
+                    answer = network(tile)[0].float().clamp(0.0, 1.0).mul(255.0).round()
+                    answer = answer.byte().permute(1, 2, 0).cpu().numpy()
+                    oy, ox = (y0 - ya) * scale, (x0 - xa) * scale
+                    out[y0 * scale : y1 * scale, x0 * scale : x1 * scale] = answer[
+                        oy : oy + (y1 - y0) * scale, ox : ox + (x1 - x0) * scale
+                    ]
+        return out
+
+    def upscale(image: Image.Image, size: tuple[int, int]) -> Image.Image:
+        if size[0] < image.width * SR_MIN_FACTOR and size[1] < image.height * SR_MIN_FACTOR:
+            return image.resize(size, Image.Resampling.BICUBIC)
+        try:
+            big = Image.fromarray(enlarge(np.asarray(image.convert("RGB"))))
+        except (RuntimeError, MemoryError) as error:
+            if log is not None:
+                log(f"The new area was enlarged without the photo model ({error}).")
+            return image.resize(size, Image.Resampling.BICUBIC)
+        finally:
+            if torch_device.type == "mps":
+                torch.mps.empty_cache()
+            elif torch_device.type == "cuda":
+                torch.cuda.empty_cache()
+        if big.size == size:
+            return big
+        resized = big.resize(size, Image.Resampling.LANCZOS)
+        big.close()
+        return resized
+
+    return upscale
 
 
 def seam_metric(picture: np.ndarray, add: Expand, strip: int = 16) -> tuple[float, float]:

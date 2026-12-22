@@ -147,6 +147,10 @@
                 "type": "string", "minLength": 1,
                 "description": "The installed Expand add-on file, resolved by the host when it sends the job. Required with expand."
               },
+              "expand_upscale_model_path": {
+                "type": "string", "minLength": 1,
+                "description": "Expand (Labs): the installed photo model (LocalSR Photo S) that enlarges the new area, resolved by the host when it sends the job. Only with expand; without it the new area is enlarged bicubically."
+              },
               "reference_paths": {
                 "type": ["array", "null"],
                 "items": { "type": "string", "minLength": 1 },

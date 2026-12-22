@@ -1507,6 +1507,18 @@ def _run_expand_passes(
             log=lambda message: emit(LogMessage(level="warning", message=message)),
         )
 
+    def warn(message):
+        emit(LogMessage(level="warning", message=message))
+
+    # The new area is enlarged by the app's photo model when the host sends one (it is much
+    # less soft at 100 % than a bicubic enlargement of the model's <= 1024 px picture).
+    upscale = None
+    photo_model = data.get("expand_upscale_model_path")
+    if photo_model:
+        try:
+            upscale = image_expand.model_upscaler(photo_model, device, log=warn)
+        except Exception as error:  # noqa: BLE001 - a photo model that cannot load costs nothing
+            warn(f"The new area is enlarged without the photo model: {error}")
     try:
         expanded = image_expand.run_passes(
             image,
@@ -1515,6 +1527,7 @@ def _run_expand_passes(
             run_native=run_native,
             work=work,
             cancel=cancel,
+            upscale=upscale,
         )
     except InterruptedError:
         raise InterruptedError("Expanding cancelled.") from None

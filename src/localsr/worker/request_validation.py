@@ -495,6 +495,10 @@ def validate_edit_job(data: Any) -> None:
         raise InvalidRequest(
             'The edit job request has "expand" but no "expand_lora_path" (the Expand add-on).'
         )
+    if data.get("expand_upscale_model_path") is not None and data.get("expand") is None:
+        raise InvalidRequest(
+            'The edit job request has "expand_upscale_model_path" but no "expand".'
+        )
     if not data.get("prompt") and data.get("expand") is None:
         raise InvalidRequest('The edit job request has an empty "prompt" without "expand".')
     if data.get("speed", "full") == "lightning" and "lightning_lora_path" not in data:

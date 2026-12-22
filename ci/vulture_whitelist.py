@@ -387,3 +387,4 @@ merge_platform
 seam_metric
 composite_tag
 expand_lora_path
+expand_upscale_model_path

@@ -170,6 +170,8 @@ class EditJobRequest:
     # Generative Expand (Labs): pixels added on each side, and the installed add-on file.
     expand: dict[str, int] | None = None
     expand_lora_path: str | None = None
+    # The app's photo model for the new area (optional; bicubic without it).
+    expand_upscale_model_path: str | None = None
 
     def to_json(self) -> str:
         # An optional field left at None is left out: the schema takes its absence, and

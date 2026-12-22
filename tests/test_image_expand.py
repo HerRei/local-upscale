@@ -792,3 +792,118 @@ def test_the_window_and_the_engine_agree_on_the_shared_cases():
         add = parse_expand(raw, width, height)
         got = [[p.left, p.top, p.right, p.bottom] for p in plan_passes(add, width, height)]
         assert got == case["passes"], case
+
+
+# ---------------------------------------------------------------- the new area through the photo model
+
+
+def tiny_photo_model(directory: Path) -> Path:
+    """A real (random) ×4 PULSE network, as the app's LocalSR Photo S is one."""
+    import torch
+    from safetensors.torch import save_file
+
+    from localsr.image_models.pulse.arch import PULSE
+
+    torch.manual_seed(0)
+    path = directory / "tiny_photo_x4.safetensors"
+    save_file(PULSE(dim=16, scale=4, n_blocks=2).state_dict(), str(path))
+    return path
+
+
+def test_the_photo_model_enlarges_tile_by_tile_as_in_one_piece(monkeypatch, tmp_path):
+    from localsr.core import image_expand
+
+    path = tiny_photo_model(tmp_path)
+    picture = Image.fromarray(scene(150, 100))
+    whole = np.asarray(image_expand.model_upscaler(str(path), "cpu")(picture, (600, 400)))
+    monkeypatch.setattr(image_expand, "SR_TILE", 48)
+    tiled = np.asarray(image_expand.model_upscaler(str(path), "cpu")(picture, (600, 400)))
+    assert whole.shape == tiled.shape == (400, 600, 3)
+    assert np.abs(whole.astype(int) - tiled.astype(int)).max() <= 2
+    # Another size than the model's ×4: enlarged by it, then brought to the size asked for.
+    assert image_expand.model_upscaler(str(path), "cpu")(picture, (700, 466)).size == (700, 466)
+
+
+def test_an_unverified_pickle_checkpoint_is_refused_as_the_photo_model(tmp_path):
+    from localsr.core import image_expand
+    from localsr.core.model_adapter import CheckpointSecurityError
+
+    unknown = tmp_path / "someone_elses.pth"
+    unknown.write_bytes(b"not loaded")
+    with pytest.raises(CheckpointSecurityError):
+        image_expand.model_upscaler(str(unknown), "cpu")
+
+
+def test_with_the_photo_model_the_new_area_goes_through_it(monkeypatch, tmp_path):
+    from localsr.core import image_expand
+
+    # Big enough that the model's picture is enlarged more than SR_MIN_FACTOR.
+    photo, _ = prepare(monkeypatch, tmp_path, size=(1200, 900))
+    model = tiny_photo_model(tmp_path / "models")
+    run_job(monkeypatch, tmp_path, edit_request(tmp_path))
+    with Image.open(tmp_path / "output.png") as plain:
+        bicubic = np.asarray(plain.convert("RGB"))
+    (tmp_path / "output.png").unlink()
+    calls = []
+    real = image_expand.model_upscaler
+
+    def spy(path, device, **kwargs):
+        calls.append((path, device))
+        upscale = real(path, "cpu", **kwargs)
+
+        def marked(image, size):
+            # The real network's answer, made recognisable: 40 levels lighter.
+            calls.append(size)
+            enlarged = np.asarray(upscale(image, size)).astype(np.int16) + 40
+            return Image.fromarray(np.clip(enlarged, 0, 255).astype(np.uint8))
+
+        return marked
+
+    monkeypatch.setattr(image_expand, "model_upscaler", spy)
+    data = edit_request(tmp_path, expand_upscale_model_path=str(model))
+    run_job(monkeypatch, tmp_path, data)
+    with Image.open(tmp_path / "output.png") as done:
+        out = np.asarray(done.convert("RGB"))
+    assert calls == [(str(model), "mps"), (1400, 900)]
+    assert out[:, 100:1300].tobytes() == photo.tobytes()
+    # Far from the photo the new area is what the photo model gave (the seam correction there is
+    # the slow part only, the same in both runs).
+    assert 30.0 < (out[:, :40].astype(int) - bicubic[:, :40].astype(int)).mean() < 50.0
+
+
+def test_a_photo_model_that_cannot_load_costs_the_edit_nothing(monkeypatch, tmp_path):
+    photo, _ = prepare(monkeypatch, tmp_path)
+    run_job(monkeypatch, tmp_path, edit_request(tmp_path))
+    plain = (tmp_path / "output.png").read_bytes()
+    (tmp_path / "output.png").unlink()
+    broken = tmp_path / "models" / "broken.safetensors"
+    broken.write_bytes(b"\x08\x00\x00\x00\x00\x00\x00\x00{}      ")
+    data = edit_request(tmp_path, expand_upscale_model_path=str(broken))
+    _, messages = run_job(monkeypatch, tmp_path, data)
+    assert (tmp_path / "output.png").read_bytes() == plain
+    warnings = [m.message for m in messages if type(m).__name__ == "LogMessage"]
+    assert any("photo model" in message for message in warnings), warnings
+
+
+def test_the_photo_model_path_comes_only_with_expand():
+    base = {
+        "job_id": "j",
+        "image_path": "/tmp/in.png",
+        "output_path": "/tmp/out.png",
+        "model_id": "flux2_klein_4b_q4_0",
+        "bundle_dir": "/tmp/b",
+        "runtime_path": "/tmp/sd-cli",
+        "prompt": "a",
+        "device": "mps",
+        "expand_upscale_model_path": "/tmp/photo.safetensors",
+    }
+    with pytest.raises(InvalidRequest, match="expand_upscale_model_path"):
+        validate_edit_job(base)
+    validate_edit_job(
+        {
+            **base,
+            "expand": {"left": 10, "top": 0, "right": 0, "bottom": 0},
+            "expand_lora_path": "/tmp/lora.safetensors",
+        }
+    )
+    assert EditJobRequest(**{**base, "expand": None}).expand_upscale_model_path
