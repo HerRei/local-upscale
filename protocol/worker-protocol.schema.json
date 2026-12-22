@@ -85,7 +85,10 @@
               "model_id": { "type": "string", "minLength": 1 },
               "bundle_dir": { "type": "string" },
               "runtime_path": { "type": "string", "minLength": 1 },
-              "prompt": { "type": "string", "minLength": 1, "maxLength": 4000 },
+              "prompt": {
+                "type": "string", "maxLength": 4000,
+                "description": "The instruction. May be empty only with expand (the engine then uses its own)."
+              },
               "device": { "type": "string", "minLength": 1 },
               "max_dimension": { "enum": [512, 768, 1024] },
               "steps": { "type": "integer", "minimum": 1, "maximum": 60 },
@@ -127,6 +130,22 @@
               "mask_path": {
                 "type": ["string", "null"], "minLength": 1,
                 "description": "An 8-bit grey mask at the photo's size: edit a window around the painted part and keep unpainted pixels identical to the photo."
+              },
+              "expand": {
+                "type": ["object", "null"],
+                "properties": {
+                  "left": { "type": "integer", "minimum": 0 },
+                  "top": { "type": "integer", "minimum": 0 },
+                  "right": { "type": "integer", "minimum": 0 },
+                  "bottom": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["left", "top", "right", "bottom"],
+                "additionalProperties": false,
+                "description": "Generative Expand (Labs): pixels to add on each side of the photo, in its own pixels; sent only to engines that list the edit_expand feature. At most half of the photo per side; cannot be combined with mask_path or reference_paths."
+              },
+              "expand_lora_path": {
+                "type": "string", "minLength": 1,
+                "description": "The installed Expand add-on file, resolved by the host when it sends the job. Required with expand."
               },
               "reference_paths": {
                 "type": ["array", "null"],
@@ -693,6 +712,10 @@
                     "fits_stretch": { "enum": ["auto", "none"], "default": "auto" },
                     "jpeg_quality": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "preserve_metadata": { "type": "boolean" },
+                    "composite_tag": {
+                      "type": "boolean", "default": false,
+                      "description": "Write the XMP marker 'composite with trained algorithmic media' into the finished file (PNG, JPEG, TIFF, WebP; other formats say in the job's notes that they cannot hold it). Set by the host for the picture of an Expand edit."
+                    },
                     "output_scale": { "type": ["integer", "null"], "minimum": 1, "maximum": 8 },
                     "target_size": {
                       "type": ["object", "null"],

@@ -275,6 +275,20 @@ def speed_addon(family: str, speed: str) -> dict | None:
     )
 
 
+def expand_addon(family: str) -> dict | None:
+    """The catalog's Expand add-on (an outpaint LoRA) for a model family, or None."""
+    return next(
+        (
+            entry
+            for entry in _catalog_entries()
+            if entry.get("kind") == "task_addon"
+            and entry.get("task") == "expand"
+            and entry["family"] == family
+        ),
+        None,
+    )
+
+
 def lighter_alternative(model: dict) -> dict | None:
     """The catalog's size that stands in for ``model`` where memory is short, or None: the
     entry whose `alternative_to` names it (Qwen Image Edit 2511 Small for the Q2_K size)."""
@@ -590,6 +604,23 @@ def model_max_references(model: dict) -> int:
     return max(0, int(model.get("max_references", 0)))
 
 
+def _validate_expand_request(data: dict, model: dict) -> None:
+    """What an Expand job needs besides its sizes (those are checked against the photo)."""
+    if model.get("family") != "flux2-klein-4b" or expand_addon(model["family"]) is None:
+        raise ValueError("Expand needs FLUX.2 klein 4B.")
+    if data.get("mask_path"):
+        raise ValueError("Expand and a painted mask cannot be combined; use one of them.")
+    if data.get("reference_paths"):
+        raise ValueError("Expand uses no reference images.")
+    if data.get("speed", "full") != "full":
+        raise ValueError("Expand has its own speed; do not combine it with Quick.")
+    lora = data.get("expand_lora_path")
+    if not isinstance(lora, str) or not lora.strip() or "\0" in lora:
+        raise ValueError("Expand needs its Expand add-on, which is not downloaded.")
+    if not isinstance(data["expand"], dict):
+        raise ValueError("expand needs left, top, right and bottom, in pixels.")
+
+
 def validate_request(data: dict) -> dict:
     if data.get("model_id") == CUSTOM_EDIT_MODEL_ID:
         model = custom_edit_model(data)
@@ -601,14 +632,18 @@ def validate_request(data: dict) -> dict:
         raise ValueError(
             "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix."
         )
+    expanding = data.get("expand") is not None
     prompt = data.get("prompt", "")
     if (
         not isinstance(prompt, str)
-        or not strip_lora_tags(prompt).strip()
+        # Expand fills the new area by itself: its prompt is optional.
+        or (not strip_lora_tags(prompt).strip() and not expanding)
         or len(prompt) > 4000
         or "\0" in prompt
     ):
         raise ValueError("Describe the edit in 1–4000 characters.")
+    if expanding:
+        _validate_expand_request(data, model)
     speed = data.get("speed", "full")
     if speed not in EDIT_SPEEDS:
         raise ValueError("speed must be full or lightning.")
@@ -699,6 +734,15 @@ class EditProgress:
         self.completed_steps = 0
         self.fraction = 0.0
         self.shown = 0.0
+        # Expand runs the model once or twice; the bar spans all of them.
+        self.pass_index = 0
+        self.pass_count = 1
+
+    def begin_pass(self, index: int, count: int) -> None:
+        """Start model pass ``index`` of ``count`` (the files are checked once, in the first)."""
+        self.pass_index, self.pass_count = index, count
+        if index:
+            self.phase, self.since, self.count, self.completed_steps = 1, self.clock(), (0, 0), 0
 
     def enter(self, phase: int) -> None:
         if phase > self.phase:
@@ -735,13 +779,19 @@ class EditProgress:
             # About two thirds of the phase after 15 s, never quite all of it.
             within = 0.9 * (1 - math.exp(-(self.clock() - self.since) / 15))
         before = sum(weight for _, _, weight in self.PHASES[: self.phase])
+        position = (self.pass_index + before + share * within) / self.pass_count
         # Never move the bar backwards.
-        self.shown = max(self.shown, min(99.0, 100 * (before + share * within)))
+        self.shown = max(self.shown, min(99.0, 100 * position))
         percentage = self.shown
+        passes = (
+            f" · pass {self.pass_index + 1} of {self.pass_count}" if self.pass_count > 1 else ""
+        )
         if self.phase == 4 and total:
-            label = f"Editing · step {done} of {total}"
+            label = f"Editing{passes} · step {done} of {total}"
         elif self.phase == 5 and total:
-            label = f"Finishing the image · part {done} of {total}"
+            label = f"Finishing the image{passes} · part {done} of {total}"
+        elif passes:
+            label = f"{label}{passes}"
         return percentage, label
 
 
@@ -798,23 +848,30 @@ def verify_bundle(
     return paths
 
 
-def verify_speed_addon(addon: dict, path: Path, cancel: threading.Event, progress=None) -> Path:
+def verify_speed_addon(
+    addon: dict, path: Path, cancel: threading.Event, progress=None, what: str = "Lightning"
+) -> Path:
     """Check the add-on file the host named against the catalog's name, size and SHA-256."""
     expected = addon["files"][0]
     if path.name != expected["filename"]:
-        raise ValueError("The Lightning file is not the catalog's. Download it again.")
+        raise ValueError(f"The {what} file is not the catalog's. Download it again.")
     try:
         return verify_bundle(addon, path.parent, cancel, progress)[expected["role"]]
     except FileNotFoundError as error:
         raise FileNotFoundError(
-            "The Lightning file is missing or incomplete. Download it again in the model library."
+            f"The {what} file is missing or incomplete. Download it again in the model library."
         ) from error
 
 
-def require_lora_support(runtime: Path) -> None:
+def require_lora_support(runtime: Path, what: str = "Quick") -> None:
     """Refuse a runtime whose --help did not list the LoRA options (see check_runtime)."""
     stat = runtime.stat()
     if (str(runtime), stat.st_size, stat.st_mtime_ns) not in _LORA_RUNTIMES:
+        if what != "Quick":
+            raise ValueError(
+                f"This editing runtime cannot load the {what} add-on. Reinstall LocalSR to get "
+                "its own runtime back."
+            )
         raise ValueError(
             "This editing runtime cannot run Quick. Choose Best, or reinstall LocalSR to get "
             "its own runtime back."
@@ -1390,15 +1447,99 @@ def _edit_load_alternative(model: dict, addon: dict | None, memory: EditMemory, 
     return "Close other apps and check again, or use Fix."
 
 
+def _run_expand_passes(
+    image,
+    data,
+    work,
+    *,
+    model,
+    files,
+    prompt,
+    plan,
+    initial,
+    runtime,
+    device,
+    steps,
+    addon,
+    cancel,
+    tracker,
+    report,
+    emit,
+) -> bytes:
+    """Expand ``image`` (one or two model passes) and return the PNG, marked as a composite."""
+    from localsr.core import image_expand
+
+    assert runtime is not None
+    metadata = runtime.parent / "runtime.json"
+    backend = (
+        json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
+        if metadata.is_file()
+        else ""
+    )
+    gpu_override = None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
+
+    def run_native(reference_path, result_path, dimensions, index, count):
+        tracker.begin_pass(index, count)
+        command = build_edit_command(
+            runtime,
+            model,
+            files,
+            reference_path,
+            result_path,
+            prompt,
+            plan,
+            device,
+            steps,
+            data.get("seed", 42),
+            dimensions,
+            backend=backend,
+            gpu_override=gpu_override,
+            cfg_scale=addon["cfg_scale"],
+        )
+        run_guarded(
+            command,
+            plan,
+            initial,
+            work,
+            cancel,
+            on_line=tracker.feed,
+            on_wait=lambda: report(force=True),
+            log=lambda message: emit(LogMessage(level="warning", message=message)),
+        )
+
+    try:
+        expanded = image_expand.run_passes(
+            image,
+            data["expand"],
+            max_dimension=plan.max_dimension,
+            run_native=run_native,
+            work=work,
+            cancel=cancel,
+        )
+    except InterruptedError:
+        raise InterruptedError("Expanding cancelled.") from None
+    try:
+        return image_expand.png_with_tag(expanded)
+    finally:
+        expanded.close()
+
+
 def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit_memory):
     started = time.monotonic()
     model = validate_request(data)
-    addon = speed_addon(model["family"], "lightning") if data.get("speed") == "lightning" else None
+    # Expand (Labs) is a plain edit with one more field; its add-on is applied like Lightning's.
+    expanding = data.get("expand") is not None
+    if expanding:
+        addon = expand_addon(model["family"])
+    else:
+        addon = (
+            speed_addon(model["family"], "lightning") if data.get("speed") == "lightning" else None
+        )
     requested_steps = int(data.get("steps") or model.get("default_steps", 40))
     # Lightning is distilled for its own step count and guidance; the request's steps
     # (the model's own or an Expert choice) do not apply to it.
     steps = int(addon["default_steps"]) if addon else requested_steps
-    if addon and requested_steps != steps:
+    if addon and not expanding and requested_steps != steps:
         emit(
             LogMessage(
                 level="info",
@@ -1416,6 +1557,10 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 message="LoRA tags were removed from the instruction; LocalSR adds its own.",
             )
         )
+    if expanding:
+        from localsr.core.image_expand import DEFAULT_PROMPT
+
+        prompt = f"{DEFAULT_PROMPT}. {prompt}" if prompt else DEFAULT_PROMPT
     # The plan counts the add-on's file with the bundle it runs with.
     planned = with_addon(model, addon) if addon else model
     device = str(data.get("device", "mps"))
@@ -1436,7 +1581,9 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     runtime: Path | None = None
     if not kandinsky_i2i:
         runtime = check_runtime(str(data.get("runtime_path", "")))
-        if addon:
+        if addon and expanding:
+            require_lora_support(runtime, "Expand")
+        elif addon:
             require_lora_support(runtime)
     job_id = str(data["job_id"])
     emit(StageStarted(job_id, 0, 1, "edit", model["name"]))
@@ -1485,9 +1632,10 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     if addon:
         files["lora"] = verify_speed_addon(
             addon,
-            Path(data["lightning_lora_path"]),
+            Path(data["expand_lora_path"] if expanding else data["lightning_lora_path"]),
             cancel,
             lambda fraction: checked(share + fraction * (1 - share)),
+            "Expand" if expanding else "Lightning",
         )
     tracker.enter(1)
     # Re-admit after the potentially long checksum pass, without trusting stale free RAM.
@@ -1517,246 +1665,278 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         mask_alpha: np.ndarray | None = None
         masked_box: tuple[int, int, int, int] | None = None
         kept_original: Image.Image | None = None
+        kandinsky_step_downs: list[dict[str, Any]] = []
         image = _open_oriented_srgb(
             data["image_path"],
             expected_source_file_identity=expected_source_identity,
         )
         try:
-            mask_path = data.get("mask_path")
-            if mask_path:
-                loaded_mask = load_mask(mask_path, image.width, image.height)
-                masked_box = mask_window(loaded_mask, plan.max_dimension)
-                if masked_box is not None:
-                    mask_alpha = loaded_mask
-            if masked_box is not None:
-                require_room([(stage_parent, encoded_bound("png", image.width, image.height))])
-                win_w = masked_box[2] - masked_box[0]
-                win_h = masked_box[3] - masked_box[1]
-                dimensions = edit_dimensions(win_w, win_h, plan.max_dimension)
-                window_crop = image.crop(masked_box)
-                small = window_crop.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
-                window_crop.close()
-                small.save(reference)
-                small.close()
-                kept_original = image
-            else:
-                dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
-                small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
-                small.save(reference)
-                small.close()
+            if expanding:
+                result_bytes = _run_expand_passes(
+                    image,
+                    data,
+                    work,
+                    model=model,
+                    files=files,
+                    prompt=prompt,
+                    plan=plan,
+                    initial=initial,
+                    runtime=runtime,
+                    device=device,
+                    steps=steps,
+                    addon=addon,
+                    cancel=cancel,
+                    tracker=tracker,
+                    report=report,
+                    emit=emit,
+                )
                 image.close()
-            for index, ref_path in enumerate(data.get("reference_paths") or []):
-                ref_img = _open_oriented_srgb(
-                    ref_path,
-                    too_large_message="A reference image is too large for a safe edit.",
-                )
-                try:
-                    ref_dims = edit_dimensions(ref_img.width, ref_img.height, plan.max_dimension)
-                    small_ref = ref_img.resize(ref_dims, Image.Resampling.LANCZOS).convert("RGB")
-                    try:
-                        ref_file = work / f"ref_{index + 2}.png"
-                        small_ref.save(ref_file)
-                        extra_references.append(ref_file)
-                    finally:
-                        small_ref.close()
-                finally:
-                    ref_img.close()
-            if kandinsky_i2i:
-                spec_path = work / "kandinsky_spec.json"
-                spec_path.write_text(
-                    json.dumps(
-                        {
-                            "image_path": str(reference),
-                            "output_path": str(result),
-                            "prompt": prompt,
-                            "negative_prompt": "",
-                            "files": _kandinsky_worker_files(files),
-                            "device": device,
-                            "steps": steps,
-                            "cfg_scale": float(model.get("cfg_scale", 3.5)),
-                            "seed": int(data.get("seed", 42)),
-                            "width": int(dimensions[0]),
-                            "height": int(dimensions[1]),
-                            "quantize_dit_int8": True,
-                            "memory_plan": "auto" if plan.kandinsky_memory_plan else None,
-                            "allocator_budget_bytes": edit_vram_limit_mb * 1024**2,
-                            "scratch_dir": str(stage_parent),
-                            "stream_text_encoder": bool(plan.stream_text_encoder),
-                            "stream_dit_blocks": bool(plan.stream_dit_blocks),
-                            "vae_tiling": bool(plan.vae_tiling),
-                            "use_flash_attention": bool(plan.use_flash_attention),
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-                command = build_kandinsky_command(spec_path)
             else:
-                assert runtime is not None
-                metadata = runtime.parent / "runtime.json"
-                backend = (
-                    json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
-                    if metadata.is_file()
-                    else ""
-                )
-                gpu_override = (
-                    None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
-                )
-                effective_cfg = addon["cfg_scale"] if addon else float(model.get("cfg_scale", 2.5))
-                cond_for_run: Path | None = None
-                from localsr.core.edit_conditioning_cache import (
-                    build_dgl_encode_command,
-                    can_use_conditioning_cache,
-                    make_cache_key,
-                    session_conditioning_cache,
-                    stage_cond_file,
-                )
-
-                if can_use_conditioning_cache(
-                    runtime,
-                    model,
-                    files,
-                    effective_cfg,
-                    runtime_supports_cond_file=supports_cond_file(runtime),
-                ):
-                    clean_prompt = strip_lora_tags(prompt)
-                    gpu_kind = "Vulkan" if backend == "VULKAN" else "CUDA"
-                    resolved_gpu = gpu_override or (
-                        "MTL0"
-                        if device == "mps"
-                        else f"{gpu_kind}{device.partition(':')[2] or '0'}"
-                    )
-                    te_backend = (
-                        "cpu" if runs_on_cpu(model) or plan.text_encoder != "gpu" else resolved_gpu
+                mask_path = data.get("mask_path")
+                if mask_path:
+                    loaded_mask = load_mask(mask_path, image.width, image.height)
+                    masked_box = mask_window(loaded_mask, plan.max_dimension)
+                    if masked_box is not None:
+                        mask_alpha = loaded_mask
+                if masked_box is not None:
+                    require_room([(stage_parent, encoded_bound("png", image.width, image.height))])
+                    win_w = masked_box[2] - masked_box[0]
+                    win_h = masked_box[3] - masked_box[1]
+                    dimensions = edit_dimensions(win_w, win_h, plan.max_dimension)
+                    window_crop = image.crop(masked_box)
+                    small = window_crop.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
+                    window_crop.close()
+                    small.save(reference)
+                    small.close()
+                    kept_original = image
+                else:
+                    dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
+                    small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
+                    small.save(reference)
+                    small.close()
+                    image.close()
+                for index, ref_path in enumerate(data.get("reference_paths") or []):
+                    ref_img = _open_oriented_srgb(
+                        ref_path,
+                        too_large_message="A reference image is too large for a safe edit.",
                     )
                     try:
-                        cache_key = make_cache_key(
-                            family=str(model["family"]),
-                            text_encoder=files["text_encoder"],
-                            runtime=runtime,
-                            te_backend=te_backend,
-                            offload=bool(plan.offload),
-                            prompt=clean_prompt,
+                        ref_dims = edit_dimensions(
+                            ref_img.width, ref_img.height, plan.max_dimension
                         )
-                        cache = session_conditioning_cache()
-                        cached_cond = cache.get(cache_key)
-                        if cached_cond is not None:
-                            cond_for_run = stage_cond_file(cached_cond, work / "cached.sdcond")
-                            emit(
-                                LogMessage(
-                                    level="info",
-                                    message="Reused cached prompt conditioning.",
-                                )
-                            )
-                        else:
-                            cond_npy = work / "cond.npy"
-                            dgl_command = build_dgl_encode_command(
-                                runtime,
+                        small_ref = ref_img.resize(ref_dims, Image.Resampling.LANCZOS).convert(
+                            "RGB"
+                        )
+                        try:
+                            ref_file = work / f"ref_{index + 2}.png"
+                            small_ref.save(ref_file)
+                            extra_references.append(ref_file)
+                        finally:
+                            small_ref.close()
+                    finally:
+                        ref_img.close()
+                if kandinsky_i2i:
+                    spec_path = work / "kandinsky_spec.json"
+                    spec_path.write_text(
+                        json.dumps(
+                            {
+                                "image_path": str(reference),
+                                "output_path": str(result),
+                                "prompt": prompt,
+                                "negative_prompt": "",
+                                "files": _kandinsky_worker_files(files),
+                                "device": device,
+                                "steps": steps,
+                                "cfg_scale": float(model.get("cfg_scale", 3.5)),
+                                "seed": int(data.get("seed", 42)),
+                                "width": int(dimensions[0]),
+                                "height": int(dimensions[1]),
+                                "quantize_dit_int8": True,
+                                "memory_plan": "auto" if plan.kandinsky_memory_plan else None,
+                                "allocator_budget_bytes": edit_vram_limit_mb * 1024**2,
+                                "scratch_dir": str(stage_parent),
+                                "stream_text_encoder": bool(plan.stream_text_encoder),
+                                "stream_dit_blocks": bool(plan.stream_dit_blocks),
+                                "vae_tiling": bool(plan.vae_tiling),
+                                "use_flash_attention": bool(plan.use_flash_attention),
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    command = build_kandinsky_command(spec_path)
+                else:
+                    assert runtime is not None
+                    metadata = runtime.parent / "runtime.json"
+                    backend = (
+                        json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
+                        if metadata.is_file()
+                        else ""
+                    )
+                    gpu_override = (
+                        None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
+                    )
+                    effective_cfg = (
+                        addon["cfg_scale"] if addon else float(model.get("cfg_scale", 2.5))
+                    )
+                    cond_for_run: Path | None = None
+                    from localsr.core.edit_conditioning_cache import (
+                        build_dgl_encode_command,
+                        can_use_conditioning_cache,
+                        make_cache_key,
+                        session_conditioning_cache,
+                        stage_cond_file,
+                    )
+
+                    if can_use_conditioning_cache(
+                        runtime,
+                        model,
+                        files,
+                        effective_cfg,
+                        runtime_supports_cond_file=supports_cond_file(runtime),
+                    ):
+                        clean_prompt = strip_lora_tags(prompt)
+                        gpu_kind = "Vulkan" if backend == "VULKAN" else "CUDA"
+                        resolved_gpu = gpu_override or (
+                            "MTL0"
+                            if device == "mps"
+                            else f"{gpu_kind}{device.partition(':')[2] or '0'}"
+                        )
+                        te_backend = (
+                            "cpu"
+                            if runs_on_cpu(model) or plan.text_encoder != "gpu"
+                            else resolved_gpu
+                        )
+                        try:
+                            cache_key = make_cache_key(
                                 family=str(model["family"]),
                                 text_encoder=files["text_encoder"],
-                                prompt=clean_prompt,
+                                runtime=runtime,
                                 te_backend=te_backend,
-                                plan=plan,
-                                work=work,
-                                out_npy=cond_npy,
+                                offload=bool(plan.offload),
+                                prompt=clean_prompt,
                             )
-                            run_guarded(
-                                dgl_command,
-                                plan,
-                                initial,
-                                work,
-                                cancel,
-                                on_line=tracker.feed,
-                                on_wait=lambda: report(force=True),
-                                log=lambda message: emit(
-                                    LogMessage(level="warning", message=message)
-                                ),
+                            cache = session_conditioning_cache()
+                            cached_cond = cache.get(cache_key)
+                            if cached_cond is not None:
+                                cond_for_run = stage_cond_file(cached_cond, work / "cached.sdcond")
+                                emit(
+                                    LogMessage(
+                                        level="info",
+                                        message="Reused cached prompt conditioning.",
+                                    )
+                                )
+                            else:
+                                cond_npy = work / "cond.npy"
+                                dgl_command = build_dgl_encode_command(
+                                    runtime,
+                                    family=str(model["family"]),
+                                    text_encoder=files["text_encoder"],
+                                    prompt=clean_prompt,
+                                    te_backend=te_backend,
+                                    plan=plan,
+                                    work=work,
+                                    out_npy=cond_npy,
+                                )
+                                run_guarded(
+                                    dgl_command,
+                                    plan,
+                                    initial,
+                                    work,
+                                    cancel,
+                                    on_line=tracker.feed,
+                                    on_wait=lambda: report(force=True),
+                                    log=lambda message: emit(
+                                        LogMessage(level="warning", message=message)
+                                    ),
+                                )
+                                if cond_npy.is_file():
+                                    stored = cache.put_from_npy(cache_key, cond_npy)
+                                    cond_for_run = stage_cond_file(stored, work / "cached.sdcond")
+                                cond_npy.unlink(missing_ok=True)
+                        except (InterruptedError, EditMemoryStop, DeviceOutOfMemoryError):
+                            raise
+                        except (OSError, ValueError, RuntimeError) as error:
+                            emit(
+                                LogMessage(
+                                    level="warning",
+                                    message=f"Conditioning cache fallback to text encoder: {error}",
+                                )
                             )
-                            if cond_npy.is_file():
-                                stored = cache.put_from_npy(cache_key, cond_npy)
-                                cond_for_run = stage_cond_file(stored, work / "cached.sdcond")
-                            cond_npy.unlink(missing_ok=True)
-                    except (InterruptedError, EditMemoryStop, DeviceOutOfMemoryError):
-                        raise
-                    except (OSError, ValueError, RuntimeError) as error:
-                        emit(
-                            LogMessage(
-                                level="warning",
-                                message=f"Conditioning cache fallback to text encoder: {error}",
-                            )
-                        )
-                        cond_for_run = None
+                            cond_for_run = None
 
-                command = build_edit_command(
-                    runtime,
-                    model,
-                    files,
-                    reference,
-                    result,
-                    prompt,
-                    plan,
-                    device,
-                    steps,
-                    data.get("seed", 42),
-                    dimensions,
-                    backend=backend,
-                    # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
-                    gpu_override=gpu_override,
-                    cfg_scale=addon["cfg_scale"] if addon else None,
-                    extra_references=extra_references,
-                    cond_file=cond_for_run,
-                )
-
-            kandinsky_step_downs: list[dict[str, Any]] = []
-
-            def _on_runtime_line(line: str) -> None:
-                tracker.feed(line)
-                if kandinsky_i2i and line.startswith(
-                    (
-                        "Kandinsky I2I memory plan:",
-                        "Kandinsky I2I compute dtype:",
-                        "Kandinsky I2I attention kernel:",
-                        "Kandinsky I2I ran out of graphics memory",
-                        "ROCm flash attention kernel failed",
-                        "CUDA flash attention kernel failed",
-                        "Enabling VAE tiling",
-                        "kandinsky_i2i_result:",
+                    command = build_edit_command(
+                        runtime,
+                        model,
+                        files,
+                        reference,
+                        result,
+                        prompt,
+                        plan,
+                        device,
+                        steps,
+                        data.get("seed", 42),
+                        dimensions,
+                        backend=backend,
+                        # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
+                        gpu_override=gpu_override,
+                        cfg_scale=addon["cfg_scale"] if addon else None,
+                        extra_references=extra_references,
+                        cond_file=cond_for_run,
                     )
-                ):
-                    emit(LogMessage(level="info", message=line))
-                    if line.startswith("kandinsky_i2i_result:"):
-                        try:
-                            payload = json.loads(line.split(":", 1)[1].strip())
-                        except (ValueError, TypeError):
-                            payload = None
-                        if isinstance(payload, dict) and isinstance(
-                            payload.get("step_downs"), list
-                        ):
-                            kandinsky_step_downs[:] = payload["step_downs"]
 
-            run_guarded(
-                command,
-                plan,
-                initial,
-                work,
-                cancel,
-                on_line=_on_runtime_line,
-                on_wait=lambda: report(force=True),
-                log=lambda message: emit(LogMessage(level="warning", message=message)),
-            )
-            if not result.is_file():
-                raise RuntimeError("The editing runtime returned no image.")
-            result_bytes = result.read_bytes()
-            with Image.open(io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS) as edited_img:
-                edited_img.verify()
-            if masked_box is not None and mask_alpha is not None and kept_original is not None:
+                def _on_runtime_line(line: str) -> None:
+                    tracker.feed(line)
+                    if kandinsky_i2i and line.startswith(
+                        (
+                            "Kandinsky I2I memory plan:",
+                            "Kandinsky I2I compute dtype:",
+                            "Kandinsky I2I attention kernel:",
+                            "Kandinsky I2I ran out of graphics memory",
+                            "ROCm flash attention kernel failed",
+                            "CUDA flash attention kernel failed",
+                            "Enabling VAE tiling",
+                            "kandinsky_i2i_result:",
+                        )
+                    ):
+                        emit(LogMessage(level="info", message=line))
+                        if line.startswith("kandinsky_i2i_result:"):
+                            try:
+                                payload = json.loads(line.split(":", 1)[1].strip())
+                            except (ValueError, TypeError):
+                                payload = None
+                            if isinstance(payload, dict) and isinstance(
+                                payload.get("step_downs"), list
+                            ):
+                                kandinsky_step_downs[:] = payload["step_downs"]
+
+                run_guarded(
+                    command,
+                    plan,
+                    initial,
+                    work,
+                    cancel,
+                    on_line=_on_runtime_line,
+                    on_wait=lambda: report(force=True),
+                    log=lambda message: emit(LogMessage(level="warning", message=message)),
+                )
+                if not result.is_file():
+                    raise RuntimeError("The editing runtime returned no image.")
+                result_bytes = result.read_bytes()
                 with Image.open(
                     io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS
                 ) as edited_img:
-                    composed = apply_edit_mask(kept_original, edited_img, mask_alpha, masked_box)
-                encoded = io.BytesIO()
-                composed.save(encoded, format="PNG")
-                composed.close()
-                result_bytes = encoded.getvalue()
+                    edited_img.verify()
+                if masked_box is not None and mask_alpha is not None and kept_original is not None:
+                    with Image.open(
+                        io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS
+                    ) as edited_img:
+                        composed = apply_edit_mask(
+                            kept_original, edited_img, mask_alpha, masked_box
+                        )
+                    encoded = io.BytesIO()
+                    composed.save(encoded, format="PNG")
+                    composed.close()
+                    result_bytes = encoded.getvalue()
         finally:
             if kept_original is not None:
                 kept_original.close()
@@ -1827,7 +2007,13 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 elapsed_seconds=time.monotonic() - started,
                 output_path=str(output),
                 notes=placement_note(model, plan, device)
-                + (f" Lightning: {steps} steps." if addon else "")
+                + (f" Lightning: {steps} steps." if addon and not expanding else "")
+                + (
+                    " The new area is AI generated; the file is marked as a composite with "
+                    "trained algorithmic media."
+                    if expanding
+                    else ""
+                )
                 + step_down_suffix,
                 # Where it ran is a fact, not a fix that was left out.
                 notes_are_info=True,

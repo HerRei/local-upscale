@@ -1,0 +1,512 @@
+"""Generative Expand (Labs prototype, issue #270): make a photo larger and let FLUX.2 klein 4B
+with fal's outpaint LoRA fill the new area.
+
+The model only ever sees a small green canvas (the photo scaled into it, the new area pure
+#00FF00) and answers with the whole canvas redrawn. It also redraws the photo's own area
+(slightly brighter and softer), so the result is never used as it comes back:
+
+1. the model's picture is tone-matched to the photo it was given (gain and offset per channel),
+2. enlarged to the real canvas size,
+3. a smooth correction (photo minus the redraw at the edge) is carried into the new area and
+   fades out over a short band, so the seam has no step,
+4. the photo's own pixels are pasted back untouched.
+
+Everything here is plain numpy/PIL so it can be tested without a model. ``run_passes`` is the
+only part that calls the native runtime (through a callback the edit job gives it).
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import os
+import struct
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+from PIL import Image, PngImagePlugin
+
+# Limits of the prototype (Hermes + council, 22 Dec 2026). Each is one constant on purpose.
+SIDE_SHARE_LIMIT = 0.5  # at most half of the photo's width / height on each side
+PASS_SHARE = 0.25  # a pass adds at most a quarter of the photo's side (the LoRA's training range)
+MAX_PASSES = 2
+MAX_TOTAL_PIXELS = 50_000_000  # the expanded picture, in pixels
+MIN_SIDE = 64  # a photo smaller than this is too small to expand
+
+FILL_RGB = (0, 255, 0)
+DEFAULT_PROMPT = "Fill the green spaces according to the image"
+
+FEATHER_MIN = 8
+FEATHER_SHARE = 0.01  # of the canvas's short side
+TONE_GAIN_RANGE = (0.8, 1.25)
+CHUNK_ROWS = 256
+
+COMPOSITE_SOURCE_TYPE = (
+    "http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia"
+)
+XMP_KEY = "XML:com.adobe.xmp"
+_XMP_PACKET = (
+    '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="LocalSR">'
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    '<rdf:Description rdf:about="" '
+    'xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" '
+    f'Iptc4xmpExt:DigitalSourceType="{COMPOSITE_SOURCE_TYPE}"/>'
+    "</rdf:RDF></x:xmpmeta>"
+    '<?xpacket end="w"?>'
+)
+_XMP_BYTES = _XMP_PACKET.encode("utf-8")
+_MARK = COMPOSITE_SOURCE_TYPE.encode("ascii")
+
+SIDES = ("left", "top", "right", "bottom")
+
+
+@dataclass(frozen=True)
+class Expand:
+    """Pixels added on each side of the photo, in the photo's own pixels."""
+
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+    @property
+    def total(self) -> int:
+        return self.left + self.top + self.right + self.bottom
+
+    def canvas(self, width: int, height: int) -> tuple[int, int]:
+        return width + self.left + self.right, height + self.top + self.bottom
+
+
+def _million(value: int) -> str:
+    return f"{value // 1_000_000} million"
+
+
+def parse_expand(raw: object, width: int, height: int) -> Expand:
+    """The request's ``expand`` as an Expand, or a ValueError a person can read."""
+    if not isinstance(raw, dict) or set(raw) != set(SIDES):
+        raise ValueError("expand needs left, top, right and bottom, in pixels.")
+    values = {}
+    for side in SIDES:
+        value = raw[side]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"expand {side} must be a whole number of pixels, 0 or more.")
+        values[side] = value
+    add = Expand(**values)
+    if add.total <= 0:
+        raise ValueError("expand adds nothing: make at least one side larger.")
+    if min(width, height) < MIN_SIDE:
+        raise ValueError(f"This photo is too small to expand (under {MIN_SIDE} px on a side).")
+    for side in SIDES:
+        dimension = width if side in ("left", "right") else height
+        if values[side] > math.floor(dimension * SIDE_SHARE_LIMIT):
+            raise ValueError(
+                f"Expand adds at most half of the photo on each side: {side} is "
+                f"{values[side]} px, the limit is {math.floor(dimension * SIDE_SHARE_LIMIT)} px."
+            )
+    canvas_w, canvas_h = add.canvas(width, height)
+    if canvas_w * canvas_h > MAX_TOTAL_PIXELS:
+        raise ValueError(
+            f"The expanded picture would be {canvas_w} × {canvas_h} px; Expand stops at "
+            f"{_million(MAX_TOTAL_PIXELS)} pixels in total."
+        )
+    return add
+
+
+def plan_passes(add: Expand, width: int, height: int) -> list[Expand]:
+    """Split the expansion into passes of at most a quarter of the photo per side (the add-on
+    is trained on 5-25 % per side). More than MAX_PASSES is never needed: the sides are limited
+    to half the photo."""
+    limits = {
+        "left": int(width * PASS_SHARE),
+        "right": int(width * PASS_SHARE),
+        "top": int(height * PASS_SHARE),
+        "bottom": int(height * PASS_SHARE),
+    }
+    first = {side: min(getattr(add, side), limits[side]) for side in SIDES}
+    rest = {side: getattr(add, side) - first[side] for side in SIDES}
+    passes = [Expand(**first)] if any(first.values()) else []
+    if any(rest.values()):
+        passes.append(Expand(**rest))
+    if not passes or len(passes) > MAX_PASSES:  # pragma: no cover - the side limit forbids it
+        raise ValueError("Expand needs more passes than the prototype allows.")
+    return passes
+
+
+def build_reference(
+    photo: Image.Image, add: Expand, dimensions: tuple[int, int]
+) -> tuple[Image.Image, tuple[int, int, int, int]]:
+    """The canvas the model is given: the photo scaled into ``dimensions``, pure green round it.
+
+    Returns the canvas and the box the photo occupies in it."""
+    width, height = photo.size
+    canvas_w, canvas_h = add.canvas(width, height)
+    model_w, model_h = dimensions
+    scale_x, scale_y = model_w / canvas_w, model_h / canvas_h
+    x0, x1 = round(add.left * scale_x), round((add.left + width) * scale_x)
+    y0, y1 = round(add.top * scale_y), round((add.top + height) * scale_y)
+    x1, y1 = max(x1, x0 + 1), max(y1, y0 + 1)
+    reference = Image.new("RGB", dimensions, FILL_RGB)
+    small = photo.convert("RGB").resize((x1 - x0, y1 - y0), Image.Resampling.LANCZOS)
+    reference.paste(small, (x0, y0))
+    small.close()
+    return reference, (x0, y0, x1, y1)
+
+
+def _smoothstep(value: np.ndarray) -> np.ndarray:
+    value = np.clip(value, 0.0, 1.0)
+    return value * value * (3.0 - 2.0 * value)
+
+
+def compose(
+    photo: Image.Image,
+    add: Expand,
+    model: Image.Image,
+    reference: Image.Image,
+    box: tuple[int, int, int, int],
+    *,
+    upscale: Callable[[Image.Image, tuple[int, int]], Image.Image] | None = None,
+) -> Image.Image:
+    """The photo on its larger canvas, the new area from ``model``, the photo's pixels exact.
+
+    ``reference`` and ``box`` are what ``build_reference`` gave; ``model`` is what the model
+    returned for it. ``upscale`` brings the model's picture to the canvas size (default
+    bicubic; the host may pass a super-resolution step)."""
+    import cv2
+
+    has_alpha = photo.mode in ("RGBA", "LA") or photo.has_transparency_data
+    original = np.asarray(photo.convert("RGBA" if has_alpha else "RGB"))
+    height, width = original.shape[:2]
+    canvas_w, canvas_h = add.canvas(width, height)
+    if model.size != reference.size:
+        model = model.convert("RGB").resize(reference.size, Image.Resampling.LANCZOS)
+    model_f = np.asarray(model.convert("RGB"), dtype=np.float32)
+    reference_f = np.asarray(reference.convert("RGB"), dtype=np.float32)
+    model_h, model_w = model_f.shape[:2]
+    x0, y0, x1, y1 = box
+
+    # 1. Tone: bring the model's colour to the photo's, from the area both of them show.
+    redraw, truth = model_f[y0:y1, x0:x1], reference_f[y0:y1, x0:x1]
+    mean_redraw, std_redraw = redraw.mean((0, 1)), redraw.std((0, 1))
+    mean_truth, std_truth = truth.mean((0, 1)), truth.std((0, 1))
+    gain = np.where(
+        std_redraw > 1e-3,
+        np.clip(std_truth / np.maximum(std_redraw, 1e-3), *TONE_GAIN_RANGE),
+        1.0,
+    ).astype(np.float32)
+    matched = np.clip((model_f - mean_redraw) * gain + mean_truth, 0.0, 255.0)
+
+    # 2. The seam: what is left of the difference at the photo's edge, as a smooth field.
+    residual = truth - matched[y0:y1, x0:x1]
+    sigma = max(2.0, 0.01 * min(model_w, model_h))
+    residual = cv2.GaussianBlur(residual, (0, 0), sigma, borderType=cv2.BORDER_REFLECT)
+    field = np.pad(residual, ((y0, model_h - y1), (x0, model_w - x1), (0, 0)), mode="edge")
+    channels = [Image.fromarray(np.ascontiguousarray(field[..., c])) for c in range(3)]
+
+    # 3. The model's picture at the canvas size.
+    matched_image = Image.fromarray(np.rint(matched).astype(np.uint8))
+    enlarge = upscale or (lambda image, size: image.resize(size, Image.Resampling.BICUBIC))
+    enlarged = enlarge(matched_image, (canvas_w, canvas_h)).convert("RGB")
+    matched_image.close()
+    out = np.array(enlarged, dtype=np.uint8)
+    enlarged.close()
+
+    # 4. Carry the correction a short way into the new area, in strips of rows.
+    feather = max(FEATHER_MIN, round(FEATHER_SHARE * min(canvas_w, canvas_h)))
+    ox0, oy0 = add.left, add.top
+    ox1, oy1 = ox0 + width, oy0 + height
+    cx0, cx1 = max(0, ox0 - feather), min(canvas_w, ox1 + feather)
+    cy0, cy1 = max(0, oy0 - feather), min(canvas_h, oy1 + feather)
+    xs = np.arange(cx0, cx1)
+    dx = np.maximum(np.maximum(ox0 - xs, xs - (ox1 - 1)), 0).astype(np.float32)
+    for top in range(cy0, cy1, CHUNK_ROWS):
+        bottom = min(cy1, top + CHUNK_ROWS)
+        ys = np.arange(top, bottom)
+        dy = np.maximum(np.maximum(oy0 - ys, ys - (oy1 - 1)), 0).astype(np.float32)
+        weight = _smoothstep(1.0 - np.hypot(dx[None, :], dy[:, None]) / float(feather))
+        source = (
+            cx0 * model_w / canvas_w,
+            top * model_h / canvas_h,
+            cx1 * model_w / canvas_w,
+            bottom * model_h / canvas_h,
+        )
+        correction = np.stack(
+            [
+                np.asarray(
+                    channel.resize(
+                        (cx1 - cx0, bottom - top), Image.Resampling.BILINEAR, box=source
+                    ),
+                    dtype=np.float32,
+                )
+                for channel in channels
+            ],
+            axis=-1,
+        )
+        view = out[top:bottom, cx0:cx1].astype(np.float32)
+        out[top:bottom, cx0:cx1] = np.rint(
+            np.clip(view + correction * weight[..., None], 0.0, 255.0)
+        ).astype(np.uint8)
+
+    # 5. The photo itself, untouched.
+    if has_alpha:
+        result = np.empty((canvas_h, canvas_w, 4), dtype=np.uint8)
+        result[..., :3] = out
+        result[..., 3] = 255
+        result[oy0:oy1, ox0:ox1] = original
+        return Image.fromarray(result, mode="RGBA")
+    out[oy0:oy1, ox0:ox1] = original
+    return Image.fromarray(out, mode="RGB")
+
+
+def seam_metric(picture: np.ndarray, add: Expand, strip: int = 16) -> tuple[float, float]:
+    """How visible the seam is, worst over the sides that were expanded.
+
+    Returns ``(gradient ratio, colour step)``. The ratio is the mean change across the seam line
+    divided by the mean change inside the strips on both sides of it (about 1 when the seam
+    cannot be told from the picture); the colour step is the difference of the mean colour of
+    the 6 px on either side, in 8-bit levels averaged over the channels."""
+    rgb = np.asarray(picture)[..., :3].astype(np.float32)
+    canvas_h, canvas_w = rgb.shape[:2]
+    width, height = canvas_w - add.left - add.right, canvas_h - add.top - add.bottom
+    worst_ratio = worst_step = 0.0
+    for side in SIDES:
+        added = getattr(add, side)
+        if not added:
+            continue
+        # A view where the seam runs along rows and "inside" is the first axis (down).
+        if side == "left":
+            view, seam, inside = rgb.transpose(1, 0, 2), add.left, width
+        elif side == "right":
+            view, seam, inside = rgb[:, ::-1].transpose(1, 0, 2), add.right, width
+        elif side == "top":
+            view, seam, inside = rgb, add.top, height
+        else:
+            view, seam, inside = rgb[::-1], add.bottom, height
+        reach = min(strip, added, inside)
+        if reach < 2:
+            continue
+        across = np.abs(view[seam] - view[seam - 1]).mean()
+        new_side = np.abs(np.diff(view[seam - reach : seam], axis=0)).mean()
+        old_side = np.abs(np.diff(view[seam : seam + reach], axis=0)).mean()
+        reference = max(0.5 * (new_side + old_side), 0.25)
+        worst_ratio = max(worst_ratio, float(across / reference))
+        near = min(6, reach)
+        step = np.abs(view[seam - near : seam].mean((0, 1)) - view[seam : seam + near].mean((0, 1)))
+        worst_step = max(worst_step, float(step.mean()))
+    return worst_ratio, worst_step
+
+
+def run_passes(
+    photo: Image.Image,
+    expand: object,
+    *,
+    max_dimension: int,
+    run_native: Callable[[Path, Path, tuple[int, int], int, int], None],
+    work: Path,
+    cancel,
+    upscale=None,
+) -> Image.Image:
+    """Expand ``photo`` in as many passes as the sizes need (at most MAX_PASSES).
+
+    ``run_native(reference_path, result_path, dimensions, index, count)`` runs the model once.
+    Raises InterruptedError as soon as ``cancel`` is set, between and after the runs; nothing
+    is written by this function itself."""
+    from localsr.core.image_edit import edit_dimensions
+
+    add_total = parse_expand(expand, photo.width, photo.height)
+    passes = plan_passes(add_total, photo.width, photo.height)
+    current = photo
+    for index, add in enumerate(passes):
+        if cancel.is_set():
+            raise InterruptedError("Expanding cancelled.")
+        canvas_w, canvas_h = add.canvas(current.width, current.height)
+        dimensions = edit_dimensions(canvas_w, canvas_h, max_dimension)
+        reference, box = build_reference(current, add, dimensions)
+        reference_path, result_path = work / "reference.png", work / f"result_{index}.png"
+        reference.save(reference_path)
+        run_native(reference_path, result_path, dimensions, index, len(passes))
+        if cancel.is_set():
+            raise InterruptedError("Expanding cancelled.")
+        if not result_path.is_file():
+            raise RuntimeError("The editing runtime returned no image.")
+        with Image.open(result_path) as answer:
+            model = answer.convert("RGB")
+        result_path.unlink(missing_ok=True)
+        expanded = compose(current, add, model, reference, box, upscale=upscale)
+        model.close()
+        reference.close()
+        if current is not photo:
+            current.close()
+        current = expanded
+    return current
+
+
+# ---------------------------------------------------------------- the AI marker
+
+
+def png_with_tag(image: Image.Image) -> bytes:
+    """``image`` as a PNG whose XMP says it is a composite with trained algorithmic media."""
+    info = PngImagePlugin.PngInfo()
+    info.add_text(XMP_KEY, PngImagePlugin.iTXt(_XMP_PACKET, "", ""))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", pnginfo=info)
+    return buffer.getvalue()
+
+
+def _png_chunks(data: bytes):
+    position = 8
+    while position < len(data):
+        length = struct.unpack(">I", data[position : position + 4])[0]
+        kind = data[position + 4 : position + 8]
+        yield (
+            kind,
+            data[position + 8 : position + 8 + length],
+            data[position : position + 12 + length],
+        )
+        position += 12 + length
+
+
+def _tag_png(data: bytes) -> bytes:
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    payload = XMP_KEY.encode("latin-1") + b"\0\0\0\0\0" + _XMP_BYTES
+    chunk = (
+        struct.pack(">I", len(payload))
+        + b"iTXt"
+        + payload
+        + struct.pack(">I", zlib.crc32(b"iTXt" + payload))
+    )
+    out, placed = [data[:8]], False
+    for kind, body, raw in _png_chunks(data):
+        if kind == b"iTXt" and body.startswith(XMP_KEY.encode("latin-1") + b"\0"):
+            continue  # an older XMP packet: ours replaces it
+        out.append(raw)
+        if kind == b"IHDR" and not placed:
+            out.append(chunk)
+            placed = True
+    return b"".join(out)
+
+
+def _tag_jpeg(data: bytes) -> bytes:
+    if data[:2] != b"\xff\xd8":
+        raise ValueError("not a JPEG")
+    header = b"http://ns.adobe.com/xap/1.0/\0"
+    segment = b"\xff\xe1" + struct.pack(">H", len(header) + len(_XMP_BYTES) + 2) + header
+    segment += _XMP_BYTES
+    position = 2
+    # After the JFIF / Exif / ICC segments, before anything else.
+    while (
+        position + 4 <= len(data)
+        and data[position] == 0xFF
+        and data[position + 1]
+        in (
+            0xE0,
+            0xE1,
+            0xE2,
+        )
+    ):
+        length = struct.unpack(">H", data[position + 2 : position + 4])[0]
+        if data[position + 1] == 0xE1 and data[position + 4 : position + 4 + len(header)] == header:
+            data = data[:position] + data[position + 2 + length :]
+            continue
+        position += 2 + length
+    return data[:position] + segment + data[position:]
+
+
+def _tag_webp(data: bytes, has_alpha: bool, size: tuple[int, int]) -> bytes:
+    if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        raise ValueError("not a WebP")
+    chunks, position = [], 12
+    while position + 8 <= len(data):
+        kind = data[position : position + 4]
+        length = struct.unpack("<I", data[position + 4 : position + 8])[0]
+        body = data[position + 8 : position + 8 + length]
+        chunks.append((kind, body))
+        position += 8 + length + (length & 1)
+    chunks = [(kind, body) for kind, body in chunks if kind != b"XMP "]
+    if chunks and chunks[0][0] == b"VP8X":
+        flags = bytearray(chunks[0][1])
+        flags[0] |= 0x04
+        chunks[0] = (b"VP8X", bytes(flags))
+    else:
+        width, height = size
+        flags = 0x04 | (0x10 if has_alpha else 0)
+        extended = struct.pack("<B3x", flags) + (width - 1).to_bytes(3, "little")
+        extended += (height - 1).to_bytes(3, "little")
+        chunks.insert(0, (b"VP8X", extended))
+    chunks.append((b"XMP ", _XMP_BYTES))
+    body = b"WEBP"
+    for kind, chunk in chunks:
+        body += kind + struct.pack("<I", len(chunk)) + chunk + (b"\0" if len(chunk) & 1 else b"")
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def _tag_tiff(data: bytes) -> bytes:
+    """Add the XMP tag (700) to the first image file directory of a classic TIFF, leaving every
+    byte of the picture where it is: the directory is written again at the end of the file."""
+    order = {b"II": "<", b"MM": ">"}.get(data[:2])
+    if order is None or struct.unpack(order + "H", data[2:4])[0] != 42:
+        raise ValueError("not a classic TIFF")
+    ifd = struct.unpack(order + "I", data[4:8])[0]
+    count = struct.unpack(order + "H", data[ifd : ifd + 2])[0]
+    entries = [data[ifd + 2 + 12 * index : ifd + 14 + 12 * index] for index in range(count)]
+    entries = [entry for entry in entries if struct.unpack(order + "H", entry[:2])[0] != 700]
+    following = data[ifd + 2 + 12 * count : ifd + 6 + 12 * count]
+    out = bytearray(data)
+    if len(out) & 1:
+        out.append(0)
+    xmp_offset = len(out)
+    out += _XMP_BYTES
+    if len(out) & 1:
+        out.append(0)
+    entries.append(struct.pack(order + "HHII", 700, 1, len(_XMP_BYTES), xmp_offset))
+    entries.sort(key=lambda entry: struct.unpack(order + "H", entry[:2])[0])
+    new_ifd = len(out)
+    out += struct.pack(order + "H", len(entries)) + b"".join(entries) + following
+    out[4:8] = struct.pack(order + "I", new_ifd)
+    return bytes(out)
+
+
+def embed_composite_tag(path: str | os.PathLike, fmt: str) -> str | None:
+    """Write the AI-composite marker into the finished file at ``path``.
+
+    PNG, JPEG, TIFF and WebP hold it (as XMP) and are rewritten in place, atomically, with the
+    picture bytes untouched. Returns ``None`` then. A format that cannot hold it (HEIC, DNG,
+    FITS, or a BigTIFF) is left alone and a sentence says so."""
+    kind = fmt.lower().lstrip(".")
+    target = Path(path)
+    if kind not in {"png", "jpg", "jpeg", "tif", "tiff", "webp"}:
+        return (
+            f"{kind.upper()} cannot hold the AI marker (XMP DigitalSourceType); "
+            "this file does not carry it."
+        )
+    data = target.read_bytes()
+    if _MARK in data and kind in {"png", "jpg", "jpeg", "webp"}:
+        return None
+    try:
+        if kind == "png":
+            tagged = _tag_png(data)
+        elif kind in ("jpg", "jpeg"):
+            tagged = _tag_jpeg(data)
+        elif kind == "webp":
+            with Image.open(io.BytesIO(data)) as probe:
+                tagged = _tag_webp(
+                    data, probe.mode in ("RGBA", "LA") or "A" in probe.getbands(), probe.size
+                )
+        else:
+            tagged = _tag_tiff(data)
+    except ValueError:
+        return (
+            f"This {kind.upper()} file cannot hold the AI marker (XMP DigitalSourceType); "
+            "it is saved without it."
+        )
+    staged = target.with_name(f".{target.name}.tag")
+    try:
+        staged.write_bytes(tagged)
+        os.replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+    return None
