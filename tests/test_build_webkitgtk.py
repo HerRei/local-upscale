@@ -1,0 +1,332 @@
+"""The pinned WebKitGTK for the Linux AppImages: pin, source bundle, dpkg gate and checks."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import build_source_bundle  # noqa: E402
+import verify_shipped_binaries as gate  # noqa: E402
+
+PIN = ROOT / "packaging/linux/webkitgtk.json"
+SCRIPT = ROOT / "scripts/build_webkitgtk.sh"
+WORKFLOW = ROOT / ".github/workflows/linux-appimages.yml"
+ELF_MAGIC = b"\x7fELF" + b"\x02\x01\x01\x00" + b"\x00" * 56
+WEBKIT_FILES = (
+    "usr/lib/libwebkit2gtk-4.1.so.0",
+    "usr/lib/libjavascriptcoregtk-4.1.so.0",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess",
+    "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so",
+)
+NEEDS_TOOLCHAIN = pytest.mark.skipif(
+    sys.platform != "linux" or not all(shutil.which(t) for t in ("cc", "readelf", "nm")),
+    reason="needs Linux with cc, readelf and nm",
+)
+
+
+def _write(path: Path, data: bytes | str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, str):
+        path.write_text(data, encoding="utf-8")
+    else:
+        path.write_bytes(data)
+    return path
+
+
+def _arguments(inventory: Path, output: Path, **overrides) -> argparse.Namespace:
+    values = dict(
+        inventory=str(inventory),
+        output=str(output),
+        commit=None,
+        media_source=None,
+        opencv_source=None,
+        apt_sources=False,
+        allow_missing_host_sources=True,
+        extra_source=None,
+        environment=None,
+    )
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
+def test_pin_names_an_upstream_release_by_sha256_with_the_ubuntu_layout() -> None:
+    pin = json.loads(PIN.read_text(encoding="utf-8"))
+    version = pin["version"]
+    assert version.count(".") == 2 and all(part.isdigit() for part in version.split("."))
+    assert pin["url"] == f"https://webkitgtk.org/releases/webkitgtk-{version}.tar.xz"
+    assert len(pin["sha256"]) == 64 and int(pin["sha256"], 16) >= 0
+    for patch in pin["patches"]:
+        assert (ROOT / patch).is_file(), patch
+    args = pin["cmake_args"]
+    # Tauri's bundler copies the helpers from /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1.
+    assert "-DCMAKE_INSTALL_PREFIX=/usr" in args
+    assert "-DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu" in args
+    assert "-DCMAKE_INSTALL_LIBEXECDIR=lib/x86_64-linux-gnu" in args
+    assert "-DUSE_GTK4=OFF" in args
+    # The video compare views play media through GStreamer.
+    assert not [a for a in args if a.startswith(("-DENABLE_VIDEO=", "-DUSE_GSTREAMER="))]
+    assert pin["compiler"] == "gcc-12"
+
+
+def test_build_script_reads_the_pin_and_refuses_a_bad_one(tmp_path: Path) -> None:
+    pin = json.loads(PIN.read_text(encoding="utf-8"))
+    version = subprocess.run(
+        ["bash", str(SCRIPT), "version"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert version == pin["version"]
+    bad = _write(tmp_path / "pin.json", json.dumps(pin | {"url": "https://example.org/w.tar.xz"}))
+    refused = subprocess.run(
+        ["bash", str(SCRIPT), "version"],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "LOCALSR_WEBKITGTK_PIN": str(bad)},
+        check=False,
+    )
+    assert refused.returncode != 0
+    assert "webkitgtk.org" in refused.stderr
+
+
+def test_appdir_with_webkitgtk_needs_the_pinned_source_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    appdir = tmp_path / "squashfs-root"
+    for name in WEBKIT_FILES:
+        _write(appdir / name, ELF_MAGIC)
+    with pytest.raises(SystemExit, match="--extra-source webkitgtk"):
+        build_source_bundle.build(_arguments(appdir, tmp_path / "out-missing"))
+
+    tarball_bytes = b"pretend upstream tarball"
+    pin = {
+        "version": "9.8.7",
+        "sha256": hashlib.sha256(tarball_bytes).hexdigest(),
+        "patches": ["packaging/linux/fix.patch"],
+    }
+    monkeypatch.setattr(
+        build_source_bundle, "WEBKITGTK_PIN", _write(tmp_path / "pin.json", json.dumps(pin))
+    )
+    source = tmp_path / "source"
+    _write(source / "webkitgtk-9.8.7.tar.xz", b"another tarball")
+    for name in ("fix.patch", "build_webkitgtk.sh", "webkitgtk.json", "BUILD-INFO.txt"):
+        _write(source / name, name)
+    _write(source / "licences/Source_WebCore_LICENSE-LGPL-2.1", "LGPL-2.1")
+    with pytest.raises(SystemExit, match="pinned SHA-256"):
+        build_source_bundle.build(
+            _arguments(appdir, tmp_path / "out-wrong", extra_source=[f"webkitgtk={source}"])
+        )
+    _write(source / "webkitgtk-9.8.7.tar.xz", tarball_bytes)
+    (source / "BUILD-INFO.txt").unlink()
+    with pytest.raises(SystemExit, match="BUILD-INFO.txt"):
+        build_source_bundle.build(
+            _arguments(appdir, tmp_path / "out-partial", extra_source=[f"webkitgtk={source}"])
+        )
+    _write(source / "BUILD-INFO.txt", "configure line")
+    with pytest.raises(SystemExit, match="not a single file"):
+        build_source_bundle.build(
+            _arguments(
+                appdir,
+                tmp_path / "out-file",
+                extra_source=[f"webkitgtk={source / 'webkitgtk-9.8.7.tar.xz'}"],
+            )
+        )
+    output = tmp_path / "out-ok"
+    report = build_source_bundle.build(
+        _arguments(appdir, output, extra_source=[f"webkitgtk={source}"])
+    )
+    assert "webkitgtk" in report["components"]
+    assert (output / "extra-sources/webkitgtk/webkitgtk-9.8.7.tar.xz").read_bytes() == tarball_bytes
+    assert "extra-sources/webkitgtk/" in (output / "README.md").read_text(encoding="utf-8")
+
+    # A .deb tree has no WebKitGTK of its own and needs no such source.
+    deb = tmp_path / "deb"
+    _write(deb / "usr/bin/localsr-next", ELF_MAGIC)
+    assert (
+        "webkitgtk"
+        not in build_source_bundle.build(_arguments(deb, tmp_path / "out-deb"))["components"]
+    )
+
+
+def test_gate_matches_the_pinned_build_only_when_no_dpkg_package_claims_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in WEBKIT_FILES:
+        _write(tmp_path / name, ELF_MAGIC)
+    _write(
+        tmp_path / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    manifest = gate.load_manifest(gate.DEFAULT_MANIFEST)
+
+    monkeypatch.setattr(gate, "dpkg_owner", lambda _path: None)
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=manifest,
+        verify_dpkg=True,
+        check_notices=True,
+        source_report={"components": {"webkitgtk": {}}},
+        repo_root=tmp_path,
+    )
+    assert report["passed"], report
+    # Without the pinned source in the bundle, the gate refuses.
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=manifest,
+        verify_dpkg=True,
+        source_report={"components": {"ubuntu-source-packages": []}},
+        repo_root=tmp_path,
+    )
+    assert not report["passed"]
+    # If Ubuntu's package still owned the files (install skipped the dpkg removal), the generic
+    # host rule matches too and the gate fails closed instead of shipping Ubuntu's source.
+    monkeypatch.setattr(gate, "dpkg_owner", lambda _path: "libwebkit2gtk-4.1-0")
+    report = gate.verify_trees(
+        [tmp_path], platform_name="linux", manifest=manifest, verify_dpkg=True, repo_root=tmp_path
+    )
+    assert not report["passed"]
+    assert {item["file"] for item in report["ambiguous"]} == set(WEBKIT_FILES)
+
+
+def test_workflow_installs_the_pinned_build_before_bundling_and_restores_it_for_the_deb() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    jobs = text.split("\n  appimage:\n", 1)[1]
+    tier_a, labs = jobs.split("\n  appimage-labs:\n", 1)
+    for job in (tier_a, labs):
+        install = job.index("scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk")
+        build = job.index("python scripts/build_tauri_preview.py --skip-checks --bundles appimage")
+        assert install < build
+        assert "scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root" in job
+        assert "--extra-source webkitgtk=/mnt/lsr/webkitgtk/source" in job
+    restore = tier_a.index("scripts/build_webkitgtk.sh restore /mnt/lsr/webkitgtk")
+    deb = tier_a.index("--bundles deb")
+    assert restore < deb
+    assert "scripts/build_webkitgtk.sh check-symbols" in tier_a
+    assert "needs: webkitgtk" in tier_a
+    assert "needs: [plan-labs, webkitgtk]" in labs
+    # No apt-get install between removing Ubuntu's packages and putting them back.
+    between = tier_a[tier_a.index("scripts/build_webkitgtk.sh install") : restore]
+    assert "apt-get install" not in between
+
+
+def _cc(source: Path, output: Path, *flags: str) -> None:
+    subprocess.run(["cc", *flags, "-o", str(output), str(source)], check=True)
+
+
+@NEEDS_TOOLCHAIN
+def test_check_symbols_refuses_a_host_importing_a_function_the_system_lacks(tmp_path: Path) -> None:
+    old = _write(tmp_path / "old.c", "void webkit_old(void) {}\n")
+    new = _write(tmp_path / "new.c", "void webkit_old(void) {}\nvoid webkit_new(void) {}\n")
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    _cc(
+        old,
+        tmp_path / "old/libwebkit2gtk-4.1.so.0",
+        "-shared",
+        "-fPIC",
+        "-Wl,-soname,libwebkit2gtk-4.1.so.0",
+    )
+    _cc(
+        new,
+        tmp_path / "new/libwebkit2gtk-4.1.so.0",
+        "-shared",
+        "-fPIC",
+        "-Wl,-soname,libwebkit2gtk-4.1.so.0",
+    )
+    main = _write(
+        tmp_path / "main.c",
+        "void webkit_old(void);\nvoid webkit_new(void);\nint main(void){webkit_old();webkit_new();return 0;}\n",
+    )
+    subprocess.run(
+        [
+            "cc",
+            "-o",
+            str(tmp_path / "host"),
+            str(main),
+            f"-L{tmp_path / 'new'}",
+            "-l:libwebkit2gtk-4.1.so.0",
+        ],
+        check=True,
+    )
+    ok = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "check-symbols",
+            str(tmp_path / "host"),
+            str(tmp_path / "new/libwebkit2gtk-4.1.so.0"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stderr
+    refused = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "check-symbols",
+            str(tmp_path / "host"),
+            str(tmp_path / "old/libwebkit2gtk-4.1.so.0"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert refused.returncode != 0
+    assert "webkit_new" in refused.stderr
+
+
+@NEEDS_TOOLCHAIN
+def test_check_appdir_compares_build_ids_with_the_pinned_tar(tmp_path: Path) -> None:
+    pinned_src = _write(tmp_path / "a.c", "int webkit_a(void) { return 1; }\n")
+    other_src = _write(tmp_path / "b.c", "int webkit_a(void) { return 2; }\n")
+    stage = tmp_path / "stage"
+    lib = stage / "usr/lib/x86_64-linux-gnu"
+    helpers = lib / "webkit2gtk-4.1"
+    helpers.mkdir(parents=True)
+    names = ["libwebkit2gtk-4.1.so.0", "libjavascriptcoregtk-4.1.so.0"]
+    for name in names:
+        _cc(pinned_src, lib / name, "-shared", "-fPIC", "-Wl,--build-id")
+    main = _write(tmp_path / "main.c", "int main(void) { return 0; }\n")
+    for name in ("WebKitWebProcess", "WebKitNetworkProcess"):
+        _cc(main, helpers / name, "-Wl,--build-id")
+    out = tmp_path / "out"
+    out.mkdir()
+    with tarfile.open(out / "webkitgtk-jammy.tar", "w") as archive:
+        archive.add(stage / "usr", arcname="usr")
+    appdir = tmp_path / "squashfs-root"
+    (appdir / "usr/lib").mkdir(parents=True)
+    for name in names:
+        shutil.copy2(lib / name, appdir / "usr/lib" / name)
+    shutil.copytree(helpers, appdir / "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1")
+    ok = subprocess.run(
+        ["bash", str(SCRIPT), "check-appdir", str(appdir), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stderr
+    # A different build of the same file (Ubuntu's, say) is refused.
+    _cc(other_src, appdir / "usr/lib/libwebkit2gtk-4.1.so.0", "-shared", "-fPIC", "-Wl,--build-id")
+    refused = subprocess.run(
+        ["bash", str(SCRIPT), "check-appdir", str(appdir), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert refused.returncode != 0
+    assert "not the pinned build's" in refused.stderr

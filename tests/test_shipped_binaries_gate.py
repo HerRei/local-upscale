@@ -755,7 +755,9 @@ def test_linux_dpkg_host_library_verification_fails_closed(tmp_path: Path, monke
     import verify_shipped_binaries as gate
 
     tree = _clean_linux_tree(tmp_path)
-    _write(tree / "usr/lib/libwebkit2gtk-4.1.so.0", ELF_MAGIC)
+    # (Not WebKitGTK: the AppImages bundle a pinned upstream build of it, which no Ubuntu
+    # package may own; tests/test_build_webkitgtk.py covers that rule.)
+    _write(tree / "usr/lib/libsoup-3.0.so.0", ELF_MAGIC)
 
     # Without --verify-dpkg, usr/lib/ host libraries do not match the Ubuntu rule.
     assert gate.main([str(tree), "--platform", "linux"]) == 1
@@ -764,7 +766,7 @@ def test_linux_dpkg_host_library_verification_fails_closed(tmp_path: Path, monke
     monkeypatch.setattr(
         gate,
         "dpkg_owner",
-        lambda path: "libwebkit2gtk-4.1-0" if path == "usr/lib/libwebkit2gtk-4.1.so.0" else None,
+        lambda path: "libsoup-3.0-0" if path == "usr/lib/libsoup-3.0.so.0" else None,
     )
     assert gate.main([str(tree), "--platform", "linux", "--verify-dpkg"]) == 0
 

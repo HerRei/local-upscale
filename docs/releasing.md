@@ -219,6 +219,31 @@ it with `sudo apt-get remove` and fails if a file it installed is left. The .deb
 its checksum are attached with the AppImages; it is never split, it has no updater
 file or engine package, and the feed has no entry for it.
 
+### WebKitGTK in the AppImages
+
+Ubuntu 22.04's WebKitGTK (2.50.4) gets no more security updates, so the AppImages
+bundle the upstream release pinned in `packaging/linux/webkitgtk.json` (version,
+SHA-256 from `webkitgtk.org/releases`, CMake options, patches). The `webkitgtk` job
+builds it on Ubuntu 22.04 with gcc-12 (`scripts/build_webkitgtk.sh build`, about two
+hours cold on a hosted runner; cached by the pin and the patches, so later runs on the
+same branch take seconds) and every AppImage job installs it over 22.04's packages,
+which it removes first (`build_webkitgtk.sh install`), so no dpkg package can claim the
+files. `check-appdir` proves by GNU build-id that the AppImage carries that build, the
+smoke report's `webview_version` must equal the pin and its `webview_library` must lie
+inside the AppImage, and the source bundle gets the tarball, patches, build script and
+licence texts under `extra-sources/webkitgtk/`. The `.deb` keeps depending on the
+system's WebKitGTK: the CPU job puts 22.04's packages back (`build_webkitgtk.sh
+restore`) before it builds the `.deb`, whose host must import no `webkit_`/`jsc_`
+function 22.04's library lacks (`check-symbols`), and its smoke report must show the
+system version. The CPU job also starts the AppImage under Xvfb
+(`probe_appimage_webkit.py`): the web process and the libraries must come from the
+AppImage, and a dropped `javascript:` URI must not run.
+
+To take a new WebKitGTK release (webkitgtk.org publishes a security advisory every month
+or two): set `version`, `url` and `sha256` from the release's `.sums` file, check that
+the patches still apply, and run `linux-appimages.yml` on the branch; a pin change
+rebuilds it once. Bump `recipe` when a change to the build script itself must rebuild.
+
 ### Windows
 
 By hand on a Windows machine before publishing a Windows release:

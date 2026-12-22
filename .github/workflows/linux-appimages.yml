@@ -40,6 +40,10 @@ on:
         type: boolean
         required: false
         default: true
+      webkit_baseline_run:
+        description: Also probe the CPU AppImage of this earlier run (its run id) with probe_appimage_webkit.py
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -480,6 +484,27 @@ jobs:
           ls -la /mnt/lsr/out
           df -h / /mnt
 
+      # How the bundled WebKitGTK runs, measured on the running app: the web process and the
+      # libraries must come from the AppImage, whether WebKit's bubblewrap sandbox is active, and
+      # whether a dropped javascript: URI runs in the page (it must not, CVE-2026-146739).
+      - name: Probe the AppImage's WebKitGTK at run time
+        if: matrix.backend == 'CPU'
+        run: |
+          set -o pipefail
+          sudo apt-get install -y -q python3-gi gir1.2-gtk-3.0
+          VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          NAME="LocalSR-v${VERSION}-${{ matrix.suffix }}"
+          cd /mnt/lsr/out
+          if [ ! -f "$NAME" ]; then cat "$NAME".part-* > "/mnt/lsr/$NAME"; else cp "$NAME" "/mnt/lsr/$NAME"; fi
+          chmod +x "/mnt/lsr/$NAME"
+          rm -rf /mnt/lsr/probe && mkdir -p /mnt/lsr/probe
+          (cd /mnt/lsr/probe && "/mnt/lsr/$NAME" --appimage-extract > /dev/null)
+          cd "$GITHUB_WORKSPACE"
+          python scripts/probe_appimage_webkit.py --appdir /mnt/lsr/probe/squashfs-root \
+            --require-appdir --fail-on-javascript --screenshots /mnt/lsr/out/webkit-probe \
+            --report "/mnt/lsr/out/$NAME.webkit-probe.json"
+          rm -rf /mnt/lsr/probe "/mnt/lsr/$NAME"
+
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install.
@@ -556,6 +581,50 @@ jobs:
             /mnt/lsr/out/*.png
             /mnt/lsr/out/*.sha256
           if-no-files-found: error
+          retention-days: 14
+
+  # Only when webkit_baseline_run is given: the same run-time probe on an earlier run's CPU
+  # AppImage (Ubuntu 22.04's WebKitGTK), for comparison. Never part of a release.
+  webkit-probe-baseline:
+    name: Probe an earlier CPU AppImage's WebKitGTK
+    if: ${{ inputs.webkit_baseline_run != '' && inputs.release_tag == '' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download, extract and probe it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN: ${{ inputs.webkit_baseline_run }}
+        run: |
+          set -o pipefail
+          test -n "$(printf '%s' "$BASELINE_RUN" | tr -d '0-9')" && { echo "run id must be numeric"; exit 1; }
+          sudo apt-get update -q
+          # Only the probe's own tools: the AppImage brings its WebKitGTK.
+          sudo apt-get install -y -q xvfb xdotool imagemagick python3-gi gir1.2-gtk-3.0
+          sudo mkdir -p /mnt/lsr && sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          gh run download "$BASELINE_RUN" -R "$GITHUB_REPOSITORY" -n linux-x86_64-cpu -D /mnt/lsr/baseline
+          mapfile -t IMAGES < <(find /mnt/lsr/baseline -maxdepth 1 -name '*-CPU-x86_64.AppImage')
+          test "${#IMAGES[@]}" = 1
+          chmod +x "${IMAGES[0]}"
+          mkdir -p /mnt/lsr/probe /mnt/lsr/report
+          (cd /mnt/lsr/probe && "${IMAGES[0]}" --appimage-extract > /dev/null)
+          status=0
+          python3 scripts/probe_appimage_webkit.py --appdir /mnt/lsr/probe/squashfs-root \
+            --screenshots /mnt/lsr/report --report /mnt/lsr/report/baseline-webkit-probe.json || status=$?
+          echo "probe exit $status"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: webkit-probe-baseline
+          path: /mnt/lsr/report
+          if-no-files-found: warn
           retention-days: 14
 
   attach:

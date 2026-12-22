@@ -55,7 +55,8 @@ sha=$(field sha256)
 [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "bad sha256 in $pin"
 [[ "$url" == "https://webkitgtk.org/releases/webkitgtk-$version.tar.xz" ]] ||
   die "url in $pin is not webkitgtk.org's webkitgtk-$version.tar.xz"
-mapfile -t patches < <(python3 -c 'import json, sys; [print(p) for p in json.load(open(sys.argv[1]))["patches"]]' "$pin")
+patches=()
+while IFS= read -r line; do patches+=("$line"); done < <(python3 -c 'import json, sys; [print(p) for p in json.load(open(sys.argv[1]))["patches"]]' "$pin")
 
 case "${1:-}" in
   version)
@@ -160,7 +161,9 @@ case "${1:-}" in
       if is_elf "$f"; then objdump -T "$f" 2> /dev/null | grep -o 'GLIBCXX_3\.4\.[0-9]*' || true; fi
     done | sort -t. -k3,3n | tail -n 1)
     if [[ -n "$newest" ]] && (( ${newest##*.} > 30 )); then die "the build needs $newest, newer than GLIBCXX_3.4.30"; fi
-    echo "build_webkitgtk: WebKitGTK $got, glibc 2.35 and ${newest:-no GLIBCXX} at most"
+    echo "build_webkitgtk: WebKitGTK $got, glibc 2.35 and ${newest:-no GLIBCXX} at most; libwebkit2gtk needs:"
+    readelf -d "$(find "$stage" -name libwebkit2gtk-4.1.so.0 -print -quit)" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/  \1/p' | tr '\n' ' '
+    echo
     ;;
 
   install)
@@ -180,6 +183,13 @@ case "${1:-}" in
     sudo ldconfig
     got=$(pkg-config --modversion webkit2gtk-4.1)
     [[ "$got" == "$version" ]] || die "pkg-config reports WebKitGTK $got after the install, pinned $version"
+    # Every library the build links must be on this runner (Ubuntu's WebKitGTK packages pulled
+    # in their dependencies, and those stay): the host links against it and linuxdeploy bundles them.
+    lib=/usr/lib/x86_64-linux-gnu
+    missing=$(ldd "$lib/libwebkit2gtk-4.1.so.0" "$lib/libjavascriptcoregtk-4.1.so.0" \
+      "$lib/webkit2gtk-4.1/WebKitWebProcess" "$lib/webkit2gtk-4.1/WebKitNetworkProcess" |
+      awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')
+    [[ -z "$missing" ]] || die "the pinned build needs libraries this runner lacks: $missing"
     for name in libwebkit2gtk-4.1.so.0 libjavascriptcoregtk-4.1.so.0 webkit2gtk-4.1/WebKitWebProcess; do
       if dpkg -S "/usr/lib/x86_64-linux-gnu/$name" > /dev/null 2>&1; then
         die "a dpkg package still claims /usr/lib/x86_64-linux-gnu/$name"
