@@ -14,6 +14,7 @@
 //   localsr-media probe <file>
 //   localsr-media decode <file> [--audio out.wav] [--max-frames N] [--no-video] [--no-audio]
 //                        [--format nv12|p010le] [--software]
+//                        [--start-seconds S --duration-seconds S]
 //   localsr-media canencode [--codec h264|hevc|prores|prores_hq] [--width N --height N]
 //                           [--fps F] [--color P,T,M] [--hdr HLG|PQ] [--bit-depth 10]
 //                           [--audio-rate N [--audio-channels N]]
@@ -34,6 +35,7 @@
 // The adapter for hardware transforms is the default one unless --adapter or
 // LOCALSR_MEDIA_ADAPTER picks another (on a laptop with Intel graphics and a
 // discrete GPU, "igpu" keeps encoding off the GPU that runs the model).
+// Every command refuses an option it does not know instead of ignoring it.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -606,6 +608,17 @@ struct Arguments {
             } else {
                 throw HelperError("missing value for --" + name);
             }
+        }
+    }
+
+    // Refuses any option or flag the command does not read: an unknown one would
+    // otherwise be ignored without a word (a mistyped or macOS-only option).
+    void only(const std::string& command, const std::set<std::string>& known) const {
+        for (const auto& option : options) {
+            if (!known.count(option.first)) throw HelperError(command + " has no option --" + option.first);
+        }
+        for (const auto& name : flags) {
+            if (!known.count(name)) throw HelperError(command + " has no option --" + name);
         }
     }
 
@@ -1670,8 +1683,45 @@ std::vector<uint8_t> downmix(const uint8_t* data, size_t size, UINT32 channels) 
     return out;
 }
 
+// A presentation interval [start, end) in Media Foundation ticks.
+struct TimeWindow {
+    int64_t start = 0;
+    int64_t end = 0;
+};
+
+// --start-seconds and --duration-seconds, which always come together; none when neither is given.
+std::optional<TimeWindow> time_window(const Arguments& args) {
+    const bool has_start = args.options.count("start-seconds") != 0;
+    const bool has_duration = args.options.count("duration-seconds") != 0;
+    if (!has_start && !has_duration) return std::nullopt;
+    if (!has_start || !has_duration) throw HelperError("--start-seconds and --duration-seconds go together");
+    const double start = args.number("start-seconds", 0.0);
+    const double duration = args.number("duration-seconds", 0.0);
+    if (!std::isfinite(start) || !std::isfinite(duration) || start < 0.0 || duration <= 0.0 ||
+        start + duration > 1e9) {
+        throw HelperError("--start-seconds must be 0 or more and --duration-seconds more than 0");
+    }
+    TimeWindow window;
+    window.start = std::llround(start * kTicksPerSecond);
+    window.end = std::llround((start + duration) * kTicksPerSecond);
+    return window;
+}
+
+// Moves a reader to `ticks`; false when the source cannot seek.
+bool seek_reader(IMFSourceReader* reader, int64_t ticks) {
+    PROPVARIANT position;
+    PropVariantInit(&position);
+    position.vt = VT_I8;
+    position.hVal.QuadPart = ticks;
+    const HRESULT hr = reader->SetCurrentPosition(GUID{}, position);  // GUID_NULL: 100 ns units
+    PropVariantClear(&position);
+    return SUCCEEDED(hr);
+}
+
 // Decode one audio track to 16-bit PCM WAV (at most stereo); null when it yields no samples.
-Json decode_audio_track(const std::string& source, const AudioInfo& audio, const std::string& path) {
+// With a window, only the samples that overlap it; "start" says where the first one begins.
+Json decode_audio_track(const std::string& source, const AudioInfo& audio, const std::string& path,
+                        const std::optional<TimeWindow>& window) {
     if (!audio.decodable) return Json();
     ComPtr<IMFSourceReader> reader = open_reader(source, nullptr, false);
     reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
@@ -1691,6 +1741,8 @@ Json decode_audio_track(const std::string& source, const AudioInfo& audio, const
     if (rate == 0 || decoded_channels == 0) return Json();
     manual_downmix = decoded_channels > 2;
     const UINT32 channels = manual_downmix ? 2 : decoded_channels;
+    // A source that cannot seek is read from the start; the samples before the window are dropped.
+    if (window && window->start > 0) seek_reader(reader.Get(), window->start);
     std::unique_ptr<WavWriter> writer;
     double start = 0.0;
     while (true) {
@@ -1700,6 +1752,12 @@ Json decode_audio_track(const std::string& source, const AudioInfo& audio, const
         ComPtr<IMFSample> sample;
         check(reader->ReadSample(audio.stream, 0, &index, &flags, &time, &sample), "audio decode");
         if (flags & MF_SOURCE_READERF_ERROR) throw HelperError("audio decode failed");
+        if (sample && window) {
+            if (time >= window->end) break;
+            LONGLONG duration = 0;
+            sample->GetSampleDuration(&duration);
+            if (time + duration <= window->start) sample.Reset();
+        }
         if (sample) {
             ComPtr<IMFMediaBuffer> buffer;
             check(sample->ConvertToContiguousBuffer(&buffer), "reading decoded audio");
@@ -1733,12 +1791,13 @@ Json decode_audio_track(const std::string& source, const AudioInfo& audio, const
     return result;
 }
 
-std::vector<Json> decode_audio_tracks(const std::string& source, const AssetInfo& info, const std::string& base) {
+std::vector<Json> decode_audio_tracks(const std::string& source, const AssetInfo& info, const std::string& base,
+                                     const std::optional<TimeWindow>& window) {
     std::vector<Json> decoded;
     for (const auto& audio : info.audio) {
         if (!audio.decodable) continue;
         const std::string path = decoded.empty() ? base : base + "." + std::to_string(decoded.size()) + ".wav";
-        Json item = decode_audio_track(source, audio, path);
+        Json item = decode_audio_track(source, audio, path, window);
         if (!item.is_null()) decoded.push_back(item);
     }
     return decoded;
@@ -1803,6 +1862,8 @@ public:
     bool hardware() const { return hardware_; }
     const std::string& name() const { return name_; }
     const std::vector<uint8_t>& payload() const { return payload_; }
+
+    bool seek(int64_t ticks) { return seek_reader(reader_.Get(), ticks); }
 
     // The next frame into payload(); false at the end of the stream.
     bool next(DecodedFrame& frame) {
@@ -1954,7 +2015,44 @@ private:
     std::string name_ = "Media Foundation decoder";
 };
 
+// Reads up to the first frame at or after the window start, into `frame`; false when
+// the video ends first. Media Foundation seeks to a key frame at or before the target
+// for most sources, and the frames before the start are decoded and dropped, so the
+// window begins on the exact frame. A seek that lands past the start (it could skip
+// frames of the window) is retried 5 s earlier and then from the beginning.
+bool first_frame_in_window(VideoDecoder& decoder, const TimeWindow& window, double fps, DecodedFrame& frame) {
+    const int64_t start_pts = rescale(window.start, kTicksPerSecond, kDecodeTimescale);
+    const int64_t frame_interval = fps > 0.0 ? static_cast<int64_t>(kDecodeTimescale / fps) : 0;
+    std::vector<int64_t> targets;
+    for (const int64_t target : {window.start, window.start - 5 * kTicksPerSecond}) {
+        if (target > 0) targets.push_back(target);
+    }
+    targets.push_back(0);
+    bool moved = false;
+    for (size_t attempt = 0; attempt < targets.size(); ++attempt) {
+        const bool last = attempt + 1 == targets.size();
+        if (targets[attempt] > 0 || moved) {
+            if (decoder.seek(targets[attempt])) {
+                moved = true;
+            } else if (!last) {
+                continue;
+            } else if (moved) {
+                throw HelperError("Windows could not seek back to the start of the video");
+            }
+        }
+        if (!decoder.next(frame)) return false;
+        // A first frame within one frame of the start cannot have skipped one of the window.
+        if (!last && frame.pts > start_pts + std::max<int64_t>(frame.duration, frame_interval)) continue;
+        while (frame.pts < start_pts) {
+            if (!decoder.next(frame)) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 void command_probe(const Arguments& args) {
+    args.only("probe", {"adapter", "software"});
     if (args.positional.empty()) throw HelperError("probe needs a file");
     Session session;
     AssetInfo info;
@@ -1999,8 +2097,11 @@ std::string no_decoder_message(const VideoInfo& video, const std::string& path) 
 }
 
 void command_decode(const Arguments& args) {
+    args.only("decode", {"adapter", "software", "audio", "no-audio", "no-video", "max-frames", "format",
+                         "start-seconds", "duration-seconds"});
     if (args.positional.empty()) throw HelperError("decode needs a file");
     const std::string path = args.positional[0];
+    const std::optional<TimeWindow> window = time_window(args);
     Session session;
     std::optional<Gpu> gpu = open_gpu(args);
     AssetInfo info = inspect(path, gpu ? &*gpu : nullptr);
@@ -2009,7 +2110,7 @@ void command_decode(const Arguments& args) {
     const long long max_frames = args.integer("max-frames", 0);
     std::vector<Json> audio_tracks;
     const std::string wav = args.text("audio");
-    if (!wav.empty() && !args.flag("no-audio")) audio_tracks = decode_audio_tracks(path, info, wav);
+    if (!wav.empty() && !args.flag("no-audio")) audio_tracks = decode_audio_tracks(path, info, wav, window);
     Json tracks = Json::array();
     for (const auto& item : audio_tracks) tracks.push(item);
     const Json first_audio = audio_tracks.empty() ? Json() : audio_tracks.front();
@@ -2030,12 +2131,16 @@ void command_decode(const Arguments& args) {
     std::unique_ptr<VideoDecoder> decoder;
     DecodedFrame frame;
     bool have_frame = false;
+    // The first frame to send: the window's first, or the video's.
+    const auto start = [&](VideoDecoder& reader, DecodedFrame& first) {
+        return window ? first_frame_in_window(reader, *window, video.fps, first) : reader.next(first);
+    };
     if (gpu) {
         // Hardware first; a driver that refuses this stream falls back to software
         // before the first frame goes out.
         try {
             decoder = std::make_unique<VideoDecoder>(path, video, layout, &*gpu);
-            have_frame = decoder->next(frame);
+            have_frame = start(*decoder, frame);
         } catch (const HelperError& error) {
             std::fprintf(stderr, "localsr-media: hardware decoding failed (%s); decoding in software\n", error.what());
             decoder.reset();
@@ -2043,8 +2148,9 @@ void command_decode(const Arguments& args) {
     }
     if (!decoder) {
         decoder = std::make_unique<VideoDecoder>(path, video, layout, nullptr);
-        have_frame = decoder->next(frame);
+        have_frame = start(*decoder, frame);
     }
+    const int64_t end_pts = window ? rescale(window->end, kTicksPerSecond, kDecodeTimescale) : 0;
 
     Json header = Json::object();
     Json sar = Json::array();
@@ -2074,6 +2180,8 @@ void command_decode(const Arguments& args) {
 
     long long count = 0;
     while (have_frame) {
+        // Frames leave the decoder in presentation order: the first past the window ends it.
+        if (window && frame.pts >= end_pts) break;
         const auto& payload = decoder->payload();
         FrameHeader record;
         record.pts = frame.pts;
@@ -2091,7 +2199,8 @@ void command_decode(const Arguments& args) {
             decoder.reset();
             gpu.reset();
             decoder = std::make_unique<VideoDecoder>(path, video, layout, nullptr);
-            for (long long i = 0; i < count; ++i) {
+            if (!start(*decoder, frame)) throw HelperError("software decoder ended before the hardware decoder");
+            for (long long i = 1; i < count; ++i) {
                 if (!decoder->next(frame)) throw HelperError("software decoder ended before the hardware decoder");
             }
             if (frame.pts != last_pts) throw HelperError("hardware and software decode timestamps differ");
@@ -2514,6 +2623,8 @@ void validate_codec(const std::string& codec, const std::string& container) {
 }
 
 void command_encode(const Arguments& args) {
+    args.only("encode", {"adapter", "software", "output", "codec", "container", "hdr", "quality", "bitrate",
+                         "no-reordering", "rotation", "aac-bitrate", "mastering-display", "content-light", "audio"});
     const std::string output = args.text("output");
     if (output.empty()) throw HelperError("encode needs --output");
     VideoSettings settings;
@@ -2705,6 +2816,8 @@ bool probe_aac(UINT32 rate, UINT32 channels) {
 }
 
 void command_canencode(const Arguments& args) {
+    args.only("canencode", {"adapter", "software", "codec", "audio-rate", "audio-channels", "width", "height", "fps",
+                            "color", "hdr", "bit-depth"});
     Session session;
     Json result = Json::object();
     result["prores"] = false;
@@ -2785,6 +2898,7 @@ Json registered(const GUID& category, const GUID& major, std::initializer_list<s
 
 // Encode a short H.264 clip and decode it again: the helper counts only if both work.
 void command_selftest(const Arguments& args) {
+    args.only("selftest", {"adapter", "software"});
     const auto started = std::chrono::steady_clock::now();
     Json result = Json::object();
     try {
@@ -2896,6 +3010,7 @@ int wmain(int argc, wchar_t** argv) {
         const std::string command = narrow(argv[1]);
         const Arguments args(argc, argv, 2);
         if (command == "version") {
+            args.only("version", {});
             command_version();
         } else if (command == "selftest") {
             command_selftest(args);
