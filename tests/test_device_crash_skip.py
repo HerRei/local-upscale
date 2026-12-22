@@ -405,3 +405,54 @@ def test_engine_successful_run_clears_recorded_crash_for_that_device_and_family(
     writer.close()
 
     assert notes.active_crash("cpu", family="SPAN") is None
+
+
+def test_tensorrt_native_crash_does_not_also_skip_the_gpu_for_pulse():
+    """A crash inside PULSE TensorRT disables only TensorRT: PyTorch CUDA stays the choice."""
+    notes = gpu_guard.CrashNotes(gpu_guard.gate_cache_directory())
+    notes.directory.mkdir(parents=True, exist_ok=True)
+    device_key = gpu_guard.device_crash_key("cuda:0", driver="560.70", family="PULSE")
+    tensorrt_key = "pulse-tensorrt:0123456789abcdef"
+    for key, extra in (
+        (
+            device_key,
+            {
+                "device_id": "cuda:0",
+                "device_name": "NVIDIA GeForce RTX 4070 (CUDA)",
+                "family": "PULSE",
+                "driver": "560.70",
+                "app_version": gpu_guard.current_app_version(),
+            },
+        ),
+        (tensorrt_key, {}),
+    ):
+        notes._note(key).write_text(json.dumps({"key": key, "pid": 98765, **extra}))
+
+    notes.settle(98765)
+
+    assert notes.crashed(tensorrt_key) == "engine"
+    assert notes.crashed(device_key) is None
+    devices = [_cuda_gpu(0, "NVIDIA GeForce RTX 4070", 12), _cpu_device()]
+    assert hardware.select_automatic_device(devices, family="PULSE")["device_id"] == "cuda:0"
+    assert list(notes.directory.glob("running-*.json")) == []
+
+
+def test_pytorch_native_crash_for_pulse_still_skips_the_gpu():
+    notes = gpu_guard.CrashNotes(gpu_guard.gate_cache_directory())
+    notes.directory.mkdir(parents=True, exist_ok=True)
+    device_key = gpu_guard.device_crash_key("cuda:0", driver="560.70", family="PULSE")
+    notes._note(device_key).write_text(
+        json.dumps(
+            {
+                "key": device_key,
+                "pid": 98765,
+                "device_id": "cuda:0",
+                "family": "PULSE",
+                "driver": "560.70",
+                "app_version": gpu_guard.current_app_version(),
+            }
+        )
+    )
+    notes.settle(98765)
+    devices = [_cuda_gpu(0, "NVIDIA GeForce RTX 4070", 12), _cpu_device()]
+    assert hardware.select_automatic_device(devices, family="PULSE")["device_id"] == "cpu"

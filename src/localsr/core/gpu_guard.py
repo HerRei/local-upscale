@@ -52,6 +52,8 @@ TIMEOUT_SECONDS = 300.0
 STALE_NOTE_SECONDS = 3600.0
 # The child could not run its test (a Python error before or around the GPU call).
 UNTESTED = 2
+# Start of the crash keys pulse_tensorrt.py notes around its TensorRT calls.
+TENSORRT_NOTE_PREFIX = "pulse-tensorrt:"
 _NPU_COMPILER_MISSING_FRAGMENTS = (
     "ze_result_error_unsupported_feature",
     "0x78000003",
@@ -460,7 +462,16 @@ class CrashNotes:
         earlier process with this engine's process ID, or too old to be running, were
         left by engines the app stopped itself and are removed; younger notes of other
         processes may belong to a GPU call still running elsewhere and stay."""
-        for note in self.running():
+        notes = self.running()
+        # A crash inside PULSE TensorRT is TensorRT's: its own record turns TensorRT off and
+        # PyTorch keeps the same GPU. The device note open around that call must not also
+        # make Auto skip the GPU for the whole model family.
+        tensorrt_pids = {
+            note.get("pid")
+            for note in notes
+            if str(note.get("key") or "").startswith(TENSORRT_NOTE_PREFIX)
+        }
+        for note in notes:
             path = note["path"]
             pid = note.get("pid")
             cause = None
@@ -468,6 +479,13 @@ class CrashNotes:
                 cause = "engine"
             elif hung_pid and pid == hung_pid:
                 cause = "hang"
+            if (
+                cause is not None
+                and pid in tensorrt_pids
+                and str(note.get("key") or "").startswith("device-crash|")
+            ):
+                self._remove(path)
+                continue
             if cause is not None and isinstance(note.get("key"), str):
                 logger.warning("The engine crashed during a GPU call before: %s", note["key"])
                 if not self.mark(
