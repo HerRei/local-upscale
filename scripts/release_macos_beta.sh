@@ -272,6 +272,8 @@ python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" 
   --opencv-source build/lgpl-media/opencv/corresponding-source \
   --extra-source libraw=build/extra-sources/rawpy-0.28.0.tar.gz \
   --extra-source gcc-runtime=build/extra-sources/gcc-11.3.0-2.tar.gz > "$OUT/source-bundle.json"
+# Every copyleft entry the gate matched needs its source in this bundle.
+python scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --previous-files "$OUT/previous-engine-files.json" --source-report "$OUT/source/manifest.json" --output "$OUT/shipped-binaries.json"
 tar -C "$OUT" -czf "$OUT/LocalSR-v$VERSION-source-and-notices.tar.gz" source
 
 step "checksums and feed entry"

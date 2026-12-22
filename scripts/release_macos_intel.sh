@@ -421,6 +421,8 @@ run_x86_py scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/sour
   --opencv-source build/lgpl-media/opencv/corresponding-source \
   --extra-source "libraw=$RAWPY_EXTRA_SOURCE" \
   --extra-source "gcc-runtime=$GCC_EXTRA_SOURCE"
+# Every copyleft entry the gate matched needs its source in this bundle.
+run_x86_py scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --previous-files "$OUT/previous-engine-files.json" --source-report "$OUT/source/manifest.json" --output "$OUT/shipped-binaries.json"
 run_cmd tar -C "$OUT" -czf "$SOURCE_ARCHIVE" source
 
 step "checksums, merge feed entry and sign statements"

@@ -1275,7 +1275,8 @@ def verify_trees(
         if source_report is not None:
             src_key = entry["source"]
             if src_key not in {"none", "wheel-sdist", "localsr", "stable-diffusion.cpp"}:
-                expected_key = "ubuntu-sources" if src_key == "ubuntu-src" else src_key
+                # build_source_bundle.py --apt-sources records Ubuntu's source packages here.
+                expected_key = "ubuntu-source-packages" if src_key == "ubuntu-src" else src_key
                 if expected_key not in source_components:
                     missing_sources.append(
                         {"file": canonical, "entry": entry_id, "source": src_key}

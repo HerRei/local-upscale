@@ -283,6 +283,8 @@ jobs:
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
             "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --source-report /mnt/lsr/source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
           rm -rf /mnt/lsr/extract /mnt/lsr/source
           cd /mnt/lsr/out
@@ -382,6 +384,7 @@ jobs:
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
             "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+          python scripts/verify_shipped_binaries.py "${DEB_BINARIES_ARGS[@]}" --source-report /mnt/lsr/deb-source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" deb-source
           rm -rf "$EXTRACT" /mnt/lsr/deb-source
           # sudo apt-get install ./file.deb, start the installed host, sudo apt-get remove,
@@ -712,6 +715,8 @@ jobs:
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
             "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --source-report /mnt/lsr/source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
           rm -rf /mnt/lsr/extract /mnt/lsr/source
           cd /mnt/lsr/out

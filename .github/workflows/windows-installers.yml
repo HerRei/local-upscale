@@ -250,6 +250,8 @@ jobs:
             --output "$env:LSR\source" --commit $env:GITHUB_SHA `
             --media-source C:\lm\dist\corresponding-source --opencv-source C:\lm\opencv\corresponding-source `
             @extra | Out-File -FilePath "$env:LSR\out\$sourceName.json" -Encoding utf8
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py @binariesArgs --source-report "$env:LSR\source\manifest.json" --output "$artifact.shipped-binaries.json"
           tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
           Get-ChildItem "$env:LSR\out"
 
@@ -661,6 +663,8 @@ jobs:
             --output "$env:LSR\source" --commit $env:GITHUB_SHA `
             --media-source C:\lm\dist\corresponding-source --opencv-source C:\lm\opencv\corresponding-source `
             @extra | Out-File -FilePath "$env:LSR\out\$sourceName.json" -Encoding utf8
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py @binariesArgs --source-report "$env:LSR\source\manifest.json" --output "$artifact.shipped-binaries.json"
           tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
           Get-ChildItem "$env:LSR\out"
 
@@ -940,6 +944,8 @@ jobs:
             --output "$env:LSR\source" --commit $env:GITHUB_SHA `
             --media-source C:\lm\dist\corresponding-source --opencv-source C:\lm\opencv\corresponding-source `
             @extra | Out-File -FilePath "$env:LSR\out\$sourceName.json" -Encoding utf8
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py @binariesArgs --source-report "$env:LSR\source\manifest.json" --output "$artifact.shipped-binaries.json"
           tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
           Get-ChildItem "$env:LSR\out"
 

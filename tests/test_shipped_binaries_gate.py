@@ -1826,7 +1826,7 @@ def test_windows_libvpl_matches_intel_entry_and_linux_dispatchers_stay_clean(
         source_report={
             "components": {
                 "media-runtime": {"source": "media-source"},
-                "ubuntu-sources": {"source": "apt"},
+                "ubuntu-source-packages": {"source": "apt"},
             }
         },
     )
@@ -1980,3 +1980,49 @@ def test_linux_bzip2_and_libuuid_notices_are_the_shipped_ubuntu_copyright_files(
     exec(spec_text[start:end], namespace)
     staged = {f"{dest}/{Path(source).name}" for source, dest in namespace["datas"]}
     assert {"ubuntu-notices/libbz2-1.0/copyright", "ubuntu-notices/libuuid1/copyright"} <= staged
+
+
+def test_source_report_uses_the_component_keys_build_source_bundle_writes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """build_source_bundle.py records Ubuntu sources as `ubuntu-source-packages`; the gate's
+    --source-report check must read that key (regression review L16)."""
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    tree = _clean_linux_tree(tmp_path / "appdir")
+    _write(tree / "usr/lib/LocalSR/engine/_internal/libuuid.so.1", ELF_MAGIC)
+
+    def missing(components: dict) -> list[str]:
+        report = gate.verify_trees(
+            [tree],
+            platform_name="linux",
+            manifest=manifest,
+            source_report={"components": components},
+        )
+        return [item["entry"] for item in report["missing_sources"]]
+
+    assert "util-linux-libuuid" in missing({"localsr": {}})
+    assert "util-linux-libuuid" not in missing({"ubuntu-source-packages": {"libuuid1": {}}})
+
+
+def test_every_source_bundle_is_checked_by_the_gate_with_its_source_report() -> None:
+    """Each package whose corresponding source is built runs the gate with --source-report
+    on that bundle's manifest.json, so a copyleft entry without its source fails (L16)."""
+    for workflow in ("windows-installers.yml", "linux-appimages.yml"):
+        doc = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+        for job_name, job in doc["jobs"].items():
+            for step in job.get("steps", []):
+                run = str(step.get("run", ""))
+                if "build_source_bundle.py" not in run:
+                    continue
+                after = run.split("build_source_bundle.py", 1)[1]
+                assert "verify_shipped_binaries.py" in after, (workflow, job_name)
+                assert "--source-report" in after and "manifest.json" in after, (
+                    workflow,
+                    job_name,
+                )
+    for script in ("release_macos_beta.sh", "release_macos_intel.sh"):
+        text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+        after = text.split("build_source_bundle.py", 1)[1]
+        assert '--source-report "$OUT/source/manifest.json"' in after, script
