@@ -2811,6 +2811,15 @@ def test_macos_base_config_sets_minimum_system_version_14() -> None:
     assert config["bundle"]["macOS"]["minimumSystemVersion"] == "14.0"
 
 
+# scripts/release_macos_beta.sh builds, signs and notarizes the macOS release and runs only
+# on a Mac. These tests run it (or pieces of it) under POSIX bash with POSIX PATH stubs; on
+# Windows "bash" is not that shell (it may be the WSL launcher in System32).
+macos_release_script = pytest.mark.skipif(
+    sys.platform == "win32", reason="runs scripts/release_macos_beta.sh, a macOS-only script"
+)
+
+
+@macos_release_script
 @pytest.mark.parametrize(
     ("url", "opt_out", "allowed"),
     [
@@ -2856,6 +2865,7 @@ def test_mac_release_requires_leaderboard_address_or_explicit_opt_out(
         assert len(result.stderr.splitlines()) == 1
 
 
+@macos_release_script
 def test_mac_release_script_preflight_snapshot_thinning_and_trap(tmp_path: Path) -> None:
     script_path = ROOT / "scripts/release_macos_beta.sh"
     syntax = subprocess.run(
