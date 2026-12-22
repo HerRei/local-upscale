@@ -170,11 +170,22 @@ describe('SettingsSheet', () => {
     const button = await screen.findByRole('button', { name: 'Agree and install' });
     expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(api.changeNvidiaPack).not.toHaveBeenCalled();
+    expect(screen.getByText('TensorRT acceleration (NVIDIA GPUs)')).toBeTruthy();
+    expect(screen.queryByText('NVIDIA acceleration pack')).toBeNull();
+    expect(
+      screen.getByText(
+        /NVIDIA and TensorRT are trademarks of NVIDIA Corporation\. LocalSR is not affiliated with or endorsed by NVIDIA\./,
+      ),
+    ).toBeTruthy();
     await user.click(
       screen.getByRole('button', { name: /NVIDIA TensorRT SDK license agreement/i }),
     );
     expect(api.openNvidiaLicence).toHaveBeenCalledOnce();
-    await user.click(screen.getByRole('checkbox', { name: /I accept NVIDIA/i }));
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: 'I have read and accept the NVIDIA TensorRT SDK License Agreement and the NVIDIA Software License Agreement for the TensorRT wheels linked above, and confirm I am of legal age and have authority to accept them.',
+      }),
+    );
     expect((button as HTMLButtonElement).disabled).toBe(false);
     api.nvidiaPackStatus.mockResolvedValueOnce({
       supported: true,
