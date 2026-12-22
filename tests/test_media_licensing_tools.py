@@ -1540,3 +1540,69 @@ def test_nvidia_tensorrt_docs_naming_and_terms_wording():
     assert "TensorRT libraries built for CUDA 13" in licensing_collapsed
     assert "unmodified CUDA 13 runtime and bindings wheels" not in licensing_collapsed
     assert "[TensorRT acceleration (NVIDIA GPUs)](nvidia-acceleration.md)" in licensing_doc
+
+
+def _fake_elf_tree(root: Path, needs: dict[str, set[str]]) -> dict[str, Path]:
+    """Write ELF stubs; ``needs`` maps a path under the root to its NEEDED entries."""
+    paths = {}
+    for relative in needs:
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\x7fELF" + bytes(12))
+        paths[relative] = path
+    return paths
+
+
+@pytest.mark.parametrize("layout", ["usr/lib", "usr/lib/LocalSR"])
+def test_prune_removes_libraries_only_pruned_plugins_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    lib = layout
+    needs = {
+        f"{lib}/gstreamer-1.0/libgstaasink.so": {"libaa.so.1", "libshared.so.1"},
+        f"{lib}/gstreamer-1.0/libgstvpx.so": {"libshared.so.1"},
+        f"{lib}/libaa.so.1": {"libgpm.so.2", "libc.so.6"},
+        f"{lib}/libgpm.so.2": {"libc.so.6"},
+        f"{lib}/libshared.so.1": {"libc.so.6"},
+        "usr/bin/localsr": {"libgstreamer-1.0.so.0"},
+        f"{lib}/libgstreamer-1.0.so.0": {"libc.so.6"},
+    }
+    paths = _fake_elf_tree(tmp_path, needs)
+    by_name = {path.name: needs[key] for key, path in paths.items()}
+    monkeypatch.setattr(
+        build_tauri_preview, "_elf_dynamic", lambda path: (None, by_name.get(path.name, set()))
+    )
+
+    removed = build_tauri_preview.prune_patent_encumbered_media(tmp_path)
+
+    assert {path.name for path in removed} == {"libgstaasink.so", "libaa.so.1", "libgpm.so.2"}
+    assert not paths[f"{lib}/libaa.so.1"].exists()
+    assert not paths[f"{lib}/libgpm.so.2"].exists()
+    assert paths[f"{lib}/libshared.so.1"].exists()
+    assert paths[f"{lib}/gstreamer-1.0/libgstvpx.so"].exists()
+    assert paths[f"{lib}/libgstreamer-1.0.so.0"].exists()
+
+
+def test_prune_keeps_library_needed_by_pruned_and_kept_through_another_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    needs = {
+        "usr/lib/gstreamer-1.0/libgstcacasink.so": {"libcaca.so.0"},
+        "usr/lib/gstreamer-1.0/libgstvpx.so": {"libvpxhelper.so.1"},
+        "usr/lib/libcaca.so.0": {"libncurses.so.6", "libz.so.1"},
+        "usr/lib/libvpxhelper.so.1": {"libz.so.1"},
+        "usr/lib/libncurses.so.6": set(),
+        "usr/lib/libz.so.1": set(),
+    }
+    paths = _fake_elf_tree(tmp_path, needs)
+    by_name = {path.name: needs[key] for key, path in paths.items()}
+    monkeypatch.setattr(
+        build_tauri_preview, "_elf_dynamic", lambda path: (None, by_name.get(path.name, set()))
+    )
+
+    build_tauri_preview.prune_patent_encumbered_media(tmp_path)
+
+    assert not paths["usr/lib/libcaca.so.0"].exists()
+    assert not paths["usr/lib/libncurses.so.6"].exists()
+    assert paths["usr/lib/libz.so.1"].exists()
+    assert paths["usr/lib/libvpxhelper.so.1"].exists()
