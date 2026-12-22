@@ -8,6 +8,15 @@ import type { AppSnapshot } from './lib/types';
 
 afterEach(cleanup);
 
+// The Kandinsky family has three sizes since lane 400 (INT8 4.2 GB, Q8 4.4 GB, BF16 8.1 GB),
+// shown smallest download first, so the Q8 box is found by its tag rather than its place.
+function sizeBox(tag: string): HTMLElement {
+  const list = document.body.querySelector('ul.size-boxes') as HTMLElement;
+  return within(list)
+    .getAllByRole('button')
+    .find((button) => button.querySelector('.size-tag')?.textContent === tag)!;
+}
+
 function makeContext(onMac = false): FamilyContext {
   return {
     onMac,
@@ -35,9 +44,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const list = document.body.querySelector('ul.size-boxes') as HTMLElement;
-    const buttons = within(list).getAllByRole('button');
-    const q8Btn = buttons[0];
+    const q8Btn = sizeBox('Q8');
     expect(q8Btn.querySelector('.size-box-blurb')?.textContent).toBe(
       'Smaller download with nearly identical photo detail.',
     );
@@ -99,9 +106,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const q8Btn = within(document.body.querySelector('ul.size-boxes') as HTMLElement).getAllByRole(
-      'button',
-    )[0];
+    const q8Btn = sizeBox('Q8');
     expect(q8Btn.querySelector('.size-need')?.textContent).toBe('graphics card 3 GB+ · Mac 12 GB+');
     expect(q8Btn.querySelector('.size-box-blurb')?.textContent).toBe(
       'Smaller download with nearly identical photo detail.',
@@ -143,9 +148,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const macOnlyBtn = within(
-      document.body.querySelector('ul.size-boxes') as HTMLElement,
-    ).getAllByRole('button')[0];
+    const macOnlyBtn = sizeBox('Q8');
     expect(macOnlyBtn.querySelector('.size-need')?.textContent).toBe('Mac 16 GB+');
     expect(macOnlyBtn.querySelector('.size-box-blurb')?.textContent).toBe(
       'Smaller download with nearly identical photo detail.',
@@ -163,9 +166,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const neitherBtn = within(
-      document.body.querySelector('ul.size-boxes') as HTMLElement,
-    ).getAllByRole('button')[0];
+    const neitherBtn = sizeBox('Q8');
     expect(neitherBtn.querySelector('.size-need')).toBeNull();
     expect(neitherBtn.querySelector('.size-box-blurb')?.textContent).toBe(
       'Smaller download with nearly identical photo detail.',
@@ -299,8 +300,8 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     render(ModelSizes, {
       props: { lines, current: 'kandinsky_imagesr_2_q8', select: () => {} },
     });
-    const list = within(document.body).getByRole('list', { name: 'Sizes of this model' });
-    const [q8Btn, bf16Btn] = within(list).getAllByRole('button');
+    expect(within(document.body).getByRole('list', { name: 'Sizes of this model' })).toBeTruthy();
+    const [q8Btn, bf16Btn] = [sizeBox('Q8'), sizeBox('BF16')];
     expect(q8Btn.querySelector('.size-box-local-note')?.textContent).toBe(
       "On this Mac it runs as LocalSR's own 8-bit version, built on first use: about a third faster, less memory.",
     );

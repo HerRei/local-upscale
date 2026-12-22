@@ -85,6 +85,53 @@ describe('photo bundles', () => {
     );
   });
 
+  it('offer the INT8 variant on AMD graphics cards only', () => {
+    const int8 = catalog.photo_models!.find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_int8',
+    )!;
+    const amd = (gib: number) => ({ ...device('cuda:0', gib), type: 'rocm' });
+    const refusal = {
+      reason:
+        'Kandinsky ImageSR 2.0 INT8 runs on AMD graphics cards under Linux only. Use Kandinsky ImageSR 2.0 Q8 on this device.',
+      tag: 'Not on this device',
+    };
+    expect(
+      photoModelUnavailable(int8, engine, capabilities(32, [amd(16)]), 'cuda:0'),
+    ).toBeUndefined();
+    expect(photoModelUnavailable(int8, engine, capabilities(32, [amd(8)]), 'cuda:0')?.tag).toBe(
+      'Needs 16 GB GPU',
+    );
+    expect(
+      photoModelUnavailable(int8, engine, capabilities(32, [device('cuda:0', 24)]), 'cuda:0'),
+    ).toEqual(refusal);
+    expect(
+      photoModelUnavailable(int8, engine, capabilities(64, [device('mps', 48)]), 'mps'),
+    ).toEqual(refusal);
+    // The worker's preview says the same when it refuses the backend.
+    const plan = {
+      model_id: int8.model_id,
+      admitted: false,
+      execution_unit: '',
+      plan: '',
+      runs_in_parts: false,
+      uses_host_ram: false,
+      may_change_seams: false,
+      reason_code: 'unsupported_backend' as const,
+      pool: '' as const,
+      required_bytes: 0,
+      available_bytes: 0,
+      host_required_bytes: 0,
+      host_available_bytes: 0,
+    };
+    expect(
+      photoModelUnavailable(int8, engine, capabilities(32, [amd(16)]), 'cuda:0', { plan }),
+    ).toEqual(refusal);
+    // The other variants keep running on NVIDIA and Apple graphics.
+    expect(
+      photoModelUnavailable(q8, engine, capabilities(32, [device('cuda:0', 24)]), 'cuda:0'),
+    ).toBeUndefined();
+  });
+
   it('do not run on DirectML, Intel or OpenVINO devices', () => {
     for (const id of ['directml:0', 'xpu:0', 'openvino:GPU']) {
       expect(photoModelUnavailable(q8, engine, capabilities(32, []), id)?.tag).toBe(
@@ -132,13 +179,15 @@ describe('Kandinsky ImageSR names', () => {
     ).toBe('MIT');
   });
 
-  it('lists both variants for Upscale and Same size with the feature, and none otherwise', () => {
+  it('lists every variant for Upscale and Same size with the feature, and none otherwise', () => {
     const features = [PHOTO_BUNDLE_FEATURE];
+    // Lane 400 added the AMD-only INT8 variant; the window greys it out on other devices.
     expect(listedPhotoModels(catalog, 'upscale', features).map((model) => model.model_id)).toEqual([
       'kandinsky_imagesr_2_q8',
       'kandinsky_imagesr_2_bf16',
+      'kandinsky_imagesr_2_int8',
     ]);
-    expect(listedPhotoModels(catalog, 'denoise', features)).toHaveLength(2);
+    expect(listedPhotoModels(catalog, 'denoise', features)).toHaveLength(3);
     expect(listedPhotoModels(catalog, 'upscale', ['image'])).toEqual([]);
     expect(listedPhotoModels(catalog, 'video', features)).toEqual([]);
     expect(listedPhotoModels(catalog, 'edit', features)).toEqual([]);

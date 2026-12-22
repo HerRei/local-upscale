@@ -2699,6 +2699,82 @@
     {
       "architecture": "",
       "attribution_required": true,
+      "author": "Kandinsky Lab",
+      "automated_download_allowed": true,
+      "availability": "available",
+      "commercial_use_allowed": true,
+      "description": "Redraws a photo in one step, without a prompt: at the same size with more detail, or enlarged 2\u00d7 or 4\u00d7. It adds fine detail of its own (single hairs, skin, fabric), which is made up to fit the photo and not recovered from it. Creativity has three stops, Faithful, Balanced (the default) and Creative. At 4\u00d7 the model redraws faces at every creativity, so they are not the real people, and at Creative they look older. Clear lettering stays exact; at Creative, damaged lettering can turn into other letters (in one test \"903-A\" became \"9035A\"). It works in tiles of 1024 pixels of the result and is much slower than the other upscalers. Not for video. The release's INT8 ConvRot weights, 4.2 GB with the VAE, for AMD graphics cards with 16 GB on Linux; on other devices use Q8. Measured on a Radeon RX 9060 XT: 2.3 seconds per tile against 2.6 seconds with Q8, and within 0.4 dB of Q8's quality.",
+      "detail": "generative",
+      "engine_id": "localsr.image.kandinsky_sr",
+      "engine_kind": "kandinsky_sr",
+      "family": "kandinsky_imagesr_2",
+      "files": [
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/resolve/5e70a96166b13154cad9f773d1fc3d66a27f3946/Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors?download=true",
+          "filename": "Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors",
+          "role": "transformer",
+          "sha256": "0235bdb16fa3c6c1169975b247f70f52127ceecae76b58399955a2172ddaf084",
+          "size_bytes": 4002479920
+        },
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/7b97cf49816622f60b1b5282dab0e1d24b553171/vae/diffusion_pytorch_model.safetensors?download=true",
+          "filename": "flux1_schnell_vae.safetensors",
+          "role": "vae",
+          "sha256": "f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3",
+          "size_bytes": 167666902
+        }
+      ],
+      "gpu_only": true,
+      "license_name": "MIT AND Apache-2.0",
+      "license_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/blob/7b97cf49816622f60b1b5282dab0e1d24b553171/README.md#license",
+      "licenses": [
+        {
+          "holder": "Kandinsky Lab",
+          "license_name": "MIT",
+          "part": "transformer",
+          "url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/blob/5e70a96166b13154cad9f773d1fc3d66a27f3946/LICENSE"
+        },
+        {
+          "holder": "Black Forest Labs (FLUX.1-schnell)",
+          "license_name": "Apache-2.0",
+          "part": "vae",
+          "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell"
+        }
+      ],
+      "min_rocm_vram_gb": 0,
+      "min_unified_memory_gb": 0,
+      "min_vram_gb": 16,
+      "model_id": "kandinsky_imagesr_2_int8",
+      "name": "Kandinsky ImageSR 2.0 INT8 \u2014 Labs",
+      "parameters": [
+        "creativity"
+      ],
+      "peak_memory_bytes": 12348030976,
+      "peak_vram_bytes": 11811160064,
+      "quality_tier": 4,
+      "quantized": true,
+      "redistribution_allowed": false,
+      "scales": [
+        1,
+        2,
+        4
+      ],
+      "source_url": "https://github.com/kandinskylab/kandinsky-image-sr",
+      "speed_tier": 0,
+      "summary": "One-step diffusion for photos, INT8 for AMD",
+      "support_tier": "labs",
+      "temporal_overlap": 0,
+      "temporal_window": 0,
+      "terms_acceptance_required": false,
+      "unsupported_backends": [
+        "mps",
+        "cuda"
+      ],
+      "variant": ""
+    },
+    {
+      "architecture": "",
+      "attribution_required": true,
       "author": "Rongyuan Wu and the VOSR authors",
       "automated_download_allowed": true,
       "availability": "available",

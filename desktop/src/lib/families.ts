@@ -275,6 +275,9 @@ export function quantBlurb(
   const rawTag = line.tag.toLowerCase();
   const combined = `${rawTag} ${line.rawVariant ?? line.variant}`.toLowerCase();
   if (line.kind === 'photo_bundle') {
+    if (/\bint8\b/.test(rawTag)) {
+      return tr('modelSizes.blurb.photoInt8');
+    }
     if (/\bq8\b|q8_/.test(rawTag)) {
       return tr('modelSizes.blurb.photoQ8');
     }
@@ -409,7 +412,7 @@ export function familyOf(
     const presentFiles = installedFamilyFilenames(siblings, context.installedFiles);
     lines = siblings.map((model) => {
       const shortTag =
-        /\b(Q\d+\S*|BF16|FP16|FP8)\b/i.exec(model.name)?.[1] ??
+        /\b(Q\d+\S*|INT8|BF16|FP16|FP8)\b/i.exec(model.name)?.[1] ??
         model.name.replace(/\s+—\s+Labs$/, '');
       const missingBytes = model.installed
         ? 0
@@ -417,7 +420,7 @@ export function familyOf(
           ? computeMissingBundleBytes(model.files, presentFiles)
           : model.total_size_bytes;
       const unavail = context.photoUnavailable?.[model.model_id];
-      const rawVariant = model.variant || (/q8/i.test(shortTag) ? 'Compact' : 'Full detail');
+      const rawVariant = model.variant || (/q8|int8/i.test(shortTag) ? 'Compact' : 'Full detail');
       const fit: SizeLine['fit'] = unavail ? 'too_heavy' : 'runs';
       return {
         model_id: model.model_id,

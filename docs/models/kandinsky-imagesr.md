@@ -1,4 +1,4 @@
-# Kandinsky ImageSR 2.0 — Labs (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`)
+# Kandinsky ImageSR 2.0 — Labs (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`, `kandinsky_imagesr_2_int8`)
 
 A one-step diffusion model for photos by Kandinsky Lab. Its Hugging Face repository was created
 on 24 November 2026 and its code published on 25 November; the weights LocalSR pins (×1 mode and
@@ -24,12 +24,13 @@ such embeddings and a model that was never trained to read them. The evidence (u
 
 ## Files
 
-Both variants install into `kandinsky_imagesr_2/` in the model folder and share the VAE file.
+All three variants install into `kandinsky_imagesr_2/` in the model folder and share the VAE file.
 
 | Variant | Transformer | Download | Weights in memory |
 | --- | --- | ---: | ---: |
 | Q8 (`kandinsky_imagesr_2_q8`) | `Kandinsky-ImageSR-2.0-x1-Q8_0.gguf` (GGUF Q8_0) | 4.41 GB | 3.95 GiB + VAE |
 | BF16 (`kandinsky_imagesr_2_bf16`) | `kandinsky_imagesr_2_transformer_bf16.safetensors` | 8.10 GB | 7.39 GiB + VAE |
+| INT8, AMD only (`kandinsky_imagesr_2_int8`) | `Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors` (INT8 ConvRot) | 4.17 GB | 3.73 GiB + VAE |
 
 The VAE is FLUX.1-schnell's AutoencoderKL (`flux1_schnell_vae.safetensors`, 167.7 MB).
 Revisions, sizes and SHA-256 digests are in [model licenses](../model-licenses.md); LocalSR
@@ -90,15 +91,48 @@ On a 16 GB M1 Pro, warm 1024-pixel tiles took about 20–21 s with MLX and 29–
 whole-VAE streaming MPS plan at ×1, ×2, and ×4. Across six matched crops, the lowest PSNR was
 40.87 dB and the highest LPIPS was 0.00245.
 
+## INT8 on AMD graphics cards
+
+The INT8 variant is the release's own INT8 ConvRot transformer (MIT): every attention and
+feed-forward weight of the 50 blocks is stored as int8 codes of the weight times a 256-wide
+Hadamard rotation, with one scale per output row. On AMD ROCm LocalSR rotates and quantizes each
+layer's input to int8 per row in one Triton kernel, multiplies with PyTorch's `torch._int_mm`
+(int8 in, int32 out) and rescales in a second kernel
+(`src/localsr/image_models/kandinsky_sr/int8_convrot.py`). Before the first tile it checks the
+kernels once against an FP32 product on the card. If that check or a later kernel call fails,
+or `LOCALSR_KANDINSKY_INT8_KERNELS=0` is set, the same weights run dequantized to BF16 behind
+the same rotation, which still measured a little faster than Q8. The INT8 transformer always stays
+on the card: there is no block streaming for it, so it needs a 16 GB card. Apple GPUs and NVIDIA
+cards are refused with a pointer to Q8: Apple GPUs have no int8 matrix multiply in PyTorch (the
+Mac already runs Q8 through its own 8-bit MLX path), and on NVIDIA the upstream release measured
+its INT8 path slower than Q8 on an H100, and LocalSR has not measured it there.
+
+AMD Radeon RX 9060 XT with 16 GB (Linux, ROCm 7.2, PyTorch 2.13.0, the shipped ROCm worker's
+version), BF16 compute, one 1024 × 1024 tile at Creativity 4, median of 5 runs after a warm-up,
+22 December 2026 (lane 400):
+
+| Variant | ×1 | ×2 | ×4 | Weights on the card | Peak allocated |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| INT8 (LocalSR kernels) | 2.31 s | 2.32 s | 2.32 s | 3.98 GiB | 10.94 GiB |
+| INT8, dequantized fallback | 2.53 s | 2.59 s | 2.59 s | 3.98 GiB | 10.94 GiB |
+| Q8 | 2.64 s | 2.65 s | 2.66 s | 4.21 GiB | 11.16 GiB |
+
+Against BF16 on the same tile (PSNR), INT8 scored 44.4, 41.2 and 39.6 dB at ×1, ×2 and ×4,
+and Q8 44.5, 41.4 and 40.0 dB; LPIPS stayed at or below 0.003 for both. INT8 and Q8 differ from
+each other by 52, 48 and 44 dB. ComfyUI's comfy-kitchen HIP INT8 kernels on the same card (earlier K-bench run, same
+tile) took 2.10 s at 43.9, 40.9 and 39.3 dB; they were not adopted because they ship as a
+200 MB compiled library and do not run on `gfx906` cards.
+
 ## Where it runs
 
 The engine admits a job before it loads the model:
 
-| Device | Q8 | BF16 |
-| --- | --- | --- |
-| Apple GPU | a Mac with 16 GB of memory | a Mac with 24 GB |
-| NVIDIA CUDA, AMD ROCm | Cards with 4 GB or more (6 GB on NVIDIA cards without native BF16, which run FP32), using block streaming when needed | Cards with 16 GB or more |
-| CPU | not offered: too slow (see Measurements) | the same |
+| Device | Q8 | BF16 | INT8 |
+| --- | --- | --- | --- |
+| Apple GPU | a Mac with 16 GB of memory | a Mac with 24 GB | not offered |
+| NVIDIA CUDA | Cards with 4 GB or more (6 GB on cards without native BF16, which run FP32), using block streaming when needed | Cards with 16 GB or more | not offered |
+| AMD ROCm | Cards with 4 GB or more, using block streaming when needed | Cards with 16 GB or more | Cards with 16 GB, resident only |
+| CPU | not offered: too slow (see Measurements) | the same | the same |
 
 DirectML, Intel XPU and OpenVINO devices cannot run it. The engine uses the memory currently
 available and logs its plan. When the resident plan fits, it keeps the release pipeline.

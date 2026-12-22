@@ -2241,7 +2241,8 @@ mod tests {
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
         let q8 = bundle_model(&manifest, "kandinsky_imagesr_2_q8").unwrap();
         let bf16 = bundle_model(&manifest, "kandinsky_imagesr_2_bf16").unwrap();
-        for model in [&q8, &bf16] {
+        let int8 = bundle_model(&manifest, "kandinsky_imagesr_2_int8").unwrap();
+        for model in [&q8, &bf16, &int8] {
             assert_eq!(model.engine_kind, "kandinsky_sr");
             assert_eq!(model.family, "kandinsky_imagesr_2");
             assert!(model.automated_download_allowed);
@@ -2259,7 +2260,9 @@ mod tests {
                 .is_ok());
         }
         assert_eq!(q8.files[1].filename, bf16.files[1].filename);
+        assert_eq!(q8.files[1].filename, int8.files[1].filename);
         assert_ne!(q8.files[0].filename, bf16.files[0].filename);
+        assert_ne!(q8.files[0].filename, int8.files[0].filename);
     }
 
     #[test]

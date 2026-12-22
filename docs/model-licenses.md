@@ -450,7 +450,7 @@ on CC BY-SA data are adapted material is legally unsettled, so LocalSR does not 
 LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
 `treenet_denoise.onnx` and `treenet_denoise_xtrans.onnx`, respectively.
 
-### Kandinsky ImageSR 2.0 (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`) · Labs
+### Kandinsky ImageSR 2.0 (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`, `kandinsky_imagesr_2_int8`) · Labs
 
 - Source: [kandinskylab/kandinsky-image-sr](https://github.com/kandinskylab/kandinsky-image-sr)
   (commit `968896e3842cfba27ec459ece48091fb9d698d5c`), code under the MIT License, "Copyright
@@ -471,7 +471,19 @@ LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
     [kandinskylab/Kandinsky-ImageSR-2.0-GGUF](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF)
     at `c81ed13a3095b61319473e1c32ae620e0a68db9d`, `4,243,504,000` bytes, SHA-256
     `4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7`.
-  - VAE (both variants, one file): `vae/diffusion_pytorch_model.safetensors` of the BF16
+  - INT8 ConvRot transformer (`kandinsky_imagesr_2_int8`, AMD ROCm only):
+    `Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors` of
+    [kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/tree/5e70a96166b13154cad9f773d1fc3d66a27f3946)
+    at `5e70a96166b13154cad9f773d1fc3d66a27f3946`, `4,002,479,920` bytes, SHA-256
+    `0235bdb16fa3c6c1169975b247f70f52127ceecae76b58399955a2172ddaf084` (the same bytes as at
+    `6765eaa767918e1745f2c3f3138d00782a05fd65` below). Its card declares `license: mit` and
+    `base_model_relation: quantized`; the repository ships the MIT text in `LICENSE`
+    ("Copyright (c) 2026 kandinskylab / gen-ai-team"). LocalSR runs it with its own Triton
+    kernels and `torch._int_mm` (`src/localsr/image_models/kandinsky_sr/int8_convrot.py`). The
+    upstream runtime and ComfyUI's comfy-kitchen (Apache-2.0; its CUDA build links the NVIDIA
+    CUDA runtime under NVIDIA's licence) were only used as a measured comparison and are not
+    shipped.
+  - VAE (all three variants, one file): `vae/diffusion_pytorch_model.safetensors` of the BF16
     repository at the revision above (the GGUF repository has the same bytes), saved as
     `flux1_schnell_vae.safetensors`, `167,666,902` bytes, SHA-256
     `f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3`. It is the AutoencoderKL
