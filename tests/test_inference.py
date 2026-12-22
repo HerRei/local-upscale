@@ -1221,3 +1221,43 @@ def test_inference_recovers_from_memory_error_and_metal_oom(error, frame_mode, t
             writer.cleanup()
     assert seen_tiles[0] == (128, 128)
     assert any(max(h, w) == 64 for h, w in seen_tiles)
+
+
+def _process_dummy_image(engine, adapter, work_dir, cancel, progress):
+    return engine.process_image(
+        {"tensor": torch.rand((3, 40, 40))},
+        adapter.model_info,
+        "dummy",
+        "cpu",
+        "fp32",
+        12,
+        3,
+        cancel,
+        progress,
+        False,
+        None,
+        str(work_dir),
+    )
+
+
+def test_stop_mid_image_removes_the_output_memmap(tmp_path):
+    # Stop raises InterruptedError (an OSError, not a RuntimeError): the full-size output
+    # memmap must still be removed, not left for the 48 h stale sweep.
+    adapter = DummyAdapter(2)
+    cancel = threading.Event()
+    with pytest.raises(InterruptedError):
+        _process_dummy_image(
+            InferenceEngine(adapter), adapter, tmp_path, cancel, lambda *_args: cancel.set()
+        )
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+def test_other_error_mid_image_removes_the_output_memmap(tmp_path):
+    adapter = DummyAdapter(2)
+
+    def boom(*_args):
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError):
+        _process_dummy_image(InferenceEngine(adapter), adapter, tmp_path, threading.Event(), boom)
+    assert sorted(p.name for p in tmp_path.iterdir()) == []

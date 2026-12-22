@@ -3589,14 +3589,19 @@ class InferenceEngine:
                 strip_precompressor.close(cancel=True)
             writer.cleanup()
             raise RuntimeError("Failed to process image.")
+        except TilesStopped:
+            if strip_precompressor is not None and writer.strip_precompressor is None:
+                strip_precompressor.close(cancel=True)
+            raise  # the caller saves the finished tiles, then cleans the writer up
+        except Exception:
+            # A Stop (InterruptedError) or any other error: the full-size output goes too.
+            if strip_precompressor is not None and writer.strip_precompressor is None:
+                strip_precompressor.close(cancel=True)
+            writer.cleanup()
+            raise
         except BaseException:
             if strip_precompressor is not None and writer.strip_precompressor is None:
                 strip_precompressor.close(cancel=True)
-            raise
-        except TilesStopped:
-            raise  # the caller saves the finished tiles, then cleans the writer up
-        except Exception:
-            writer.cleanup()
             raise
         finally:
             gpu_watch.__exit__(None, None, None)
