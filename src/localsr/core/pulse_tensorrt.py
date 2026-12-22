@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 
@@ -21,6 +22,15 @@ from . import gpu_guard, nvidia_pack
 logger = logging.getLogger(__name__)
 _DLL_DIRECTORIES = []
 _BUILD_TIMEOUT_SECONDS = 300.0
+# Edge tiles are padded up to a square multiple of this, so a job needs one or two
+# engine shapes instead of one per edge-tile size.
+_SHAPE_BUCKET = 32
+# Resident engines (one per bucketed shape), least recently used dropped first.
+_MAX_SESSIONS = 3
+# Below this much free GPU memory, idle engines are released before another is opened.
+_MIN_FREE_BYTES = 512 * 1024**2
+# Compiled engines kept on disk, newest first; each new photo or video size used to add more.
+_DISK_CACHE_LIMIT = 24
 
 
 def eligible(architecture: str, device: torch.device, precision: str) -> bool:
@@ -157,6 +167,22 @@ def _build_in_child(root: Path, graph: bytes, device: torch.device) -> bytes:
         return destination.read_bytes()
 
 
+def _trim_engine_cache(directory: Path) -> None:
+    try:
+        engines = sorted(
+            directory.glob("*.engine"), key=lambda path: path.stat().st_mtime_ns, reverse=True
+        )
+        for stale in engines[_DISK_CACHE_LIMIT:]:
+            stale.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not trim the PULSE engine cache", exc_info=True)
+
+
+def _bucket_shape(shape: tuple) -> tuple:
+    side = -(-max(shape[-2:]) // _SHAPE_BUCKET) * _SHAPE_BUCKET
+    return (*shape[:-2], side, side)
+
+
 def _save(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
@@ -182,6 +208,8 @@ class _Session:
                 self.engine = self.runtime.deserialize_cuda_engine(cache.read_bytes())
                 if self.engine is not None:
                     logger.info("PULSE TensorRT disk engine cache hit: %s", cache.name)
+                    # Recently used engines survive the trim.
+                    os.utime(cache)
             except (OSError, RuntimeError):
                 pass
         if self.engine is None:
@@ -194,6 +222,7 @@ class _Session:
                     _save(cache, data)
                 except OSError:
                     logger.warning("Could not save PULSE engine cache", exc_info=True)
+                _trim_engine_cache(cache.parent)
         if self.engine is None:
             raise RuntimeError("TensorRT could not deserialize PULSE engine")
         self.context = self.engine.create_execution_context()
@@ -224,13 +253,13 @@ class _Session:
 
 
 class PulseTensorRT:
-    """One resident static-shape engine, lazy preparation and per-shape quality checks."""
+    """A few resident static-shape engines, lazy preparation and per-shape quality checks."""
 
     def __init__(self, descriptor, root: Path):
         self._descriptor = descriptor
         self.root = root
-        self._session = None
-        self._shape = None
+        # Bucketed input shape -> a session whose quality check passed, oldest first.
+        self._sessions: OrderedDict[tuple, _Session] = OrderedDict()
         self._disabled = False
         self.last_tile_used_tensorrt = False
         self._lock = threading.RLock()
@@ -242,8 +271,20 @@ class PulseTensorRT:
 
     def clear_tensorrt(self):
         with self._lock:
-            self._session = None
-            self._shape = None
+            self._sessions.clear()
+
+    def _make_room(self, device) -> None:
+        while len(self._sessions) >= _MAX_SESSIONS:
+            self._sessions.popitem(last=False)
+        if not self._sessions:
+            return
+        try:
+            free, _total = torch.cuda.mem_get_info(device)
+        except (RuntimeError, AssertionError, ValueError):
+            return
+        if free < _MIN_FREE_BYTES:
+            self._sessions.clear()
+            torch.cuda.empty_cache()
 
     def _open(self, image):
         properties = torch.cuda.get_device_properties(image.device)
@@ -286,28 +327,37 @@ class PulseTensorRT:
         # Preserve the original Spandrel route for unsupported devices/large frames.
         if self._disabled or max(image.shape[-2:]) > 512:
             return self._descriptor(image)
+        height, width = image.shape[-2:]
+        shape = _bucket_shape(tuple(image.shape))
+        if shape != tuple(image.shape):
+            # Only the far sides grow, beyond the tile's halo; the result is cropped back.
+            image = torch.nn.functional.pad(
+                image, (0, shape[-1] - width, 0, shape[-2] - height), mode="replicate"
+            )
         with self._lock:
             try:
-                new_shape = self._shape != tuple(image.shape) or self._session is None
+                session = self._sessions.get(shape)
+                new_shape = session is None
                 if new_shape:
-                    self.clear_tensorrt()
-                    self._session = self._open(image)
+                    self._make_room(image.device)
+                    session = self._open(image)
+                else:
+                    self._sessions.move_to_end(shape)
                 with self._notes.watch(self._crash_key), torch.cuda.device(image.device):
-                    candidate = self._session.run(image)
+                    candidate = session.run(image)
                     if new_shape:
                         from .onnx_runtime import _test_pattern
 
                         self._check_quality(image, candidate)
-                        pattern = _test_pattern(tuple(image.shape)).to(
-                            device=image.device, dtype=image.dtype
-                        )
-                        self._check_quality(pattern, self._session.run(pattern))
-                        self._shape = tuple(image.shape)
-                        logger.info("PULSE TensorRT FP16 accepted for %s", self._shape)
+                        pattern = _test_pattern(shape).to(device=image.device, dtype=image.dtype)
+                        self._check_quality(pattern, session.run(pattern))
+                        self._sessions[shape] = session
+                        logger.info("PULSE TensorRT FP16 accepted for %s", shape)
                 self.last_tile_used_tensorrt = True
-                return candidate
+                scale = candidate.shape[-1] // shape[-1]
+                return candidate[..., : height * scale, : width * scale]
             except Exception as error:  # noqa: BLE001 - native bindings raise varying exceptions
                 self._disabled = True
                 self.clear_tensorrt()
                 logger.warning("PULSE TensorRT unavailable, using PyTorch: %s", error)
-                return self._descriptor(image)
+                return self._descriptor(image[..., :height, :width])

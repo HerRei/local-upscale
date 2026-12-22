@@ -227,7 +227,7 @@ def test_quality_mismatch_rejects_acceleration(tmp_path, monkeypatch):
     image = torch.zeros(1, 3, 4, 4)
     torch.testing.assert_close(wrapper(image), image + 1)
     assert not wrapper.last_tile_used_tensorrt
-    assert wrapper._session is None
+    assert not wrapper._sessions
 
 
 def test_cuda_eligibility_requires_installed_pack_and_supported_precision(
@@ -304,3 +304,83 @@ def test_fetch_helper_prints_progress_lines(tmp_path, fake_index, monkeypatch, c
     assert lines[-1] == {"downloaded": total, "total": total}
     assert nvidia_pack.main(["activate"]) == 0
     assert nvidia_pack.installed(tmp_path)
+
+
+def _counting_tensorrt_wrapper(monkeypatch, tmp_path, free_bytes=None):
+    """A PULSE TensorRT wrapper whose sessions are mocked: no NVIDIA GPU is needed."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from localsr.core import pulse_tensorrt
+
+    def descriptor(image):
+        return torch.nn.functional.interpolate(image, scale_factor=2, mode="nearest")
+
+    wrapper = pulse_tensorrt.PulseTensorRT(descriptor, tmp_path)
+    opened = []
+
+    def open_session(image):
+        opened.append(tuple(image.shape))
+        return SimpleNamespace(run=descriptor)
+
+    monkeypatch.setattr(wrapper, "_open", open_session)
+    monkeypatch.setattr(wrapper._notes, "watch", lambda _: nullcontext())
+    monkeypatch.setattr(torch.cuda, "device", lambda _: nullcontext())
+    if free_bytes is not None:
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_: (free_bytes, 16 * 1024**3))
+    return wrapper, opened, descriptor
+
+
+def test_edge_tiles_reuse_a_few_tensorrt_sessions_instead_of_rebuilding(monkeypatch, tmp_path):
+    # Row-major tiles of a 1080p frame at tile 128 + 2 x 16 halo: full tiles, a narrower
+    # last column, a shorter last row and the corner, frame after frame.
+    wrapper, opened, descriptor = _counting_tensorrt_wrapper(monkeypatch, tmp_path)
+    full, column, row, corner = (160, 160), (160, 152), (88, 160), (88, 152)
+    frame = [full] * 14 + [column]
+    frame = frame * 8 + [row] * 14 + [corner]
+    for _ in range(3):
+        for height, width in frame:
+            image = torch.rand(1, 3, height, width)
+            result = wrapper(image)
+            assert wrapper.last_tile_used_tensorrt
+            torch.testing.assert_close(result, descriptor(image))
+    # Each distinct engine shape is opened (and quality-checked) once, not per switch.
+    assert len(opened) == len(set(opened)) <= 3, opened
+
+
+def test_tensorrt_sessions_are_bounded_and_dropped_when_gpu_memory_is_low(monkeypatch, tmp_path):
+    from localsr.core import pulse_tensorrt
+
+    wrapper, opened, _ = _counting_tensorrt_wrapper(monkeypatch, tmp_path)
+    for size in (64, 128, 192, 256, 320, 384):
+        wrapper(torch.rand(1, 3, size, size))
+    assert len(wrapper._sessions) <= pulse_tensorrt._MAX_SESSIONS
+    assert len(opened) == 6
+
+    low, opened_low, _ = _counting_tensorrt_wrapper(
+        monkeypatch, tmp_path / "low", free_bytes=64 * 1024**2
+    )
+    low(torch.rand(1, 3, 64, 64))
+    low(torch.rand(1, 3, 128, 128))
+    # Too little free GPU memory: the idle engine is released before another is opened.
+    assert len(low._sessions) == 1
+    assert low.last_tile_used_tensorrt
+
+
+def test_engine_disk_cache_is_trimmed_to_the_newest_engines(tmp_path):
+    import os
+
+    from localsr.core import pulse_tensorrt
+
+    engines = tmp_path / "engines"
+    engines.mkdir()
+    limit = pulse_tensorrt._DISK_CACHE_LIMIT
+    for index in range(limit + 5):
+        path = engines / f"{index:03}.engine"
+        path.write_bytes(b"engine")
+        os.utime(path, ns=(index * 1_000_000_000, index * 1_000_000_000))
+    (engines / "notes.txt").write_text("not an engine")
+    pulse_tensorrt._trim_engine_cache(engines)
+    kept = sorted(path.name for path in engines.glob("*.engine"))
+    assert kept == [f"{index:03}.engine" for index in range(5, limit + 5)]
+    assert (engines / "notes.txt").exists()
