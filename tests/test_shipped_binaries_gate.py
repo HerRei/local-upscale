@@ -1735,3 +1735,21 @@ def test_windows_libvpl_matches_intel_entry_and_linux_dispatchers_stay_clean(
     )
     assert linux_report["passed"], linux_report
     assert linux_report["matched_entries"].get("media-hardware-dispatchers") == 4
+
+
+def test_windows_cudnn_entry_covers_every_linux_cudnn_component():
+    """Windows CUDA run 50922993637: cudnn_engines_tensor_ir64_9.dll and cudnn_ext64_9.dll were unmatched
+    although the Linux entry lists the same cuDNN components (same licence basis)."""
+    import json
+    import re
+    from pathlib import Path
+
+    entries = {
+        e["id"]: e
+        for e in json.loads(
+            (Path(__file__).resolve().parents[1] / "packaging/third-party/binaries.json").read_text()
+        )["entries"]
+    }
+    linux = set(re.findall(r"libcudnn(_[a-z_]+)?\.so", entries["nvidia-cudnn-linux"]["glob"]))
+    windows = set(re.findall(r"cudnn(_[a-z_]+)?64_9", entries["nvidia-cudnn-windows"]["glob"]))
+    assert linux - windows == set()

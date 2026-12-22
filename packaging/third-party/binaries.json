@@ -494,7 +494,7 @@
     },
     {
       "id": "nvidia-cudnn-windows",
-      "glob": "engine/_internal/torch/lib/{cudnn64_9,cudnn_adv64_9,cudnn_cnn64_9,cudnn_engines_precompiled64_9,cudnn_engines_runtime_compiled64_9,cudnn_graph64_9,cudnn_heuristic64_9,cudnn_ops64_9}.dll",
+      "glob": "engine/_internal/torch/lib/{cudnn64_9,cudnn_adv64_9,cudnn_cnn64_9,cudnn_engines_precompiled64_9,cudnn_engines_runtime_compiled64_9,cudnn_engines_tensor_ir64_9,cudnn_ext64_9,cudnn_graph64_9,cudnn_heuristic64_9,cudnn_ops64_9}.dll",
       "platforms": ["windows"],
       "component": "NVIDIA cuDNN 9 Runtime",
       "licence": "LicenseRef-NVIDIA-cuDNN-EULA",
