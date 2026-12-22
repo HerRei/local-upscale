@@ -322,6 +322,10 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
         if frame.width != first.width or frame.height != first.height:
             break
         frame.pts = number
+        # The graphs get the picture in buffers of its own, not ones the decoder still holds
+        # for reference: fed those, fieldmatch ended the process with an access violation on
+        # Windows (PyAV 18.1.1, a 64x64 VP9 file); copies run fine (G9, lane 419).
+        frame.make_writable()
         # Full vertical resolution preserves even/odd fields for cadence and comb checks;
         # a quarter of the columns is enough.
         luma = frame.to_ndarray(format="gray")[:, ::4].astype(np.float32)

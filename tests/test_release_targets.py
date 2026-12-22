@@ -208,7 +208,7 @@ def test_build_tauri_preview_omits_edit_runtime_on_windows_arm64(
     monkeypatch.setattr(build_tauri_preview, "WORKER_WORK", worker_work)
     monkeypatch.setattr(build_tauri_preview, "ENGINE_DIR", engine_dir)
     monkeypatch.setattr(build_tauri_preview.sys, "platform", "win32")
-    monkeypatch.setattr(build_tauri_preview.os, "name", "nt")
+    monkeypatch.setattr(build_tauri_preview, "windows_host", lambda: True)
     monkeypatch.setattr(build_tauri_preview.shutil, "which", lambda name: "/bin/" + name)
     monkeypatch.setattr(build_tauri_preview, "run", fake_run)
     monkeypatch.setitem(

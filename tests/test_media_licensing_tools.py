@@ -289,7 +289,7 @@ def test_source_bundle_requires_the_openvino_plugin_notice(tmp_path: Path):
     report = build_source_bundle.build(_bundle_arguments(inventory, output))
     notice = output / "licenses/onnxruntime-ep-openvino/third-party-programs.txt"
     assert notice.read_text() == "oneTBB, hwloc"
-    assert report["components"]["openvino-plugin-notices"] == str(notice.relative_to(output))
+    assert report["components"]["openvino-plugin-notices"] == notice.relative_to(output).as_posix()
 
 
 def test_source_bundle_requires_ubuntu_sources_for_every_host_library(tmp_path: Path):

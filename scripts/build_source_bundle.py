@@ -578,7 +578,7 @@ def build(arguments: argparse.Namespace) -> dict:
         target = output / "licenses" / "onnxruntime-ep-openvino" / notice.name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(notice, target)
-        report["components"]["openvino-plugin-notices"] = str(target.relative_to(output))
+        report["components"]["openvino-plugin-notices"] = target.relative_to(output).as_posix()
     ort_directories = [path for path in tree.rglob("onnxruntime") if path.is_dir()]
     ort_notices = sorted(tree.rglob("onnxruntime/ThirdPartyNotices.txt"))
     has_macos_intel_iomp = any(Path(name).name == "libiomp5.dylib" for name in files)
@@ -590,7 +590,7 @@ def build(arguments: argparse.Namespace) -> dict:
         target = output / "licenses" / "onnxruntime" / notice.name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(notice, target)
-        report["components"]["onnxruntime-notices"] = str(target.relative_to(output))
+        report["components"]["onnxruntime-notices"] = target.relative_to(output).as_posix()
     if has_macos_intel_iomp:
         notices_text = " ".join(
             (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8", errors="replace").split()

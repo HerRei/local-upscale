@@ -161,6 +161,13 @@ if "--mode" in argv and argv[argv.index("--mode") + 1] == "dgl":
 out_path = Path(argv[argv.index("-o") + 1])
 Image.new("RGB", (64, 64), (12, 34, 56)).save(out_path)
 """
+    if sys.platform == "win32":
+        # Windows runs no "#!" script: a batch file hands the arguments to the interpreter.
+        source = path.with_name(path.name + ".py")
+        source.write_text(script, encoding="utf-8")
+        launcher = path.with_name(path.name + ".cmd")
+        launcher.write_text(f'@"{sys.executable}" "%~dp0{source.name}" %*\r\n', encoding="utf-8")
+        return launcher
     path.write_text(script, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path

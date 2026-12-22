@@ -44,7 +44,7 @@ def test_build_tauri_preview_omits_edit_runtime_and_adhoc_seal_on_intel_mac(
     monkeypatch.setattr(build_tauri_preview, "ENGINE_DIR", engine_dir)
     monkeypatch.setattr(build_tauri_preview, "CONFIG_PATH", config_path)
     monkeypatch.setattr(build_tauri_preview.sys, "platform", "darwin")
-    monkeypatch.setattr(build_tauri_preview.os, "name", "posix")
+    monkeypatch.setattr(build_tauri_preview, "windows_host", lambda: False)
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "2.2.2")
     monkeypatch.delenv("APPLE_SIGNING_IDENTITY", raising=False)
     monkeypatch.delenv("APPLE_CERTIFICATE", raising=False)
@@ -169,6 +169,11 @@ def test_beta_update_signing_merges_intel_entry_without_overwriting_arm64(
         signing.merge_platform_entry(feed_path, wrong_version)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="executes scripts/release_macos_intel.sh, a macOS-only script, as a program; "
+    "Windows has no exec bit and no POSIX shell to run it",
+)
 def test_release_macos_intel_script_dry_run_prints_every_step(tmp_path: Path) -> None:
     script = ROOT / "scripts" / "release_macos_intel.sh"
     assert script.is_file()

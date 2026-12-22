@@ -1718,6 +1718,7 @@ def test_system_decoded_probe_source_bits_uses_verified_source_bytes(tmp_path, m
 
     from localsr.core import image_formats, image_io
     from localsr.core.image_io import probe_image_preview, probe_source_bits
+    from localsr.core.output_publish import file_identity_of_open_file
 
     monkeypatch.setattr(
         image_formats,
@@ -1728,8 +1729,10 @@ def test_system_decoded_probe_source_bits_uses_verified_source_bytes(tmp_path, m
     payload = b"verified-wide-payload"
     source = tmp_path / f"verified{ext}"
     source.write_bytes(payload)
-    st = os.stat(source)
-    identity = {"dev": int(st.st_dev), "ino": int(st.st_ino)}
+    # The identity the app records: dev/ino on POSIX, volume serial and file index on Windows.
+    with open(source, "rb") as handle:
+        identity = file_identity_of_open_file(handle)
+    assert identity is not None
     seen_inputs: list[tuple[Path, bytes]] = []
 
     def fake_sips(argv, **_kwargs):
@@ -1753,8 +1756,7 @@ def test_system_decoded_probe_source_bits_uses_verified_source_bytes(tmp_path, m
         assert staged_path != source.resolve()
         assert staged_bytes == payload
 
+    other_file = dict(identity)
+    other_file["ino" if "ino" in other_file else "file_index"] += 1
     with pytest.raises(PermissionError):
-        probe_source_bits(
-            source,
-            expected_source_file_identity={"dev": int(st.st_dev), "ino": int(st.st_ino) + 1},
-        )
+        probe_source_bits(source, expected_source_file_identity=other_file)

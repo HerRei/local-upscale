@@ -180,6 +180,12 @@ HOST_PROVIDED_LIBRARIES = (
 )
 
 
+def windows_host() -> bool:
+    """True when this build runs on Windows. Tests patch this, never the global ``os.name``:
+    with ``os.name`` changed, every ``Path()`` in the process (pytest's own included) raises."""
+    return os.name == "nt"
+
+
 def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(command), flush=True)
     subprocess.run(command, cwd=cwd, env=env, check=True)
@@ -1286,7 +1292,7 @@ def npm_executable() -> str:
 
 
 def worker_executable() -> Path:
-    name = "localsr-worker.exe" if os.name == "nt" else "localsr-worker"
+    name = "localsr-worker.exe" if windows_host() else "localsr-worker"
     return ENGINE_DIR / name
 
 
@@ -1919,7 +1925,7 @@ def write_bundle_overlay(
             # Tauri recommends a final ad-hoc seal for credential-free Apple
             # Silicon previews. On x86_64 the ad-hoc seal fails; real signing replaces it.
             bundle.setdefault("macOS", {}).update({"signingIdentity": "-"})
-    if os.name == "nt":
+    if windows_host():
         thumbprint = os.environ.get("WINDOWS_CERTIFICATE_THUMBPRINT", "").strip()
         timestamp_url = os.environ.get("WINDOWS_TIMESTAMP_URL", "").strip()
         if require_signing and (not thumbprint or not timestamp_url):
@@ -2011,7 +2017,7 @@ def main() -> int:
         )
     payload = None
     if args.external_engine_prefix:
-        if os.name != "nt" or args.bundles != "nsis":
+        if not windows_host() or args.bundles != "nsis":
             parser.error("external engine payloads require a Windows NSIS build")
         from prepare_engine_payload import prepare
         from release_targets import (
@@ -2133,7 +2139,7 @@ def main() -> int:
     # A release must not carry the developer diagnostics: scan the window build, the
     # engine and the host binary every build produces, locally and in CI alike.
     scanner = [sys.executable, str(ROOT / "scripts" / "check_release_has_no_devdiag.py")]
-    host_name = "localsr-next.exe" if os.name == "nt" else "localsr-next"
+    host_name = "localsr-next.exe" if windows_host() else "localsr-next"
     run([*scanner, "window", str(DESKTOP / "dist")])
     run([*scanner, "engine", str(ENGINE_DIR)])
     run([*scanner, "host", str(cargo_target / ("debug" if args.debug else "release") / host_name)])

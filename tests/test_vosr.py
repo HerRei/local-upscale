@@ -37,7 +37,7 @@ def test_catalog_pins_all_three_licensed_components():
         FILES, "Apache-2.0"
     )
     for notice in ("THIRD_PARTY_NOTICES.md", "docs/model-licenses.md"):
-        content = (ROOT / notice).read_text()
+        content = (ROOT / notice).read_text(encoding="utf-8")
         assert REVISION in content
         assert all(digest in content for _, digest in FILES.values())
 
