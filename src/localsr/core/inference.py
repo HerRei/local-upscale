@@ -1537,8 +1537,8 @@ class InferenceEngine:
         self._safe_guards: dict[str, _SafeMemoryGuard] = {}
         self._whole_frames_too_large: set[tuple[str | None, int, int]] = set()
         # Video tile size per model, device, frame size, requested size and safe memory: the
-        # first frame's choice and the size in use. A job ends by releasing its models, which
-        # forgets them.
+        # first frame's choice and the size in use after out-of-memory fallbacks. A job ends by
+        # releasing its models, which forgets them.
         self._video_tile_sizes: dict[tuple, tuple[int, int]] = {}
         # Whether whole frames gave their tiles' bytes, per device, model, precision and kind.
         self._whole_frame_verdicts: dict[tuple, bool] = {}
@@ -2916,6 +2916,7 @@ class InferenceEngine:
 
         # Decided on a job's first frame and kept: the automatic CUDA/ROCm size reads free VRAM,
         # which counts PyTorch's own cached blocks as used, so it could change between frames.
+        # A size that ran out of memory is not tried again on later frames.
         tile_key = (self._active_path, str(device), h, w, tile_size, safe_memory)
         decided = self._video_tile_sizes.get(tile_key)
         if decided is None:
@@ -3215,6 +3216,7 @@ class InferenceEngine:
                             self._record_tile_fallback(
                                 previous_tile_size, current_tile_size, device, e
                             )
+                            self._video_tile_sizes[tile_key] = (decided[0], current_tile_size)
 
                         if tile_callback is not None:
                             tile_callback(

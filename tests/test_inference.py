@@ -1303,6 +1303,58 @@ def test_gpu_tiles_without_the_metal_hwc_kernel_come_back_interleaved_with_cpu_b
     )
 
 
+def _oom_above_adapter(limit, forwards):
+    class OomAboveModel(DummyModel):
+        def forward(self, x):
+            too_big = max(x.shape[-2], x.shape[-1]) > limit
+            forwards.append("oom" if too_big else "ok")
+            if too_big:
+                raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+            return super().forward(x)
+
+    class OomAboveAdapter(DummyAdapter):
+        def load(self, path, device, precision):
+            return OomAboveModel(self.scale).to(device).to(precision), None
+
+    return OomAboveAdapter(2)
+
+
+def test_video_tile_fallback_after_out_of_memory_is_kept_for_later_frames():
+    from localsr.core.inference import TILE_FALLBACK_NOTE
+
+    # Lane 403: every frame ran the failing tile size again, threw away its tiles and
+    # cleared the caches (and the prepared backends) before falling back.
+    forwards = []
+    adapter = _oom_above_adapter(100, forwards)
+    engine = InferenceEngine(adapter)
+    engine.load_model("dummy-oom-video", "cpu", "fp32", adapter.model_info)
+    frames = [
+        torch.rand((3, 150, 150), generator=torch.Generator().manual_seed(i)) for i in range(3)
+    ]
+    per_frame = []
+    for frame in frames:
+        forwards.clear()
+        result = engine.process_frame(
+            frame, adapter.model_info, 128, 8, threading.Event(), lambda *_: None, safe_memory=False
+        )
+        expected = torch.nn.functional.interpolate(frame[None], scale_factor=2, mode="nearest")[0]
+        assert np.array_equal(
+            result, expected.clamp(0, 1).mul(255.0).round().to(torch.uint8).numpy()
+        )
+        per_frame.append(forwards.count("oom"))
+    assert per_frame == [1, 0, 0]
+    assert sum(note.startswith(TILE_FALLBACK_NOTE) for note in engine.notes) == 1
+
+    # A new job (the model released and loaded again) starts from the requested size.
+    engine.release_model()
+    engine.load_model("dummy-oom-video", "cpu", "fp32", adapter.model_info)
+    forwards.clear()
+    engine.process_frame(
+        frames[0], adapter.model_info, 128, 8, threading.Event(), lambda *_: None, safe_memory=False
+    )
+    assert forwards.count("oom") == 1
+
+
 def test_video_auto_tile_size_is_decided_once_per_job(monkeypatch):
     # Lane 403: CUDA/ROCm re-read free VRAM on every frame; PyTorch's own cached blocks count
     # as used there, so frame 1 could drop from 256 to 192 px tiles and change seam bytes.
