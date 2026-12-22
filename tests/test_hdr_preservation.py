@@ -249,3 +249,56 @@ def test_hdr10_preservation_carries_mastering_display_and_light_levels(tmp_path)
         assert md[18] / md[19] == pytest.approx(4000.0, rel=1e-4)
         assert md[16] / md[17] == pytest.approx(0.005, rel=1e-3)
         assert struct.unpack("<II", found["CONTENT_LIGHT_LEVEL"][:8]) == (1200, 450)
+
+
+def _serial_anchor_reference(source, enhanced, transfer):
+    """The single-threaded strip loop anchor_hdr_detail shipped with in 0.7."""
+    h, w, _ = source.shape
+    scale = enhanced.shape[0] // h
+    result = np.empty_like(enhanced)
+    for y in range(0, h, 16):
+        end = min(y + 16, h)
+        target = hdr_to_working_linear(source[y:end], transfer)[:, None, :, None, :]
+        blocks = hdr_to_working_linear(enhanced[y * scale : end * scale], transfer).reshape(
+            end - y, scale, w, scale, 3
+        )
+        detail = blocks - blocks.mean(axis=(1, 3), keepdims=True)
+        low = detail.min(axis=(1, 3), keepdims=True)
+        high = detail.max(axis=(1, 3), keepdims=True)
+        lower_limit = np.where(low < 0, target / np.maximum(-low, 1e-20), 1)
+        upper_limit = np.where(high > 0, (1 - target) / np.maximum(high, 1e-20), 1)
+        strength = np.minimum(1, np.minimum(lower_limit, upper_limit))
+        strength = strength.min(axis=-1, keepdims=True)
+        adapted = target + detail * strength
+        result[y * scale : end * scale] = working_linear_to_hdr(
+            adapted.reshape((end - y) * scale, w * scale, 3), transfer
+        )
+    return result
+
+
+@pytest.mark.parametrize("transfer", [16, 18])
+@pytest.mark.parametrize(("height", "scale"), [(200, 2), (131, 4), (16, 3), (7, 2)])
+def test_hdr_anchor_runs_row_bands_in_parallel_with_the_serial_bytes(
+    transfer, height, scale, monkeypatch
+):
+    import localsr.core.hdr as hdr
+
+    rng = np.random.default_rng(height * 10 + scale)
+    width = 37
+    source = rng.uniform(0, 1, (height, width, 3)).astype(np.float32)
+    enhanced = rng.uniform(0, 1, (height * scale, width * scale, 3)).astype(np.float32)
+    expected = _serial_anchor_reference(source, enhanced, transfer)
+
+    threads: set[int] = set()
+    decode = hdr.hdr_to_working_linear
+
+    def watched(rgb, transfer):
+        threads.add(threading.get_ident())
+        return decode(rgb, transfer)
+
+    monkeypatch.setattr(hdr, "hdr_to_working_linear", watched)
+    restored = hdr.anchor_hdr_detail(source, enhanced, transfer)
+    assert restored.tobytes() == expected.tobytes()
+    if height > 64:
+        # A 4K HDR frame took ~1.1 s on one core (lane 403): row bands go to a thread pool.
+        assert threading.get_ident() not in threads and len(threads) >= 2
