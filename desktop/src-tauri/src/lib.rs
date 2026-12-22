@@ -515,6 +515,7 @@ fn build_application(
                 engine_manager::remove_mlx_component,
                 engine_manager::nvidia_pack_status,
                 engine_manager::change_nvidia_pack,
+                engine_manager::cancel_nvidia_pack_install,
                 commands::open_bug_report,
                 commands::list_crash_reports,
                 commands::delete_crash_report,

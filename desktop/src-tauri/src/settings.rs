@@ -437,9 +437,12 @@ fn write_v070_format_and_edit_shims(value: &mut Value) {
             ui.insert(INTERFACE_SCALE_080.into(), 150u64.into());
             ui.insert("interface_scale".into(), 125u64.into());
         }
-        if ui.get("edit_max_dimension").and_then(Value::as_u64) == Some(0) {
-            ui.insert(EDIT_MAX_DIMENSION_080.into(), 0u64.into());
-            ui.insert("edit_max_dimension".into(), 512u64.into());
+    }
+    // Automatic (0) is new in 0.8.0; 0.7.x refuses it in settings and in Edit recipes.
+    for holder in precision_holders(value) {
+        if holder.get("edit_max_dimension").and_then(Value::as_u64) == Some(0) {
+            holder.insert(EDIT_MAX_DIMENSION_080.into(), 0u64.into());
+            holder.insert("edit_max_dimension".into(), 512u64.into());
         }
     }
     if let Some(custom) = value
@@ -503,8 +506,14 @@ fn read_v070_format_and_edit_shims(value: &mut Value) {
         if ui.remove(INTERFACE_SCALE_080).and_then(|v| v.as_u64()) == Some(150) {
             ui.insert("interface_scale".into(), 150u64.into());
         }
-        if ui.remove(EDIT_MAX_DIMENSION_080).and_then(|v| v.as_u64()) == Some(0) {
-            ui.insert("edit_max_dimension".into(), 0u64.into());
+    }
+    for holder in precision_holders(value) {
+        if holder
+            .remove(EDIT_MAX_DIMENSION_080)
+            .and_then(|v| v.as_u64())
+            == Some(0)
+        {
+            holder.insert("edit_max_dimension".into(), 0u64.into());
         }
     }
     if let Some(custom) = value

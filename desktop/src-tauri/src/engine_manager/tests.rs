@@ -4392,6 +4392,134 @@ fn nvidia_pack_actions_require_the_current_licence_consent() {
     assert!(validate_nvidia_pack_action("status", None).is_err());
 }
 
+#[cfg(unix)]
+fn nvidia_helper(script: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", script]);
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn nvidia_pack_download_runs_without_the_scheduler_lock_and_swaps_with_the_engine_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(AppPaths::under(root.path())).unwrap());
+    let events = Mutex::new(Vec::<&str>::new());
+    let mut progress = Vec::new();
+    install_nvidia_pack_with(
+        &state,
+        &|step| {
+            Ok(match step {
+                "fetch" => nvidia_helper(
+                    r#"echo '{"downloaded":0,"total":10}'; sleep 0.2; echo 'not json'; echo '{"downloaded":10,"total":10}'"#,
+                ),
+                "activate" => {
+                    events.lock().unwrap().push("activate");
+                    nvidia_helper("exit 0")
+                }
+                other => panic!("unexpected helper step {other}"),
+            })
+        },
+        &mut |step| {
+            // Clicking a photo, saving settings or quitting takes this lock on the main
+            // thread; the multi-GB download must not hold it.
+            assert!(
+                state.scheduler.try_lock().is_ok(),
+                "the scheduler is held during the download"
+            );
+            assert!(
+                events.lock().unwrap().is_empty(),
+                "the engine was stopped before the download finished"
+            );
+            progress.push(step);
+        },
+        &|| {
+            assert!(state.scheduler.try_lock().is_err(), "swap without the scheduler");
+            events.lock().unwrap().push("stop");
+            Ok(())
+        },
+        &|| {
+            events.lock().unwrap().push("restart");
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        progress,
+        vec![
+            NvidiaPackProgress {
+                downloaded: 0,
+                total: 10
+            },
+            NvidiaPackProgress {
+                downloaded: 10,
+                total: 10
+            }
+        ]
+    );
+    assert_eq!(*events.lock().unwrap(), vec!["activate", "stop", "restart"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn nvidia_pack_download_can_be_cancelled_without_touching_the_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(AppPaths::under(root.path())).unwrap());
+    let started = std::time::Instant::now();
+    let error = install_nvidia_pack_with(
+        &state,
+        &|step| {
+            assert_eq!(step, "fetch", "no swap after a cancel");
+            Ok(nvidia_helper(
+                r#"echo '{"downloaded":1,"total":10}'; exec sleep 30"#,
+            ))
+        },
+        &mut |_| state.engines.cancel.store(true, Ordering::SeqCst),
+        &|| -> AppResult<()> { panic!("engine stopped for a cancelled download") },
+        &|| -> AppResult<()> { panic!("engine restarted for a cancelled download") },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+#[test]
+fn nvidia_pack_failed_download_or_new_job_leaves_the_engine_running() {
+    let root = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(AppPaths::under(root.path())).unwrap());
+    let never = || -> AppResult<()> { panic!("engine stopped or restarted") };
+    let error = install_nvidia_pack_with(
+        &state,
+        &|step| {
+            assert_eq!(step, "fetch");
+            Ok(nvidia_helper(
+                "echo 'NVIDIA wheel size or hash mismatch' >&2; exit 1",
+            ))
+        },
+        &mut |_| {},
+        &never,
+        &never,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("hash mismatch"), "{error}");
+
+    // A job started during the download keeps the engine; the staged download stays for
+    // the next Install click.
+    let error = install_nvidia_pack_with(
+        &state,
+        &|step| {
+            assert_eq!(step, "fetch");
+            Ok(nvidia_helper(r#"echo '{"downloaded":10,"total":10}'"#))
+        },
+        &mut |_| lock(&state.runtime).unwrap().active_job_id = "job-1".into(),
+        &never,
+        &never,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Finish or cancel"), "{error}");
+}
+
 #[test]
 fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
     use crate::engine_files::test_signing;

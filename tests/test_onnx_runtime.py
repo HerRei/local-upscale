@@ -427,6 +427,43 @@ def test_worker_restarts_only_after_a_lost_device():
     assert not _device_lost(RuntimeError("Out of memory in the ONNX inference engine."))
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CUDA error: an illegal memory access was encountered\n"
+        "CUDA kernel errors might be asynchronously reported at some other API call",
+        "CUDA error: unspecified launch failure",
+        "CUDA error: device-side assert triggered",
+        "CUDA error: misaligned address",
+        "CUDA error: the launch timed out and was terminated",
+        "HIP error: an illegal memory access was encountered",
+        "hipErrorIllegalAddress",
+        "[TensorRT] IExecutionContext::enqueueV3: Error Code 1: Cuda Runtime "
+        "(cudaErrorIllegalAddress)",
+    ],
+)
+def test_worker_restarts_after_a_sticky_cuda_or_hip_error(message):
+    # These errors poison the process's CUDA/HIP context: every later job in the same
+    # engine would fail until the engine restarts.
+    from localsr.worker.server import _device_lost
+
+    try:
+        try:
+            raise RuntimeError(message)
+        except RuntimeError as sticky:
+            raise RuntimeError("tile failed") from sticky
+    except RuntimeError as wrapped:
+        assert _device_lost(wrapped)
+
+
+def test_ordinary_cuda_errors_do_not_restart_the_worker():
+    from localsr.worker.server import _device_lost
+
+    assert not _device_lost(RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB"))
+    assert not _device_lost(RuntimeError("CUDA error: invalid argument"))
+    assert not _device_lost(ValueError("Unsupported tile size"))
+
+
 def test_a_large_model_keeps_two_sessions(monkeypatch):
     from localsr.core import onnx_runtime
 

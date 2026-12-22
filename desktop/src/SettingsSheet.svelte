@@ -308,6 +308,9 @@
   let nvidiaConsent = false;
   let nvidiaBusy = false;
   let nvidiaError = false;
+  // The download runs with the engine still working; only the final swap stops it.
+  let nvidiaProgress: api.NvidiaPackProgress | null = null;
+  let nvidiaCancelling = false;
   $: nvidiaAvailable = capabilities.devices.some(
     (device) => device.type === 'cuda' && device.supports_fp16,
   );
@@ -337,14 +340,37 @@
       return;
     nvidiaBusy = true;
     nvidiaError = false;
+    nvidiaProgress = null;
+    nvidiaCancelling = false;
+    let unlisten: (() => void) | null = null;
     try {
+      if (action === 'install') {
+        unlisten = await api
+          .listenForNvidiaPackProgress((progress) => {
+            nvidiaProgress = progress;
+          })
+          .catch(() => null);
+      }
       await api.changeNvidiaPack(action, action === 'install' ? nvidiaStatus.consent : undefined);
     } catch {
-      nvidiaError = true;
+      nvidiaError = !nvidiaCancelling;
     } finally {
+      unlisten?.();
       nvidiaConsent = false;
       await loadNvidiaStatus();
       nvidiaBusy = false;
+      nvidiaProgress = null;
+      nvidiaCancelling = false;
+    }
+  }
+
+  async function cancelNvidiaInstall(): Promise<void> {
+    if (!nvidiaBusy || nvidiaCancelling) return;
+    nvidiaCancelling = true;
+    try {
+      await api.cancelNvidiaPackInstall();
+    } catch {
+      nvidiaCancelling = false;
     }
   }
 
@@ -1233,7 +1259,24 @@
                 {$t('settings.performance.nvidia.consent')}
               </label>
             {/if}
-            {#if nvidiaBusy}
+            {#if nvidiaBusy && nvidiaProgress && nvidiaProgress.downloaded < nvidiaProgress.total}
+              <div class="setting-row">
+                <p class="settings-note" role="status">
+                  {$t('settings.performance.nvidia.progress', {
+                    done: formatBytes(nvidiaProgress.downloaded),
+                    total: formatBytes(nvidiaProgress.total),
+                  })}
+                </p>
+                <button
+                  type="button"
+                  class="button"
+                  disabled={nvidiaCancelling}
+                  on:click={() => void cancelNvidiaInstall()}
+                >
+                  {$t('settings.performance.nvidia.cancel')}
+                </button>
+              </div>
+            {:else if nvidiaBusy}
               <p class="settings-note" role="status">{$t('settings.performance.nvidia.busy')}</p>
             {:else if nvidiaError}
               <p class="settings-note" role="alert">{$t('settings.performance.nvidia.error')}</p>

@@ -773,7 +773,9 @@ def overlap_iterator(
                 break
         worker.join(timeout=5.0)
         close = getattr(items, "close", None)
-        if callable(close):
+        # Closing a generator the producer is still inside raises "generator already
+        # executing", which would replace a cancel; the producer stops at its next item.
+        if callable(close) and not worker.is_alive():
             close()
 
 

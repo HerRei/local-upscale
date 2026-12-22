@@ -32,6 +32,7 @@ const CODED_BACKEND_ERROR_KEYS: readonly MessageKey[] = [
   'errors.host.mediaNotAvailable',
   'errors.host.modelFolderActiveDownloads',
   'errors.host.modelFolderActiveJob',
+  'errors.host.modelFolderPreparingModels',
   'errors.host.modelFolderQueuedJobs',
   'errors.host.modelNotDownloading',
   'errors.host.modelNotInstalled',
