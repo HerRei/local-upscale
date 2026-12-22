@@ -51,12 +51,16 @@ from gi.repository import Gtk, Gdk
 
 payload = sys.argv[1]
 title = sys.argv[2]
+offered = sys.argv[3]
 targets = [
     Gtk.TargetEntry.new("text/uri-list", 0, 0),
     Gtk.TargetEntry.new("_NETSCAPE_URL", 0, 1),
     Gtk.TargetEntry.new("text/x-moz-url", 0, 2),
     Gtk.TargetEntry.new("text/plain", 0, 3),
 ]
+if offered == "url-only":
+    # As a browser's link drag can look to a page that ignores text/uri-list.
+    targets = targets[1:3]
 
 def get(widget, context, data, info, time):
     if info == 0:
@@ -385,11 +389,13 @@ def main() -> int:
                     problems.append(f"WebKitGTK files outside the AppDir run: {outside}")
 
             # 3: the drops.
-            def run_drop(name: str, payload: str, onto_control: bool) -> dict[str, object]:
+            def run_drop(
+                name: str, payload: str, onto_control: bool, offered: str = "all"
+            ) -> dict[str, object]:
                 nonlocal helper
                 before = list(Hits.seen)
                 helper = subprocess.Popen(
-                    ["/usr/bin/python3", "-c", HELPER, payload, HELPER_TITLE],
+                    ["/usr/bin/python3", "-c", HELPER, payload, HELPER_TITLE, offered],
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
@@ -469,12 +475,14 @@ def main() -> int:
                 f"v.src='http://127.0.0.1:{port}/javascript-ran';document.body.appendChild(v);v.load();"
                 "document.title='javascript-ran';})()"
             )
+            link = f"http://127.0.0.1:{port}/dropped-link"
+            # The javascript: drops come first: a link drop that navigates leaves the app's page.
             drops = [
-                run_drop(
-                    "control-gtk-target", f"http://127.0.0.1:{port}/control", onto_control=True
-                ),
-                run_drop("javascript-uri", script, onto_control=False),
-                run_drop("http-link", f"http://127.0.0.1:{port}/dropped-link", onto_control=False),
+                run_drop("control-gtk-target", f"http://127.0.0.1:{port}/control", True),
+                run_drop("javascript-uri", script, False),
+                run_drop("javascript-uri-url-targets-only", script, False, "url-only"),
+                run_drop("http-link", link, False),
+                run_drop("http-link-url-targets-only", link + "-url-only", False, "url-only"),
             ]
             report["drops"] = drops
             control = drops[0]
@@ -483,13 +491,17 @@ def main() -> int:
                 problems.append(
                     "the control drop onto the GTK target received nothing: the drag harness proves nothing"
                 )
-            js = drops[1]
-            ran = any("javascript-ran" in str(path) for path in js.get("requests", [])) or any(
-                "javascript-ran" in title for title in js.get("app_window_titles", [])
-            )
+            seen_after_javascript = [
+                str(text)
+                for drop in drops[1:3]
+                for text in [*drop.get("requests", []), *drop.get("app_window_titles", [])]
+            ]
+            ran = any("javascript-ran" in text for text in seen_after_javascript)
             report["javascript_drop_ran"] = ran
             report["link_drop_navigated"] = any(
-                "dropped-link" in str(path) for path in drops[2].get("requests", [])
+                "dropped-link" in str(path)
+                for drop in drops[3:]
+                for path in drop.get("requests", [])
             )
             if ran and args.fail_on_javascript:
                 problems.append("a dropped javascript: URI ran in the app's page")
