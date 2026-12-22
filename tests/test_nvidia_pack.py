@@ -123,6 +123,55 @@ def test_receipt_and_interrupted_install_are_not_active(tmp_path, fake_index):
     assert not nvidia_pack.installed(tmp_path)
 
 
+def test_consent_receipt_records_timestamp_and_agreements_and_keeps_old_receipts_valid(
+    tmp_path, fake_index
+):
+    import json
+    from datetime import UTC, datetime
+
+    before = datetime.now(UTC).replace(microsecond=0)
+    nvidia_pack.install(tmp_path, nvidia_pack.CONSENT)
+    after = datetime.now(UTC)
+
+    marker = tmp_path / "runtime" / "consent.json"
+    receipt = json.loads(marker.read_text(encoding="utf-8"))
+
+    assert "accepted_at" in receipt
+    accepted_at = datetime.fromisoformat(receipt["accepted_at"])
+    assert accepted_at.tzinfo == UTC
+    assert before <= accepted_at <= after
+
+    agreements = receipt["agreements"]
+    assert len(agreements) == 2
+    by_url = {entry["url"]: entry for entry in agreements}
+    assert set(by_url) == {nvidia_pack.LICENCE_URL, nvidia_pack.WHEEL_LICENCE_URL}
+
+    sdk = by_url[nvidia_pack.LICENCE_URL]
+    assert "NVIDIA TensorRT SDK License Agreement" in sdk["name"]
+    assert "24 May 2021" in sdk["version"]
+    assert "25 Feb 2021" in sdk["version"]
+
+    wheel = by_url[nvidia_pack.WHEEL_LICENCE_URL]
+    assert "NVIDIA Software License Agreement" in wheel["name"]
+    assert "d0faf303ba766f20cd9fd8c413a112fc2e5a397b" in wheel["version"]
+
+    # Old receipts without accepted_at or agreements stay valid.
+    legacy = {
+        key: value for key, value in receipt.items() if key not in ("accepted_at", "agreements")
+    }
+    marker.write_text(json.dumps(legacy), encoding="utf-8")
+    assert nvidia_pack.installed(tmp_path)
+
+    # Corrupted new receipt fields are rejected.
+    bad_time = {**receipt, "accepted_at": "not-a-timestamp"}
+    marker.write_text(json.dumps(bad_time), encoding="utf-8")
+    assert not nvidia_pack.installed(tmp_path)
+
+    bad_agreements = {**receipt, "agreements": []}
+    marker.write_text(json.dumps(bad_agreements), encoding="utf-8")
+    assert not nvidia_pack.installed(tmp_path)
+
+
 def test_engine_cache_reused_and_corrupt_cache_rebuilt(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

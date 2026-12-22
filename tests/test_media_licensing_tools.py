@@ -1519,3 +1519,24 @@ def test_l7_build_source_bundle_enforces_intel_mac_notices_and_ort_notices(
     assert (
         report["components"]["onnxruntime-notices"] == "licenses/onnxruntime/ThirdPartyNotices.txt"
     )
+
+
+def test_nvidia_tensorrt_docs_naming_and_terms_wording():
+    accel_doc = (ROOT / "docs/nvidia-acceleration.md").read_text(encoding="utf-8")
+    accel_collapsed = " ".join(accel_doc.split())
+    assert accel_doc.startswith("# TensorRT acceleration (NVIDIA GPUs)\n")
+    assert "NVIDIA acceleration pack" not in accel_doc
+    assert (
+        "NVIDIA and TensorRT are trademarks of NVIDIA Corporation. "
+        "LocalSR is not affiliated with or endorsed by NVIDIA."
+    ) in accel_collapsed
+    assert "personal and non-transferable" in accel_collapsed
+    assert "LocalSR-Data/next/nvidia-pack" in accel_doc
+    assert "Remove" in accel_doc
+    assert "never be offered from a server" in accel_collapsed
+
+    licensing_doc = (ROOT / "docs/licensing-nvidia.md").read_text(encoding="utf-8")
+    licensing_collapsed = " ".join(licensing_doc.split())
+    assert "TensorRT libraries built for CUDA 13" in licensing_collapsed
+    assert "unmodified CUDA 13 runtime and bindings wheels" not in licensing_collapsed
+    assert "[TensorRT acceleration (NVIDIA GPUs)](nvidia-acceleration.md)" in licensing_doc

@@ -14,8 +14,8 @@ conditions on distributing SDK components. NVIDIA's own
 [wheel Software License Agreement](https://github.com/NVIDIA/TensorRT/blob/d0faf303ba766f20cd9fd8c413a112fc2e5a397b/python/packaging/libs_wheel/LICENSE.txt)
 also governs the package, with a more narrowly described distribution grant
 in §12.1 for the inference and plugin libraries. The pack uses NVIDIA's
-unmodified CUDA 13 runtime and bindings wheels from
-[the libraries index](https://pypi.nvidia.com/tensorrt-cu13-libs/) and
+unmodified wheels for TensorRT libraries built for CUDA 13 and Python bindings
+from [the libraries index](https://pypi.nvidia.com/tensorrt-cu13-libs/) and
 [the bindings index](https://pypi.nvidia.com/tensorrt-cu13-bindings/).
 The user accepts the applicable NVIDIA terms personally, including eligibility
 and authority to accept. LocalSR does not act as a sublicensee or distributor
@@ -36,4 +36,4 @@ compiler tools. FlashVSR's compiler-free application cubins and the existing
 externally provisioned Triton route remain available.
 
 For the user-facing installation instructions and hardware coverage, see
-[NVIDIA acceleration pack](nvidia-acceleration.md).
+[TensorRT acceleration (NVIDIA GPUs)](nvidia-acceleration.md).

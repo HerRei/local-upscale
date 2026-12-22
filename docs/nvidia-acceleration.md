@@ -1,4 +1,4 @@
-# NVIDIA acceleration pack
+# TensorRT acceleration (NVIDIA GPUs)
 
 The optional pack accelerates supported PULSE image models with NVIDIA
 TensorRT FP16. It requires the LocalSR CUDA edition on an x86-64 Windows or
@@ -24,6 +24,14 @@ restart before fallback.
 Choose **Remove** in the same Settings entry to free the pack and its compiled
 engine cache. LocalSR stops the worker during changes so loaded NVIDIA
 libraries can be removed on Windows.
+
+The TensorRT licence is personal and non-transferable. A portable copy keeps
+the pack in `LocalSR-Data/next/nvidia-pack`, so remove it
+(**Settings → Performance → Remove**) before giving the folder to someone else.
+The pack runs locally only and must never be offered from a server.
+
+NVIDIA and TensorRT are trademarks of NVIDIA Corporation. LocalSR is not
+affiliated with or endorsed by NVIDIA.
 
 See [licensing details](licensing-nvidia.md) for the terms and distribution
 policy.
