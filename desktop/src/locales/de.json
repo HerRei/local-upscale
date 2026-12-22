@@ -189,6 +189,7 @@
   "backend.detail.bundledVerification": "Die Prüfung der installierten Engine ist fehlgeschlagen. Die mitgelieferte Engine wird verwendet.",
   "backend.detail.cancelledRun": "Abgebrochen",
   "backend.detail.cancelledUser": "Vom Benutzer abgebrochen.",
+  "backend.detail.coremlBackground": "Der Standardpfad wird verwendet: Der schnellere Pfad wird im Hintergrund für die nächsten Fotos vorbereitet.",
   "backend.detail.coremlBusy": "Der Standardpfad wird verwendet: Der schnellere Pfad wird noch für ein vorheriges Modell vorbereitet.",
   "backend.detail.coremlEarlier": "Der Standardpfad wird verwendet: Der schnellere Pfad war zuvor für dieses Modell nicht rechtzeitig bereit.",
   "backend.detail.coremlTimeout": "Der Standardpfad wird verwendet: Der schnellere Pfad war nicht rechtzeitig bereit.",

@@ -1552,3 +1552,86 @@ def test_post_activation_video_failure_deactivates_and_emits_one_failure(tmp_pat
         release.set()
         incoming.put("__EOF__")
         runner.join(5)
+
+
+@pytest.mark.parametrize("kind", ["job_request", "image_batch_request"])
+def test_a_photo_does_not_wait_for_its_prepare_s_core_ml_compile(tmp_path, monkeypatch, kind):
+    """A photo (or photo batch) for the prepared model waits for the weights, not for the
+    Neural Engine compile: the compile goes on in the background and the photo starts at
+    once on the standard path (lane 395)."""
+    import queue
+
+    from localsr.worker import image_batch as image_batch_module
+
+    model_file = tmp_path / "m.pth"
+    model_file.write_bytes(b"x" * 100)
+    model = _Compiling()
+    sent = []
+    done = threading.Event()
+
+    def capture(msg):
+        sent.append(msg)
+        if isinstance(msg, JobCompleted) and msg.job_id == "job-1":
+            done.set()
+
+    monkeypatch.setattr(server_module, "send_message", capture)
+    monkeypatch.setattr(image_batch_module.ImageBatchRunner, "_plan", lambda _self, _jobs: None)
+    prepared = _request(str(model_file), device="mps", neural_engine=True)
+    incoming: queue.Queue[str] = queue.Queue()
+    incoming.put(_line("prepare_request", prepared))
+
+    def requests():
+        while True:
+            item = incoming.get()
+            if item == "__EOF__":
+                return
+            yield item
+
+    emitted = Emitted()
+    server = _server_with_compiling_model(requests(), model, emitted)
+    monkeypatch.setattr(
+        server,
+        "_run_job",
+        lambda job_id, _data: capture(JobCompleted(job_id=job_id, elapsed_seconds=0.1)),
+    )
+    runner = threading.Thread(target=server.run, name="localsr-test-worker")
+    runner.start()
+    try:
+        assert model.compiling.wait(5)
+        job = _image_job(str(model_file), "job-1")
+        if kind == "job_request":
+            incoming.put(_line(kind, job))
+        else:
+            second = _image_job(str(model_file), "job-2", output_path="out2.png")
+            incoming.put(_line(kind, {"jobs": [job, second]}))
+        assert done.wait(2), f"the photo waited for the compile: {sent}"
+        assert not model.compiled.is_set()
+        assert any("Stopped preparing" in m.message for m in emitted)
+        assert model.cancel_event is None, "the prepare's stop is not left on the model"
+        incoming.put(_line("shutdown_request", {}))
+        runner.join(5)
+        assert not runner.is_alive()
+    finally:
+        _end_compile(model)
+        incoming.put("__EOF__")
+        runner.join(5)
+
+
+def test_a_photo_still_waits_for_the_weights_its_prepare_reads(tmp_path):
+    """Only the Core ML step is skipped: the weights a prepare reads are the photo's own."""
+    model = tmp_path / "m.pth"
+    model.write_bytes(b"x" * 100)
+    entered, release = threading.Event(), threading.Event()
+    steps, messages = [], []
+    preparer = ModelPreparer(_two_step_load(entered, release, steps), messages.append, _plenty)
+    preparer.start(_request(str(model)))
+    assert entered.wait(5)
+    key = request_key(_request(str(model)))
+    preparer.photo_skips_compile(key)
+    waited = threading.Thread(target=preparer.finish, args=(key,))
+    waited.start()
+    waited.join(0.2)
+    assert waited.is_alive(), "the photo waits for the weights"
+    release.set()
+    waited.join(5)
+    assert steps == [("weights", str(model)), ("program", str(model))]

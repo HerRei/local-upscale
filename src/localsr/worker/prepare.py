@@ -8,11 +8,13 @@ not wait for either. The model then stays loaded, as it does after a job.
 A prepare never runs beside other work on the engine: every request that uses the engine
 first stops it (``finish``). The job it was made for (the same model, device, precision,
 Neural Engine choice, tile and halo) waits for the load under way, which it would otherwise
-do itself; any other request stops it. A stop ends the prepare after its current step
-(reading the weights), or at once while the Neural Engine program compiles, as a job's own
-Stop ends that compile's wait; a Stop or a shutdown does so without waiting (``stop``). It is
-skipped when memory is not plentiful, and a newer request replaces an older one that has not
-started.
+do itself; any other request stops it. A photo job waits for the weights but not for the
+Neural Engine program (``photo_skips_compile``): its conversion goes on in the background and
+the photo starts on the standard path (coreml_runtime, lane 395). A stop ends the prepare
+after its current step (reading the weights), or at once while the Neural Engine program
+compiles, as a job's own Stop ends that compile's wait; a Stop or a shutdown does so without
+waiting (``stop``). It is skipped when memory is not plentiful, and a newer request replaces
+an older one that has not started.
 """
 
 from __future__ import annotations
@@ -96,6 +98,9 @@ class ModelPreparer:
         self._status_sink: Callable[[str], None] | None = None
         self._last_status: str | None = None
         self._status_seq = 0
+        # The prepare is in its Core ML step, and a photo for its model does not wait for it.
+        self._compiling = False
+        self._photo_skips = False
 
     def start(self, data: dict[str, Any]) -> None:
         """Prepare the model ``data`` names, after the one under way."""
@@ -117,6 +122,30 @@ class ModelPreparer:
                 self._closed = True
             self._waiting = None
             if self._thread_stop is not None:
+                self._thread_stop.set()
+
+    @contextmanager
+    def compile_step(self) -> Iterator[None]:
+        """The prepare's Core ML step: a photo that skips it (``photo_skips_compile``) stops
+        the prepare there."""
+        with self._lock:
+            self._compiling = True
+            if self._photo_skips and self._thread_stop is not None:
+                self._thread_stop.set()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._compiling = False
+
+    def photo_skips_compile(self, key: tuple | None) -> None:
+        """A photo job with ``key`` comes: when the prepare for it reaches (or is in) its Core
+        ML step, stop it there. The job still waits for the weights (``finish``)."""
+        with self._lock:
+            if key is None or self._current != key:
+                return
+            self._photo_skips = True
+            if self._compiling and self._thread_stop is not None:
                 self._thread_stop.set()
 
     def report_status(self, message: str) -> None:
@@ -237,6 +266,7 @@ class ModelPreparer:
                 self._thread_stop = stop
                 self._current = request_key(data)
                 self._last_status = None
+                self._photo_skips = False
             reason = self._refusal(data)
             if reason:
                 self._emit(LogMessage(level="info", message=f"Not preparing the model: {reason}"))

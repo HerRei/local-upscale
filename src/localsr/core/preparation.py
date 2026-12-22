@@ -66,6 +66,70 @@ def abandoned_work_running() -> bool:
         return any(thread.is_alive() for thread in _abandoned.values())
 
 
+# Threads started by ``start_in_background``, per slot: work nobody waits for.
+_background: dict[str, threading.Thread] = {}
+_waited_out: set[threading.Thread] = set()
+
+
+def start_in_background(slot: str, work: Callable[[], Any]) -> bool:
+    """Run ``work`` on a helper thread that holds ``slot`` until it ends, without waiting.
+
+    Returns False, starting nothing, while the slot is busy. A job that meets the busy slot
+    meanwhile gets ``PreparationTimeout(busy=True)`` from ``bounded_preparation``, as for work
+    a timeout left behind. ``work`` handles its own errors; any left are logged.
+    """
+    with _lock:
+        thread = _abandoned.get(slot)
+        if thread is not None and thread.is_alive():
+            return False
+
+        def run() -> None:
+            try:
+                work()
+            except Exception:  # noqa: BLE001 - nobody waits for it
+                logger.debug("Background preparation failed", exc_info=True)
+            finally:
+                with _lock:
+                    if _abandoned.get(slot) is helper:
+                        del _abandoned[slot]
+                    if _background.get(slot) is helper:
+                        del _background[slot]
+                    _waited_out.discard(helper)
+
+        helper = threading.Thread(target=run, name=f"localsr-prepare-{slot}", daemon=True)
+        _abandoned[slot] = helper
+        _background[slot] = helper
+        helper.start()
+    return True
+
+
+def wait_for_background(
+    slot: str, limit: float, *, cancel_event: threading.Event | None = None
+) -> None:
+    """Wait at most ``limit`` seconds for the slot's ``start_in_background`` work to end.
+
+    Raises ``InterruptedError`` when ``cancel_event`` is set. Work a timeout left behind is
+    not waited for, and work that outlived one full wait is not waited for again: it may
+    never end.
+    """
+    end = time.monotonic() + limit
+    while True:
+        with _lock:
+            thread = _background.get(slot)
+            if thread is not None and thread in _waited_out:
+                return
+        if thread is None or not thread.is_alive():
+            return
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Cancelled")
+        left = end - time.monotonic()
+        if left <= 0:
+            with _lock:
+                _waited_out.add(thread)
+            return
+        thread.join(min(WAIT_SLICE_SECONDS, left))
+
+
 def bounded_preparation(
     name: str,
     limit: float,

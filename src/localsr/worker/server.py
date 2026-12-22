@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import gc
 import importlib
 import importlib.util
@@ -1029,7 +1030,8 @@ class WorkerServer:
                 if callable(load_program):
                     model.set_cancel_event(stop)
                     try:
-                        load_program()
+                        with self._prepare_compile_step():
+                            load_program()
                     finally:
                         model.set_cancel_event(None)
                 self._emit_prepare_progress(data, "ready", 100.0, "")
@@ -1098,7 +1100,8 @@ class WorkerServer:
                 # The prepare's stop ends the compile's wait, as a job's Stop ends its own.
                 model.set_cancel_event(stop)
                 try:
-                    load_program()
+                    with self._prepare_compile_step():
+                        load_program()
                 finally:
                     model.set_cancel_event(None)
             elif not stop.is_set() and (isinstance(loaded_pair, tuple) and len(loaded_pair) == 2):
@@ -2983,6 +2986,16 @@ class WorkerServer:
         self.compare_regions.close()
         self.diagnosis.close()
 
+    def _prepare_compile_step(self):
+        """The prepare's Core ML step, which a photo for its model does not wait for."""
+        step = getattr(self.preparer, "compile_step", None)
+        return step() if callable(step) else contextlib.nullcontext()
+
+    def _photo_skips_compile(self, key: tuple | None) -> None:
+        skip = getattr(self.preparer, "photo_skips_compile", None)
+        if callable(skip):
+            skip(key)
+
     def _finish_prepare_for_job(self, data: dict) -> bool:
         key = self._prepared_for(data)
         wait_for = getattr(self.preparer, "wait_for", None)
@@ -3008,6 +3021,7 @@ class WorkerServer:
             on_wait,
             lambda message: send_message(EngineStatus(job_id=job_id, message=message)),
         ):
+            self._photo_skips_compile(key)
             self.preparer.finish(key)
         return announced
 
@@ -3050,6 +3064,7 @@ class WorkerServer:
             on_wait,
             lambda message: send_message(EngineStatus(job_id=first_id, message=message)),
         ):
+            self._photo_skips_compile(key)
             self.preparer.finish(key)
 
     def _run_video_request(self, data: dict) -> None:

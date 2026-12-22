@@ -58,6 +58,10 @@ describe('backend text in German', () => {
       'Wird für diesen Mac vorbereitet (einmalig) · 65\u00a0%',
     ],
     [
+      'Running on the standard path: the faster one is being prepared in the background for the next photos.',
+      'Der Standardpfad wird verwendet: Der schnellere Pfad wird im Hintergrund für die nächsten Fotos vorbereitet.',
+    ],
+    [
       'Unrecognized technical failure. details follow',
       'Unrecognized technical failure. details follow',
     ],

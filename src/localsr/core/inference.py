@@ -1833,6 +1833,10 @@ class InferenceEngine:
             self._loaded_stamps.pop(model_path, None)
             gc.collect()
 
+        from .coreml_runtime import wait_for_background_compile
+
+        # A photo's background Core ML conversion ends before another model is read.
+        wait_for_background_compile(getattr(self.model_adapter, "cancel_event", None))
         if onnx_route is not None:
             model, _ = self.model_adapter.load(model_path, device, precision, onnx_route=onnx_route)
         elif coreml_units:
@@ -3402,6 +3406,10 @@ class InferenceEngine:
                             expected_frames=None,
                         )
                     self.prepare_tiles(current_tile_size, halo)
+                    # A photo never waits for its model's first Core ML conversion (lane 395).
+                    defer_compile = getattr(self.active_model or model, "defer_compile", None)
+                    if callable(defer_compile):
+                        defer_compile()
                     _assign_tile_work(tiles, model_info, self.active_model or model)
                     run_model = model
                     if self._torch_route and device.type == "cuda" and statistics is None:
@@ -3530,6 +3538,11 @@ class InferenceEngine:
                     if strip_precompressor is not None:
                         writer.strip_precompressor = strip_precompressor
                     self._clear_crash_on_success(model, model_info)
+                    # Now that the tiles are done, the Core ML conversion this photo did not
+                    # wait for starts in the background (lane 395).
+                    compile_deferred = getattr(model, "compile_deferred", None)
+                    if callable(compile_deferred):
+                        compile_deferred()
                     return writer
 
                 except (RuntimeError, MemoryError) as e:

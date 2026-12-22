@@ -38,7 +38,13 @@ import torch.nn.functional as F
 from localsr.core.disk_space import available_bytes
 
 from .. import __version__ as APP_VERSION
-from .preparation import PreparationTimeout, bounded_preparation
+from .preparation import (
+    PreparationTimeout,
+    bounded_preparation,
+    busy_slot,
+    start_in_background,
+    wait_for_background,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +124,14 @@ SPEED_REJECTION_REASON = "slower than PyTorch"
 # compile cache, so the next job can use the program at once.
 CACHED_LOAD_SECONDS = 15.0
 COREML_SLOT = "coreml"
+# A photo does not wait for its model's first conversion: the program is converted on a helper
+# thread (the slot above) and the photo runs on PyTorch (lane 395). Another model is read only
+# after that conversion, or after this long: the two together crowd memory on a 16 GB Mac.
+BACKGROUND_WAIT_SECONDS = 60.0
+BACKGROUND_NOTE = (
+    "Running on the standard path: the faster one is being prepared in the background "
+    "for the next photos."
+)
 # Bump when the conversion recipe changes so stale programs are not reused.
 RECIPE_VERSION = 1
 GATE_VERSION = 2
@@ -502,6 +516,52 @@ def _speed_rejection_holds(value: dict) -> bool:
     except (KeyError, ValueError):
         return False
     return _now() < recorded + timedelta(seconds=SPEED_REJECTION_RETRY_SECONDS)
+
+
+# The program, as (identity, shape), whose conversion or load holds the slot, and since when.
+_slot_lock = threading.Lock()
+_slot_program: tuple[str, tuple[int, int]] | None = None
+_slot_since = 0.0
+
+
+def _for_program(key: tuple[str, tuple[int, int]], work):
+    """``work`` that names its program as the slot's while it runs."""
+
+    def run():
+        global _slot_program, _slot_since
+        with _slot_lock:
+            _slot_program, _slot_since = key, time.monotonic()
+        try:
+            return work()
+        finally:
+            with _slot_lock:
+                if _slot_program == key:
+                    _slot_program = None
+
+    return run
+
+
+def _slot_busy_for(key: tuple[str, tuple[int, int]]) -> float | None:
+    """Seconds the slot's work for this program has run, or None when it is not this one's."""
+    with _slot_lock:
+        if _slot_program != key:
+            return None
+        since = _slot_since
+    return time.monotonic() - since if busy_slot(COREML_SLOT) else None
+
+
+def wait_for_background_compile(cancel_event: threading.Event | None = None) -> None:
+    """Before another model is read: let a photo's background conversion finish first."""
+    wait_for_background(COREML_SLOT, BACKGROUND_WAIT_SECONDS, cancel_event=cancel_event)
+
+
+def _may_try(verdict: dict | None) -> bool:
+    """Whether a unit with this stored verdict is still a candidate (as ``_next_runner``)."""
+    return (
+        verdict is None
+        or bool(verdict.get("accepted"))
+        or (_coreml_forced() and _is_speed_rejection(verdict))
+    )
 
 
 def _load_compiled(path: Path, unit: str):
@@ -939,6 +999,17 @@ class _CoreMLImage(torch.nn.Module):
         state = self._state(shape)
         if state["runner"] is None and state["remaining"]:
             try:
+                # The conversion runs on the background helper, as for a photo, so a photo
+                # that stops this prepare (worker/prepare.py) leaves it running.
+                program = state["program"]
+                self._check_cancelled()
+                if not (program.compiled / "coremldata.bin").exists() and (
+                    self._compile_aside(program, shape, state["remaining"])
+                    or _slot_busy_for((self.identity, shape)) is not None
+                ):
+                    wait_for_background(
+                        COREML_SLOT, PREPARE_BUDGET_SECONDS, cancel_event=self.cancel_event
+                    )
                 self._next_runner(state, count_use=False)
             except InterruptedError:
                 # The prepare was stopped: the job tries the units again (prepare()).
@@ -953,6 +1024,98 @@ class _CoreMLImage(torch.nn.Module):
                 logger.debug("Core ML warm-up prediction failed", exc_info=True)
         # The job's own budget starts with the job.
         self.deadline = None
+
+    def defer_compile(self) -> None:
+        """For a photo: when the program for the prepared shape is not converted yet, run this
+        photo on PyTorch instead of waiting for it, and convert the program in the background
+        once the photo's tiles are done (``compile_deferred``; lane 395). Converting beside the
+        tiles would slow them: coremltools holds the GIL. A conversion a prepare left running
+        goes on. The next photo finds the program; a video still waits for its own."""
+        if not self._scoped_active:
+            return
+        shape = self.shape
+        if shape is None or shape[0] * shape[1] > self.maximum_pixels:
+            return
+        state = self._state(shape)
+        program = state["program"]
+        if program is None or state["runner"] is not None or not state["remaining"]:
+            return
+        if (program.compiled / "coremldata.bin").exists():
+            return
+        candidates = [unit for unit in state["remaining"] if _may_try(program.verdict(unit))]
+        if not candidates:
+            return
+        running = _slot_busy_for((self.identity, shape))
+        if running is not None:
+            if running >= PREPARE_BUDGET_SECONDS:
+                # As a job's own wait would have: later jobs skip it until it ends (which lifts
+                # this) or a week passes.
+                for unit in candidates:
+                    program.store_verdict(unit, timeout_verdict(running))
+                return
+        elif busy_slot(COREML_SLOT):
+            return  # Another program's: the normal path says so and does not wait either.
+        else:
+            state["compile_after"] = candidates
+        # prepare() offers the units again to the next job.
+        state["remaining"].clear()
+        state["retry"] = True
+        self._note(BACKGROUND_NOTE)
+
+    def compile_deferred(self) -> None:
+        """Start the conversions ``defer_compile`` put off, once the photo's tiles are done."""
+        for shape, state in list(self.states.items()):
+            units = state.pop("compile_after", None)
+            if units and state["program"] is not None:
+                self._compile_aside(state["program"], shape, units)
+
+    def _compile_aside(self, program: _Program, shape: tuple[int, int], units) -> bool:
+        """Convert the program on the background helper, then load it there once so the system
+        compiles it for its first unit. False, starting nothing, when it is converted already,
+        no unit is left to try or the helper is busy."""
+        candidates = [unit for unit in units if _may_try(program.verdict(unit))]
+        if (
+            not candidates
+            or (program.compiled / "coremldata.bin").exists()
+            or busy_slot(COREML_SLOT)
+        ):
+            return False
+        key = (self.identity, shape)
+        from .onnx_runtime import _RawImage
+
+        # The copy is made on the caller's thread: the model must not change under a tile
+        # while the helper traces.
+        with _without_runtime_patches(self.source_descriptor.model):
+            raw = _RawImage(self.source_descriptor).eval()
+        architecture, channels, all_units = self.architecture, self.input_channels, self.units
+
+        def work() -> None:
+            try:
+                program.ensure_compiled(raw, channels)
+            except Exception as error:
+                logger.warning("Core ML conversion of %s failed: %s", architecture, error)
+                if not _is_resource_failure(error):
+                    for unit in candidates:
+                        program.store_verdict(
+                            unit, {"accepted": False, "reason": f"conversion: {error}"[:500]}
+                        )
+                raise
+            program.clear_timeouts(all_units)
+            started = time.perf_counter()
+            try:
+                runner = _load_compiled(program.compiled, candidates[0])
+                del runner
+            except Exception:  # noqa: BLE001 - the next job's load meets and handles it
+                logger.debug("Core ML background load failed", exc_info=True)
+                return
+            logger.info(
+                "Loaded %s on %s in the background in %.1f s",
+                architecture,
+                candidates[0],
+                time.perf_counter() - started,
+            )
+
+        return start_in_background(COREML_SLOT, _for_program(key, work))
 
     def whole_frame_shape(
         self, height: int, width: int, halo: int, *, expected_frames: int | None = None
@@ -1352,7 +1515,10 @@ class _CoreMLImage(torch.nn.Module):
             if time.perf_counter() - started <= CACHED_LOAD_SECONDS:
                 program.clear_timeouts((unit,))
 
-        return self._bounded(unit, lambda: _load_compiled(program.compiled, unit), finished_late)
+        key = (self.identity, program.shape)
+        return self._bounded(
+            unit, _for_program(key, lambda: _load_compiled(program.compiled, unit)), finished_late
+        )
 
     def _convert(self, state: dict, unit: str) -> None:
         program: _Program = state["program"]
@@ -1367,7 +1533,7 @@ class _CoreMLImage(torch.nn.Module):
             if kind == "ok":
                 program.clear_timeouts(self.units)
 
-        self._bounded(unit, convert, finished_late)
+        self._bounded(unit, _for_program((self.identity, program.shape), convert), finished_late)
 
     def _give_up(self, state: dict, error: PreparationTimeout, units: list[str]) -> None:
         """Continue this job on PyTorch because Core ML was not ready within the budget."""
@@ -1386,6 +1552,9 @@ class _CoreMLImage(torch.nn.Module):
             else "the faster one was not ready in time"
         )
         logger.warning("Core ML: %s, for %s: %s", reason, self.architecture, error)
+        if error.busy and _slot_busy_for((self.identity, program.shape)) is not None:
+            self._note(BACKGROUND_NOTE)
+            return
         self._note(f"Running on the standard path: {reason}.")
 
     def _next_runner(self, state: dict, *, count_use: bool = True) -> None:
@@ -1484,6 +1653,9 @@ class _CoreMLImage(torch.nn.Module):
             self.batch_runners.clear()
         program = self._state(shape)["program"]
         if program is None:
+            return []
+        if not (program.compiled / "coremldata.bin").exists():
+            # The photos run the normal path, which does not wait for it either.
             return []
         lanes = []
         for unit in (NEURAL_ENGINE, CORE_ML_GPU) if gpu else (NEURAL_ENGINE,):
@@ -1789,6 +1961,12 @@ class CoreMLImageDescriptor:
 
     def load_program(self) -> None:
         self.model.load_program()
+
+    def defer_compile(self) -> None:
+        self.model.defer_compile()
+
+    def compile_deferred(self) -> None:
+        self.model.compile_deferred()
 
     def whole_frame_shape(
         self, height: int, width: int, halo: int, *, expected_frames: int | None = None

@@ -189,6 +189,7 @@
   "backend.detail.bundledVerification": "The installed engine failed verification; using the bundled engine instead.",
   "backend.detail.cancelledRun": "Cancelled",
   "backend.detail.cancelledUser": "Cancelled by the user.",
+  "backend.detail.coremlBackground": "Running on the standard path: the faster one is being prepared in the background for the next photos.",
   "backend.detail.coremlBusy": "Running on the standard path: the faster one is still being prepared for an earlier model.",
   "backend.detail.coremlEarlier": "Running on the standard path: the faster one was not ready in time for this model earlier.",
   "backend.detail.coremlTimeout": "Running on the standard path: the faster one was not ready in time.",
