@@ -638,7 +638,9 @@ def source_has_alpha(path: str, *, image_sequence: bool = False) -> bool:
             sequence = open_sequence(path)
             with Image.open(sequence.files[0]) as first:
                 return bool(first.has_transparency_data)
-        with av.open(path, metadata_errors="ignore") as container:
+        with av.open(
+            path, metadata_errors="ignore", options={"protocol_whitelist": "file"}
+        ) as container:
             stream = next((s for s in container.streams if s.type == "video"), None)
             if stream is None:
                 return False
@@ -1186,7 +1188,7 @@ def validate_hdr_encoder(
 def count_video_frames(path: str) -> int:
     """The frames of a written video: its stream's own count, else its packets, read
     without decoding. A kept part of two frames has no frame rate a probe could use."""
-    with av.open(str(path)) as container:
+    with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
         if not container.streams.video:
             return 0
         stream = container.streams.video[0]
@@ -1199,7 +1201,7 @@ def written_seconds(path: str) -> float:
     """The length of a written video's picture, read without decoding: LocalSR's runtime
     cannot decode the H.264, HEVC or ProRes the system encoder writes. Copied audio may end
     inside a packet after the video, so the container's own duration can be longer."""
-    with av.open(str(path)) as container:
+    with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
         if not container.streams.video:
             return 0.0
         stream = container.streams.video[0]

@@ -39,7 +39,26 @@ pub fn status() -> AppResult<IntegrationStatus> {
     })
 }
 
+/// Why a portable copy adds no file-manager actions and no menu entry: they would run the
+/// program at this path, and a different drive mounted at the same letter or folder later
+/// would run in its place.
+const PORTABLE_REFUSAL: &str = "A portable copy does not add file-manager actions or a menu \
+entry: they would point at this folder, and another drive mounted there later would run in \
+its place. Install LocalSR to add them.";
+
+fn refuse_in_portable_copy(portable: bool) -> AppResult<()> {
+    if portable {
+        return Err(AppError::Config(PORTABLE_REFUSAL.into()));
+    }
+    Ok(())
+}
+
+fn is_portable_copy() -> bool {
+    crate::portable_copy::current().is_some()
+}
+
 pub fn install() -> AppResult<IntegrationStatus> {
+    refuse_in_portable_copy(is_portable_copy())?;
     let executable = integration_executable()?;
     install_platform(&executable)?;
     status()
@@ -177,7 +196,7 @@ pub fn offer_linux_menu(dismissed: bool) -> bool {
     {
         should_offer_linux_menu(
             true,
-            running_in_appimage(),
+            running_in_appimage() && !is_portable_copy(),
             linux_menu_installed(),
             dismissed,
         )
@@ -190,6 +209,7 @@ pub fn offer_linux_menu(dismissed: bool) -> bool {
 }
 
 pub fn install_linux_menu() -> AppResult<()> {
+    refuse_in_portable_copy(is_portable_copy())?;
     #[cfg(target_os = "linux")]
     {
         let executable = integration_executable()?;
@@ -797,6 +817,26 @@ Start-Process -FilePath '{}' -ArgumentList $nativeArguments
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_portable_copy_registers_no_file_manager_actions_or_menu_entry() {
+        let refusal = refuse_in_portable_copy(true).unwrap_err().to_string();
+        assert!(refusal.contains("A portable copy does not add file-manager actions"));
+        assert!(refuse_in_portable_copy(false).is_ok());
+        // Not a portable copy in tests (`portable_copy::current`): the guard lets it through.
+        assert!(!is_portable_copy());
+        let install =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/integrations.rs"))
+                .unwrap();
+        for entry in ["pub fn install() ->", "pub fn install_linux_menu() ->"] {
+            let body = install.split(entry).nth(1).unwrap();
+            let first_line = body.lines().nth(1).unwrap().trim();
+            assert_eq!(
+                first_line, "refuse_in_portable_copy(is_portable_copy())?;",
+                "{entry} must refuse a portable copy first"
+            );
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
