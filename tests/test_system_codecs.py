@@ -2598,6 +2598,8 @@ def test_system_preview_decodes_only_requested_pts_window(tmp_path, helper):
 def test_native_extended_stream_matches_master(
     tmp_path, bridge, monkeypatch, codec, container, depth, hdr, preserve_timing
 ):
+    if codec.startswith("prores"):
+        prores_or_skip(bridge.system, 128, 96, fps=25)
     from test_external_ffmpeg import ffprobe_streams
 
     from localsr.core import video_io
@@ -2665,6 +2667,9 @@ def test_native_extended_stream_matches_master(
 
 def test_native_high_depth_trim_with_sound_keeps_master_audio_window(tmp_path, bridge, monkeypatch):
     import wave
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs ffmpeg to build the source with sound")
 
     from localsr.core import video_io
 
