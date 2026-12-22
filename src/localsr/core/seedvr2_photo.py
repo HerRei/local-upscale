@@ -40,7 +40,8 @@ MP = 1_000_000
 # of the one-pass Laplacian energy), so the gate takes the largest pass that fits and refuses
 # below this one instead of crawling.
 MIN_TILE_PIXELS = 512 * 512
-# The largest pass measured (Tesla T4: 7.96 MP in 11.3 GiB reserved, time still linear).
+# The largest pass measured on CUDA (Tesla T4: 7.96 MP in 11.3 GiB reserved, time still linear;
+# the Radeon VII also ran 12 MP in 12.5 GiB, at 23.5 s per MP against 20.1 at 8 MP).
 MAX_TILE_PIXELS = 8 * MP
 # Output overlap between neighbouring tiles (pixels of the result).
 DEFAULT_OVERLAP = 128
@@ -51,9 +52,11 @@ DEFAULT_OVERLAP = 128
 # on single photos yet.
 # CUDA: Tesla T4 peak reserved 3.57 / 4.26 / 5.19 / 7.06 / 11.27 GiB at 0.49 / 0.99 / 1.98 /
 # 3.98 / 7.96 MP (3.1 GiB + 1.02 GiB per MP), rounded up.
-# ROCm: see the RX 9060 XT / Radeon VII rows in moonshots-1222/photo-recover/REPORT.md.
-BASE_BYTES = {"mps": 5.0 * GIB, "cuda": 3.3 * GIB, "rocm": 3.6 * GIB}
-PER_MP_BYTES = {"mps": 2.3 * GIB, "cuda": 1.1 * GIB, "rocm": 1.3 * GIB}
+# ROCm: Radeon VII (gfx906) peak reserved 3.65 / 3.95 / 4.76 / 6.37 / 9.46 / 12.48 GiB at
+# 0.49 / 0.99 / 1.98 / 3.98 / 7.96 / 11.99 MP (3.2 GiB + 0.78 GiB per MP); the card's own
+# counter (sysfs, HIP context and MIOpen workspace included) peaked 0.5 GiB above reserved.
+BASE_BYTES = {"mps": 5.0 * GIB, "cuda": 3.3 * GIB, "rocm": 3.8 * GIB}
+PER_MP_BYTES = {"mps": 2.3 * GIB, "cuda": 1.1 * GIB, "rocm": 0.85 * GIB}
 # Macs: SeedVR2 Labs needs 16 GB of unified memory (the video catalog's floor), and the
 # system keeps this much of the free memory for itself.
 MPS_MIN_TOTAL_BYTES = 16 * GIB
