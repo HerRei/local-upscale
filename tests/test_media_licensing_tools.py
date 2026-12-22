@@ -1394,3 +1394,19 @@ def test_small_licence_report_fixes():
     )[0]
     assert "nvidia_name_pattern" in nvidia_gate_section
     assert "Release builds fail closed when:" not in licensing_doc
+
+
+def test_nvidia_optional_tensorrt_pack_cannot_be_bundled():
+    policy = json.loads((ROOT / "packaging/nvidia/redistributables.json").read_text())
+    names = [
+        "_internal/libnvinfer.so.10",
+        "_internal/nvinfer_10.dll",
+        "_internal/libnvonnxparser.so.10",
+        "_internal/nvonnxparser_10.dll",
+        "_internal/tensorrt_bindings/tensorrt.so",
+        "_internal/tensorrt_libs/libnvinfer_builder_resource.so.10",
+        "_internal/tensorrt_cu13_libs-10.16.1.11-py3-none-win_amd64.whl",
+    ]
+    report = nvidia.classify(names, policy)
+    assert not report["ok"]
+    assert {item["file"] for item in report["forbidden"]} == set(names)

@@ -139,6 +139,17 @@
   ],
   "forbidden": [
     {
+      "component": "User-installed NVIDIA TensorRT acceleration pack",
+      "reason": "TensorRT wheels and their SDK libraries are installed directly by the consenting user under NVIDIA's separate SLA, outside LocalSR's releases.",
+      "patterns": [
+        "^(lib)?(nvinfer|nvonnxparser)[^/]*\\.(so|dll)",
+        "^tensorrt(?:_cu(?:12|13))?[_-][^/]*\\.whl$"
+      ],
+      "path_patterns": [
+        "(?:^|/)(?:tensorrt_bindings|tensorrt_libs)/"
+      ]
+    },
+    {
       "component": "Optional NVIDIA profiling libraries",
       "reason": "CUDA Toolkit EULA Attachment A lists the CUPTI runtime library.",
       "patterns": [

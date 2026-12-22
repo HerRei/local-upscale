@@ -106,6 +106,24 @@ def test_safetensors_loads_without_approval(checkpoints):
     assert info.warnings == []
 
 
+def test_cpu_pulse_ignores_optional_nvidia_pack(checkpoints, tmp_path, monkeypatch):
+    from localsr.core import nvidia_pack
+
+    _, _, checkpoint = checkpoints
+    monkeypatch.setenv("LOCALSR_NVIDIA_PACK_DIR", str(tmp_path))
+    monkeypatch.setattr(nvidia_pack, "installed", lambda _: pytest.fail("CPU probed pack"))
+    adapter = ModelAdapter(allow_unverified_checkpoints=False)
+    info = adapter.inspect(str(checkpoint))
+    engine = InferenceEngine(adapter)
+    device, precision = engine.load_model(str(checkpoint), "cpu", "auto", info)
+    assert device.type == "cpu"
+    assert precision == torch.float32
+    assert isinstance(engine.active_model, spandrel.ImageModelDescriptor)
+    with torch.no_grad():
+        result = engine.active_model(torch.rand(1, 3, 16, 16))
+    assert result.shape == (1, 3, 64, 64)
+
+
 def test_one_cpu_tile_through_the_engine_matches_the_network(checkpoints, tmp_path):
     network, _, safetensors = checkpoints
     adapter = ModelAdapter(allow_unverified_checkpoints=False)
@@ -169,3 +187,23 @@ def test_vendored_pulse_loads_real_files_and_matches_reference(filename, dim, n_
         actual = descriptor.model.eval()(sample)
         expected = reference(sample)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_tensorrt_pulse_export_has_cpu_pixel_parity(checkpoints):
+    import onnx
+    import onnxruntime as ort
+
+    from localsr.core.pulse_tensorrt import _export
+
+    _, _, checkpoint = checkpoints
+    adapter = ModelAdapter(allow_unverified_checkpoints=False)
+    descriptor, _ = adapter.load(str(checkpoint), torch.device("cpu"), torch.float32)
+    image = torch.rand(1, 3, 17, 23)
+    data = _export(descriptor, tuple(image.shape))
+    onnx.checker.check_model(data)
+    ort.disable_telemetry_events()
+    session = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
+    actual = session.run(None, {"image": image.numpy()})[0].clip(0, 1)
+    with torch.no_grad():
+        expected = descriptor(image).numpy()
+    np.testing.assert_allclose(actual, expected, atol=2e-5, rtol=1e-5)

@@ -3817,5 +3817,114 @@ pub async fn remove_mlx_component(
         .map_err(|error| invalid(error.to_string()))?
 }
 
+/// Run the frozen worker's small, standard-library-only pack helper.
+fn nvidia_pack_command(
+    state: &AppState,
+    app: &AppHandle,
+    action: &str,
+    consent: Option<&str>,
+) -> AppResult<std::process::Command> {
+    let mut command = worker::codec_helper_command(state, app)?;
+    command.env(
+        "LOCALSR_NVIDIA_PACK_DIR",
+        state.paths.next_root.join("nvidia-pack"),
+    );
+    command.args(["--nvidia-pack", action]);
+    if let Some(consent) = consent {
+        command.arg(consent);
+    }
+    Ok(command)
+}
+
+fn check_nvidia_pack_output(output: std::process::Output) -> AppResult<Vec<u8>> {
+    if !output.status.success() {
+        return Err(invalid(format!(
+            "NVIDIA acceleration pack: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(output.stdout)
+}
+
+#[tauri::command]
+pub async fn nvidia_pack_status(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> AppResult<serde_json::Value> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let present = state.paths.next_root.join("nvidia-pack").exists();
+        let cuda = lock(&state.capabilities)?
+            .devices
+            .iter()
+            .any(|device| device.device_type == "cuda" && device.supports_fp16);
+        if !present && !cuda {
+            return Ok(serde_json::json!({
+                "supported": false, "present": false, "installed": false,
+                "size": 0, "consent": ""
+            }));
+        }
+        let _files = lock(&state.worker.engine_files)?;
+        let output = nvidia_pack_command(&state, &app, "status", None)?.output()?;
+        let mut status: serde_json::Value =
+            serde_json::from_slice(&check_nvidia_pack_output(output)?)
+                .map_err(|e| invalid(e.to_string()))?;
+        if crate::distribution::managed_by_store() {
+            status["supported"] = serde_json::Value::Bool(false);
+        }
+        Ok(status)
+    })
+    .await
+    .map_err(|e| invalid(e.to_string()))?
+}
+
+fn validate_nvidia_pack_action(action: &str, consent: Option<&str>) -> AppResult<()> {
+    match (action, consent) {
+        ("install", Some("TensorRT-SLA-10.16.1.11")) | ("remove", None) => Ok(()),
+        _ => Err(invalid(
+            "Accept the NVIDIA TensorRT licence before installing",
+        )),
+    }
+}
+
+#[tauri::command]
+pub async fn change_nvidia_pack(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    action: String,
+    consent: Option<String>,
+) -> AppResult<()> {
+    validate_nvidia_pack_action(&action, consent.as_deref())?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_not_managed_or_busy(&state)?;
+        let _busy = acquire(&state.engines.busy)?;
+        let _scheduler = lock(&state.scheduler)?;
+        ensure_no_running_jobs(&state)?;
+        if action == "install"
+            && !lock(&state.capabilities)?
+                .devices
+                .iter()
+                .any(|device| device.device_type == "cuda" && device.supports_fp16)
+        {
+            return Err(invalid("NVIDIA CUDA hardware is required"));
+        }
+        let mut command = nvidia_pack_command(&state, &app, &action, consent.as_deref())?;
+        // Windows keeps imported DLLs open. Stop the inference process before
+        // replacing or removing a pack, and restore it even if the helper fails.
+        worker::stop_for_engine_switch(&state)?;
+        let result = command
+            .output()
+            .map_err(AppError::from)
+            .and_then(check_nvidia_pack_output);
+        let restart = worker::restart_for_engine_switch(&state, &app);
+        emit_state_changed(&app);
+        result?;
+        restart
+    })
+    .await
+    .map_err(|e| invalid(e.to_string()))?
+}
+
 #[cfg(test)]
 mod tests;

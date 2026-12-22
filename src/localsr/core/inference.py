@@ -1433,6 +1433,9 @@ def _park_tensors(model, target: torch.device) -> list[tuple]:
     module keep working once the data is back. Copies are exact in both directions.
     """
     fast_cnn.clear_runtime_caches(model)
+    clear_tensorrt = getattr(model, "clear_tensorrt", None)
+    if callable(clear_tensorrt):
+        clear_tensorrt()
     moved: list[tuple] = []
     for module in _model_modules(model):
         for owner in module.modules():
@@ -1740,6 +1743,13 @@ class InferenceEngine:
                 coreml_active=False,
                 device_index=getattr(device, "index", None),
             )
+        from . import pulse_tensorrt
+
+        use_tensorrt = (
+            onnx_route is None
+            and not coreml_units
+            and pulse_tensorrt.eligible(architecture, device, precision_str)
+        )
         backend_id = (
             f"{device_str}+ort-cuda"
             if (onnx_route is not None and onnx_route.provider == "CUDAExecutionProvider")
@@ -1749,6 +1759,9 @@ class InferenceEngine:
                 else (f"{device_str}+coreml" if coreml_units else device_str)
             )
         )
+
+        if use_tensorrt:
+            backend_id = f"{device_str}+tensorrt"
 
         # Apply the memory cap once per device, shared by its cached models, and again
         # when the safe-memory choice changes, also for a model that is already cached.
@@ -1810,6 +1823,10 @@ class InferenceEngine:
 
                 accelerate_restoration_model(model, architecture)
             fast_cnn.optimize_model(model, architecture)
+            if use_tensorrt:
+                from . import nvidia_pack
+
+                model = pulse_tensorrt.PulseTensorRT(model, nvidia_pack.pack_root())
 
         backend_key = (normalized_path, backend_id, precision)
         cached_backend = self._prepared_backends.get(backend_key)
@@ -1915,13 +1932,22 @@ class InferenceEngine:
             return None
         if getattr(entry[0], "using_cpu_fallback", False) is True:
             backend = "cpu"
+        elif backend.endswith("+tensorrt") and not entry[0].last_tile_used_tensorrt:
+            backend = backend.removesuffix("+tensorrt")
         return backend, str(entry[2]).removeprefix("torch.")
 
     @property
     def active_backend_id(self):
         if getattr(self.active_model, "using_cpu_fallback", False) is True:
             return "cpu"
-        return self._loaded_backend_ids.get(self._active_path)
+        backend = self._loaded_backend_ids.get(self._active_path)
+        if (
+            backend
+            and backend.endswith("+tensorrt")
+            and not self.active_model.last_tile_used_tensorrt
+        ):
+            return backend.removesuffix("+tensorrt")
+        return backend
 
     def _sync_legacy_fields(self) -> None:
         """Synchronize active-model fields with the cache."""

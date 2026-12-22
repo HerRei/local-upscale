@@ -237,7 +237,9 @@ DirectML and Intel XPU packages are labelled untested wherever they are offered
   list (libraries that NVIDIA's CUDA Toolkit EULA Attachment A or cuDNN supplement
   identify as distributable, including cuFile and nvJPEG, plus Apache-2.0 NVSHMEM).
   Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
-  removed, and no driver library is bundled.
+  removed, and no driver library is bundled. The optional user-installed
+  [NVIDIA TensorRT pack](licensing-nvidia.md) is obtained directly from NVIDIA
+  under separate terms, outside the released package.
 - **AMD ROCm** — PyTorch's ROCm wheel carries libnuma (LGPL-2.1) and libelf
   (elfutils, LGPL-3.0-or-later or GPL-2.0-or-later) built on AlmaLinux, some of them
   twice under different file names. The build finds every copy by the soname inside

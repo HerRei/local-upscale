@@ -6,6 +6,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   chooseExternalFFmpeg: vi.fn<() => Promise<string | null>>(async () => null),
+  nvidiaPackStatus: vi.fn(async () => ({
+    supported: true,
+    present: false,
+    installed: false,
+    size: 1912137577,
+    consent: 'TensorRT-SLA-10.16.1.11',
+  })),
+  changeNvidiaPack: vi.fn(async () => undefined),
+  openNvidiaLicence: vi.fn(async () => undefined),
   detectExternalFFmpeg: vi.fn<() => Promise<string[]>>(async () => []),
   updateStatus: vi.fn(async () => ({
     configured: true,
@@ -137,6 +146,50 @@ const stick = {
 };
 
 describe('SettingsSheet', () => {
+  it('downloads the NVIDIA pack only after the user agrees to NVIDIA terms', async () => {
+    const user = userEvent.setup();
+    renderSheet({
+      section: 'performance',
+      capabilities: {
+        ...macCapabilities,
+        devices: [
+          ...macCapabilities.devices,
+          {
+            id: 'cuda:0',
+            type: 'cuda',
+            name: 'NVIDIA RTX',
+            supports_fp16: true,
+            total_memory: 16 * 1024 ** 3,
+            free_memory: 12 * 1024 ** 3,
+            is_integrated: false,
+            recommended_tile_sizes: [128, 256],
+          },
+        ],
+      },
+    });
+    const button = await screen.findByRole('button', { name: 'Agree and install' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(api.changeNvidiaPack).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole('button', { name: /NVIDIA TensorRT SDK license agreement/i }),
+    );
+    expect(api.openNvidiaLicence).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole('checkbox', { name: /I accept NVIDIA/i }));
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    api.nvidiaPackStatus.mockResolvedValueOnce({
+      supported: true,
+      present: true,
+      installed: true,
+      size: 1912137577,
+      consent: 'TensorRT-SLA-10.16.1.11',
+    });
+    await user.click(button);
+    expect(api.changeNvidiaPack).toHaveBeenCalledWith('install', 'TensorRT-SLA-10.16.1.11');
+    const remove = await screen.findByRole('button', { name: 'Remove' });
+    await user.click(remove);
+    expect(api.changeNvidiaPack).toHaveBeenCalledWith('remove', undefined);
+  });
+
   it('shows a portable copy its data folder first in Storage, with Reveal also while locked', async () => {
     const restore = withPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     try {

@@ -209,6 +209,20 @@ export const installMlxComponent = (): Promise<void> => invoke('install_mlx_comp
 export const cancelMlxComponentInstall = (): Promise<void> =>
   invoke('cancel_mlx_component_install');
 
+export interface NvidiaPackStatus {
+  supported: boolean;
+  present: boolean;
+  installed: boolean;
+  size: number;
+  consent: string;
+}
+
+export const nvidiaPackStatus = (): Promise<NvidiaPackStatus> => invoke('nvidia_pack_status');
+export const changeNvidiaPack = (action: 'install' | 'remove', consent?: string): Promise<void> =>
+  invoke('change_nvidia_pack', { action, consent: consent ?? null });
+export const openNvidiaLicence = (wheel: boolean): Promise<void> =>
+  invoke('open_nvidia_licence', { wheel });
+
 export const removeMlxComponent = (): Promise<void> => invoke('remove_mlx_component');
 
 export async function listenForEngineStatus(
