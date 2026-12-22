@@ -1444,6 +1444,7 @@
   "errors.host.mediaNotAvailable": "{{name}} ist nicht mehr verfügbar.",
   "errors.host.modelFolderActiveDownloads": "Laufende Downloads abwarten, bevor der Modellordner geändert wird.",
   "errors.host.modelFolderActiveJob": "Den laufenden Auftrag abschließen oder abbrechen, bevor der Modellordner geändert wird.",
+  "errors.host.modelFolderPreparingModels": "Warte, bis die Modelle fertig vorbereitet sind, bevor du den Modellordner änderst.",
   "errors.host.modelFolderQueuedJobs": "Aufträge in der Warteschlange abschließen oder abbrechen, bevor der Modellordner geändert wird.",
   "errors.host.modelNotDownloading": "Dieses Modell wird derzeit nicht heruntergeladen.",
   "errors.host.modelNotInstalled": "{{name}} ist nicht installiert.",

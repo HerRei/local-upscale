@@ -291,6 +291,14 @@ fn ensure_idle_for_move(state: &AppState) -> AppResult<()> {
             "Wait for active downloads to finish before changing the model folder.",
         ));
     }
+    // A model being converted for this computer (MLX on a Mac) writes its cache into the
+    // model folder; moving the folder would kill the conversion and strand the cache.
+    if !lock(&state.worker.preparing_models)?.is_empty() {
+        return Err(AppError::coded(
+            "errors.host.modelFolderPreparingModels",
+            "Wait until models finish preparing before changing the model folder.",
+        ));
+    }
     Ok(())
 }
 
@@ -1676,6 +1684,26 @@ mod tests {
             .await
             .unwrap_err();
             assert!(err.to_string().contains("downloads"));
+            state.downloads.lock().unwrap().clear();
+
+            // A model still preparing for this computer (Kandinsky's MLX conversion).
+            state
+                .worker
+                .preparing_models
+                .lock()
+                .unwrap()
+                .insert("test_img".into(), (40.0, "Preparing".into()));
+            let err = change_model_directory_with_env::<tauri::Wry>(
+                &state,
+                None,
+                Some(&dest.to_string_lossy()),
+                MoveEnv::default(),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("preparing"), "{err}");
+            assert!(state.paths.model_root.join("test_img.pth").is_file());
+            assert!(!dest.join("test_img.pth").exists());
         });
     }
 

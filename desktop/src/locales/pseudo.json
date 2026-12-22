@@ -1444,6 +1444,7 @@
   "errors.host.mediaNotAvailable": "[{{name}} ïš ñö ĺöñĝëŕ åṽåïĺåƀĺë ~åëïöü~]",
   "errors.host.modelFolderActiveDownloads": "[Ŵåïţ ƒöŕ åçţïṽë ðöŵñĺöåðš ţö ƒïñïšĥ ƀëƒöŕë çĥåñĝïñĝ ţĥë ɱöðëĺ ƒöĺðëŕ. ~åëïöü~åëïöü~åëïöü~åëïö]",
   "errors.host.modelFolderActiveJob": "[Ƒïñïšĥ öŕ çåñçëĺ ţĥë çüŕŕëñţ ĵöƀ ƀëƒöŕë çĥåñĝïñĝ ţĥë ɱöðëĺ ƒöĺðëŕ. ~åëïöü~åëïöü~åëïöü~åëï]",
+  "errors.host.modelFolderPreparingModels": "[Ŵåïţ üñţïĺ ɱöðëĺš ƒïñïšĥ þŕëþåŕïñĝ ƀëƒöŕë çĥåñĝïñĝ ţĥë ɱöðëĺ ƒöĺðëŕ. ~åëïöü~åëïöü~åëïöü~åëïö]",
   "errors.host.modelFolderQueuedJobs": "[Ƒïñïšĥ öŕ çåñçëĺ ɋüëüëð ĵöƀš ƀëƒöŕë çĥåñĝïñĝ ţĥë ɱöðëĺ ƒöĺðëŕ. ~åëïöü~åëïöü~åëïöü~åë]",
   "errors.host.modelNotDownloading": "[ţĥåţ ɱöðëĺ ïš ñöţ ƀëïñĝ ðöŵñĺöåðëð ~åëïöü~åëïö]",
   "errors.host.modelNotInstalled": "[{{name}} ïš ñöţ ïñšţåĺĺëð. ~åëïö]",

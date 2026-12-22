@@ -1444,6 +1444,7 @@
   "errors.host.mediaNotAvailable": "Validation error returned by the host when retrying a failed job whose source file is unavailable. {{name}} is the media file name.",
   "errors.host.modelFolderActiveDownloads": "Validation error returned by the host when moving the model folder while downloads are in progress.",
   "errors.host.modelFolderActiveJob": "Validation error returned by the host when moving the model folder while a job is running.",
+  "errors.host.modelFolderPreparingModels": "Validation error returned by the host when moving the model folder while a downloaded model is still being prepared for this computer (for example converted for Apple Silicon).",
   "errors.host.modelFolderQueuedJobs": "Validation error returned by the host when moving the model folder while jobs are queued.",
   "errors.host.modelNotDownloading": "Validation error returned by the host when cancelling a download that is not active.",
   "errors.host.modelNotInstalled": "Validation error returned by the host when running a model comparison with an uninstalled model. {{name}} is the model display name.",

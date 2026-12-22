@@ -1444,6 +1444,7 @@
   "errors.host.mediaNotAvailable": "{{name}} is no longer available",
   "errors.host.modelFolderActiveDownloads": "Wait for active downloads to finish before changing the model folder.",
   "errors.host.modelFolderActiveJob": "Finish or cancel the current job before changing the model folder.",
+  "errors.host.modelFolderPreparingModels": "Wait until models finish preparing before changing the model folder.",
   "errors.host.modelFolderQueuedJobs": "Finish or cancel queued jobs before changing the model folder.",
   "errors.host.modelNotDownloading": "that model is not being downloaded",
   "errors.host.modelNotInstalled": "{{name}} is not installed.",
