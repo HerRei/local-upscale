@@ -88,7 +88,7 @@ def test_retries_a_busy_macos_test_mount(monkeypatch) -> None:
 def test_windows_temp_directories_ignore_post_uninstall_cleanup_errors(monkeypatch) -> None:
     removed: dict[str, object] = {}
 
-    monkeypatch.setattr(smoke.os, "name", "nt")
+    monkeypatch.setattr(smoke, "windows_host", lambda: True)
     # This test is about the cleanup; the DACL grant for elevated runs has its own test, and
     # on an elevated Windows runner it would call the real icacls on the fake folder.
     monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
@@ -722,7 +722,7 @@ def test_windows_temporary_directory_grants_current_user_dacl_when_elevated(monk
     icacls_calls: list[list[str]] = []
 
     with monkeypatch.context() as m:
-        m.setattr(smoke.os, "name", "nt")
+        m.setattr(smoke, "windows_host", lambda: True)
         m.setattr(sys, "platform", "win32")
         m.setattr(smoke, "_windows_is_elevated", lambda: True)
         m.setattr(smoke, "_windows_current_user_sid", lambda: "S-1-5-21-1000", raising=False)
