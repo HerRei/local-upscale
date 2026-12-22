@@ -1539,6 +1539,10 @@ mod tests {
                 } else if let Some(size) = result.smaller_size {
                     assert!(result.reason == "host_memory" || result.reason == "size_limit");
                     assert!(result.sizes.contains(&size));
+                } else {
+                    // A refusal with no plan and no smaller size still says why.
+                    assert!(!result.reason.is_empty(), "{}", case["name"]);
+                    assert!(!result.message.is_empty(), "{}", case["name"]);
                 }
             }
         }
