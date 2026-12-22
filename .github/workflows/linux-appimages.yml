@@ -605,8 +605,10 @@ jobs:
           set -o pipefail
           test -n "$(printf '%s' "$BASELINE_RUN" | tr -d '0-9')" && { echo "run id must be numeric"; exit 1; }
           sudo apt-get update -q
-          # Only the probe's own tools: the AppImage brings its WebKitGTK.
-          sudo apt-get install -y -q xvfb xdotool imagemagick python3-gi gir1.2-gtk-3.0
+          # The probe's own tools, and the graphics stack every desktop has and the AppImage
+          # leaves to the system (#203). The AppImage brings its WebKitGTK.
+          sudo apt-get install -y -q xvfb xdotool imagemagick python3-gi gir1.2-gtk-3.0 \
+            libegl1 libgl1 libgles2 libgbm1 libgl1-mesa-dri
           sudo mkdir -p /mnt/lsr && sudo chown "$(id -u):$(id -g)" /mnt/lsr
           gh run download "$BASELINE_RUN" -R "$GITHUB_REPOSITORY" -n linux-x86_64-cpu -D /mnt/lsr/baseline
           mapfile -t IMAGES < <(find /mnt/lsr/baseline -maxdepth 1 -name '*-CPU-x86_64.AppImage')
