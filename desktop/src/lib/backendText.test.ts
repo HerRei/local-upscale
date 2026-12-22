@@ -58,6 +58,10 @@ describe('backend text in German', () => {
       'Wird für diesen Mac vorbereitet (einmalig) · 65\u00a0%',
     ],
     [
+      'FBCNN runs on the CPU because NVIDIA GeForce GTX 850M (DirectML) gives different results.',
+      'FBCNN läuft auf der CPU, weil NVIDIA GeForce GTX 850M (DirectML) andere Ergebnisse liefert.',
+    ],
+    [
       'Unrecognized technical failure. details follow',
       'Unrecognized technical failure. details follow',
     ],
