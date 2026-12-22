@@ -21,11 +21,13 @@ The user accepts the applicable NVIDIA terms personally, including eligibility
 and authority to accept. LocalSR does not act as a sublicensee or distributor
 of these files.
 
-The GNU AGPL §2 permits privately making and running combinations. LocalSR's
-existing section 7 additional permission concerns the enumerated CUDA/cuDNN
-and other accelerator runtimes. A recipient who intends to convey a combination
-that includes TensorRT would need to satisfy both licences. The optional
-local installation requires no change to LocalSR's distribution licence.
+The GNU AGPL §2 permits privately making and running combinations. Since
+22 December 2026, LocalSR's section 7 additional permission (`LICENSE-EXCEPTIONS`)
+also names TensorRT (its runtime, plugin and ONNX parser libraries and Python
+bindings), next to CUDA and cuDNN. So TensorRT, like those runtimes, is not part
+of the Corresponding Source of a combination, and it stays under NVIDIA's own
+terms, which apply to anyone who conveys it. LocalSR itself still never conveys
+TensorRT: users install it from NVIDIA.
 
 The CUDA Toolkit EULA [Attachment A](https://docs.nvidia.com/cuda/eula/index.html)
 permits the enumerated NVRTC and nvJitLink libraries and their listed variants
