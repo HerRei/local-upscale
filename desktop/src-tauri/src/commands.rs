@@ -8368,8 +8368,14 @@ fn video_comparison_sources(
                 });
             }
             // An odd stream or a helper error falls back to the two files side by side, as
-            // before windowed playback; the dual path converts what this webview cannot play.
-            Err(error) if crate::video_preview::combined_preview_falls_back(&error) => {
+            // before windowed playback, when both play as they are (no whole-clip copy, #269).
+            Err(error)
+                if crate::video_preview::combined_preview_falls_back(
+                    &error,
+                    force_compatible,
+                    &[original.as_path(), enhanced_path.as_path()],
+                ) =>
+            {
                 eprintln!(
                     "LocalSR: combined preview conversion failed, falling back to dual video sources: {error}"
                 );

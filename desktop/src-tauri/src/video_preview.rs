@@ -712,10 +712,18 @@ pub fn finished_preview_needs_combined(has_result: bool, both_supported: bool) -
 }
 
 /// Whether a failed combined (frame-paired) conversion of a finished pair falls back to the two
-/// files played side by side, as before windowed playback. A stopped conversion does not.
-pub fn combined_preview_falls_back(error: &AppError) -> bool {
+/// files played side by side, as before windowed playback. A stopped conversion does not, and
+/// neither does a pair the webview cannot open as it is: the dual path would copy each such
+/// file whole (issue #269), which is what the 10 s window is there to avoid.
+pub fn combined_preview_falls_back(
+    error: &AppError,
+    force_compatible: bool,
+    paths: &[&Path],
+) -> bool {
     let text = error.to_string();
     !(text.contains("cancelled") || text == PLAYBACK_CANCELLED_MESSAGE)
+        && !force_compatible
+        && paths.iter().all(|path| !needs_conversion(path))
 }
 
 pub fn needs_conversion(path: &Path) -> bool {
@@ -1560,20 +1568,45 @@ EOF
 
     #[test]
     fn failed_combined_preview_falls_back_to_two_sources_unless_cancelled() {
+        let mp4 = [Path::new("original.mp4"), Path::new("result.mp4")];
         // An odd stream or a helper error still leaves the two real files to play side by side.
-        assert!(combined_preview_falls_back(&AppError::Worker(
-            "compare conversion failed: unsupported stream".into()
-        )));
-        assert!(combined_preview_falls_back(&AppError::Validation(
-            "The preview source has no frame rate.".into()
-        )));
+        assert!(combined_preview_falls_back(
+            &AppError::Worker("compare conversion failed: unsupported stream".into()),
+            false,
+            &mp4
+        ));
+        assert!(combined_preview_falls_back(
+            &AppError::Validation("The preview source has no frame rate.".into()),
+            false,
+            &mp4
+        ));
         // A stopped conversion stays stopped.
-        assert!(!combined_preview_falls_back(&AppError::Validation(
-            PLAYBACK_CANCELLED_MESSAGE.into()
-        )));
-        assert!(!combined_preview_falls_back(&AppError::Worker(
-            "video job cancelled".into()
-        )));
+        assert!(!combined_preview_falls_back(
+            &AppError::Validation(PLAYBACK_CANCELLED_MESSAGE.into()),
+            false,
+            &mp4
+        ));
+        assert!(!combined_preview_falls_back(
+            &AppError::Worker("video job cancelled".into()),
+            false,
+            &mp4
+        ));
+    }
+
+    #[test]
+    fn failed_preview_window_never_falls_back_to_a_whole_clip_copy() {
+        // Issue #269: the dual sources convert every file the webview cannot open as a whole
+        // clip (WebM on Windows and Linux, a 30-minute limit). After a failed 10 s window only
+        // files that play as they are may fall back; anything else reports the window's error.
+        let error = AppError::Worker("compare conversion failed: helper seek".into());
+        let mkv = [Path::new("original.mkv"), Path::new("result.mp4")];
+        assert!(!combined_preview_falls_back(&error, false, &mkv));
+        let webm = [Path::new("original.mp4"), Path::new("result.webm")];
+        assert!(!combined_preview_falls_back(&error, false, &webm));
+        // A compatible copy was asked for: the real files are what failed to play.
+        let mp4 = [Path::new("original.mp4"), Path::new("result.mp4")];
+        assert!(!combined_preview_falls_back(&error, true, &mp4));
+        assert!(combined_preview_falls_back(&error, false, &mp4));
     }
 
     #[test]
