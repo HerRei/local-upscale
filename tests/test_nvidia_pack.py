@@ -249,3 +249,58 @@ def test_cuda_eligibility_requires_installed_pack_and_supported_precision(
     assert not pulse_tensorrt.eligible("SPAN", device, "auto")
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _: (7, 0))
     assert not pulse_tensorrt.eligible("PULSE", device, "auto")
+
+
+def test_install_sweeps_stale_install_folders_from_killed_attempts(tmp_path, fake_index):
+    stale = tmp_path / "install-killed"
+    stale.mkdir(parents=True)
+    (stale / "tensorrt_cu13_libs.whl").write_bytes(b"partial download")
+    nvidia_pack.install(tmp_path, nvidia_pack.CONSENT)
+    assert nvidia_pack.installed(tmp_path)
+    assert not stale.exists()
+    assert not list(tmp_path.glob("install-*"))
+
+
+def test_fetch_stages_without_touching_the_active_runtime_then_activate_swaps(tmp_path, fake_index):
+    # The desktop downloads while the engine keeps running, then swaps with it stopped.
+    active = tmp_path / "runtime"
+    active.mkdir(parents=True)
+    (active / "old.dll").write_bytes(b"in use by the engine")
+    steps = []
+    nvidia_pack.fetch(tmp_path, nvidia_pack.CONSENT, lambda done, total: steps.append(done))
+    assert (active / "old.dll").read_bytes() == b"in use by the engine"
+    assert not nvidia_pack.installed(tmp_path)
+    total = nvidia_pack.platform_wheels()[0].size
+    assert steps[0] == 0 and steps[-1] == total
+    # A second fetch (Install clicked again after the swap was refused) reuses the download.
+    nvidia_pack.fetch(tmp_path, nvidia_pack.CONSENT)
+    assert len(fake_index) == 1
+    nvidia_pack.activate(tmp_path)
+    assert nvidia_pack.installed(tmp_path)
+    assert not (active / "old.dll").exists()
+    assert not (tmp_path / nvidia_pack.STAGED).exists()
+
+
+def test_activate_refuses_without_a_verified_download(tmp_path, fake_index):
+    with pytest.raises(ValueError, match="download"):
+        nvidia_pack.activate(tmp_path)
+    nvidia_pack.fetch(tmp_path, nvidia_pack.CONSENT)
+    (tmp_path / nvidia_pack.STAGED / "tensorrt_libs" / "libnvinfer.so.10").write_bytes(b"x")
+    with pytest.raises(ValueError, match="download"):
+        nvidia_pack.activate(tmp_path)
+    assert not (tmp_path / "runtime").exists()
+    nvidia_pack.remove(tmp_path)
+    assert not (tmp_path / nvidia_pack.STAGED).exists()
+
+
+def test_fetch_helper_prints_progress_lines(tmp_path, fake_index, monkeypatch, capsys):
+    import json
+
+    monkeypatch.setenv("LOCALSR_NVIDIA_PACK_DIR", str(tmp_path))
+    assert nvidia_pack.main(["fetch", nvidia_pack.CONSENT]) == 0
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    total = nvidia_pack.platform_wheels()[0].size
+    assert lines[0] == {"downloaded": 0, "total": total}
+    assert lines[-1] == {"downloaded": total, "total": total}
+    assert nvidia_pack.main(["activate"]) == 0
+    assert nvidia_pack.installed(tmp_path)

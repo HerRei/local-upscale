@@ -220,6 +220,19 @@ export interface NvidiaPackStatus {
 export const nvidiaPackStatus = (): Promise<NvidiaPackStatus> => invoke('nvidia_pack_status');
 export const changeNvidiaPack = (action: 'install' | 'remove', consent?: string): Promise<void> =>
   invoke('change_nvidia_pack', { action, consent: consent ?? null });
+export const cancelNvidiaPackInstall = (): Promise<void> => invoke('cancel_nvidia_pack_install');
+
+export interface NvidiaPackProgress {
+  downloaded: number;
+  total: number;
+}
+
+export async function listenForNvidiaPackProgress(
+  handler: (progress: NvidiaPackProgress) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<NvidiaPackProgress>('nvidia-pack-progress', (event) => handler(event.payload));
+}
 export const openNvidiaLicence = (wheel: boolean): Promise<void> =>
   invoke('open_nvidia_licence', { wheel });
 
