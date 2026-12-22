@@ -9,6 +9,7 @@ import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -17,6 +18,18 @@ LICENCE_URL = "https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/reference/sl
 WHEEL_LICENCE_URL = (
     "https://github.com/NVIDIA/TensorRT/blob/d0faf303ba766f20cd9fd8c413a112fc2e5a397b/"
     "python/packaging/libs_wheel/LICENSE.txt"
+)
+AGREEMENTS = (
+    {
+        "name": "NVIDIA TensorRT SDK License Agreement",
+        "version": "base agreement dated 24 May 2021; TensorRT supplement dated 25 Feb 2021",
+        "url": LICENCE_URL,
+    },
+    {
+        "name": "NVIDIA Software License Agreement for TensorRT wheels",
+        "version": "NVIDIA/TensorRT LICENSE.txt at commit d0faf303ba766f20cd9fd8c413a112fc2e5a397b",
+        "url": WHEEL_LICENCE_URL,
+    },
 )
 CONSENT = f"TensorRT-SLA-{VERSION}"
 ROOT_ENV = "LOCALSR_NVIDIA_PACK_DIR"
@@ -100,6 +113,15 @@ def installed(root: Path) -> bool:
             or marker["wheels"] != [w.sha256 for w in wheels]
         ):
             return False
+        if "accepted_at" in marker:
+            accepted_at = marker["accepted_at"]
+            if (
+                not isinstance(accepted_at, str)
+                or datetime.fromisoformat(accepted_at).tzinfo is None
+            ):
+                return False
+        if "agreements" in marker and marker["agreements"] != list(AGREEMENTS):
+            return False
         files = marker["files"]
         for name, expected in files.items():
             path = root / "runtime" / name
@@ -158,7 +180,9 @@ def install(root: Path, consent: str) -> None:
             json.dumps(
                 {
                     "consent": consent,
+                    "accepted_at": datetime.now(UTC).isoformat(timespec="seconds"),
                     "licences": [LICENCE_URL, WHEEL_LICENCE_URL],
+                    "agreements": [dict(entry) for entry in AGREEMENTS],
                     "wheels": [w.sha256 for w in wheels],
                     "files": files,
                 }
