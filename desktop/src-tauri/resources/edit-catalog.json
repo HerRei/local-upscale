@@ -741,6 +741,34 @@
       "max_references": 2
     },
     {
+      "model_id": "flux2_klein_4b_expand",
+      "kind": "task_addon",
+      "task": "expand",
+      "name": "FLUX.2 klein 4B \u00b7 Expand",
+      "family": "flux2-klein-4b",
+      "quantization": "BF16",
+      "files": [
+        {
+          "role": "lora",
+          "filename": "LyNiaZ53Tudg0J6sT8Xbx_pytorch_lora_weights_comfy_converted.safetensors",
+          "size_bytes": 76038936,
+          "sha256": "b8a5142b40f2e24aa1f5cfd0710323188836f49ea70b15b5f85b1e364316bc5b",
+          "download_url": "https://huggingface.co/fal/flux-2-klein-4B-outpaint-lora/resolve/b11770ac6a3cf9325dcf81742c12b1c4e257880f/LyNiaZ53Tudg0J6sT8Xbx_pytorch_lora_weights_comfy_converted.safetensors"
+        }
+      ],
+      "default_steps": 4,
+      "cfg_scale": 1.0,
+      "author": "fal",
+      "license_name": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "source_url": "https://huggingface.co/fal/flux-2-klein-4B-outpaint-lora",
+      "commercial_use_allowed": true,
+      "attribution_required": true,
+      "terms_acceptance_required": false,
+      "automated_download_allowed": true,
+      "max_references": 3
+    },
+    {
       "model_id": "windowseat_q4",
       "kind": "step_model",
       "task": "dereflect",
