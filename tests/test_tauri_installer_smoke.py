@@ -89,6 +89,9 @@ def test_windows_temp_directories_ignore_post_uninstall_cleanup_errors(monkeypat
     removed: dict[str, object] = {}
 
     monkeypatch.setattr(smoke.os, "name", "nt")
+    # This test is about the cleanup; the DACL grant for elevated runs has its own test, and
+    # on an elevated Windows runner it would call the real icacls on the fake folder.
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
     monkeypatch.setattr(smoke.tempfile, "mkdtemp", lambda **_kwargs: r"C:\localsr-temp")
     monkeypatch.setattr(
         smoke.shutil,
