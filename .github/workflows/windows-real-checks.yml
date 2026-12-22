@@ -9,7 +9,8 @@ name: Windows real checks
 #                   Hosted runners have no GPU: only Media Foundation's software transforms
 #                   can run, hardware encoders and decoders are not tested here.
 #   installer       downloads the CPU installer of an earlier "Windows installers" run, installs
-#                   it silently, starts the engine self-check and reads the shipped dbghelp.dll.
+#                   it silently, starts the engine self-check, runs one real 2x job and a dbghelp.dll import check
+#                   (lane 434: the engine must work without a bundled dbghelp.dll).
 # No secrets, no deployment; the token can only read the repository and its run artifacts.
 
 on:
@@ -240,10 +241,18 @@ jobs:
           $dbghelp = @(Get-ChildItem $dir -Recurse -Filter dbghelp.dll | ForEach-Object FullName)
           if ($dbghelp) { python scripts/windows_real_checks.py dll-info @dbghelp 2>&1 | Tee-Object "$env:OUT\shipped-dbghelp.txt" }
           else { "no dbghelp.dll in the installed app" | Tee-Object "$env:OUT\shipped-dbghelp.txt" }
+          python -m pip install --quiet numpy pillow safetensors pefile 2>&1 | Tee-Object -Append "$env:OUT\install.txt"
+          python scripts/windows_real_checks.py dbghelp-imports --root $dir --out "$env:OUT\dbghelp" 2>&1 | Tee-Object "$env:OUT\dbghelp-imports.txt"
+          $imports = $LASTEXITCODE
+          "dbghelp import check exit=$imports" | Tee-Object -Append "$env:OUT\install.txt"
+          $worker = Join-Path $dir 'engine\localsr-worker.exe'
+          python scripts/windows_real_checks.py upscale --worker $worker --out "$env:OUT\upscale" 2>&1 | Tee-Object "$env:OUT\upscale.txt"
+          $up = $LASTEXITCODE
+          "installed engine upscale exit=$up" | Tee-Object -Append "$env:OUT\install.txt"
           $u = @(Get-ChildItem $dir -Filter 'uninstall*.exe' -File)[0].FullName
           $r = Start-Process -FilePath $u -ArgumentList '/S', '/AllUsers', "_?=$dir" -Wait -PassThru
           "uninstall exit=$($r.ExitCode)" | Tee-Object -Append "$env:OUT\install.txt"
-          if ($p.ExitCode -ne 0 -or $s.ExitCode -ne 0) { exit 1 }
+          if ($p.ExitCode -ne 0 -or $s.ExitCode -ne 0 -or $imports -ne 0 -or $up -ne 0) { exit 1 }
 
       - name: Installer smoke test as the installer workflow runs it
         id: smoke

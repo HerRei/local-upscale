@@ -509,7 +509,8 @@ def _is_unused_bundle_entry(dest_name: str) -> bool:
 # PATH (notably WINTRUST.dll and api-ms-win-eventing-provider-l1-1-0.dll) also
 # enter analysis.binaries. Every supported Windows (10/11) ships these OS DLLs and
 # UCRT in System32. Redistributable VC++ runtime DLLs (vcruntime140*, msvcp140*,
-# vcomp140.dll, concrt140.dll), dbghelp.dll, and DirectML.dll are NOT excluded.
+# vcomp140.dll, concrt140.dll) and DirectML.dll are NOT excluded. dbghelp.dll is excluded (lane
+# 434): the SDK copy's licence 2.a.ii asks for end-user terms and indemnity, and System32 has it.
 _WINDOWS_SYSTEM_DLL_PREFIXES = (
     "api-ms-win-",
     "ext-ms-win-",
@@ -537,6 +538,7 @@ _WINDOWS_SYSTEM_DLLS = frozenset(
         "d3d11.dll",
         "d3d12.dll",
         "d3d12core.dll",
+        "dbghelp.dll",
         "dnsapi.dll",
         "dwmapi.dll",
         "dxgi.dll",

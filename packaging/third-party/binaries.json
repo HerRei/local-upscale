@@ -324,19 +324,6 @@
       "reviewed_new_files": ["engine/_internal/VCRUNTIME140_THREADS.dll"]
     },
     {
-      "id": "microsoft-dbghelp",
-      "glob": "engine/_internal/dbghelp.dll",
-      "platforms": ["windows"],
-      "component": "Microsoft Debugging Tools Redistributable (dbghelp.dll)",
-      "licence": "LicenseRef-Microsoft-Windows-SDK-Redistributable",
-      "vendor": "Microsoft",
-      "basis": "Windows SDK 10.0.26100 bin\\x64 copy (file version 10.0.26100.4202, read from the 0.8.0 RC2 CPU installer on a hosted runner); Dbghelp.dll is in the 'Debugging Tools for Windows' part of the SDK REDIST.TXT list (https://learn.microsoft.com/en-us/legal/windows-sdk/redist), Distributable Code under section 2.a of the SDK licence terms.",
-      "notice": "THIRD_PARTY_NOTICES.md#Microsoft Debugging Tools for Windows (dbghelp.dll) redistribution notice",
-      "source": "none",
-      "reviewed": "2026-12-22",
-      "review_on_new": true
-    },
-    {
       "id": "microsoft-directml",
       "glob": "engine/_internal/onnxruntime/capi/DirectML.dll",
       "platforms": ["windows"],

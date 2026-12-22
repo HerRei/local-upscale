@@ -9,6 +9,11 @@ on:
         type: boolean
         required: false
         default: false
+      installer_run:
+        description: With windows_real_checks, the Windows installers run whose CPU installer the real checks install (empty keeps the workflow's default)
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -26,6 +31,8 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/windows-real-checks.yml
+    with:
+      installer_run: ${{ inputs.installer_run != '' && inputs.installer_run || '50975842872' }}
 
   windows:
     if: ${{ !inputs.windows_real_checks }}
