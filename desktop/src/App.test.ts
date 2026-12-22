@@ -326,6 +326,16 @@ const api = vi.hoisted(() => ({
   probePath: vi.fn(async (_path: string): Promise<void> => undefined),
   detectExternalFFmpeg: vi.fn(async (): Promise<string[]> => []),
   chooseExternalFFmpeg: vi.fn(async (): Promise<string | null> => null),
+  // On Linux the notice runs the found FFmpeg once to check it before using it.
+  checkExternalFFmpeg: vi.fn(async (path: string) => ({
+    ok: true,
+    path,
+    version: '7.1',
+    h264: true,
+    hevc: true,
+    prores: false,
+    error: '',
+  })),
   openFfmpegDownloadPage: vi.fn(async () => undefined),
   openDownloadPage: vi.fn(async () => undefined),
   openIntelMacHelp: vi.fn(async () => undefined),

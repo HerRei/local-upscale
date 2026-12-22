@@ -12199,6 +12199,7 @@
     context={ffmpegNotice.context}
     mediaNames={mediaNamesFor(ffmpegNotice.paths)}
     systemCodecs={systemCodecs(snapshot.capabilities)?.label ?? ''}
+    installed={snapshot.capabilities?.media?.external_ffmpeg?.candidates ?? []}
     container={settings.video_container ?? 'mp4'}
     onSelected={useExternalFFmpeg}
     onClose={() => (ffmpegNotice = null)}

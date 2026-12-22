@@ -9406,6 +9406,42 @@ pub fn detect_external_ffmpeg(state: State<'_, Arc<AppState>>) -> Vec<String> {
     found
 }
 
+/// Run the FFmpeg the host found or the user picked, on the user's click ("Use system
+/// FFmpeg"), and say what it can do: version, and whether it writes H.264, HEVC and ProRes.
+/// Only a granted program is run, and only through the engine's codec helper.
+#[tauri::command]
+pub async fn check_external_ffmpeg(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> AppResult<Value> {
+    if path.trim().is_empty() || path.len() > 4096 || path.contains('\0') {
+        return Err(AppError::Validation("No FFmpeg program was given.".into()));
+    }
+    state.programs.check(&path)?;
+    let mut command = worker::codec_helper_command(&state, &app)?;
+    command
+        .arg("--check-ffmpeg")
+        .arg(&path)
+        .stdin(std::process::Stdio::null());
+    let output = tauri::async_runtime::spawn_blocking(move || command.output())
+        .await
+        .map_err(|error| AppError::Worker(error.to_string()))??;
+    parse_ffmpeg_check(&output.stdout)
+}
+
+/// The codec helper's one-line JSON answer to `--check-ffmpeg`.
+fn parse_ffmpeg_check(stdout: &[u8]) -> AppResult<Value> {
+    let text = String::from_utf8_lossy(stdout);
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.starts_with('{'))
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|answer| answer.get("ok").is_some_and(Value::is_boolean))
+        .ok_or_else(|| AppError::Worker("The FFmpeg check gave no answer.".into()))
+}
+
 /// Let the user pick the FFmpeg program in the host's own file dialog. The host
 /// remembers the choice: only programs it found or was shown this way are run.
 #[tauri::command]

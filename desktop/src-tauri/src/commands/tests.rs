@@ -19669,3 +19669,26 @@ fn bench_v4_start_request_and_no_installed_model_required() {
     );
     assert!(start_benchmark_checked(&state, StartBenchmarkInput::default()).is_err());
 }
+
+#[test]
+fn ffmpeg_check_reads_the_helpers_last_json_line_and_refuses_anything_else() {
+    let answer = parse_ffmpeg_check(
+        b"a warning first\n{\"ok\": true, \"path\": \"/usr/bin/ffmpeg\", \"version\": \"7.1\", \"h264\": true, \"hevc\": true, \"prores\": false, \"error\": \"\"}\n",
+    )
+    .unwrap();
+    assert_eq!(answer["version"], "7.1");
+    assert_eq!(answer["ok"], true);
+    let refused =
+        parse_ffmpeg_check(b"{\"ok\": false, \"error\": \"no H.264 or HEVC encoder\"}").unwrap();
+    assert_eq!(refused["ok"], false);
+    assert!(parse_ffmpeg_check(b"").is_err());
+    assert!(parse_ffmpeg_check(b"Traceback (most recent call last):\n").is_err());
+    assert!(parse_ffmpeg_check(b"{\"path\": \"/usr/bin/ffmpeg\"}").is_err());
+}
+
+#[test]
+fn ffmpeg_check_runs_only_a_program_the_host_found_or_was_shown() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    assert!(state.programs.check("/tmp/not-granted/ffmpeg").is_err());
+}
