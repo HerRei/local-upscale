@@ -42,7 +42,7 @@ type PhotoBundle = Pick<
   | 'gpu_only'
   | 'engine_kind'
 > &
-  Partial<Pick<CatalogVideoModel, 'model_id' | 'unsupported_backends'>>;
+  Partial<Pick<CatalogVideoModel, 'model_id' | 'unsupported_backends' | 'installed'>>;
 type Engine = Pick<EngineInfo, 'features'> | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
   Partial<Pick<CapabilityInfo, 'system_ram_available'>>;

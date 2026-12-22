@@ -21674,17 +21674,15 @@ describe('Kandinsky ImageSR', () => {
     const familyRow = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     expect(familyRow.textContent).toContain('MIT · Apache-2.0');
     // One row with its size count; the sizes are in the details (GUI check 18 Dec, item 7).
-    // Lane 400 added the AMD-only INT8 variant (4.2 GB), so it lists first by download; on
-    // this device it is marked as not running here.
-    expect(familyRow.querySelector('.name small')?.textContent?.trim()).toBe('3 sizes');
+    // The AMD-only INT8 variant is left out on this device: two sizes, Q8 first.
+    expect(familyRow.querySelector('.name small')?.textContent?.trim()).toBe('2 sizes');
     expect(familyRow.querySelector('.quant-chip')).toBeNull();
     await user.click(familyRow);
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
     const buttons = within(quants).getAllByRole('button');
-    expect(buttons).toHaveLength(3);
-    expect(buttons[0].getAttribute('aria-label')).toMatch(/^Compact, INT8, Not on this device/);
-    expect(buttons[1].getAttribute('aria-label')).toMatch(/^Compact, Q8, (?:Download )?4\.4 GB/);
-    expect(buttons[2].getAttribute('aria-label')).toMatch(/^Full detail, BF16/);
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].getAttribute('aria-label')).toMatch(/^Compact, Q8, (?:Download )?4\.4 GB/);
+    expect(buttons[1].getAttribute('aria-label')).toMatch(/^Full detail, BF16/);
   });
 
   it('lists no such rows without the engine feature, for a video or for a fix', async () => {
