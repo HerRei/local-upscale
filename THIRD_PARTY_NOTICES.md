@@ -330,6 +330,8 @@ notice, not a replacement for their license texts.
   AppImage corresponding-source bundle under `extra-sources/appimage-runtime/`,
   `extra-sources/libfuse/` and `extra-sources/squashfuse/`. The `type2-runtime` MIT notice is
   reproduced below.
+- **TIFF compression** — the `deflate` wheel (MIT) with libdeflate (MIT, reproduced below) is bundled on
+  every desktop platform.
 - **RAW images** — rawpy is MIT; the bundled LibRaw (0.22.2 via rawpy 0.28.0 on macOS arm64,
   and in the withheld Windows ARM64 lock; 0.22.1 via rawpy 0.27.1 on Linux x86_64 and Windows
   x86_64; 0.21.4 via rawpy 0.25.1 on macOS x86_64 Labs) is provided under LGPL-2.1 or CDDL-1.0
@@ -1730,6 +1732,40 @@ has no licence file for it; the two licences, verbatim from
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
     THE SOFTWARE.
+
+## libdeflate MIT notice
+
+The `deflate` Python wheel (python-deflate 0.9.0, MIT, Copyright (c) 2020 Dan Watson) links
+libdeflate statically. It compresses the strips of TIFF exports on macOS (Apple silicon and
+Intel), Windows x64 and Linux x64. Without it the same strips are compressed by zlib.
+libdeflate is MIT; the licence text below is copied verbatim from
+https://github.com/ebiggers/libdeflate/blob/master/COPYING.
+
+```
+Copyright 2016 Eric Biggers
+Copyright 2024 Google LLC
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 
 ## AppImageKit AppRun MIT notice
 

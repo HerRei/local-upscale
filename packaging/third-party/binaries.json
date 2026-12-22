@@ -1182,6 +1182,18 @@
       "reviewed": "2026-12-20"
     },
     {
+      "id": "deflate-extension",
+      "glob": "engine/_internal/deflate/{_deflate.abi3.so,_deflate.pyd}",
+      "platforms": ["windows", "linux", "macos"],
+      "component": "libdeflate (statically linked into the python-deflate wheel)",
+      "licence": "MIT",
+      "vendor": "Eric Biggers / libdeflate; python-deflate (Dan Watson)",
+      "basis": "python-deflate 0.9.0 is MIT and statically links libdeflate (MIT, Copyright 2016 Eric Biggers, Copyright 2024 Google LLC; https://github.com/ebiggers/libdeflate/blob/master/COPYING); MIT needs no corresponding source.",
+      "notice": "THIRD_PARTY_NOTICES.md#libdeflate MIT notice",
+      "source": "none",
+      "reviewed": "2026-12-22"
+    },
+    {
       "id": "regex-extension",
       "glob": "engine/_internal/regex/_regex.{cpython-*.so,cp*-*.pyd}",
       "platforms": ["windows", "linux", "macos"],

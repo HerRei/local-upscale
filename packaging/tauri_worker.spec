@@ -133,7 +133,7 @@ datas += copy_metadata("torch", recursive=True) + copy_metadata("torchvision", r
 # These native media modules are explicit imports below, but not dependencies
 # of Diffusers. Keep their wheel licenses and version metadata in the bundle.
 for distribution in (
-    "av", "opencv-python-headless", "rawpy", "psutil", "tifffile",
+    "av", "opencv-python-headless", "rawpy", "psutil", "tifffile", "deflate",
     "spandrel", "einops", "rotary-embedding-torch", "omegaconf", "gguf",
     "pillow",
     "numpy",
@@ -373,6 +373,7 @@ hiddenimports = sorted(
             "av",
             "cv2",
             "rawpy",
+            "deflate",
             "tifffile",
             "torchvision",
         ]
