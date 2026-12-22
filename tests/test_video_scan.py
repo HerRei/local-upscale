@@ -2,6 +2,9 @@
 with a known 3:2 pulldown, known interlacing or none, and no flags saying so."""
 
 import json
+import os
+import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -699,3 +702,37 @@ def test_detect_keeps_progressive_60fps_scrolling_screen_recording(tmp_path):
     in_frames = [f.rgb for f in decode_timed_frames(str(source))]
     out_frames = [f.rgb for f in decode_timed_frames(str(output))]
     assert _psnr_y(in_frames, out_frames) > 45.0
+
+
+def test_the_scan_check_of_a_small_vp9_video_keeps_the_process_alive(tmp_path):
+    """G9: on Windows (PyAV 18.1.1) the scan check of a 64x64 VP9 file, its frames pushed into
+    fieldmatch straight from the decoder, ended the process with an access violation. Run it
+    in a child process so a crash fails this test instead of the test run."""
+    clip = tmp_path / "small-vp9.mp4"
+    with av.open(str(clip), mode="w", format="mp4") as container:
+        stream = container.add_stream("libvpx-vp9", rate=25)
+        stream.width, stream.height, stream.pix_fmt = 64, 64, "yuv420p"
+        rng = np.random.default_rng(42)
+        for index in range(50):
+            rgb = rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    code = (
+        "import sys\n"
+        "from localsr.core.video_io import check_video_scan\n"
+        "print(check_video_scan(sys.argv[1]).frames)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", code, str(clip)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert int(result.stdout.split()[-1]) > 0
