@@ -3889,6 +3889,116 @@ fn validate_nvidia_pack_action(action: &str, consent: Option<&str>) -> AppResult
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct NvidiaPackProgress {
+    pub downloaded: u64,
+    pub total: u64,
+}
+
+/// Run the helper's `fetch` step: download, verify and extract into a staging folder
+/// while the engine keeps running. Progress lines go to `on_progress`; `cancel` stops it.
+fn run_nvidia_pack_fetch(
+    mut command: std::process::Command,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(NvidiaPackProgress),
+) -> AppResult<()> {
+    use std::io::BufRead;
+    use std::sync::mpsc::RecvTimeoutError;
+
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    let reader = std::thread::spawn(move || {
+        if let Some(stdout) = stdout {
+            for line in io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_end(&mut text);
+        }
+        text
+    });
+    let mut report = |line: &str| {
+        if let Ok(progress) = serde_json::from_str::<NvidiaPackProgress>(line) {
+            on_progress(progress);
+        }
+    };
+    let status = loop {
+        if cancel.load(Ordering::SeqCst) {
+            // The helper's temporary folder is swept by the next install or by Remove. The
+            // reader threads end on their own once the pipes close.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(invalid("NVIDIA acceleration pack download cancelled"));
+        }
+        match receiver.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => {
+                report(&line);
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(50)),
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+    };
+    let _ = reader.join();
+    for line in receiver.try_iter() {
+        report(&line);
+    }
+    let stderr = errors.join().unwrap_or_default();
+    check_nvidia_pack_output(std::process::Output {
+        status,
+        stdout: Vec::new(),
+        stderr,
+    })
+    .map(|_| ())
+}
+
+/// Install the pack. The multi-GB download runs without the scheduler lock and with the
+/// engine running, so quick commands (select_media, save_settings, quit) stay responsive;
+/// the scheduler is taken and the engine stopped only for the folder swap.
+fn install_nvidia_pack_with(
+    state: &AppState,
+    command_for: &dyn Fn(&str) -> AppResult<std::process::Command>,
+    on_progress: &mut dyn FnMut(NvidiaPackProgress),
+    stop: &dyn Fn() -> AppResult<()>,
+    restart: &dyn Fn() -> AppResult<()>,
+) -> AppResult<()> {
+    run_nvidia_pack_fetch(command_for("fetch")?, &state.engines.cancel, on_progress)?;
+    let _scheduler = lock(&state.scheduler)?;
+    ensure_not_managed_or_busy(state)?;
+    // A job started during the download keeps the engine; the verified download stays
+    // staged, so the next Install only swaps it in.
+    ensure_no_running_jobs(state)?;
+    if state.engines.cancel.load(Ordering::SeqCst) {
+        return Err(invalid("NVIDIA acceleration pack download cancelled"));
+    }
+    let mut command = command_for("activate")?;
+    // Windows keeps imported DLLs open. Stop the inference process before replacing the
+    // pack, and restore it even if the swap fails.
+    stop()?;
+    let result = command
+        .output()
+        .map_err(AppError::from)
+        .and_then(check_nvidia_pack_output);
+    let restarted = restart();
+    result?;
+    restarted
+}
+
 #[tauri::command]
 pub async fn change_nvidia_pack(
     state: State<'_, Arc<AppState>>,
@@ -3901,19 +4011,43 @@ pub async fn change_nvidia_pack(
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_managed_or_busy(&state)?;
         let _busy = acquire(&state.engines.busy)?;
-        let _scheduler = lock(&state.scheduler)?;
-        ensure_no_running_jobs(&state)?;
-        if action == "install"
-            && !lock(&state.capabilities)?
+        state.engines.cancel.store(false, Ordering::SeqCst);
+        if action == "install" {
+            ensure_no_running_jobs(&state)?;
+            if !lock(&state.capabilities)?
                 .devices
                 .iter()
                 .any(|device| device.device_type == "cuda" && device.supports_fp16)
-        {
-            return Err(invalid("NVIDIA CUDA hardware is required"));
+            {
+                return Err(invalid("NVIDIA CUDA hardware is required"));
+            }
+            let mut last_emit: Option<std::time::Instant> = None;
+            let mut on_progress = |progress: NvidiaPackProgress| {
+                if progress.downloaded >= progress.total
+                    || last_emit.is_none_or(|at| at.elapsed() >= Duration::from_millis(100))
+                {
+                    let _ = app.emit("nvidia-pack-progress", progress);
+                    last_emit = Some(std::time::Instant::now());
+                }
+            };
+            let result = install_nvidia_pack_with(
+                &state,
+                &|step| {
+                    let consent = (step == "fetch").then_some(consent.as_deref()).flatten();
+                    nvidia_pack_command(&state, &app, step, consent)
+                },
+                &mut on_progress,
+                &|| worker::stop_for_engine_switch(&state),
+                &|| worker::restart_for_engine_switch(&state, &app),
+            );
+            emit_state_changed(&app);
+            return result;
         }
+        let _scheduler = lock(&state.scheduler)?;
+        ensure_no_running_jobs(&state)?;
         let mut command = nvidia_pack_command(&state, &app, &action, consent.as_deref())?;
         // Windows keeps imported DLLs open. Stop the inference process before
-        // replacing or removing a pack, and restore it even if the helper fails.
+        // removing a pack, and restore it even if the helper fails.
         worker::stop_for_engine_switch(&state)?;
         let result = command
             .output()
@@ -3926,6 +4060,11 @@ pub async fn change_nvidia_pack(
     })
     .await
     .map_err(|e| invalid(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn cancel_nvidia_pack_install(state: State<'_, Arc<AppState>>) {
+    state.engines.cancel.store(true, Ordering::SeqCst);
 }
 
 #[cfg(test)]

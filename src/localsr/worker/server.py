@@ -660,14 +660,46 @@ def _release_adapter(adapter, *, clear_metadata: bool = False) -> None:
         release()
 
 
+# CUDA and HIP errors that poison the process's GPU context: every later GPU call in the
+# same engine fails too, so the engine must restart like after a lost device.
+_STICKY_GPU_ERROR_FRAGMENTS = (
+    "illegal memory access",
+    "illegal address",
+    "unspecified launch failure",
+    "device-side assert",
+    "misaligned address",
+    "an illegal instruction was encountered",
+    "launch timed out and was terminated",
+    "hardware stack error",
+    "uncorrectable ecc error",
+    "cudaerrorillegaladdress",
+    "cudaerrorlaunchfailure",
+    "cudaerrorassert",
+    "cudaerrorlaunchtimeout",
+    "cuda_error_illegal_address",
+    "cuda_error_launch_failed",
+    "hiperrorillegaladdress",
+    "hiperrorlaunchfailure",
+)
+
+
+def _sticky_gpu_error(error: BaseException) -> bool:
+    message = str(error).lower()
+    return any(fragment in message for fragment in _STICKY_GPU_ERROR_FRAGMENTS)
+
+
 def _device_lost(error: BaseException) -> bool:
-    """Whether a job failed because the graphics driver removed or reset the GPU."""
+    """Whether a job failed because the GPU was lost or its context is now unusable."""
     from localsr.core.onnx_runtime import GpuDeviceLost, _is_device_lost
 
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
-        if isinstance(current, GpuDeviceLost) or _is_device_lost(current):
+        if (
+            isinstance(current, GpuDeviceLost)
+            or _is_device_lost(current)
+            or _sticky_gpu_error(current)
+        ):
             return True
         seen.add(id(current))
         current = current.__cause__ or current.__context__

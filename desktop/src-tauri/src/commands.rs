@@ -3649,7 +3649,8 @@ fn edit_recipe_checked(recipe: Recipe) -> AppResult<Recipe> {
             "unsupported edit size, step count, seed or model".into(),
         ));
     };
-    if !steps.param_has_int_choice("edit", "max_dimension", size)
+    // Zero is Automatic, as in `validate_settings`; it is the window's default.
+    if (size != 0 && !steps.param_has_int_choice("edit", "max_dimension", size))
         || !steps.param_ui_int_in_range("edit", "steps", step_count)
         || !steps.param_int_in_range("edit", "seed", seed)
     {

@@ -13,7 +13,13 @@ const api = vi.hoisted(() => ({
     size: 1912137577,
     consent: 'TensorRT-SLA-10.16.1.11',
   })),
-  changeNvidiaPack: vi.fn(async () => undefined),
+  changeNvidiaPack: vi.fn<(action: string, consent?: string) => Promise<void>>(
+    async () => undefined,
+  ),
+  cancelNvidiaPackInstall: vi.fn(async () => undefined),
+  listenForNvidiaPackProgress: vi.fn(
+    async (_handler: (progress: { downloaded: number; total: number }) => void) => () => {},
+  ),
   openNvidiaLicence: vi.fn(async () => undefined),
   detectExternalFFmpeg: vi.fn<() => Promise<string[]>>(async () => []),
   updateStatus: vi.fn(async () => ({
@@ -199,6 +205,56 @@ describe('SettingsSheet', () => {
     const remove = await screen.findByRole('button', { name: 'Remove' });
     await user.click(remove);
     expect(api.changeNvidiaPack).toHaveBeenCalledWith('remove', undefined);
+  });
+
+  it('shows NVIDIA pack download progress and cancels it without an error', async () => {
+    const user = userEvent.setup();
+    let report: ((progress: { downloaded: number; total: number }) => void) | null = null;
+    api.listenForNvidiaPackProgress.mockImplementationOnce(async (handler) => {
+      report = handler;
+      return () => {};
+    });
+    let fail: ((error: Error) => void) | null = null;
+    api.changeNvidiaPack.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    api.cancelNvidiaPackInstall.mockImplementationOnce(async () => {
+      fail?.(new Error('NVIDIA acceleration pack download cancelled'));
+    });
+    renderSheet({
+      section: 'performance',
+      capabilities: {
+        ...macCapabilities,
+        devices: [
+          ...macCapabilities.devices,
+          {
+            id: 'cuda:0',
+            type: 'cuda',
+            name: 'NVIDIA RTX',
+            supports_fp16: true,
+            total_memory: 16 * 1024 ** 3,
+            free_memory: 12 * 1024 ** 3,
+            is_integrated: false,
+            recommended_tile_sizes: [128, 256],
+          },
+        ],
+      },
+    });
+    const install = await screen.findByRole('button', { name: 'Agree and install' });
+    await user.click(screen.getByRole('checkbox', { name: /I have read and accept/ }));
+    await user.click(install);
+    await waitFor(() => expect(report).not.toBeNull());
+    report!({ downloaded: 512 * 1024 ** 2, total: 1912137577 });
+    expect(
+      await screen.findByText(/Downloading TensorRT from NVIDIA: .+ of .+\. LocalSR keeps working/),
+    ).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Cancel download' }));
+    expect(api.cancelNvidiaPackInstall).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByText(/Downloading TensorRT/)).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('shows a portable copy its data folder first in Storage, with Reveal also while locked', async () => {

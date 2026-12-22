@@ -56,7 +56,17 @@ def test_exceptions_state_the_section_7_terms() -> None:
     permission = text.split("Additional permission under section 7", 1)[1].split("No other")[0]
     vendors = set(re.findall(r"\b(NVIDIA|Intel|Microsoft|AMD|Apple|Qualcomm|Google)\b", permission))
     assert vendors == {"NVIDIA", "Intel", "Microsoft", "AMD"}
-    for runtime in ("CUDA", "cuDNN", "MKL", "oneAPI", "DirectML", "ROCm", "HIP", "OpenVINO"):
+    for runtime in (
+        "CUDA",
+        "cuDNN",
+        "TensorRT",
+        "MKL",
+        "oneAPI",
+        "DirectML",
+        "ROCm",
+        "HIP",
+        "OpenVINO",
+    ):
         assert runtime in permission
     assert "not part of the Corresponding Source" in permission
     # No permission for third-party store copies.

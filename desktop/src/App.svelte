@@ -7348,7 +7348,8 @@
   }
 
   async function chooseModelFolder(): Promise<void> {
-    if (movingModels || workLocked || Boolean(runningDownload)) return;
+    // Preparing rows count too: the host refuses a move while a model is converted into it.
+    if (movingModels || workLocked || activeDownloads.length > 0) return;
     clearActionError();
     try {
       const path = await api.chooseModelDirectory(settings.model_directory ?? '');
@@ -7367,7 +7368,7 @@
   }
 
   async function resetModelFolder(): Promise<void> {
-    if (movingModels || workLocked || Boolean(runningDownload)) return;
+    if (movingModels || workLocked || activeDownloads.length > 0) return;
     clearActionError();
     try {
       movingModels = true;

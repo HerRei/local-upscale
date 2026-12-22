@@ -12394,7 +12394,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     ).toBeTruthy();
   });
 
-  it('does not treat a preparing-for-Mac row as a running download for status Cancel, Start of another model, or Choose folder', async () => {
+  it('does not treat a preparing-for-Mac row as a running download for status Cancel or Start of another model, but keeps the model folder in place', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.task = 'upscale';
     snapshot.settings.quality = 'quick';
@@ -12431,15 +12431,14 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     }) as HTMLButtonElement;
     expect(startBtn.disabled).toBe(false);
 
-    // Choose model folder still works while a model is preparing.
-    api.chooseModelDirectory.mockResolvedValueOnce('/Volumes/SSD/models');
-    api.refreshSnapshot.mockResolvedValueOnce(snapshot);
+    // The model folder cannot move while a model is preparing: the conversion writes its
+    // cache into that folder (the host refuses the move as well).
     await chooseMenuItem('app.settings');
     const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
     await user.click(within(settingsDialog).getByRole('tab', { name: 'Storage' }));
     await user.click(within(settingsDialog).getByRole('button', { name: /^Model folder / }));
-    await waitFor(() => expect(api.chooseModelDirectory).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(api.setModelDirectory).toHaveBeenCalledWith('/Volumes/SSD/models'));
+    expect(api.chooseModelDirectory).not.toHaveBeenCalled();
+    expect(api.setModelDirectory).not.toHaveBeenCalled();
 
     // Close settings and verify a plan needing THAT preparing model alongside another download IS blocked.
     cleanup();

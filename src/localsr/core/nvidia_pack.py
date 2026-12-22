@@ -7,7 +7,9 @@ import platform
 import shutil
 import sys
 import tempfile
+import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +36,8 @@ AGREEMENTS = (
 CONSENT = f"TensorRT-SLA-{VERSION}"
 ROOT_ENV = "LOCALSR_NVIDIA_PACK_DIR"
 INDEX = "https://pypi.nvidia.com"
+# A verified download waiting for the desktop to stop the engine and swap it in.
+STAGED = "staged"
 
 
 @dataclass(frozen=True)
@@ -96,17 +100,17 @@ def pack_root() -> Path | None:
     return Path(value) if value and Path(value).is_absolute() else None
 
 
-def _marker(root: Path) -> Path:
-    return root / "runtime" / "consent.json"
-
-
 def installed(root: Path) -> bool:
     """Check the consent receipt and extracted wheel inventory without network I/O."""
+    return _valid_runtime(root / "runtime")
+
+
+def _valid_runtime(runtime: Path) -> bool:
     wheels = platform_wheels()
     if not wheels:
         return False
     try:
-        marker = json.loads(_marker(root).read_text(encoding="utf-8"))
+        marker = json.loads((runtime / "consent.json").read_text(encoding="utf-8"))
         if (
             marker["consent"] != CONSENT
             or marker["licences"] != [LICENCE_URL, WHEEL_LICENCE_URL]
@@ -124,7 +128,7 @@ def installed(root: Path) -> bool:
             return False
         files = marker["files"]
         for name, expected in files.items():
-            path = root / "runtime" / name
+            path = runtime / name
             stat = path.stat()
             if not path.is_file() or [stat.st_size, stat.st_mtime_ns] != expected:
                 return False
@@ -133,7 +137,7 @@ def installed(root: Path) -> bool:
         return False
 
 
-def _download(wheel: Wheel, path: Path) -> None:
+def _download(wheel: Wheel, path: Path, progress: Callable[[int], None] | None = None) -> None:
     digest = hashlib.sha256()
     size = 0
     with urlopen(wheel.url, timeout=60) as response, path.open("wb") as target:
@@ -143,19 +147,48 @@ def _download(wheel: Wheel, path: Path) -> None:
                 raise ValueError("NVIDIA wheel size mismatch")
             digest.update(chunk)
             target.write(chunk)
+            if progress is not None:
+                progress(len(chunk))
     if size != wheel.size or digest.hexdigest() != wheel.sha256:
         raise ValueError("NVIDIA wheel size or hash mismatch")
 
 
-def install(root: Path, consent: str) -> None:
+def fetch(root: Path, consent: str, progress: Callable[[int, int], None] | None = None) -> None:
+    """Download, verify and extract the wheels into ``staged`` without touching ``runtime``.
+
+    The running engine keeps the active runtime open (Windows locks its DLLs), so only
+    ``activate`` swaps the folders, after the desktop has stopped the engine.
+    """
     if consent != CONSENT:
         raise ValueError("Accept the NVIDIA TensorRT licence before installing")
     wheels = platform_wheels()
     if not wheels:
         raise ValueError("NVIDIA pack requires a Windows or Linux x64 CPython 3.11 worker")
-    if installed(root):
-        return
     root.mkdir(parents=True, exist_ok=True)
+    # A killed earlier attempt leaves its temporary folder behind; only one install runs
+    # at a time, so every install-* folder found here is stale.
+    for stale in root.glob("install-*"):
+        if stale.is_dir():
+            shutil.rmtree(stale, ignore_errors=True)
+    staged = root / STAGED
+    if installed(root):
+        shutil.rmtree(staged, ignore_errors=True)
+        return
+    if _valid_runtime(staged):
+        return
+    if staged.exists():
+        shutil.rmtree(staged)
+    total = sum(w.size for w in wheels)
+    done = 0
+
+    def advance(count: int) -> None:
+        nonlocal done
+        done += count
+        if progress is not None:
+            progress(done, total)
+
+    if progress is not None:
+        progress(0, total)
     # The verified wheel is extracted unmodified, including its licence and dist-info.
     # A sibling temporary directory ensures incomplete downloads are never activated.
     with tempfile.TemporaryDirectory(prefix="install-", dir=root) as temp:
@@ -166,7 +199,7 @@ def install(root: Path, consent: str) -> None:
             archive = Path(temp) / wheel.filename
             if shutil.disk_usage(root).free < wheel.size:
                 raise OSError("Not enough disk space for the NVIDIA wheel")
-            _download(wheel, archive)
+            _download(wheel, archive, advance)
             with zipfile.ZipFile(archive) as zipped:
                 if shutil.disk_usage(root).free < sum(m.file_size for m in zipped.infolist()):
                     raise OSError("Not enough disk space to extract the NVIDIA wheel")
@@ -189,8 +222,23 @@ def install(root: Path, consent: str) -> None:
             ),
             encoding="utf-8",
         )
-        _remove_active(root)
-        stage.rename(root / "runtime")
+        stage.rename(staged)
+
+
+def activate(root: Path) -> None:
+    """Swap a verified staged download in. The desktop stops the engine around this."""
+    staged = root / STAGED
+    if installed(root) and not staged.exists():
+        return
+    if not _valid_runtime(staged):
+        raise ValueError("No verified NVIDIA pack download to activate")
+    _remove_active(root)
+    staged.rename(root / "runtime")
+
+
+def install(root: Path, consent: str) -> None:
+    fetch(root, consent)
+    activate(root)
 
 
 def _remove_active(root: Path) -> None:
@@ -202,9 +250,25 @@ def _remove_active(root: Path) -> None:
 
 def remove(root: Path) -> None:
     _remove_active(root)
+    if (root / STAGED).exists():
+        shutil.rmtree(root / STAGED)
     for stage in root.glob("install-*"):
         if stage.is_dir():
             shutil.rmtree(stage)
+
+
+def _print_progress() -> Callable[[int, int], None]:
+    """One JSON line per step on stdout; the desktop shows it and can stop the helper."""
+    last = [-1.0]
+
+    def report(done: int, total: int) -> None:
+        now = time.monotonic()
+        if done < total and now - last[0] < 0.25:
+            return
+        last[0] = now
+        print(json.dumps({"downloaded": done, "total": total}), flush=True)
+
+    return report
 
 
 def main(args: list[str]) -> int:
@@ -222,6 +286,7 @@ def main(args: list[str]) -> int:
                     "present": (
                         (root / "runtime").exists()
                         or (root / "engines").exists()
+                        or (root / STAGED).exists()
                         or any(root.glob("install-*"))
                     ),
                     "installed": installed(root),
@@ -232,6 +297,10 @@ def main(args: list[str]) -> int:
         )
     elif action == "install" and len(remaining) == 1:
         install(root, remaining[0])
+    elif action == "fetch" and len(remaining) == 1:
+        fetch(root, remaining[0], _print_progress())
+    elif action == "activate" and not remaining:
+        activate(root)
     elif action == "remove" and not remaining:
         remove(root)
     else:

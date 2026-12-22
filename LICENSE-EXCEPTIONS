@@ -47,7 +47,8 @@ containing parts covered by the terms of their own licences, the licensors of
 LocalSR grant you additional permission to convey the resulting work:
 
 - NVIDIA: the CUDA runtime and libraries (such as cuBLAS, cuFFT, cuRAND,
-  cuSOLVER, cuSPARSE, NVRTC and nvJitLink) and cuDNN;
+  cuSOLVER, cuSPARSE, NVRTC and nvJitLink), cuDNN, and TensorRT (its
+  runtime, plugin and ONNX parser libraries and Python bindings);
 - Intel: the oneAPI Math Kernel Library (MKL / oneMKL), SYCL/DPC++ runtime,
   Unified Runtime, oneCCL, Unified Memory Framework (UMF), Profiling Tools
   Interface (PTI), Thread Composability Manager, OpenMP runtime, and the other

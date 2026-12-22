@@ -283,6 +283,32 @@ def test_bounded_overlap_propagates_errors_and_cancellation():
                 cancel.set()
 
 
+def test_bounded_overlap_stop_during_a_slow_frame_reports_the_cancel():
+    # LOCALSR_VIDEO_ENCODE_QUEUE_DEPTH > 0 and a frame that takes over 5 s: Stop must
+    # stay a cancel, not turn into "generator already executing".
+    from localsr.core.hw_video import overlap_iterator
+
+    inside = threading.Event()
+    release = threading.Event()
+
+    def slow_producer():
+        yield 0
+        inside.set()
+        release.wait(30)
+        yield 1
+
+    cancel = threading.Event()
+    frames = overlap_iterator(slow_producer(), max_items=2, cancel_event=cancel)
+    try:
+        assert next(frames) == 0
+        assert inside.wait(5)
+        cancel.set()
+        with pytest.raises(InterruptedError):
+            next(frames)
+    finally:
+        release.set()
+
+
 def test_ffmpeg_hw_build_flags_stay_lgpl_and_royalty_free():
     media = _load_script(
         ROOT / "packaging" / "ffmpeg" / "build_lgpl_media.py", "_test_build_lgpl_hw"
