@@ -244,6 +244,7 @@ export interface BuildEditStartInputOptions {
   editAllowAnySize?: boolean;
   editAllowOverMinimum?: boolean;
   referenceIds?: string[];
+  expand?: { left: number; top: number; right: number; bottom: number };
   askOutputDirectory?: string;
   launchIds?: string[];
 }
@@ -286,6 +287,7 @@ export function buildEditStartInput(
       ? { edit_allow_over_minimum: options.editAllowOverMinimum }
       : {}),
     ...(options.referenceIds?.length ? { reference_ids: options.referenceIds } : {}),
+    ...(options.expand ? { expand: options.expand } : {}),
   };
 }
 

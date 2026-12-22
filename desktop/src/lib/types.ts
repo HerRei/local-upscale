@@ -248,6 +248,8 @@ export interface StartEditInput {
   speed?: EditSpeed;
   /** Reference image ids for this edit, in order. */
   reference_ids?: string[];
+  /** Expand (Labs): pixels to add on each side of the photo. Absent for an ordinary edit. */
+  expand?: { left: number; top: number; right: number; bottom: number };
 }
 
 export interface CatalogVideoModel {
@@ -782,6 +784,8 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
+  /** Settings › Labs › Expand: make a photo larger and fill the new area. Off by default. */
+  expand?: boolean;
   hardware_video_encode?: boolean;
   hardware_video_decode?: boolean;
   suggest_look?: 'strict' | 'natural' | 'more_detail';

@@ -119,12 +119,22 @@ export function shapeTooLarge(photo: Size, shape: Shape): boolean {
   return (
     size.width - photo.width > 2 * sideLimit(photo, 'left') ||
     size.height - photo.height > 2 * sideLimit(photo, 'top') ||
-    !withinCeiling(photo, { left: size.width - photo.width, top: size.height - photo.height, right: 0, bottom: 0 })
+    !withinCeiling(photo, {
+      left: size.width - photo.width,
+      top: size.height - photo.height,
+      right: 0,
+      bottom: 0,
+    })
   );
 }
 
 /** Split `added` over two opposite sides by the share `first` (0..1) the first side had. */
-function split(added: number, firstShare: number, limitFirst: number, limitSecond: number): [number, number] {
+function split(
+  added: number,
+  firstShare: number,
+  limitFirst: number,
+  limitSecond: number,
+): [number, number] {
   let a = Math.round(added * firstShare);
   let b = added - a;
   if (a > limitFirst) {
@@ -193,8 +203,18 @@ export function setField(
   target = 0;
   const shareX = sides.left + sides.right > 0 ? sides.left / (sides.left + sides.right) : 0.5;
   const shareY = sides.top + sides.bottom > 0 ? sides.top / (sides.top + sides.bottom) : 0.5;
-  const [left, right] = split(width - photo.width, shareX, sideLimit(photo, 'left'), sideLimit(photo, 'right'));
-  const [top, bottom] = split(height - photo.height, shareY, sideLimit(photo, 'top'), sideLimit(photo, 'bottom'));
+  const [left, right] = split(
+    width - photo.width,
+    shareX,
+    sideLimit(photo, 'left'),
+    sideLimit(photo, 'right'),
+  );
+  const [top, bottom] = split(
+    height - photo.height,
+    shareY,
+    sideLimit(photo, 'top'),
+    sideLimit(photo, 'bottom'),
+  );
   return clampSides(photo, { left, top, right, bottom });
 }
 
@@ -202,8 +222,17 @@ export function setField(
  * Drag an edge to add `added` pixels there. Free: only that side moves. Locked shape: the frame
  * scales in the shape, the opposite edge stays, the other axis grows by the placement shares.
  */
-export function moveEdge(photo: Size, sides: Sides, edge: Edge, added: number, shape: Shape): Sides {
-  const next = { ...sides, [edge]: Math.max(0, Math.min(sideLimit(photo, edge), Math.round(added))) };
+export function moveEdge(
+  photo: Size,
+  sides: Sides,
+  edge: Edge,
+  added: number,
+  shape: Shape,
+): Sides {
+  const next = {
+    ...sides,
+    [edge]: Math.max(0, Math.min(sideLimit(photo, edge), Math.round(added))),
+  };
   const ratio = ratioOf(shape, photo);
   if (ratio === null) return clampSides(photo, next);
   const axis = horizontal(edge) ? 'width' : 'height';
@@ -212,7 +241,11 @@ export function moveEdge(photo: Size, sides: Sides, edge: Edge, added: number, s
   return setField(photo, next, axis, axis === 'width' ? size.width : size.height, shape);
 }
 
-export function readout(photo: Size, sides: Sides, edge: Edge): { pixels: number; percent: number } {
+export function readout(
+  photo: Size,
+  sides: Sides,
+  edge: Edge,
+): { pixels: number; percent: number } {
   const pixels = sides[edge];
   return { pixels, percent: Math.round((pixels / extent(photo, edge)) * 100) };
 }
@@ -228,8 +261,12 @@ export function nudgeEdge(
 ): Sides {
   if (key === 'Home') return moveEdge(photo, sides, edge, 0, shape);
   if (key === 'End') return moveEdge(photo, sides, edge, sideLimit(photo, edge), shape);
-  const outward = { left: 'ArrowLeft', right: 'ArrowRight', top: 'ArrowUp', bottom: 'ArrowDown' }[edge];
-  const inward = { left: 'ArrowRight', right: 'ArrowLeft', top: 'ArrowDown', bottom: 'ArrowUp' }[edge];
+  const outward = { left: 'ArrowLeft', right: 'ArrowRight', top: 'ArrowUp', bottom: 'ArrowDown' }[
+    edge
+  ];
+  const inward = { left: 'ArrowRight', right: 'ArrowLeft', top: 'ArrowDown', bottom: 'ArrowUp' }[
+    edge
+  ];
   const step = Math.max(1, Math.round(extent(photo, edge) * (shift ? 0.05 : 0.01)));
   if (key === outward) return moveEdge(photo, sides, edge, sides[edge] + step, shape);
   if (key === inward) return moveEdge(photo, sides, edge, sides[edge] - step, shape);
@@ -240,14 +277,14 @@ export function nudgeEdge(
  * Slide the photo inside the frame by (dx, dy) source pixels: the frame stays, the shares of
  * its two opposite sides change. Snaps to the middle within SNAP_SCREEN_PX / `scale` pixels.
  */
-export function placePhoto(
-  photo: Size,
-  sides: Sides,
-  dx: number,
-  dy: number,
-  scale = 1,
-): Sides {
-  const slide = (a: number, b: number, shift: number, edgeA: Edge, edgeB: Edge): [number, number] => {
+export function placePhoto(photo: Size, sides: Sides, dx: number, dy: number, scale = 1): Sides {
+  const slide = (
+    a: number,
+    b: number,
+    shift: number,
+    edgeA: Edge,
+    edgeB: Edge,
+  ): [number, number] => {
     const sum = a + b;
     let first = Math.round(a + shift);
     const lo = Math.max(0, sum - sideLimit(photo, edgeB));
@@ -267,7 +304,9 @@ export function placePhoto(
 /** Can the photo move along this axis (is there room between its two sides)? */
 export function canSlide(photo: Size, sides: Sides, axis: 'x' | 'y'): boolean {
   const [a, b, ea, eb]: [number, number, Edge, Edge] =
-    axis === 'x' ? [sides.left, sides.right, 'left', 'right'] : [sides.top, sides.bottom, 'top', 'bottom'];
+    axis === 'x'
+      ? [sides.left, sides.right, 'left', 'right']
+      : [sides.top, sides.bottom, 'top', 'bottom'];
   const sum = a + b;
   return Math.min(sum, sideLimit(photo, ea)) > Math.max(0, sum - sideLimit(photo, eb));
 }

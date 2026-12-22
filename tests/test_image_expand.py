@@ -627,3 +627,24 @@ def test_an_ordinary_edit_is_unchanged_by_the_expand_code(monkeypatch, tmp_path)
     assert XMP_MARK not in (tmp_path / "output.png").read_bytes()
     with Image.open(tmp_path / "output.png") as result:
         assert result.size == (384, 288)
+
+
+# ---------------------------------------------------------------- parity with the window
+
+
+def test_the_window_and_the_engine_agree_on_the_shared_cases():
+    """tests/fixtures/expand-cases.json is also asserted by desktop/src/lib/expand.test.ts."""
+    cases = json.loads(
+        (Path(__file__).parent / "fixtures" / "expand-cases.json").read_text(encoding="utf-8")
+    )["cases"]
+    for case in cases:
+        width, height = case["photo"]
+        left, top, right, bottom = case["sides"]
+        raw = {"left": left, "top": top, "right": right, "bottom": bottom}
+        if not case["valid"]:
+            with pytest.raises(ValueError):
+                parse_expand(raw, width, height)
+            continue
+        add = parse_expand(raw, width, height)
+        got = [[p.left, p.top, p.right, p.bottom] for p in plan_passes(add, width, height)]
+        assert got == case["passes"], case

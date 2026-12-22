@@ -89,7 +89,9 @@
     supportsHdrPreservation as catalogSupportsHdrPreservation,
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
-  import { writable } from 'svelte/store';
+  import { get, writable } from 'svelte/store';
+  import { toRequest } from './lib/expand';
+  import { expandSides } from './lib/expandStore';
   import { available } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
@@ -1940,7 +1942,11 @@
     settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
       ? referenceBlockReason(editReferences, editRefLimit)
       : '';
-  $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
+  // Expand fills the new area by itself: with an expansion set the prompt is optional.
+  $: editExpandNow =
+    settings.expand && selectedMedia ? toRequest($expandSides[selectedMedia.id]) : undefined;
+  $: editInstructionReady =
+    (editPrompt.trim().length > 0 || editExpandNow !== undefined) && editPrompt.length <= 4000;
   $: editReady =
     settings.task !== 'edit' ||
     (!editBlockReason &&
@@ -9385,6 +9391,7 @@
       editAllowAnySize: editExpertState.allowAnySize,
       editAllowOverMinimum: editExpertState.allowOverMinimum,
       referenceIds: editReferences.map((ref) => ref.id),
+      expand: settings.expand ? toRequest(get(expandSides)[mediaId]) : undefined,
     });
   }
 

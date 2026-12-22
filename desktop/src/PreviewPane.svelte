@@ -10,6 +10,16 @@
   import MaskPaint from './MaskPaint.svelte';
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
+  import ExpandBar from './ExpandBar.svelte';
+  import ExpandOverlay from './ExpandOverlay.svelte';
+  import { NO_SIDES } from './lib/expand';
+  import {
+    closeExpand,
+    expandOpenFor,
+    expandShape,
+    expandSides,
+    setExpand,
+  } from './lib/expandStore';
   import RemoveFill from './RemoveFill.svelte';
   import RemoveFind from './RemoveFind.svelte';
   import TextFind from './TextFind.svelte';
@@ -3224,6 +3234,33 @@
             ></div>
           {/if}
         </SplitComparison>
+        {#if selectedMedia && selectedMedia.kind === 'image' && ($expandOpenFor === selectedMedia.id || $expandSides[selectedMedia.id])}
+          {@const expandId = selectedMedia.id}
+          {@const expandEditing = $expandOpenFor === expandId}
+          {@const expandCurrent = $expandSides[expandId] ?? NO_SIDES}
+          <ExpandOverlay
+            media={{ width: selectedMedia.width, height: selectedMedia.height }}
+            stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+            scale={(stageWidth * zoom) / Math.max(1, selectedMedia.width)}
+            sides={expandCurrent}
+            shape={$expandShape}
+            editing={expandEditing}
+            onChange={(next) => setExpand(expandId, next)}
+          />
+          {#if expandEditing}
+            <ExpandBar
+              media={{ width: selectedMedia.width, height: selectedMedia.height }}
+              sides={expandCurrent}
+              shape={$expandShape}
+              onShape={(shape, next) => {
+                expandShape.set(shape);
+                setExpand(expandId, next);
+              }}
+              onSides={(next) => setExpand(expandId, next)}
+              onDone={closeExpand}
+            />
+          {/if}
+        {/if}
         {#if paintsHere && selectedMedia}
           <MaskPaint
             bind:this={maskPaint}

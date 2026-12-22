@@ -1,0 +1,247 @@
+<script lang="ts">
+  /*
+   * Expand mode on the viewer: the new size as a frame round the photo, eight handles, the new
+   * area as one flat fill and a readout while an edge moves. It holds no state of its own: the
+   * pane keeps the sides. Geometry is lib/expand.ts.
+   */
+  import { formatNumber, t } from './lib/i18n';
+  import {
+    canSlide,
+    clampSides,
+    moveEdge,
+    newSize,
+    nudgeEdge,
+    placePhoto,
+    readout,
+    sideLimit,
+    type Edge,
+    type Shape,
+    type Sides,
+  } from './lib/expand';
+
+  export let media: { width: number; height: number };
+  export let stageStyle = '';
+  /** Screen pixels per source pixel (stage width * zoom / media width). */
+  export let scale = 1;
+  export let sides: Sides;
+  export let shape: Shape = 'free';
+  /** Show the frame and handles (expand mode) or only the planned result. */
+  export let editing = true;
+  export let onChange: (sides: Sides) => void;
+  export let onCommit: () => void = () => {};
+
+  const edges: readonly Edge[] = ['top', 'right', 'bottom', 'left'];
+  let drag: { edge: Edge | 'photo'; x: number; y: number; start: Sides } | null = null;
+  let focused: Edge | null = null;
+
+  $: pct = (value: number, of: number): string => `${(value / of) * 100}%`;
+  $: frame = {
+    left: pct(-sides.left, media.width),
+    top: pct(-sides.top, media.height),
+    width: pct(newSize(media, sides).width, media.width),
+    height: pct(newSize(media, sides).height, media.height),
+  };
+  /** Where an edge's middle sits on the stage, as CSS. */
+  $: anchor = (edge: Edge): string => {
+    const size = newSize(media, sides);
+    const x =
+      edge === 'left'
+        ? -sides.left
+        : edge === 'right'
+          ? media.width + sides.right
+          : size.width / 2 - sides.left;
+    const y =
+      edge === 'top'
+        ? -sides.top
+        : edge === 'bottom'
+          ? media.height + sides.bottom
+          : size.height / 2 - sides.top;
+    return `left:${(x / media.width) * 100}%;top:${(y / media.height) * 100}%`;
+  };
+  $: label = (edge: Edge): string =>
+    edge === 'left'
+      ? $t('expand.handle.left')
+      : edge === 'right'
+        ? $t('expand.handle.right')
+        : edge === 'top'
+          ? $t('expand.handle.top')
+          : $t('expand.handle.bottom');
+
+  function begin(event: PointerEvent, edge: Edge | 'photo'): void {
+    if (event.button !== 0) return;
+    if (edge === 'photo' && !(canSlide(media, sides, 'x') || canSlide(media, sides, 'y'))) return;
+    event.stopPropagation();
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    drag = { edge, x: event.clientX, y: event.clientY, start: sides };
+  }
+
+  function move(event: PointerEvent): void {
+    if (!drag) return;
+    const dx = (event.clientX - drag.x) / scale;
+    const dy = (event.clientY - drag.y) / scale;
+    const { edge, start } = drag;
+    if (edge === 'photo') {
+      onChange(placePhoto(media, start, dx, dy, scale));
+      return;
+    }
+    const outward = { left: -dx, right: dx, top: -dy, bottom: dy }[edge];
+    onChange(moveEdge(media, start, edge, start[edge] + outward, shape));
+  }
+
+  function end(): void {
+    if (!drag) return;
+    drag = null;
+    onCommit();
+  }
+
+  function key(event: KeyboardEvent, edge: Edge): void {
+    const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'] as const;
+    const pressed = keys.find((name) => name === event.key);
+    if (!pressed) return;
+    event.preventDefault();
+    onChange(nudgeEdge(media, sides, edge, pressed, event.shiftKey, shape));
+    onCommit();
+  }
+
+  function photoKey(event: KeyboardEvent): void {
+    const delta = Math.round(media.width * (event.shiftKey ? 0.05 : 0.01));
+    const moves: Record<string, [number, number]> = {
+      ArrowLeft: [-delta, 0],
+      ArrowRight: [delta, 0],
+      ArrowUp: [0, -delta],
+      ArrowDown: [0, delta],
+    };
+    const by = moves[event.key];
+    if (!by) return;
+    event.preventDefault();
+    onChange(placePhoto(media, sides, by[0], by[1]));
+    onCommit();
+  }
+
+  $: shown = drag && drag.edge !== 'photo' ? drag.edge : focused;
+  $: info = shown ? readout(media, sides, shown) : null;
+  $: movable = canSlide(media, sides, 'x') || canSlide(media, sides, 'y');
+</script>
+
+<div class="expand-stage" style={stageStyle} aria-hidden={editing ? undefined : 'true'}>
+  <div
+    class="expand-frame"
+    class:planned={!editing}
+    style={`left:${frame.left};top:${frame.top};width:${frame.width};height:${frame.height}`}
+  ></div>
+  {#if editing}
+    <div
+      class="expand-photo"
+      class:movable
+      role="button"
+      tabindex={movable ? 0 : -1}
+      aria-label={$t('expand.photo.aria')}
+      on:pointerdown={(event) => begin(event, 'photo')}
+      on:pointermove={move}
+      on:pointerup={end}
+      on:pointercancel={end}
+      on:keydown={photoKey}
+    ></div>
+    {#each edges as edge (edge)}
+      <div
+        class="expand-handle edge-{edge}"
+        class:active={drag?.edge === edge}
+        role="slider"
+        tabindex="0"
+        aria-label={label(edge)}
+        aria-valuemin={0}
+        aria-valuemax={sideLimit(media, edge)}
+        aria-valuenow={sides[edge]}
+        aria-valuetext={$t('expand.handle.valueText', { pixels: formatNumber(sides[edge]) })}
+        style={anchor(edge)}
+        on:pointerdown={(event) => begin(event, edge)}
+        on:pointermove={move}
+        on:pointerup={end}
+        on:pointercancel={end}
+        on:keydown={(event) => key(event, edge)}
+        on:focus={() => (focused = edge)}
+        on:blur={() => (focused = null)}
+      ></div>
+    {/each}
+    {#if info && shown}
+      <div class="expand-readout" aria-hidden="true" style={anchor(shown)}>
+        {$t('expand.handle.readout', {
+          pixels: formatNumber(info.pixels),
+          percent: `${formatNumber(info.percent)} %`,
+        })}
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .expand-stage {
+    position: absolute;
+    pointer-events: none;
+    overflow: visible;
+  }
+  .expand-frame {
+    position: absolute;
+    box-sizing: border-box;
+    outline: 1px solid var(--accent);
+    box-shadow: 0 0 0 2px var(--patch-frame-halo, transparent);
+    background: color-mix(in srgb, var(--side-placeholder-bg) 88%, var(--text));
+    z-index: -1;
+  }
+  .expand-frame.planned {
+    outline: none;
+    box-shadow: none;
+  }
+  .expand-photo {
+    position: absolute;
+    inset: 0;
+    pointer-events: auto;
+    cursor: default;
+  }
+  .expand-photo.movable {
+    cursor: grab;
+  }
+  .expand-handle {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    margin: -12px 0 0 -12px;
+    pointer-events: auto;
+    display: grid;
+    place-items: center;
+    touch-action: none;
+  }
+  .expand-handle::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    background: var(--compare-line-color, #fff);
+    box-shadow: 0 0 0 1px var(--patch-frame-halo, rgba(0, 0, 0, 0.5));
+  }
+  .expand-handle.active::before {
+    background: var(--accent);
+  }
+  .expand-handle:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+  .edge-left,
+  .edge-right {
+    cursor: ew-resize;
+  }
+  .edge-top,
+  .edge-bottom {
+    cursor: ns-resize;
+  }
+  .expand-readout {
+    position: absolute;
+    transform: translate(8px, 8px);
+    padding: 2px 6px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    background: var(--surface-raised, #222);
+    color: var(--text);
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+</style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { expandSides } from './lib/expandStore';
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
@@ -889,7 +890,10 @@
     previouslyHolding = costHolding;
   }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
-  $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
+  $: editInstructionReady =
+    (editPrompt.trim().length > 0 ||
+      (Boolean(settings.expand) && Boolean(selectedMedia && $expandSides[selectedMedia.id]))) &&
+    editPrompt.length <= 4000;
   $: thenUpscale = Boolean(settings.then_upscale);
   $: thenScale = settings.then_scale === 3 || settings.then_scale === 4 ? settings.then_scale : 2;
   $: canSave =
@@ -1976,6 +1980,7 @@
               masked={Boolean(editMasked)}
               painting={Boolean(editMaskPainting)}
               locked={settingsLocked}
+              labsExpand={Boolean(settings?.expand)}
               paintClosed={paintClosedHere}
               dropCount={editDropCount ?? 0}
               dropping={Boolean(editDropping)}
