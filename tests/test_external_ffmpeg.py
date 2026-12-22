@@ -1766,3 +1766,64 @@ def test_stream_request_preserves_late_measured_pq_metadata(tmp_path, user_ffmpe
         item for item in side_data if item["side_data_type"] == "Content light level metadata"
     )
     assert (light_data["max_content"], light_data["max_average"]) == (620, 150)
+
+
+# A gyan, BtbN or Debian build lists nvenc, qsv, amf and mf whether or not the GPU exists.
+_LISTS_EVERY_HARDWARE_ENCODER = frozenset(
+    {"libx264", "libx265", "h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "aac"}
+)
+
+
+def test_master_export_skips_unlisted_hardware_without_a_fallback_note(tmp_path, monkeypatch):
+    ffmpeg = ExternalFFmpeg("test-no-gpu-master", "7.1", _LISTS_EVERY_HARDWARE_ENCODER)
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: None)
+    encoders = []
+    monkeypatch.setattr(
+        external_ffmpeg,
+        "_run",
+        lambda _, arguments, **_kw: encoders.append(arguments[arguments.index("-c:v") + 1]),
+    )
+    notes = []
+    transcode_output(
+        ffmpeg,
+        tmp_path / "master.mkv",
+        tmp_path / "output.mp4",
+        video_codec="h264",
+        container="mp4",
+        crf=18,
+        width=1920,
+        height=1080,
+        fps=30,
+        note_callback=notes.append,
+    )
+    assert encoders == ["libx264"]
+    assert notes == []
+
+
+def test_streamed_export_skips_unlisted_hardware_without_a_fallback_note(monkeypatch):
+    ffmpeg = ExternalFFmpeg("test-no-gpu-stream", "7.1", _LISTS_EVERY_HARDWARE_ENCODER)
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: None)
+    encoders = []
+    monkeypatch.setattr(
+        external_ffmpeg,
+        "_run_frame_pipe",
+        lambda _, arguments, *_args, **_kw: encoders.append(arguments[arguments.index("-c:v") + 1]),
+    )
+    notes = []
+    external_ffmpeg.stream_output(
+        ffmpeg,
+        Path("output.mp4"),
+        iter(()),
+        lambda *_args: None,
+        video_codec="h264",
+        container="mp4",
+        crf=18,
+        width=1920,
+        height=1080,
+        fps=30,
+        sdr_tags=("bt709", "bt709", "bt709", "tv"),
+        cancel_event=threading.Event(),
+        note_callback=notes.append,
+    )
+    assert encoders == ["libx264"]
+    assert notes == []
