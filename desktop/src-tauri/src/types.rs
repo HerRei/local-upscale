@@ -2755,6 +2755,11 @@ pub struct CompareVideoSources {
     pub width: u32,
     pub height: u32,
     pub duration: f64,
+    /// A playback window: where it starts on the shared timeline, and that timeline's length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_start: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_duration: Option<f64>,
     pub slots: Vec<CompareVideoSlot>,
 }
 

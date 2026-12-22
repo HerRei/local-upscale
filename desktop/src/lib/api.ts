@@ -710,6 +710,8 @@ interface RawCompareVideoSources {
   width: number;
   height: number;
   duration: number;
+  window_start?: number | null;
+  full_duration?: number | null;
   slots: {
     x: number;
     y: number;
@@ -724,7 +726,12 @@ interface RawCompareVideoSources {
 }
 
 function resolveCompareVideoSources(result: RawCompareVideoSources): CompareVideoSources {
+  const window =
+    typeof result.window_start === 'number' && typeof result.full_duration === 'number'
+      ? { window_start: result.window_start, full_duration: result.full_duration }
+      : {};
   return {
+    ...window,
     playback_note: result.playback_note,
     video_url: result.video_url ?? (result.video_path ? convertFileSrc(result.video_path) : ''),
     width: result.width,
@@ -791,12 +798,15 @@ export const prepareCompareVideo = async (
   requestId: string,
   forceCompatible = false,
   deferConversion = false,
+  playhead = 0,
 ): Promise<CompareVideoSources> => {
+  // The host makes the 10 s window that holds the playhead.
   const result = await invoke<RawCompareVideoSources>('prepare_compare_video', {
     generation,
     requestId,
     forceCompatible,
     deferConversion,
+    playhead,
   });
   return resolveCompareVideoSources(result);
 };

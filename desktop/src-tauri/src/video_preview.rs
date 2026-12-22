@@ -707,6 +707,56 @@ pub fn supports_direct_playback(
     codec.is_some_and(|codec| capabilities.contains(&codec))
 }
 
+/// Playback copies cover this many seconds of the timeline (`prepare_compare_playback`).
+pub const PREVIEW_WINDOW_SECONDS: u64 = 10;
+
+/// The start of the window that holds `playhead` (seconds on the shared timeline).
+pub fn preview_window_start(playhead: f64) -> u64 {
+    let playhead = if playhead.is_finite() {
+        playhead.max(0.0)
+    } else {
+        0.0
+    };
+    ((playhead / PREVIEW_WINDOW_SECONDS as f64).floor() as u64)
+        .saturating_mul(PREVIEW_WINDOW_SECONDS)
+}
+
+/// The window a Compare workspace request plays: always one, so no request copies whole clips.
+pub fn compare_preview_window(playhead: Option<f64>) -> Option<u64> {
+    Some(preview_window_start(playhead.unwrap_or(0.0)))
+}
+
+/// How a video without a result (the source alone) plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourcePreview {
+    /// The real file, as it is.
+    AsIs,
+    /// A playback copy of the 10 s window around the playhead (issue #269: never the whole clip).
+    Window,
+}
+
+/// `directly_playable`: this webview's codec probe accepts the file as it is.
+pub fn source_preview_plan(
+    path: &Path,
+    force_compatible: bool,
+    directly_playable: bool,
+) -> SourcePreview {
+    if !force_compatible && (!needs_conversion(path) || directly_playable) {
+        SourcePreview::AsIs
+    } else {
+        SourcePreview::Window
+    }
+}
+
+/// Whether the codec probe can name this file's format for the webview at all: MP4, MOV and
+/// WebM (`preview_stream_info`); a clean-aperture crop always needs a copy.
+pub fn may_play_directly(path: &Path) -> bool {
+    let webm = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("webm"));
+    (webm || is_native_playback_container(path)) && !has_clean_aperture_crop(path)
+}
+
 pub fn finished_preview_needs_combined(has_result: bool, both_supported: bool) -> bool {
     has_result && !both_supported
 }
@@ -1607,6 +1657,39 @@ EOF
         let mp4 = [Path::new("original.mp4"), Path::new("result.mp4")];
         assert!(!combined_preview_falls_back(&error, true, &mp4));
         assert!(combined_preview_falls_back(&error, false, &mp4));
+    }
+
+    #[test]
+    fn source_preview_never_copies_a_whole_clip() {
+        // Issue #269 follow-up (lane 437): before a result exists, a source the webview
+        // cannot open as it is plays from a 10 s window, never from a whole-clip copy.
+        let mkv = Path::new("original.mkv");
+        let mp4 = Path::new("original.mp4");
+        assert_eq!(
+            source_preview_plan(mkv, false, false),
+            SourcePreview::Window
+        );
+        assert_eq!(source_preview_plan(mp4, true, false), SourcePreview::Window);
+        assert_eq!(source_preview_plan(mkv, true, true), SourcePreview::Window);
+        // A file this webview plays (its codec probe said so) needs no copy at all.
+        let webm = Path::new("original.webm");
+        assert_eq!(source_preview_plan(webm, false, true), SourcePreview::AsIs);
+        assert_eq!(source_preview_plan(mp4, false, false), SourcePreview::AsIs);
+        // Only formats the codec probe can name are worth probing.
+        assert!(may_play_directly(webm));
+        assert!(!may_play_directly(mkv));
+        assert!(!may_play_directly(Path::new("original.avi")));
+    }
+
+    #[test]
+    fn compare_workspace_plays_the_window_around_its_playhead() {
+        // The Compare workspace makes the same 10 s windows as the preview, not whole clips.
+        assert_eq!(compare_preview_window(None), Some(0));
+        assert_eq!(compare_preview_window(Some(9.99)), Some(0));
+        assert_eq!(compare_preview_window(Some(1205.5)), Some(1200));
+        assert_eq!(compare_preview_window(Some(-3.0)), Some(0));
+        assert_eq!(compare_preview_window(Some(f64::NAN)), Some(0));
+        assert_eq!(preview_window_start(29.0), 20);
     }
 
     #[test]
