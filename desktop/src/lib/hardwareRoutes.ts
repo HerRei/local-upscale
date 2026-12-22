@@ -97,7 +97,9 @@ export function groupedHardware(devices: DeviceInfo[], automaticLabel?: string):
 
 /** The default that can use the per-model ONNX checks when the user leaves hardware automatic. */
 export function automaticHardwareDevice(capabilities: CapabilityInfo): string | undefined {
-  if (!capabilities.devices.some((device) => /^(directml|openvino|qnn|cuda)(:|$)/.test(device.id)))
+  if (
+    !capabilities.devices.some((device) => /^(directml|openvino|qnn|cuda|xpu)(:|$)/.test(device.id))
+  )
     return undefined;
   const id = capabilities.device_choice?.device_id;
   return capabilities.devices.some((device) => device.id === id) ? id : undefined;
@@ -184,6 +186,71 @@ export function cpuFasterNote(
   }
   return tr('settings.performance.hardware.cpuFasterNote', {
     device: cleanDeviceName(choice.slower_name),
+  });
+}
+
+export interface SkippedCrashedDevice {
+  deviceId: string;
+  name: string;
+  recorded: string;
+  family?: string;
+}
+
+const SKIP_FAMILY_ALIASES: Record<string, string> = {
+  realesrgan: 'ESRGAN',
+  realplksr: 'PLKSR',
+};
+
+/**
+ * The device Auto skipped because it crashed last time, when Automatic is active.
+ */
+export function skippedCrashedDevice(
+  capabilities: Pick<CapabilityInfo, 'device_choice'>,
+  automaticDevice: boolean,
+  family?: string,
+): SkippedCrashedDevice | null {
+  if (!automaticDevice) return null;
+  const choice = capabilities.device_choice;
+  if (!choice) return null;
+  if (choice.skipped_device_id && choice.skipped_name) {
+    return {
+      deviceId: choice.skipped_device_id,
+      name: choice.skipped_name,
+      recorded: choice.skipped_recorded ?? '',
+    };
+  }
+  if (family && choice.family_skips) {
+    const cleaned = family.trim();
+    const canonical = SKIP_FAMILY_ALIASES[cleaned.toLowerCase()] ?? cleaned;
+    const match = Object.entries(choice.family_skips).find(
+      ([key]) => key.toLowerCase() === canonical.toLowerCase(),
+    );
+    if (match) {
+      const [fam, entry] = match;
+      return {
+        deviceId: entry.skipped_device_id,
+        name: entry.skipped_name,
+        recorded: entry.skipped_recorded ?? '',
+        family: fam,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Plain explanation shown once when Automatic moved away from a device that crashed last time.
+ */
+export function autoSkippedCrashedNote(
+  capabilities: Pick<CapabilityInfo, 'device_choice'>,
+  automaticDevice: boolean,
+  tr: Translator = translate,
+  family?: string,
+): string {
+  const skipped = skippedCrashedDevice(capabilities, automaticDevice, family);
+  if (!skipped) return '';
+  return tr('settings.performance.hardware.autoSkippedCrashedNote', {
+    device: skipped.name,
   });
 }
 

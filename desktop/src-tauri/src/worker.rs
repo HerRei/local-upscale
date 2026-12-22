@@ -677,6 +677,10 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     if crashed_engine != 0 {
         command.env("LOCALSR_CRASHED_ENGINE", crashed_engine.to_string());
     }
+    let hung_engine = state.worker.hung_engine.swap(0, Ordering::SeqCst);
+    if hung_engine != 0 {
+        command.env("LOCALSR_HUNG_ENGINE", hung_engine.to_string());
+    }
 
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -687,6 +691,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     .worker
                     .crashed_engine
                     .store(crashed_engine, Ordering::SeqCst);
+            }
+            if hung_engine != 0 {
+                state
+                    .worker
+                    .hung_engine
+                    .store(hung_engine, Ordering::SeqCst);
             }
             if specification
                 .installed_engine_id
@@ -903,6 +913,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             if restart_overdue(restarting, &mut restart_requested, Instant::now()) {
                 // The engine asked for a restart but has not exited, for example because
                 // freeing a lost GPU hangs; the queue waits for its replacement.
+                state.worker.hung_engine.store(engine_pid, Ordering::SeqCst);
                 stopped_by_app = true;
                 tree.terminate();
                 let _ = child.kill();

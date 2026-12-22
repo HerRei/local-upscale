@@ -3,6 +3,7 @@
   import HelpTip from './HelpTip.svelte';
   import {
     automaticHardwareDevice,
+    autoSkippedCrashedNote,
     cpuFasterNote,
     groupedHardware,
     hardwareHelpText,
@@ -117,6 +118,15 @@
           hardwareValue === 'auto' ? settings.device_id : hardwareValue,
           $t,
         );
+  $: skippedCrashed =
+    devicePickedManually || hardwareDiffers
+      ? ''
+      : autoSkippedCrashedNote(
+          capabilities,
+          Boolean(settings.automatic_device),
+          $t,
+          selectedModel?.architecture,
+        );
   $: pressureLabel = (() => {
     const level = capabilities.system_memory_pressure_level;
     if (level === 'unknown') return $t('runSettings.memory.hardwareReady');
@@ -163,7 +173,7 @@
     </span><select
       id="device"
       disabled={disabled || Boolean(cpuEditModel)}
-      title={cpuFaster || optionLabel(hardwareGroups, hardwareValue) || undefined}
+      title={skippedCrashed || cpuFaster || optionLabel(hardwareGroups, hardwareValue) || undefined}
       value={hardwareValue}
       on:change={(event) => {
         devicePickedManually = event.currentTarget.value !== 'auto';

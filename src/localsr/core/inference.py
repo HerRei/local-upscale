@@ -1520,6 +1520,9 @@ class InferenceEngine:
         self._automatic_device = False
         self._automatic_cpu_fallback = False
         self._automatic_devices: set[str] = set()
+        # Detected devices from the latest capability report, used for family-scoped auto skips.
+        self.available_devices: list[dict] = []
+        self._announced_auto_skips: set[tuple[str, str]] = set()
         # Whether the model the last load_model call set up runs as a PyTorch model.
         self._torch_route = True
         self.status_callback: Callable[[str], None] | None = None
@@ -1629,8 +1632,34 @@ class InferenceEngine:
         calls this internally.
         """
         self._unpark()
-        onnx_route = _onnx_route(device_str)
         architecture = str(getattr(model_info, "architecture", ""))
+        if self.automatic_device and self.available_devices and len(self.available_devices) > 1:
+            from . import gpu_guard, hardware
+
+            notes = gpu_guard.CrashNotes(gpu_guard.gate_cache_directory())
+            family_crash = notes.active_crash(device_str, family=architecture or None)
+            if family_crash is not None and (
+                family_crash.get("family") is not None
+                or not device_str.startswith(("directml:", "openvino:", "qnn:"))
+            ):
+                choice = hardware.select_automatic_device(
+                    self.available_devices,
+                    family=architecture or None,
+                    crash_notes=notes,
+                )
+                picked = choice.get("device_id")
+                if isinstance(picked, str) and picked and picked != device_str:
+                    skipped_id = str(choice.get("skipped_device_id") or device_str)
+                    skipped_name = str(choice.get("skipped_name") or device_str)
+                    announce_key = (skipped_id, gpu_guard.normalize_family(architecture) or "*")
+                    if announce_key not in self._announced_auto_skips:
+                        self._announced_auto_skips.add(announce_key)
+                        note = f"Auto skipped {skipped_name} after it crashed last time."
+                        self.add_note(note)
+                        if self.status_callback is not None:
+                            self.status_callback(note)
+                    device_str = picked
+        onnx_route = _onnx_route(device_str)
         if onnx_route is None and device_str.startswith("cuda"):
             from .cuda_tuning import detect_cuda_device_info, select_cuda_onnx_provider
 
@@ -2719,6 +2748,58 @@ class InferenceEngine:
         # Checked on the whole output, read once its pixels are back: no wait of its own.
         return _LaunchedTile(core, _all_finite(out_device), unstable, architecture)
 
+    def _watch_torch_gpu(self, device: torch.device, model_info):
+        """Leave a running note around a PyTorch GPU call so native crashes record the device."""
+        if not self._torch_route or device.type == "cpu":
+            return contextlib.nullcontext()
+        from . import gpu_guard, hardware
+
+        raw = self.active_backend_id or str(device)
+        device_id = raw.split("+", 1)[0]
+        family = str(getattr(model_info, "architecture", "") or "") or None
+        matched_device = next(
+            (entry for entry in self.available_devices if entry.get("id") == device_id),
+            None,
+        )
+        driver = (
+            hardware.device_driver_fingerprint(matched_device)
+            if matched_device is not None
+            else hardware.device_driver_fingerprint({"id": device_id, "type": device.type})
+        )
+        key = gpu_guard.device_crash_key(device_id, driver=driver or "", family=family)
+        return gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).watch(
+            key,
+            device_id=device_id,
+            device_name=str(matched_device.get("name") or device_id)
+            if matched_device is not None
+            else device_id,
+            family=family,
+            driver=driver,
+            app_version=gpu_guard.current_app_version(),
+        )
+
+    def _clear_crash_on_success(self, model, model_info, device_str: str | None = None) -> None:
+        """Clear a recorded crash for the device and model family after a successful run."""
+        if getattr(model, "using_cpu_fallback", False) is True:
+            return
+        raw = (
+            device_str
+            or self.active_backend_id
+            or (str(self._loaded_device) if self._loaded_device is not None else "")
+        )
+        device_id = raw.split("+", 1)[0]
+        if not device_id:
+            return
+        from . import gpu_guard
+
+        family = str(getattr(model_info, "architecture", "") or "") or None
+        try:
+            gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).clear_device(
+                device_id, family=family
+            )
+        except OSError:
+            pass
+
     def process_frame(
         self,
         img_tensor: torch.Tensor,
@@ -2866,6 +2947,8 @@ class InferenceEngine:
             )
 
         ahead: _GpuAhead | _NeuralEngineAhead | None = None
+        gpu_watch = self._watch_torch_gpu(device, model_info)
+        gpu_watch.__enter__()
         try:
             while whole or whole_on_device or current_tile_size >= min_tile_size:
                 try:
@@ -3052,6 +3135,7 @@ class InferenceEngine:
                             frame_cache.remember(coreml_key, img_tensor, coreml_outputs)
                         else:
                             frame_cache.clear()
+                    self._clear_crash_on_success(model, model_info)
                     return out_array
 
                 except _TilesInstead:
@@ -3116,6 +3200,7 @@ class InferenceEngine:
 
             raise RuntimeError("Failed to process frame.")
         finally:
+            gpu_watch.__exit__(None, None, None)
             if ahead is not None:
                 ahead.close()
 
@@ -3168,6 +3253,7 @@ class InferenceEngine:
             if safe_memory:
                 _clear_device_cache(device)
                 gc.collect()
+            self._clear_crash_on_success(model, model_info)
             return writer
         except Exception:
             writer.cleanup()
@@ -3297,6 +3383,8 @@ class InferenceEngine:
         )
         statistics = self._group_statistics(model, model_info)
         ahead: _GpuAhead | _NeuralEngineAhead | None = None
+        gpu_watch = self._watch_torch_gpu(device, model_info)
+        gpu_watch.__enter__()
         try:
             while current_tile_size >= min_tile_size:
                 try:
@@ -3441,6 +3529,7 @@ class InferenceEngine:
 
                     if strip_precompressor is not None:
                         writer.strip_precompressor = strip_precompressor
+                    self._clear_crash_on_success(model, model_info)
                     return writer
 
                 except (RuntimeError, MemoryError) as e:
@@ -3510,6 +3599,7 @@ class InferenceEngine:
             writer.cleanup()
             raise
         finally:
+            gpu_watch.__exit__(None, None, None)
             if ahead is not None:
                 ahead.close()
             if statistics is not None:

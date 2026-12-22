@@ -774,6 +774,8 @@ export const listenVideoComparisonProgress = (
 ): Promise<UnlistenFn> =>
   listen<VideoComparisonProgress>('video-comparison-progress', (event) => callback(event.payload));
 export const refreshCapabilities = (): Promise<void> => invoke('refresh_capabilities');
+export const clearDeviceCrash = (deviceId: string, family?: string): Promise<void> =>
+  invoke('clear_device_crash', { deviceId, family: family ?? null });
 /** With a pair, both targets ("original" or a job id of this image) are decoded
  * into the runtime's pair slots; without one, the newest result is decoded alone. */
 export const requestImageComparison = (

@@ -8608,6 +8608,34 @@ pub fn refresh_capabilities(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     worker::send(&state, &json!({"type": "capabilities_request", "data": {}}))
 }
 
+pub(crate) fn clear_device_crash_checked(
+    state: &AppState,
+    device_id: &str,
+    family: Option<&str>,
+) -> AppResult<()> {
+    let device_id = device_id.trim();
+    if device_id.is_empty() {
+        return Err(AppError::Validation("device_id must not be empty".into()));
+    }
+    let family = family.map(str::trim).filter(|value| !value.is_empty());
+    worker::send(
+        state,
+        &json!({
+            "type": "clear_device_crash_request",
+            "data": { "device_id": device_id, "family": family }
+        }),
+    )
+}
+
+#[tauri::command]
+pub fn clear_device_crash(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+    family: Option<String>,
+) -> AppResult<()> {
+    clear_device_crash_checked(&state, &device_id, family.as_deref())
+}
+
 #[tauri::command]
 pub fn probe_path(state: State<'_, Arc<AppState>>, app: AppHandle, path: String) -> AppResult<()> {
     let (encoded, is_queued, is_video) = probe_path_checked(&state, &path)?;

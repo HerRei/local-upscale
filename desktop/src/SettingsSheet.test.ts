@@ -1171,6 +1171,74 @@ describe('SettingsSheet', () => {
     ).toBeNull();
   });
 
+  it('shows the auto-skipped crashed device note with a Try again button in Automatic mode', async () => {
+    const user = userEvent.setup();
+    const onRetrySkippedDevice = vi.fn(async () => undefined);
+    const skippedCaps = {
+      ...demoSnapshot().capabilities,
+      devices: [
+        {
+          id: 'openvino:0',
+          type: 'openvino',
+          name: 'Intel(R) UHD Graphics 620 (iGPU) (OpenVINO)',
+          total_memory: 8 * 1024 ** 3,
+          free_memory: 4 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'directml:0',
+          type: 'directml',
+          name: 'Intel(R) UHD Graphics 620 (DirectML)',
+          total_memory: 8 * 1024 ** 3,
+          free_memory: 4 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 10 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+      ],
+      device_choice: {
+        device_id: 'directml:0',
+        code: 'picked' as const,
+        skipped_device_id: 'openvino:0',
+        skipped_name: 'Intel UHD Graphics 620 (OpenVINO)',
+        skipped_recorded: '2026-12-21T23:00:00+00:00',
+      },
+    };
+
+    const view = renderSheet({
+      section: 'performance',
+      capabilities: skippedCaps,
+      settings: {
+        ...demoSnapshot().settings,
+        device_id: 'directml:0',
+        automatic_device: true,
+      },
+      onRetrySkippedDevice,
+    });
+    expect(
+      screen.getByText(
+        'Auto skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+      ),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetrySkippedDevice).toHaveBeenCalledTimes(1);
+    expect(onRetrySkippedDevice).toHaveBeenCalledWith('openvino:0', undefined);
+    view.unmount();
+  });
+
   it('the engine row carries Labs on the ARM build', async () => {
     const user = userEvent.setup();
     const snap = demoSnapshot({ armQnn: true });

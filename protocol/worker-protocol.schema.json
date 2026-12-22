@@ -19,6 +19,7 @@
     { "$ref": "#/$defs/videoJobRequest" },
     { "$ref": "#/$defs/benchmarkRequest" },
     { "$ref": "#/$defs/cancelRequest" },
+    { "$ref": "#/$defs/clearDeviceCrashRequest" },
     { "$ref": "#/$defs/setLowPriorityRequest" },
     { "$ref": "#/$defs/modelSpeedsRequest" },
     { "$ref": "#/$defs/photoPlanRequest" },
@@ -177,6 +178,25 @@
               "enum": ["capabilities_request", "shutdown_request", "region_clear", "patch_release"]
             },
             "data": { "type": "object", "maxProperties": 0 }
+          }
+        }
+      ]
+    },
+    "clearDeviceCrashRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "clear_device_crash_request" },
+            "data": {
+              "type": "object",
+              "required": ["device_id"],
+              "properties": {
+                "device_id": { "type": "string", "minLength": 1 },
+                "family": { "type": ["string", "null"] }
+              },
+              "additionalProperties": false
+            }
           }
         }
       ]

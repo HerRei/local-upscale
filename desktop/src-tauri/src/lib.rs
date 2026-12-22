@@ -636,6 +636,7 @@ fn build_application(
                 commands::list_media_results,
                 commands::list_all_media_results,
                 commands::refresh_capabilities,
+                commands::clear_device_crash,
                 commands::probe_path,
                 commands::download_model,
                 commands::cancel_download,

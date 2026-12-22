@@ -568,11 +568,23 @@ export interface MediaCapabilities {
   external_ffmpeg?: { detected: string[]; candidates: string[] };
 }
 
+/** Per-model-family automatic skip when a device crashed only for that family. */
+export interface FamilyDeviceSkip {
+  device_id: string;
+  skipped_device_id: string;
+  skipped_name: string;
+  skipped_recorded?: string;
+}
+
 /** Automatic default device choice and why it landed there (C24). */
 export interface DeviceChoice {
   device_id: string;
   code: 'cpu_faster' | 'only_device' | 'picked';
   slower_name?: string;
+  skipped_device_id?: string;
+  skipped_name?: string;
+  skipped_recorded?: string;
+  family_skips?: Record<string, FamilyDeviceSkip>;
 }
 
 export interface CapabilityInfo {

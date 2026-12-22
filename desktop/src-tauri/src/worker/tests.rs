@@ -187,6 +187,7 @@ fn report_hardware(state: &Arc<AppState>, ids: &[&str], choice: &str, supported:
             }
             .into(),
             slower_name: None,
+            ..Default::default()
         }),
         ..CapabilityInfo::default()
     };
@@ -225,6 +226,86 @@ fn automatic_hardware_follows_adapter_reorder() {
     let saved = crate::settings::load(&paths).0;
     assert_eq!(saved.device_id, "directml:0");
     assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_skips_crashed_device_while_manual_choice_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_hardware(
+        &state,
+        &["openvino:0", "directml:0", "cpu"],
+        "openvino:0",
+        true,
+    );
+    assert_eq!(crate::settings::load(&paths).0.device_id, "openvino:0");
+    assert!(crate::settings::load(&paths).0.automatic_device);
+
+    // Engine records a crash on openvino:0 and reports directml:0 as next-best.
+    let skipped_caps = CapabilityInfo {
+        system_ram_total: 16 * 1024 * 1024 * 1024,
+        devices: ["openvino:0", "directml:0", "cpu"]
+            .iter()
+            .map(|id| DeviceInfo {
+                id: (*id).into(),
+                ..DeviceInfo::default()
+            })
+            .collect(),
+        device_choice: Some(crate::types::DeviceChoice {
+            device_id: "directml:0".into(),
+            code: "picked".into(),
+            skipped_device_id: Some("openvino:0".into()),
+            skipped_name: Some("Intel UHD Graphics 620 (OpenVINO)".into()),
+            skipped_recorded: Some("2026-12-21T23:00:00+00:00".into()),
+            ..Default::default()
+        }),
+        ..CapabilityInfo::default()
+    };
+    apply_worker_envelope(&state, &envelope("capabilities_info", json!(skipped_caps))).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    let stored_choice = lock(&state.capabilities)
+        .unwrap()
+        .device_choice
+        .clone()
+        .unwrap();
+    assert_eq!(
+        stored_choice.skipped_device_id.as_deref(),
+        Some("openvino:0")
+    );
+    assert_eq!(
+        stored_choice.skipped_name.as_deref(),
+        Some("Intel UHD Graphics 620 (OpenVINO)")
+    );
+
+    // Manual override to openvino:0 stays saved even when another skipped report arrives.
+    let mut manual = saved;
+    manual.device_id = "openvino:0".into();
+    manual.automatic_device = false;
+    crate::commands::save_settings_checked(&state, manual).unwrap();
+    apply_worker_envelope(&state, &envelope("capabilities_info", json!(skipped_caps))).unwrap();
+    let after_manual = crate::settings::load(&paths).0;
+    assert_eq!(after_manual.device_id, "openvino:0");
+    assert!(!after_manual.automatic_device);
+}
+
+#[test]
+fn clear_device_crash_checked_forwards_request_and_rejects_blank() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+
+    assert!(crate::commands::clear_device_crash_checked(&state, "   ", None).is_err());
+
+    crate::commands::clear_device_crash_checked(&state, "openvino:0", Some("SPAN")).unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["type"], "clear_device_crash_request");
+    assert_eq!(sent["data"]["device_id"], "openvino:0");
+    assert_eq!(sent["data"]["family"], "SPAN");
 }
 
 #[test]

@@ -3090,6 +3090,7 @@
   "settings.performance.engine.change": "[Çĥåñĝë… ~]",
   "settings.performance.engine.desc": "[Ţĥë ïñƒëŕëñçë ŕüñţïɱë ĹöçåĺŠŔ üšëš öñ ţĥïš çöɱþüţëŕ. ~åëïöü~åëïöü~åëïö]",
   "settings.performance.engine.label": "[Ëñĝïñë ~]",
+  "settings.performance.hardware.autoSkippedCrashedNote": "[Åüţö šķïþþëð {{device}} åƒţëŕ ïţ çŕåšĥëð ĺåšţ ţïɱë. ~åëïöü~åëïöü~]",
   "settings.performance.hardware.automatic": "[Åüţöɱåţïç ~å]",
   "settings.performance.hardware.cpuFasterNote": "[ĹöçåĺŠŔ üšëš ţĥë ÇÞÜ: ïţ ŵåš ƒåšţëŕ ţĥåñ ţĥë {{device}} ïñ ţĥë šþëëð çĥëçķ. ~åëïöü~åëïöü~åëïöü~åëï]",
   "settings.performance.hardware.desc": "[Ŵĥïçĥ þŕöçëššöŕ ŕüñš ţĥë ɱöðëĺš. Å ɱöðëĺ ţĥåţ çåññöţ üšë ÿöüŕ çĥöïçë ŕüñš öñ ţĥë ñëẋţ ƀëšţ öñë. ~åëïöü~åëïöü~åëïöü~åëïöü~åëïöü~å]",

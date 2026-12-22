@@ -11592,6 +11592,14 @@
     setupPending={settings.privacy_choice_made === false}
     {setupFinishedInSession}
     onOpenHardware={() => openSettings('performance', 'hardware')}
+    onRetrySkippedDevice={async (deviceId, family) => {
+      clearActionError();
+      try {
+        await api.clearDeviceCrash(deviceId, family);
+      } catch (error) {
+        reportError($t('app.error.refreshHardware'), error);
+      }
+    }}
     {downloadEngine}
     {cancelEngineDownload}
     {dismissGpuDownloadNotice}
@@ -12091,6 +12099,14 @@
       } catch (error) {
         reportError($t('app.error.refreshHardware'), error);
         return false;
+      }
+    }}
+    onRetrySkippedDevice={async (deviceId, family) => {
+      clearActionError();
+      try {
+        await api.clearDeviceCrash(deviceId, family);
+      } catch (error) {
+        reportError($t('app.error.refreshHardware'), error);
       }
     }}
     onOpenEngineManager={() => void openEngineManager()}

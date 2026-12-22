@@ -1005,22 +1005,209 @@ def _device_rank(device: dict) -> tuple[int, int, int]:
     return (tier, 0 if device.get("is_integrated") else 1, int(device.get("total_memory") or 0))
 
 
-def _device_choice(devices: list[dict]) -> dict:
-    """Automatic default device choice and why it landed where it did."""
+def _device_display_label(name: str) -> str:
+    """Device name for running text: clean name plus its route tag if present."""
+    route_match = _ROUTE_SUFFIX.search(name)
+    base = clean_device_name(name)
+    if route_match:
+        return f"{base} {route_match.group(0).strip()}"
+    return base
+
+
+def _read_linux_module_version(module: str) -> str | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        value = Path(f"/sys/module/{module}/version").read_text(encoding="utf-8").strip()
+        return value or None
+    except OSError:
+        return None
+
+
+def device_driver_fingerprint(device: dict) -> str | None:
+    """Best-effort driver/runtime version fingerprint for stale-crash detection."""
+    explicit = device.get("driver")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    dev_id = str(device.get("id") or "")
+    kind = str(device.get("type") or "")
+    if dev_id.startswith(("directml:", "openvino:", "qnn:")):
+        try:
+            from .inference import _onnx_route
+
+            route = _onnx_route(dev_id)
+            if route is not None and route.identity:
+                return route.identity
+        except Exception:  # noqa: BLE001
+            pass
+    if kind == "mps":
+        return platform.mac_ver()[0] or None
+    if kind == "rocm":
+        driver = _read_linux_module_version("amdgpu")
+        hip = getattr(torch.version, "hip", None)
+        parts = [p for p in (driver, f"hip:{hip}" if hip else None) if p]
+        return "|".join(parts) or None
+    if kind == "cuda":
+        driver = _read_linux_module_version("nvidia")
+        cuda = getattr(torch.version, "cuda", None)
+        parts = [p for p in (driver, f"cuda:{cuda}" if cuda else None) if p]
+        return "|".join(parts) or None
+    if kind == "xpu":
+        xpu_ver = getattr(torch.version, "xpu", None)
+        return f"xpu:{xpu_ver}" if xpu_ver else None
+    return None
+
+
+def _device_onnx_crash_key(device: dict) -> str | None:
+    dev_id = str(device.get("id") or "")
+    if not dev_id.startswith(("directml:", "openvino:", "qnn:")):
+        return None
+    try:
+        from .gpu_guard import current_app_version
+        from .inference import _onnx_route
+
+        route = _onnx_route(dev_id)
+        if route is None:
+            return None
+        return "|".join((route.identity, route.device, route.provider, current_app_version()))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def select_automatic_device(
+    devices: list[dict],
+    *,
+    family: str | None = None,
+    verdicts: dict | None = None,
+    crash_notes=None,
+) -> dict:
+    """Automatic device choice (optionally for a model family), skipping crashed devices."""
+    if len(devices) <= 1:
+        only_id = devices[0]["id"] if devices else "cpu"
+        return {"device_id": only_id, "code": "only_device"}
     non_cpu = [device for device in devices if device["type"] != "cpu"]
     if not non_cpu:
         return {"device_id": "cpu", "code": "only_device"}
-    verdicts = _read_verdicts()
-    usable = [device for device in non_cpu if not _device_slower_than_cpu(device, verdicts)]
+
+    from .gpu_guard import CrashNotes, gate_cache_directory
+
+    notes = crash_notes if crash_notes is not None else CrashNotes(gate_cache_directory())
+    drivers: dict[str, str] = {}
+    crash_keys: dict[str, str | None] = {}
+    for device in devices:
+        dev_id = device["id"]
+        fp = device_driver_fingerprint(device)
+        if fp:
+            drivers[dev_id] = fp
+        crash_keys[dev_id] = _device_onnx_crash_key(device)
+    notes.prune_stale(driver_by_device=drivers, crash_key_by_device=crash_keys)
+
+    resolved_verdicts = _read_verdicts() if verdicts is None else verdicts
+    crashed_records: dict[str, dict] = {}
+    for device in non_cpu:
+        dev_id = device["id"]
+        rec = notes.active_crash(
+            dev_id,
+            family=family,
+            driver=drivers.get(dev_id),
+            crash_key=crash_keys.get(dev_id),
+            prune_stale=True,
+        )
+        if rec is not None:
+            crashed_records[dev_id] = rec
+
+    non_slower_all = [
+        device for device in non_cpu if not _device_slower_than_cpu(device, resolved_verdicts)
+    ]
+    preferred_without_crashes = max(non_slower_all, key=_device_rank) if non_slower_all else None
+
+    healthy = [device for device in non_cpu if device["id"] not in crashed_records]
+    usable = [
+        device for device in healthy if not _device_slower_than_cpu(device, resolved_verdicts)
+    ]
+
     if usable:
         best = max(usable, key=_device_rank)
-        return {"device_id": best["id"], "code": "picked"}
-    slower = max(non_cpu, key=_device_rank)
-    return {
-        "device_id": "cpu",
-        "code": "cpu_faster",
-        "slower_name": clean_device_name(slower["name"]),
-    }
+        result: dict[str, Any] = {"device_id": best["id"], "code": "picked"}
+    elif healthy:
+        slower = max(healthy, key=_device_rank)
+        result = {
+            "device_id": "cpu",
+            "code": "cpu_faster",
+            "slower_name": clean_device_name(slower["name"]),
+        }
+    else:
+        result = {"device_id": "cpu", "code": "picked"}
+
+    if (
+        preferred_without_crashes is not None
+        and preferred_without_crashes["id"] in crashed_records
+        and result["device_id"] != preferred_without_crashes["id"]
+    ):
+        skipped_id = preferred_without_crashes["id"]
+        result["skipped_device_id"] = skipped_id
+        result["skipped_name"] = _device_display_label(preferred_without_crashes["name"])
+        recorded = crashed_records[skipped_id].get("recorded")
+        if isinstance(recorded, str) and recorded:
+            result["skipped_recorded"] = recorded
+    return result
+
+
+def resolve_device_for_family(
+    devices: list[dict],
+    *,
+    requested_device: str,
+    automatic: bool,
+    family: str | None = None,
+    crash_notes=None,
+) -> dict:
+    """Resolve the device for a job: manual choices stay untouched; Auto skips crashed ones."""
+    if not automatic or len(devices) <= 1:
+        return {"device_id": requested_device}
+    return select_automatic_device(devices, family=family, crash_notes=crash_notes)
+
+
+def _device_choice(devices: list[dict]) -> dict:
+    """Automatic default device choice and why it landed where it did."""
+    from .gpu_guard import CrashNotes, gate_cache_directory
+
+    notes = CrashNotes(gate_cache_directory())
+    verdicts = _read_verdicts()
+    choice = select_automatic_device(devices, family=None, verdicts=verdicts, crash_notes=notes)
+    if len(devices) <= 1:
+        return choice
+
+    families: set[str] = set()
+    for device in devices:
+        if device["type"] == "cpu":
+            continue
+        fp = device_driver_fingerprint(device)
+        families.update(
+            notes.active_family_crashes(
+                device["id"],
+                driver=fp,
+                crash_key=_device_onnx_crash_key(device),
+                prune_stale=True,
+            ).keys()
+        )
+    if families:
+        family_skips: dict[str, dict[str, str]] = {}
+        for fam in sorted(families):
+            fam_choice = select_automatic_device(
+                devices, family=fam, verdicts=verdicts, crash_notes=notes
+            )
+            if fam_choice.get("skipped_device_id"):
+                entry: dict[str, str] = {
+                    "device_id": fam_choice["device_id"],
+                    "skipped_device_id": fam_choice["skipped_device_id"],
+                    "skipped_name": fam_choice["skipped_name"],
+                }
+                if fam_choice.get("skipped_recorded"):
+                    entry["skipped_recorded"] = fam_choice["skipped_recorded"]
+                family_skips[fam] = entry
+        if family_skips:
+            choice["family_skips"] = family_skips
+    return choice
 
 
 def _detect_openvino(devices: list[dict], available_ram: int) -> None:

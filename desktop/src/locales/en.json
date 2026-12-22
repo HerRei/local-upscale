@@ -3090,6 +3090,7 @@
   "settings.performance.engine.change": "Change…",
   "settings.performance.engine.desc": "The inference runtime LocalSR uses on this computer.",
   "settings.performance.engine.label": "Engine",
+  "settings.performance.hardware.autoSkippedCrashedNote": "Auto skipped {{device}} after it crashed last time.",
   "settings.performance.hardware.automatic": "Automatic",
   "settings.performance.hardware.cpuFasterNote": "LocalSR uses the CPU: it was faster than the {{device}} in the speed check.",
   "settings.performance.hardware.desc": "Which processor runs the models. A model that cannot use your choice runs on the next best one.",

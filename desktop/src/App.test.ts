@@ -322,6 +322,7 @@ const api = vi.hoisted(() => ({
     async (_mediaId: string, _keepPartial?: boolean): Promise<void> => undefined,
   ),
   refreshCapabilities: vi.fn(async () => undefined),
+  clearDeviceCrash: vi.fn(async () => undefined),
   probePath: vi.fn(async (_path: string): Promise<void> => undefined),
   detectExternalFFmpeg: vi.fn(async (): Promise<string[]> => []),
   chooseExternalFFmpeg: vi.fn(async (): Promise<string | null> => null),

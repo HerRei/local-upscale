@@ -632,7 +632,17 @@ class _OnnxImage(torch.nn.Module):
             ) from error
 
     def _watch(self):
-        return self.crashes.watch(self._crash_key()) if self._gated else nullcontext()
+        return (
+            self.crashes.watch(
+                self._crash_key(),
+                device_id=self.route.device or None,
+                device_name=self._label(),
+                driver=self.route.identity or None,
+                app_version=_localsr_version(),
+            )
+            if self._gated
+            else nullcontext()
+        )
 
     def _verdict_key(self, graph_hash: str, config: str) -> str:
         import onnxruntime as ort
@@ -807,7 +817,14 @@ class _OnnxImage(torch.nn.Module):
             gpu_guard._PREFLIGHT_TIMEOUTS.add(key)
             return "timeout"
         if outcome == "crashed":
-            self.crashes.mark(key, "preflight")
+            self.crashes.mark(
+                key,
+                "preflight",
+                device_id=self.route.device or None,
+                device_name=self._label(),
+                driver=self.route.identity or None,
+                app_version=_localsr_version(),
+            )
             return "preflight"
         if outcome == "passed" and self.route.persist:
             # Without a known driver identity a later driver could not be told apart.
@@ -854,7 +871,14 @@ class _OnnxImage(torch.nn.Module):
             self.crash_cause = "npu-compiler-missing"
             raise self._rejected()
         if outcome == "crashed":
-            self.crashes.mark(self._crash_key(), "preflight")
+            self.crashes.mark(
+                self._crash_key(),
+                "preflight",
+                device_id=self.route.device or None,
+                device_name=self._label(),
+                driver=self.route.identity or None,
+                app_version=_localsr_version(),
+            )
             self.crash_cause = "preflight"
             raise self._rejected()
         if outcome == "done":
@@ -1108,7 +1132,14 @@ class _OnnxImage(torch.nn.Module):
     def _record_tile_timeout(self, timeout: float) -> None:
         self.execution_verified = False
         self.crash_cause = "tile-timeout"
-        self.crashes.mark(self._crash_key(), "tile-timeout")
+        self.crashes.mark(
+            self._crash_key(),
+            "tile-timeout",
+            device_id=self.route.device or None,
+            device_name=self._label(),
+            driver=self.route.identity or None,
+            app_version=_localsr_version(),
+        )
         if self._active_verdict_target is not None:
             graph_hash, config_name = self._active_verdict_target
             self.verdicts.put(

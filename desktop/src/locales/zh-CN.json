@@ -2950,6 +2950,7 @@
   "settings.performance.engine.change": "更改…",
   "settings.performance.engine.desc": "LocalSR 在这台电脑上使用的推理运行时。",
   "settings.performance.engine.label": "引擎",
+  "settings.performance.hardware.autoSkippedCrashedNote": "“自动”已跳过 {{device}}，因为它上次运行崩溃。",
   "settings.performance.hardware.automatic": "自动",
   "settings.performance.hardware.cpuFasterNote": "LocalSR 当前使用 CPU：在速度测试中，CPU 比 {{device}} 更快。",
   "settings.performance.hardware.desc": "用于运行模型的处理器。无法使用所选硬件的模型会自动在次优硬件上运行。",

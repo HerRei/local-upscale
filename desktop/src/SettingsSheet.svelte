@@ -28,11 +28,13 @@
   import { formatBytes } from './lib/format';
   import {
     automaticHardwareDevice,
+    autoSkippedCrashedNote,
     cpuFasterNote,
     groupedHardware,
     hardwareHelpText,
     npuNote,
     optionLabel,
+    skippedCrashedDevice,
   } from './lib/hardwareRoutes';
   import { tabFromKey } from './lib/keyboard';
   import Dialog from './Dialog.svelte';
@@ -120,6 +122,10 @@
   export let loadDataFolder: () => void = () => undefined;
   export let revealDataFolder: () => Promise<void> = async () => undefined;
   export let refreshCapabilities: () => Promise<boolean> = async () => true;
+  export let onRetrySkippedDevice: (
+    deviceId: string,
+    family?: string,
+  ) => Promise<void> | void = () => undefined;
   export let onOpenEngineManager: () => void = () => undefined;
   export let onOpenIntegrations: () => void = () => undefined;
   export let onOpenUpdates: () => void = () => undefined;
@@ -250,6 +256,22 @@
         hardwareValue === 'auto' ? settings.device_id : hardwareValue,
         $t,
       );
+  $: skippedCrashed = devicePickedManually
+    ? null
+    : skippedCrashedDevice(capabilities, Boolean(settings.automatic_device));
+  $: skippedCrashedText = skippedCrashed
+    ? autoSkippedCrashedNote(capabilities, Boolean(settings.automatic_device), $t)
+    : '';
+  let retryingSkipped = false;
+  async function retrySkippedDevice(): Promise<void> {
+    if (!skippedCrashed || retryingSkipped) return;
+    retryingSkipped = true;
+    try {
+      await onRetrySkippedDevice(skippedCrashed.deviceId, skippedCrashed.family);
+    } finally {
+      retryingSkipped = false;
+    }
+  }
   $: system = systemCodecs(capabilities);
   $: foundFfmpeg = detectedFfmpeg(capabilities);
   $: notifyOn = settings.notify_on_finish ?? true;
@@ -1120,6 +1142,19 @@
               </button>
             </div>
           </div>
+          {#if skippedCrashedText}
+            <p class="settings-note settings-note-action" role="status">
+              <span>{skippedCrashedText}</span>
+              <button
+                type="button"
+                class="button compact"
+                disabled={settingsLocked || retryingSkipped}
+                on:click={() => void retrySkippedDevice()}
+              >
+                {$t('common.tryAgain')}
+              </button>
+            </p>
+          {/if}
           {#if onnxGpu && !npuSelected}
             <p class="settings-note">
               {settings.device_id.startsWith('directml:')

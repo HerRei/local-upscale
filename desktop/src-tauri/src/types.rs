@@ -450,13 +450,31 @@ pub struct DeviceInfo {
     pub neural_engine: bool,
 }
 
+/// Per-model-family automatic skip when a device crashed only for that family.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct FamilyDeviceSkip {
+    pub device_id: String,
+    pub skipped_device_id: String,
+    pub skipped_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_recorded: Option<String>,
+}
+
 /// Automatic default device choice and why it landed there (C24).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DeviceChoice {
     pub device_id: String,
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slower_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_recorded: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub family_skips: std::collections::BTreeMap<String, FamilyDeviceSkip>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
