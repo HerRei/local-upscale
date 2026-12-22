@@ -22,6 +22,11 @@ name: Linux AppImages
 # (`deb`) and no feed entry: apt installs its updates, and GPU engines come from the app.
 # Given a release tag, the verified AppImages (split into 1.9 GB parts when larger than
 # GitHub's asset limit), the .deb, engine packages and bundles are attached.
+# The AppImages bundle a pinned upstream WebKitGTK (packaging/linux/webkitgtk.json) instead of
+# Ubuntu 22.04's 2.50.4, which gets no more security updates: the webkitgtk job builds it on
+# 22.04 (cached by pin and patches, about two hours cold) and every AppImage job installs it
+# over 22.04's copy before bundling. The .deb keeps depending on the system's WebKitGTK and is
+# built after 22.04's packages are put back.
 
 on:
   workflow_dispatch:
@@ -44,8 +49,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  webkitgtk:
+    name: Build the pinned WebKitGTK on Ubuntu 22.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      # Keyed on the pin (version, SHA-256, CMake options, recipe) and the patches, not on the
+      # script: its checks change without changing the build. The cached directory also holds
+      # the corresponding source (the tarball, patches, recipe and licence texts).
+      - name: Restore the built WebKitGTK
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/webkitgtk
+          key: webkitgtk-ubuntu-22.04-${{ hashFiles('packaging/linux/webkitgtk.json', 'packaging/linux/webkitgtk-*.patch') }}
+      - name: Build it
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_WEBKITGTK_WORK: /mnt/lsr/webkitgtk-work
+        run: scripts/build_webkitgtk.sh build /mnt/lsr/webkitgtk
+      - name: Check it (pinned version, core files, glibc 2.35 and GLIBCXX_3.4.30 at most)
+        run: scripts/build_webkitgtk.sh check-stage /mnt/lsr/webkitgtk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+          if-no-files-found: error
+          retention-days: 14
+
   appimage:
     name: Build Linux x86_64 ${{ matrix.backend }} AppImage
+    needs: webkitgtk
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     strategy:
@@ -189,6 +231,17 @@ jobs:
             ubuntu-sources-22.04-${{ matrix.id }}-
             ubuntu-sources-22.04-
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+
+      # Removes 22.04's WebKitGTK packages (with --force-depends, so no apt-get install may run
+      # until the restore) and untars the pinned build in their place: Tauri's bundler then copies
+      # it, and no dpkg package can claim it for the source bundle or the dpkg gate.
+      - name: Install the pinned WebKitGTK over Ubuntu 22.04's
+        run: scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk
+
       - name: Build, verify and smoke-test the AppImage
         run: |
           set -o pipefail
@@ -220,6 +273,16 @@ jobs:
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
             --update-target "${{ matrix.id }}" --commit "$GITHUB_SHA"
+          # The host ran the pinned WebKitGTK, loaded from the AppImage rather than the system.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(scripts/build_webkitgtk.sh version)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library}")
+          assert version == sys.argv[2], f"the AppImage ran WebKitGTK {version}, pinned {sys.argv[2]}"
+          assert library and not library.startswith("/usr/"), f"WebKitGTK came from {library!r}, not the AppImage"
+          PY
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture x86_64 --report "/mnt/lsr/out/$NAME.architecture.json"
           # The portable zip (#200), for the CPU AppImage only: it downloads the CUDA or ROCm
@@ -239,6 +302,8 @@ jobs:
             --report "/mnt/lsr/out/$NAME.libc.json"
           # The host's graphics stack loads ncurses and Wayland from the system, not the bundle (#203).
           python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
+          # Every bundled WebKitGTK file is the pinned build's (GNU build-id), and the core four are there.
+          scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root /mnt/lsr/webkitgtk
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
@@ -282,7 +347,8 @@ jobs:
             --output /mnt/lsr/source --commit "$GITHUB_SHA" \
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
-            "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+            "${EXTRA[@]}" --extra-source webkitgtk=/mnt/lsr/webkitgtk/source \
+            --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
           # Every copyleft entry the gate matched needs its source in this bundle.
           python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --source-report /mnt/lsr/source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
@@ -332,6 +398,9 @@ jobs:
         if: matrix.backend == 'CPU'
         run: |
           set -o pipefail
+          # The .deb runs on the system's WebKitGTK: put 22.04's own packages back first, so the
+          # host is linked, checked and smoke-tested against them, and apt is consistent again.
+          scripts/build_webkitgtk.sh restore /mnt/lsr/webkitgtk
           # Reuses the worker built above; Tauri's deb bundler adds the host compiled with
           # the .deb's identity. WebKitGTK, GTK and GStreamer come from the system.
           python scripts/build_tauri_preview.py --skip-worker --skip-checks --bundles deb
@@ -369,6 +438,11 @@ jobs:
           fi
           python scripts/verify_shipped_binaries.py "${DEB_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           python scripts/verify_appimage_libc.py "$EXTRACT" --report "/mnt/lsr/out/$NAME.libc.json"
+          # Its host must import no webkit_/jsc_ function that 22.04's WebKitGTK lacks.
+          mapfile -t DEB_HOST < <(find "$EXTRACT/usr/bin" -maxdepth 1 -type f -perm -u+x)
+          test "${#DEB_HOST[@]}" = 1
+          scripts/build_webkitgtk.sh check-symbols "${DEB_HOST[0]}" \
+            /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 /usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so.0
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture x86_64 --deb-tree "$EXTRACT" \
             --report "/mnt/lsr/out/$NAME.architecture.json"
@@ -392,6 +466,16 @@ jobs:
           python scripts/smoke_tauri_installer.py --backend CPU --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
             --update-target linux-x86_64-cpu-deb --commit "$GITHUB_SHA"
+          # The installed .deb ran the system's WebKitGTK.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library} (system package {sys.argv[2]})")
+          assert version and sys.argv[2].startswith(version + "-"), f"the .deb ran WebKitGTK {version}"
+          assert library.startswith("/usr/lib/"), f"the .deb's WebKitGTK came from {library!r}"
+          PY
           (cd /mnt/lsr/out && sha256sum "$NAME" > "$NAME.sha256")
           ls -la /mnt/lsr/out
           df -h / /mnt
@@ -551,7 +635,7 @@ jobs:
 
   appimage-labs:
     name: Build Linux x86_64 ${{ matrix.backend }} (Labs) AppImage
-    needs: plan-labs
+    needs: [plan-labs, webkitgtk]
     if: ${{ inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' }}
     continue-on-error: true
     runs-on: ubuntu-22.04
@@ -656,6 +740,17 @@ jobs:
             ubuntu-sources-22.04-${{ matrix.id }}-
             ubuntu-sources-22.04-
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+
+      # Removes 22.04's WebKitGTK packages (with --force-depends, so no apt-get install may run
+      # until the restore) and untars the pinned build in their place: Tauri's bundler then copies
+      # it, and no dpkg package can claim it for the source bundle or the dpkg gate.
+      - name: Install the pinned WebKitGTK over Ubuntu 22.04's
+        run: scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk
+
       - name: Build, verify and smoke-test the Labs AppImage
         run: |
           set -o pipefail
@@ -684,6 +779,16 @@ jobs:
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
             --update-target "${{ matrix.id }}" --commit "$GITHUB_SHA"
+          # The host ran the pinned WebKitGTK, loaded from the AppImage rather than the system.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(scripts/build_webkitgtk.sh version)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library}")
+          assert version == sys.argv[2], f"the AppImage ran WebKitGTK {version}, pinned {sys.argv[2]}"
+          assert library and not library.startswith("/usr/"), f"WebKitGTK came from {library!r}, not the AppImage"
+          PY
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture "${{ matrix.architecture }}" --report "/mnt/lsr/out/$NAME.architecture.json"
           mkdir -p /mnt/lsr/extract
@@ -691,6 +796,8 @@ jobs:
           python scripts/verify_appimage_libc.py /mnt/lsr/extract/squashfs-root --appimage "$ARTIFACT" \
             --report "/mnt/lsr/out/$NAME.libc.json"
           python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
+          # Every bundled WebKitGTK file is the pinned build's (GNU build-id), and the core four are there.
+          scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root /mnt/lsr/webkitgtk
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
@@ -714,7 +821,8 @@ jobs:
             --output /mnt/lsr/source --commit "$GITHUB_SHA" \
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
-            "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+            "${EXTRA[@]}" --extra-source webkitgtk=/mnt/lsr/webkitgtk/source \
+            --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
           # Every copyleft entry the gate matched needs its source in this bundle.
           python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --source-report /mnt/lsr/source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
