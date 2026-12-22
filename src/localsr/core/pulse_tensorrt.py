@@ -20,6 +20,7 @@ from . import gpu_guard, nvidia_pack
 
 logger = logging.getLogger(__name__)
 _DLL_DIRECTORIES = []
+_BUILD_TIMEOUT_SECONDS = 300.0
 
 
 def eligible(architecture: str, device: torch.device, precision: str) -> bool:
@@ -149,7 +150,7 @@ def _build_in_child(root: Path, graph: bytes, device: torch.device) -> bytes:
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                timeout=gpu_guard.TIMEOUT_SECONDS,
+                timeout=min(gpu_guard.TIMEOUT_SECONDS, _BUILD_TIMEOUT_SECONDS),
                 check=True,
                 creationflags=0x08000000 if os.name == "nt" else 0,
             )
