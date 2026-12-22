@@ -10,6 +10,7 @@ import {
 import { formatNumber, translate, type Translator } from './i18n';
 import { modelVariantLabel } from './modelCopy';
 import { displayName, type Fit } from './plan';
+import { isExtraVariant } from './photoBundles';
 import type {
   AppSnapshot,
   CapabilityInfo,
@@ -215,7 +216,7 @@ export interface FamilyContext {
   /** The reasons the engine cannot run a video model, by model id. */
   videoUnavailable: Record<string, unknown>;
   /** The reasons the engine cannot run a photo bundle (Kandinsky), by model id. */
-  photoUnavailable?: Record<string, unknown>;
+  photoUnavailable?: Record<string, { hidden?: boolean } | undefined>;
   /** Optional verified local filenames (used to compute exact missing bytes for shared files). */
   installedFiles?: ReadonlySet<string>;
   /** Current machine/engine context for LocalSR's own quant/optimisation notes. */
@@ -408,7 +409,10 @@ export function familyOf(
   }
   const pickedPhoto = photoBundles.find((model) => model.model_id === modelId);
   if (pickedPhoto?.family) {
-    const siblings = photoBundles.filter((model) => model.family === pickedPhoto.family);
+    const siblings = photoBundles.filter(
+      (model) =>
+        model.family === pickedPhoto.family && !context.photoUnavailable?.[model.model_id]?.hidden,
+    );
     const presentFiles = installedFamilyFilenames(siblings, context.installedFiles);
     lines = siblings.map((model) => {
       const shortTag =
@@ -490,7 +494,15 @@ export function familyOf(
       kind: 'reflection',
     }));
   }
-  return lines.length >= 2 ? lines.sort((left, right) => left.download - right.download) : [];
+  // An AMD-only extra (INT8) sorts after the default sizes whatever its download.
+  const extras = new Set(photoBundles.filter(isExtraVariant).map((model) => model.model_id));
+  return lines.length >= 2
+    ? lines.sort(
+        (left, right) =>
+          Number(extras.has(left.model_id)) - Number(extras.has(right.model_id)) ||
+          left.download - right.download,
+      )
+    : [];
 }
 
 export interface FamilyRecommendationOptions {

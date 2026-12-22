@@ -94,6 +94,7 @@ describe('photo bundles', () => {
       reason:
         'Kandinsky ImageSR 2.0 INT8 runs on AMD graphics cards under Linux only. Use Kandinsky ImageSR 2.0 Q8 on this device.',
       tag: 'Not on this device',
+      hidden: true,
     };
     expect(
       photoModelUnavailable(int8, engine, capabilities(32, [amd(16)]), 'cuda:0'),
@@ -125,7 +126,7 @@ describe('photo bundles', () => {
     };
     expect(
       photoModelUnavailable(int8, engine, capabilities(32, [amd(16)]), 'cuda:0', { plan }),
-    ).toEqual(refusal);
+    ).toEqual({ ...refusal, hidden: undefined });
     // The other variants keep running on NVIDIA and Apple graphics.
     expect(
       photoModelUnavailable(q8, engine, capabilities(32, [device('cuda:0', 24)]), 'cuda:0'),

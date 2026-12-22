@@ -942,8 +942,8 @@ describe('Generative', () => {
       }
       return rows;
     };
-    // Q8, BF16 and (lane 400) the AMD-only INT8.
-    expect(rowsAfterHead()).toEqual(['Kandinsky ImageSR 2.03 sizes']);
+    // The AMD-only INT8 is left out on this NVIDIA card: two sizes.
+    expect(rowsAfterHead()).toEqual(['Kandinsky ImageSR 2.02 sizes']);
     const withRows = counts();
     cleanup();
     renderLibrary((snapshot) => card(snapshot, { feature: false }), { slot: 'primary' });

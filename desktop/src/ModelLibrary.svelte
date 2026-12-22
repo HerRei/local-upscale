@@ -42,6 +42,7 @@
     generativeBlurb,
     generativeHead,
     generativeTip,
+    isExtraVariant,
     isPhotoBundleTooHeavy,
     listedPhotoModels,
     photoModelLicences,
@@ -409,10 +410,12 @@
     snapshot.catalog,
     'upscale',
     snapshot.engine?.features ?? [],
-  );
+  ).filter((model) => !photoUnavailable[model.model_id]?.hidden);
   $: jobBundles =
     context.slot === 'primary'
-      ? listedPhotoModels(snapshot.catalog, context.task, snapshot.engine?.features ?? [])
+      ? listedPhotoModels(snapshot.catalog, context.task, snapshot.engine?.features ?? []).filter(
+          (model) => !photoUnavailable[model.model_id]?.hidden,
+        )
       : [];
   $: photoUnavailable = Object.fromEntries(
     photoBundles.map((model) => [
@@ -719,8 +722,11 @@
     ) {
       return selectedVideo;
     }
+    // An AMD-only extra (INT8) comes after the default sizes whatever its download.
     const sorted = [...family.members].sort(
-      (left, right) => left.total_size_bytes - right.total_size_bytes,
+      (left, right) =>
+        Number(isExtraVariant(left)) - Number(isExtraVariant(right)) ||
+        left.total_size_bytes - right.total_size_bytes,
     );
     const bundle = photoBundles.some((item) => item.model_id === sorted[0]?.model_id);
     const unavail = bundle ? photoUnavailable : videoUnavailable;

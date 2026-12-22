@@ -63,6 +63,16 @@ export interface PhotoAvailabilityOptions {
 export interface PhotoBundleUnavailable {
   reason: string;
   tag: string;
+  /** An extra variant this device can never run (and has not installed): the library leaves it
+   * out of the family instead of listing a size that only says "Not on this device". */
+  hidden?: boolean;
+}
+
+/** A variant for AMD cards only (catalog `unsupported_backends` names Apple and NVIDIA). It is
+ * an extra next to the family's default size: it sorts last and is never the representative. */
+export function isExtraVariant(model: Pick<CatalogVideoModel, 'unsupported_backends'>): boolean {
+  const backends = model.unsupported_backends ?? [];
+  return backends.includes('mps') && backends.includes('cuda');
 }
 
 const memoryShortageEntries = new WeakSet<PhotoBundleUnavailable>();
@@ -310,7 +320,9 @@ export function photoModelUnavailable(
     };
   }
   const backend = capabilities.devices.find((device) => device.id === deviceId)?.type.toLowerCase();
-  if (backend && model.unsupported_backends?.includes(backend)) return amdOnly(name, tr);
+  if (backend && model.unsupported_backends?.includes(backend)) {
+    return { ...amdOnly(name, tr), hidden: !model.installed };
+  }
   if (options?.plan && (!model.model_id || options.plan.model_id === model.model_id)) {
     return unavailableFromPlan(name, options.plan, alternative, tr);
   }
