@@ -2,14 +2,19 @@
 with fal's outpaint LoRA fill the new area.
 
 The model only ever sees a small green canvas (the photo scaled into it, the new area pure
-#00FF00) and answers with the whole canvas redrawn. It also redraws the photo's own area
-(slightly brighter and softer), so the result is never used as it comes back:
+#00FF00) and answers with the whole canvas redrawn. It also redraws the photo's own area, off in
+colour (green-tinted in the middle from the green border's bleed, a little off at the edge), so
+the result is never used as it comes back:
 
-1. the model's picture is tone-matched to the photo it was given (gain and offset per channel),
-2. enlarged to the real canvas size,
-3. a smooth correction (photo minus the redraw at the edge) is carried into the new area and
-   fades out over a short band, so the seam has no step,
+1. a black-and-white photo gets a neutral new area (the model colours it),
+2. the model's picture is enlarged to the real canvas size,
+3. the difference between the photo and the model's redraw next to the photo's edge is carried
+   into the new area: its slow part (the model's colour offset there) over the whole new area,
+   its fine part over a short band, so the seam has no step and a second pass no band,
 4. the photo's own pixels are pasted back untouched.
+
+No colour statistic of the whole redraw is used: the green bleed sits in its middle, not in the
+new area, and a match on it turned the new area magenta (real-model run, 22 Dec 2026).
 
 Everything here is plain numpy/PIL so it can be tested without a model. ``run_passes`` is the
 only part that calls the native runtime (through a callback the edit job gives it).
@@ -40,8 +45,13 @@ FILL_RGB = (0, 255, 0)
 DEFAULT_PROMPT = "Fill the green spaces according to the image"
 
 FEATHER_MIN = 8
-FEATHER_SHARE = 0.01  # of the canvas's short side
-TONE_GAIN_RANGE = (0.8, 1.25)
+FEATHER_SHARE = 0.01  # of the canvas's short side: the fine part of the seam correction
+FINE_SIGMA_SHARE = 0.01  # of the model picture's short side
+COARSE_SIGMA_SHARE = 0.05  # the slow part: the model's colour offset along the photo's edge
+COARSE_LIMIT = 40.0  # levels; the slow part never moves the new area further than this
+RING_DEPTH = 3  # model pixels along the photo's edge where the seam correction is measured
+MONOCHROME_CHROMA = 12  # 99th percentile of max-min over RGB, 8-bit levels
+LUMA = np.array([0.299, 0.587, 0.114], np.float32)
 CHUNK_ROWS = 256
 
 COMPOSITE_SOURCE_TYPE = (
@@ -161,6 +171,19 @@ def _smoothstep(value: np.ndarray) -> np.ndarray:
     return value * value * (3.0 - 2.0 * value)
 
 
+def is_monochrome(pixels: np.ndarray) -> bool:
+    """True for a black-and-white photo (also one saved as RGB): next to no colour anywhere."""
+    rgb = np.asarray(pixels)[..., :3].astype(np.int16)
+    chroma = rgb.max(-1) - rgb.min(-1)
+    return float(np.percentile(chroma, 99)) <= MONOCHROME_CHROMA
+
+
+def _neutral(picture: np.ndarray, like: np.ndarray) -> np.ndarray:
+    """``picture``'s light and dark in the faint tint of ``like`` (zero for a true grey photo)."""
+    tint = (like - (like @ LUMA)[..., None]).mean((0, 1))
+    return np.clip((picture @ LUMA)[..., None] + tint, 0.0, 255.0).astype(np.float32)
+
+
 def compose(
     photo: Image.Image,
     add: Expand,
@@ -187,68 +210,76 @@ def compose(
     reference_f = np.asarray(reference.convert("RGB"), dtype=np.float32)
     model_h, model_w = model_f.shape[:2]
     x0, y0, x1, y1 = box
+    truth = reference_f[y0:y1, x0:x1]
 
-    # 1. Tone: bring the model's colour to the photo's, from the area both of them show.
-    redraw, truth = model_f[y0:y1, x0:x1], reference_f[y0:y1, x0:x1]
-    mean_redraw, std_redraw = redraw.mean((0, 1)), redraw.std((0, 1))
-    mean_truth, std_truth = truth.mean((0, 1)), truth.std((0, 1))
-    gain = np.where(
-        std_redraw > 1e-3,
-        np.clip(std_truth / np.maximum(std_redraw, 1e-3), *TONE_GAIN_RANGE),
-        1.0,
-    ).astype(np.float32)
-    matched = np.clip((model_f - mean_redraw) * gain + mean_truth, 0.0, 255.0)
+    # 1. A black-and-white photo: the model's colour is dropped, its light and dark kept.
+    if is_monochrome(truth):
+        model_f = _neutral(model_f, truth)
 
-    # 2. The seam: what is left of the difference at the photo's edge, as a smooth field.
-    residual = truth - matched[y0:y1, x0:x1]
-    sigma = max(2.0, 0.01 * min(model_w, model_h))
-    residual = cv2.GaussianBlur(residual, (0, 0), sigma, borderType=cv2.BORDER_REFLECT)
-    field = np.pad(residual, ((y0, model_h - y1), (x0, model_w - x1), (0, 0)), mode="edge")
-    channels = [Image.fromarray(np.ascontiguousarray(field[..., c])) for c in range(3)]
+    # 2. The seam: the photo minus the model's redraw of it, as two smooth fields carried out
+    # from the photo's edge: the slow part (the model's colour offset there) over the whole new
+    # area, the rest over a short band.
+    # Only a thin ring along the photo's edge is measured (a blur over the whole redraw would
+    # pull its green middle into the edge).
+    residual = truth - model_f[y0:y1, x0:x1]
+    ring = np.zeros(residual.shape[:2], np.float32)
+    depth = min(RING_DEPTH, max(1, (y1 - y0) // 2), max(1, (x1 - x0) // 2))
+    ring[:depth], ring[-depth:], ring[:, :depth], ring[:, -depth:] = 1.0, 1.0, 1.0, 1.0
+    short = min(model_w, model_h)
+
+    def ring_blur(sigma):
+        def blur(values):
+            return cv2.GaussianBlur(values, (0, 0), sigma, borderType=cv2.BORDER_REFLECT)
+
+        return blur(residual * ring[..., None]) / np.maximum(blur(ring), 1e-6)[..., None]
+
+    fine = ring_blur(max(2.0, FINE_SIGMA_SHARE * short))
+    coarse = np.clip(ring_blur(max(4.0, COARSE_SIGMA_SHARE * short)), -COARSE_LIMIT, COARSE_LIMIT)
+    pad = ((y0, model_h - y1), (x0, model_w - x1), (0, 0))
+    fields = [np.pad(coarse, pad, mode="edge"), np.pad(fine - coarse, pad, mode="edge")]
+    channels = [
+        [Image.fromarray(np.ascontiguousarray(field[..., c])) for c in range(3)] for field in fields
+    ]
 
     # 3. The model's picture at the canvas size.
-    matched_image = Image.fromarray(np.rint(matched).astype(np.uint8))
+    model_image = Image.fromarray(np.rint(model_f).astype(np.uint8))
     enlarge = upscale or (lambda image, size: image.resize(size, Image.Resampling.BICUBIC))
-    enlarged = enlarge(matched_image, (canvas_w, canvas_h)).convert("RGB")
-    matched_image.close()
+    enlarged = enlarge(model_image, (canvas_w, canvas_h)).convert("RGB")
+    model_image.close()
     out = np.array(enlarged, dtype=np.uint8)
     enlarged.close()
 
-    # 4. Carry the correction a short way into the new area, in strips of rows.
+    # 4. Add the correction to the new area, in strips of rows.
     feather = max(FEATHER_MIN, round(FEATHER_SHARE * min(canvas_w, canvas_h)))
     ox0, oy0 = add.left, add.top
     ox1, oy1 = ox0 + width, oy0 + height
-    cx0, cx1 = max(0, ox0 - feather), min(canvas_w, ox1 + feather)
-    cy0, cy1 = max(0, oy0 - feather), min(canvas_h, oy1 + feather)
-    xs = np.arange(cx0, cx1)
+    xs = np.arange(canvas_w)
     dx = np.maximum(np.maximum(ox0 - xs, xs - (ox1 - 1)), 0).astype(np.float32)
-    for top in range(cy0, cy1, CHUNK_ROWS):
-        bottom = min(cy1, top + CHUNK_ROWS)
-        ys = np.arange(top, bottom)
-        dy = np.maximum(np.maximum(oy0 - ys, ys - (oy1 - 1)), 0).astype(np.float32)
-        weight = _smoothstep(1.0 - np.hypot(dx[None, :], dy[:, None]) / float(feather))
-        source = (
-            cx0 * model_w / canvas_w,
-            top * model_h / canvas_h,
-            cx1 * model_w / canvas_w,
-            bottom * model_h / canvas_h,
-        )
-        correction = np.stack(
+
+    def field_rows(parts, top, bottom):
+        source = (0.0, top * model_h / canvas_h, float(model_w), bottom * model_h / canvas_h)
+        return np.stack(
             [
                 np.asarray(
-                    channel.resize(
-                        (cx1 - cx0, bottom - top), Image.Resampling.BILINEAR, box=source
-                    ),
+                    channel.resize((canvas_w, bottom - top), Image.Resampling.BILINEAR, box=source),
                     dtype=np.float32,
                 )
-                for channel in channels
+                for channel in parts
             ],
             axis=-1,
         )
-        view = out[top:bottom, cx0:cx1].astype(np.float32)
-        out[top:bottom, cx0:cx1] = np.rint(
-            np.clip(view + correction * weight[..., None], 0.0, 255.0)
-        ).astype(np.uint8)
+
+    for top in range(0, canvas_h, CHUNK_ROWS):
+        bottom = min(canvas_h, top + CHUNK_ROWS)
+        ys = np.arange(top, bottom)
+        dy = np.maximum(np.maximum(oy0 - ys, ys - (oy1 - 1)), 0).astype(np.float32)
+        distance = np.hypot(dx[None, :], dy[:, None])
+        weight = _smoothstep(1.0 - distance / float(feather))
+        correction = field_rows(channels[0], top, bottom)
+        if weight.any():
+            correction += field_rows(channels[1], top, bottom) * weight[..., None]
+        view = out[top:bottom].astype(np.float32)
+        out[top:bottom] = np.rint(np.clip(view + correction, 0.0, 255.0)).astype(np.uint8)
 
     # 5. The photo itself, untouched.
     if has_alpha:

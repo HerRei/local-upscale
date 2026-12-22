@@ -1,4 +1,4 @@
-"""Generative Expand (Labs prototype, issue #270): canvas maths, the exact composite, tone match,
+"""Generative Expand (Labs prototype, issue #270): canvas maths, the exact composite, the colour,
 seam, tag writing and the edit job around them, all with a stand-in for the native runtime."""
 
 from __future__ import annotations
@@ -178,23 +178,167 @@ def test_exactness_holds_on_a_random_photo_and_keeps_alpha():
     assert np.all(out[120:, :, 3] == 255) and np.all(out[:, :30, 3] == 255)
 
 
-def test_the_new_border_is_tone_matched_to_the_original():
+# What the real model does (measured on 20 of the owner's photos, 22 Dec 2026, ddp): its redraw
+# of the photo area is green where it is far from the green border (+20 levels G in the middle)
+# and only a little off next to it (+1/+3.5/+7 R/G/B), and its new area carries that small edge
+# cast, not the green one. A stand-in brightened evenly everywhere (the round-1 test) hides what a
+# global match does to such a picture, so these stand-ins have the green cast and local variation.
+EDGE_CAST = np.array([1.0, 3.5, 7.0], np.float32)
+CENTRE_CAST = np.array([0.0, 20.0, 5.0], np.float32)
+
+
+def green_border(reference):
+    return (reference[..., 0] == 0) & (reference[..., 1] == 255) & (reference[..., 2] == 0)
+
+
+def cast_model(reference, truth):
+    """The model's answer for ``reference``: ``truth`` (the true scene at the model size) in the
+    green area with the small edge cast, and the redraw of the rest green-tinted the further it
+    is from the green border, as the real model's is."""
+    import cv2
+
+    green = green_border(reference)
+    redraw = reference.astype(np.float32)
+    distance = cv2.distanceTransform((~green).astype(np.uint8), cv2.DIST_L2, 5)
+    reach = 0.25 * min(reference.shape[:2])
+    share = np.clip(distance / reach, 0.0, 1.0)[..., None]
+    # Its middle also has more contrast than the photo (the round-1 match measured a gain of
+    # about 0.88 on real redraws); next to the green border it follows the photo.
+    centre = redraw[~green].mean(0)
+    redraw = redraw + share * 0.15 * (redraw - centre)
+    redraw = redraw + EDGE_CAST + (CENTRE_CAST - EDGE_CAST) * share
+    fill = truth.astype(np.float32) + EDGE_CAST
+    out = np.where(green[..., None], fill, redraw)
+    # Local variation: the top-left third of the picture sits lighter, redraw and fill alike.
+    height, width = green.shape
+    out[: height // 3, : width // 3] += 9.0
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+
+
+def new_area_mask(shape, add, width, height):
+    mask = np.ones(shape[:2], bool)
+    mask[add.top : add.top + height, add.left : add.left + width] = False
+    return mask
+
+
+def far_from_photo(shape, add, width, height, distance):
+    """The new area more than ``distance`` px from the photo."""
+    mask = np.ones(shape[:2], bool)
+    mask[
+        max(0, add.top - distance) : add.top + height + distance,
+        max(0, add.left - distance) : add.left + width + distance,
+    ] = False
+    return mask
+
+
+def magenta_shift(error):
+    """How far the green channel fell below red and blue, in levels (positive: magenta)."""
+    return float(0.5 * (error[..., 0] + error[..., 2]).mean() - error[..., 1].mean())
+
+
+def test_a_green_tinted_redraw_does_not_turn_the_new_area_magenta():
     full, photo, add, dims, reference, box, model_scene = setup_case()
-    model = fake_model(model_scene, reference, box, brighten=7, shift=(6, -3, 2))
+    model = cast_model(np.asarray(reference), model_scene)
     result = np.asarray(compose(Image.fromarray(photo), add, model, reference, box)).astype(float)
-    truth = full.astype(float)
-    new_area = np.ones(result.shape[:2], bool)
-    new_area[add.top : add.top + 300, add.left : add.left + 400] = False
-    raw_error = np.abs(np.asarray(model.resize(result.shape[1::-1])).astype(float) - truth)[
-        new_area
-    ].mean(0)
-    matched_error = np.abs(result - truth)[new_area].mean(0)
-    assert raw_error.max() > 6.5  # the model's shift is there to be removed
-    assert matched_error.max() < 3.0
-    assert abs((result - truth)[new_area].mean(0)).max() < 1.5
+    far = far_from_photo(result.shape, add, 400, 300, 30)
+    error = (result - full.astype(float))[far]
+    # The round-1 global match subtracted the redraw's green from the new area: about -13
+    # levels of green against red and blue. Now only the small edge cast is left, and it is
+    # taken out too (the seam correction is carried over the whole new area).
+    assert magenta_shift(error) < 1.5, magenta_shift(error)
+    assert np.abs(error.mean(0)).max() < 2.5, error.mean(0)
+    ratio, colour = seam_metric(result.astype(np.uint8), add)
+    assert colour <= 3.0, colour
 
 
-def test_seam_metric_passes_with_the_match_and_fails_without():
+def test_the_new_area_keeps_the_models_content_and_only_its_colour_offset_is_taken_out():
+    full, photo, add, dims, reference, box, model_scene = setup_case()
+    # A model whose new area has its own content: a light patch the photo knows nothing of.
+    patched = model_scene.astype(np.float32).copy()
+    x0, y0, x1, y1 = box
+    patched[: max(4, y0 // 2), :] += 25.0
+    model = cast_model(np.asarray(reference), np.clip(patched, 0, 255))
+    result = np.asarray(compose(Image.fromarray(photo), add, model, reference, box)).astype(float)
+    top_rows = result[: max(1, add.top // 2 - 4), add.left + 40 : add.left + 360]
+    below = result[add.top - 12 : add.top - 6, add.left + 40 : add.left + 360]
+    truth_top = full[: max(1, add.top // 2 - 4), add.left + 40 : add.left + 360].astype(float)
+    truth_below = full[add.top - 12 : add.top - 6, add.left + 40 : add.left + 360].astype(float)
+    # The patch survives (about +25 against the true scene), the rows next to the photo do not.
+    assert (top_rows - truth_top).mean() > 15.0
+    assert abs((below - truth_below).mean()) < 4.0
+
+
+def test_a_black_and_white_photo_gets_a_neutral_new_area():
+    full, photo, add, dims, reference, box, model_scene = setup_case()
+    grey = np.asarray(Image.fromarray(photo).convert("L").convert("RGB"))
+    reference, box = build_reference(Image.fromarray(grey), add, dims)
+    # The model colours its fill (it does on real black-and-white photos), plus its green cast.
+    model = cast_model(np.asarray(reference), model_scene)
+    result = np.asarray(compose(Image.fromarray(grey), add, model, reference, box))
+    new = new_area_mask(result.shape, add, 400, 300)
+    chroma = result.max(-1).astype(int) - result.min(-1).astype(int)
+    assert np.percentile(chroma[new], 99) <= 2, np.percentile(chroma[new], 99)
+    assert result[add.top : add.top + 300, add.left : add.left + 400].tobytes() == grey.tobytes()
+    # The fill still has the model's light and dark, not a flat grey.
+    assert result[new].std() > 10.0
+
+
+def test_a_muted_colour_photo_keeps_its_colour_fill():
+    full, photo, add, dims, reference, box, model_scene = setup_case()
+    # Fog: a low-saturation photo is still a colour photo.
+    muted = 0.8 * np.asarray(
+        Image.fromarray(photo).convert("L").convert("RGB"), np.float32
+    ) + 0.2 * photo.astype(np.float32)
+    muted = np.clip(muted, 0, 255).astype(np.uint8)
+    assert np.percentile(muted.max(-1).astype(int) - muted.min(-1).astype(int), 99) > 12
+    reference, box = build_reference(Image.fromarray(muted), add, dims)
+    model = cast_model(np.asarray(reference), model_scene)
+    result = np.asarray(compose(Image.fromarray(muted), add, model, reference, box))
+    new = far_from_photo(result.shape, add, 400, 300, 30)
+    chroma = result.max(-1).astype(int) - result.min(-1).astype(int)
+    assert np.percentile(chroma[new], 50) > 20
+
+
+def test_two_passes_leave_no_band_where_the_second_pass_starts(tmp_path):
+    """45 % on the right: two passes (25 % + 20 %). The second pass works on the first one's
+    result; the band where it starts must not show."""
+    from localsr.core.image_edit import edit_dimensions
+    from localsr.core.image_expand import run_passes
+
+    width, height, extra = 400, 300, 180
+    full = scene(width + extra, height)
+    photo = full[:, :width].copy()
+    runs = []
+
+    def run_native(reference_path, result_path, dimensions, index, count):
+        reference = np.asarray(Image.open(reference_path).convert("RGB"))
+        canvas_w = width + (100 if index == 0 else extra)
+        truth = np.asarray(
+            Image.fromarray(full[:, :canvas_w]).resize(dimensions, Image.Resampling.LANCZOS)
+        )
+        cast_model(reference, truth).save(result_path)
+        runs.append(dimensions)
+
+    out = run_passes(
+        Image.fromarray(photo),
+        {"left": 0, "top": 0, "right": extra, "bottom": 0},
+        max_dimension=384,
+        run_native=run_native,
+        work=tmp_path,
+        cancel=threading.Event(),
+    )
+    assert len(runs) == 2 and edit_dimensions(width + extra, height, 384) == runs[1]
+    result = np.asarray(out).astype(float)
+    assert result[:, :width].astype(np.uint8).tobytes() == photo.tobytes()
+    error = result - full.astype(float)
+    boundary = width + 100
+    first = error[:, boundary - 20 : boundary].mean((0, 1))
+    second = error[:, boundary + 12 : boundary + 40].mean((0, 1))
+    assert np.abs(second - first).max() < 2.5, (first, second)
+    assert magenta_shift(error[:, width + 10 :]) < 3.0  # round 1: about 17
+
+
+def test_seam_metric_passes_with_the_seam_correction_and_fails_without():
     full, photo, add, dims, reference, box, model_scene = setup_case()
     model = fake_model(model_scene, reference, box, brighten=7, shift=(10, -6, 4))
     good = compose(Image.fromarray(photo), add, model, reference, box)
