@@ -1221,3 +1221,182 @@ def test_inference_recovers_from_memory_error_and_metal_oom(error, frame_mode, t
             writer.cleanup()
     assert seen_tiles[0] == (128, 128)
     assert any(max(h, w) == 64 for h, w in seen_tiles)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32])
+def test_chw_tile_core_is_written_by_a_threaded_torch_copy_with_the_same_bytes(dtype, monkeypatch):
+    # Lane 403: the numpy CHW -> HWC scatter of a 4K float frame took ~30 ms in the
+    # inference thread; torch's copy of the permuted view gives the same bytes in ~2 ms.
+    from localsr.core import inference
+
+    rng = np.random.default_rng(413)
+    out_hwc = (rng.random((40, 50, 3)) * 200).astype(dtype)
+    out_array = out_hwc.transpose(2, 0, 1)
+    tile = SimpleNamespace(out_x=7, out_y=5, out_w=20, out_h=30)
+    core = (rng.random((3, 30, 20)) * 255).astype(dtype)
+    expected = out_hwc.copy()
+    expected.transpose(2, 0, 1)[:, 5:35, 7:27] = core
+
+    copies = []
+    from_numpy = torch.from_numpy
+    monkeypatch.setattr(torch, "from_numpy", lambda array: copies.append(1) or from_numpy(array))
+    inference._write_tile_core(out_hwc, out_array, tile, core)
+    assert out_hwc.tobytes() == expected.tobytes()
+    assert copies
+
+
+@pytest.mark.parametrize("float_output", [False, True])
+def test_tiled_frame_bytes_match_the_model_output_after_the_tile_write(float_output):
+    adapter = DummyAdapter(4)
+    engine = InferenceEngine(adapter)
+    engine.load_model("dummy-write", "cpu", "fp32", adapter.model_info)
+    frame = torch.rand((3, 45, 70), generator=torch.Generator().manual_seed(5))
+    result = engine.process_frame(
+        frame,
+        adapter.model_info,
+        32,
+        4,
+        threading.Event(),
+        lambda *_: None,
+        safe_memory=False,
+        float_output=float_output,
+    )
+    upscaled = torch.nn.functional.interpolate(frame[None], scale_factor=4, mode="nearest")[0]
+    if float_output:
+        expected = upscaled.numpy()
+    else:
+        expected = upscaled.clamp(0, 1).mul(255.0).round().to(torch.uint8).numpy()
+    assert result.shape == expected.shape
+    assert np.ascontiguousarray(result).tobytes() == np.ascontiguousarray(expected).tobytes()
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs a GPU device (MPS)")
+def test_gpu_tiles_without_the_metal_hwc_kernel_come_back_interleaved_with_cpu_bytes(
+    monkeypatch,
+):
+    # CUDA and ROCm have no HWC rounding kernel: they now permute on the device before the
+    # copy back. MPS with its kernel turned off runs that same code on a real GPU here.
+    from localsr.core import inference, mps_quantise
+
+    monkeypatch.setenv(mps_quantise.DISABLE_ENV, "1")
+    layouts = []
+    write = inference._write_tile_core
+
+    def watched(out_hwc, out_array, tile, core):
+        layouts.append(core.transpose(1, 2, 0).flags.c_contiguous)
+        return write(out_hwc, out_array, tile, core)
+
+    monkeypatch.setattr(inference, "_write_tile_core", watched)
+    frame = torch.rand((3, 72, 96), generator=torch.Generator().manual_seed(9))
+    results = {}
+    for device in ("cpu", "mps"):
+        adapter = DummyAdapter(2)
+        engine = InferenceEngine(adapter)
+        engine.load_model(f"dummy-{device}", device, "fp32", adapter.model_info)
+        layouts.clear()
+        results[device] = engine.process_frame(
+            frame, adapter.model_info, 32, 4, threading.Event(), lambda *_: None, safe_memory=False
+        )
+    assert len(layouts) > 1 and all(layouts)
+    assert np.ascontiguousarray(results["mps"]).tobytes() == (
+        np.ascontiguousarray(results["cpu"]).tobytes()
+    )
+
+
+def _oom_above_adapter(limit, forwards):
+    class OomAboveModel(DummyModel):
+        def forward(self, x):
+            too_big = max(x.shape[-2], x.shape[-1]) > limit
+            forwards.append("oom" if too_big else "ok")
+            if too_big:
+                raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+            return super().forward(x)
+
+    class OomAboveAdapter(DummyAdapter):
+        def load(self, path, device, precision):
+            return OomAboveModel(self.scale).to(device).to(precision), None
+
+    return OomAboveAdapter(2)
+
+
+def test_video_tile_fallback_after_out_of_memory_is_kept_for_later_frames():
+    from localsr.core.inference import TILE_FALLBACK_NOTE
+
+    # Lane 403: every frame ran the failing tile size again, threw away its tiles and
+    # cleared the caches (and the prepared backends) before falling back.
+    forwards = []
+    adapter = _oom_above_adapter(100, forwards)
+    engine = InferenceEngine(adapter)
+    engine.load_model("dummy-oom-video", "cpu", "fp32", adapter.model_info)
+    frames = [
+        torch.rand((3, 150, 150), generator=torch.Generator().manual_seed(i)) for i in range(3)
+    ]
+    per_frame = []
+    for frame in frames:
+        forwards.clear()
+        result = engine.process_frame(
+            frame, adapter.model_info, 128, 8, threading.Event(), lambda *_: None, safe_memory=False
+        )
+        expected = torch.nn.functional.interpolate(frame[None], scale_factor=2, mode="nearest")[0]
+        assert np.array_equal(
+            result, expected.clamp(0, 1).mul(255.0).round().to(torch.uint8).numpy()
+        )
+        per_frame.append(forwards.count("oom"))
+    assert per_frame == [1, 0, 0]
+    assert sum(note.startswith(TILE_FALLBACK_NOTE) for note in engine.notes) == 1
+
+    # A new job (the model released and loaded again) starts from the requested size.
+    engine.release_model()
+    engine.load_model("dummy-oom-video", "cpu", "fp32", adapter.model_info)
+    forwards.clear()
+    engine.process_frame(
+        frames[0], adapter.model_info, 128, 8, threading.Event(), lambda *_: None, safe_memory=False
+    )
+    assert forwards.count("oom") == 1
+
+
+def test_video_auto_tile_size_is_decided_once_per_job(monkeypatch):
+    # Lane 403: CUDA/ROCm re-read free VRAM on every frame; PyTorch's own cached blocks count
+    # as used there, so frame 1 could drop from 256 to 192 px tiles and change seam bytes.
+    from localsr.core import cuda_tuning
+
+    decided = iter([64, 32, 32, 64, 32])
+    calls = []
+
+    def fake_select(architecture, requested, device=None, **kwargs):
+        calls.append(requested)
+        return next(decided)
+
+    monkeypatch.setattr(cuda_tuning, "select_cuda_tile_size", fake_select)
+    adapter = DummyAdapter(2)
+    engine = InferenceEngine(adapter)
+    engine.load_model("dummy-auto-tile", "cpu", "fp32", adapter.model_info)
+    frame = torch.rand((3, 96, 96), generator=torch.Generator().manual_seed(1))
+    sizes = []
+    for _ in range(3):
+        engine.process_frame(
+            frame,
+            adapter.model_info,
+            128,
+            4,
+            threading.Event(),
+            lambda done, total, size: sizes.append(size),
+            safe_memory=False,
+        )
+    assert calls == [128]
+    assert set(sizes) == {64}
+
+    # A new job decides again.
+    engine.release_model()
+    engine.load_model("dummy-auto-tile", "cpu", "fp32", adapter.model_info)
+    sizes.clear()
+    engine.process_frame(
+        frame,
+        adapter.model_info,
+        128,
+        4,
+        threading.Event(),
+        lambda done, total, size: sizes.append(size),
+        safe_memory=False,
+    )
+    assert calls == [128, 128] and set(sizes) == {32}

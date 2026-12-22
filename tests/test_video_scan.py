@@ -736,3 +736,50 @@ def test_the_scan_check_of_a_small_vp9_video_keeps_the_process_alive(tmp_path):
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert int(result.stdout.split()[-1]) > 0
+
+
+def test_the_scan_checks_graphs_run_side_by_side_with_the_serial_verdicts(clips, monkeypatch):
+    # Every video job runs the scan check before its first frame; fieldmatch in both field
+    # orders took ~2 x 23 ms a 1080p frame one after the other (7.5 s for 120 frames, lane 413).
+    import threading
+    from concurrent.futures import Future
+
+    from localsr.core import video_normalization as normalization
+
+    class OneAtATime:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def submit(self, fn, *args):
+            done = Future()
+            done.set_result(fn(*args))
+            return done
+
+        def shutdown(self, *_args, **_kwargs):
+            pass
+
+    with monkeypatch.context() as serial:
+        serial.setattr(normalization, "ThreadPoolExecutor", OneAtATime, raising=False)
+        expected = {name: check_video_scan(str(path)) for name, path in clips.items()}
+
+    pushed_from: set[int] = set()
+
+    class Watched:
+        def __init__(self, graph):
+            self.graph = graph
+
+        def push(self, frame):
+            pushed_from.add(threading.get_ident())
+            self.graph.push(frame)
+
+        def pull(self):
+            return self.graph.pull()
+
+    single, chained = normalization._single_filter_graph, normalization._filter_graph_without_rate
+    monkeypatch.setattr(normalization, "_single_filter_graph", lambda *a: Watched(single(*a)))
+    monkeypatch.setattr(
+        normalization, "_filter_graph_without_rate", lambda *a: Watched(chained(*a))
+    )
+    found = {name: check_video_scan(str(path)) for name, path in clips.items()}
+    assert found == expected
+    assert len(pushed_from - {threading.get_ident()}) >= 2

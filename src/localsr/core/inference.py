@@ -502,6 +502,31 @@ def _wide_pixels(core: torch.Tensor, float_output: bool) -> np.ndarray:
     )
 
 
+def _write_tile_core(out_hwc: np.ndarray, out_array: np.ndarray, tile, core: np.ndarray) -> None:
+    """Write one tile's output core into a frame kept as (H, W, C) memory.
+
+    A (C, H, W) core is copied by torch from its permuted view: numpy's strided scatter runs on
+    one core in the inference thread (~30 ms for a 4K frame), torch's copy is threaded and gives
+    the same bytes. Other dtypes or layouts keep numpy's assignment and its casting.
+    """
+    rows = slice(tile.out_y, tile.out_y + tile.out_h)
+    columns = slice(tile.out_x, tile.out_x + tile.out_w)
+    if core.ndim == 3 and core.shape[0] == out_hwc.shape[2]:
+        core_hwc = core.transpose(1, 2, 0)
+        if core_hwc.flags.c_contiguous:
+            out_hwc[rows, columns, :] = core_hwc
+            return
+        if (
+            core.dtype == out_hwc.dtype
+            and core.dtype in (np.uint8, np.float32)
+            and core.flags.writeable
+            and min(core.strides) >= 0
+        ):
+            torch.from_numpy(out_hwc[rows, columns, :]).copy_(torch.from_numpy(core_hwc))
+            return
+    out_array[:, rows, columns] = core
+
+
 class _LaunchedTile:
     """A tile whose network is queued: its output core, still on the device, and the
     checks that decide whether its pixels may be used."""
@@ -533,6 +558,11 @@ class _LaunchedTile:
                     pixels = hwc.cpu()
                     self.require_usable()
                     return pixels.numpy().transpose(2, 0, 1)
+            if interleaved and core.ndim == 3 and core.shape[0] == 3:
+                # Interleave on the device (CUDA, ROCm): the frame write is then one memcpy.
+                pixels = _quantise_8bit(core).permute(1, 2, 0).contiguous().cpu()
+                self.require_usable()
+                return pixels.numpy().transpose(2, 0, 1)
             pixels = _quantise_8bit(core).cpu()
         else:
             pixels = _quantise_8bit(core.cpu())
@@ -739,6 +769,10 @@ class _GpuAhead:
                     is_hwc = True
             if not is_hwc:
                 core = _quantise_8bit(launched.core)
+                if self.interleaved and core.ndim == 3 and core.shape[0] == 3:
+                    # Interleave on the device (CUDA, ROCm): the frame write is then one memcpy.
+                    core = core.permute(1, 2, 0).contiguous()
+                    is_hwc = True
         else:
             # A queued copy needs one dense block on the device.
             core = launched.core.to(torch.float32, memory_format=torch.contiguous_format, copy=True)
@@ -1502,6 +1536,10 @@ class InferenceEngine:
         self._memory_cap_fraction: dict[str, float | None] = {}
         self._safe_guards: dict[str, _SafeMemoryGuard] = {}
         self._whole_frames_too_large: set[tuple[str | None, int, int]] = set()
+        # Video tile size per model, device, frame size, requested size and safe memory: the
+        # first frame's choice and the size in use after out-of-memory fallbacks. A job ends by
+        # releasing its models, which forgets them.
+        self._video_tile_sizes: dict[tuple, tuple[int, int]] = {}
         # Whether whole frames gave their tiles' bytes, per device, model, precision and kind.
         self._whole_frame_verdicts: dict[tuple, bool] = {}
         self._loaded_backend_ids: dict[str, str] = {}
@@ -2010,6 +2048,8 @@ class InferenceEngine:
         or naming a specific ``path`` drops prepared backends too.
         """
         if path is not None:
+            for key in [key for key in self._video_tile_sizes if key[0] == path]:
+                del self._video_tile_sizes[key]
             self._parked.pop(path, None)
             entry = self._loaded_models.pop(path, None)
             devices = [] if entry is None else [entry[1]]
@@ -2025,6 +2065,7 @@ class InferenceEngine:
             gc.collect()
             self._clear_device_caches(devices)
         else:
+            self._video_tile_sizes.clear()
             self._parked.clear()
             devices = [device for _, device, _ in self._loaded_models.values()]
             self._loaded_models.clear()
@@ -2880,15 +2921,23 @@ class InferenceEngine:
 
         from .cuda_tuning import select_cuda_tile_size
 
-        configured_tile_size = select_cuda_tile_size(
-            getattr(model_info, "architecture", ""),
-            tile_size,
-            device,
-            workload="video",
-            safe_memory=safe_memory,
-        )
+        # Decided on a job's first frame and kept: the automatic CUDA/ROCm size reads free VRAM,
+        # which counts PyTorch's own cached blocks as used, so it could change between frames.
+        # A size that ran out of memory is not tried again on later frames.
+        tile_key = (self._active_path, str(device), h, w, tile_size, safe_memory)
+        decided = self._video_tile_sizes.get(tile_key)
+        if decided is None:
+            chosen = select_cuda_tile_size(
+                getattr(model_info, "architecture", ""),
+                tile_size,
+                device,
+                workload="video",
+                safe_memory=safe_memory,
+            )
+            decided = self._video_tile_sizes[tile_key] = (chosen, chosen)
+        configured_tile_size = decided[1]
         current_tile_size = configured_tile_size
-        min_tile_size = min(current_tile_size, 64) if safe_memory else 4
+        min_tile_size = min(decided[0], 64) if safe_memory else 4
         frame_shape = getattr(model, "whole_frame_shape", None)
         whole = False
         coreml_whole = False
@@ -3103,22 +3152,7 @@ class InferenceEngine:
                                 # use the ordinary tiled route for this frame.
                                 raise _TilesInstead
 
-                        if out_core_np.ndim == 3 and out_core_np.shape[0] == out_channels:
-                            core_hwc = out_core_np.transpose(1, 2, 0)
-                            if core_hwc.flags.c_contiguous:
-                                out_hwc[
-                                    t.out_y : t.out_y + t.out_h,
-                                    t.out_x : t.out_x + t.out_w,
-                                    :,
-                                ] = core_hwc
-                            else:
-                                out_array[
-                                    :, t.out_y : t.out_y + t.out_h, t.out_x : t.out_x + t.out_w
-                                ] = out_core_np
-                        else:
-                            out_array[
-                                :, t.out_y : t.out_y + t.out_h, t.out_x : t.out_x + t.out_w
-                            ] = out_core_np
+                        _write_tile_core(out_hwc, out_array, t, out_core_np)
 
                         if tile_callback is not None:
                             tile_callback(
@@ -3189,6 +3223,7 @@ class InferenceEngine:
                             self._record_tile_fallback(
                                 previous_tile_size, current_tile_size, device, e
                             )
+                            self._video_tile_sizes[tile_key] = (decided[0], current_tile_size)
 
                         if tile_callback is not None:
                             tile_callback(

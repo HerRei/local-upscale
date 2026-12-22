@@ -1508,3 +1508,70 @@ def test_native_scale_sdr_frame_reuses_interleaved_model_output():
     np.testing.assert_array_equal(result.frame.rgb, restored)
     assert result.frame.timestamp == timestamp
     assert np.shares_memory(result.frame.rgb, restored)
+
+
+def test_hdr_tile_previews_are_anchored_only_when_the_live_preview_takes_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Lane 403: every completed HDR tile was anchored at full output size in the inference
+    # thread (~1.1 s for a 4K frame), then the 2 fps preview dropped most of them.
+    from localsr.core import hdr, video_chain
+
+    source = _make_hdr_clip(tmp_path / "hdr.mkv", frames=3)
+    anchors = 0
+    real_anchor = hdr.anchor_hdr_detail
+
+    def counted(src_rgb, out_rgb, transfer):
+        nonlocal anchors
+        anchors += 1
+        return real_anchor(src_rgb, out_rgb, transfer)
+
+    monkeypatch.setattr(hdr, "anchor_hdr_detail", counted)
+    monkeypatch.setattr(video_chain, "anchor_hdr_detail", counted)
+
+    def run(tile_callback):
+        enhanced: list[np.ndarray] = []
+        config = VideoJobConfig(
+            str(source),
+            "hat4x.pth",
+            str(tmp_path / f"out-{len(runs)}.mkv"),
+            _make_info(4, "HAT"),
+            "cpu",
+            "fp16",
+            16,
+            2,
+            False,
+            container="mkv",
+            video_codec="ffv1",
+            hdr_mode="preserve",
+        )
+        result = run_video_job(
+            config,
+            _DeterministicTraceEngine(_FakeClock()),  # type: ignore[arg-type]
+            threading.Event(),
+            enhanced_frame_cb=lambda _i, _t, rgb: enhanced.append(rgb.copy()),
+            tile_callback=tile_callback,
+        )
+        assert result.frames_processed == 3
+        runs.append(enhanced)
+
+    runs: list[list[np.ndarray]] = []
+    run(None)
+    assert anchors == 3
+
+    previews: list[tuple[int, int, np.ndarray | None]] = []
+
+    def tile_preview(phase, tile, pixels, done, count, width, height, size):
+        if phase == "completed":
+            previews.append((done, count, pixels))
+
+    # The live preview takes only each frame's last tile here (it is forced).
+    tile_preview.wants_pixels = lambda final: final  # type: ignore[attr-defined]
+    anchors = 0
+    run(tile_preview)
+    tiles_per_frame = previews[0][1]
+    assert tiles_per_frame > 1 and len(previews) == 3 * tiles_per_frame
+    assert all((pixels is not None) == (done == count) for done, count, pixels in previews)
+    assert anchors == 3 + 3  # one export anchor and one preview anchor per frame
+    # The exported frames do not change.
+    assert all(a.tobytes() == b.tobytes() for a, b in zip(runs[0], runs[1], strict=True))
