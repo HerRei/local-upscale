@@ -8102,8 +8102,9 @@
   $: patchNeedsDownload =
     patchDownloads.targets.length > 0 && !patchDownloads.hasManualOrTermsMissing;
   $: patchDownloadSize = patchDownloads.sizeLabel;
+  // The request belongs to the photo that owns the preview: browsing another file keeps it.
   $: patchDownloadRequestKey = JSON.stringify({
-    mediaId: patchMedia?.id ?? '',
+    mediaId: patchOwnerId,
     task: settings.task,
     plan: patchPlan.map((entry) => [entry.key, entry.modelId]),
     b: patchBPick ? `${patchBPick.fix}|${patchBPick.model_id}` : '',
@@ -8755,7 +8756,7 @@
         patchPreparingIds = [];
       }
     }
-    if (!ok || token !== patchDownloadToken || !patchDownloadArmed || !patchOn) {
+    if (!ok || token !== patchDownloadToken || !patchDownloadArmed || !patchOwnerId) {
       if (token === patchDownloadToken) {
         patchDownloadArmed = false;
         previewSquare.patchForceNext = false;
@@ -8767,7 +8768,7 @@
     if (
       token !== patchDownloadToken ||
       !patchDownloadArmed ||
-      !patchOn ||
+      !patchOwnerId ||
       patchDownloadRequestKey !== patchDownloadArmedKey
     ) {
       patchDownloadArmed = false;
@@ -8776,7 +8777,8 @@
     }
     patchDownloadArmed = false;
     previewSquare.patchForceNext = true;
-    previewSquare.updatePatch();
+    // On another file the forced request waits for the return to the owner (closing ends it).
+    if (patchOn) previewSquare.updatePatch();
   }
 
   const {

@@ -24508,6 +24508,60 @@ describe('Square request answers', () => {
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
 
+  describe('a square whose model is not downloaded', () => {
+    function missingModel(media = [image('photo', true)]) {
+      const snapshot = squareSnapshot(media);
+      snapshot.catalog.models.forEach((model) => (model.installed = false));
+      const current = structuredClone(snapshot);
+      let finish: () => void = () => undefined;
+      api.downloadModel.mockImplementation(
+        (modelId: string) =>
+          new Promise<void>((resolve) => {
+            finish = () => {
+              current.catalog.models.find((model) => model.model_id === modelId)!.installed = true;
+              resolve();
+            };
+          }),
+      );
+      return { snapshot, current, finish: () => finish() };
+    }
+    const select = (current: AppSnapshot, id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+      api.refreshSnapshot.mockResolvedValue(structuredClone(current));
+      stateChanged();
+    };
+
+    it('browsing another photo during “Download, then preview” keeps the preview it asked for', async () => {
+      const { snapshot, current, finish } = missingModel([image('photo', true), image('other')]);
+      const user = await mountWith(snapshot);
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+      api.requestPatchPreview.mockClear();
+      await user.click(screen.getByRole('button', { name: /^Download .+, then preview$/ }));
+      await waitFor(() => expect(api.downloadModel).toHaveBeenCalled());
+      select(current, 'other');
+      await waitFor(() =>
+        expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull(),
+      );
+      finish();
+      await pause(300);
+      api.requestPatchPreview.mockClear();
+      select(current, 'photo');
+      await waitFor(() =>
+        expect(screen.getByRole('group', { name: 'Preview square controls' })).toBeTruthy(),
+      );
+      // The square runs as asked: a forced request for the photo that owns it.
+      await waitFor(() =>
+        expect(
+          api.requestPatchPreview.mock.calls.some(
+            ([request]) =>
+              (request as { mediaId: string; force: boolean }).mediaId === 'photo' &&
+              (request as { force: boolean }).force,
+          ),
+        ).toBe(true),
+      );
+    });
+  });
+
   it('asks again for an answer that was dropped while the plan was worked out again', async () => {
     const snapshot = squareSnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
