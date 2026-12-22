@@ -357,6 +357,8 @@ export interface EnhancePanelView {
   editBlockReason: string;
   editPlanNote?: string;
   editAlternativeText?: string;
+  /** Expand (Labs) is set but the chosen model cannot expand: the foot line and its one action. */
+  expandNeedsModel?: { text: string; action: string; use: () => void } | null;
   editPreviews?: import('./editing').EditMemoryPreview[];
   editMemoryPreview?: import('./editing').EditMemoryPreview | null;
   preservingHdr: boolean;

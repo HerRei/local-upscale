@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { get } from 'svelte/store';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import EditComposer from './EditComposer.svelte';
 import ExpandBar from './ExpandBar.svelte';
@@ -172,5 +173,191 @@ describe('the store', () => {
     clearExpand('p1');
     expect(get(expandSides)).toEqual({});
     expect(get(expandOpenFor)).toBeNull();
+  });
+});
+
+describe('round 2: the bar and the overlay finish the spec', () => {
+  it('shows the hint line while nothing is added and drops it with the first change', async () => {
+    const { rerender } = render(ExpandBar, {
+      media: { width: 4000, height: 3000 },
+      sides: NO_SIDES,
+      shape: 'free',
+      onShape: vi.fn(),
+      onSides: vi.fn(),
+      onDone: vi.fn(),
+    });
+    expect(screen.getByText('Drag an edge outward, or choose a shape.')).toBeTruthy();
+    await rerender({ sides: { left: 40, top: 0, right: 0, bottom: 0 } });
+    expect(screen.queryByText('Drag an edge outward, or choose a shape.')).toBeNull();
+  });
+  it('speaks the hint in German with du', () => {
+    setLocalePreference('de');
+    render(ExpandBar, {
+      media: { width: 4000, height: 3000 },
+      sides: NO_SIDES,
+      shape: 'free',
+      onShape: vi.fn(),
+      onSides: vi.fn(),
+      onDone: vi.fn(),
+    });
+    expect(screen.getByText('Ziehe eine Kante nach außen oder wähle ein Format.')).toBeTruthy();
+  });
+  it('announces the new size politely and only after the numbers stopped changing', async () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(ExpandBar, {
+        media: { width: 4000, height: 3000 },
+        sides: NO_SIDES,
+        shape: 'free',
+        onShape: vi.fn(),
+        onSides: vi.fn(),
+        onDone: vi.fn(),
+      });
+      const live = document.querySelector('[role="status"][aria-live="polite"]')!;
+      expect(live.textContent?.trim()).toBe('');
+      await rerender({ sides: { left: 100, top: 0, right: 0, bottom: 0 } });
+      vi.advanceTimersByTime(300);
+      await rerender({ sides: { left: 200, top: 0, right: 0, bottom: 0 } });
+      vi.advanceTimersByTime(300);
+      expect(live.textContent?.trim()).toBe('');
+      vi.advanceTimersByTime(200);
+      await tick();
+      expect(live.textContent?.trim()).toBe('New size 4,200 × 3,000 pixels');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('has four corner handles, hidden from the keyboard and screen readers, that move two edges', async () => {
+    const changes: Sides[] = [];
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    proto.setPointerCapture ??= () => {};
+    render(ExpandOverlay, {
+      media: { width: 4000, height: 3000 },
+      scale: 1,
+      sides: NO_SIDES,
+      onChange: (next: Sides) => changes.push(next),
+    });
+    const corners = document.querySelectorAll<HTMLElement>('.expand-handle.corner');
+    expect(corners).toHaveLength(4);
+    for (const corner of corners) {
+      expect(corner.getAttribute('aria-hidden')).toBe('true');
+      expect(corner.getAttribute('tabindex')).toBe('-1');
+      expect(corner.getAttribute('role')).toBeNull();
+    }
+    const topLeft = document.querySelector<HTMLElement>('.expand-handle.corner-top-left')!;
+    await fireEvent.pointerDown(topLeft, { button: 0, clientX: 100, clientY: 100, pointerId: 1 });
+    await fireEvent.pointerMove(topLeft, { clientX: 60, clientY: 70, pointerId: 1 });
+    expect(changes.at(-1)).toEqual({ left: 40, top: 30, right: 0, bottom: 0 });
+    const bottomRight = document.querySelector<HTMLElement>('.expand-handle.corner-bottom-right')!;
+    await fireEvent.pointerDown(bottomRight, { button: 0, clientX: 0, clientY: 0, pointerId: 2 });
+    await fireEvent.pointerMove(bottomRight, { clientX: 20, clientY: 10, pointerId: 2 });
+    expect(changes.at(-1)).toEqual({ left: 0, top: 0, right: 20, bottom: 10 });
+  });
+  it('still shows the four edge sliders beside the corners', () => {
+    render(ExpandOverlay, {
+      media: { width: 4000, height: 3000 },
+      sides: NO_SIDES,
+      onChange: vi.fn(),
+    });
+    expect(screen.getAllByRole('slider')).toHaveLength(4);
+  });
+  it('commits (releases the view) when the pointer goes up, not while it moves', async () => {
+    const commits: number[] = [];
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    proto.setPointerCapture ??= () => {};
+    render(ExpandOverlay, {
+      media: { width: 4000, height: 3000 },
+      scale: 1,
+      sides: NO_SIDES,
+      onChange: vi.fn(),
+      onCommit: () => commits.push(1),
+    });
+    const right = screen.getByRole('slider', { name: 'Right edge' });
+    await fireEvent.pointerDown(right, { button: 0, clientX: 0, clientY: 0, pointerId: 3 });
+    await fireEvent.pointerMove(right, { clientX: 50, clientY: 0, pointerId: 3 });
+    expect(commits).toHaveLength(0);
+    await fireEvent.pointerUp(right, { pointerId: 3 });
+    expect(commits).toHaveLength(1);
+  });
+});
+
+describe('round 2: the composer words', () => {
+  const withRef = [
+    { id: 'r1', name: 'r.png', status: 'ready', width: 10, height: 10, preview_data_url: '' },
+  ] as unknown as import('./lib/types').EditReference[];
+  it('asks for an optional prompt with its own placeholder while an expand is set', () => {
+    setExpand('p1', { left: 100, top: 0, right: 0, bottom: 0 });
+    render(EditComposer, {
+      value: '',
+      features: ['edit_mask', 'edit_expand', 'edit_references'],
+      model: klein,
+      photo,
+      labsExpand: true,
+      limit: 3,
+    });
+    const field = screen.getByLabelText('What to change') as HTMLTextAreaElement;
+    expect(field.placeholder).toBe(
+      'Optional: what the new area should show, such as “more sky and open water”.',
+    );
+  });
+  it('keeps the ordinary placeholder without an expand', () => {
+    render(EditComposer, {
+      value: '',
+      features: ['edit_mask', 'edit_expand'],
+      model: klein,
+      photo,
+      labsExpand: true,
+    });
+    const field = screen.getByLabelText('What to change') as HTMLTextAreaElement;
+    expect(field.placeholder).not.toMatch(/Optional/);
+  });
+  it('says Expand uses no references, with Remove them, and turns the Reference tool off', async () => {
+    setExpand('p1', { left: 100, top: 0, right: 0, bottom: 0 });
+    const removed: string[][] = [];
+    render(EditComposer, {
+      value: '',
+      features: ['edit_mask', 'edit_expand', 'edit_references'],
+      model: klein,
+      photo,
+      labsExpand: true,
+      limit: 3,
+      references: withRef,
+      removeReferences: (ids: string[]) => removed.push(ids),
+    });
+    expect(screen.getByText('Expand uses no references.')).toBeTruthy();
+    await fireEvent.click(screen.getByText('Remove them'));
+    expect(removed).toEqual([['r1']]);
+    const add = screen.getByLabelText(/reference/i, { selector: 'button.composer-tool' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+    expect(add.getAttribute('title')).toBe('Expand uses the photo only');
+  });
+  it('turns Paint mask off with a reason while the bar is open', () => {
+    openExpand('p1');
+    render(EditComposer, {
+      value: '',
+      features: ['edit_mask', 'edit_expand'],
+      model: klein,
+      photo,
+      labsExpand: true,
+    });
+    const paint = screen.getByText('Paint mask…').closest('button') as HTMLButtonElement;
+    expect(paint.disabled).toBe(true);
+    expect(paint.title).toBe('Finish expanding to paint a mask');
+  });
+  it('speaks German for the placeholder and the references line', () => {
+    setLocalePreference('de');
+    setExpand('p1', { left: 100, top: 0, right: 0, bottom: 0 });
+    render(EditComposer, {
+      value: '',
+      features: ['edit_mask', 'edit_expand', 'edit_references'],
+      model: klein,
+      photo,
+      labsExpand: true,
+      limit: 3,
+      references: withRef,
+    });
+    expect(screen.getByText('„Erweitern“ nutzt keine Referenzbilder.')).toBeTruthy();
+    const field = screen.getByLabelText('Änderung') as HTMLTextAreaElement;
+    expect(field.placeholder).toContain('Optional: was der neue Bereich zeigen soll');
   });
 });

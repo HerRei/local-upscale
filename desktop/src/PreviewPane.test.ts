@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resetHoldMHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
@@ -5571,5 +5572,88 @@ describe('finished video playback windows in the pane', () => {
     expect(next.currentTime).toBe(0);
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
     expect(prepare).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Expand mode gives the photo room', () => {
+  const photo: MediaItem = {
+    id: 'ex',
+    path: '/ex.jpg',
+    name: 'ex.jpg',
+    kind: 'image',
+    width: 600,
+    height: 600,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/jpeg;base64,orig',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  async function mountExpand() {
+    const { clearExpand, expandOpenFor, expandSides } = await import('./lib/expandStore');
+    expandSides.set({});
+    expandOpenFor.set(null);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 600,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 600,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const view = render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    const img = view.container.querySelector('.source-image') as HTMLImageElement;
+    Object.defineProperty(img, 'naturalWidth', { value: 600, configurable: true });
+    Object.defineProperty(img, 'naturalHeight', { value: 600, configurable: true });
+    await fireEvent.load(img);
+    return { view, expandOpenFor, expandSides, clearExpand };
+  }
+  const stageWidth = (container: HTMLElement) =>
+    parseFloat(
+      (container.querySelector('.expand-stage') as HTMLElement | null)?.style.width ?? '0',
+    );
+
+  // The fitted photo is 544 px in the mocked 600 px well; with a quarter on each side it is 1/1.5 of it.
+  it('zooms out by a quarter of the photo on each side when the bar opens', async () => {
+    const { view, expandOpenFor } = await mountExpand();
+    expandOpenFor.set('ex');
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
+  });
+  it('changes the view when the pointer is released, not while an edge is dragged', async () => {
+    const { view, expandOpenFor, expandSides } = await mountExpand();
+    expandOpenFor.set('ex');
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
+    expandSides.set({ ex: { left: 200, top: 0, right: 0, bottom: 0 } });
+    await tick();
+    expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0);
+    const left = screen.getByRole('slider', { name: 'Left edge' });
+    await fireEvent.keyDown(left, { key: 'ArrowLeft' });
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 2, 0));
+  });
+  it('gives the view back when the bar closes', async () => {
+    const { view, expandOpenFor, expandSides } = await mountExpand();
+    expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
+    expandOpenFor.set('ex');
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
+    expandOpenFor.set(null);
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544, 0));
+  });
+  it('turns the comparison pill off with a reason while the bar is open', async () => {
+    const { view, expandOpenFor } = await mountExpand();
+    expandOpenFor.set('ex');
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[title="Finish expanding to switch views"]'),
+      ).not.toBeNull(),
+    );
   });
 });

@@ -43,3 +43,13 @@ export function closeExpand(): void {
 /** The sides set for a photo, or undefined. */
 export const expandFor = (mediaId: string | undefined) =>
   derived(expandSides, (all) => (mediaId ? all[mediaId] : undefined));
+
+/**
+ * The new size of the Expand job that runs, or null: the status bar's second line names it
+ * ("Expand to 5333 × 3000 · step 2 of 4"). Set by the app while such a job is the active one.
+ */
+export const expandRun = writable<{ width: number; height: number } | null>(null);
+
+export function setExpandRun(run: { width: number; height: number } | null): void {
+  expandRun.set(run);
+}

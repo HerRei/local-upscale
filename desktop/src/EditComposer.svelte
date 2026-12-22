@@ -60,9 +60,22 @@
   $: hasFoot = hasMask || hasReferences || hasExpand;
   $: hasRoom = limit > 0 && references.length < limit;
   $: shelfOpen = hasReferences && (references.length > 0 || (dropCount > 0 && hasRoom));
-  $: note = hasReferences ? referenceNote(references, limit, $t) : null;
-  $: refDisabled = locked || limit <= 0 || references.length >= limit;
-  $: refTitle = referenceToolTip(model, references, limit, $t);
+  // Expand uses the photo only: attached references are named, with one way to drop them.
+  $: expanding = hasExpand && (Boolean(expandSet) || expandBarOpen);
+  $: note =
+    hasReferences && expanding && references.length > 0
+      ? {
+          text: $t('edit.composer.expand.noReferences'),
+          action: $t('edit.references.actionRemoveThem'),
+          ids: references.map((ref) => ref.id),
+        }
+      : hasReferences
+        ? referenceNote(references, limit, $t)
+        : null;
+  $: refDisabled = locked || limit <= 0 || references.length >= limit || expanding;
+  $: refTitle = expanding
+    ? $t('edit.composer.expand.referenceOffTitle')
+    : referenceToolTip(model, references, limit, $t);
   $: maskTitle = painting
     ? $t('edit.composer.mask.finishTitle')
     : !photo
@@ -124,7 +137,9 @@
     aria-label={$t('enhance.panel.edit.whatToChange')}
     rows="4"
     maxlength="4000"
-    placeholder={$t('edit.composer.placeholder')}
+    placeholder={hasExpand && expandSet
+      ? $t('edit.composer.expand.placeholder')
+      : $t('edit.composer.placeholder')}
     bind:value
     on:input={syncPromptHeight}></textarea>
   {#if shelfOpen}
@@ -313,8 +328,12 @@
             class="composer-tool"
             data-paints="edit"
             aria-pressed={painting}
-            disabled={locked || paintClosed || !photo}
-            title={paintClosed ? $t('paint.closed') : maskTitle}
+            disabled={locked || paintClosed || !photo || expandBarOpen}
+            title={expandBarOpen
+              ? $t('edit.composer.expand.maskOffTitle')
+              : paintClosed
+                ? $t('paint.closed')
+                : maskTitle}
             on:click={paintMask}
           >
             <svg

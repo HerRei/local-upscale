@@ -91,7 +91,16 @@
   import { onMount, tick } from 'svelte';
   import { get, writable } from 'svelte/store';
   import { toRequest } from './lib/expand';
-  import { expandSides } from './lib/expandStore';
+  import { expandAvailable, expandSides, setExpandRun } from './lib/expandStore';
+  import {
+    expandAddonOf,
+    expandCannotLine,
+    expandRunKey,
+    expandSizeLine,
+    modelCanExpand,
+    tryAnotherOffered,
+    withExpandStage,
+  } from './lib/expandUi';
   import { available } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
@@ -188,6 +197,7 @@
     editRecommendedSize,
     editSizeFor,
     editSpeed,
+    editFamilyLabel,
     editSpeedAddon,
     editStepsFor,
     editSystemMemoryState,
@@ -1938,15 +1948,82 @@
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editReferences = snapshot.edit.references ?? [];
   $: editRefLimit = referenceLimit(editModel);
-  $: editReferenceReason =
+  $: editReferenceReasonBase =
     settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
       ? referenceBlockReason(editReferences, editRefLimit)
       : '';
-  // Expand fills the new area by itself: with an expansion set the prompt is optional.
+  // Expand (Labs): the add-on, the expansion set on the open photo, and what it needs.
+  $: expandAddon = expandAddonOf(snapshot.edit.addons, snapshot.engine?.features);
   $: editExpandNow =
-    settings.expand && selectedMedia ? toRequest($expandSides[selectedMedia.id]) : undefined;
+    settings.task === 'edit' &&
+    expandAvailable(snapshot.engine?.features, Boolean(settings.expand)) &&
+    selectedMedia?.kind === 'image'
+      ? toRequest($expandSides[selectedMedia.id])
+      : undefined;
+  $: expandModelBlocked = Boolean(
+    editExpandNow && expandCannotLine(editModel ?? editPreferredModel),
+  );
+  // The model that can expand and the label of its Use it: its size while it is not downloaded.
+  $: expandModelChoice = (() => {
+    const kleins = editModels.filter((model) => modelCanExpand(model));
+    return (
+      kleins.find((model) => model.installed) ??
+      recommendAnyEditModel(kleins, snapshot.capabilities, editingDevice) ??
+      kleins[0]
+    );
+  })();
+  $: expandNeedsModel =
+    expandModelBlocked && expandModelChoice
+      ? {
+          text: $t('startReasons.expandNeedsModel', {
+            family: editFamilyLabel(expandModelChoice.family),
+          }),
+          action: expandModelChoice.installed
+            ? $t('edit.kind.actionUse')
+            : $t('edit.kind.actionUseDownload', {
+                size: formatBytes(expandModelChoice.total_size_bytes),
+              }),
+          use: () => useEditModel(expandModelChoice!),
+        }
+      : null;
+  $: expandReferencesBlock = Boolean(editExpandNow && editReferences.length > 0);
+  $: editReferenceReason =
+    editReferenceReasonBase ||
+    (expandModelBlocked ? (expandNeedsModel?.text ?? '') : '') ||
+    (expandReferencesBlock ? $t('edit.composer.expand.noReferences') : '');
   $: editInstructionReady =
     (editPrompt.trim().length > 0 || editExpandNow !== undefined) && editPrompt.length <= 4000;
+  // Try another: after a finished expand, while the expansion, prompt and model are the same,
+  // the primary button runs the next seed. The run of each photo is remembered with its job.
+  let expandRuns: Record<string, { key: string; jobId: string }> = {};
+  $: expandKeyNow =
+    editExpandNow && editModel
+      ? expandRunKey({
+          sides: editExpandNow,
+          prompt: editPrompt,
+          modelId: editModel.model_id,
+          seed: settings.edit_seed,
+        })
+      : '';
+  $: expandLast = selectedMedia ? expandRuns[selectedMedia.id] : undefined;
+  $: expandTryAnother =
+    expandKeyNow !== '' &&
+    !snapshot.runtime.active_job_id &&
+    tryAnotherOffered(
+      expandLast && {
+        key: expandLast.key,
+        finished: snapshot.jobs.some(
+          (job) => job.id === expandLast.jobId && job.status === 'completed',
+        ),
+      },
+      expandKeyNow,
+    );
+  $: expandNextSeed = (settings.edit_seed + 1) % 2_147_483_648;
+  async function expandTryAnotherRun(): Promise<boolean> {
+    updateSettings({ edit_seed: expandNextSeed });
+    await tick();
+    return start();
+  }
   $: editReady =
     settings.task !== 'edit' ||
     (!editBlockReason &&
@@ -2451,7 +2528,7 @@
           ? $t('statusBar.action.edit')
           : ''
       : '';
-  $: activeStepTitle =
+  $: activeStepTitleBase =
     snapshot.runtime.active_job_id &&
     activeJobSteps.length >= 2 &&
     !snapshot.runtime.status_title.startsWith('Step ') &&
@@ -2467,6 +2544,25 @@
     ].includes(snapshot.runtime.status_title)
       ? stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo, $t)
       : '';
+  // An Expand job that runs: its new size names the status bar's second line, and its first line
+  // reads Expanding. The expansion stays set while the job runs, so it is read from the photo.
+  $: runningExpand =
+    snapshot.runtime.active_job_id &&
+    activeJob?.kind === 'edit' &&
+    settings.expand &&
+    expandAvailable(snapshot.engine?.features, true)
+      ? toRequest($expandSides[activeJobMediaId])
+      : undefined;
+  $: runningExpandMedia = snapshot.media.find((media) => media.id === activeJobMediaId);
+  $: setExpandRun(
+    runningExpand && runningExpandMedia
+      ? {
+          width: runningExpandMedia.width + runningExpand.left + runningExpand.right,
+          height: runningExpandMedia.height + runningExpand.top + runningExpand.bottom,
+        }
+      : null,
+  );
+  $: activeStepTitle = runningExpand ? $t('statusBar.status.expanding') : activeStepTitleBase;
   $: taskMedia = settings.task
     ? snapshot.media.filter((media) => (settings.task === 'video') === (media.kind === 'video'))
     : [];
@@ -3876,7 +3972,7 @@
       { omitRawDenoise: !plansRaw },
     );
   }
-  $: plan = $planState.stages;
+  $: plan = withExpandStage($planState.stages, editExpandNow ? expandAddon : undefined);
   function itemPlanStages(media: MediaItem): PlanStage[] {
     if (media.id === selectedMedia?.id) return plan;
     const itemSettings =
@@ -9421,8 +9517,12 @@
       runtimePath: editRuntime,
       deviceId,
       maxDimension: editSizeShown,
-      steps: editStepsFor(settings, model, editSpeedNow, editAddon),
-      speed: editSpeedNow ?? 'full',
+      // Expand has its own speed: the full path with the add-on's four steps, never Quick.
+      steps:
+        editExpandNow && expandAddon
+          ? expandAddon.default_steps
+          : editStepsFor(settings, model, editSpeedNow, editAddon),
+      speed: editExpandNow ? 'full' : (editSpeedNow ?? 'full'),
       acceptedTerms: Boolean(termsAccepted[model.model_id]),
       editTextEncoder: editExpertState.textEncoder,
       editVae: editExpertState.vae,
@@ -9430,7 +9530,7 @@
       editAllowAnySize: editExpertState.allowAnySize,
       editAllowOverMinimum: editExpertState.allowOverMinimum,
       referenceIds: editReferences.map((ref) => ref.id),
-      expand: settings.expand ? toRequest(get(expandSides)[mediaId]) : undefined,
+      expand: editExpandNow ? toRequest(get(expandSides)[mediaId]) : undefined,
     });
   }
 
@@ -9519,7 +9619,15 @@
         page = 'preview';
       }
       rememberQueued(ids, key);
+      const expandKeyAtStart = expandKeyNow;
       await refresh();
+      if (expandKeyAtStart && ids.length === 1) {
+        const started = snapshot.jobs.find(
+          (job) => !before.has(job.id) && job.media_id === ids[0] && job.kind === 'edit',
+        );
+        if (started)
+          expandRuns = { ...expandRuns, [ids[0]]: { key: expandKeyAtStart, jobId: started.id } };
+      }
       if (attempt?.cancelled) {
         await forwardAttemptCancellation(attempt);
         return false;
@@ -11191,6 +11299,7 @@
     prepareAndStart,
     armStartAfterDownload,
     start,
+    tryAnother: expandTryAnotherRun,
   };
 
   const enhanceActions: EnhancePanelActions = {
@@ -11375,6 +11484,7 @@
     editBlockReason,
     editPlanNote,
     editAlternativeText,
+    expandNeedsModel,
     editPreviews: visibleEditPreviews,
     editMemoryPreview: hasEditPreview
       ? (activeEditPreview ?? preferredEditPreview ?? null)
@@ -11595,6 +11705,13 @@
     queueSelection,
     startAfterDownload,
     canStart,
+    expand:
+      editExpandNow && selectedMedia
+        ? {
+            ...expandSizeLine(selectedMedia, editExpandNow),
+            tryAnotherSeed: expandTryAnother ? expandNextSeed : null,
+          }
+        : null,
   } satisfies StatusBarView}
   <StatusBar
     view={statusBarView}

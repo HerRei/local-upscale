@@ -3,7 +3,7 @@
    * The bar of Expand mode over the viewer, in the paint bar's container: Labs tag, shape, the
    * new size as two number fields, Clear, the tip and Done. The sides live in the pane.
    */
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import { formatNumber, t } from './lib/i18n';
   import {
@@ -32,6 +32,24 @@
   onMount(() => shapeSelect?.focus());
 
   $: size = newSize(media, sides);
+  // The new size is announced politely, once the numbers have stopped changing for a moment.
+  const ANNOUNCE_AFTER_MS = 400;
+  let announced = '';
+  let announceTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastAnnounced = `${newSize(media, sides).width}×${newSize(media, sides).height}`;
+  $: {
+    const current = `${size.width}×${size.height}`;
+    if (current !== lastAnnounced) {
+      lastAnnounced = current;
+      clearTimeout(announceTimer);
+      const text = $t('expand.status.newSize', {
+        width: formatNumber(size.width),
+        height: formatNumber(size.height),
+      });
+      announceTimer = setTimeout(() => (announced = text), ANNOUNCE_AFTER_MS);
+    }
+  }
+  onDestroy(() => clearTimeout(announceTimer));
   $: widthRange = fieldRange(media, 'width');
   $: heightRange = fieldRange(media, 'height');
   $: shapeLabel = (id: Shape): string =>
@@ -157,14 +175,20 @@
   </span>
 </div>
 
-<div class="visually-hidden" role="status" aria-live="polite">
-  {$t('expand.status.newSize', {
-    width: formatNumber(size.width),
-    height: formatNumber(size.height),
-  })}
-</div>
+{#if isEmpty(sides)}
+  <p class="viewer-note expand-hint">{$t('expand.hint.start')}</p>
+{/if}
+
+<div class="visually-hidden" role="status" aria-live="polite">{announced}</div>
 
 <style>
+  .expand-hint {
+    top: 56px;
+    bottom: auto;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
   .expand-field {
     width: 5.5em;
     font-variant-numeric: tabular-nums;

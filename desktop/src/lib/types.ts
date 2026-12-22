@@ -112,7 +112,7 @@ export interface EditModel {
    * Set on a speed add-on and on a pipeline step's model (Reflections' sizes); neither is a
    * model to edit with.
    */
-  kind?: 'speed_addon' | 'step_model';
+  kind?: 'speed_addon' | 'step_model' | 'task_addon';
   /** The speed an add-on gives. */
   speed?: EditSpeed;
   /** A step model's task: the `model_task` of the step it serves (`dereflect`). */

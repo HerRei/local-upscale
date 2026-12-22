@@ -31,7 +31,15 @@
   export let onCommit: () => void = () => {};
 
   const edges: readonly Edge[] = ['top', 'right', 'bottom', 'left'];
-  let drag: { edge: Edge | 'photo'; x: number; y: number; start: Sides } | null = null;
+  /** The four corners: each moves its two edges (the keyboard reaches the edges alone). */
+  const corners: readonly { id: string; h: Edge; v: Edge }[] = [
+    { id: 'top-left', h: 'left', v: 'top' },
+    { id: 'top-right', h: 'right', v: 'top' },
+    { id: 'bottom-right', h: 'right', v: 'bottom' },
+    { id: 'bottom-left', h: 'left', v: 'bottom' },
+  ];
+  type Grab = Edge | 'photo' | { h: Edge; v: Edge };
+  let drag: { edge: Grab; x: number; y: number; start: Sides } | null = null;
   let focused: Edge | null = null;
 
   $: pct = (value: number, of: number): string => `${(value / of) * 100}%`;
@@ -58,6 +66,11 @@
           : size.height / 2 - sides.top;
     return `left:${(x / media.width) * 100}%;top:${(y / media.height) * 100}%`;
   };
+  $: cornerAnchor = (h: Edge, v: Edge): string => {
+    const x = h === 'left' ? -sides.left : media.width + sides.right;
+    const y = v === 'top' ? -sides.top : media.height + sides.bottom;
+    return `left:${(x / media.width) * 100}%;top:${(y / media.height) * 100}%`;
+  };
   $: label = (edge: Edge): string =>
     edge === 'left'
       ? $t('expand.handle.left')
@@ -67,7 +80,7 @@
           ? $t('expand.handle.top')
           : $t('expand.handle.bottom');
 
-  function begin(event: PointerEvent, edge: Edge | 'photo'): void {
+  function begin(event: PointerEvent, edge: Grab): void {
     if (event.button !== 0) return;
     if (edge === 'photo' && !(canSlide(media, sides, 'x') || canSlide(media, sides, 'y'))) return;
     event.stopPropagation();
@@ -82,6 +95,22 @@
     const { edge, start } = drag;
     if (edge === 'photo') {
       onChange(placePhoto(media, start, dx, dy, scale));
+      return;
+    }
+    if (typeof edge === 'object') {
+      const outH = edge.h === 'left' ? -dx : dx;
+      const outV = edge.v === 'top' ? -dy : dy;
+      if (shape === 'free') {
+        const horizontal = moveEdge(media, start, edge.h, start[edge.h] + outH, shape);
+        onChange(moveEdge(media, horizontal, edge.v, start[edge.v] + outV, shape));
+      } else {
+        // A locked shape scales as one: the axis that moved more (as a share) leads.
+        const lead =
+          Math.abs(outH) / media.width >= Math.abs(outV) / media.height
+            ? ([edge.h, outH] as const)
+            : ([edge.v, outV] as const);
+        onChange(moveEdge(media, start, lead[0], start[lead[0]] + lead[1], shape));
+      }
       return;
     }
     const outward = { left: -dx, right: dx, top: -dy, bottom: dy }[edge];
@@ -118,7 +147,7 @@
     onCommit();
   }
 
-  $: shown = drag && drag.edge !== 'photo' ? drag.edge : focused;
+  $: shown = drag && typeof drag.edge === 'string' && drag.edge !== 'photo' ? drag.edge : focused;
   $: info = shown ? readout(media, sides, shown) : null;
   $: movable = canSlide(media, sides, 'x') || canSlide(media, sides, 'y');
 </script>
@@ -161,6 +190,21 @@
         on:keydown={(event) => key(event, edge)}
         on:focus={() => (focused = edge)}
         on:blur={() => (focused = null)}
+      ></div>
+    {/each}
+    {#each corners as corner (corner.id)}
+      <div
+        class="expand-handle corner corner-{corner.id}"
+        class:active={typeof drag?.edge === 'object' &&
+          drag.edge.h === corner.h &&
+          drag.edge.v === corner.v}
+        aria-hidden="true"
+        tabindex="-1"
+        style={cornerAnchor(corner.h, corner.v)}
+        on:pointerdown={(event) => begin(event, { h: corner.h, v: corner.v })}
+        on:pointermove={move}
+        on:pointerup={end}
+        on:pointercancel={end}
       ></div>
     {/each}
     {#if info && shown}
@@ -224,6 +268,14 @@
   .expand-handle:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 1px;
+  }
+  .corner-top-left,
+  .corner-bottom-right {
+    cursor: nwse-resize;
+  }
+  .corner-top-right,
+  .corner-bottom-left {
+    cursor: nesw-resize;
   }
   .edge-left,
   .edge-right {
