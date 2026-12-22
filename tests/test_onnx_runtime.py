@@ -25,7 +25,7 @@ else:
     pytest.importorskip("onnxruntime")
 
 
-def descriptor():
+def descriptor(name="test"):
     class AuxiliaryNetwork(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -43,7 +43,7 @@ def descriptor():
     return spandrel.ImageModelDescriptor(
         model,
         state_dict=model.state_dict(),
-        architecture=SimpleNamespace(name="test"),
+        architecture=SimpleNamespace(name=name),
         purpose="Restoration",
         tags=[],
         supports_half=False,
@@ -2274,6 +2274,200 @@ def test_automatic_onnx_device_falls_back_and_explicit_device_keeps_the_gate(
         np.testing.assert_array_equal(render(warm, route.device), expected)
         assert calls == opens == []
         assert warm.automatic_actual_devices == ["cpu"]
+
+
+@pytest.mark.parametrize("media", ["image", "video"])
+def test_a_picked_gpu_runs_a_mismatching_model_on_the_cpu_and_keeps_the_others(
+    monkeypatch, tmp_path, media
+):
+    """Issue 268: with a GPU picked by hand, FBCNN gives different results there and the
+    job used to stop. The mismatching model now runs on the CPU with a status line naming the
+    picked GPU, and the job's other models stay on that GPU."""
+    import threading
+
+    from localsr.core import inference, onnx_runtime
+
+    route = OnnxRoute(
+        provider="DmlExecutionProvider",
+        device="directml:1",
+        device_index=1,
+        identity="nvidia-test-driver",
+        label="NVIDIA GeForce GTX 850M (DirectML)",
+    )
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path / "gate"))
+    monkeypatch.setattr(
+        inference, "_onnx_route", lambda device: route if device == route.device else None
+    )
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_preflight", lambda self: None)
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", lambda self, *args: (object(), None))
+    monkeypatch.setattr(
+        onnx_runtime._OnnxImage, "_close_profile", lambda self, state: {route.provider}
+    )
+    gpu_calls = []
+
+    def gpu_run(self, session, image):
+        gpu_calls.append(self.architecture)
+        # FBCNN's result differs on this GPU; the other model matches the CPU.
+        error = 0.25 if self.architecture == "FBCNN" else 0.0005
+        return self._reference(image) + error
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_run", gpu_run)
+
+    def model_for(path):
+        model = descriptor({"fbcnn": "FBCNN", "plksr": "PLKSR"}[path])
+        if path == "plksr":
+            # Another graph, so FBCNN's stored verdict does not apply to it.
+            with torch.no_grad():
+                model.model.conv.bias.fill_(-0.25)
+        return model
+
+    class Adapter:
+        def load(self, path, device, precision, **kwargs):
+            model = model_for(path)
+            if kwargs.get("onnx_route"):
+                model = OnnxImageDescriptor(model, route=kwargs["onnx_route"])
+            return model, None
+
+    def info(architecture):
+        return SimpleNamespace(
+            half_supported=False,
+            safe_memory=True,
+            architecture=architecture,
+            scale=1,
+            out_channels=3,
+            size_requirements_min=8,
+            size_requirements_mult=8,
+        )
+
+    image = torch.linspace(0, 1, 3 * 16 * 24).reshape(3, 16, 24)
+
+    def render(engine, path, device):
+        architecture = model_for(path).architecture.name
+        if media == "image":
+            writer = engine.process_image(
+                {"tensor": image},
+                info(architecture),
+                path,
+                device,
+                "fp32",
+                8,
+                0,
+                threading.Event(),
+                lambda *args: None,
+                temporary_directory=str(tmp_path),
+            )
+            try:
+                return writer.get_array().copy()
+            finally:
+                writer.close()
+        engine.load_model(path, device, "fp32", info(architecture))
+        for _ in range(2):
+            output = engine.process_frame(
+                image, info(architecture), 8, 0, threading.Event(), lambda *args: None
+            )
+        return output
+
+    expected = render(InferenceEngine(Adapter()), "fbcnn", "cpu")
+    statuses = []
+    engine = InferenceEngine(Adapter())
+    engine.status_callback = statuses.append
+    engine.automatic_device = False
+    # What a photo or video job sets for its run (image_job.py, server.py).
+    engine.cpu_on_mismatch = True
+
+    np.testing.assert_array_equal(render(engine, "fbcnn", route.device), expected)
+    reason = (
+        "FBCNN runs on the CPU because NVIDIA GeForce GTX 850M (DirectML) gives different results."
+    )
+    assert statuses.count(reason) == 1
+    assert not any("Select the CPU" in status for status in statuses)
+    assert engine.backend_of("fbcnn") == ("cpu", "float32")
+    # A hand-picked device reports no automatic devices: the job still names the GPU.
+    assert engine.automatic_actual_devices == []
+
+    # The next model of the same job keeps the picked GPU.
+    gpu_calls.clear()
+    render(engine, "plksr", route.device)
+    assert "PLKSR" in gpu_calls
+    assert engine.backend_of("plksr") == (route.device, "float32")
+    assert engine.active_model.execution_verified
+
+    # The stored verdict sends FBCNN straight to the CPU next time, without a GPU run.
+    gpu_calls.clear()
+    again = InferenceEngine(Adapter())
+    again.automatic_device = False
+    again.cpu_on_mismatch = True
+    np.testing.assert_array_equal(render(again, "fbcnn", route.device), expected)
+    assert gpu_calls == []
+    assert again.backend_of("fbcnn") == ("cpu", "float32")
+
+    # Outside a job (a benchmark, the speed probe) the mismatch is still reported as one.
+    measuring = InferenceEngine(Adapter())
+    with pytest.raises(onnx_runtime.GpuRouteRejected, match="Select the CPU for it"):
+        render(measuring, "fbcnn", route.device)
+
+
+def test_a_photo_job_lets_mismatching_models_run_on_the_cpu_only_while_it_runs(tmp_path):
+    """The engine is shared with benchmarks, which must keep seeing a mismatch as one."""
+    import threading
+
+    from PIL import Image
+
+    from localsr.core.model_adapter import NormalizedModelInfo
+    from localsr.core.output_writer import OutputWriter
+    from localsr.worker.image_job import ImageJobRunner
+
+    seen = []
+
+    def process_image(**kwargs):
+        seen.append((engine.cpu_on_mismatch, engine.automatic_device))
+        writer = OutputWriter((3, 192, 256), temporary_directory=kwargs["temporary_directory"])
+        writer.mmap[:] = 7
+        return writer
+
+    engine = SimpleNamespace(
+        process_image=process_image,
+        release_models_except=lambda *_: None,
+        release_model=lambda *_: None,
+        cpu_on_mismatch=False,
+        automatic_device=False,
+    )
+    info = NormalizedModelInfo("Test", 4, 3, 3, True, False, 1, 1, "model.pth", [])
+    runner = ImageJobRunner(
+        engine=engine,
+        model_adapter=SimpleNamespace(inspect=lambda path: info, release=lambda: None),
+        cancel_event=threading.Event(),
+        emit=lambda _message: None,
+        emit_preview=lambda _packet: None,
+        preview_factory=lambda *a, **k: SimpleNamespace(close=lambda: None),
+    )
+    source = tmp_path / "in.png"
+    Image.new("RGB", (64, 48), (10, 20, 30)).save(source)
+    (tmp_path / "out").mkdir()
+    scratch = tmp_path / "out" / ".localsr-job-0b8b2b39-6c1f-4d54-8f0e-5a5f2e2b8c11"
+    scratch.mkdir()
+    runner.run(
+        "job",
+        {
+            "job_id": "job",
+            "image_path": str(source),
+            "model_path": "model.pth",
+            "output_path": str(tmp_path / "out" / "result.png"),
+            "scratch_directory": str(scratch),
+            "output_temporary_directory": str(scratch),
+            "output_format": "png",
+            "device": "directml:1",
+            "precision": "fp32",
+            "tile_size": 64,
+            "halo": 8,
+            "jpeg_quality": 98,
+            "preserve_metadata": True,
+            "safe_memory": True,
+            "preview_enabled": False,
+        },
+    )
+    assert seen == [(True, False)]
+    assert engine.cpu_on_mismatch is False
 
 
 @pytest.mark.parametrize("provider", ["DmlExecutionProvider", "OpenVINOExecutionProvider"])

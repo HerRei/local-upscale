@@ -38,7 +38,7 @@ This page lists the processors, graphics cards, NPUs, and hardware video engines
 
 ## Integrated GPUs (iGPUs)
 
-When both a discrete GPU and an integrated GPU are present, LocalSR's **Automatic** hardware selection prefers the discrete GPU. If an iGPU is measured slower than the CPU in the per-model accuracy/speed check, Automatic falls back to the CPU (or another faster GPU route) and explains why.
+When both a discrete GPU and an integrated GPU are present, LocalSR's **Automatic** hardware selection prefers the discrete GPU. If an iGPU is measured slower than the CPU in the per-model accuracy/speed check, Automatic falls back to the CPU (or another faster GPU route) and explains why. With a GPU picked by hand, a model whose result on that GPU differs from the CPU's runs on the CPU during a job, with a status line that names the GPU; the job's other models stay on the GPU.
 
 | iGPU family | OS | Tier | Backend | Workarounds and limits |
 | --- | --- | --- | --- | --- |
