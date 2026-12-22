@@ -97,6 +97,12 @@ export interface ModelFile {
 
 /** How an edit samples (the engine's words): `lightning` is Quick, `full` is Best. */
 export type EditSpeed = 'full' | 'lightning';
+/**
+ * Run settings › Speed: what Auto picks for models that run in tiles. Balanced (also when
+ * absent) is the behaviour without a mode; Faster allows FP16 where the FP16 gate measured a
+ * finite speedup above 45 dB, Finest keeps FP32 and leaves the Neural Engine out.
+ */
+export type SpeedMode = 'faster' | 'balanced' | 'finest';
 
 export interface EditComponentLicense {
   part: string;
@@ -838,6 +844,8 @@ export interface UiSettings {
   precision: string;
   safe_memory: boolean;
   neural_engine?: boolean;
+  /** Run settings › Speed; missing means Balanced (engine feature `speed_modes`). */
+  speed_mode?: SpeedMode;
   deflicker: boolean;
   deflicker_window: number;
   video_hdr_mode?: 'tone_map' | 'preserve';
@@ -1758,6 +1766,8 @@ export interface StartBatchInput {
   precision: string;
   safe_memory: boolean;
   neural_engine?: boolean;
+  /** Faster or Finest; omitted for Balanced, so a Balanced start input stays the same. */
+  speed_mode?: Exclude<SpeedMode, 'balanced'>;
   deflicker: boolean;
   deflicker_window: number;
   video_hdr_mode?: 'tone_map' | 'preserve';

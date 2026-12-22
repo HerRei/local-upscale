@@ -89,6 +89,7 @@ mod stamps_find;
 mod state;
 mod stay_awake;
 mod step_results;
+mod speed_modes;
 mod steps;
 mod system_accent;
 mod target_size;

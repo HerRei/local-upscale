@@ -9949,6 +9949,7 @@ pub(crate) fn preview_batch_input(
         video_low_memory: settings.video_low_memory,
         video_crf: settings.video_crf,
         neural_engine: settings.neural_engine,
+        speed_mode: crate::speed_modes::job_mode(settings.speed_mode.as_deref()),
         enable_live_preview: settings.enable_live_preview,
         allow_unsafe_pickle_model: settings.allow_unsafe_pickle_model,
         video_interpolation: settings.video_interpolation.clone(),
@@ -11371,6 +11372,7 @@ fn prepare_start_input(
     }
     validate_bit_depth_engine(input, lock(&state.engine)?.as_ref())?;
     validate_target_size_engine(input, lock(&state.engine)?.as_ref())?;
+    validate_speed_mode_engine(input, lock(&state.engine)?.as_ref())?;
     if let Some(target) = input
         .target_size
         .as_ref()
@@ -11490,6 +11492,9 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         "auto" | "live" | "manual" | "off"
     ) {
         return Err(AppError::Validation("unknown preview patch setting".into()));
+    }
+    if !crate::speed_modes::is_known(settings.speed_mode.as_deref()) {
+        return Err(AppError::Validation("unknown speed setting".into()));
     }
     if !matches!(settings.interface_scale, 100 | 110 | 125 | 150) {
         return Err(AppError::Validation(
@@ -11737,6 +11742,21 @@ fn validate_target_size_engine(
         ));
     }
     Ok(())
+}
+
+/// Faster or Finest needs an engine that lists the feature: an older one would refuse the
+/// field, and running the job as Balanced would ignore the choice without a word.
+fn validate_speed_mode_engine(
+    input: &StartBatchInput,
+    engine: Option<&crate::types::EngineInfo>,
+) -> AppResult<()> {
+    if crate::speed_modes::engine_runs(input.speed_mode.as_deref(), engine) {
+        return Ok(());
+    }
+    Err(AppError::Validation(
+        "This engine cannot run Faster or Finest. Update LocalSR or choose Balanced in Speed."
+            .into(),
+    ))
 }
 
 fn validate_bit_depth_engine(
@@ -12145,6 +12165,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         video_low_memory: input.video_low_memory,
         video_crf: input.video_crf,
         neural_engine: input.neural_engine,
+        speed_mode: input.speed_mode.clone(),
         enable_live_preview: input.enable_live_preview,
         allow_unsafe_pickle_model: input.allow_unsafe_pickle_model,
         video_interpolation: input.video_interpolation.clone(),
@@ -13780,6 +13801,7 @@ fn build_job_request(
             preserve_metadata: input.preserve_metadata,
             safe_memory: input.safe_memory,
             neural_engine: input.neural_engine,
+            speed_mode: crate::speed_modes::for_engine(input.speed_mode.as_deref(), engine),
             preview_enabled: input.enable_live_preview,
             preview_max_fps: 2.0,
             preview_max_dimension: 1280,
@@ -13887,6 +13909,7 @@ fn build_job_request(
                 precision,
                 safe_memory: input.safe_memory,
                 neural_engine: input.neural_engine,
+                speed_mode: crate::speed_modes::for_engine(input.speed_mode.as_deref(), engine),
                 keyframe_interval: None,
                 start_frame: section_frames(input.video_range).0,
                 end_frame: section_frames(input.video_range).1,
@@ -13984,6 +14007,7 @@ fn build_job_request(
                 precision,
                 safe_memory: input.safe_memory,
                 neural_engine: input.neural_engine,
+                speed_mode: crate::speed_modes::for_engine(input.speed_mode.as_deref(), engine),
                 keyframe_interval: None,
                 start_frame: section_frames(input.video_range).0,
                 end_frame: section_frames(input.video_range).1,

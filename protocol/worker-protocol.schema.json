@@ -645,7 +645,12 @@
         "preview_max_fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 5 },
         "preview_max_dimension": { "type": "integer", "minimum": 64, "maximum": 1600 },
         "neural_engine": { "type": "boolean" },
-        "automatic_device": { "type": "boolean", "default": false }
+        "automatic_device": { "type": "boolean", "default": false },
+        "speed_mode": {
+          "enum": ["faster", "balanced", "finest"],
+          "default": "balanced",
+          "description": "What Auto picks for models that run in tiles: Faster also takes FP16 where the committed FP16 gate measured finite output at 45 dB or more and a 1.15x speedup; Finest keeps FP32 and leaves the Neural Engine out. Balanced (also when left out) is the behaviour without it. Sent only to engines that list the speed_modes feature."
+        }
       }
     },
     "pipelineStage": {

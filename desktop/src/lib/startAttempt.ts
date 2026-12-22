@@ -178,6 +178,7 @@ export function captureStartIntent(args: CaptureStartIntentArgs): CapturedStartI
     precision: base.precision,
     safe_memory: base.safe_memory,
     neural_engine: base.neural_engine ?? true,
+    speed_mode: base.speed_mode ?? 'balanced',
     low_priority: Boolean(base.low_priority),
     deflicker: base.deflicker,
     deflicker_window: base.deflicker_window,

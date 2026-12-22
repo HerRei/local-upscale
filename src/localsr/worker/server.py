@@ -54,6 +54,8 @@ from localsr.core.rocm_env import (
     model_allows_gfx906_gemm,
     target_device_is_gfx906,
 )
+from localsr.core.speed_modes import BALANCED, speed_mode_of
+from localsr.core.speed_modes import FEATURE as SPEED_MODES_FEATURE
 from localsr.core.target_size import FEATURE as TARGET_SIZE_FEATURE
 from localsr.core.triton_runtime import configure_triton_cache
 from localsr.protocol.messages import (
@@ -398,6 +400,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         STEP_AREAS_FEATURE,
         # `target_size` (exact pixels or a print size) and `output_ppi` on a photo job.
         TARGET_SIZE_FEATURE,
+        # `speed_mode` (Faster or Finest) on a photo or video job (core/speed_modes.py).
+        SPEED_MODES_FEATURE,
     ]
     if sys.platform != "darwin":
         features.append("hardware_video_encode_labs")
@@ -3110,7 +3114,12 @@ class WorkerServer:
                 else bool(requested_checkpoint_policy)
             )
             self._check_approved_checkpoint(data)
-            self._run_video_job(job_id, data)
+            engine = self.engine
+            engine.speed_mode = speed_mode_of(data)
+            try:
+                self._run_video_job(job_id, data)
+            finally:
+                engine.speed_mode = BALANCED
         except InterruptedError:
             send_message(JobCancelled(job_id=job_id))
         except Exception as e:  # noqa: BLE001
@@ -3926,18 +3935,24 @@ class WorkerServer:
         from localsr.worker.image_job import ImageJobRunner
 
         self._warn_standin_stages(data.get("stages"))
-        ImageJobRunner(
-            engine=self.engine,
-            model_adapter=self.model_adapter,
-            cancel_event=self.cancel_event,
-            emit=send_message,
-            emit_preview=self._emit_live_preview,
-            preview_factory=_latest_preview_encoder(),
-            keep_partial=lambda: self._keep_partial_for_job(job_id),
-            save_pipeline=self._batch_save_pipeline,
-            overlap_save=self._batch_has_more,
-            result_previews=self.result_previews,
-        ).run(job_id, data)
+        engine = self.engine
+        engine.speed_mode = speed_mode_of(data)
+        try:
+            ImageJobRunner(
+                engine=engine,
+                model_adapter=self.model_adapter,
+                cancel_event=self.cancel_event,
+                emit=send_message,
+                emit_preview=self._emit_live_preview,
+                preview_factory=_latest_preview_encoder(),
+                keep_partial=lambda: self._keep_partial_for_job(job_id),
+                save_pipeline=self._batch_save_pipeline,
+                overlap_save=self._batch_has_more,
+                result_previews=self.result_previews,
+            ).run(job_id, data)
+        finally:
+            # A later prepare, patch, benchmark or probe runs Balanced, as before speeds.
+            engine.speed_mode = BALANCED
 
     @staticmethod
     def _emit_live_preview(packet: PreviewPacket) -> None:

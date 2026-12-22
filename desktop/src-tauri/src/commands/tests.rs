@@ -360,6 +360,72 @@ fn a_target_size_never_reaches_video_or_restore() {
 }
 
 #[test]
+fn a_speed_reaches_only_an_engine_that_lists_the_feature() {
+    let mut engine: crate::types::EngineInfo = serde_json::from_value(json!({
+        "protocol_version": 1,
+        "minimum_protocol_version": 1,
+        "engine_id": "test",
+        "engine_version": "test",
+        "features": ["image"],
+        "model_formats": [],
+        "video_engines": []
+    }))
+    .unwrap();
+    let send = |input: &StartBatchInput, engine: &crate::types::EngineInfo| {
+        build_job_message_for_engine(
+            "job",
+            &plain_image("/in/photo.png"),
+            Path::new("/out/photo.png"),
+            Path::new("/work"),
+            input,
+            &image_selection(false),
+            Some(engine),
+        )
+        .unwrap()
+    };
+    let mut photo = input("upscale");
+    photo.model_id = "span_photo_x4".into();
+    // Balanced (no speed) is the request it always was, on every engine.
+    assert!(validate_speed_mode_engine(&photo, Some(&engine)).is_ok());
+    assert!(validate_speed_mode_engine(&photo, None).is_ok());
+    assert!(send(&photo, &engine)["data"].get("speed_mode").is_none());
+    photo.speed_mode = Some("finest".into());
+    assert!(validate_speed_mode_engine(&photo, Some(&engine)).is_err());
+    assert!(send(&photo, &engine)["data"].get("speed_mode").is_none());
+    engine.features.push(crate::speed_modes::FEATURE.into());
+    assert!(validate_speed_mode_engine(&photo, Some(&engine)).is_ok());
+    assert_eq!(send(&photo, &engine)["data"]["speed_mode"], "finest");
+    photo.speed_mode = Some("balanced".into());
+    assert!(send(&photo, &engine)["data"].get("speed_mode").is_none());
+    let mut video = photo.clone();
+    video.task = "video".into();
+    video.speed_mode = Some("faster".into());
+    if let Ok(message) = build_job_message_for_engine(
+        "job",
+        &plain_image("/in/clip.mp4"),
+        Path::new("/out/clip.mp4"),
+        Path::new("/work"),
+        &video,
+        &image_selection(false),
+        Some(&engine),
+    ) {
+        assert_eq!(message["data"]["speed_mode"], "faster");
+    }
+}
+
+#[test]
+fn an_unknown_speed_is_refused() {
+    let mut settings = UiSettings::default();
+    assert!(validate_settings(&settings).is_ok());
+    for mode in ["faster", "balanced", "finest"] {
+        settings.speed_mode = Some(mode.into());
+        assert!(validate_settings(&settings).is_ok(), "{mode}");
+    }
+    settings.speed_mode = Some("turbo".into());
+    assert!(validate_settings(&settings).is_err());
+}
+
+#[test]
 fn a_target_size_needs_an_engine_that_lists_the_feature() {
     let mut engine: crate::types::EngineInfo = serde_json::from_value(json!({
         "protocol_version": 1,
@@ -1126,6 +1192,7 @@ fn input(task: &str) -> StartBatchInput {
         video_low_memory: true,
         video_crf: 18,
         neural_engine: true,
+        speed_mode: None,
         enable_live_preview: true,
         allow_unsafe_pickle_model: false,
         video_interpolation: "off".into(),

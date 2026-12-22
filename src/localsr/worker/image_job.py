@@ -63,6 +63,7 @@ from localsr.core.pipeline import (
 )
 from localsr.core.sharpen_steps import photo_luma_weights
 from localsr.core.sharpen_steps import run_on_tensor as run_sharpening_step
+from localsr.core.speed_modes import BALANCED, speed_mode_of
 from localsr.core.steps import (
     FIX_SHORT_NAMES,
     PHASES,
@@ -852,6 +853,15 @@ def _with_matte(
     else:
         alpha = Image.fromarray(np.rint(values * 255.0).astype(np.uint8))
     return {**image, "alpha_image": alpha}
+
+
+def _speed_request(data: Mapping[str, Any], engine: Any) -> str:
+    """What the speed table files this job's measured speed under: the precision and the
+    Neural Engine choice, and a Faster or Finest speed (Balanced adds nothing, so its key
+    stays the one earlier speeds were filed under)."""
+    request = f"{data.get('precision')}|{engine.neural_engine_enabled}"
+    mode = speed_mode_of(data)
+    return request if mode == BALANCED else f"{request}|{mode}"
 
 
 def _run_fix_model_stage(
@@ -1959,7 +1969,7 @@ class ImageJobRunner:
                     data["device"],
                     self.emit,
                     preview,
-                    request=f"{data.get('precision')}|{self.engine.neural_engine_enabled}",
+                    request=_speed_request(data, self.engine),
                     backend=lambda stage: self.engine.backend_of(stage.model_path),
                 )
                 self._check_cancelled()

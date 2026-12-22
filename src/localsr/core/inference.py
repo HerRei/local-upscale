@@ -18,7 +18,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import cpu_threads, fast_cnn
+from . import cpu_threads, fast_cnn, speed_modes
 from .memory_errors import DeviceOutOfMemoryError, is_out_of_memory
 from .model_catalog import file_stamp
 from .mps_quantise import quantise_core, quantise_core_hwc
@@ -1410,6 +1410,7 @@ def resolve_precision(
     gate: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     device_index: int | None = None,
     backend: str | None = None,
+    speed_mode: str = "balanced",
 ) -> tuple[torch.dtype, bool]:
     """Resolve requested precision to a torch dtype and whether auto chose GPU FP16.
 
@@ -1418,12 +1419,17 @@ def resolve_precision(
     ``auto`` selects FP16 only when the architecture passed the committed gate entry of
     this very backend (``fp16_backend_key``) and ``half_supported`` is true, and not on
     MPS with Core ML. A backend with no entry, or none of its own, keeps FP32.
+
+    ``speed_mode`` changes only ``auto`` (core/speed_modes.py): Finest keeps FP32, and Faster
+    also takes FP16 where the entry's numbers meet Faster's own, looser floor.
     """
     if device_type == "cpu":
         return torch.float32, False
     if precision_str == "fp16":
         return (torch.float16 if half_supported else torch.float32), False
     if precision_str == "auto":
+        if speed_mode == speed_modes.FINEST:
+            return torch.float32, False
         if device_type in {"mps", "cuda"} and not coreml_active and half_supported:
             if backend is None:
                 backend = fp16_backend_key(device_type, device_index)
@@ -1440,10 +1446,16 @@ def resolve_precision(
             backend_table = table.get(backend) if backend else None
             if isinstance(backend_table, Mapping):
                 canonical = _GATE_ARCH_ALIASES.get(architecture, architecture)
-                if backend != APPLE_FP16_BACKEND and canonical in _FP32_OFF_APPLE:
+                if (
+                    backend != APPLE_FP16_BACKEND
+                    and canonical in _FP32_OFF_APPLE
+                    and speed_mode != speed_modes.FASTER
+                ):
                     return torch.float32, False
                 entry = backend_table.get(architecture) or backend_table.get(canonical)
                 if _entry_allows_fp16(entry, backend):
+                    return torch.float16, True
+                if speed_mode == speed_modes.FASTER and speed_modes.faster_allows_fp16(entry):
                     return torch.float16, True
         return torch.float32, False
     return torch.float32, False
@@ -1554,6 +1566,9 @@ class InferenceEngine:
         # Neural Engine. Jobs set this from the user's setting; benchmarks
         # measure PyTorch and turn it off.
         self.neural_engine_enabled = True
+        # The running job's speed (core/speed_modes.py); the worker puts it back to Balanced
+        # when the job ends, so nothing else inherits it.
+        self.speed_mode = speed_modes.BALANCED
         # Jobs whose hardware was picked automatically may follow an ONNX gate's CPU verdict.
         self._automatic_device = False
         self._automatic_cpu_fallback = False
@@ -1763,7 +1778,11 @@ class InferenceEngine:
         )
         coreml_units: tuple[str, ...] = ()
         scoped_compact_auto = False
-        if onnx_route is None and device.type == "mps" and self.neural_engine_enabled:
+        if (
+            onnx_route is None
+            and device.type == "mps"
+            and speed_modes.uses_neural_engine(self.neural_engine_enabled, self.speed_mode)
+        ):
             from .coreml_runtime import (
                 NEURAL_ENGINE,
                 compact_sustained_auto_load_eligible,
@@ -1803,6 +1822,7 @@ class InferenceEngine:
             bool(model_info.half_supported),
             coreml_active=bool(coreml_units),
             device_index=getattr(device, "index", None),
+            speed_mode=self.speed_mode,
         )
         torch_precision = precision
         if coreml_units:
@@ -1813,6 +1833,7 @@ class InferenceEngine:
                 bool(model_info.half_supported),
                 coreml_active=False,
                 device_index=getattr(device, "index", None),
+                speed_mode=self.speed_mode,
             )
         from . import pulse_tensorrt
 
