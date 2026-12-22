@@ -2008,6 +2008,12 @@ class InferenceEngine:
             backend = "cpu"
         elif backend.endswith("+tensorrt") and not entry[0].last_tile_used_tensorrt:
             backend = backend.removesuffix("+tensorrt")
+        elif backend.endswith("+coreml-auto"):
+            runtime = getattr(entry[0], "model", None)
+            if getattr(runtime, "_scoped_active", True) is False:
+                # Scoped Core ML was off for this job: it ran on the GPU's fast fallback.
+                dtype = getattr(runtime, "fallback_fast_dtype", None) or entry[2]
+                return backend.removesuffix("+coreml-auto"), str(dtype).removeprefix("torch.")
         return backend, str(entry[2]).removeprefix("torch.")
 
     @property
@@ -3631,14 +3637,19 @@ class InferenceEngine:
                 strip_precompressor.close(cancel=True)
             writer.cleanup()
             raise RuntimeError("Failed to process image.")
+        except TilesStopped:
+            if strip_precompressor is not None and writer.strip_precompressor is None:
+                strip_precompressor.close(cancel=True)
+            raise  # the caller saves the finished tiles, then cleans the writer up
+        except Exception:
+            # A Stop (InterruptedError) or any other error: the full-size output goes too.
+            if strip_precompressor is not None and writer.strip_precompressor is None:
+                strip_precompressor.close(cancel=True)
+            writer.cleanup()
+            raise
         except BaseException:
             if strip_precompressor is not None and writer.strip_precompressor is None:
                 strip_precompressor.close(cancel=True)
-            raise
-        except TilesStopped:
-            raise  # the caller saves the finished tiles, then cleans the writer up
-        except Exception:
-            writer.cleanup()
             raise
         finally:
             gpu_watch.__exit__(None, None, None)

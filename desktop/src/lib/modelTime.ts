@@ -141,7 +141,8 @@ interface Anchor {
 }
 
 function usesCoreMl(backend: string): boolean {
-  return backend.endsWith('+coreml');
+  // `+coreml-auto` is a scoped Core ML run (Compact on the M1 Pro); Rust's speeds.rs counts both.
+  return backend.endsWith('+coreml') || backend.endsWith('+coreml-auto');
 }
 
 /** Per output megapixel, what the Benchmark measured on the selected device for each model. */

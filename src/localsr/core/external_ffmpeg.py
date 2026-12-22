@@ -1149,16 +1149,10 @@ def stream_output(
     candidates = _encoder_plans(
         ffmpeg, video_codec, hdr_format, video_bit_depth, hdr_metadata, crf, size=(width, height)
     )
+    # Builds list hardware encoders whether or not the GPU exists. One the probe ruled out
+    # is no fallback: the note is for a probed encoder that failed while exporting, which
+    # the restarted pipeline reports.
     encoder = candidates[0]
-    if (
-        crf > 0
-        and not (hdr_metadata is not None and hdr_metadata.x265_params())
-        and encoder
-        != ffmpeg.encoder_candidates(
-            video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
-        )[0]
-    ):
-        _emit_note(_HARDWARE_FALLBACK_NOTE, note_callback, warning_callback)
     video = _video_encode_args(
         encoder=encoder,
         video_codec=video_codec,
@@ -1520,14 +1514,9 @@ def transcode_output(
         preferred, fallback = ["-c:a", "pcm_s16le"], ["-c:a", "copy"]
 
     last_error: ExternalFFmpegError | None = None
-    hardware_fallback = (
-        crf > 0
-        and not (hdr_metadata is not None and hdr_metadata.x265_params())
-        and first_encoder
-        != ffmpeg.encoder_candidates(
-            effective_codec, hdr=bool(hdr_format), video_bit_depth=effective_bit_depth
-        )[0]
-    )
+    # Only a hardware encoder that failed while exporting is noted, not one the probe
+    # ruled out: builds list nvenc, qsv, amf and mf whether or not the GPU exists.
+    hardware_fallback = False
     for index, (encoder, plan_bit_depth, depth_note) in enumerate(encoder_plans):
         video = _video_encode_args(
             encoder=encoder,

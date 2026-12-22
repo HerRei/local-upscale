@@ -864,7 +864,8 @@ class StripPrecompressor:
             future.cancel()
         self._futures.clear()
         if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
+            # Wait for the strips already running: the caller unmaps the writer next.
+            self._pool.shutdown(wait=True, cancel_futures=True)
             self._pool = None
         self._completed_rows = 0
         self._next_strip_idx = 0
@@ -881,7 +882,9 @@ class StripPrecompressor:
         pool = self._pool
         self._pool = None
         if pool is not None:
-            pool.shutdown(wait=not cancel, cancel_futures=cancel)
+            # Also on cancel: a strip still reading the memmap after the caller unmaps it
+            # would crash the process. Only the at most four running strips are waited for.
+            pool.shutdown(wait=True, cancel_futures=cancel)
         self._rows_fn = None
         self._planes_ref = None
 

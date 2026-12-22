@@ -1400,3 +1400,58 @@ def test_video_auto_tile_size_is_decided_once_per_job(monkeypatch):
         safe_memory=False,
     )
     assert calls == [128, 128] and set(sizes) == {32}
+
+
+def _process_dummy_image(engine, adapter, work_dir, cancel, progress):
+    return engine.process_image(
+        {"tensor": torch.rand((3, 40, 40))},
+        adapter.model_info,
+        "dummy",
+        "cpu",
+        "fp32",
+        12,
+        3,
+        cancel,
+        progress,
+        False,
+        None,
+        str(work_dir),
+    )
+
+
+def test_stop_mid_image_removes_the_output_memmap(tmp_path):
+    # Stop raises InterruptedError (an OSError, not a RuntimeError): the full-size output
+    # memmap must still be removed, not left for the 48 h stale sweep.
+    adapter = DummyAdapter(2)
+    cancel = threading.Event()
+    with pytest.raises(InterruptedError):
+        _process_dummy_image(
+            InferenceEngine(adapter), adapter, tmp_path, cancel, lambda *_args: cancel.set()
+        )
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+def test_other_error_mid_image_removes_the_output_memmap(tmp_path):
+    adapter = DummyAdapter(2)
+
+    def boom(*_args):
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError):
+        _process_dummy_image(InferenceEngine(adapter), adapter, tmp_path, threading.Event(), boom)
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("scoped_active", "expected"),
+    [(True, ("mps+coreml-auto", "float32")), (False, ("mps", "float16"))],
+)
+def test_scoped_core_ml_reports_the_backend_that_ran(scoped_active, expected):
+    # A Compact model loaded for scoped Core ML runs on the Apple GPU's FP16 fast
+    # fallback whenever the scope is off: the speed table must not call that Core ML / FP32.
+    engine = InferenceEngine(DummyAdapter(2))
+    runtime = SimpleNamespace(_scoped_active=scoped_active, fallback_fast_dtype=torch.float16)
+    descriptor = SimpleNamespace(model=runtime, using_cpu_fallback=False)
+    engine._loaded_models["compact.pth"] = (descriptor, torch.device("mps"), torch.float32)
+    engine._loaded_backend_ids["compact.pth"] = "mps+coreml-auto"
+    assert engine.backend_of("compact.pth") == expected

@@ -185,7 +185,8 @@ def test_video_plan_preview_missing_bytes_excludes_installed_shared_vae():
 
 def test_seedvr2_preview_rejects_busy_gpu_and_host_even_below_1080p():
     q4 = next(m for m in AVAILABLE_VIDEOS if m.model_id == "seedvr2_3b_q4")
-    for free_gpu, free_ram in [(2, 16), (7, 5)]:
+    # The 720p floors are the 1080p ones scaled to the size (about 4.4 GiB GPU, 4.9 GiB RAM).
+    for free_gpu, free_ram in [(2, 16), (7, 4)]:
         result = preview_video_bundle(
             q4,
             device_id="cuda:0",
@@ -211,3 +212,38 @@ def test_measured_streaming_video_tiers_are_available():
     p10 = _previews_for("cuda:0", device_type="cuda", gpu_gb=10, free_gpu_gb=9, ram_gb=16)
     assert not {p.model_id: p for p in p10}["flashvsr_v11"].admitted
     assert {p.model_id: p for p in p10}["flashvsr_v11"].reason_code == "gpu_too_small"
+
+
+def _q4_preview(free_gpu_gb, free_ram_gb, size, *, model_id="seedvr2_3b_q4", low_memory=True):
+    model = next(m for m in AVAILABLE_VIDEOS if m.model_id == model_id)
+    return preview_video_bundle(
+        model,
+        device_id="cuda:0",
+        video_engines=FULL_ENGINES,
+        device_type="cuda",
+        total_gpu_bytes=8 * GIB,
+        free_gpu_bytes=int(free_gpu_gb * GIB),
+        total_ram_bytes=16 * GIB,
+        free_ram_bytes=int(free_ram_gb * GIB),
+        low_memory=low_memory,
+        target_resolution=min(size),
+        output_size=size,
+    )
+
+
+def test_seedvr2_cuda_floors_follow_the_output_size():
+    # An 8 GB card with the desktop holding about 1.5 GiB ran SeedVR2 Q4 at 540p and 720p
+    # before the free-memory gates; the 1080p floors (6.5 GiB GPU, 7.1 GiB RAM) must not
+    # refuse those smaller outputs.
+    for size in [(960, 540), (1280, 720)]:
+        assert _q4_preview(6.4, 11.2, size).admitted
+        assert _q4_preview(7.2, 6.0, size).admitted
+        assert _q4_preview(7.2, 6.0, size, low_memory=False).admitted
+    # The measured 1080p floors still hold at 1080p.
+    assert _q4_preview(6.4, 11.2, (1920, 1080)).reason_code == "gpu_shortage"
+    assert _q4_preview(7.2, 6.0, (1920, 1080)).reason_code == "host_shortage"
+    # A smaller output never needs more than the 1080p floor.
+    small = _q4_preview(7.2, 11.2, (960, 540))
+    full = _q4_preview(7.2, 11.2, (1920, 1080))
+    assert small.required_gpu_bytes < full.required_gpu_bytes
+    assert small.required_host_bytes < full.required_host_bytes

@@ -405,3 +405,140 @@ def test_engine_successful_run_clears_recorded_crash_for_that_device_and_family(
     writer.close()
 
     assert notes.active_crash("cpu", family="SPAN") is None
+
+
+def test_tensorrt_native_crash_does_not_also_skip_the_gpu_for_pulse():
+    """A crash inside PULSE TensorRT disables only TensorRT: PyTorch CUDA stays the choice."""
+    notes = gpu_guard.CrashNotes(gpu_guard.gate_cache_directory())
+    notes.directory.mkdir(parents=True, exist_ok=True)
+    device_key = gpu_guard.device_crash_key("cuda:0", driver="560.70", family="PULSE")
+    tensorrt_key = "pulse-tensorrt:0123456789abcdef"
+    for key, extra in (
+        (
+            device_key,
+            {
+                "device_id": "cuda:0",
+                "device_name": "NVIDIA GeForce RTX 4070 (CUDA)",
+                "family": "PULSE",
+                "driver": "560.70",
+                "app_version": gpu_guard.current_app_version(),
+            },
+        ),
+        (tensorrt_key, {}),
+    ):
+        notes._note(key).write_text(json.dumps({"key": key, "pid": 98765, **extra}))
+
+    notes.settle(98765)
+
+    assert notes.crashed(tensorrt_key) == "engine"
+    assert notes.crashed(device_key) is None
+    devices = [_cuda_gpu(0, "NVIDIA GeForce RTX 4070", 12), _cpu_device()]
+    assert hardware.select_automatic_device(devices, family="PULSE")["device_id"] == "cuda:0"
+    assert list(notes.directory.glob("running-*.json")) == []
+
+
+def test_pytorch_native_crash_for_pulse_still_skips_the_gpu():
+    notes = gpu_guard.CrashNotes(gpu_guard.gate_cache_directory())
+    notes.directory.mkdir(parents=True, exist_ok=True)
+    device_key = gpu_guard.device_crash_key("cuda:0", driver="560.70", family="PULSE")
+    notes._note(device_key).write_text(
+        json.dumps(
+            {
+                "key": device_key,
+                "pid": 98765,
+                "device_id": "cuda:0",
+                "family": "PULSE",
+                "driver": "560.70",
+                "app_version": gpu_guard.current_app_version(),
+            }
+        )
+    )
+    notes.settle(98765)
+    devices = [_cuda_gpu(0, "NVIDIA GeForce RTX 4070", 12), _cpu_device()]
+    assert hardware.select_automatic_device(devices, family="PULSE")["device_id"] == "cpu"
+
+
+def _report_cuda_gpu() -> dict:
+    """A CUDA device as the capability report really lists it: no "driver" key."""
+    device = _cuda_gpu(0, "NVIDIA GeForce RTX 4070", 12)
+    del device["driver"]
+    return device
+
+
+class _FakeNvml:
+    def __init__(self, version: str):
+        self.version = version
+
+    def nvmlInit_v2(self):
+        return 0
+
+    def nvmlShutdown(self):
+        return 0
+
+    def nvmlSystemGetDriverVersion(self, buffer, _length):
+        buffer.value = self.version.encode("ascii")
+        return 0
+
+
+def _forget_driver_versions():
+    for name in dir(hardware):
+        cache_clear = getattr(getattr(hardware, name), "cache_clear", None)
+        if callable(cache_clear) and "driver" in name:
+            cache_clear()
+
+
+def test_nvidia_driver_update_clears_the_crash_record_on_windows(monkeypatch):
+    import ctypes
+
+    nvml = _FakeNvml("560.70")
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: nvml, raising=False)
+    monkeypatch.setattr(torch.version, "cuda", "12.8")
+    _forget_driver_versions()
+    devices = [_report_cuda_gpu(), _cpu_device()]
+    before = hardware.device_driver_fingerprint(devices[0])
+    gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).record_device_crash(
+        "cuda:0", "engine", device_name="NVIDIA GeForce RTX 4070 (CUDA)", driver=before or ""
+    )
+    assert hardware._device_choice(devices)["device_id"] == "cpu"
+
+    nvml.version = "566.14"
+    _forget_driver_versions()
+    after = hardware.device_driver_fingerprint(devices[0])
+    assert after != before
+    assert hardware._device_choice(devices)["device_id"] == "cuda:0"
+    _forget_driver_versions()
+
+
+def test_in_kernel_amdgpu_update_changes_the_rocm_fingerprint(monkeypatch):
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
+    monkeypatch.setattr(hardware, "_read_linux_module_version", lambda _module: None)
+    monkeypatch.setattr(torch.version, "hip", "7.1.25424", raising=False)
+    device = {"id": "cuda:0", "type": "rocm", "name": "AMD Radeon RX 9060 XT (ROCm)"}
+    monkeypatch.setattr(hardware.platform, "release", lambda: "6.17.1-300.fc43.x86_64")
+    _forget_driver_versions()
+    before = hardware.device_driver_fingerprint(device)
+    monkeypatch.setattr(hardware.platform, "release", lambda: "6.18.2-200.fc45.x86_64")
+    _forget_driver_versions()
+    assert hardware.device_driver_fingerprint(device) != before
+    _forget_driver_versions()
+
+
+def test_intel_gpu_driver_update_changes_the_xpu_fingerprint(monkeypatch):
+    version = {"driver": "1.6.31294+21"}
+    monkeypatch.setattr(
+        torch,
+        "xpu",
+        SimpleNamespace(
+            get_device_properties=lambda _index: SimpleNamespace(driver_version=version["driver"])
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(torch.version, "xpu", "20250101", raising=False)
+    device = {"id": "xpu:0", "type": "xpu", "name": "Intel(R) Arc(TM) B580 Graphics (XPU)"}
+    _forget_driver_versions()
+    before = hardware.device_driver_fingerprint(device)
+    version["driver"] = "1.6.32961+7"
+    _forget_driver_versions()
+    assert hardware.device_driver_fingerprint(device) != before
+    _forget_driver_versions()
