@@ -292,7 +292,9 @@ else
 fi
 run_cmd /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" "$APP/Contents/Info.plist"
 run_x86_py scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
-run_x86_py scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --output "$OUT/shipped-binaries.json"
+# New native files since the previous release that match a review_on_new entry need a review.
+run_x86_py scripts/previous_release_files.py --target macos-x86_64-cpu --output "$OUT/previous-engine-files.json"
+run_x86_py scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --previous-files "$OUT/previous-engine-files.json" --output "$OUT/shipped-binaries.json"
 run_x86_py scripts/verify_macho_tree.py "$APP" --require x86_64 \
   --main "$APP/Contents/MacOS/localsr-next" --report "$OUT/macho-arch.json"
 run_x86_py scripts/verify_macos_deployment.py --tree "$APP" --minimum 14.0

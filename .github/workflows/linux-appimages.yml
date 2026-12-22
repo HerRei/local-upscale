@@ -267,7 +267,10 @@ jobs:
           test -s /etc/apt/sources.list.d/deb-src.list
           sudo apt-get update
           python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
-          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices)
+          # Native files new since the previous release that match a review_on_new entry need
+          # a review before a release (--preview only warns).
+          python scripts/previous_release_files.py --target "${{ matrix.id }}" --output /mnt/lsr/previous-engine-files.json
+          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices --previous-files /mnt/lsr/previous-engine-files.json)
           if [ -z "${{ inputs.release_tag }}" ]; then
             SHIPPED_BINARIES_ARGS+=(--preview)
           fi
@@ -357,7 +360,8 @@ jobs:
           # The AppImage's checks, on what the .deb installs.
           python scripts/verify_codec_allowlist.py --tree "$EXTRACT" --output "/mnt/lsr/out/$NAME.codec-policy.json"
           python scripts/verify_nvidia_redistributables.py "$EXTRACT" --output "/mnt/lsr/out/$NAME.nvidia.json"
-          DEB_BINARIES_ARGS=("$EXTRACT" --platform linux --verify-dpkg --check-notices)
+          python scripts/previous_release_files.py --target linux-x86_64-cpu-deb --output /mnt/lsr/previous-deb-files.json
+          DEB_BINARIES_ARGS=("$EXTRACT" --platform linux --verify-dpkg --check-notices --previous-files /mnt/lsr/previous-deb-files.json)
           if [ -z "${{ inputs.release_tag }}" ]; then
             DEB_BINARIES_ARGS+=(--preview)
           fi
@@ -691,7 +695,10 @@ jobs:
           test -s /etc/apt/sources.list.d/deb-src.list
           sudo apt-get update
           python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
-          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices)
+          # Native files new since the previous release that match a review_on_new entry need
+          # a review before a release (--preview only warns).
+          python scripts/previous_release_files.py --target "${{ matrix.id }}" --output /mnt/lsr/previous-engine-files.json
+          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices --previous-files /mnt/lsr/previous-engine-files.json)
           if [ -z "${{ inputs.release_tag }}" ]; then
             SHIPPED_BINARIES_ARGS+=(--preview)
           fi

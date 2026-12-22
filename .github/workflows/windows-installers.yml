@@ -625,7 +625,7 @@ jobs:
           Move-Item -LiteralPath $sources[0].FullName -Destination $artifact
           python scripts/verify_codec_allowlist.py --tree build/tauri-preview/worker-dist --output "$artifact.codec-policy.json"
           python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist --output "$artifact.nvidia.json"
-          $binariesArgs = @('build/tauri-preview/worker-dist', 'desktop/src-tauri/target/aarch64-pc-windows-msvc/release/localsr-next.exe', '--platform', 'windows', '--check-notices')
+          $binariesArgs = @('build/tauri-preview/worker-dist', 'desktop/src-tauri/target/aarch64-pc-windows-msvc/release/localsr-next.exe', '--platform', 'windows', '--previous-files', 'packaging/windows/previous-engine-files.txt', '--check-notices')
           if ('${{ inputs.release_tag }}' -eq '') { $binariesArgs += '--preview' }
           python scripts/verify_shipped_binaries.py @binariesArgs --output "$artifact.shipped-binaries.json"
           python scripts/smoke_tauri_installer.py --backend QNN --timeout 1800 `
@@ -897,7 +897,7 @@ jobs:
           $hostExe = if ($isArm) { "desktop/src-tauri/target/$rustTarget/release/localsr-next.exe" } else { "desktop/src-tauri/target/release/localsr-next.exe" }
           python scripts/verify_codec_allowlist.py --tree build/tauri-preview/worker-dist --output "$artifact.codec-policy.json"
           python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist --output "$artifact.nvidia.json"
-          $binariesArgs = @('build/tauri-preview/worker-dist', $hostExe, '--platform', 'windows', '--check-notices')
+          $binariesArgs = @('build/tauri-preview/worker-dist', $hostExe, '--platform', 'windows', '--previous-files', 'packaging/windows/previous-engine-files.txt', '--check-notices')
           if ('${{ inputs.release_tag }}' -eq '') { $binariesArgs += '--preview' }
           python scripts/verify_shipped_binaries.py @binariesArgs --output "$artifact.shipped-binaries.json"
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 1800 `

@@ -126,7 +126,9 @@ APP="$OUT/$APP_NAME"
 rm -rf "$APP" && ditto "desktop/src-tauri/target/release/bundle/macos/$APP_NAME" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" "$APP/Contents/Info.plist"
 python scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
-python scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --output "$OUT/shipped-binaries.json"
+# New native files since the previous release that match a review_on_new entry need a review.
+python scripts/previous_release_files.py --target macos-arm64-mps --output "$OUT/previous-engine-files.json"
+python scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --previous-files "$OUT/previous-engine-files.json" --output "$OUT/shipped-binaries.json"
 python scripts/verify_macos_deployment.py --tree "$APP" > "$OUT/app-deployment.json"
 
 step "Developer ID signing"
