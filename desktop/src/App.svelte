@@ -2110,21 +2110,22 @@
         : `${selectedMedia.width * settings.output_scale} × ${selectedMedia.height * settings.output_scale}`
       : '';
   // The output of a temporal video job on the open video: its short side is the target size.
+  $: temporalTarget = settings.video_target_resolution ?? 0;
   $: temporalOutputSize =
     selectedMedia?.kind === 'video' &&
-    settings.video_target_resolution > 0 &&
+    temporalTarget > 0 &&
     selectedMedia.width > 0 &&
     selectedMedia.height > 0
       ? {
           width:
             Math.floor(
-              (selectedMedia.width * settings.video_target_resolution) /
+              (selectedMedia.width * temporalTarget) /
                 Math.min(selectedMedia.width, selectedMedia.height) /
                 2,
             ) * 2,
           height:
             Math.floor(
-              (selectedMedia.height * settings.video_target_resolution) /
+              (selectedMedia.height * temporalTarget) /
                 Math.min(selectedMedia.width, selectedMedia.height) /
                 2,
             ) * 2,

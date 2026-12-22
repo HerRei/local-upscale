@@ -24551,10 +24551,10 @@ describe('Square request answers', () => {
       let finish: () => void = () => undefined;
       api.downloadModel.mockImplementation(
         (modelId: string) =>
-          new Promise<void>((resolve) => {
+          new Promise<undefined>((resolve) => {
             finish = () => {
               current.catalog.models.find((model) => model.model_id === modelId)!.installed = true;
-              resolve();
+              resolve(undefined);
             };
           }),
       );
