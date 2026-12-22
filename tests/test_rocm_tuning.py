@@ -245,7 +245,7 @@ def test_rocm_tile_size_rules_bounds_and_switches(monkeypatch):
     assert select_cuda_tile_size("PULSE", 256, rocm_info=vii) == 256
 
 
-def test_rocm_flashvsr_mixed_tcd_fp16_is_opt_in_on_gfx1200_and_switches(monkeypatch, tmp_path):
+def test_rocm_flashvsr_mixed_tcd_fp16_defaults_on_gfx1200_and_switches(monkeypatch, tmp_path):
     from localsr.video_models.flashvsr import engine as flashvsr_engine
     from localsr.video_models.flashvsr.torch_flashvsr.pipeline import FlashVSRTinyPipeline
 
@@ -257,8 +257,10 @@ def test_rocm_flashvsr_mixed_tcd_fp16_is_opt_in_on_gfx1200_and_switches(monkeypa
     vii = _rocm("gfx906")
     rdna3 = _rocm("gfx1100")
 
-    # Off by default until the RX 9060 quality run passes; explicit float16 opts in.
-    assert select_rocm_flashvsr_tcd_dtype(dit_dtype=torch.bfloat16, rocm_info=rx9060) is None
+    # On by default on gfx1200 (lane 410 real-weight run); explicit float16 still works.
+    assert select_rocm_flashvsr_tcd_dtype(dit_dtype=torch.bfloat16, rocm_info=rx9060) == (
+        torch.float16
+    )
     monkeypatch.setenv(FLASHVSR_TCD_DTYPE_ENV, "float16")
     assert select_rocm_flashvsr_tcd_dtype(dit_dtype=torch.bfloat16, rocm_info=rx9060) == (
         torch.float16
@@ -313,6 +315,14 @@ def test_rocm_flashvsr_mixed_tcd_fp16_is_opt_in_on_gfx1200_and_switches(monkeypa
     eng.close()
 
     tcd_dtypes.clear()
+    monkeypatch.delenv(FLASHVSR_TCD_DTYPE_ENV)
+    eng_auto = flashvsr_engine.FlashVSREngine(str(tmp_path), device="cuda:0")
+    assert eng_auto.dtype == torch.bfloat16
+    assert eng_auto.tcd_dtype == torch.float16
+    assert tcd_dtypes == [torch.float16]
+    eng_auto.close()
+
+    tcd_dtypes.clear()
     monkeypatch.setenv(FLASHVSR_TCD_DTYPE_ENV, "same")
     eng_same = flashvsr_engine.FlashVSREngine(str(tmp_path), device="cuda:0")
     assert eng_same.dtype == torch.bfloat16
@@ -343,8 +353,8 @@ def test_rocm_tuning_table_is_populated_and_documented():
     assert ("PULSE", "tile_size", ("gfx906",)) in keys
     assert ("SPAN", "tile_size", ("gfx906",)) in keys
     assert ("tiled_gpu_queue", "queue_tiles", ("gfx906",)) in keys
-    # FlashVSR FP16 TCDecoder stays opt-in (no architecture) until the RX 9060 quality run passes.
-    assert ("flashvsr_v11", "tcd_dtype", ()) in keys
+    # FlashVSR FP16 TCDecoder is on for the RX 9060 XT (gfx1200) only.
+    assert ("flashvsr_v11", "tcd_dtype", ("gfx1200",)) in keys
 
 
 def test_fp16_gate_real_image_loader_and_bench_rocm_tuning_evaluators(tmp_path):
