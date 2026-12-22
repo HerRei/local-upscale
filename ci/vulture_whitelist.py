@@ -381,3 +381,9 @@ resolve_device_for_family
 
 # Public single-platform signed feed merge helper in scripts/beta_update_signing.py (tested in test_tauri_release_tools.py).
 merge_platform
+
+# Generative Expand (Labs): the seam check helper for the real-model run, and two protocol fields
+# the engine reads by key (data.get / data[...]) from the request model.
+seam_metric
+composite_tag
+expand_lora_path

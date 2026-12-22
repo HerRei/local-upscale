@@ -640,6 +640,7 @@ describe('Quick quality and the Lightning add-on', () => {
     expect(demoSnapshot().edit.models.some((model) => model.kind)).toBe(false);
     expect(demoSnapshot().edit.addons?.map((model) => model.model_id)).toEqual([
       'qwen_edit_2511_lightning_4step',
+      'flux2_klein_4b_expand',
     ]);
   });
 

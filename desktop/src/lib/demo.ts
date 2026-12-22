@@ -142,7 +142,9 @@ const demoEditSoon: EditModel = {
   total_size_bytes: 0,
 };
 const editModels = [...editEntries.filter((model) => !model.kind), demoEditSoon];
-const editAddons = editEntries.filter((model) => model.kind === 'speed_addon');
+const editAddons = editEntries.filter(
+  (model) => model.kind === 'speed_addon' || model.kind === 'task_addon',
+);
 const editStepModels = editEntries.filter((model) => model.kind === 'step_model');
 
 export interface DemoScenario {

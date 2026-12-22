@@ -361,3 +361,27 @@ describe('round 2: the composer words', () => {
     expect(field.placeholder).toContain('Optional: was der neue Bereich zeigen soll');
   });
 });
+
+describe('round 2: the new area never covers the photo', () => {
+  it('draws the new area as four strips round the photo, not as a fill behind a frame', () => {
+    render(ExpandOverlay, {
+      media: { width: 1000, height: 500 },
+      sides: { left: 100, top: 50, right: 200, bottom: 0 },
+      onChange: vi.fn(),
+    });
+    const strips = [...document.querySelectorAll<HTMLElement>('.expand-new')];
+    expect(strips.map((strip) => strip.dataset.side)).toEqual(['top', 'right', 'bottom', 'left']);
+    const style = (side: string) =>
+      document.querySelector<HTMLElement>(`.expand-new[data-side="${side}"]`)!.style;
+    // Percent of the photo: top band over the whole new width, side bands beside the photo.
+    expect(style('top').cssText).toContain('left: -10%');
+    expect(style('top').cssText).toContain('top: -10%');
+    expect(style('top').cssText).toContain('width: 130%');
+    expect(style('top').cssText).toContain('height: 10%');
+    expect(style('left').cssText).toContain('width: 10%');
+    expect(style('left').cssText).toContain('height: 100%');
+    expect(style('right').cssText).toContain('left: 100%');
+    expect(style('right').cssText).toContain('width: 20%');
+    expect(style('bottom').cssText).toContain('height: 0%');
+  });
+});

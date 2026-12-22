@@ -31037,35 +31037,10 @@ describe('Expand (Labs) from the window', () => {
     snapshot.engine!.features.push('edit_expand');
     snapshot.settings.expand = true;
     snapshot.edit.models.forEach((model) => (model.installed = Boolean(installed.model)));
-    snapshot.edit.addons!.push({
-      model_id: 'flux2_klein_4b_expand',
-      kind: 'task_addon',
-      task: 'expand',
-      name: 'FLUX.2 klein 4B · Expand',
-      description: 'Fills the new area when a photo is expanded (Labs)',
-      family: 'flux2-klein-4b',
-      quantization: 'BF16',
-      files: [
-        {
-          role: 'lora',
-          filename: 'expand.safetensors',
-          size_bytes: EXPAND_BYTES,
-          sha256: '',
-          download_url: 'https://x/e',
-        },
-      ],
-      min_unified_memory_gb: 0,
-      min_vram_gb: 0,
-      default_steps: 4,
-      cfg_scale: 1,
-      license_name: 'Apache-2.0',
-      license_url: '',
-      source_url: '',
-      terms_acceptance_required: false,
-      automated_download_allowed: true,
-      installed: Boolean(installed.addon),
-      total_size_bytes: EXPAND_BYTES,
-    } as unknown as EditModel);
+    const addon = snapshot.edit.addons!.find(
+      (entry) => entry.model_id === 'flux2_klein_4b_expand',
+    )!;
+    addon.installed = Boolean(installed.addon);
     return snapshot;
   }
   async function withExpand(snapshot: AppSnapshot) {

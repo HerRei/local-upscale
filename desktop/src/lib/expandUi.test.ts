@@ -6,6 +6,7 @@ import {
   expandCannotLine,
   expandRunKey,
   expandSizeLine,
+  plannedRoom,
   modelCanExpand,
   tryAnotherOffered,
   viewMargin,
@@ -108,5 +109,14 @@ describe('the view around the photo', () => {
     expect(viewMargin(photo, { left: 800, top: 0, right: 0, bottom: 0 })).toBe(0.25);
     expect(viewMargin(photo, { left: 801, top: 0, right: 0, bottom: 0 })).toBe(0.5);
     expect(viewMargin(photo, { left: 0, top: 0, right: 0, bottom: 601 })).toBe(0.5);
+  });
+});
+
+describe('the room the viewer keeps for a set expansion', () => {
+  it('fits the whole new size: the larger of its two growths, and 1 without an expansion', () => {
+    const photo = { width: 4000, height: 3000 };
+    expect(plannedRoom(photo, { left: 0, top: 0, right: 0, bottom: 0 })).toBe(1);
+    expect(plannedRoom(photo, { left: 400, top: 0, right: 400, bottom: 0 })).toBeCloseTo(1.2);
+    expect(plannedRoom(photo, { left: 0, top: 600, right: 0, bottom: 600 })).toBeCloseTo(1.4);
   });
 });

@@ -13,7 +13,7 @@
   import ExpandBar from './ExpandBar.svelte';
   import ExpandOverlay from './ExpandOverlay.svelte';
   import { NO_SIDES } from './lib/expand';
-  import { viewMargin } from './lib/expandUi';
+  import { plannedRoom, viewMargin } from './lib/expandUi';
   import {
     closeExpand,
     expandOpenFor,
@@ -2727,21 +2727,31 @@
   }
 
   // Expand mode keeps room round the photo: a quarter of its size on each side (half once a side
-  // passes 20 %), so the new area is in view. The room changes when a drag ends or a value is
-  // typed, never during a drag.
-  let expandMargin = 0;
+  // passes 20 %), and always the whole new size. With an expansion set and the bar closed the
+  // view fits the planned result. The room changes when a drag ends or a value is typed, never
+  // during a drag.
+  let expandRoom = 1;
   $: expandingHere = Boolean(selectedMedia && $expandOpenFor === selectedMedia.id);
   function refreshExpandMargin(): void {
     const media = selectedMedia;
+    const sides = media ? $expandSides[media.id] : undefined;
+    const planned = media && sides ? plannedRoom(media, sides) : 1;
     const next =
-      expandingHere && media && media.kind === 'image'
-        ? viewMargin(media, $expandSides[media.id] ?? NO_SIDES)
-        : 0;
-    if (next === expandMargin) return;
-    expandMargin = next;
+      media && media.kind === 'image'
+        ? expandingHere
+          ? Math.max(1 + 2 * viewMargin(media, sides ?? NO_SIDES), planned)
+          : planned
+        : 1;
+    if (next === expandRoom) return;
+    expandRoom = next;
     updateViewport();
   }
   $: (expandingHere, selectedMedia?.id, refreshExpandMargin());
+  // Outside expand mode a change of the expansion (the chip's ×, Clear) refits the view at once.
+  $: if (!expandingHere && selectedMedia) {
+    void $expandSides[selectedMedia.id];
+    refreshExpandMargin();
+  }
   const reducedMotion = (): boolean =>
     typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   $: expandStageMotion =
@@ -2800,7 +2810,7 @@
       1,
       singleFrame?.height || selectedMedia?.height || previewNaturalHeight,
     );
-    const room = 1 + 2 * expandMargin;
+    const room = expandRoom;
     const whole = fitSize(
       { width: canvasWidth, height: canvasHeight },
       { width: sourceWidth, height: sourceHeight },

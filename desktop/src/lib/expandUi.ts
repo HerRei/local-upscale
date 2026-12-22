@@ -92,3 +92,9 @@ export function viewMargin(photo: Size, sides: Sides): number {
     sides.bottom > photo.height * WIDE_SIDE_SHARE;
   return wide ? SIDE_SHARE_LIMIT : 0.25;
 }
+
+/** How much larger than the photo the viewer's fit must be so the whole new size is in view. */
+export function plannedRoom(photo: Size, sides: Sides): number {
+  const size = newSize(photo, sides);
+  return Math.max(1, size.width / photo.width, size.height / photo.height);
+}

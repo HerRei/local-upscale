@@ -49,6 +49,18 @@
     width: pct(newSize(media, sides).width, media.width),
     height: pct(newSize(media, sides).height, media.height),
   };
+  $: bands = (() => {
+    const p = (value: number, of: number): string => `${(value / of) * 100}%`;
+    const place = (left: number, top: number, width: number, height: number): string =>
+      `left:${p(left, media.width)};top:${p(top, media.height)};width:${p(width, media.width)};height:${p(height, media.height)}`;
+    const wide = newSize(media, sides).width;
+    return [
+      { side: 'top', style: place(-sides.left, -sides.top, wide, sides.top) },
+      { side: 'right', style: place(media.width, 0, sides.right, media.height) },
+      { side: 'bottom', style: place(-sides.left, media.height, wide, sides.bottom) },
+      { side: 'left', style: place(-sides.left, 0, sides.left, media.height) },
+    ];
+  })();
   /** Where an edge's middle sits on the stage, as CSS. */
   $: anchor = (edge: Edge): string => {
     const size = newSize(media, sides);
@@ -153,6 +165,10 @@
 </script>
 
 <div class="expand-stage" style={stageStyle} aria-hidden={editing ? undefined : 'true'}>
+  <!-- The new area: four bands round the photo, so nothing is ever drawn over the picture. -->
+  {#each bands as band (band.side)}
+    <div class="expand-new" data-side={band.side} style={band.style}></div>
+  {/each}
   <div
     class="expand-frame"
     class:planned={!editing}
@@ -224,13 +240,16 @@
     pointer-events: none;
     overflow: visible;
   }
+  .expand-new {
+    position: absolute;
+    box-sizing: border-box;
+    background: color-mix(in srgb, var(--side-placeholder-bg) 88%, var(--text));
+  }
   .expand-frame {
     position: absolute;
     box-sizing: border-box;
     outline: 1px solid var(--accent);
-    box-shadow: 0 0 0 2px var(--patch-frame-halo, transparent);
-    background: color-mix(in srgb, var(--side-placeholder-bg) 88%, var(--text));
-    z-index: -1;
+    box-shadow: 0 0 0 2px var(--patch-frame-halo);
   }
   .expand-frame.planned {
     outline: none;
@@ -259,8 +278,8 @@
     content: '';
     width: 8px;
     height: 8px;
-    background: var(--compare-line-color, #fff);
-    box-shadow: 0 0 0 1px var(--patch-frame-halo, rgba(0, 0, 0, 0.5));
+    background: var(--compare-line-color);
+    box-shadow: 0 0 0 1px var(--patch-frame-halo);
   }
   .expand-handle.active::before {
     background: var(--accent);
@@ -289,9 +308,9 @@
     position: absolute;
     transform: translate(8px, 8px);
     padding: 2px 6px;
-    font-size: 12px;
+    font-size: calc(12px * var(--ui-scale));
     font-variant-numeric: tabular-nums;
-    background: var(--surface-raised, #222);
+    background: var(--raised);
     color: var(--text);
     border-radius: 4px;
     white-space: nowrap;

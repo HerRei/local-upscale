@@ -105,7 +105,7 @@ describe("the window reads the engine's edit memory numbers", () => {
   it("has a peak for every model the engine works out, and the engine's number", () => {
     expect(Object.keys(cases.peaks).sort()).toEqual(
       catalog
-        .filter((model) => model.kind !== 'speed_addon')
+        .filter((model) => model.kind !== 'speed_addon' && model.kind !== 'task_addon')
         .map((model) => model.model_id)
         .sort(),
     );

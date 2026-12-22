@@ -5645,7 +5645,11 @@ describe('Expand mode gives the photo room', () => {
     expandOpenFor.set('ex');
     await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
     expandOpenFor.set(null);
-    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544, 0));
+    // With the expansion set the view fits the planned result: 620 px of 600.
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / (620 / 600), 0));
+    const { clearExpand } = await import('./lib/expandStore');
+    clearExpand('ex');
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).toBeNull());
   });
   it('turns the comparison pill off with a reason while the bar is open', async () => {
     const { view, expandOpenFor } = await mountExpand();
