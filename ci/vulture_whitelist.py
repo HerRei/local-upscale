@@ -374,3 +374,10 @@ is_keyframe
 
 # Hardware codec header metadata table in packaging/ffmpeg/build_lgpl_media.py (tested in test_hw_video.py).
 HW_CODEC_SOURCES
+
+# Public device crash-skip helpers in gpu_guard.py / hardware.py (tested in test_device_crash_skip.py).
+record_device_crash
+resolve_device_for_family
+
+# Public single-platform signed feed merge helper in scripts/beta_update_signing.py (tested in test_tauri_release_tools.py).
+merge_platform

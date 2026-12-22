@@ -2525,17 +2525,6 @@ impl BuildInfo {
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_parts(rust_arch: &str, labs_env: Option<&str>, emulated: bool) -> Self {
-        Self::from_target(
-            std::env::consts::OS,
-            rust_arch,
-            labs_env,
-            option_env!("LOCALSR_UPDATE_BACKEND"),
-            emulated,
-        )
-    }
-
     pub(crate) fn from_target(
         rust_os: &str,
         rust_arch: &str,
@@ -2904,6 +2893,19 @@ pub struct TrashAllResult {
 
 fn preset_eligible_default() -> bool {
     true
+}
+
+#[cfg(test)]
+impl BuildInfo {
+    pub(crate) fn from_parts(rust_arch: &str, labs_env: Option<&str>, emulated: bool) -> Self {
+        Self::from_target(
+            std::env::consts::OS,
+            rust_arch,
+            labs_env,
+            option_env!("LOCALSR_UPDATE_BACKEND"),
+            emulated,
+        )
+    }
 }
 
 #[cfg(test)]

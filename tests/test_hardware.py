@@ -41,6 +41,8 @@ def test_onnx_discovery_keeps_dxgi_ids_and_separates_shared_memory(monkeypatch):
 def test_mps_and_cpu_capabilities_always_describe_shared_memory(monkeypatch):
     gib = 1024**3
     monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
     monkeypatch.setattr(hardware, "_mps_memory", lambda _total, _available: (12 * gib, 6 * gib))
     monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _total, _available: {})
@@ -918,6 +920,8 @@ def test_cuda_cards_stay_listed_when_the_build_cannot_name_its_architectures(mon
 def test_mps_capability_report_carries_apple_chip_name(monkeypatch):
     gib = 1024**3
     monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 11 * gib))
     monkeypatch.setattr(hardware, "_mps_memory", lambda _total, _available: (12 * gib, 8 * gib))
     monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _total, _available: {})

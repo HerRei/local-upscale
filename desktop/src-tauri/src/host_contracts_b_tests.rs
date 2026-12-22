@@ -918,6 +918,7 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
             device_id: "mps".into(),
             code: "picked".into(),
             slower_name: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -938,8 +939,10 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
         Some("cpu")
     );
 
-    let mut ui_settings = UiSettings::default();
-    ui_settings.device_id = "mps".into();
+    let mut ui_settings = UiSettings {
+        device_id: "mps".into(),
+        ..Default::default()
+    };
     worker::resolve_automatic_hardware_for_build(
         &mut ui_settings,
         &caps,
