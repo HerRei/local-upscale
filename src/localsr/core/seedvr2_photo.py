@@ -72,11 +72,6 @@ class RecoverRefused(Refusal, ValueError):
     """Recover cannot run here; the message says why and what to change."""
 
 
-def feature_available(video_engines: Sequence[str]) -> bool:
-    """Recover runs the SeedVR2 video engine's code: it is there wherever that engine is."""
-    return "seedvr2" in video_engines
-
-
 def runtime_issue() -> str | None:
     """Why this engine cannot run SeedVR2 (and so Recover), or None."""
     from localsr.core.video_engines import seedvr2_runtime_issue

@@ -691,9 +691,17 @@ fn recover_estimates_its_megapixels_from_the_measured_rates_and_its_load() {
         let works = work_for(&catalog, &request(id, 2), &photo());
         assert_eq!(works.len(), 1, "{kind}");
         let work = &works[0];
-        assert_eq!((work.unit, work.units, work.factor), ("out_mp", 4.0, 2), "{kind}");
+        assert_eq!(
+            (work.unit, work.units, work.factor),
+            ("out_mp", 4.0, 2),
+            "{kind}"
+        );
         let estimate = estimator.model(work, &Value::Null).0;
-        assert_eq!(estimate.source, EstimateSource::Catalog, "{kind}: a rough guess");
+        assert_eq!(
+            estimate.source,
+            EstimateSource::Catalog,
+            "{kind}: a rough guess"
+        );
         let expected = 25.0 + 4.0 * per_mp;
         assert!(
             (estimate.seconds - expected).abs() < 0.5,
@@ -703,8 +711,7 @@ fn recover_estimates_its_megapixels_from_the_measured_rates_and_its_load() {
         // Recover runs at the same size too: the stage stays in the work.
         let same = work_for(&catalog, &request(id, 1), &photo());
         assert_eq!((same[0].units, same[0].factor), (1.0, 1), "{kind}");
-        let (_, units) =
-            crate::queue_timing::work_profile_of(request(id, 1), 1000, 1000, 1, "");
+        let (_, units) = crate::queue_timing::work_profile_of(request(id, 1), 1000, 1000, 1, "");
         assert!((units - 1.0).abs() < 1e-9, "{kind}: {units}");
     }
 }

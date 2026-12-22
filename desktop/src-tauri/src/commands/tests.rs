@@ -19761,7 +19761,9 @@ mod recover {
     #[test]
     fn a_recover_job_starts_only_once_the_labs_switch_is_on() {
         let (_directory, state, bundle) = recover_state(false);
-        let refused = start_jobs_checked(&state, photo(2)).unwrap_err().to_string();
+        let refused = start_jobs_checked(&state, photo(2))
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("Settings › Labs"), "{refused}");
         assert!(lock(&state.database)
             .unwrap()
@@ -19797,7 +19799,9 @@ mod recover {
             .unwrap()
             .features
             .retain(|feature| feature != RECOVER_FEATURE);
-        let refused = start_jobs_checked(&state, photo(4)).unwrap_err().to_string();
+        let refused = start_jobs_checked(&state, photo(4))
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("cannot run Recover"), "{refused}");
     }
 

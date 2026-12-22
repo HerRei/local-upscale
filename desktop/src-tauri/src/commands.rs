@@ -11398,7 +11398,7 @@ fn prepare_start_input(
     validate_recover_labs(
         &*lock(&state.catalog)?,
         input,
-        &lock(&state.settings)?,
+        &*lock(&state.settings)?,
         scope,
     )?;
     match scope {
@@ -15599,11 +15599,11 @@ fn remove_catalog_bundle(state: &AppState, model_id: &str) -> AppResult<bool> {
         crate::catalog::safe_model_filename(&model.family)?;
         // A bundle made of exactly the same files (Recover and SeedVR2-3B Q4) is the same
         // install, not one that keeps them: removing either removes both.
-        let names = |bundle: &crate::types::CatalogVideoModel| {
+        fn names(bundle: &crate::types::CatalogVideoModel) -> Vec<&str> {
             let mut names: Vec<&str> = bundle.files.iter().map(|f| f.filename.as_str()).collect();
             names.sort_unstable();
             names
-        };
+        }
         let shared: Vec<String> = bundles
             .iter()
             .filter(|other| {

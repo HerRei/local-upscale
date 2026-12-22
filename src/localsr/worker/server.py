@@ -493,11 +493,10 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     engines = _video_engines() if video_engines is None else video_engines
     if "seedvr2" in engines:
         features.append("video_seedvr2")
-    # Recover (Labs, off by default): SeedVR2 on a single photo (core/seedvr2_photo.py).
-    from localsr.core import seedvr2_photo
-
-    if seedvr2_photo.feature_available(engines):
-        features.append(seedvr2_photo.FEATURE)
+        # Recover: SeedVR2 on a single photo (core/seedvr2_photo.FEATURE). The host shows it
+        # only while its switch in Settings > Labs is on. Named here, not imported: the
+        # handshake loads no numpy.
+        features.append("image_seedvr2_recover")
     if "flashvsr" in engines:
         features.append("video_flashvsr")
     if "kandinsky_vsr" in engines:

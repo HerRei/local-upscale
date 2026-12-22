@@ -749,7 +749,13 @@ impl<'a> Estimator<'a> {
         let kind = self
             .device(work)
             .map_or(work.device.as_str(), |d| d.device_type.as_str());
-        let rate = |key: &str| class.recover_seconds_per_mp.get(key).copied().unwrap_or(32.0);
+        let rate = |key: &str| {
+            class
+                .recover_seconds_per_mp
+                .get(key)
+                .copied()
+                .unwrap_or(32.0)
+        };
         let per_mp = match kind {
             "rocm" => rate("rocm"),
             "cuda" => rate("cuda") * ratio / class.recover_cuda_reference_ratio,
