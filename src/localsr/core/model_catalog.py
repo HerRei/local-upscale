@@ -2845,6 +2845,27 @@ _KANDINSKY_LICENSES = (
     ),
 )
 _GIB = 1024**3
+# The official INT8 ConvRot transformer (MIT, same holders): pinned at
+# kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot@5e70a96166b13154cad9f773d1fc3d66a27f3946, whose
+# weights are byte-identical to the 2 Dec revision 6765eaa7 measured in K-bench (SHA256SUMS
+# and the LFS metadata of both revisions). LocalSR runs it with its own kernels
+# (image_models/kandinsky_sr/int8_convrot.py), not the upstream runtime or comfy-kitchen.
+_KANDINSKY_INT8_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/resolve/"
+    "5e70a96166b13154cad9f773d1fc3d66a27f3946"
+)
+_KANDINSKY_INT8_LICENSES = (
+    ComponentLicense(
+        part="transformer",
+        license_name="MIT",
+        holder="Kandinsky Lab",
+        url=(
+            "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/blob/"
+            "5e70a96166b13154cad9f773d1fc3d66a27f3946/LICENSE"
+        ),
+    ),
+    _KANDINSKY_LICENSES[1],
+)
 
 _VOSR_BASE = "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3"
 _VOSR_LICENSES = (
@@ -2974,6 +2995,61 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         peak_memory_bytes=int(15.0 * _GIB),
         peak_vram_bytes=int(11.5 * _GIB),
         licenses=_KANDINSKY_LICENSES,
+    ),
+    CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_int8",
+        detail=ModelDetail.GENERATIVE,
+        name="Kandinsky ImageSR 2.0 INT8 — Labs",
+        description=(
+            "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
+            "enlarged 2× or 4×. It adds fine detail of its own (single hairs, skin, fabric), which "
+            "is made up to fit the photo and not recovered from it. Creativity has three stops, "
+            "Faithful, Balanced (the default) and Creative. At 4× the model redraws faces at "
+            "every creativity, so they are not the real people, and at Creative they look older. "
+            "Clear lettering stays exact; at Creative, damaged lettering can turn into other "
+            'letters (in one test "903-A" became "9035A"). It works in tiles of 1024 pixels '
+            "of the result and is much slower than the other upscalers. Not for video. "
+            "The release's INT8 ConvRot weights, 4.2 GB with the VAE, for AMD graphics cards "
+            "with 16 GB on Linux; on other devices use Q8. Measured on a Radeon RX 9060 XT: 2.3 "
+            "seconds per tile against 2.6 seconds with Q8, and within 0.4 dB of Q8's quality."
+        ),
+        summary="One-step diffusion for photos, INT8 for AMD",
+        family="kandinsky_imagesr_2",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors",
+                size_bytes=4_002_479_920,
+                sha256="0235bdb16fa3c6c1169975b247f70f52127ceecae76b58399955a2172ddaf084",
+                download_url=(
+                    f"{_KANDINSKY_INT8_BASE}/Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors"
+                    "?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        min_unified_memory_gb=0,
+        # Resident only: 3.98 GiB of weights, 10.94 GiB allocated and 12.4 GiB reserved at the
+        # peak of a 1024 px tile on the RX 9060 XT (lane 400), so a 16 GB card.
+        min_vram_gb=16,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity",),
+        quantized=True,
+        gpu_only=True,
+        # The Apple GPU figure is unused (not offered on Macs); it mirrors the graphics peak.
+        peak_memory_bytes=int(11.5 * _GIB),
+        peak_vram_bytes=int(11.0 * _GIB),
+        licenses=_KANDINSKY_INT8_LICENSES,
+        # AMD ROCm only: Apple GPUs and NVIDIA cards have no measured INT8 route (Q8 there).
+        unsupported_backends=("mps", "cuda"),
     ),
     CatalogPhotoModel(
         model_id="vosr_2",

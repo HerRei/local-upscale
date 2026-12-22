@@ -27,9 +27,14 @@ https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF at revision
     upstream `boundary_aware_window`.
   - The input is the decoded picture LocalSR already holds (sRGB, 0..1); the upstream image
     loading, ICC conversion and PNG writer are not vendored.
+  - `int8_convrot.py` (written for LocalSR, not adapted from upstream code) reads the official
+    INT8 ConvRot Safetensors (ComfyUI `int8_tensorwise` layout with `convrot` tags) and runs its
+    layers on AMD ROCm with LocalSR's own Triton kernels and PyTorch's `torch._int_mm`; anywhere
+    else, or when a kernel fails, it falls back to the same weights dequantized to BF16. It does
+    not use or bundle the upstream ConvRot runtime, comfy-kitchen or any other compiled kernel.
 - The model weights are not bundled. The catalog downloads the pinned BF16 transformer
-  (MIT) or its Q8_0 GGUF (MIT), and the FLUX.1-schnell VAE (Apache-2.0, Black Forest Labs),
-  with size and SHA-256 verification.
+  (MIT), its Q8_0 GGUF (MIT) or its INT8 ConvRot Safetensors (MIT), and the FLUX.1-schnell VAE
+  (Apache-2.0, Black Forest Labs), with size and SHA-256 verification.
 
 Credits: Kandinsky ImageSR 2.0 (Kandinsky Lab); Kandinsky 5 (Kandinsky Lab, Diffusers
 integration by the Kandinsky Team and The HuggingFace Team); FLUX.1-schnell VAE (Black Forest

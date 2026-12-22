@@ -21667,13 +21667,14 @@ describe('Kandinsky ImageSR', () => {
   const creativityStop = (name: string) =>
     within(creativityGroup()).getByRole('radio', { name }) as HTMLButtonElement;
 
-  it('lists both variants under the Generative head of For this job, Q8 first', async () => {
+  it('lists every variant under the Generative head of For this job, smallest download first', async () => {
     const user = await mountWith(kandinskySnapshot());
     const library = await openGreen2UpscalerLibrary(user);
     expect(within(library).getByText('Generative · Labs')).toBeTruthy();
     const familyRow = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     expect(familyRow.textContent).toContain('MIT · Apache-2.0');
     // One row with its size count; the sizes are in the details (GUI check 18 Dec, item 7).
+    // The AMD-only INT8 variant is left out on this device: two sizes, Q8 first.
     expect(familyRow.querySelector('.name small')?.textContent?.trim()).toBe('2 sizes');
     expect(familyRow.querySelector('.quant-chip')).toBeNull();
     await user.click(familyRow);

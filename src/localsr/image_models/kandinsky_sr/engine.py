@@ -400,6 +400,107 @@ def load_gguf_transformer(
     return _finish_transformer(model, loaded, device)
 
 
+def load_int8_convrot_transformer(
+    path: str | Path,
+    device: torch.device,
+    compute_dtype: torch.dtype,
+    *,
+    config: TransformerConfig | None = None,
+    cancel_event: threading.Event | None = None,
+) -> KandinskyImageSRBakedTransformer:
+    """The official INT8 ConvRot transformer (int8_convrot.py): its tagged linear layers keep
+    int8 codes and row scales on ``device``; every other tensor loads as the BF16 release's."""
+    from .int8_convrot import (
+        QUANT_SUFFIX,
+        Int8ConvRotLinear,
+        config_matches,
+        read_layer_tag,
+        read_metadata,
+    )
+    from .safetensors_pread import iter_safetensors_pread, read_safetensors_header
+
+    config = config or TransformerConfig()
+    expected_config = {
+        "model_dim": config.model_dim,
+        "ff_dim": config.ff_dim,
+        "num_visual_blocks": config.num_visual_blocks,
+        "axes_dims": list(config.axes_dims),
+        "patch_size": list(config.patch_size),
+        "baked_timesteps": list(config.baked_timesteps),
+        "baked_latent_size": config.baked_latent_size,
+    }
+    if not config_matches(read_metadata(path), expected_config):
+        raise ValueError(f"{Path(path).name} is not a Kandinsky ImageSR 2.0 INT8 ConvRot file.")
+    model = _empty_transformer(config)
+    expected = _expected_shapes(model)
+    entries = {entry.name: entry for entry in read_safetensors_header(path)}
+    tags = {name[: -len(QUANT_SUFFIX)] for name in entries if name.endswith(QUANT_SUFFIX)}
+    if not tags:
+        raise ValueError(f"{Path(path).name} has no INT8 ConvRot layers.")
+    groups: dict[str, int] = {}
+    for name, raw in iter_safetensors_pread(
+        path, names={f"{layer}{QUANT_SUFFIX}" for layer in tags}, cancel_event=cancel_event
+    ):
+        layer = name[: -len(QUANT_SUFFIX)]
+        groups[layer] = read_layer_tag(raw.clone(), layer)
+    modules = dict(model.named_modules())
+    for layer in sorted(tags):
+        original = modules.get(layer)
+        weight = entries.get(f"{layer}.weight")
+        scale = entries.get(f"{layer}.weight_scale")
+        if (
+            not isinstance(original, nn.Linear)
+            or weight is None
+            or weight.dtype != torch.int8
+            or weight.shape != (original.out_features, original.in_features)
+            or scale is None
+            or scale.dtype != torch.float32
+            or scale.shape not in ((original.out_features,), (original.out_features, 1))
+        ):
+            raise ValueError(f"The INT8 layer {layer!r} does not match the transformer.")
+        replacement = Int8ConvRotLinear(original.in_features, original.out_features, groups[layer])
+        parent_name, _, child = layer.rpartition(".")
+        setattr(model.get_submodule(parent_name) if parent_name else model, child, replacement)
+    quantized_names = {
+        f"{layer}{suffix}"
+        for layer in tags
+        for suffix in (QUANT_SUFFIX, ".weight", ".weight_scale")
+    }
+    for name, entry in entries.items():
+        if name in quantized_names:
+            continue
+        if name not in expected:
+            raise ValueError(f"The transformer file has an unknown tensor {name!r}.")
+        if entry.shape != expected[name]:
+            raise ValueError(f"The transformer tensor {name!r} has the wrong shape.")
+
+    loaded: set[str] = set()
+    try:
+        for name, tensor in iter_safetensors_pread(
+            path,
+            names=set(entries) - {f"{layer}{QUANT_SUFFIX}" for layer in tags},
+            cancel_event=cancel_event,
+        ):
+            owner, _, attribute = name.rpartition(".")
+            if owner in tags and attribute == "weight":
+                model.get_submodule(owner).qweight = tensor.to(device=device, copy=True)
+                loaded.add(f"{owner}.qweight")
+            elif owner in tags and attribute == "weight_scale":
+                scale = tensor.reshape(-1).to(device=device, copy=True)
+                if not bool(((scale > 0) & torch.isfinite(scale)).all()):
+                    raise ValueError(f"The INT8 layer {owner!r} has invalid scales.")
+                model.get_submodule(owner).weight_scale = scale
+                loaded.add(name)
+            else:
+                target_dtype = _stored_dtype(name, compute_dtype)
+                _assign(model, name, tensor.to(device=device, dtype=target_dtype, copy=True))
+                loaded.add(name)
+            del tensor
+    except InterruptedError as error:
+        raise InterruptedError("Cancelled while loading Kandinsky ImageSR.") from error
+    return _finish_transformer(model, loaded, device)
+
+
 # The VAE's own tiles after a whole 1024 px tile ran out of memory (`KandinskyImageSR._vae_pass`).
 VAE_TILE = 512
 # Queries per chunk of the VAE's mid-block attention: a 1024 px tile is 16384 latent positions,
@@ -935,13 +1036,22 @@ def load_bundle(
     cancel_event: threading.Event | None = None,
     plan=None,
 ) -> KandinskyImageSR:
-    """Load a verified bundle: the transformer (BF16 safetensors or Q8_0 GGUF) and the VAE.
+    """Load a verified bundle: the transformer (BF16 safetensors, Q8_0 GGUF or the INT8 ConvRot
+    safetensors of a quantized bundle) and the VAE.
 
     ``plan`` (lowmem.LowMemoryPlan) turns memory savers on; with block streaming the
     transformer is read into host memory and only its small parts go to ``device``."""
+    from .int8_convrot import is_int8_convrot_file
+
     streamed = plan is not None and plan.stream_blocks and device.type != "cpu"
     host = torch.device("cpu") if streamed else device
-    if quantized:
+    if quantized and is_int8_convrot_file(transformer_path):
+        if streamed:
+            raise ValueError("The INT8 ConvRot transformer stays resident on the device.")
+        transformer = load_int8_convrot_transformer(
+            transformer_path, device, compute_dtype, cancel_event=cancel_event
+        )
+    elif quantized:
         mapped = streamed and plan.mapped
         transformer = load_gguf_transformer(
             transformer_path, host, compute_dtype, cancel_event=cancel_event, mapped=mapped

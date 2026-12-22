@@ -374,8 +374,12 @@ notice, not a replacement for their license texts.
   GGUF at revision `c81ed13a3095b61319473e1c32ae620e0a68db9d`, SHA-256
   `4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7`. The cache inherits the
   transformer's MIT license. The MLX implementation uses the published ConvRot method and the
-  existing Apple MLX runtime. Model provenance and reference releases are listed in
-  [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-kandinsky_imagesr_2_q8-kandinsky_imagesr_2_bf16--labs).
+  existing Apple MLX runtime. The INT8 variant (AMD ROCm only) downloads the official MIT INT8
+  ConvRot transformer (4,002,479,920 bytes, SHA-256
+  `0235bdb16fa3c6c1169975b247f70f52127ceecae76b58399955a2172ddaf084`) and runs it with LocalSR's
+  own Triton kernels and PyTorch's `torch._int_mm`; no third-party kernel is bundled.
+  Model provenance and reference releases are listed in
+  [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-kandinsky_imagesr_2_q8-kandinsky_imagesr_2_bf16-kandinsky_imagesr_2_int8--labs).
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2 weights (Apache-2.0, ByteDance Seed; the 3B FP16 and FP8
   from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via

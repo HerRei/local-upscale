@@ -321,6 +321,7 @@ export type PhotoPlanReasonCode =
   | 'runtime_unavailable'
   | 'unsupported_cpu'
   | 'unsupported_device'
+  | 'unsupported_backend'
   | 'installed_gpu_too_small'
   | 'installed_mac_too_small'
   | 'busy_gpu'

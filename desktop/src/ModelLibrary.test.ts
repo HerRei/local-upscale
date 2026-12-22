@@ -942,6 +942,7 @@ describe('Generative', () => {
       }
       return rows;
     };
+    // The AMD-only INT8 is left out on this NVIDIA card: two sizes.
     expect(rowsAfterHead()).toEqual(['Kandinsky ImageSR 2.02 sizes']);
     const withRows = counts();
     cleanup();
@@ -1189,6 +1190,7 @@ describe('Examples', () => {
       'flux3_image_klein_q8_0', // borrows Q4_K_M's picture
       'kandinsky_5_i2i_lite_int8', // new 0.8.0 Labs Kandinsky 5.0 I2I Lite: no own picture yet
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
+      'kandinsky_imagesr_2_int8', // borrows Q8's picture
       'kandinsky_vsr_2_q8', // the benchmark clip is local and no example is bundled
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
       'localsr_diagnosis_v2', // photo check: scores nine crops, makes no picture

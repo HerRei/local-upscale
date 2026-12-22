@@ -77,6 +77,39 @@ def shown_name(model: CatalogPhotoModel) -> str:
     return model.name.split(" — ", 1)[0]
 
 
+def resident_only(model: CatalogPhotoModel) -> bool:
+    """The INT8 ConvRot bundle (a quantized bundle whose transformer is a Safetensors file)
+    keeps its int8 layers on the device: it has the resident plan only, no streamed plans."""
+    return model.quantized and any(
+        file.role == "transformer" and file.filename.lower().endswith(".safetensors")
+        for file in model.files
+    )
+
+
+def backend_name(kind: str) -> str:
+    """The catalog's backend name of a PyTorch device kind: AMD GPUs are "rocm", as in the
+    window's device list, although PyTorch calls them "cuda"."""
+    if kind == "cuda":
+        import torch
+
+        return "rocm" if getattr(torch.version, "hip", None) else "cuda"
+    return kind
+
+
+def unsupported_backend(model: CatalogPhotoModel, kind: str) -> bool:
+    """Whether the catalog says ``model`` cannot run on this kind of device."""
+    return bool(model.unsupported_backends) and backend_name(kind) in model.unsupported_backends
+
+
+def _unsupported_backend_refusal(model: CatalogPhotoModel) -> str:
+    if {"mps", "cuda"} <= set(model.unsupported_backends):
+        return (
+            f"{shown_name(model)} runs on AMD graphics cards under Linux only. "
+            "Use Kandinsky ImageSR 2.0 Q8 on this device."
+        )
+    return f"{shown_name(model)} does not run on this device. Use Kandinsky ImageSR 2.0 Q8."
+
+
 def _version(distribution: str) -> tuple[int, int] | None:
     from importlib.metadata import PackageNotFoundError, version
 
@@ -364,8 +397,21 @@ def _smallest_cuda_plan_need_bytes(
     compute_dtype: object,
     sdpa_kind: str | None,
 ) -> int:
-    from localsr.image_models.kandinsky_sr.lowmem import plan_ladder, plan_need_bytes
+    from localsr.image_models.kandinsky_sr.lowmem import (
+        _resident_need_bytes,
+        plan_ladder,
+        plan_need_bytes,
+    )
 
+    if resident_only(model):
+        return _resident_need_bytes(
+            *plan_ladder("cuda", quantized=True)[0],
+            quantized=True,
+            resident_peak_bytes=model.peak_vram_bytes,
+            device_kind="cuda",
+            compute_dtype=compute_dtype,
+            sdpa_kind=sdpa_kind,
+        )
     plan, activations = plan_ladder("cuda", quantized=model.quantized)[-1]
     return plan_need_bytes(
         plan,
@@ -417,6 +463,8 @@ def admit(
             f"{shown_name(model)} is too slow on the CPU to run there: one 1024-pixel tile took "
             "minutes on a fast CPU. Choose an Apple, NVIDIA or AMD graphics device."
         )
+    if unsupported_backend(model, kind):
+        raise KandinskyRefused(_unsupported_backend_refusal(model))
     ram = int(psutil.virtual_memory().total) if total_ram is None else int(total_ram)
     resolved_dtypes: tuple[str, str] | None = None
     if kind == "mps":
@@ -661,6 +709,45 @@ def _resident_peak(model: CatalogPhotoModel, kind: str) -> int | None:
     return None
 
 
+def _choose_plan(
+    model: CatalogPhotoModel,
+    budget: int,
+    kind: str,
+    *,
+    peak: int | None,
+    compute_dtype: object,
+    sdpa_kind: str | None,
+):
+    """lowmem.choose_plan over the device's ladder, or the resident plan alone for a bundle
+    that has no other plans (``resident_only``): ``(plan or None, need)``."""
+    from localsr.image_models.kandinsky_sr.lowmem import (
+        _resident_need_bytes,
+        choose_plan,
+        plan_ladder,
+    )
+
+    if not resident_only(model):
+        return choose_plan(
+            budget,
+            quantized=model.quantized,
+            resident_peak_bytes=peak,
+            device_kind=kind,
+            compute_dtype=compute_dtype,
+            sdpa_kind=sdpa_kind,
+        )
+    plan, activations = plan_ladder(kind, quantized=True)[0]
+    need = _resident_need_bytes(
+        plan,
+        activations,
+        quantized=True,
+        resident_peak_bytes=peak,
+        device_kind=kind,
+        compute_dtype=compute_dtype,
+        sdpa_kind=sdpa_kind,
+    )
+    return (plan if budget >= need else None), need
+
+
 def choose_memory_plan(
     model: CatalogPhotoModel,
     device: str,
@@ -678,7 +765,6 @@ def choose_memory_plan(
 
     from localsr.image_models.kandinsky_sr.lowmem import (
         _resident_need_bytes,
-        choose_plan,
         plan_ladder,
         plan_need_bytes,
     )
@@ -696,7 +782,7 @@ def choose_memory_plan(
     )
     if budget is None:
         raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
-    if kind == "cuda" and model.quantized:
+    if kind == "cuda" and model.quantized and not resident_only(model):
         from localsr.core.cuda_tuning import select_cuda_imagesr_prefer_stream_q8
 
         available_host = (
@@ -724,13 +810,8 @@ def choose_memory_plan(
                     ):
                         return MemoryChoice(candidate, stream_need, resident_need, reason)
                     break
-    plan, need = choose_plan(
-        budget,
-        quantized=model.quantized,
-        resident_peak_bytes=peak,
-        device_kind=kind,
-        compute_dtype=compute_dtype,
-        sdpa_kind=sdpa_kind,
+    plan, need = _choose_plan(
+        model, budget, kind, peak=peak, compute_dtype=compute_dtype, sdpa_kind=sdpa_kind
     )
     if plan is None:
         if kind == "cuda":
@@ -922,7 +1003,6 @@ def preview_photo_plans(
 
     from localsr.core import vosr_sr
     from localsr.core.model_catalog import PHOTO_MODEL_CATALOG
-    from localsr.image_models.kandinsky_sr.lowmem import choose_plan
 
     kind = device.split(":", 1)[0]
     vm = None if (total_ram is not None and ram_free is not None) else psutil.virtual_memory()
@@ -960,6 +1040,11 @@ def preview_photo_plans(
         if kind == "cpu" and model.gpu_only:
             results.append(
                 _preview_entry(model.model_id, admitted=False, reason_code="unsupported_cpu")
+            )
+            continue
+        if unsupported_backend(model, kind):
+            results.append(
+                _preview_entry(model.model_id, admitted=False, reason_code="unsupported_backend")
             )
             continue
         if kind not in ("cuda", "mps") and (is_vosr or kind not in SUPPORTED_DEVICES):
@@ -1075,13 +1160,8 @@ def preview_photo_plans(
             continue
 
         peak = _resident_peak(model, kind)
-        plan, need = choose_plan(
-            budget,
-            quantized=model.quantized,
-            resident_peak_bytes=peak,
-            device_kind=kind,
-            compute_dtype=compute_name,
-            sdpa_kind=sdpa_kind,
+        plan, need = _choose_plan(
+            model, budget, kind, peak=peak, compute_dtype=compute_name, sdpa_kind=sdpa_kind
         )
         if plan is None:
             reason_code = (
@@ -1247,7 +1327,7 @@ def next_oom_step_down_plan(
     cancel_event: threading.Event | None = None,
 ) -> Any | None:
     """Next lighter CUDA memory plan after an OOM on ``current_plan``, or ``None`` if unavailable."""
-    if admission.device.type != "cuda":
+    if admission.device.type != "cuda" or resident_only(model):
         return None
     if cancel_event is not None and cancel_event.is_set():
         return None

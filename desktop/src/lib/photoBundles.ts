@@ -42,7 +42,7 @@ type PhotoBundle = Pick<
   | 'gpu_only'
   | 'engine_kind'
 > &
-  Partial<Pick<CatalogVideoModel, 'model_id'>>;
+  Partial<Pick<CatalogVideoModel, 'model_id' | 'unsupported_backends' | 'installed'>>;
 type Engine = Pick<EngineInfo, 'features'> | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
   Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
@@ -63,6 +63,16 @@ export interface PhotoAvailabilityOptions {
 export interface PhotoBundleUnavailable {
   reason: string;
   tag: string;
+  /** An extra variant this device can never run (and has not installed): the library leaves it
+   * out of the family instead of listing a size that only says "Not on this device". */
+  hidden?: boolean;
+}
+
+/** A variant for AMD cards only (catalog `unsupported_backends` names Apple and NVIDIA). It is
+ * an extra next to the family's default size: it sorts last and is never the representative. */
+export function isExtraVariant(model: Pick<CatalogVideoModel, 'unsupported_backends'>): boolean {
+  const backends = model.unsupported_backends ?? [];
+  return backends.includes('mps') && backends.includes('cuda');
 }
 
 const memoryShortageEntries = new WeakSet<PhotoBundleUnavailable>();
@@ -114,6 +124,14 @@ export function photoModelPlanNote(
   return parts.join(' · ');
 }
 
+/** The INT8 variant (catalog `unsupported_backends` = Apple and NVIDIA): AMD on Linux only. */
+function amdOnly(name: string, tr: Translator): PhotoBundleUnavailable {
+  return {
+    reason: tr('modelLibrary.photoBundle.unavail.amdOnlyReason', { name }),
+    tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
+  };
+}
+
 function unavailableFromPlan(
   name: string,
   plan: PhotoPlanEntry,
@@ -135,6 +153,8 @@ function unavailableFromPlan(
         reason: tr('modelLibrary.photoBundle.unavail.cpuOnlyReason', { name }),
         tag: tr('modelLibrary.photoBundle.req.notOnCpu'),
       };
+    case 'unsupported_backend':
+      return amdOnly(name, tr);
     case 'unsupported_device':
       return {
         reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceReason', {
@@ -298,6 +318,10 @@ export function photoModelUnavailable(
         : tr('modelLibrary.photoBundle.unavail.notSupported', { name }),
       tag: tr('performance.v3.unavailable'),
     };
+  }
+  const backend = capabilities.devices.find((device) => device.id === deviceId)?.type.toLowerCase();
+  if (backend && model.unsupported_backends?.includes(backend)) {
+    return { ...amdOnly(name, tr), hidden: !model.installed };
   }
   if (options?.plan && (!model.model_id || options.plan.model_id === model.model_id)) {
     return unavailableFromPlan(name, options.plan, alternative, tr);

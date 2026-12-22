@@ -637,9 +637,11 @@ def test_out_of_memory_advice_points_to_the_smaller_variant():
 
 def test_the_catalog_pins_both_variants_and_their_shared_vae():
     kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.engine_kind == "kandinsky_sr"]
+    # Lane 400 added the AMD-only INT8 ConvRot variant (tests/test_kandinsky_int8_convrot.py).
     assert [model.model_id for model in kandinsky] == [
         "kandinsky_imagesr_2_q8",
         "kandinsky_imagesr_2_bf16",
+        "kandinsky_imagesr_2_int8",
     ]
     for model in kandinsky:
         assert model.family == "kandinsky_imagesr_2" and model.scales == (1, 2, 4)
@@ -652,7 +654,7 @@ def test_the_catalog_pins_both_variants_and_their_shared_vae():
                 "https://huggingface.co/"
             )
             assert "/resolve/main/" not in file.download_url
-    assert Q8.files[1] == BF16.files[1]
+    assert Q8.files[1] == BF16.files[1] == kandinsky[2].files[1]
     assert Q8.files[0].size_bytes == 4_243_504_000 and BF16.files[0].size_bytes == 7_929_931_224
 
 

@@ -12221,6 +12221,7 @@ mod kandinsky {
             [
                 Q8,
                 "kandinsky_imagesr_2_bf16",
+                "kandinsky_imagesr_2_int8",
                 crate::catalog::VOSR_MODEL_ID
             ]
         );
@@ -12246,7 +12247,7 @@ mod kandinsky {
             crate::catalog::bundles(&catalog)
                 .filter(|model| model.family == "kandinsky_imagesr_2")
                 .count(),
-            2
+            3
         );
         let vosr = crate::catalog::photo_model(&catalog, crate::catalog::VOSR_MODEL_ID).unwrap();
         assert_eq!(vosr.scales, [2, 4]);
