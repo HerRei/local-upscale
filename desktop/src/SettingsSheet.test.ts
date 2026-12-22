@@ -1306,6 +1306,27 @@ describe('SettingsSheet', () => {
     view.unmount();
   });
 
+  it('says so when the graphics card that was picked is gone and LocalSR is on Automatic', () => {
+    const view = renderSheet({
+      section: 'performance',
+      settings: {
+        ...demoSnapshot().settings,
+        device_id: 'cpu',
+        automatic_device: true,
+        device_pick_lost: 'NVIDIA GeForce GTX 850M',
+      },
+    });
+    expect(
+      screen.getByText(
+        'The graphics card you picked, NVIDIA GeForce GTX 850M, is no longer available, so LocalSR switched back to Automatic.',
+      ),
+    ).toBeTruthy();
+    view.unmount();
+    const clean = renderSheet({ section: 'performance' });
+    expect(screen.queryByTestId('hardware-pick-lost')).toBeNull();
+    clean.unmount();
+  });
+
   it('the engine row carries Labs on the ARM build', async () => {
     const user = userEvent.setup();
     const snap = demoSnapshot({ armQnn: true });

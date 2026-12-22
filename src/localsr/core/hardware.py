@@ -1339,9 +1339,10 @@ def _detect_directml(devices: list[dict], total_ram: int, available_ram: int) ->
         from .onnx_runtime import directml_available
 
         if directml_available():
-            from .windows_adapters import directml_adapters
+            from .windows_adapters import adapter_identities, directml_adapters
 
-            for adapter in directml_adapters():
+            adapters = directml_adapters()
+            for adapter, identity in zip(adapters, adapter_identities(adapters), strict=True):
                 dedicated = adapter["dedicated_memory"]
                 # D3D12 says whether the adapter shares memory with the CPU; the old
                 # guess (little dedicated memory) is the fallback when it cannot tell.
@@ -1368,6 +1369,7 @@ def _detect_directml(devices: list[dict], total_ram: int, available_ram: int) ->
                         "supports_fp16": False,
                         "recommended_tile_sizes": _recommended_tiles(budget),
                         "is_integrated": integrated,
+                        **({"identity": identity} if identity else {}),
                     }
                 )
             return

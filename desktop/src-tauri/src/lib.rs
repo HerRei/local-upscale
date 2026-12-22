@@ -13,6 +13,7 @@ mod crash_reports;
 mod crop_trace;
 mod database;
 mod dereflect;
+mod device_identity;
 #[cfg(feature = "devdiag")]
 mod devdiag;
 #[cfg(not(feature = "devdiag"))]
