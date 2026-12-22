@@ -3855,6 +3855,7 @@
   "viewer.mark.announcement": "Mark {{index}} of {{total}}",
   "viewer.patch.asSet": "As set",
   "viewer.patch.askDownloadBody": "The preview needs models that are not on this computer yet. LocalSR checks the free disk space before the download starts, and an interrupted download goes on where it stopped.",
+  "viewer.patch.askDownloadOffline": "This computer looks offline. You can still try: without a connection the download stops and says so.",
   "viewer.patch.askDownloadTitle": "Download {{size}} for this preview?",
   "viewer.patch.askDownloadTitleUnknown": "Download models for this preview?",
   "viewer.patch.backTo": "Back to {{target}}",

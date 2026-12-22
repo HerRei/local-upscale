@@ -3855,6 +3855,7 @@
   "viewer.mark.announcement": "Screen-reader status announcement when stepping through found dust marks with N/Shift+N; {{index}} and {{total}} are counts.",
   "viewer.patch.asSet": "Side A label when comparing current settings against a suggested plan in the preview square.",
   "viewer.patch.askDownloadBody": "Body of the download question for the preview square: the models are missing, free disk space is checked first, and interrupted downloads resume.",
+  "viewer.patch.askDownloadOffline": "Extra line in the download question when the browser reports no network; the user can still try the download.",
   "viewer.patch.askDownloadTitle": "Title of the question shown when the user presses P on a preview square whose models are not downloaded. {{size}} is the total download size, such as 340 MB.",
   "viewer.patch.askDownloadTitleUnknown": "Same question as viewer.patch.askDownloadTitle when the download size is not known.",
   "viewer.patch.backTo": "Button label and tooltip in the preview square pill on narrow layouts to return to the originating Enhance row; {{target}} is the row name.",

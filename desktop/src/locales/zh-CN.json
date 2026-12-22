@@ -3693,6 +3693,7 @@
   "viewer.mark.announcement": "第 {{index}} / {{total}} 处瑕疵",
   "viewer.patch.asSet": "当前设置",
   "viewer.patch.askDownloadBody": "此预览需要尚未下载到这台电脑的模型。LocalSR 会在下载开始前检查可用磁盘空间，中断的下载会从中断处继续。",
+  "viewer.patch.askDownloadOffline": "这台电脑似乎处于离线状态。你仍可以尝试：如果没有网络连接，下载会停止并给出提示。",
   "viewer.patch.askDownloadTitle": "为此预览下载 {{size}}？",
   "viewer.patch.askDownloadTitleUnknown": "为此预览下载模型？",
   "viewer.patch.backTo": "返回{{target}}",

@@ -3855,6 +3855,7 @@
   "viewer.mark.announcement": "Fleck {{index}} von {{total}}",
   "viewer.patch.asSet": "Wie gewählt",
   "viewer.patch.askDownloadBody": "Die Vorschau braucht Modelle, die noch nicht auf diesem Computer sind. LocalSR prüft vor dem Download den freien Speicherplatz, und ein unterbrochener Download macht dort weiter, wo er aufgehört hat.",
+  "viewer.patch.askDownloadOffline": "Dieser Computer scheint offline zu sein. Du kannst es trotzdem versuchen: Ohne Verbindung bricht der Download mit einer Meldung ab.",
   "viewer.patch.askDownloadTitle": "{{size}} für diese Vorschau herunterladen?",
   "viewer.patch.askDownloadTitleUnknown": "Modelle für diese Vorschau herunterladen?",
   "viewer.patch.backTo": "Zurück zu {{target}}",

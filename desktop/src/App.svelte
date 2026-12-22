@@ -8459,16 +8459,17 @@
     }
   }
 
-  async function openSquarePreview(): Promise<void> {
+  /** `tryOffline`: the user said yes to the download although the window thinks it is offline. */
+  async function openSquarePreview(tryOffline = false): Promise<void> {
     if (!squareOffered || squareDisabled) return;
-    if (patchNeedsDownload && offline) return;
+    if (patchNeedsDownload && offline && !tryOffline) return;
     const shouldDownload = patchNeedsDownload;
     const targets = shouldDownload ? [...patchDownloads.targets] : [];
     await ensurePreviewVisible();
     previewPane?.showPatch();
     await tick();
     if (shouldDownload && targets.length > 0) {
-      await downloadPatchTargets(targets);
+      await downloadPatchTargets(targets, tryOffline);
     }
   }
 
@@ -8477,7 +8478,8 @@
   function answerPatchDownloadAsk(download: boolean): void {
     patchDownloadAsk = false;
     if (!download) return;
-    void (patchOn ? downloadPatchTargets() : openSquarePreview());
+    // A false "offline" (VPNs, WebKitGTK) must not stop it: the host tries and reports a failure.
+    void (patchOn ? downloadPatchTargets(undefined, true) : openSquarePreview(true));
   }
 
   async function openSectionPreview(): Promise<void> {
@@ -8746,8 +8748,11 @@
     void tick().then(() => previewSquare.updatePatch());
   }
 
-  async function downloadPatchTargets(explicitTargets?: StageTarget[]): Promise<void> {
-    if (offline || preparing) return;
+  async function downloadPatchTargets(
+    explicitTargets?: StageTarget[],
+    tryOffline = false,
+  ): Promise<void> {
+    if ((offline && !tryOffline) || preparing) return;
     const targets = explicitTargets ?? patchDownloads.targets;
     if (!targets.length) return;
     const token = ++patchDownloadToken;
@@ -12275,6 +12280,9 @@
         : $t('viewer.patch.askDownloadTitleUnknown')}
     </h2>
     <p class="modal-message" id="patch-download-ask-body">{$t('viewer.patch.askDownloadBody')}</p>
+    {#if offline}
+      <p class="modal-message">{$t('viewer.patch.askDownloadOffline')}</p>
+    {/if}
     <div class="modal-actions">
       <button type="button" class="button" on:click={() => answerPatchDownloadAsk(false)}>
         {$t('statusBar.action.cancel')}

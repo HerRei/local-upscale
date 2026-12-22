@@ -24579,6 +24579,18 @@ describe('Square request answers', () => {
       await user.click(within(again).getByRole('button', { name: /^Download .+, then preview$/ }));
       await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
     });
+
+    it('P while the window thinks it is offline says so and still lets the download try', async () => {
+      const { snapshot } = missingModel();
+      const user = await mountWith(snapshot);
+      await fireEvent(window, new Event('offline'));
+      viewer().focus();
+      await fireEvent.keyDown(viewer(), { key: 'p' });
+      const ask = await screen.findByRole('dialog', { name: /^Download .+ for this preview\?$/ });
+      expect(ask.textContent).toContain('This computer looks offline');
+      await user.click(within(ask).getByRole('button', { name: /^Download .+, then preview$/ }));
+      await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
+    });
   });
 
   it('asks again for an answer that was dropped while the plan was worked out again', async () => {
