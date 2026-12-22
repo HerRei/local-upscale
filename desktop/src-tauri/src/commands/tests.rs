@@ -11561,6 +11561,34 @@ pub(crate) mod edit_batches {
     }
 
     #[test]
+    fn an_edit_recipe_at_automatic_size_is_saved_and_older_versions_read_a_valid_size() {
+        // The window sends 0 (Automatic, the default) when it has no checked edit model.
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let mut automatic = edit_recipe("auto");
+        automatic.edit_max_dimension = Some(0);
+        save_recipe_checked(&state, automatic).unwrap();
+
+        // LocalSR 0.7.4 refuses recipe edit sizes it does not offer: the file keeps 512 for
+        // it, and 0.8.0 reads Automatic back.
+        let file: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        let stored = file["recipes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|recipe| recipe["id"] == "auto")
+            .unwrap();
+        assert_eq!(stored["edit_max_dimension"], 512);
+        assert_eq!(stored["edit_max_dimension_080"], 0);
+        let restarted = AppState::from_paths(paths).unwrap();
+        let recipes = lock(&restarted.recipes).unwrap().clone();
+        let edit = recipes.iter().find(|recipe| recipe.id == "auto").unwrap();
+        assert_eq!(edit.edit_max_dimension, Some(0));
+    }
+
+    #[test]
     fn an_edit_recipe_that_could_not_run_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
