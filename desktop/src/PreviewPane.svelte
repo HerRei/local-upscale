@@ -220,6 +220,11 @@
   export let patchFrameChanged: (mediaId: string, frame: number) => void = () => {};
   export let updatePatch: () => void = () => {};
   export let onPatchDownloadAndPreview: (() => void) | null = null;
+  /**
+   * P on a square whose models are not downloaded: the window shows the size and asks first
+   * (every time, also when it thinks it is offline). Without it, P downloads as the button does.
+   */
+  export let onPatchDownloadAsk: (() => void) | null = null;
   /** Hide the viewer-header Preview toggle when the Enhance panel foot already owns it. */
   export let hidePatchToggle = false;
   export let hideSectionToggle = false;
@@ -2436,6 +2441,7 @@
     }
     if (!patchPressed && !patchOffered) return false;
     if (patchPressed) closeByUser();
+    else if (patchNeedsDownload && onPatchDownloadAsk) onPatchDownloadAsk();
     else if (patchNeedsDownload && onPatchDownloadAndPreview) {
       if (!offline) onPatchDownloadAndPreview();
     } else showPatch();

@@ -24530,6 +24530,7 @@ describe('Square request answers', () => {
       api.refreshSnapshot.mockResolvedValue(structuredClone(current));
       stateChanged();
     };
+    const viewer = () => document.querySelector('.preview-pane') as HTMLElement;
 
     it('browsing another photo during “Download, then preview” keeps the preview it asked for', async () => {
       const { snapshot, current, finish } = missingModel([image('photo', true), image('other')]);
@@ -24559,6 +24560,24 @@ describe('Square request answers', () => {
           ),
         ).toBe(true),
       );
+    });
+
+    it('P shows the download size and asks before it downloads, every time', async () => {
+      const { snapshot } = missingModel();
+      const user = await mountWith(snapshot);
+      viewer().focus();
+      await fireEvent.keyDown(viewer(), { key: 'p' });
+      const ask = await screen.findByRole('dialog', { name: /^Download .+ for this preview\?$/ });
+      expect(api.downloadModel).not.toHaveBeenCalled();
+      await user.click(within(ask).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(api.downloadModel).not.toHaveBeenCalled();
+      // Asked again the next time, then downloads on yes.
+      viewer().focus();
+      await fireEvent.keyDown(viewer(), { key: 'p' });
+      const again = await screen.findByRole('dialog', { name: /^Download .+ for this preview\?$/ });
+      await user.click(within(again).getByRole('button', { name: /^Download .+, then preview$/ }));
+      await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
     });
   });
 

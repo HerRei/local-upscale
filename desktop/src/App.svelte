@@ -8472,6 +8472,14 @@
     }
   }
 
+  // P on a square whose models are not downloaded asks first, with the size (every time).
+  let patchDownloadAsk = false;
+  function answerPatchDownloadAsk(download: boolean): void {
+    patchDownloadAsk = false;
+    if (!download) return;
+    void (patchOn ? downloadPatchTargets() : openSquarePreview());
+  }
+
   async function openSectionPreview(): Promise<void> {
     if (!sectionOffer || sectionDisabled) return;
     await ensurePreviewVisible();
@@ -11926,6 +11934,7 @@
           {updatePatch}
           onPatchDownloadAndPreview={() =>
             void (patchOn ? downloadPatchTargets() : openSquarePreview())}
+          onPatchDownloadAsk={() => (patchDownloadAsk = true)}
           hidePatchToggle={!compactLayout}
           hideSectionToggle={!compactLayout}
           {photoFocus}
@@ -12251,6 +12260,37 @@
     onClose={closeStopModal}
     onConfirm={confirmStopModal}
   />
+{/if}
+
+{#if patchDownloadAsk}
+  <Dialog
+    dialogClass="patch-download-ask"
+    titleId="patch-download-ask-title"
+    describedBy="patch-download-ask-body"
+    onClose={() => answerPatchDownloadAsk(false)}
+  >
+    <h2 id="patch-download-ask-title">
+      {patchDownloadSize
+        ? $t('viewer.patch.askDownloadTitle', { size: patchDownloadSize })
+        : $t('viewer.patch.askDownloadTitleUnknown')}
+    </h2>
+    <p class="modal-message" id="patch-download-ask-body">{$t('viewer.patch.askDownloadBody')}</p>
+    <div class="modal-actions">
+      <button type="button" class="button" on:click={() => answerPatchDownloadAsk(false)}>
+        {$t('statusBar.action.cancel')}
+      </button>
+      <button
+        type="button"
+        class="button primary"
+        data-autofocus=""
+        on:click={() => answerPatchDownloadAsk(true)}
+      >
+        {patchDownloadSize
+          ? $t('statusBar.downloadThenPreview', { size: patchDownloadSize })
+          : $t('statusBar.downloadThenPreviewUnknown')}
+      </button>
+    </div>
+  </Dialog>
 {/if}
 
 {#if folderQuestion}
