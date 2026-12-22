@@ -1626,3 +1626,227 @@ def test_l7_macos_x86_64_libiomp5_rawpy_and_ort_pass_with_notices_and_fail_when_
     bad_parsed = json.loads(bad_report.read_text(encoding="utf-8"))
     assert not bad_parsed["passed"]
     assert bad_parsed["missing_notices"]
+
+
+def test_windows_vcruntime140_threads_passes_release_and_preview_without_loosening(
+    tmp_path: Path,
+) -> None:
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        tree / "engine/_internal/VCRUNTIME140_THREADS.dll",
+        build_minimal_pe(company_name="Microsoft Corporation"),
+    )
+    prev_files = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    # Must pass both --preview and release mode against previous-engine-files.txt.
+    for preview_mode in (True, False):
+        report = gate.verify_trees(
+            [tree],
+            platform_name="windows",
+            manifest=manifest,
+            preview=preview_mode,
+            previous_files=prev_files,
+            check_notices=True,
+        )
+        assert report["passed"], (preview_mode, report)
+        assert report["unmatched"] == []
+        assert report["vendor_mismatches"] == []
+        assert report["new_review_required"] == []
+        assert report["warnings"] == []
+        assert "engine/_internal/VCRUNTIME140_THREADS.dll" in report["new_native_files"]
+
+    # Other unreviewed new DLLs matching microsoft-vcpp-redist must still require review in release mode.
+    _write(
+        tree / "engine/_internal/onnx.libs/msvcp140-new9999.dll",
+        build_minimal_pe(company_name="Microsoft Corporation"),
+    )
+    rel_new = gate.verify_trees(
+        [tree],
+        platform_name="windows",
+        manifest=manifest,
+        preview=False,
+        previous_files=prev_files,
+        check_notices=True,
+    )
+    assert not rel_new["passed"]
+    assert any("msvcp140-new9999.dll" in item["file"] for item in rel_new["new_review_required"])
+    (tree / "engine/_internal/onnx.libs/msvcp140-new9999.dll").unlink()
+
+    # Unknown Microsoft VC++ DLLs must still fail closed as unmatched.
+    _write(
+        tree / "engine/_internal/VCRUNTIME140_UNKNOWN.dll",
+        build_minimal_pe(company_name="Microsoft Corporation"),
+    )
+    unknown_rep = gate.verify_trees([tree], platform_name="windows", manifest=manifest)
+    assert not unknown_rep["passed"]
+    assert unknown_rep["unmatched"] == ["engine/_internal/VCRUNTIME140_UNKNOWN.dll"]
+
+    # reviewed_new_files must reject wildcard patterns so it cannot loosen review_on_new.
+    bad_manifest = json.loads(json.dumps(manifest))
+    vcpp = next(e for e in bad_manifest["entries"] if e["id"] == "microsoft-vcpp-redist")
+    vcpp["reviewed_new_files"] = ["engine/_internal/VCRUNTIME*.dll"]
+    assert any("reviewed_new_files" in err for err in gate.validate_manifest(bad_manifest))
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "builder", "prefix", "ext", "payload"),
+    [
+        (
+            "windows",
+            _clean_windows_tree,
+            "engine/_internal/torchvision",
+            ".pyd",
+            build_minimal_pe(),
+        ),
+        (
+            "linux",
+            _clean_linux_tree,
+            "usr/lib/LocalSR/engine/_internal/torchvision",
+            ".so",
+            ELF_MAGIC,
+        ),
+        (
+            "macos",
+            _clean_macos_tree,
+            "Contents/Resources/engine/_internal/torchvision",
+            ".so",
+            MACHO_MAGIC,
+        ),
+    ],
+)
+def test_torchvision_stable_extensions_pass_on_all_platforms_and_reject_unknown(
+    tmp_path: Path, platform_name: str, builder, prefix: str, ext: str, payload: bytes
+) -> None:
+    import verify_shipped_binaries as gate
+
+    tree = builder(tmp_path / platform_name)
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    for stem in ("_C_stable", "image_stable"):
+        _write(tree / prefix / f"{stem}{ext}", payload)
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    report = gate.verify_trees(
+        [tree], platform_name=platform_name, manifest=manifest, check_notices=True
+    )
+    assert report["passed"], (platform_name, report)
+    assert report["matched_entries"].get("torchvision-extensions") == 2
+
+    # Unlisted *_stable extension modules must still fail closed.
+    _write(tree / prefix / f"extra_stable{ext}", payload)
+    bad = gate.verify_trees([tree], platform_name=platform_name, manifest=manifest)
+    assert not bad["passed"]
+    assert bad["unmatched"] == [f"engine/_internal/torchvision/extra_stable{ext}"]
+
+
+def test_windows_libvpl_matches_intel_entry_and_linux_dispatchers_stay_clean(
+    tmp_path: Path,
+) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    source_report = {"components": {"media-runtime": {"source": "media-source"}}}
+
+    win_tree = _clean_windows_tree(tmp_path / "windows")
+    _write(win_tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(win_tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    # Exact PE CompanyName reported by Windows CI run 50909162488.
+    _write(
+        win_tree / "engine/_internal/av.libs/libvpl.dll",
+        build_minimal_pe(company_name="Intel"),
+    )
+    _write(
+        win_tree / "engine/_internal/libvpl.dll",
+        build_minimal_pe(company_name="Intel Corporation"),
+    )
+    win_report = gate.verify_trees(
+        [win_tree],
+        platform_name="windows",
+        manifest=manifest,
+        check_notices=True,
+        source_report=source_report,
+    )
+    assert win_report["passed"], win_report
+    assert win_report["vendor_mismatches"] == []
+    assert win_report["ambiguous"] == []
+    assert win_report["missing_notices"] == []
+    assert win_report["missing_sources"] == []
+    assert win_report["matched_entries"].get("media-hardware-dispatcher-libvpl-windows") == 2
+
+    # Spoofed non-Intel CompanyName on libvpl.dll must still fail vendor verification.
+    _write(
+        win_tree / "engine/_internal/av.libs/libvpl.dll",
+        build_minimal_pe(company_name="NVIDIA Corporation"),
+    )
+    spoof = gate.verify_trees([win_tree], platform_name="windows", manifest=manifest)
+    assert not spoof["passed"]
+    assert len(spoof["vendor_mismatches"]) == 1
+    assert spoof["vendor_mismatches"][0]["detected_vendor"] == "NVIDIA"
+
+    # Unknown DLL beside libvpl.dll must still fail closed as unmatched.
+    _write(
+        win_tree / "engine/_internal/av.libs/libvpl.dll",
+        build_minimal_pe(company_name="Intel"),
+    )
+    _write(
+        win_tree / "engine/_internal/av.libs/libvpl_extra.dll",
+        build_minimal_pe(company_name="Intel"),
+    )
+    extra = gate.verify_trees([win_tree], platform_name="windows", manifest=manifest)
+    assert not extra["passed"]
+    assert extra["unmatched"] == ["engine/_internal/av.libs/libvpl_extra.dll"]
+
+    # Linux hardware dispatchers continue matching without ambiguity.
+    linux_tree = _clean_linux_tree(tmp_path / "linux")
+    _write(
+        linux_tree / "usr/lib/LocalSR/engine/_internal/LICENSE",
+        (ROOT / "LICENSE").read_bytes(),
+    )
+    _write(
+        linux_tree / "usr/lib/LocalSR/engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    for name in (
+        "av.libs/libvpl-2.so.2",
+        "av.libs/libva-2.so.2",
+        "av.libs/libva-drm-2.so.2",
+        "av.libs/libdrm-2.so.2",
+    ):
+        _write(linux_tree / "usr/lib/LocalSR/engine/_internal" / name, ELF_MAGIC)
+    linux_report = gate.verify_trees(
+        [linux_tree],
+        platform_name="linux",
+        manifest=manifest,
+        check_notices=True,
+        source_report={
+            "components": {
+                "media-runtime": {"source": "media-source"},
+                "ubuntu-sources": {"source": "apt"},
+            }
+        },
+    )
+    assert linux_report["passed"], linux_report
+    assert linux_report["matched_entries"].get("media-hardware-dispatchers") == 4
+
+
+def test_windows_cudnn_entry_covers_every_linux_cudnn_component():
+    """Windows CUDA run 50922993637: cudnn_engines_tensor_ir64_9.dll and cudnn_ext64_9.dll were unmatched
+    although the Linux entry lists the same cuDNN components (same licence basis)."""
+    import json
+    import re
+    from pathlib import Path
+
+    entries = {
+        e["id"]: e
+        for e in json.loads(
+            (Path(__file__).resolve().parents[1] / "packaging/third-party/binaries.json").read_text()
+        )["entries"]
+    }
+    linux = set(re.findall(r"libcudnn(_[a-z_]+)?\.so", entries["nvidia-cudnn-linux"]["glob"]))
+    windows = set(re.findall(r"cudnn(_[a-z_]+)?64_9", entries["nvidia-cudnn-windows"]["glob"]))
+    assert linux - windows == set()

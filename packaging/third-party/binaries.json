@@ -65,10 +65,23 @@
       "reviewed": "2026-12-21"
     },
     {
-      "id": "media-hardware-dispatchers",
-      "glob": "engine/_internal/{av.libs/{libvpl.dll,libvpl-*.so.*,libva-*.so.*,libva-drm-*.so.*,libdrm-*.so.*},libvpl.dll,libvpl-*.so.*,libva-*.so.*,libva-drm-*.so.*,libdrm-*.so.*}",
+      "id": "media-hardware-dispatcher-libvpl-windows",
+      "glob": "engine/_internal/{av.libs/libvpl.dll,libvpl.dll}",
       "platforms": [
-        "windows",
+        "windows"
+      ],
+      "component": "Intel Video Processing Library (libvpl) Dispatcher (Windows)",
+      "licence": "MIT",
+      "vendor": "Intel",
+      "basis": "Intel Corporation libvpl 2.16.0 MIT dispatcher (https://github.com/intel/libvpl/blob/v2.16.0/LICENSE) built with Intel's upstream MinGW compatibility patch (https://github.com/intel/libvpl/commit/412c5cffe3022d5ebb8a955c3b30afe7bd2e3929); pinned source archive and patch digests ship in packaging/ffmpeg/sources.json and the media-runtime corresponding-source bundle. Loads installed hardware drivers at runtime.",
+      "notice": "THIRD_PARTY_NOTICES.md#Media hardware dispatchers",
+      "source": "media-runtime",
+      "reviewed": "2026-12-22"
+    },
+    {
+      "id": "media-hardware-dispatchers",
+      "glob": "engine/_internal/{av.libs/{libvpl-*.so.*,libva-*.so.*,libva-drm-*.so.*,libdrm-*.so.*},libvpl-*.so.*,libva-*.so.*,libva-drm-*.so.*,libdrm-*.so.*}",
+      "platforms": [
         "linux"
       ],
       "component": "Royalty-free media hardware dispatchers (Intel VPL, libva and libdrm)",
@@ -298,7 +311,7 @@
     },
     {
       "id": "microsoft-vcpp-redist",
-      "glob": "engine/_internal/{vcruntime140.dll,vcruntime140_1.dll,msvcp140.dll,MSVCP140_1.dll,MSVCP140_ATOMIC_WAIT.dll,MSVCP140_CODECVT_IDS.dll,VCOMP140.DLL,concrt140.dll,rawpy/VCOMP140.DLL,onnx.libs/msvcp140-*.dll}",
+      "glob": "engine/_internal/{vcruntime140.dll,vcruntime140_1.dll,vcruntime140_threads.dll,msvcp140.dll,MSVCP140_1.dll,MSVCP140_ATOMIC_WAIT.dll,MSVCP140_CODECVT_IDS.dll,VCOMP140.DLL,concrt140.dll,rawpy/VCOMP140.DLL,onnx.libs/msvcp140-*.dll}",
       "platforms": ["windows"],
       "component": "Microsoft Visual C++ Redistributable Runtime",
       "licence": "LicenseRef-Microsoft-Visual-C++-Redistributable",
@@ -306,8 +319,9 @@
       "basis": "Listed in Microsoft Visual Studio redist.txt as redistributable runtime DLLs (https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).",
       "notice": "THIRD_PARTY_NOTICES.md",
       "source": "none",
-      "reviewed": "2026-12-20",
-      "review_on_new": true
+      "reviewed": "2026-12-22",
+      "review_on_new": true,
+      "reviewed_new_files": ["engine/_internal/VCRUNTIME140_THREADS.dll"]
     },
     {
       "id": "microsoft-dbghelp",
@@ -493,7 +507,7 @@
     },
     {
       "id": "nvidia-cudnn-windows",
-      "glob": "engine/_internal/torch/lib/{cudnn64_9,cudnn_adv64_9,cudnn_cnn64_9,cudnn_engines_precompiled64_9,cudnn_engines_runtime_compiled64_9,cudnn_graph64_9,cudnn_heuristic64_9,cudnn_ops64_9}.dll",
+      "glob": "engine/_internal/torch/lib/{cudnn64_9,cudnn_adv64_9,cudnn_cnn64_9,cudnn_engines_precompiled64_9,cudnn_engines_runtime_compiled64_9,cudnn_engines_tensor_ir64_9,cudnn_ext64_9,cudnn_graph64_9,cudnn_heuristic64_9,cudnn_ops64_9}.dll",
       "platforms": ["windows"],
       "component": "NVIDIA cuDNN 9 Runtime",
       "licence": "LicenseRef-NVIDIA-cuDNN-EULA",
@@ -705,7 +719,7 @@
     },
     {
       "id": "torchvision-extensions",
-      "glob": "engine/_internal/torchvision/{_C.so,_C_stable.so,image.so,image_stable.so,_C.pyd,image.pyd}",
+      "glob": "engine/_internal/torchvision/{_C.so,_C_stable.so,image.so,image_stable.so,_C.pyd,_C_stable.pyd,image.pyd,image_stable.pyd}",
       "platforms": ["windows", "linux", "macos"],
       "component": "TorchVision",
       "licence": "BSD-3-Clause",
@@ -713,7 +727,7 @@
       "basis": "TorchVision is licensed under BSD-3-Clause (https://github.com/pytorch/vision/blob/v0.29.2/LICENSE).",
       "notice": "THIRD_PARTY_NOTICES.md#PyTorch / TorchVision",
       "source": "none",
-      "reviewed": "2026-12-20"
+      "reviewed": "2026-12-22"
     },
     {
       "id": "pyav-extensions",

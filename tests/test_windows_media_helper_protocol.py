@@ -126,6 +126,38 @@ def decode_all(helper: Path, path: Path, *extra: str) -> tuple[dict, list[tuple[
     return header, frames
 
 
+def mp4_boxes(data: bytes):
+    """Yield a file or parent box's direct children."""
+    offset = 0
+    while offset < len(data):
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        header_size = 8
+        if size == 1:
+            size = struct.unpack_from(">Q", data, offset + 8)[0]
+            header_size = 16
+        elif size == 0:
+            size = len(data) - offset
+        assert header_size <= size <= len(data) - offset
+        yield kind, data[offset + header_size : offset + size]
+        offset += size
+
+
+def mp4_bt709_colr(path: Path) -> bytes:
+    """Read the AVC visual sample entry's actual colour box, independently of MF."""
+    moov = dict(mp4_boxes(path.read_bytes()))[b"moov"]
+    for kind, track in mp4_boxes(moov):
+        if kind != b"trak":
+            continue
+        mdia = dict(mp4_boxes(track))[b"mdia"]
+        minf = dict(mp4_boxes(mdia))[b"minf"]
+        stbl = dict(mp4_boxes(minf))[b"stbl"]
+        stsd = dict(mp4_boxes(stbl))[b"stsd"]
+        for name, entry in mp4_boxes(stsd[8:]):
+            if name in {b"avc1", b"avc3"}:
+                return dict(mp4_boxes(entry[78:]))[b"colr"]
+    raise AssertionError("no AVC visual sample entry")
+
+
 def test_identity_self_test_and_encoder_probe(win_helper: Path):
     info = run_json(win_helper, "version")
     assert info["helper"] == "localsr-media"
@@ -178,6 +210,7 @@ def test_h264_round_trip_keeps_size_timing_pixels_and_audio(win_helper, tmp_path
     assert video["decodable"] is True
     assert abs(video["nominal_fps"] - 30000 / 1001) < 0.05
     assert video["color"] == {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"}
+    assert mp4_bt709_colr(output) == struct.pack(">4sHHHB", b"nclx", 1, 1, 1, 0)
     assert probe["audio"]["codec"] == "aac" and probe["audio"]["decodable"] is True
     assert len(probe["audio_tracks"]) == 1
 
@@ -224,6 +257,7 @@ def test_two_soundtracks_become_two_aac_tracks(win_helper, tmp_path):
     assert [track["channels"] for track in probe["audio_tracks"]] == [2, 1]
     header, decoded = decode_all(win_helper, output, "--audio", str(tmp_path / "out.wav"))
     assert len(header["audio_tracks"]) == 2 and len(decoded) == 10
+    assert [track["channels"] for track in header["audio_tracks"]] == [2, 1]
     assert Path(header["audio_tracks"][1]["path"]).name == "out.wav.1.wav"
 
 
