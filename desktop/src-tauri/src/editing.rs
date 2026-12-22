@@ -2588,7 +2588,11 @@ mod tests {
         let expected = |root: &Path| {
             serde_json::to_value(EditSetup {
                 models: catalog_in(root).unwrap(),
-                addons: addons_in(root).unwrap(),
+                addons: addons_in(root)
+                    .unwrap()
+                    .into_iter()
+                    .chain(task_addons_in(root).unwrap())
+                    .collect(),
                 step_models: step_models_in(root).unwrap(),
                 edit_kinds: bundled_edit_kinds().unwrap().to_vec(),
                 runtime_path: String::new(),
