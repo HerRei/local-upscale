@@ -55,12 +55,15 @@ notice, not a replacement for their license texts.
   `desktop/src/assets/fonts/Lexend-OFL.txt` (4,436 bytes, SHA-256
   `5da8505887d0fa7fe963445fd58852707fda34adfeb65af25c99d152bab285bd`).
 - **PyTorch / TorchVision** — PyTorch 2.15.0 (BSD-3-Clause, PyTorch contributors) and
-  TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS, Windows and Linux CPU/CUDA;
-  Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0. Their wheels also carry
+  TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS arm64, Windows and Linux CPU/CUDA;
+  Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0; the Intel Mac (macOS x86-64
+  Labs) edition ships PyTorch 2.2.2 and TorchVision 0.17.2. Their wheels also carry
   file-level third-party notices (flattened under `torch-*.dist-info/licenses/third-party/` in
   the frozen worker and copied into the corresponding-source bundle).
   [PyTorch 2.15.0](https://github.com/pytorch/pytorch/blob/v2.15.0/LICENSE)
   [TorchVision 0.29.2](https://github.com/pytorch/vision/blob/v0.29.2/LICENSE)
+  [PyTorch 2.2.2](https://github.com/pytorch/pytorch/blob/v2.2.2/LICENSE)
+  [TorchVision 0.17.2](https://github.com/pytorch/vision/blob/v0.17.2/LICENSE)
 - **Core ML conversion (macOS)** — coremltools is BSD-3-Clause (Apple Inc.). The macOS worker
   uses it to convert supported checkpoints into Core ML programs on the user's Mac; Core ML
   itself is part of macOS and not distributed by LocalSR. Its Python dependencies in the
@@ -121,6 +124,9 @@ notice, not a replacement for their license texts.
   embedded LICENSE and ThirdPartyNotices.txt. The CUDA provider uses the CUDA 13 and cuDNN 9
   libraries already supplied by PyTorch. The TensorRT provider and TensorRT runtime are excluded.
   The standard release locks retain ONNX Runtime CPU until the CUDA quality and speed gates pass.
+  The Intel Mac (macOS x86-64 Labs) edition ships ONNX Runtime 1.23.2 (Microsoft, MIT,
+  [LICENSE](https://github.com/microsoft/onnxruntime/blob/v1.23.2/LICENSE)) with its bundled
+  `ThirdPartyNotices.txt` and `LICENSE`, and without the OpenVINO or DirectML plugins.
 - **Intel OpenMP and oneMKL (PyTorch x86-64 builds)** — PyTorch's Windows editions (CPU,
   DirectML and CUDA) bundle the Intel(R) OpenMP* Runtime Library
   (`_internal/torch/lib/libiomp5md.dll` and `_internal/torch/lib/libiompstubs5md.dll`,
@@ -152,6 +158,21 @@ notice, not a replacement for their license texts.
   to all other end users under these terms. PyTorch's x86-64 CPU library (`torch_cpu`) also
   statically links Intel oneAPI Math Kernel Library (oneMKL, Copyright (C) Intel Corporation)
   under the Intel Simplified Software License (Version October 2022), reproduced below.
+  On the Intel Mac (macOS x86-64 Labs) edition, `torch-2.2.2-cp311-none-macosx_10_9_x86_64.whl`
+  bundles Intel's OpenMP* Runtime Library (`_internal/torch/lib/libiomp5.dylib` and
+  `_internal/functorch/.dylibs/libiomp5.dylib`, Intel(R) OMP version 5.0.20220623, Intel(R) C++
+  Compiler Classic 2021.4 build, Copyright (C) 1997-2022, Intel Corporation;
+  [`intel-openmp` 2022.1.0](https://pypi.org/project/intel-openmp/2022.1.0/)) under the Intel
+  End User License Agreement for Developer Tools on the same end-user terms stated above
+  (Section 2.1.D(2) executable-only distribution as part of LocalSR with no modification,
+  reverse engineering, decompiling or disassembly; Section 6.1 warranty disclaimer; Section 7.3
+  binding limitation of liability including the $100 cumulative cap and exclusion of indirect,
+  incidental, special, consequential and data-loss damages; Section 11 U.S. Government
+  commercial software rights; covered for AGPL combination by `LICENSE-EXCEPTIONS`), and
+  statically links Intel Math Kernel Library (MKL / oneMKL, `BLAS_INFO=mkl`, `LAPACK_INFO=mkl`,
+  Copyright (C) Intel Corporation) into `libtorch_cpu.dylib` under the Intel Simplified Software
+  License (Version October 2022, reproduced below); PyTorch's wheel `LICENSE` does not cover
+  either Intel component.
 - **Intel XPU oneAPI runtime (Linux Intel XPU Labs edition)** — The Linux Tier B edition for
   Intel Arc and Core Ultra GPUs (Labs) bundles a minimal, explicitly allowlisted set of Intel
   oneAPI runtime libraries required by PyTorch XPU, unmodified and verified byte-identical to
@@ -276,11 +297,13 @@ notice, not a replacement for their license texts.
   reproduced below.
 - **RAW images** — rawpy is MIT; the bundled LibRaw (0.22.2 via rawpy 0.28.0 on macOS arm64,
   and in the withheld Windows ARM64 lock; 0.22.1 via rawpy 0.27.1 on Linux x86_64 and Windows
-  x86_64) is provided under LGPL-2.1 or CDDL-1.0 (LGPL-2.1 chosen). The macOS runtime also uses
+  x86_64; 0.21.4 via rawpy 0.25.1 on macOS x86_64 Labs) is provided under LGPL-2.1 or CDDL-1.0
+  (LGPL-2.1 chosen). The macOS runtime also uses
   libjpeg-turbo, JasPer and
   LittleCMS under their retained upstream terms. The optional LibRaw GPL
   demosaic packs are disabled. Matching rawpy/LibRaw source accompanies each
-  platform's source bundle, together with the upstream macOS build recipe on macOS.
+  platform's source bundle (upstream `LibRaw-0.21.4.tar.gz` on macOS x86_64 Labs because
+  rawpy 0.25.1 published no PyPI sdist), together with the upstream macOS build recipe on macOS.
 - **DNG output** — LocalSR writes Linear DNG files with its own code, from Adobe's published
   Digital Negative specification; it uses no part of the Adobe DNG SDK. This product includes DNG
   technology under license by Adobe. Adobe's patent licence for the specification is royalty-free

@@ -349,6 +349,19 @@
       "review_on_new": true
     },
     {
+      "id": "intel-openmp-runtime-macos",
+      "glob": "engine/_internal/{libiomp5.dylib,torch/lib/libiomp5.dylib,functorch/.dylibs/libiomp5.dylib}",
+      "platforms": ["macos"],
+      "component": "Intel OpenMP Runtime Library (bundled by PyTorch 2.2.2 macOS x86_64 wheel)",
+      "licence": "LicenseRef-Intel-Developer-Tools-EULA",
+      "vendor": "Intel",
+      "basis": "Intel End User License Agreement for Developer Tools (accepted on record for macOS x86_64 libiomp5.dylib 2022 build and statically linked MKL-in-torch by owner Hermes Reisner on 2026-12-21 in docs/licensing-media.md): executable-only redistribution as part of LocalSR, no reverse engineering/decompiling/disassembly, and section 7.3 liability limitation pass-through conveyed in THIRD_PARTY_NOTICES.md (https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html; https://pypi.org/project/intel-openmp/2022.1.0/).",
+      "notice": "THIRD_PARTY_NOTICES.md#Intel OpenMP and oneMKL (PyTorch x86-64 builds)",
+      "source": "none",
+      "reviewed": "2026-12-21",
+      "review_on_new": true
+    },
+    {
       "id": "intel-openvino-runtime-windows",
       "glob": "engine/_internal/onnxruntime_ep_openvino/{onnxruntime_providers_openvino_plugin,openvino,openvino_auto_batch_plugin,openvino_auto_plugin,openvino_hetero_plugin,openvino_intel_cpu_plugin,openvino_intel_gpu_plugin,openvino_intel_npu_compiler,openvino_intel_npu_compiler_loader,openvino_intel_npu_plugin,openvino_intel_npu_vm_runtime,openvino_ir_frontend,openvino_onnx_frontend}.dll",
       "platforms": ["windows"],
@@ -680,7 +693,7 @@
     },
     {
       "id": "pytorch-core-macos",
-      "glob": "engine/_internal/{torch/_C.*.so,torch/bin/torch_shm_manager,torch/lib/libtorch_global_deps.dylib,libc10.dylib,libshm.dylib,libtorch.dylib,libtorch_cpu.dylib,libtorch_python.dylib}",
+      "glob": "engine/_internal/{torch/_C.*.so,torch/bin/torch_shm_manager,torch/lib/{libc10,libshm,libtorch,libtorch_cpu,libtorch_global_deps,libtorch_python}.dylib,libc10.dylib,libshm.dylib,libtorch.dylib,libtorch_cpu.dylib,libtorch_python.dylib}",
       "platforms": ["macos"],
       "component": "PyTorch",
       "licence": "BSD-3-Clause",
@@ -812,7 +825,7 @@
     },
     {
       "id": "libraw-shared",
-      "glob": "engine/_internal/{rawpy/libraw_r.so,rawpy/libraw_r.so.*,libraw_r.so,libraw_r.so.*,libraw_r.*.dylib,rawpy/raw_r.dll}",
+      "glob": "engine/_internal/{rawpy/libraw_r.so,rawpy/libraw_r.so.*,libraw_r.so,libraw_r.so.*,rawpy/.dylibs/libraw_r.*.dylib,libraw_r.*.dylib,rawpy/raw_r.dll}",
       "platforms": ["windows", "linux", "macos"],
       "component": "LibRaw",
       "licence": "LGPL-2.1-only OR CDDL-1.0",

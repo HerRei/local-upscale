@@ -282,6 +282,104 @@ def check_previous_engine_files(
         )
 
 
+MACOS_X86_64_REQUIRED_NOTICE_TOKENS: tuple[tuple[str, str], ...] = (
+    ("libiomp5.dylib", "Intel OpenMP libiomp5.dylib"),
+    ("1997-2022", "Intel OpenMP 2022 copyright"),
+    ("Intel End User License Agreement for Developer Tools", "Intel Developer Tools EULA"),
+    ("7.3", "Intel EULA Section 7.3 liability limitation"),
+    ("$100", "Intel EULA $100 cumulative liability cap"),
+    ("reverse engineered, decompiled or disassembled", "Intel EULA Section 2.1.D(2) pass-through"),
+    ("libtorch_cpu.dylib", "MKL statically linked in libtorch_cpu.dylib"),
+    ("Intel Simplified Software License", "Intel MKL ISSL"),
+    ("ONNX Runtime 1.23.2", "ONNX Runtime 1.23.2"),
+    ("rawpy 0.25.1", "rawpy 0.25.1"),
+    ("0.21.4", "LibRaw 0.21.4"),
+)
+
+
+def verify_macos_x86_64_notices_text(notices_text: str) -> None:
+    """Fail closed if THIRD_PARTY_NOTICES.md omits required Intel Mac (x86_64) notices."""
+    collapsed = " ".join(notices_text.split())
+    missing = [
+        f"{label} ({token!r})"
+        for token, label in MACOS_X86_64_REQUIRED_NOTICE_TOKENS
+        if token not in collapsed
+    ]
+    if missing:
+        raise ValueError(
+            "macOS x86_64 THIRD_PARTY_NOTICES.md is missing required notices: " + ", ".join(missing)
+        )
+
+
+def verify_macos_x86_64_source_bundle(source_bundle: Path) -> None:
+    """Verify an Intel Mac (x86_64) corresponding-source-and-notices archive or directory."""
+    if not source_bundle.exists():
+        raise ValueError(f"macOS x86_64 source bundle does not exist: {source_bundle}")
+    notices_text: str | None = None
+    members: list[str] = []
+    if source_bundle.is_dir():
+        for path in sorted(source_bundle.rglob("*")):
+            if path.is_file():
+                rel = path.relative_to(source_bundle).as_posix()
+                members.append(rel)
+                if rel == "THIRD_PARTY_NOTICES.md" or rel.endswith("/THIRD_PARTY_NOTICES.md"):
+                    notices_text = path.read_text(encoding="utf-8", errors="replace")
+    else:
+        with tarfile.open(source_bundle, "r:*") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                name = member.name.lstrip("./")
+                members.append(name)
+                if name == "THIRD_PARTY_NOTICES.md" or name.endswith("/THIRD_PARTY_NOTICES.md"):
+                    extracted = archive.extractfile(member)
+                    if extracted is not None:
+                        notices_text = extracted.read().decode("utf-8", errors="replace")
+    if notices_text is None:
+        raise ValueError(
+            f"macOS x86_64 source bundle {source_bundle.name} is missing THIRD_PARTY_NOTICES.md"
+        )
+    verify_macos_x86_64_notices_text(notices_text)
+    has_libraw = any(
+        "extra-sources/libraw/" in m and ("LibRaw-0.21.4" in m or "rawpy-0.25.1" in m)
+        for m in members
+    )
+    if not has_libraw:
+        raise ValueError(
+            f"macOS x86_64 source bundle {source_bundle.name} is missing LibRaw-0.21.4 / "
+            "rawpy-0.25.1 corresponding source under extra-sources/libraw/"
+        )
+    has_ort_notice = any(
+        m.endswith("ThirdPartyNotices.txt")
+        or ("onnxruntime-1.23.2.dist-info/" in m and "LICENSE" in m.upper())
+        for m in members
+    )
+    if not has_ort_notice:
+        raise ValueError(
+            f"macOS x86_64 source bundle {source_bundle.name} is missing ONNX Runtime "
+            "ThirdPartyNotices.txt"
+        )
+
+
+def verify_macos_x86_64_app_archive(archive: Path) -> None:
+    """Verify the macOS x86_64 .app.tar.gz bundle ships required Intel Mac notices."""
+    notices_text: str | None = None
+    with gzip.GzipFile(archive, mode="rb") as decoded:
+        with tarfile.open(fileobj=decoded, mode="r|") as stream:
+            for member in stream:
+                if not member.isfile():
+                    continue
+                if member.name.endswith("/THIRD_PARTY_NOTICES.md"):
+                    data = stream.extractfile(member)
+                    if data is not None:
+                        notices_text = data.read().decode("utf-8", errors="replace")
+    if notices_text is None:
+        raise ValueError(
+            f"macOS x86_64 app archive {archive.name} is missing THIRD_PARTY_NOTICES.md"
+        )
+    verify_macos_x86_64_notices_text(notices_text)
+
+
 def verify(
     output: Path,
     manifest_path: Path,
@@ -314,6 +412,17 @@ def verify(
         if name not in {"SHA256SUMS", "release-index.json"}
     }:
         raise ValueError("prepared checksums do not cover exactly the public payloads")
+    if "macos-x86_64-cpu" in installer_ids:
+        source_entry = index["source_matrix"].get("macos-x86_64-cpu")
+        if source_entry is not None:
+            source_name = (
+                source_entry["filename"] if isinstance(source_entry, dict) else str(source_entry)
+            )
+            source_path = (
+                assets[source_name][0] if source_name in assets else (output / source_name)
+            )
+            if source_path.exists():
+                verify_macos_x86_64_source_bundle(source_path)
     skipped = sorted(all_ids - installer_ids)
     note = f" (optional B-tier omitted: {', '.join(skipped)})" if skipped else ""
     print(
@@ -996,6 +1105,8 @@ def verify_feed(
                     local(engine_parts[0]["name"]).parent,
                 ),
             )
+            if target["id"] == "macos-x86_64-cpu":
+                verify_macos_x86_64_app_archive(local(name))
 
 
 def main() -> int:

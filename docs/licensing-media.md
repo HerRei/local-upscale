@@ -214,8 +214,9 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
 
 Published packages: macOS (Apple Silicon); Windows CPU, DirectML and NVIDIA CUDA
 installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages (Tier A), plus Linux
-Intel XPU AppImage for Intel Arc and Core Ultra GPUs (Tier B, Labs). The CUDA,
-DirectML and Intel XPU packages are labelled untested wherever they are offered
+Intel XPU AppImage for Intel Arc and Core Ultra GPUs and Intel Mac (macOS
+x86_64, CPU) DMG (Tier B, Labs). The CUDA, DirectML, Intel XPU and Intel Mac
+packages are labelled untested wherever they are offered
 (see [Platforms](platforms.md#engines-in-detail-and-what-is-withheld)).
 
 - **Intel XPU (Linux, Labs, Tier B)** — the Linux edition for Intel Arc and Core
@@ -385,3 +386,20 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
    - The Intel GPU driver and Level Zero loader (`libze_loader.so.1`) come from
      the user's Linux system and are not distributed by LocalSR. Settled for
      Tier B (Labs).
+9. **Intel OpenMP (`libiomp5.dylib`, 2022 build) and statically linked MKL in
+   PyTorch 2.2.2 on Intel Mac (`macos-x86_64-cpu`, Labs, Tier B).**
+   Recorded on 21 December 2026 by Hermes Reisner (project owner). Extends the
+   20 December 2026 Intel OpenMP/MKL acceptance to the macOS x86_64 PyTorch
+   2.2.2 wheel (`torch-2.2.2-cp311-none-macosx_10_9_x86_64.whl`), which bundles
+   `_internal/torch/lib/libiomp5.dylib` and
+   `_internal/functorch/.dylibs/libiomp5.dylib` (Intel(R) OMP 5.0.20220623,
+   Copyright (C) 1997-2022, Intel Corporation; `intel-openmp` 2022.1.0, under
+   the Intel End User License Agreement for Developer Tools) and statically
+   links Intel Math Kernel Library (MKL / oneMKL, `BLAS_INFO=mkl`) into
+   `libtorch_cpu.dylib` under the Intel Simplified Software License (Version
+   October 2022). Covered for AGPL combination by `LICENSE-EXCEPTIONS` section
+   7, with the required end-user terms (including §2.1.D(2), §6.1, §7.3
+   binding limitation of liability, and verbatim ISSL text) carried in
+   `THIRD_PARTY_NOTICES.md` and enforced by `verify_shipped_binaries.py`,
+   `build_source_bundle.py`, and `verify_prepared_release.py`. Settled for
+   Tier B (Labs).
