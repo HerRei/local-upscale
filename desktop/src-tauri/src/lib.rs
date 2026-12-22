@@ -662,6 +662,7 @@ fn build_application(
                 commands::open_output_directory,
                 commands::detect_external_ffmpeg,
                 commands::choose_external_ffmpeg,
+                commands::check_external_ffmpeg,
                 commands::choose_edit_runtime,
                 commands::choose_edit_model_file,
                 commands::save_custom_edit_model,

@@ -2109,7 +2109,30 @@
         ? `${selectedMedia.width} × ${selectedMedia.height}`
         : `${selectedMedia.width * settings.output_scale} × ${selectedMedia.height * settings.output_scale}`
       : '';
+  // The output of a temporal video job on the open video: its short side is the target size.
+  $: temporalTarget = settings.video_target_resolution ?? 0;
+  $: temporalOutputSize =
+    selectedMedia?.kind === 'video' &&
+    temporalTarget > 0 &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0
+      ? {
+          width:
+            Math.floor(
+              (selectedMedia.width * temporalTarget) /
+                Math.min(selectedMedia.width, selectedMedia.height) /
+                2,
+            ) * 2,
+          height:
+            Math.floor(
+              (selectedMedia.height * temporalTarget) /
+                Math.min(selectedMedia.width, selectedMedia.height) /
+                2,
+            ) * 2,
+        }
+      : undefined;
   // Each video model is judged by its own engine: the worker must list it and the device must suit it.
+  // Its memory floors scale with the output size, as the engine's do.
   $: videoAvailable = videoAvailability(
     available(snapshot.catalog.video_models),
     snapshot.engine,
@@ -2117,6 +2140,7 @@
     settings.device_id,
     undefined,
     intelMacEdition,
+    temporalOutputSize,
   );
   $: temporalUnavailableReason =
     (selectedVideoModel && videoAvailable[selectedVideoModel.model_id]?.reason) ?? '';
@@ -8102,8 +8126,9 @@
   $: patchNeedsDownload =
     patchDownloads.targets.length > 0 && !patchDownloads.hasManualOrTermsMissing;
   $: patchDownloadSize = patchDownloads.sizeLabel;
+  // The request belongs to the photo that owns the preview: browsing another file keeps it.
   $: patchDownloadRequestKey = JSON.stringify({
-    mediaId: patchMedia?.id ?? '',
+    mediaId: patchOwnerId,
     task: settings.task,
     plan: patchPlan.map((entry) => [entry.key, entry.modelId]),
     b: patchBPick ? `${patchBPick.fix}|${patchBPick.model_id}` : '',
@@ -8458,17 +8483,27 @@
     }
   }
 
-  async function openSquarePreview(): Promise<void> {
+  /** `tryOffline`: the user said yes to the download although the window thinks it is offline. */
+  async function openSquarePreview(tryOffline = false): Promise<void> {
     if (!squareOffered || squareDisabled) return;
-    if (patchNeedsDownload && offline) return;
+    if (patchNeedsDownload && offline && !tryOffline) return;
     const shouldDownload = patchNeedsDownload;
     const targets = shouldDownload ? [...patchDownloads.targets] : [];
     await ensurePreviewVisible();
     previewPane?.showPatch();
     await tick();
     if (shouldDownload && targets.length > 0) {
-      await downloadPatchTargets(targets);
+      await downloadPatchTargets(targets, tryOffline);
     }
+  }
+
+  // P on a square whose models are not downloaded asks first, with the size (every time).
+  let patchDownloadAsk = false;
+  function answerPatchDownloadAsk(download: boolean): void {
+    patchDownloadAsk = false;
+    if (!download) return;
+    // A false "offline" (VPNs, WebKitGTK) must not stop it: the host tries and reports a failure.
+    void (patchOn ? downloadPatchTargets(undefined, true) : openSquarePreview(true));
   }
 
   async function openSectionPreview(): Promise<void> {
@@ -8737,8 +8772,11 @@
     void tick().then(() => previewSquare.updatePatch());
   }
 
-  async function downloadPatchTargets(explicitTargets?: StageTarget[]): Promise<void> {
-    if (offline || preparing) return;
+  async function downloadPatchTargets(
+    explicitTargets?: StageTarget[],
+    tryOffline = false,
+  ): Promise<void> {
+    if ((offline && !tryOffline) || preparing) return;
     const targets = explicitTargets ?? patchDownloads.targets;
     if (!targets.length) return;
     const token = ++patchDownloadToken;
@@ -8755,7 +8793,7 @@
         patchPreparingIds = [];
       }
     }
-    if (!ok || token !== patchDownloadToken || !patchDownloadArmed || !patchOn) {
+    if (!ok || token !== patchDownloadToken || !patchDownloadArmed || !patchOwnerId) {
       if (token === patchDownloadToken) {
         patchDownloadArmed = false;
         previewSquare.patchForceNext = false;
@@ -8767,7 +8805,7 @@
     if (
       token !== patchDownloadToken ||
       !patchDownloadArmed ||
-      !patchOn ||
+      !patchOwnerId ||
       patchDownloadRequestKey !== patchDownloadArmedKey
     ) {
       patchDownloadArmed = false;
@@ -8776,7 +8814,8 @@
     }
     patchDownloadArmed = false;
     previewSquare.patchForceNext = true;
-    previewSquare.updatePatch();
+    // On another file the forced request waits for the return to the owner (closing ends it).
+    if (patchOn) previewSquare.updatePatch();
   }
 
   const {
@@ -11924,6 +11963,7 @@
           {updatePatch}
           onPatchDownloadAndPreview={() =>
             void (patchOn ? downloadPatchTargets() : openSquarePreview())}
+          onPatchDownloadAsk={() => (patchDownloadAsk = true)}
           hidePatchToggle={!compactLayout}
           hideSectionToggle={!compactLayout}
           {photoFocus}
@@ -12159,6 +12199,7 @@
     context={ffmpegNotice.context}
     mediaNames={mediaNamesFor(ffmpegNotice.paths)}
     systemCodecs={systemCodecs(snapshot.capabilities)?.label ?? ''}
+    installed={snapshot.capabilities?.media?.external_ffmpeg?.candidates ?? []}
     container={settings.video_container ?? 'mp4'}
     onSelected={useExternalFFmpeg}
     onClose={() => (ffmpegNotice = null)}
@@ -12249,6 +12290,40 @@
     onClose={closeStopModal}
     onConfirm={confirmStopModal}
   />
+{/if}
+
+{#if patchDownloadAsk}
+  <Dialog
+    dialogClass="patch-download-ask"
+    titleId="patch-download-ask-title"
+    describedBy="patch-download-ask-body"
+    onClose={() => answerPatchDownloadAsk(false)}
+  >
+    <h2 id="patch-download-ask-title">
+      {patchDownloadSize
+        ? $t('viewer.patch.askDownloadTitle', { size: patchDownloadSize })
+        : $t('viewer.patch.askDownloadTitleUnknown')}
+    </h2>
+    <p class="modal-message" id="patch-download-ask-body">{$t('viewer.patch.askDownloadBody')}</p>
+    {#if offline}
+      <p class="modal-message">{$t('viewer.patch.askDownloadOffline')}</p>
+    {/if}
+    <div class="modal-actions">
+      <button type="button" class="button" on:click={() => answerPatchDownloadAsk(false)}>
+        {$t('statusBar.action.cancel')}
+      </button>
+      <button
+        type="button"
+        class="button primary"
+        data-autofocus=""
+        on:click={() => answerPatchDownloadAsk(true)}
+      >
+        {patchDownloadSize
+          ? $t('statusBar.downloadThenPreview', { size: patchDownloadSize })
+          : $t('statusBar.downloadThenPreviewUnknown')}
+      </button>
+    </div>
+  </Dialog>
 {/if}
 
 {#if folderQuestion}

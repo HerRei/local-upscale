@@ -398,6 +398,35 @@ it('keeps SeedVR2 out of presets when live GPU memory or host RAM cannot fit it'
   expect(videoModelUnavailable(seedQ4, seedOnly, tight, 'cuda:0')?.reason).toContain('Per frame');
 });
 
+it('scales the SeedVR2 CUDA floors with the job output size like the engine does', () => {
+  // An 8 GB card with the desktop holding part of it: the 1080p floors (6.5 GiB free GPU,
+  // 7.1 GiB free RAM for Q4) refuse it, the engine's share of them at 540p/720p does not
+  // (video_memory._seedvr2_share_of_1080p).
+  const desktopBusy = {
+    devices: [{ ...device('cuda:0', 8), free_memory: 5 * GIB }],
+    system_ram_total: 16 * GIB,
+    system_ram_available: 5 * GIB,
+  };
+  const at = (width: number, height: number) =>
+    videoModelUnavailable(seedQ4, seedOnly, desktopBusy, 'cuda:0', undefined, false, {
+      width,
+      height,
+    });
+  expect(at(1920, 1080)?.reason).toContain('Per frame');
+  expect(at(960, 540)).toBeUndefined();
+  expect(at(1280, 720)).toBeUndefined();
+  expect(at(3840, 2160)?.reason).toContain('Per frame');
+  // Without a known size the 1080p floors stay.
+  expect(videoModelUnavailable(seedQ4, seedOnly, desktopBusy, 'cuda:0')?.reason).toContain(
+    'Per frame',
+  );
+  const byId = videoAvailability([seedQ4], seedOnly, desktopBusy, 'cuda:0', undefined, false, {
+    width: 960,
+    height: 540,
+  });
+  expect(byId[seedQ4.model_id]).toBeUndefined();
+});
+
 it('uses "Not in the Intel Mac edition" when a recipe names a missing temporal video engine on Intel Mac', () => {
   const cpuOnly = {
     devices: [device('cpu', 16)],

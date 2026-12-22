@@ -117,10 +117,12 @@ Most phone and camera videos use H.264 or HEVC. On macOS and supported Windows P
 they open through the system codecs. For other formats or when the system codecs
 are unavailable, a user can install
 FFmpeg (for example `brew install ffmpeg`, `winget install Gyan.FFmpeg` or their
-Linux package manager). An FFmpeg on the PATH or in the usual locations is used
-automatically; selecting one under **Settings → Storage → External FFmpeg** picks
-a specific build. The notice that appears when a file needs it
-shows the command for the actual distribution and can run it in a terminal.
+Linux package manager). LocalSR runs an FFmpeg only after the user selects it under
+**Settings → Storage → External FFmpeg** or confirms it in the notice that appears when
+a file needs it. On Linux that notice offers an FFmpeg found on the PATH or in the usual
+locations with one click (**Use system FFmpeg**): it shows the program's path, runs it once
+to check that it writes H.264 or HEVC, and keeps it in Settings. The notice also
+shows the install command for the actual distribution and can run it in a terminal.
 On Windows, PATH search uses absolute drive or network share folders and ignores the current folder.
 
 - LocalSR never downloads, bundles or links that program. It runs the selected

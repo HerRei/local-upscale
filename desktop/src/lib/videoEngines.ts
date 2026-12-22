@@ -329,6 +329,17 @@ function liveMemoryIssue(
   );
 }
 
+/**
+ * The part of the measured 1080p SeedVR2 footprint an output size needs, at most all: the
+ * engine's `_seedvr2_share_of_1080p` (src/localsr/core/video_memory.py). Unknown size: all.
+ */
+export function seedvr2ShareOf1080p(outputSize?: { width: number; height: number }): number {
+  if (!outputSize || !(outputSize.width > 0) || !(outputSize.height > 0)) return 1;
+  const load = (width: number, height: number) =>
+    3.5 + (2 * (Math.ceil(width / 16) * 16 * (Math.ceil(height / 16) * 16))) / (1280 * 720);
+  return Math.min(1, load(outputSize.width, outputSize.height) / load(1920, 1080));
+}
+
 export function videoModelUnavailable(
   model: VideoModel,
   engine: Engine,
@@ -336,6 +347,7 @@ export function videoModelUnavailable(
   deviceId: string,
   tr: Translator = translate,
   intelMac = false,
+  outputSize?: { width: number; height: number },
 ): VideoUnavailable | undefined {
   const defaultTag = tr('performance.v3.unavailable');
   const listed = engine?.video_engines.includes(model.engine_kind) === true;
@@ -351,12 +363,14 @@ export function videoModelUnavailable(
       : model.model_id.includes('q4')
         ? 7.1
         : 10;
+    // The CUDA floors were measured at 1080p; the engine gives smaller outputs their share.
+    const share = seedvr2ShareOf1080p(outputSize);
     return liveMemoryIssue(
       'SeedVR2',
       capabilities,
       deviceId,
-      Math.max(6.5, model.min_vram_gb * 0.75),
-      hostFloor,
+      Math.max(6.5, model.min_vram_gb * 0.75) * share,
+      hostFloor * share,
       model.model_id.includes('7b') ? 11.3 : model.model_id.includes('q4') ? 8.8 : 13.1,
       tr,
     );
@@ -461,6 +475,7 @@ export function videoAvailability(
   deviceId: string,
   tr: Translator = translate,
   intelMac = false,
+  outputSize?: { width: number; height: number },
 ): Record<string, VideoUnavailable | undefined> {
   const result: Record<string, VideoUnavailable | undefined> = {};
   for (const model of models) {
@@ -471,6 +486,7 @@ export function videoAvailability(
       deviceId,
       tr,
       intelMac,
+      outputSize,
     );
   }
   return result;

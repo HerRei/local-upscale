@@ -320,7 +320,12 @@ export function photoModelUnavailable(
     };
   }
   const backend = capabilities.devices.find((device) => device.id === deviceId)?.type.toLowerCase();
-  if (backend && model.unsupported_backends?.includes(backend)) {
+  // An AMD-only variant is also out on the CPU and other devices the catalog does not name;
+  // before the devices are known nothing is ruled out here.
+  if (
+    backend &&
+    (model.unsupported_backends?.includes(backend) || (isExtraVariant(model) && backend !== 'rocm'))
+  ) {
     return { ...amdOnly(name, tr), hidden: !model.installed };
   }
   if (options?.plan && (!model.model_id || options.plan.model_id === model.model_id)) {
