@@ -44,7 +44,7 @@ def test_build_tauri_preview_omits_edit_runtime_and_adhoc_seal_on_intel_mac(
     monkeypatch.setattr(build_tauri_preview, "ENGINE_DIR", engine_dir)
     monkeypatch.setattr(build_tauri_preview, "CONFIG_PATH", config_path)
     monkeypatch.setattr(build_tauri_preview.sys, "platform", "darwin")
-    monkeypatch.setattr(build_tauri_preview.os, "name", "posix")
+    monkeypatch.setattr(build_tauri_preview, "windows_host", lambda: False)
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "2.2.2")
     monkeypatch.delenv("APPLE_SIGNING_IDENTITY", raising=False)
     monkeypatch.delenv("APPLE_CERTIFICATE", raising=False)
