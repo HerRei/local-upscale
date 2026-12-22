@@ -1827,3 +1827,41 @@ def test_streamed_export_skips_unlisted_hardware_without_a_fallback_note(monkeyp
     )
     assert encoders == ["libx264"]
     assert notes == []
+
+
+def test_ten_bit_sdr_hevc_with_only_hardware_ten_bit_keeps_the_master_route(monkeypatch):
+    # x265 is 8-bit only, so a run-time failure of the one 10-bit hardware encoder can
+    # only be saved as 8-bit HEVC, which only the master route's fallback does.
+    from localsr.core.video_io import streams_to_user
+
+    ffmpeg = ExternalFFmpeg(
+        "test-8bit-x265",
+        "7.1",
+        frozenset({"libx265", "hevc_nvenc"}),
+        ten_bit_encoders=frozenset({"hevc_nvenc"}),
+    )
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: "quality")
+    settings = dict(
+        external_ffmpeg=ffmpeg,
+        video_codec="hevc",
+        container="mkv",
+        hdr_format="",
+        width=1920,
+        height=1080,
+        whole_clip=True,
+    )
+    assert streams_to_user(**settings, video_bit_depth=8) is True
+    assert streams_to_user(**settings, video_bit_depth=10) is False
+
+
+def test_ten_bit_sdr_hevc_with_ten_bit_x265_still_streams(monkeypatch):
+    from localsr.core.video_io import streams_to_user
+
+    ffmpeg = ExternalFFmpeg(
+        "test-10bit-x265",
+        "7.1",
+        frozenset({"libx265", "hevc_nvenc"}),
+        ten_bit_encoders=frozenset({"libx265", "hevc_nvenc"}),
+    )
+    monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: "quality")
+    assert streams_to_user(ffmpeg, "hevc", "mkv", "", 10, 1920, 1080, True) is True

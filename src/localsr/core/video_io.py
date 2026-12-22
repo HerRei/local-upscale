@@ -1470,12 +1470,14 @@ def _user_stream_provider(
             and "libx265" not in provider.encoders
         ):
             return None
-        if not any(
-            _encoder_works(provider, name, True)
-            for name in provider.encoder_candidates(
-                video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
-            )
-        ):
+        ten_bit = provider.encoder_candidates(
+            video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
+        )
+        if not any(_encoder_works(provider, name, True) for name in ten_bit):
+            return None
+        if not hdr_format and "libx265" not in ten_bit:
+            # Without a 10-bit x265, a 10-bit hardware encoder that fails while exporting
+            # has no streamed fallback; the master route saves it as 8-bit HEVC instead.
             return None
     return provider
 
