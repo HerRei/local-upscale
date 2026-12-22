@@ -4459,6 +4459,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_allow_over_minimum: None,
                     speed: "full".into(),
                     reference_ids: Vec::new(),
+                    expand: None,
                 },
             ),
         ),
@@ -4489,6 +4490,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_allow_over_minimum: None,
                     speed: "full".into(),
                     reference_ids: Vec::new(),
+                    expand: None,
                 },
             ),
         ),
@@ -5404,6 +5406,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             edit_allow_over_minimum: None,
             speed: "full".into(),
             reference_ids: Vec::new(),
+            expand: None,
         },
     )
     .unwrap();
@@ -5496,6 +5499,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         edit_allow_over_minimum: None,
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
 
     // Old engine without edit_placement: auto succeeds and omits placement fields from the wire.
@@ -5654,6 +5658,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         edit_allow_over_minimum: None,
         speed: speed.into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -5805,6 +5810,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         edit_allow_over_minimum: None,
         speed: speed.into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -6056,6 +6062,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         edit_allow_over_minimum: None,
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
 
     // Old engine without edit_expert refuses non-default settings overrides.
@@ -8067,6 +8074,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_allow_over_minimum: None,
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let custom_edit_model = crate::editing::EditModel {
         model_id: "__custom__".into(),
@@ -8096,6 +8104,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_allow_over_minimum: None,
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let custom_files = std::collections::BTreeMap::from([
         ("diffusion".into(), "/custom/flux.gguf".into()),
@@ -8218,6 +8227,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 None,
                 Vec::new(),
+                None,
             ))
             .unwrap(),
         ),
@@ -8243,6 +8253,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 )),
                 None,
                 Vec::new(),
+                None,
             ))
             .unwrap(),
         ),
@@ -8263,6 +8274,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 None,
                 Vec::new(),
+                None,
             ))
             .unwrap(),
         ),
@@ -9066,6 +9078,7 @@ fn estimate_edit_needs_two_runs() {
         edit_allow_over_minimum: None,
         speed: speed.into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let ask =
         |speed: &str, steps: u32| estimate_edit_checked(&state, &input(speed, steps)).unwrap();
@@ -10951,6 +10964,7 @@ pub(crate) mod edit_batches {
             edit_allow_over_minimum: None,
             speed: "full".into(),
             reference_ids: Vec::new(),
+            expand: None,
         }
     }
 

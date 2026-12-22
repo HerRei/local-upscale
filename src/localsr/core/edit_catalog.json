@@ -766,7 +766,7 @@
       "attribution_required": true,
       "terms_acceptance_required": false,
       "automated_download_allowed": true,
-      "max_references": 0
+      "max_references": 3
     },
     {
       "model_id": "windowseat_q4",

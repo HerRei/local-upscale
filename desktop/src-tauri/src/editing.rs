@@ -133,9 +133,6 @@ pub const STEP_MODEL_KIND: &str = "step_model";
 /// Labs), applied on top of an edit model, never a model to edit with.
 pub const TASK_ADDON_KIND: &str = "task_addon";
 pub const EXPAND_TASK: &str = "expand";
-/// Expand (Labs): at most this share of the photo on each side, in thousandths (the engine's
-/// own limit; the window checks it first so a request never reaches the worker unchecked).
-pub const EXPAND_SIDE_LIMIT_PERMILLE: u64 = 500;
 
 /// Per-component licence attribution for multi-component edit bundles (Kandinsky 5.0 I2I Lite).
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2165,7 +2162,7 @@ mod tests {
             "Expand needs FLUX.2 klein 4B."
         );
         input.reference_ids = vec!["ref".into()];
-        assert!(validate(&input, &klein).unwrap_err().contains("references"));
+        assert!(validate(&input, &klein).unwrap_err().contains("reference"));
         input.reference_ids.clear();
         input.media_ids = vec!["a".into(), "b".into()];
         assert!(validate(&input, &klein).unwrap_err().contains("one photo"));
