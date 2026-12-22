@@ -427,3 +427,50 @@ def test_release_macos_intel_real_run_reaches_source_bundle_with_environment(
     result, argvs, _env, _out = _run_intel_release(tmp_path, "build_source_bundle.py")
     assert result.returncode == 99, result.stdout + result.stderr
     assert any(a[2].endswith("sign_macos_keychain.py") for a in argvs if len(a) > 2)
+
+
+def _run_macos_labs_hook(
+    tmp_path: Path, intel_exit: int
+) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run release_macos_beta.sh's B-tier block as written, with the registry and the Intel
+    script faked."""
+    source = (SCRIPTS / "release_macos_beta.sh").read_text(encoding="utf-8")
+    start = source.index('step "optional macOS B-tier (Labs) targets"')
+    end = source.index('step "done"', start)
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "release_targets.py").write_text(
+        "import json\nprint(json.dumps({'include': [{'id': 'macos-x86_64-cpu'}]}))\n",
+        encoding="utf-8",
+    )
+    calls = tmp_path / "intel-calls.txt"
+    intel = repo / "scripts" / "release_macos_intel.sh"
+    intel.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexit {intel_exit}\n', encoding="utf-8")
+    intel.chmod(0o755)
+    out = repo / "build" / "release-0.8.0-beta"
+    block = (
+        "set -euo pipefail\n"
+        "step() { printf '\\n==> %s\\n' \"$1\"; }\n"
+        f'OUT="{out}"\n' + source[start:end]
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LOCALSR_")}
+    result = subprocess.run(
+        ["bash", "-c", block], cwd=repo, capture_output=True, text=True, env=env, check=False
+    )
+    return result, calls
+
+
+def test_release_macos_beta_labs_hook_runs_the_intel_release_script(tmp_path: Path) -> None:
+    result, calls = _run_macos_labs_hook(tmp_path, intel_exit=0)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = tmp_path / "repo" / "build" / "release-0.8.0-beta"
+    assert calls.read_text(encoding="utf-8").split() == ["--feed", f"{out}/beta.json"]
+
+
+def test_release_macos_beta_labs_hook_failure_never_blocks_the_arm64_release(
+    tmp_path: Path,
+) -> None:
+    result, calls = _run_macos_labs_hook(tmp_path, intel_exit=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.is_file()
+    assert "macos-x86_64-cpu failed" in result.stderr

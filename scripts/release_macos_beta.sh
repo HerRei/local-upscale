@@ -361,14 +361,14 @@ if [[ "${LOCALSR_SKIP_LABS:-0}" == "1" ]]; then
   echo "skipping macOS B-tier (Labs) targets (LOCALSR_SKIP_LABS=1)"
 else
   MACOS_BTIER_TARGETS=$(python3 scripts/release_targets.py --platform macos --tier B | python3 -c 'import json, sys; print(" ".join(t["id"] for t in json.load(sys.stdin).get("include", [])))')
-  LABS_SCRIPT="${LOCALSR_MACOS_LABS_SCRIPT:-scripts/release_macos_labs.sh}"
   for btier_id in $MACOS_BTIER_TARGETS; do
-    if [[ -x "$LABS_SCRIPT" ]]; then
-      if ! "$LABS_SCRIPT" "$btier_id" "$OUT"; then
+    if [[ "$btier_id" == "macos-x86_64-cpu" ]]; then
+      # Builds the Intel Mac edition and merges its entry into this release's feed.
+      if ! scripts/release_macos_intel.sh --feed "$OUT/beta.json"; then
         echo "warning: macOS B-tier (Labs) target $btier_id failed; continuing with A-tier release" >&2
       fi
     else
-      echo "note: macOS B-tier (Labs) target $btier_id configured, but $LABS_SCRIPT is not executable; skipping" >&2
+      echo "note: macOS B-tier (Labs) target $btier_id has no release script; skipping" >&2
     fi
   done
 fi
