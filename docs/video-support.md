@@ -507,7 +507,9 @@ people meet.
   ProRes). HDR10 metadata: HEVC gets the mastering display and the measured MaxCLL/MaxFALL; AV1
   gets the mastering display only (its encoder starts before the light levels are known); VP9 and
   FFV1 carry the BT.2020/PQ colour tags only. HEVC through your FFmpeg gets the metadata from x265
-  only, not from a hardware encoder. HLG export on macOS is tagged Dolby Vision 8.4 by the system
+  only, not from a hardware encoder: an FFmpeg whose only HEVC encoder is a hardware one (checked
+  with `hevc_videotoolbox` in FFmpeg 9.1) writes neither the mastering display nor MaxCLL/MaxFALL,
+  and such an export keeps the lossless master. HLG export on macOS is tagged Dolby Vision 8.4 by the system
   encoder. A video that is already HDR skips the step: it stays HDR when HDR is kept, and is saved
   as SDR when the HDR setting converts to SDR.
 - **Dehalo and Natural sharpen** run at the final output size after Text and Faces, for SDR only
