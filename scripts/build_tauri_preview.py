@@ -1315,12 +1315,17 @@ def effective_target_arch(target: str | None = None) -> str:
 def supports_edit_runtime(platform_name: str | None = None, arch: str | None = None) -> bool:
     """Whether a native sd-cli editing runtime is bundled for this platform and architecture.
 
-    Windows on ARM64 has no prebuilt sd-cli binary; omit the editing runtime so editing
-    features stay absent the way any missing engine feature is gated (docs/design/080-ui.md W-32).
+    Windows on ARM64 has no prebuilt sd-cli binary, and the Intel Mac legacy edition omits
+    the editing runtime; keep editing features absent the way any missing engine feature is
+    gated (docs/design/080-ui.md W-32).
     """
     resolved_platform = sys.platform if platform_name is None else platform_name
     resolved_arch = effective_target_arch() if arch is None else arch
-    return not (resolved_platform == "win32" and resolved_arch == "arm64")
+    if resolved_platform == "win32" and resolved_arch == "arm64":
+        return False
+    if resolved_platform == "darwin" and resolved_arch == "x86_64":
+        return False
+    return True
 
 
 MLX_COMPONENT_SCHEMA = 1
@@ -1650,8 +1655,8 @@ def build_worker(
     else:
         environment["LOCALSR_OMIT_EDIT_RUNTIME"] = "1"
         print(
-            "Omitting the native editing runtime on Windows ARM64 (no ARM64 sd-cli binary; "
-            "editing features stay gated by missing runtime).",
+            f"Omitting the native editing runtime on {sys.platform}/{resolved_arch} "
+            "(editing features stay gated by missing runtime).",
             flush=True,
         )
     run(
@@ -1862,6 +1867,7 @@ def write_bundle_overlay(
     require_signing: bool = False,
     payload: Path | None = None,
     include_engine: bool = True,
+    target: str | None = None,
 ) -> None:
     if not ENGINE_DIR.is_dir():
         raise SystemExit(f"missing worker engine directory: {ENGINE_DIR}")
@@ -1891,9 +1897,11 @@ def write_bundle_overlay(
     if sys.platform == "darwin":
         from importlib.metadata import version
 
-        # Torch 2.13 and later ARM wheels have a macOS 14 deployment floor.
+        # Torch 2.13 and later ARM wheels have a macOS 14 deployment floor; the Intel Mac
+        # legacy edition (torch 2.2.2) keeps the same macOS 14 minimumSystemVersion.
+        resolved_arch = effective_target_arch(target)
         release = tuple(int(part) for part in re.findall(r"\d+", version("torch"))[:2])
-        if release >= (2, 13):
+        if release >= (2, 13) or resolved_arch == "x86_64":
             bundle["macOS"] = {"minimumSystemVersion": "14.0"}
         apple_signing = os.environ.get("APPLE_SIGNING_IDENTITY") or os.environ.get(
             "APPLE_CERTIFICATE"
@@ -1907,9 +1915,9 @@ def write_bundle_overlay(
         )
         if require_signing and not (apple_signing and (apple_id_notary or api_notary)):
             raise SystemExit("production macOS signing and notarization credentials are required")
-        if not apple_signing:
+        if not apple_signing and resolved_arch != "x86_64":
             # Tauri recommends a final ad-hoc seal for credential-free Apple
-            # Silicon previews. A real identity supplied by CI overrides this.
+            # Silicon previews. On x86_64 the ad-hoc seal fails; real signing replaces it.
             bundle.setdefault("macOS", {}).update({"signingIdentity": "-"})
     if os.name == "nt":
         thumbprint = os.environ.get("WINDOWS_CERTIFICATE_THUMBPRINT", "").strip()
@@ -2044,6 +2052,7 @@ def main() -> int:
         require_signing=args.require_signing,
         payload=payload,
         include_engine=not defer_engine_for_appimage,
+        target=args.target,
     )
 
     if not (DESKTOP / "node_modules").is_dir():

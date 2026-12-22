@@ -5,3 +5,5 @@ self-hosted-runner:
   labels:
     # GitHub-hosted Windows 11 ARM64 runner for public repositories; actionlint 1.7.7 predates it.
     - windows-11-arm
+    # GitHub-hosted macOS 15 Intel x86_64 runner (introduced Sep 2025); actionlint 1.7.7 predates it.
+    - macos-15-intel
