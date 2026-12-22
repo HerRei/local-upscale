@@ -210,7 +210,7 @@ def test_release_macos_intel_script_dry_run_prints_every_step(tmp_path: Path) ->
         "xcrun stapler staple",
         "spctl --assess",
         "macOS-x86_64-Labs.dmg",
-        "macOS-x86_64.app.tar.gz",
+        "macOS-x86_64-Labs.app.tar.gz",
         "darwin-x86_64-cpu-native",
         "prepare_engine_payload.py --target macos-x86_64-cpu",
         "engine-chunks",
@@ -222,6 +222,23 @@ def test_release_macos_intel_script_dry_run_prints_every_step(tmp_path: Path) ->
     ):
         assert expected in out, f"missing {expected!r} in dry-run output"
     assert not feed.exists()
+
+
+def test_release_macos_intel_script_file_names_match_the_release_registry() -> None:
+    """verify_prepared_release.py reads these names from release_targets.update_files."""
+    import release_targets
+
+    text = (ROOT / "scripts" / "release_macos_intel.sh").read_text(encoding="utf-8")
+    files = release_targets.update_files(release_targets.target("macos-x86_64-cpu"), "@V@")
+    stem = files["package"].rsplit(".", 1)[0]
+    assert f'ENGINE_STEM="{stem.replace("@V@", "$VERSION")}"' in text
+    assert f'DMG="$OUT/{files["package"].replace("@V@", "$VERSION")}"' in text
+    assert f'UPDATE="$OUT/{files["update_package"].replace("@V@", "$VERSION")}"' in text
+    # The feed entry the embedded Python writes must name the same update archive.
+    assert "macOS-x86_64.app.tar.gz" not in text
+    portable = files["portable_zip"].replace("@V@", "$VERSION") if "portable_zip" in files else None
+    if portable:
+        assert f'PORTABLE="$OUT/{portable}"' in text
 
 
 def test_intel_mac_smoke_workflow_is_b_tier_and_never_required() -> None:

@@ -87,14 +87,14 @@ FEED="${FEED_ARG:-${LOCALSR_FEED_PATH:-$PWD/build/release-$VERSION/beta.json}}"
 APP_NAME="LocalSR.app"
 APP="$OUT/$APP_NAME"
 ENGINE_OUT="$OUT/engine"
-ENGINE_STEM="LocalSR-v$VERSION-macOS-x86_64"
+ENGINE_STEM="LocalSR-v$VERSION-macOS-x86_64-Labs"
 ENGINE_MANIFEST="$ENGINE_STEM.engine-payload.json"
 ENGINE_UPDATE="$ENGINE_STEM.engine-update.json"
 ENGINE_FILES="$ENGINE_STEM.engine-files.json"
 ENGINE_CHUNKS="$ENGINE_STEM.engine-chunks.json.zst"
 APP_CHUNKS="$ENGINE_STEM.app-chunks.json.zst"
 DMG="$OUT/LocalSR-v$VERSION-macOS-x86_64-Labs.dmg"
-UPDATE="$OUT/LocalSR-v$VERSION-macOS-x86_64.app.tar.gz"
+UPDATE="$OUT/LocalSR-v$VERSION-macOS-x86_64-Labs.app.tar.gz"
 PORTABLE="$OUT/LocalSR-v$VERSION-macOS-x86_64-Labs-portable.zip"
 SOURCE_ARCHIVE="$OUT/LocalSR-v$VERSION-macOS-x86_64-source-and-notices.tar.gz"
 HOST_BASE="https://github.com/HerRei/local-upscale/releases/download/v$VERSION"
@@ -480,7 +480,7 @@ def download_file(path, name):
     }
 
 
-update = f"{out}/LocalSR-v{version}-macOS-x86_64.app.tar.gz"
+update = f"{out}/LocalSR-v{version}-macOS-x86_64-Labs.app.tar.gz"
 with tarfile.open(update) as archive:
     app_unpacked = sum(member.size for member in archive.getmembers())
 manifest = json.load(open(f"{out}/engine/{manifest_name}", encoding="utf-8"))
@@ -522,7 +522,7 @@ payload = {
     "version": version,
     "target": platform_key,
     "entry": {
-        "url": f"{host}/LocalSR-v{version}-macOS-x86_64.app.tar.gz",
+        "url": f"{host}/LocalSR-v{version}-macOS-x86_64-Labs.app.tar.gz",
         "signature": open(update + ".sig", encoding="utf-8").read().strip(),
         "localsr": contract,
     },
