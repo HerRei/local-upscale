@@ -1,6 +1,6 @@
 name: Windows real checks
 
-# Started by hand only. Uses GitHub-hosted Windows runners as the real Windows machine
+# Started by hand only (directly, or through platform-acceptance.yml). Uses GitHub-hosted Windows runners as the real Windows machine
 # for checks that the Windows test laptop would otherwise run (Notes lane 427):
 #   media-and-scan  builds localsr-media.exe as the installer workflow does and drives it
 #                   end to end (H.264/HEVC export, decode, the preview time window), runs the
@@ -21,6 +21,17 @@ on:
         default: "50975842872"
       scan_repeats:
         description: How many times to run the video scan tests
+        required: false
+        default: "8"
+  # Lets platform-acceptance.yml (already on the default branch) start these checks on a branch.
+  workflow_call:
+    inputs:
+      installer_run:
+        type: string
+        required: false
+        default: "50975842872"
+      scan_repeats:
+        type: string
         required: false
         default: "8"
 
