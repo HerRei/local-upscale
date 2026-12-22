@@ -211,12 +211,19 @@ def is_windows_system_dll(path_or_name: str) -> bool:
     return name.startswith(WINDOWS_SYSTEM_DLL_PREFIXES) or name in WINDOWS_SYSTEM_DLLS
 
 
-# Ubuntu host packages that must never pass under a dpkg-owned host library rule.
+# Ubuntu host packages that must never pass under a dpkg-owned host library rule: patent
+# encumbered media, vendor drivers, and GPL-only libraries (the rule ships host libraries as
+# LGPL-2.1-or-later; GNU readline, binutils' libbfd/libctf, gpm, pciutils' libpci, FFTW,
+# Ghostscript, Poppler, libcdio, MySQL's client, Samba's clients, GSL, cryptsetup, parted
+# and gdbm are GPL).
 FORBIDDEN_DPKG_PACKAGES = re.compile(
     r"^(?:libavcodec|libavformat|libavfilter|libavutil|libavdevice|libswscale|libswresample|"
     r"libpostproc|libx264|libx265|libopenh264|libfdk-aac|libfaad|liba52|libmpeg2|libdvdread|"
     r"libxvidcore|libopencore-amr|libvo-amrwbenc|libtwolame|libdca|libde265|"
-    r"nvidia-|libnvidia-|cuda-|libcuda|gstreamer1\.0-libav|gstreamer1\.0-plugins-ugly)",
+    r"nvidia-|libnvidia-|cuda-|libcuda|gstreamer1\.0-libav|gstreamer1\.0-plugins-ugly|"
+    r"libreadline|libbinutils|libctf|libgpm|libpci[0-9]|libfftw3|libgs[0-9]|libpoppler|"
+    r"libcdio|libiso9660|libudf|libmysqlclient|libsmbclient|libwbclient|libgsl|"
+    r"libcryptsetup|libparted|libgdbm)",
     re.IGNORECASE,
 )
 
@@ -1133,6 +1140,7 @@ def verify_trees(
     new_review_required: list[dict] = []
     missing_notices: list[dict] = []
     missing_sources: list[dict] = []
+    host_packages: dict[str, str] = {}
     xpu_matched_files: list[tuple[str, Path, str]] = []
 
     notices_text = _load_notices_text(trees, repo_root) if check_notices else ""
@@ -1174,6 +1182,8 @@ def verify_trees(
                 pkg = dpkg_owner(canonical)
                 if pkg is None or (isinstance(owner, str) and pkg != owner):
                     continue
+                # Which package each host library came from, for review.
+                host_packages[canonical] = pkg
             hits.append(entry)
 
         if not hits:
@@ -1312,6 +1322,7 @@ def verify_trees(
         "new_review_required": new_review_required,
         "missing_notices": missing_notices,
         "missing_sources": missing_sources,
+        "host_packages": dict(sorted(host_packages.items())),
         "byte_identity_mismatches": byte_identity_mismatches,
         "warnings": warnings,
     }

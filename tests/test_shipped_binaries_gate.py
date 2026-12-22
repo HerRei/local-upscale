@@ -2026,3 +2026,46 @@ def test_every_source_bundle_is_checked_by_the_gate_with_its_source_report() -> 
         text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
         after = text.split("build_source_bundle.py", 1)[1]
         assert '--source-report "$OUT/source/manifest.json"' in after, script
+
+
+@pytest.mark.parametrize(
+    ("library", "package", "allowed"),
+    [
+        ("libreadline.so.8", "libreadline8", False),
+        ("libbfd-2.38-system.so", "libbinutils", False),
+        ("libpci.so.3", "libpci3", False),
+        ("libgdbm.so.6", "libgdbm6", False),
+        ("libpciaccess.so.0", "libpciaccess0", True),
+        ("libgtk-3.so.0", "libgtk-3-0", True),
+    ],
+)
+def test_ubuntu_host_rule_rejects_gpl_only_packages(
+    tmp_path: Path, monkeypatch, library: str, package: str, allowed: bool
+) -> None:
+    """The host-library rule ships Ubuntu libraries as LGPL-2.1-or-later: a GPL-only package
+    owning the bundled name must not pass (regression review L13)."""
+    import verify_shipped_binaries as gate
+
+    tree = tmp_path / "appdir"
+    _write(tree / "usr/bin/localsr-next", ELF_MAGIC)
+    _write(tree / "usr/lib/LocalSR/engine/localsr-worker", ELF_MAGIC)
+    _write(tree / "usr/lib" / library, ELF_MAGIC)
+    system_path = f"/usr/lib/x86_64-linux-gnu/{library}"
+
+    def fake_run(command, **kwargs):
+        if command == ["dpkg", "-S", system_path]:
+            return gate.subprocess.CompletedProcess(
+                command, 0, f"{package}:amd64: {system_path}\n", ""
+            )
+        return gate.subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    report = gate.verify_trees(
+        [tree], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH), verify_dpkg=True
+    )
+    if allowed:
+        assert report["passed"], report
+        assert report["host_packages"] == {f"usr/lib/{library}": package}
+    else:
+        assert f"usr/lib/{library}" in report["unmatched"]
+        assert report["passed"] is False
