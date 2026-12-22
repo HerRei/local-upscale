@@ -486,3 +486,33 @@ def test_fp16_linear_gemm_keeps_large_values_in_fp32(monkeypatch):
     torch.testing.assert_close(actual, torch.full((1, 1), 400_000.0))
     assert actual.dtype == torch.float32 and calls == [True]
     assert matmul.allow_fp16_reduced_precision_reduction and matmul.allow_fp16_accumulation
+
+
+def test_seedvr2_admission_counts_its_own_cached_gpu_blocks_as_free(monkeypatch, tmp_path):
+    # mem_get_info counts PyTorch's cached but unused blocks as used; the engine can
+    # reuse them, so they must not make SeedVR2 refuse itself.
+    from localsr.core import cuda_precision
+    from localsr.video_models.seedvr2 import engine
+
+    (tmp_path / "seedvr2_ema_3b-Q4_K_M.gguf").write_bytes(b"test")
+    monkeypatch.delenv(cuda_precision.NON_NATIVE_BF16_ENV, raising=False)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _selected: (7, 5))
+    monkeypatch.setattr(cuda_precision, "cuda_supports_native_bf16", lambda _selected, **_kw: False)
+    gib = 2**30
+    memory = {
+        "device_total_memory": 8 * gib,
+        "device_free_memory": 5 * gib,
+        "device_reserved_memory": 3 * gib,
+        "device_allocated_memory": 1 * gib,
+    }
+    monkeypatch.setattr(engine, "read_memory", lambda _device: dict(memory))
+    monkeypatch.setattr(engine, "load_text_embeddings", lambda *args: {})
+    monkeypatch.setattr(engine, "prepare_runner", lambda **kwargs: (object(), {}))
+    engine.SeedVR2Engine(str(tmp_path), "cuda:0", "fp16", total_frames=33, output_size=(1920, 1080))
+
+    memory["device_reserved_memory"] = memory["device_allocated_memory"]
+    with pytest.raises(RuntimeError, match="free GPU memory"):
+        engine.SeedVR2Engine(
+            str(tmp_path), "cuda:0", "fp16", total_frames=33, output_size=(1920, 1080)
+        )

@@ -211,12 +211,19 @@ class SeedVR2Engine:
                 None,
             )
             if catalog_model is not None:
+                # mem_get_info counts PyTorch's own cached blocks as used; this job reuses them.
+                cached = max(
+                    0,
+                    memory.get("device_reserved_memory", 0)
+                    - memory.get("device_allocated_memory", 0),
+                )
+                free_gpu = memory.get("device_free_memory", 0)
                 preview = preview_video_bundle(
                     catalog_model,
                     device_id=self.device,
                     video_engines=("seedvr2",),
                     total_gpu_bytes=memory.get("device_total_memory", 0),
-                    free_gpu_bytes=memory.get("device_free_memory", 0),
+                    free_gpu_bytes=free_gpu + cached if free_gpu > 0 else 0,
                     total_ram_bytes=psutil.virtual_memory().total,
                     free_ram_bytes=memory.get("system_ram_available", 0),
                     low_memory=low_memory,

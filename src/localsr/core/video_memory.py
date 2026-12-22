@@ -117,6 +117,21 @@ def _runtime_is_rocm() -> bool:
     return bool(getattr(torch.version, "hip", None))
 
 
+def _seedvr2_share_of_1080p(output_size: tuple[int, int]) -> float:
+    """The part of the measured 1080p SeedVR2 footprint an output size needs, at most all.
+
+    Same shape as ``seed_memory_plan``'s activation estimate: a fixed part for the model
+    and buffers plus a part that grows with the padded output area.
+    """
+
+    def load(size: tuple[int, int]) -> float:
+        width, height = size
+        pixels = ((width + 15) // 16 * 16) * ((height + 15) // 16 * 16)
+        return 3.5 + 2 * pixels / (1280 * 720)
+
+    return min(1.0, load(output_size) / load((1920, 1080)))
+
+
 def preview_video_bundle(
     model: CatalogVideoModel,
     *,
@@ -151,15 +166,18 @@ def preview_video_bundle(
     min_vram_gb = _effective_vram_gb(model, is_rocm)
     req_gpu = int(min_vram_gb * GIB) if is_cuda else 0
     req_host = int(model.min_unified_memory_gb * GIB) if is_mps else 0
+    frame_size = output_size or (round(target_resolution * 16 / 9), target_resolution)
+    # The host and GPU floors below were measured at 1080p; smaller outputs need less,
+    # and ran before these gates existed, so they get their share of it.
+    seed_share = _seedvr2_share_of_1080p(frame_size)
     if model.engine_kind == "seedvr2" and is_cuda:
-        # Keep the measured 1080p host floors even at smaller sizes: model weights
-        # account for most of that footprint. Reserve above the measured GPU peaks.
         if is_seedvr2_7b(model.model_id):
             req_host = _SEEDVR2_7B_HOST_1080P_BYTES
         elif "q4" in model.model_id.lower():
             req_host = _SEEDVR2_3B_Q4_HOST_1080P_BYTES
         else:
             req_host = 10 * GIB
+        req_host = int(req_host * seed_share)
 
     def blocked(code: str, reason: str) -> VideoPlanPreview:
         return VideoPlanPreview(
@@ -219,7 +237,6 @@ def preview_video_bundle(
                 f"This Mac has {installed_gb} GB.",
             )
         if model.engine_kind == "seedvr2" and free_ram_bytes > 0:
-            frame_size = output_size or (round(target_resolution * 16 / 9), target_resolution)
             weights = next(file.size_bytes for file in model.files if file.role == "dit")
             req_host = (
                 seed_mps_peak_estimate(frame_size, mlx=False) + max(0, weights - 2 * GIB) + GIB
@@ -248,7 +265,7 @@ def preview_video_bundle(
             # A 1080p low-memory run peaked at 5.56/5.76 GiB allocated;
             # leave room for the allocator and use the higher catalog floors
             # for unquantized models.
-            req_gpu = int(max(6.5, min_vram_gb * 0.75) * GIB)
+            req_gpu = int(max(6.5, min_vram_gb * 0.75) * GIB * seed_share)
             if free_gpu_bytes > 0 and free_gpu_bytes < req_gpu:
                 return blocked(
                     "gpu_shortage",
