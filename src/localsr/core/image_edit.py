@@ -128,6 +128,21 @@ _LORA_RUNTIMES: set[tuple[str, int, int]] = set()
 _ONE_STEP_RUNTIMES: set[tuple[str, int, int]] = set()
 _COND_FILE_RUNTIMES: set[tuple[str, int, int]] = set()
 _MASK_RUNTIMES: set[tuple[str, int, int]] = set()
+_NO_CONV_DIRECT_RUNTIMES: set[tuple[str, int, int]] = set()
+# --conv-direct per backend (see conv_direct_mode).
+# vulkan: "on". On the RX 9060 XT the idle probe chose direct in every run (conv2d im2col
+#   0.207 ms, direct 0.169 ms); it chose im2col only when ddp was loaded (load average 41).
+# metal, rocm, cuda: "off" (im2col, the runtime's long-standing path) until measured: lane 435
+#   could not run the Mac (swap and disk gates) or reach those cards; switch a row to "on"
+#   only with timings and the same-seed SHA from that backend.
+# cpu: "off"; the CPU backend has no direct-conv kernel worth probing.
+CONV_DIRECT_BY_BACKEND = {
+    "metal": "off",
+    "vulkan": "on",
+    "rocm": "off",
+    "cuda": "off",
+    "cpu": "off",
+}
 
 
 def probe_runtime(runtime: Path, option: str):
@@ -897,9 +912,39 @@ def supports_cond_file(runtime: Path) -> bool:
     return (str(runtime), stat.st_size, stat.st_mtime_ns) in _COND_FILE_RUNTIMES
 
 
+def lacks_conv_direct(runtime) -> bool:
+    """True only for a runtime whose --help was read and did not list --conv-direct."""
+    try:
+        stat = Path(runtime).stat()
+    except OSError:
+        return False
+    return (str(Path(runtime)), stat.st_size, stat.st_mtime_ns) in _NO_CONV_DIRECT_RUNTIMES
+
+
 def supports_mask(runtime: Path) -> bool:
     stat = runtime.stat()
     return (str(runtime), stat.st_size, stat.st_mtime_ns) in _MASK_RUNTIMES
+
+
+def conv_direct_mode(device: str, backend: str = "", rocm: bool = False) -> str:
+    """The ``--conv-direct`` value for a GPU backend.
+
+    Left on its default (auto), sd-cli times im2col against direct convolution at every
+    start and keeps the faster one. The two paths round differently, so a timing race on a
+    busy machine changed the bytes of a same-seed edit (9 of 60 passes on one ddp card).
+    Each backend is pinned to the mode its probe picks when the machine is idle; see
+    CONV_DIRECT_BY_BACKEND for the measurements."""
+    if device == "mps":
+        kind = "metal"
+    elif backend == "VULKAN":
+        kind = "vulkan"
+    elif rocm:
+        kind = "rocm"
+    elif device.startswith("cuda"):
+        kind = "cuda"
+    else:
+        kind = "cpu"
+    return CONV_DIRECT_BY_BACKEND[kind]
 
 
 def check_runtime(path: str) -> Path:
@@ -928,6 +973,8 @@ def check_runtime(path: str) -> Path:
         _COND_FILE_RUNTIMES.add(key)
     if re.search(r"(?<![\w-])--mask(?![\w-])", listed):
         _MASK_RUNTIMES.add(key)
+    if "--conv-direct" not in listed:
+        _NO_CONV_DIRECT_RUNTIMES.add(key)
     _CHECKED_RUNTIMES.add(key)
     return runtime
 
@@ -1158,6 +1205,9 @@ def build_edit_command(
         "--cfg-scale",
         f"{guidance:g}",
     ]
+    if not lacks_conv_direct(runtime):
+        # Always explicit: the runtime's own auto probe makes same-seed edits differ.
+        args += ["--conv-direct", "off" if use_cpu else conv_direct_mode(device, backend, rocm)]
     if use_cpu:
         threads = cpu_edit_threads()
         if threads is not None:

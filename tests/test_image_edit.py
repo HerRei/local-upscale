@@ -1773,6 +1773,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         f"{qwen_mac.gpu_budget / GIB:.2f}",
         "--cfg-scale",
         "2.5",
+        "--conv-direct",
+        "off",
         "--flow-shift",
         "3",
         "--model-args",
@@ -1824,6 +1826,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         f"{mage_mac.gpu_budget / GIB:.2f}",
         "--cfg-scale",
         "1",
+        "--conv-direct",
+        "off",
     ]
 
     # Discrete GPU: all fit -> no --offload-to-cpu, te=CUDA0, vae=CUDA0.
@@ -1871,6 +1875,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         f"{flux_24.gpu_budget / GIB:.2f}",
         "--cfg-scale",
         "1",
+        "--conv-direct",
+        "off",
     ]
 
     # Discrete GPU: VAE fits, TE does not -> keep --offload-to-cpu, te=cpu, vae=CUDA0.
@@ -3739,3 +3745,32 @@ def test_the_window_memory_check_includes_photo_s_for_an_expand(tmp_path):
     request = {"expand_upscale_model_path": photo, "max_dimension": 512, "edit_exact_size": True}
     admitted = image_edit._admit_edit_load(klein, None, memory, request)
     assert admitted.required_ram == expected
+
+
+@pytest.mark.parametrize(
+    "device,backend,rocm",
+    [("mps", "", False), ("cuda:0", "", False), ("cuda:0", "", True), ("cuda:1", "VULKAN", False)],
+)
+def test_edit_command_always_pins_conv_direct(device, backend, rocm):
+    """sd-cli's own auto probe times im2col against direct conv at every start, and the two
+    paths give different bytes, so the same seed gave different outputs run to run."""
+    selected = model("Q2_K", "qwen-image-edit-2511")
+    files = {entry["role"]: Path("/models") / entry["filename"] for entry in selected["files"]}
+    plan = plan_edit(selected, EditMemory(24 * GIB, 20 * GIB, unified=True))
+    command = image_edit.build_edit_command(
+        "/runtime/sd-cli",
+        selected,
+        files,
+        "ref.png",
+        "out.png",
+        "Add snow",
+        plan,
+        device,
+        4,
+        42,
+        (512, 384),
+        rocm=rocm,
+        backend=backend,
+    )
+    assert command[command.index("--conv-direct") + 1] in {"on", "off"}
+    assert command.count("--conv-direct") == 1
