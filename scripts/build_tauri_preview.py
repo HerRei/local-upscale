@@ -530,12 +530,14 @@ def prune_patent_encumbered_media(appdir: Path) -> list[Path]:
     by ``verify_codec_allowlist.py``.
     """
     removed: list[Path] = []
+    pruned_needs: set[str] = set()
     for plugin_dir in sorted(appdir.rglob("gstreamer-1.0")):
         if not plugin_dir.is_dir():
             continue
         for plugin in sorted(plugin_dir.glob("libgst*.so*")):
             name = plugin.name.removeprefix("libgst").split(".so", 1)[0]
             if name not in LINUX_GSTREAMER_PLUGIN_ALLOWLIST:
+                pruned_needs |= _safe_elf_needed(plugin)
                 plugin.unlink()
                 removed.append(plugin)
     for library_dir in (appdir / "usr" / "lib", appdir / "usr" / "lib" / "x86_64-linux-gnu"):
@@ -547,6 +549,87 @@ def prune_patent_encumbered_media(appdir: Path) -> list[Path]:
             ):
                 library.unlink()
                 removed.append(library)
+    removed.extend(remove_orphaned_plugin_libraries(appdir, pruned_needs))
+    return removed
+
+
+def _safe_elf_needed(path: Path) -> set[str]:
+    """NEEDED entries of an ELF file; empty for non-ELF files or without readelf."""
+    try:
+        if not _is_elf(path):
+            return set()
+        return _elf_dynamic(path)[1]
+    except OSError:
+        return set()
+
+
+def remove_orphaned_plugin_libraries(appdir: Path, pruned_needs: set[str]) -> list[Path]:
+    """Remove shared libraries that only pruned GStreamer plugins needed.
+
+    linuxdeploy's GStreamer plugin deploys every host plugin with its dependencies
+    (libgstaasink.so -> libaa -> libgpm.so.2, GPL). Deleting the plugin leaves those
+    libraries behind in usr/lib. A library goes when the pruned plugins needed it,
+    directly or through another bundled library, and nothing that remains needs it.
+    The engine directory and the remaining plugins always count as remaining files.
+    """
+    if not pruned_needs:
+        return []
+    # One entry per real library file, with every name it answers to (symlinks, SONAME).
+    libraries: dict[Path, tuple[set[str], set[str]]] = {}
+    links: dict[Path, list[Path]] = {}
+    roots_needed: set[str] = set()
+    root_paths: list[Path] = []
+    app_root = appdir.resolve()
+    for path in sorted(appdir.rglob("*")):
+        if path.is_symlink():
+            target = path.resolve()
+            if target.is_file() and app_root in target.parents:
+                links.setdefault(target, []).append(path)
+            continue
+        if not path.is_file() or not _is_elf(path):
+            continue
+        relative_parents = {parent.name for parent in path.relative_to(appdir).parents}
+        if ".so" in path.name and path.parent.name != "gstreamer-1.0" and "engine" not in relative_parents:
+            soname, needed = None, set()
+            try:
+                soname, needed = _elf_dynamic(path)
+            except OSError:
+                pass
+            libraries[path.resolve()] = ({path.name} | ({soname} if soname else set()), needed)
+        else:
+            root_paths.append(path)
+    for target, aliases in links.items():
+        if target in libraries:
+            libraries[target][0].update(alias.name for alias in aliases)
+    for path in root_paths:
+        roots_needed |= _safe_elf_needed(path)
+
+    def closure(seed: set[str], allowed: set[Path]) -> set[Path]:
+        reached: set[Path] = set()
+        needed = set(seed)
+        while True:
+            more = {
+                path for path in allowed if path not in reached and libraries[path][0] & needed
+            }
+            if not more:
+                return reached
+            reached |= more
+            for path in more:
+                needed |= libraries[path][1]
+
+    candidates = closure(pruned_needs, set(libraries))
+    keep_seed = set(roots_needed)
+    for path in set(libraries) - candidates:
+        keep_seed |= libraries[path][1]
+    kept = closure(keep_seed, candidates)
+    removed: list[Path] = []
+    for path in sorted(candidates - kept):
+        for alias in links.get(path, []):
+            alias.unlink()
+            removed.append(alias)
+        path.unlink()
+        removed.append(path)
+        print(f"Removed orphaned library of pruned GStreamer plugins: {path}", flush=True)
     return removed
 
 
