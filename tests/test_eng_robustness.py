@@ -13,6 +13,7 @@ Covers:
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import logging
 import sys
@@ -289,15 +290,48 @@ def test_rejected_default_wording_says_that_device():
     assert "that GPU" not in str(err)
 
 
+class _SysfsPath:
+    """A read-only stand-in for a path under /sys/bus/pci/devices, for Windows: its file
+    names cannot hold the ':' of a PCI address such as 0000:04:00.0."""
+
+    def __init__(self, files: dict[str, str], path: str = ""):
+        self.files, self.path = files, path
+
+    def __truediv__(self, name: str) -> "_SysfsPath":
+        return _SysfsPath(self.files, f"{self.path}/{name}".lstrip("/"))
+
+    def __lt__(self, other: "_SysfsPath") -> bool:
+        return self.path < other.path
+
+    def is_file(self) -> bool:
+        return self.path in self.files
+
+    def is_dir(self) -> bool:
+        return any(key.startswith(self.path + "/") for key in self.files)
+
+    def read_text(self, encoding: str | None = None) -> str:
+        if self.path not in self.files:
+            raise FileNotFoundError(self.path)
+        return self.files[self.path]
+
+    def glob(self, pattern: str) -> list["_SysfsPath"]:
+        prefix = self.path + "/" if self.path else ""
+        names = {key[len(prefix) :].split("/")[0] for key in self.files if key.startswith(prefix)}
+        return [self / name for name in sorted(names) if fnmatch.fnmatch(name, pattern)]
+
+
 def test_rocm_generic_name_resolves_from_sysfs_and_amdgpu_ids(monkeypatch, tmp_path):
     """When torch reports 'AMD Radeon Graphics' on ROCm, resolve PCI device/revision
     from sysfs against amdgpu.ids, with safe fallback when absent."""
-    pci_root = tmp_path / "sys" / "bus" / "pci" / "devices"
-    card_dir = pci_root / "0000:04:00.0"
-    card_dir.mkdir(parents=True)
-    (card_dir / "vendor").write_text("0x1002\n", encoding="utf-8")
-    (card_dir / "device").write_text("0x7590\n", encoding="utf-8")
-    (card_dir / "revision").write_text("0xc0\n", encoding="utf-8")
+    card = {"vendor": "0x1002\n", "device": "0x7590\n", "revision": "0xc0\n"}
+    if sys.platform == "win32":
+        pci_root = _SysfsPath({f"0000:04:00.0/{name}": text for name, text in card.items()})
+    else:
+        pci_root = tmp_path / "sys" / "bus" / "pci" / "devices"
+        card_dir = pci_root / "0000:04:00.0"
+        card_dir.mkdir(parents=True)
+        for name, text in card.items():
+            (card_dir / name).write_text(text, encoding="utf-8")
 
     ids_file = tmp_path / "amdgpu.ids"
     ids_file.write_text(
