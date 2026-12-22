@@ -82,6 +82,7 @@ def test_pin_names_an_upstream_release_by_sha256_with_the_ubuntu_layout() -> Non
     assert pin["compiler"] == "gcc-12"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the build script runs on Linux")
 def test_build_script_reads_the_pin_and_refuses_a_bad_one(tmp_path: Path) -> None:
     pin = json.loads(PIN.read_text(encoding="utf-8"))
     version = subprocess.run(
