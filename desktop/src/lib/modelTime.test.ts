@@ -127,6 +127,13 @@ describe('modelTime', () => {
     ).toBeUndefined();
   });
 
+  it('counts a scoped Core ML run (+coreml-auto) as a Neural Engine anchor, as the Rust side does', () => {
+    const input = { ...base, reference: sixteen, model: model('heavy') };
+    const auto = [speed('real', 2, 'mps+coreml-auto')];
+    expect(modelTime({ ...input, neuralEngine: true, speeds: auto })?.basis).toBe('estimate');
+    expect(modelTime({ ...input, speeds: auto })).toBeUndefined();
+  });
+
   it('gives DDColor its seconds per run for every photo size, and never an estimate', () => {
     const run: SpeedEntry = {
       model_id: 'colour',

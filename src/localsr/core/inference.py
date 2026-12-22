@@ -1963,6 +1963,12 @@ class InferenceEngine:
             backend = "cpu"
         elif backend.endswith("+tensorrt") and not entry[0].last_tile_used_tensorrt:
             backend = backend.removesuffix("+tensorrt")
+        elif backend.endswith("+coreml-auto"):
+            runtime = getattr(entry[0], "model", None)
+            if getattr(runtime, "_scoped_active", True) is False:
+                # Scoped Core ML was off for this job: it ran on the GPU's fast fallback.
+                dtype = getattr(runtime, "fallback_fast_dtype", None) or entry[2]
+                return backend.removesuffix("+coreml-auto"), str(dtype).removeprefix("torch.")
         return backend, str(entry[2]).removeprefix("torch.")
 
     @property

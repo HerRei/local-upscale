@@ -1261,3 +1261,18 @@ def test_other_error_mid_image_removes_the_output_memmap(tmp_path):
     with pytest.raises(ValueError):
         _process_dummy_image(InferenceEngine(adapter), adapter, tmp_path, threading.Event(), boom)
     assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("scoped_active", "expected"),
+    [(True, ("mps+coreml-auto", "float32")), (False, ("mps", "float16"))],
+)
+def test_scoped_core_ml_reports_the_backend_that_ran(scoped_active, expected):
+    # A Compact model loaded for scoped Core ML runs on the Apple GPU's FP16 fast
+    # fallback whenever the scope is off: the speed table must not call that Core ML / FP32.
+    engine = InferenceEngine(DummyAdapter(2))
+    runtime = SimpleNamespace(_scoped_active=scoped_active, fallback_fast_dtype=torch.float16)
+    descriptor = SimpleNamespace(model=runtime, using_cpu_fallback=False)
+    engine._loaded_models["compact.pth"] = (descriptor, torch.device("mps"), torch.float32)
+    engine._loaded_backend_ids["compact.pth"] = "mps+coreml-auto"
+    assert engine.backend_of("compact.pth") == expected
