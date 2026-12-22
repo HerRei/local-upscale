@@ -92,9 +92,11 @@ def main():
             source = _Holding(frames, int(mode[4:]))
         if mode == "clone":
             source = (_clone(f) for f in frames)
+        if mode == "writable":
+            source = (_writable(f) for f in frames)
         if mode == "nopts":
             source = _KeepPts(source)
-        print("result", vn.check_scan(__import__("itertools").islice(source, 32)), flush=True)
+        print("result", vn.check_scan(__import__("itertools").islice(source, 120)), flush=True)
     print("DONE", mode, flush=True)
 
 
@@ -121,6 +123,11 @@ def _clone(frame):
     copy = av.VideoFrame.from_ndarray(frame.to_ndarray(format="yuv420p"), format="yuv420p")
     copy.pts, copy.time_base = frame.pts, frame.time_base
     return copy
+
+
+def _writable(frame):
+    frame.make_writable()
+    return frame
 
 
 class _Popping:

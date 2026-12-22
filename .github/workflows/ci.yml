@@ -31,7 +31,7 @@ jobs:
           $env:PYTHONPATH = "$PWD\src"
           $env:PROBE_DIR = "$env:RUNNER_TEMP"
           python -X faulthandler ci-probe/g9_probe.py make 2>&1 | Select-Object -First 4
-          foreach ($mode in "localsr", "list", "listpop", "hold2", "hold4", "hold8", "clone", "single-thread", "big") {
+          foreach ($mode in "localsr", "writable", "writable", "writable", "full", "big") {
             python -X faulthandler ci-probe/g9_probe.py $mode 2>&1 | Select-String -Pattern "^(mode|result|DONE|Windows fatal|  File .*video_normalization)" | ForEach-Object { $_.Line }
             Write-Output "EXIT $mode $LASTEXITCODE"
           }
