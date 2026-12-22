@@ -90,7 +90,7 @@ pub fn open_edit_link(
         "source" => model.source_url,
         _ => return Err(AppError::Validation("Unknown link.".into())),
     };
-    open::that(url).map_err(|error| AppError::Validation(error.to_string()))?;
+    crate::host_open::that(url).map_err(|error| AppError::Validation(error.to_string()))?;
     Ok(())
 }
 
@@ -8979,7 +8979,7 @@ fn open_detached_coded(
     path_or_url: &str,
     fallback_prefix: &str,
 ) -> AppResult<()> {
-    open::that_detached(target)
+    crate::host_open::that_detached(target)
         .map_err(|error| open_target_error(&error, path_or_url, fallback_prefix))
 }
 
@@ -10781,7 +10781,7 @@ async fn pick_program(app: AppHandle, title: &str, current: &str) -> AppResult<O
 #[tauri::command]
 pub fn open_bug_report(url: String) -> AppResult<()> {
     open_bug_report_with(&url, |target| {
-        open::that_detached(target)?;
+        crate::host_open::that_detached(target)?;
         Ok(())
     })
 }
@@ -11090,8 +11090,15 @@ fn open_terminal(command: &str) -> std::io::Result<()> {
         ("xterm", vec!["-e", "bash", "-c", &script]),
     ];
     let mut last = std::io::Error::other("no terminal emulator found");
+    // The terminal outlives LocalSR: it gets the system's environment, not the AppImage's.
+    let environment = crate::host_open::host_environment();
     for (program, arguments) in attempts {
-        match std::process::Command::new(program).args(&arguments).spawn() {
+        let mut command = std::process::Command::new(program);
+        command.args(&arguments);
+        if let Some(environment) = environment.as_deref() {
+            crate::host_open::with_environment(&mut command, environment);
+        }
+        match command.spawn() {
             Ok(_) => return Ok(()),
             Err(error) => last = error,
         }
@@ -15691,7 +15698,7 @@ pub fn open_model_license(
             "No HTTPS license link is available".into(),
         ));
     }
-    open::that(url)?;
+    crate::host_open::that(url)?;
     Ok(())
 }
 
@@ -15720,7 +15727,7 @@ fn example_source_page(source_id: &str) -> AppResult<String> {
 /// Opens the page of an example picture's source.
 #[tauri::command]
 pub fn open_example_source(source_id: String) -> AppResult<()> {
-    open::that(example_source_page(&source_id)?)?;
+    crate::host_open::that(example_source_page(&source_id)?)?;
     Ok(())
 }
 

@@ -838,7 +838,7 @@ fn validated_discover_url(value: Option<&str>) -> String {
 #[tauri::command]
 pub fn open_update_discover(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     let status = lock(&state.updates.status)?;
-    open::that_detached(validated_discover_url(Some(&status.discover_url)))?;
+    crate::host_open::that_detached(validated_discover_url(Some(&status.discover_url)))?;
     Ok(())
 }
 
@@ -881,7 +881,7 @@ pub fn open_store_updates(state: State<'_, Arc<AppState>>) -> AppResult<()> {
             "Finish or cancel processing before opening Store updates",
         ));
     }
-    open::that_detached("ms-windows-store://downloadsandupdates")?;
+    crate::host_open::that_detached("ms-windows-store://downloadsandupdates")?;
     Ok(())
 }
 fn launch_check_allowed(settings: &crate::types::UiSettings) -> bool {

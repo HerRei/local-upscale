@@ -864,11 +864,11 @@ pub fn dispatch(app: &AppHandle, id: &str) {
         return;
     }
     if id == "help.guide" {
-        let _ = open::that_detached(crate::commands::USER_GUIDE_URL);
+        let _ = crate::host_open::that_detached(crate::commands::USER_GUIDE_URL);
         return;
     }
     if id == "help.github" {
-        let _ = open::that_detached("https://github.com/HerRei/local-upscale");
+        let _ = crate::host_open::that_detached("https://github.com/HerRei/local-upscale");
         return;
     }
     let _ = app.emit(EVENT_NAME, id.to_owned());
