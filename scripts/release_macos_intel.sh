@@ -269,9 +269,18 @@ fi
 step "verify licensing-clean x86_64 media runtime"
 run_x86_py scripts/verify_codec_allowlist.py --python-env "$X86_PY"
 run_x86_py scripts/verify_opencv_api.py --python-env "$X86_PY"
-run_x86_py scripts/verify_macos_deployment.py --minimum 14.0 \
-  --tree "<x86_venv_platlib>"
-run_cmd uv pip freeze --python "$X86_PY"
+if [[ "$DRY_RUN" == "1" ]]; then
+  X86_PLATLIB="<x86_venv_platlib>"
+else
+  X86_PLATLIB="$(arch -x86_64 "$X86_PY" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"
+fi
+run_x86_py scripts/verify_macos_deployment.py --minimum 14.0 --tree "$X86_PLATLIB"
+# Record the exact environment; build_source_bundle.py --environment ships it.
+if [[ "$DRY_RUN" == "1" ]]; then
+  echo "+ uv pip freeze --python $X86_PY > $OUT/mac-x86_64-environment.txt"
+else
+  uv pip freeze --python "$X86_PY" > "$OUT/mac-x86_64-environment.txt"
+fi
 
 step "build x86_64 worker and app (no edit runtime)"
 run_x86_py scripts/build_tauri_preview.py --target "$RUST_TARGET" --skip-checks --bundles app
@@ -283,7 +292,9 @@ else
 fi
 run_cmd /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" "$APP/Contents/Info.plist"
 run_x86_py scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
-run_x86_py scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --output "$OUT/shipped-binaries.json"
+# New native files since the previous release that match a review_on_new entry need a review.
+run_x86_py scripts/previous_release_files.py --target macos-x86_64-cpu --output "$OUT/previous-engine-files.json"
+run_x86_py scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --previous-files "$OUT/previous-engine-files.json" --output "$OUT/shipped-binaries.json"
 run_x86_py scripts/verify_macho_tree.py "$APP" --require x86_64 \
   --main "$APP/Contents/MacOS/localsr-next" --report "$OUT/macho-arch.json"
 run_x86_py scripts/verify_macos_deployment.py --tree "$APP" --minimum 14.0
@@ -410,6 +421,8 @@ run_x86_py scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/sour
   --opencv-source build/lgpl-media/opencv/corresponding-source \
   --extra-source "libraw=$RAWPY_EXTRA_SOURCE" \
   --extra-source "gcc-runtime=$GCC_EXTRA_SOURCE"
+# Every copyleft entry the gate matched needs its source in this bundle.
+run_x86_py scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --previous-files "$OUT/previous-engine-files.json" --source-report "$OUT/source/manifest.json" --output "$OUT/shipped-binaries.json"
 run_cmd tar -C "$OUT" -czf "$SOURCE_ARCHIVE" source
 
 step "checksums, merge feed entry and sign statements"

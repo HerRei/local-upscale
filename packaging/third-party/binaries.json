@@ -112,7 +112,7 @@
       "licence": "PSF-2.0",
       "vendor": "Python Software Foundation",
       "basis": "PSF License Version 2 allows binary redistribution with copyright notice (https://docs.python.org/3.11/license.html).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#Python Software Foundation License Version 2 (CPython)",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -124,7 +124,7 @@
       "licence": "PSF-2.0",
       "vendor": "Python Software Foundation",
       "basis": "CPython 3.11 standard library extension modules under PSF-2.0 (https://docs.python.org/3.11/license.html).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#Python Software Foundation License Version 2 (CPython)",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -136,7 +136,7 @@
       "licence": "PSF-2.0",
       "vendor": "Python Software Foundation",
       "basis": "CPython 3.11 standard library extension modules under PSF-2.0 (https://docs.python.org/3.11/license.html).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#Python Software Foundation License Version 2 (CPython)",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -160,7 +160,7 @@
       "licence": "MIT",
       "vendor": "libffi",
       "basis": "libffi is distributed under the MIT license (https://github.com/libffi/libffi/blob/master/LICENSE).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "THIRD_PARTY_NOTICES.md#libffi MIT notice",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -184,7 +184,7 @@
       "licence": "bzip2-1.0.6",
       "vendor": "bzip2",
       "basis": "Permissive BSD-like bzip2 license (https://sourceware.org/bzip2/).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/ubuntu-notices/libbz2-1.0/copyright",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -208,7 +208,7 @@
       "licence": "BSD-3-Clause",
       "vendor": "util-linux",
       "basis": "libuuid in util-linux is licensed under BSD-3-Clause (https://github.com/util-linux/util-linux/blob/master/libuuid/COPYING).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/ubuntu-notices/libuuid1/copyright",
       "source": "ubuntu-src",
       "reviewed": "2026-12-20"
     },
@@ -929,7 +929,7 @@
       "licence": "BSD-2-Clause",
       "vendor": "Alliance for Open Media",
       "basis": "libavif is licensed under BSD-2-Clause (https://github.com/AOMediaCodec/libavif/blob/main/LICENSE).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/{pillow,Pillow}-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -941,7 +941,7 @@
       "licence": "BSD-2-Clause",
       "vendor": "OpenJPEG",
       "basis": "OpenJPEG is licensed under BSD-2-Clause (https://github.com/uclouvain/openjpeg/blob/master/LICENSE).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/{pillow,Pillow}-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -953,7 +953,7 @@
       "licence": "libtiff",
       "vendor": "libtiff",
       "basis": "libtiff permissive BSD-like license (https://gitlab.com/libtiff/libtiff/-/blob/master/LICENSE.md).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/{pillow,Pillow}-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -989,7 +989,7 @@
       "licence": "MIT",
       "vendor": "Pillow / Upstream",
       "basis": "FreeType (FTL, BSD-like), HarfBuzz (Old MIT), Brotli (MIT), libXau/libxcb (MIT) bundled by Pillow (https://github.com/python-pillow/Pillow/blob/main/LICENSE).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/{pillow,Pillow}-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -1001,7 +1001,7 @@
       "licence": "BSD-3-Clause",
       "vendor": "NumPy",
       "basis": "NumPy is licensed under BSD-3-Clause (https://github.com/numpy/numpy/blob/main/LICENSE.txt).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/numpy-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -1074,7 +1074,7 @@
       "licence": "MIT",
       "vendor": "charset-normalizer",
       "basis": "charset-normalizer is licensed under MIT (https://github.com/jawah/charset_normalizer/blob/master/LICENSE).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/charset_normalizer-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -1098,7 +1098,7 @@
       "licence": "BSD-3-Clause",
       "vendor": "Pallets / MarkupSafe",
       "basis": "MarkupSafe is licensed under BSD-3-Clause (https://github.com/pallets/markupsafe/blob/main/LICENSE.txt).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/{markupsafe,MarkupSafe}-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -1110,7 +1110,7 @@
       "licence": "BSD-3-Clause",
       "vendor": "psutil",
       "basis": "psutil is licensed under BSD-3-Clause (https://github.com/giampaolo/psutil/blob/master/LICENSE).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/psutil-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -1122,7 +1122,7 @@
       "licence": "Apache-2.0",
       "vendor": "mrabarnett / regex",
       "basis": "Python regex package is licensed under Apache-2.0 (https://github.com/mrabarnett/mrab-regex/blob/hg/LICENSE.txt).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/regex-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -1134,7 +1134,7 @@
       "licence": "Apache-2.0",
       "vendor": "Hugging Face",
       "basis": "safetensors is licensed under Apache-2.0 (https://github.com/huggingface/safetensors/blob/main/LICENSE).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/safetensors-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },
@@ -1146,7 +1146,7 @@
       "licence": "MIT",
       "vendor": "PyYAML",
       "basis": "PyYAML and LibYAML are licensed under MIT (https://github.com/yaml/pyyaml/blob/main/LICENSE).",
-      "notice": "THIRD_PARTY_NOTICES.md",
+      "notice": "engine/_internal/{pyyaml,PyYAML}-*.dist-info/**/LICENSE*",
       "source": "none",
       "reviewed": "2026-12-20"
     },

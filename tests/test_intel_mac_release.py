@@ -249,3 +249,228 @@ def test_intel_mac_smoke_workflow_is_b_tier_and_never_required() -> None:
     assert "intel-mac-smoke" not in required_yml
     assert parsed["name"] not in required_yml
     assert "intel-mac-smoke.yml" not in required_checks.WATCHED
+
+
+_FAKE_ARCH = r"""#!/usr/bin/env python3
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(args) + "\n")
+if args[:1] != ["-x86_64"] or len(args) < 2:
+    sys.exit(64)
+rest = args[2:]
+
+
+def option(name):
+    return rest[rest.index(name) + 1] if name in rest else None
+
+
+if rest[:1] == ["-c"]:
+    if "sysconfig" in rest[1]:
+        print(os.environ["FAKE_PLATLIB"])
+    sys.exit(0)
+if rest[:1] == ["-"]:
+    sys.stdin.read()
+    sys.exit(0)
+script = rest[0] if rest else ""
+if script.endswith(os.environ["FAKE_STOP_AT"]):
+    if script.endswith("build_source_bundle.py"):
+        environment = option("--environment")
+        if not environment or not os.path.isfile(environment):
+            print(f"FileNotFoundError: {environment}", file=sys.stderr)
+            sys.exit(1)
+    sys.exit(99)
+if script.endswith("verify_macos_deployment.py"):
+    tree = option("--tree")
+    if not tree or not os.path.isdir(tree):
+        print("No Mach-O files or Metal libraries found.")
+        sys.exit(1)
+sys.exit(0)
+"""
+
+_FAKE_DITTO = r"""#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == "-c" ]]; then
+  : > "${@: -1}"
+  exit 0
+fi
+mkdir -p "$2/Contents/MacOS"
+printf '#!/bin/sh\nexit 0\n' > "$2/Contents/MacOS/localsr-next"
+chmod +x "$2/Contents/MacOS/localsr-next"
+cat > "$2/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleShortVersionString</key><string>0</string>
+<key>CFBundleVersion</key><string>0</string>
+</dict></plist>
+PLIST
+"""
+
+
+def _fake_intel_release_repo(tmp_path: Path) -> tuple[Path, dict[str, str], Path, Path]:
+    """A throwaway repo and PATH of fakes so the real (non-dry-run) script path can run."""
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    script = repo / "scripts" / "release_macos_intel.sh"
+    script.write_bytes((SCRIPTS / "release_macos_intel.sh").read_bytes())
+    script.chmod(0o755)
+    (repo / "pyproject.toml").write_text('[project]\nversion = "0.8.0-beta"\n', encoding="utf-8")
+    (repo / "scripts" / "release_targets.py").write_text(
+        "print('LOCALSR_ENGINE_ID=macos-x86_64-cpu-0123')\n", encoding="utf-8"
+    )
+    (repo / "packaging" / "updates").mkdir(parents=True)
+    (repo / "packaging" / "updates" / "production.pub").write_text("pub\n", encoding="utf-8")
+    for folder in (
+        "build/lgpl-media/dist/corresponding-source",
+        "build/lgpl-media/opencv/corresponding-source",
+    ):
+        (repo / folder).mkdir(parents=True)
+    (repo / "build" / "extra-sources").mkdir(parents=True)
+    for name in ("LibRaw-0.21.4.tar.gz", "gcc-11.3.0-2.tar.gz"):
+        (repo / "build" / "extra-sources" / name).write_bytes(b"src")
+    chunks = repo / "desktop/src-tauri/target/release/engine-chunks"
+    chunks.parent.mkdir(parents=True)
+    chunks.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    chunks.chmod(0o755)
+    feed = tmp_path / "beta.json"
+    feed.write_text("{}\n", encoding="utf-8")
+    venv_python = tmp_path / "venv-x86" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    venv_python.chmod(0o755)
+    platlib = tmp_path / "venv-x86" / "lib" / "python3.11" / "site-packages"
+    platlib.mkdir(parents=True)
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fakes = {
+        "arch": _FAKE_ARCH,
+        "ditto": _FAKE_DITTO,
+        "uv": "#!/bin/sh\necho 'torch==2.15.0'\necho 'numpy==2.3.0'\n",
+        "git": '#!/bin/sh\n[ "$1" = rev-parse ] && echo 0123456789abcdef\nexit 0\n',
+        "xcode-select": "#!/bin/sh\necho /Applications/Xcode.app/Contents/Developer\n",
+        "brew": "#!/bin/sh\necho /nonexistent/rustup\n",
+        "xcrun": (
+            "#!/bin/sh\ncase \" $* \" in *' notarytool '*) "
+            'echo \'{"status": "Accepted", "id": "fake"}\';; esac\nexit 0\n'
+        ),
+    }
+    for name in ("codesign", "spctl", "tmutil", "cargo"):
+        fakes[name] = "#!/bin/sh\nexit 0\n"
+    for name, body in fakes.items():
+        path = fake_bin / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+
+    log = tmp_path / "arch.log"
+    env = {
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path / "home"),
+        "TMPDIR": str(tmp_path),
+        "LOCALSR_NO_LEADERBOARD": "1",
+        "LOCALSR_X86_VENV": str(tmp_path / "venv-x86"),
+        "LOCALSR_MIN_FREE_GB": "0",
+        "FAKE_LOG": str(log),
+        "FAKE_PLATLIB": str(platlib),
+    }
+    return script, env, log, feed
+
+
+def _logged_argvs(log: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def _run_intel_release(tmp_path: Path, stop_at: str):
+    script, env, log, feed = _fake_intel_release_repo(tmp_path)
+    env["FAKE_STOP_AT"] = stop_at
+    result = subprocess.run(
+        ["bash", str(script), "--feed", str(feed)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    out_dir = script.parents[1] / "build" / "release-0.8.0-beta-x86_64"
+    return result, _logged_argvs(log), env, out_dir
+
+
+def test_release_macos_intel_real_run_verifies_the_x86_venv_platlib(tmp_path: Path) -> None:
+    """The non-dry-run path passes no dry-run placeholder, and checks the real x86 platlib."""
+    result, argvs, env, _out = _run_intel_release(tmp_path, "build_tauri_preview.py")
+    assert result.returncode == 99, result.stdout + result.stderr
+    for argv in argvs:
+        for arg in argv:
+            assert not (arg.startswith("<") and arg.endswith(">")), argv
+    deployment = [a for a in argvs if any(x.endswith("verify_macos_deployment.py") for x in a)]
+    assert deployment and deployment[0][deployment[0].index("--tree") + 1] == env["FAKE_PLATLIB"]
+
+
+def test_release_macos_intel_real_run_writes_the_environment_file(tmp_path: Path) -> None:
+    """build_source_bundle.py --environment reads mac-x86_64-environment.txt: the freeze
+    step must write it, not print it."""
+    result, _argvs, _env, out_dir = _run_intel_release(tmp_path, "build_tauri_preview.py")
+    assert result.returncode == 99, result.stdout + result.stderr
+    environment = out_dir / "mac-x86_64-environment.txt"
+    assert environment.read_text(encoding="utf-8") == "torch==2.15.0\nnumpy==2.3.0\n"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="PlistBuddy and bsdtar run for real")
+def test_release_macos_intel_real_run_reaches_source_bundle_with_environment(
+    tmp_path: Path,
+) -> None:
+    """Signing, notarisation and chunk steps run (faked) up to the source bundle, which
+    needs the environment file the freeze step wrote."""
+    result, argvs, _env, _out = _run_intel_release(tmp_path, "build_source_bundle.py")
+    assert result.returncode == 99, result.stdout + result.stderr
+    assert any(a[2].endswith("sign_macos_keychain.py") for a in argvs if len(a) > 2)
+
+
+def _run_macos_labs_hook(
+    tmp_path: Path, intel_exit: int
+) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run release_macos_beta.sh's B-tier block as written, with the registry and the Intel
+    script faked."""
+    source = (SCRIPTS / "release_macos_beta.sh").read_text(encoding="utf-8")
+    start = source.index('step "optional macOS B-tier (Labs) targets"')
+    end = source.index('step "done"', start)
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "release_targets.py").write_text(
+        "import json\nprint(json.dumps({'include': [{'id': 'macos-x86_64-cpu'}]}))\n",
+        encoding="utf-8",
+    )
+    calls = tmp_path / "intel-calls.txt"
+    intel = repo / "scripts" / "release_macos_intel.sh"
+    intel.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexit {intel_exit}\n', encoding="utf-8")
+    intel.chmod(0o755)
+    out = repo / "build" / "release-0.8.0-beta"
+    block = (
+        "set -euo pipefail\n"
+        "step() { printf '\\n==> %s\\n' \"$1\"; }\n"
+        f'OUT="{out}"\n' + source[start:end]
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LOCALSR_")}
+    result = subprocess.run(
+        ["bash", "-c", block], cwd=repo, capture_output=True, text=True, env=env, check=False
+    )
+    return result, calls
+
+
+def test_release_macos_beta_labs_hook_runs_the_intel_release_script(tmp_path: Path) -> None:
+    result, calls = _run_macos_labs_hook(tmp_path, intel_exit=0)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = tmp_path / "repo" / "build" / "release-0.8.0-beta"
+    assert calls.read_text(encoding="utf-8").split() == ["--feed", f"{out}/beta.json"]
+
+
+def test_release_macos_beta_labs_hook_failure_never_blocks_the_arm64_release(
+    tmp_path: Path,
+) -> None:
+    result, calls = _run_macos_labs_hook(tmp_path, intel_exit=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.is_file()
+    assert "macos-x86_64-cpu failed" in result.stderr

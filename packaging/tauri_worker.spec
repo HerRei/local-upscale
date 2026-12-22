@@ -160,6 +160,8 @@ if sys.platform == "linux":
         "libnl-3-200",
         "libnl-route-3-200",
         "librdmacm1",
+        "libbz2-1.0",
+        "libuuid1",
     ):
         copyright_file = Path("/usr/share/doc") / package / "copyright"
         if copyright_file.is_file():

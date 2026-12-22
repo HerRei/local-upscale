@@ -126,7 +126,9 @@ APP="$OUT/$APP_NAME"
 rm -rf "$APP" && ditto "desktop/src-tauri/target/release/bundle/macos/$APP_NAME" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" "$APP/Contents/Info.plist"
 python scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
-python scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --output "$OUT/shipped-binaries.json"
+# New native files since the previous release that match a review_on_new entry need a review.
+python scripts/previous_release_files.py --target macos-arm64-mps --output "$OUT/previous-engine-files.json"
+python scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --previous-files "$OUT/previous-engine-files.json" --output "$OUT/shipped-binaries.json"
 python scripts/verify_macos_deployment.py --tree "$APP" > "$OUT/app-deployment.json"
 
 step "Developer ID signing"
@@ -270,6 +272,8 @@ python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" 
   --opencv-source build/lgpl-media/opencv/corresponding-source \
   --extra-source libraw=build/extra-sources/rawpy-0.28.0.tar.gz \
   --extra-source gcc-runtime=build/extra-sources/gcc-11.3.0-2.tar.gz > "$OUT/source-bundle.json"
+# Every copyleft entry the gate matched needs its source in this bundle.
+python scripts/verify_shipped_binaries.py "$APP" --platform macos --check-notices --previous-files "$OUT/previous-engine-files.json" --source-report "$OUT/source/manifest.json" --output "$OUT/shipped-binaries.json"
 tar -C "$OUT" -czf "$OUT/LocalSR-v$VERSION-source-and-notices.tar.gz" source
 
 step "checksums and feed entry"
@@ -361,14 +365,14 @@ if [[ "${LOCALSR_SKIP_LABS:-0}" == "1" ]]; then
   echo "skipping macOS B-tier (Labs) targets (LOCALSR_SKIP_LABS=1)"
 else
   MACOS_BTIER_TARGETS=$(python3 scripts/release_targets.py --platform macos --tier B | python3 -c 'import json, sys; print(" ".join(t["id"] for t in json.load(sys.stdin).get("include", [])))')
-  LABS_SCRIPT="${LOCALSR_MACOS_LABS_SCRIPT:-scripts/release_macos_labs.sh}"
   for btier_id in $MACOS_BTIER_TARGETS; do
-    if [[ -x "$LABS_SCRIPT" ]]; then
-      if ! "$LABS_SCRIPT" "$btier_id" "$OUT"; then
+    if [[ "$btier_id" == "macos-x86_64-cpu" ]]; then
+      # Builds the Intel Mac edition and merges its entry into this release's feed.
+      if ! scripts/release_macos_intel.sh --feed "$OUT/beta.json"; then
         echo "warning: macOS B-tier (Labs) target $btier_id failed; continuing with A-tier release" >&2
       fi
     else
-      echo "note: macOS B-tier (Labs) target $btier_id configured, but $LABS_SCRIPT is not executable; skipping" >&2
+      echo "note: macOS B-tier (Labs) target $btier_id has no release script; skipping" >&2
     fi
   done
 fi

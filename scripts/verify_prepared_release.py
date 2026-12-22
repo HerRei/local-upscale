@@ -413,16 +413,14 @@ def verify(
     }:
         raise ValueError("prepared checksums do not cover exactly the public payloads")
     if "macos-x86_64-cpu" in installer_ids:
-        source_entry = index["source_matrix"].get("macos-x86_64-cpu")
-        if source_entry is not None:
-            source_name = (
-                source_entry["filename"] if isinstance(source_entry, dict) else str(source_entry)
-            )
-            source_path = (
-                assets[source_name][0] if source_name in assets else (output / source_name)
-            )
-            if source_path.exists():
-                verify_macos_x86_64_source_bundle(source_path)
+        # source_ids == installer_ids above, so the Intel Mac edition has a source entry.
+        source_entry = index["source_matrix"]["macos-x86_64-cpu"]
+        source_name = (
+            source_entry["filename"] if isinstance(source_entry, dict) else str(source_entry)
+        )
+        source_path = assets[source_name][0] if source_name in assets else (output / source_name)
+        # Raises when the bundle is absent: its notices are checked before release.
+        verify_macos_x86_64_source_bundle(source_path)
     skipped = sorted(all_ids - installer_ids)
     note = f" (optional B-tier omitted: {', '.join(skipped)})" if skipped else ""
     print(

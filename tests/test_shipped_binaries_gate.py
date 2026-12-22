@@ -1826,7 +1826,7 @@ def test_windows_libvpl_matches_intel_entry_and_linux_dispatchers_stay_clean(
         source_report={
             "components": {
                 "media-runtime": {"source": "media-source"},
-                "ubuntu-sources": {"source": "apt"},
+                "ubuntu-source-packages": {"source": "apt"},
             }
         },
     )
@@ -1852,3 +1852,220 @@ def test_windows_cudnn_entry_covers_every_linux_cudnn_component():
     linux = set(re.findall(r"libcudnn(_[a-z_]+)?\.so", entries["nvidia-cudnn-linux"]["glob"]))
     windows = set(re.findall(r"cudnn(_[a-z_]+)?64_9", entries["nvidia-cudnn-windows"]["glob"]))
     assert linux - windows == set()
+
+
+def test_gate_fails_on_a_tree_without_native_files(tmp_path: Path) -> None:
+    """A wrong or empty path must not pass as a clean package (regression review L15)."""
+    import verify_shipped_binaries as gate
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    text_only = tmp_path / "text-only"
+    _write(text_only / "engine/_internal/README.txt", b"not native\n")
+    for tree in (empty, text_only):
+        report_file = tmp_path / f"{tree.name}.json"
+        rc = gate.main([str(tree), "--platform", "windows", "--output", str(report_file)])
+        assert rc != 0
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert report["passed"] is False
+        assert "no native files" in report["error"]
+
+
+def test_check_notices_reads_the_shipped_tree_not_the_repository_copy(tmp_path: Path) -> None:
+    """A package without THIRD_PARTY_NOTICES.md fails --check-notices; the repository's copy
+    proves nothing about the package (regression review L3)."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_macos_tree(tmp_path / "app")
+    _write(tree / "Contents/Resources/LICENSE", b"AGPL\n")
+    report_file = tmp_path / "report.json"
+    rc = gate.main(
+        [str(tree), "--platform", "macos", "--check-notices", "--output", str(report_file)]
+    )
+    assert rc == 1
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["missing_notices"], report
+
+
+@pytest.mark.parametrize(
+    ("entry_id", "native", "licence"),
+    [
+        ("psutil-extension", "psutil/_psutil_windows.pyd", "psutil-7.2.2.dist-info/LICENSE"),
+        (
+            "regex-extension",
+            "regex/_regex.cp311-win_amd64.pyd",
+            "regex-2026.11.19.dist-info/licenses/LICENSE.txt",
+        ),
+        (
+            "pyyaml-extension",
+            "yaml/_yaml.cp311-win_amd64.pyd",
+            "pyyaml-6.0.4.dist-info/licenses/LICENSE",
+        ),
+        (
+            "markupsafe-extension",
+            "markupsafe/_speedups.cp311-win_amd64.pyd",
+            "markupsafe-3.0.4.dist-info/licenses/LICENSE.txt",
+        ),
+        (
+            "charset-normalizer-extensions",
+            "charset_normalizer/md.cp311-win_amd64.pyd",
+            "charset_normalizer-3.5.2.dist-info/licenses/LICENSE",
+        ),
+    ],
+)
+def test_python_extension_notices_need_the_shipped_wheel_licence(
+    tmp_path: Path, entry_id: str, native: str, licence: str
+) -> None:
+    """These packages are not named in THIRD_PARTY_NOTICES.md; their licence ships in the
+    wheel metadata the worker bundles, and the gate checks that file (L3)."""
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "engine/_internal" / native, build_minimal_pe())
+    _write(
+        tree / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    _write(tree / "engine/_internal/LICENSE", b"AGPL\n")
+
+    def missing() -> list[str]:
+        report = gate.verify_trees(
+            [tree], platform_name="windows", manifest=manifest, check_notices=True
+        )
+        assert report["matched_entries"].get(entry_id) == 1, report
+        return [item["entry"] for item in report["missing_notices"]]
+
+    assert entry_id in missing()
+    _write(tree / "engine/_internal" / licence, b"licence text\n")
+    assert entry_id not in missing()
+
+
+def test_linux_bzip2_and_libuuid_notices_are_the_shipped_ubuntu_copyright_files(
+    tmp_path: Path,
+) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    tree = _clean_linux_tree(tmp_path / "appdir")
+    internal = tree / "usr/lib/LocalSR/engine/_internal"
+    _write(internal / "libbz2.so.1.0", ELF_MAGIC)
+    _write(internal / "libuuid.so.1", ELF_MAGIC)
+    _write(internal / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+
+    def missing() -> set[str]:
+        report = gate.verify_trees(
+            [tree], platform_name="linux", manifest=manifest, check_notices=True
+        )
+        return {item["entry"] for item in report["missing_notices"]}
+
+    assert {"bzip2", "util-linux-libuuid"} <= missing()
+    for package in ("libbz2-1.0", "libuuid1"):
+        _write(internal / "ubuntu-notices" / package / "copyright", b"Ubuntu copyright\n")
+    assert not {"bzip2", "util-linux-libuuid"} & missing()
+
+    # The Linux worker spec stages exactly those copyright files.
+    for package in ("libbz2-1.0", "libuuid1"):
+        _write(tmp_path / "host/usr/share/doc" / package / "copyright", b"Ubuntu copyright\n")
+    spec_text = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    start = spec_text.index(
+        'if sys.platform == "linux":', spec_text.index("# These Ubuntu native libraries")
+    )
+    end = spec_text.index("# CUDA 13 Linux wheels", start)
+    namespace = {
+        "Path": lambda path: tmp_path / "host" / path.lstrip("/"),
+        "sys": SimpleNamespace(platform="linux"),
+        "datas": [],
+    }
+    exec(spec_text[start:end], namespace)
+    staged = {f"{dest}/{Path(source).name}" for source, dest in namespace["datas"]}
+    assert {"ubuntu-notices/libbz2-1.0/copyright", "ubuntu-notices/libuuid1/copyright"} <= staged
+
+
+def test_source_report_uses_the_component_keys_build_source_bundle_writes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """build_source_bundle.py records Ubuntu sources as `ubuntu-source-packages`; the gate's
+    --source-report check must read that key (regression review L16)."""
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    tree = _clean_linux_tree(tmp_path / "appdir")
+    _write(tree / "usr/lib/LocalSR/engine/_internal/libuuid.so.1", ELF_MAGIC)
+
+    def missing(components: dict) -> list[str]:
+        report = gate.verify_trees(
+            [tree],
+            platform_name="linux",
+            manifest=manifest,
+            source_report={"components": components},
+        )
+        return [item["entry"] for item in report["missing_sources"]]
+
+    assert "util-linux-libuuid" in missing({"localsr": {}})
+    assert "util-linux-libuuid" not in missing({"ubuntu-source-packages": {"libuuid1": {}}})
+
+
+def test_every_source_bundle_is_checked_by_the_gate_with_its_source_report() -> None:
+    """Each package whose corresponding source is built runs the gate with --source-report
+    on that bundle's manifest.json, so a copyleft entry without its source fails (L16)."""
+    for workflow in ("windows-installers.yml", "linux-appimages.yml"):
+        doc = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+        for job_name, job in doc["jobs"].items():
+            for step in job.get("steps", []):
+                run = str(step.get("run", ""))
+                if "build_source_bundle.py" not in run:
+                    continue
+                after = run.split("build_source_bundle.py", 1)[1]
+                assert "verify_shipped_binaries.py" in after, (workflow, job_name)
+                assert "--source-report" in after and "manifest.json" in after, (
+                    workflow,
+                    job_name,
+                )
+    for script in ("release_macos_beta.sh", "release_macos_intel.sh"):
+        text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+        after = text.split("build_source_bundle.py", 1)[1]
+        assert '--source-report "$OUT/source/manifest.json"' in after, script
+
+
+@pytest.mark.parametrize(
+    ("library", "package", "allowed"),
+    [
+        ("libreadline.so.8", "libreadline8", False),
+        ("libbfd-2.38-system.so", "libbinutils", False),
+        ("libpci.so.3", "libpci3", False),
+        ("libgdbm.so.6", "libgdbm6", False),
+        ("libpciaccess.so.0", "libpciaccess0", True),
+        ("libgtk-3.so.0", "libgtk-3-0", True),
+    ],
+)
+def test_ubuntu_host_rule_rejects_gpl_only_packages(
+    tmp_path: Path, monkeypatch, library: str, package: str, allowed: bool
+) -> None:
+    """The host-library rule ships Ubuntu libraries as LGPL-2.1-or-later: a GPL-only package
+    owning the bundled name must not pass (regression review L13)."""
+    import verify_shipped_binaries as gate
+
+    tree = tmp_path / "appdir"
+    _write(tree / "usr/bin/localsr-next", ELF_MAGIC)
+    _write(tree / "usr/lib/LocalSR/engine/localsr-worker", ELF_MAGIC)
+    _write(tree / "usr/lib" / library, ELF_MAGIC)
+    system_path = f"/usr/lib/x86_64-linux-gnu/{library}"
+
+    def fake_run(command, **kwargs):
+        if command == ["dpkg", "-S", system_path]:
+            return gate.subprocess.CompletedProcess(
+                command, 0, f"{package}:amd64: {system_path}\n", ""
+            )
+        return gate.subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    report = gate.verify_trees(
+        [tree], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH), verify_dpkg=True
+    )
+    if allowed:
+        assert report["passed"], report
+        assert report["host_packages"] == {f"usr/lib/{library}": package}
+    else:
+        assert f"usr/lib/{library}" in report["unmatched"]
+        assert report["passed"] is False
