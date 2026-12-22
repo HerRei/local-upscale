@@ -1520,6 +1520,10 @@ class InferenceEngine:
         self._automatic_device = False
         self._automatic_cpu_fallback = False
         self._automatic_devices: set[str] = set()
+        # Set by photo and video jobs while they run: a model whose result differs on the
+        # chosen GPU runs on the CPU, the job's other models stay. Benchmarks leave it off and
+        # see the mismatch as one.
+        self.cpu_on_mismatch = False
         # Detected devices from the latest capability report, used for family-scoped auto skips.
         self.available_devices: list[dict] = []
         self._announced_auto_skips: set[tuple[str, str]] = set()
@@ -1933,6 +1937,9 @@ class InferenceEngine:
         automatic = getattr(model, "set_automatic_device", None)
         if callable(automatic):
             automatic(self.automatic_device)
+        mismatch = getattr(model, "set_cpu_on_mismatch", None)
+        if callable(mismatch):
+            mismatch(self.cpu_on_mismatch)
         setter = getattr(model, "set_status_callback", None)
         if callable(setter):
             setter(self.status_callback)

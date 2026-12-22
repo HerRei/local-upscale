@@ -1939,6 +1939,7 @@ class ImageJobRunner:
 
         step_files: StepFiles | None = None
         self.engine.automatic_device = bool(data.get("automatic_device", False))
+        self.engine.cpu_on_mismatch = True
         try:
             # Ownership begins before image decoding: corrupt media must also
             # release an encoder, and failed writes must release every memmap.
@@ -2224,6 +2225,7 @@ class ImageJobRunner:
             self.emit(JobCancelled(job_id=job_id))
         finally:
             self.engine.automatic_device = False
+            self.engine.cpu_on_mismatch = False
             if step_files is not None and not step_files.finished:
                 step_files.discard()
             self._free_after_steps()

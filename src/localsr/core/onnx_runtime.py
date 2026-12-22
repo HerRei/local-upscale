@@ -389,12 +389,21 @@ class GpuRouteRejected(RuntimeError):
 
 
 class _CpuFallback(GpuRouteRejected):
-    """The automatic route has a CPU result or should render the tile on the CPU."""
+    """The route has a CPU result or should render the tile on the CPU: any reason under
+    Automatic, and a result that differs from the CPU's (``mismatch``) during a job."""
 
-    def __init__(self, message: str, reference: np.ndarray | None = None, *, busy: bool = False):
+    def __init__(
+        self,
+        message: str,
+        reference: np.ndarray | None = None,
+        *,
+        busy: bool = False,
+        mismatch: bool = False,
+    ):
         super().__init__(message)
         self.reference = reference
         self.busy = busy
+        self.mismatch = mismatch
 
 
 class GpuDeviceLost(RuntimeError):
@@ -511,7 +520,12 @@ class _OnnxImage(torch.nn.Module):
         self.status_callback = None
         self.execution_verified = False
         self.automatic_device = False
+        # A job (not a benchmark) runs a model whose result differs on the chosen GPU on the
+        # CPU instead, also when the GPU was picked by hand; the job's other models stay.
+        self.cpu_on_mismatch = False
         self.cpu_fallback_reason: str | None = None
+        # The fallback is for a differing result, which holds whoever chose the device.
+        self._cpu_fallback_mismatch = False
         self.cpu_fallback_announced = False
         self._cpu_fallback_busy = False
         self.last_tile_used_gpu = False
@@ -887,7 +901,9 @@ class _OnnxImage(torch.nn.Module):
             _PROGRAMS[key] = self.programs = (after - before) or after
 
     def _rejected(self, *, allow_cpu_fallback: bool = True) -> GpuRouteRejected:
-        if self.automatic_device and allow_cpu_fallback:
+        # No crash or timeout: the configurations gave a different result (or none opened).
+        mismatch = not self.crash_cause
+        if allow_cpu_fallback and (self.automatic_device or (mismatch and self.cpu_on_mismatch)):
             label = self._label()
             reason = {
                 None: f"{label} gives different results",
@@ -897,7 +913,9 @@ class _OnnxImage(torch.nn.Module):
                 "compile-timeout": f"{label} did not finish preparing it earlier",
                 "npu-compiler-missing": f"the compiler for {label} is not installed",
             }.get(self.crash_cause or None, f"the engine crashed on {label} earlier")
-            return _CpuFallback(f"{self.architecture} runs on the CPU because {reason}.")
+            return _CpuFallback(
+                f"{self.architecture} runs on the CPU because {reason}.", mismatch=mismatch
+            )
         if self.crash_cause == "npu-compiler-missing":
             return GpuRouteRejected(
                 f"{self._label()} cannot compile models because its compiler is not installed. "
@@ -1081,6 +1099,7 @@ class _OnnxImage(torch.nn.Module):
             self.execution_verified = False
             self.cpu_fallback_reason = str(fallback)
             self._cpu_fallback_busy = fallback.busy
+            self._cpu_fallback_mismatch = fallback.mismatch
             # The abandoned check's stack can hold its exported graph and candidate tile.
             fallback = fallback.with_traceback(None)
             return self._fallback_tile(image, fallback.reference)
@@ -1264,7 +1283,9 @@ class _OnnxImage(torch.nn.Module):
 
     @property
     def using_cpu_fallback(self) -> bool:
-        return self.automatic_device and self.cpu_fallback_reason is not None
+        return self.cpu_fallback_reason is not None and (
+            self.automatic_device or (self._cpu_fallback_mismatch and self.cpu_on_mismatch)
+        )
 
     def _fallback_tile(self, image, reference: np.ndarray | None = None):
         self._check_cancelled()
@@ -1422,7 +1443,8 @@ class _OnnxImage(torch.nn.Module):
                 f"max error {max(result[1] for result in results):.6f}",
             )
         if not accepted:
-            return "rejected", reference if tile is not None and self.automatic_device else None
+            keep = self.automatic_device or self.cpu_on_mismatch
+            return "rejected", reference if tile is not None and keep else None
         state["timing"] = (gpu_ms, cpu_ms)
         state["slower"] = gpu_ms is not None and gpu_ms > cpu_ms
         self._check_speed(gpu_ms, cpu_ms, reference)
@@ -1782,6 +1804,12 @@ class OnnxImageDescriptor:
             self.model.cpu_fallback_announced = False
             self.model._cpu_fallback_busy = False
         self.model.automatic_device = enabled
+
+    def set_cpu_on_mismatch(self, enabled: bool) -> None:
+        if enabled != self.model.cpu_on_mismatch:
+            self.reset_execution_evidence()
+            self.model.cpu_fallback_announced = False
+        self.model.cpu_on_mismatch = enabled
 
     @property
     def using_cpu_fallback(self) -> bool:

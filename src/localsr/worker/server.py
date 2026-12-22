@@ -5468,6 +5468,7 @@ class WorkerServer:
 
         send_message(LogMessage(level="info", message="Starting video inference..."))
         self.engine.automatic_device = bool(data.get("automatic_device", False))
+        self.engine.cpu_on_mismatch = True
         try:
             result = _run_video_job_fn()(
                 config=config,
@@ -5511,6 +5512,7 @@ class WorkerServer:
             return
         finally:
             self.engine.automatic_device = False
+            self.engine.cpu_on_mismatch = False
             preview_encoder.close()
             source_encoder.close()
 
