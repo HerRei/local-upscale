@@ -1869,3 +1869,114 @@ def test_gate_fails_on_a_tree_without_native_files(tmp_path: Path) -> None:
         report = json.loads(report_file.read_text(encoding="utf-8"))
         assert report["passed"] is False
         assert "no native files" in report["error"]
+
+
+def test_check_notices_reads_the_shipped_tree_not_the_repository_copy(tmp_path: Path) -> None:
+    """A package without THIRD_PARTY_NOTICES.md fails --check-notices; the repository's copy
+    proves nothing about the package (regression review L3)."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_macos_tree(tmp_path / "app")
+    _write(tree / "Contents/Resources/LICENSE", b"AGPL\n")
+    report_file = tmp_path / "report.json"
+    rc = gate.main(
+        [str(tree), "--platform", "macos", "--check-notices", "--output", str(report_file)]
+    )
+    assert rc == 1
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["missing_notices"], report
+
+
+@pytest.mark.parametrize(
+    ("entry_id", "native", "licence"),
+    [
+        ("psutil-extension", "psutil/_psutil_windows.pyd", "psutil-7.2.2.dist-info/LICENSE"),
+        (
+            "regex-extension",
+            "regex/_regex.cp311-win_amd64.pyd",
+            "regex-2026.11.19.dist-info/licenses/LICENSE.txt",
+        ),
+        (
+            "pyyaml-extension",
+            "yaml/_yaml.cp311-win_amd64.pyd",
+            "pyyaml-6.0.4.dist-info/licenses/LICENSE",
+        ),
+        (
+            "markupsafe-extension",
+            "markupsafe/_speedups.cp311-win_amd64.pyd",
+            "markupsafe-3.0.4.dist-info/licenses/LICENSE.txt",
+        ),
+        (
+            "charset-normalizer-extensions",
+            "charset_normalizer/md.cp311-win_amd64.pyd",
+            "charset_normalizer-3.5.2.dist-info/licenses/LICENSE",
+        ),
+    ],
+)
+def test_python_extension_notices_need_the_shipped_wheel_licence(
+    tmp_path: Path, entry_id: str, native: str, licence: str
+) -> None:
+    """These packages are not named in THIRD_PARTY_NOTICES.md; their licence ships in the
+    wheel metadata the worker bundles, and the gate checks that file (L3)."""
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "engine/_internal" / native, build_minimal_pe())
+    _write(
+        tree / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    _write(tree / "engine/_internal/LICENSE", b"AGPL\n")
+
+    def missing() -> list[str]:
+        report = gate.verify_trees(
+            [tree], platform_name="windows", manifest=manifest, check_notices=True
+        )
+        assert report["matched_entries"].get(entry_id) == 1, report
+        return [item["entry"] for item in report["missing_notices"]]
+
+    assert entry_id in missing()
+    _write(tree / "engine/_internal" / licence, b"licence text\n")
+    assert entry_id not in missing()
+
+
+def test_linux_bzip2_and_libuuid_notices_are_the_shipped_ubuntu_copyright_files(
+    tmp_path: Path,
+) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    tree = _clean_linux_tree(tmp_path / "appdir")
+    internal = tree / "usr/lib/LocalSR/engine/_internal"
+    _write(internal / "libbz2.so.1.0", ELF_MAGIC)
+    _write(internal / "libuuid.so.1", ELF_MAGIC)
+    _write(internal / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+
+    def missing() -> set[str]:
+        report = gate.verify_trees(
+            [tree], platform_name="linux", manifest=manifest, check_notices=True
+        )
+        return {item["entry"] for item in report["missing_notices"]}
+
+    assert {"bzip2", "util-linux-libuuid"} <= missing()
+    for package in ("libbz2-1.0", "libuuid1"):
+        _write(internal / "ubuntu-notices" / package / "copyright", b"Ubuntu copyright\n")
+    assert not {"bzip2", "util-linux-libuuid"} & missing()
+
+    # The Linux worker spec stages exactly those copyright files.
+    for package in ("libbz2-1.0", "libuuid1"):
+        _write(tmp_path / "host/usr/share/doc" / package / "copyright", b"Ubuntu copyright\n")
+    spec_text = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    start = spec_text.index(
+        'if sys.platform == "linux":', spec_text.index("# These Ubuntu native libraries")
+    )
+    end = spec_text.index("# CUDA 13 Linux wheels", start)
+    namespace = {
+        "Path": lambda path: tmp_path / "host" / path.lstrip("/"),
+        "sys": SimpleNamespace(platform="linux"),
+        "datas": [],
+    }
+    exec(spec_text[start:end], namespace)
+    staged = {f"{dest}/{Path(source).name}" for source, dest in namespace["datas"]}
+    assert {"ubuntu-notices/libbz2-1.0/copyright", "ubuntu-notices/libuuid1/copyright"} <= staged

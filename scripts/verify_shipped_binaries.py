@@ -1002,9 +1002,8 @@ def _load_notices_text(trees: list[Path], repo_root: Path) -> str:
         ):
             if candidate.is_file():
                 return candidate.read_text(encoding="utf-8", errors="replace")
-    fallback = repo_root / "THIRD_PARTY_NOTICES.md"
-    if fallback.is_file():
-        return fallback.read_text(encoding="utf-8", errors="replace")
+    # Only the package's own copy counts: the repository's copy (repo_root) proves nothing
+    # about what ships, so it is no fallback.
     return ""
 
 

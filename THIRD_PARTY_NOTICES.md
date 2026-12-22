@@ -1724,7 +1724,8 @@ The frozen Linux engine includes the build host's package copyright files in
 `engine/_internal/ubuntu-notices/<package>/copyright` for libgtk-3-0,
 libgdk-pixbuf-2.0-0, librsvg2-common, libpulse0, libdeflate0, libquadmath0,
 libibverbs1, ibverbs-providers, libgstreamer1.0-0, libnl-3-200,
-libnl-route-3-200 and librdmacm1 when those packages are installed. The
+libnl-route-3-200, librdmacm1, libbz2-1.0 (bzip2) and libuuid1 (util-linux
+libuuid) when those packages are installed. The
 LGPL-2 and LGPL-2.1 texts are included in the same notice directory.
 Corresponding Ubuntu source packages accompany the AppImage, including the
 GTK input modules, print modules and image loaders. For the Ubuntu
