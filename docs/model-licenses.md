@@ -803,9 +803,13 @@ describes the bundles and what they need.
   `af562de40a975439a0f55340221bf48c951e2fc5ad0e11df0bdd73c8091eefcf`, distributed with the
   upstream `LICENSE.md` and `NOTICE.md`), paired with Qwen3-VL-4B-Instruct text encoders
   ([Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF),
-  Apache-2.0, commit `1cd86afb9a95c410a6038ab3b40d8b578c892266`) and the FLUX.2 autoencoder
+  Apache-2.0, commit `1cd86afb9a95c410a6038ab3b40d8b578c892266`, Q4_K_M example component
+  `Qwen3VL-4B-Instruct-Q4_K_M.gguf`, `2,497,281,664` bytes, SHA-256
+  `66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a`) and the FLUX.2 autoencoder
   ([Comfy-Org/vae-text-encorder-for-flux-klein-4b](https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b),
-  Apache-2.0, commit `5f526678002e43af5551dadb73ce2e8c91b43afe`). Because FLUX Kommunity License
+  Black Forest Labs, Apache-2.0, commit `5f526678002e43af5551dadb73ce2e8c91b43afe`,
+  `split_files/vae/flux2-vae.safetensors`, `336,211,292` bytes, SHA-256
+  `868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3`). Because FLUX Kommunity License
   v1.0 restricts weight redistribution to non-commercial purposes and caps commercial output use
   at Qualifying Users under US$5,000,000 annual gross revenue (including affiliates) alongside the
   Acceptable Use Policy, LocalSR never mirrors these weights on `HerRei/localsr-models`, never

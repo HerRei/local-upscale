@@ -88,6 +88,32 @@ describe('example pictures', () => {
     const ids = EXAMPLES.map((example) => example.model_id);
     expect(new Set(ids).size).toBe(ids.length);
   });
+  it('includes a Colour edit example for FLUX.3 Image Klein on the same source as FLUX.2 klein', () => {
+    const flux2 = exampleForModel('flux2_klein_4b_q4_0')!;
+    const flux3 = exampleForModel('flux3_image_klein_q4_k_m');
+    expect(flux3).toBeDefined();
+    expect(flux3!.before).toBe(flux2.before);
+    expect(flux3!.width).toBe(flux2.width);
+    expect(flux3!.height).toBe(flux2.height);
+    expect(flux3!.source.id).toBe(flux2.source.id);
+
+    const editPool = demoSnapshot().edit.models.map((item) => subjectOfEdit(item));
+    const q8 = editPool.find((item) => item.model_id === 'flux3_image_klein_q8_0')!;
+    expect(exampleChoice(q8, editPool)).toMatchObject({
+      borrowed: true,
+      via: 'family',
+      example: { model_id: 'flux3_image_klein_q4_k_m' },
+    });
+  });
+
+  it('labels every FLUX.3 Image Klein example as AI-edited', () => {
+    const flux3 = EXAMPLES.filter((example) => example.model_id.startsWith('flux3_image_klein_'));
+    expect(flux3.length).toBeGreaterThan(0);
+    for (const example of flux3) {
+      expect(example.alt).toMatch(/^AI-edited example:/);
+      expect(example.made.settings).toMatch(/ · AI-edited$/);
+    }
+  });
 });
 
 describe('example captions', () => {
