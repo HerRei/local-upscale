@@ -787,7 +787,8 @@ def test_desktop_names_the_same_core_ml_architectures_as_the_worker():
     ).read_text(encoding="utf-8")
 
     def listed(name):
-        return set(re.findall(r"'(\w+)'", re.search(rf"{name} = new Set\(\[(.*?)\]\)", source)[1]))
+        found = re.search(rf"{name} = new Set\(\[(.*?)\]", source, re.S)
+        return set(re.findall(r"'(\w+)'", found[1]))
 
     # The catalog names two Spandrel architectures differently, and names one of them twice.
     from localsr.core.inference import _GATE_ARCH_ALIASES
@@ -2027,6 +2028,9 @@ def test_coreml_probe_times_optimized_pytorch_path_at_real_tile_shape(fake_corem
     assert plksr_desc.architecture.name == "PLKSR"
 
     # Load through InferenceEngine.load_model (the production path) with Core ML active.
+    # This test is about the PyTorch probe, so it keeps RealPLKSR on its GPU unit alone.
+    monkeypatch.setitem(coreml_runtime.COMPUTE_UNITS, "PLKSR", (CORE_ML_GPU,))
+
     class Adapter:
         def load(self, path, device, precision, *, coreml_units=(), **_options):
             assert coreml_units == (CORE_ML_GPU,)

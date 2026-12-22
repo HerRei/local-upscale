@@ -12,8 +12,15 @@ export const NEURAL_ENGINE_ID = 'neural-engine';
 // src/localsr/core/coreml_runtime.py (tests/test_coreml_runtime.py and engineParity.test.ts
 // check it). The engine reads the architecture from the checkpoint, where `ESRGAN` and
 // `RealESRGAN` are one (`_GATE_ARCH_ALIASES`); the catalog uses both names.
-const NEURAL_ENGINE_ARCHITECTURES = new Set(['SPAN', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'PULSE']);
-const CORE_ML_GPU_ARCHITECTURES = new Set(['RealPLKSR']);
+const NEURAL_ENGINE_ARCHITECTURES = new Set([
+  'SPAN',
+  'ESRGAN',
+  'RealESRGAN',
+  'FBCNN',
+  'PULSE',
+  'RealPLKSR',
+]);
+const CORE_ML_GPU_ARCHITECTURES = new Set([] as string[]);
 // Default catalog architectures an NPU runs when the engine does not report `npu_architectures`,
 // mirroring NPU_ARCHITECTURES in src/localsr/core/onnx_runtime.py (tests/test_onnx_runtime.py
 // and engineParity.test.ts check it).

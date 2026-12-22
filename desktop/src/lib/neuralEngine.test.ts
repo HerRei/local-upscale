@@ -76,7 +76,7 @@ describe('Neural Engine hardware entry', () => {
     const on = { device_id: 'mps', neural_engine: true };
     const caps = capabilities(true);
     expect(engineLabel(on, caps, 'SPAN', 'Apple GPU (Metal)')).toBe('Neural Engine');
-    expect(engineLabel(on, caps, 'RealPLKSR', 'Apple GPU (Metal)')).toBe('Apple GPU (Core ML)');
+    expect(engineLabel(on, caps, 'RealPLKSR', 'Apple GPU (Metal)')).toBe('Neural Engine');
     expect(engineLabel(on, caps, 'HAT', 'Apple GPU (Metal)')).toBe(
       'Apple GPU (Metal) · this model is unsupported on the Neural Engine',
     );

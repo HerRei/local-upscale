@@ -46,9 +46,10 @@ NEURAL_ENGINE = "CPU_AND_NE"
 CORE_ML_GPU = "CPU_AND_GPU"
 
 # SPAN, RRDBNet, FBCNN and PULSE map to the Neural Engine. RealPLKSR's 17x17
-# partial convolutions fall back to the CPU on the Neural Engine, and the Neural
-# Engine's compiler did not finish loading the 400x400 program in over 10 minutes
-# (M1 Pro, macOS 27.2), so its Core ML route uses the GPU, which loads it in 3 s.
+# partial convolutions fall back to the CPU on the Neural Engine (it runs odd kernels up
+# to 13x13 on an M1 Pro), so its program is converted from an exact rewrite that splits
+# each 17x17 kernel into 9x9 blocks over shifted inputs (core/plksr_neural_engine.py):
+# every operation then runs on the Neural Engine and the 288x288 program loads in ~6 s.
 # HAT, SwinIR and NAFNet produce broken fp16 output and SCUNet does not convert,
 # so every other architecture keeps PyTorch. The one RealPLKSR checkpoint that shares the
 # photo's group-norm statistics across tiles (CatalogModel.shared_tile_statistics, the 1x
@@ -61,7 +62,7 @@ COMPUTE_UNITS = {
     "ESRGAN": (NEURAL_ENGINE, CORE_ML_GPU),
     "FBCNN": (NEURAL_ENGINE, CORE_ML_GPU),
     "PULSE": (NEURAL_ENGINE, CORE_ML_GPU),
-    "PLKSR": (CORE_ML_GPU,),
+    "PLKSR": (NEURAL_ENGINE, CORE_ML_GPU),
 }
 # A per-checkpoint exception to the architecture table, keyed by catalog model id. NAFNet as an
 # architecture stays on PyTorch (community checkpoints break in fp16), but LocalSR's own face
@@ -120,6 +121,9 @@ CACHED_LOAD_SECONDS = 15.0
 COREML_SLOT = "coreml"
 # Bump when the conversion recipe changes so stale programs are not reused.
 RECIPE_VERSION = 1
+# Architectures whose conversion recipe changed on its own: 2 = RealPLKSR converted from
+# the Neural Engine rewrite (plksr_neural_engine), so programs from the 17x17 recipe go.
+RECIPE_VERSION_BY_ARCHITECTURE = {"PLKSR": 2}
 GATE_VERSION = 2
 CACHE_ENV = "LOCALSR_COREML_CACHE"
 DISABLE_ENV = "LOCALSR_DISABLE_COREML"
@@ -532,14 +536,14 @@ class _Program:
         self.chip = _chip_name()
         self.macos = platform.mac_ver()[0]
         self.prefix = f"{architecture}-{identity[:16]}-{shape[0]}x{shape[1]}-"
+        recipe = RECIPE_VERSION_BY_ARCHITECTURE.get(architecture, RECIPE_VERSION)
         if os.environ.get("LOCALSR_COREML_STABLE_KEY", "1").strip() != "0":
             ct_parts = str(ct.__version__).split(".")
             ct_minor = ".".join(ct_parts[:2]) if len(ct_parts) >= 2 else str(ct.__version__)
-            name = f"{self.prefix}r{RECIPE_VERSION}-ct{ct_minor}"
+            name = f"{self.prefix}r{recipe}-ct{ct_minor}"
         else:
             name = (
-                f"{self.prefix}r{RECIPE_VERSION}"
-                f"-ct{ct.__version__}-torch{torch.__version__.split('+')[0]}"
+                f"{self.prefix}r{recipe}-ct{ct.__version__}-torch{torch.__version__.split('+')[0]}"
             )
         self.directory = root / name
         self.compiled = self.directory / "model.mlmodelc"
@@ -1361,6 +1365,10 @@ class _CoreMLImage(torch.nn.Module):
         def convert() -> None:
             with _without_runtime_patches(self.source_descriptor.model):
                 raw = _RawImage(self.source_descriptor).eval()
+            if self.architecture == "PLKSR":
+                from .plksr_neural_engine import prepare_for_neural_engine
+
+                prepare_for_neural_engine(raw.model)
             program.ensure_compiled(raw, self.input_channels)
 
         def finished_late(kind: str, _value) -> None:
