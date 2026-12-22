@@ -3374,9 +3374,19 @@ def test_btier_verify_prepared_release_requires_all_a_and_allows_optional_b(
     write_prepared(a_only, a_ids, a_ids)
     verify_prepared.verify(a_only, manifest_path, COMMIT, previous_engine_files=prev_list)
 
-    # All A plus B (with source) passes.
+    # All A plus B (with source) passes. The Intel Mac edition's source bundle must exist:
+    # its notices are checked.
     with_b = tmp_path / "with-b"
     write_prepared(with_b, all_ids, all_ids)
+    with tarfile.open(with_b / "source.tar.gz", "w:gz") as archive:
+        for name, data in (
+            ("source/THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes()),
+            ("source/extra-sources/libraw/LibRaw-0.21.4.tar.gz", b"libraw-0.21.4-source"),
+            ("source/licenses/onnxruntime/ThirdPartyNotices.txt", b"onnxruntime notices"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
     verify_prepared.verify(with_b, manifest_path, COMMIT, previous_engine_files=prev_list)
 
     # Missing an A target fails.
@@ -3691,3 +3701,41 @@ def test_l7_verify_prepared_release_enforces_macos_x86_64_bundle_notices(tmp_pat
         info.size = len(notices_bytes)
         archive.addfile(info, io.BytesIO(notices_bytes))
     verify_prepared.verify_macos_x86_64_app_archive(good_app)
+
+
+def test_verify_prepared_release_fails_when_the_intel_source_bundle_is_missing(
+    tmp_path: Path,
+) -> None:
+    """An Intel Mac installer in a prepared release needs its source bundle on disk: the
+    notices check never skips quietly (regression review L16)."""
+    manifest_path = ROOT / "ci/tauri-release-artifacts.json"
+    prev_list = tmp_path / "previous-engine-files.txt"
+    prev_list.write_text("# Releases: 0.7.4-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+    all_ids = [t["id"] for t in release_targets.targets()]
+    out = tmp_path / "prepared"
+    out.mkdir()
+    asset = out / "LocalSR-v0.8.0-beta-Windows-CPU-x86_64.exe"
+    asset.write_bytes(b"installer")
+    digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+    index = {
+        "repository_commit": COMMIT,
+        "version": "0.8.0-beta",
+        "installers": [{"id": tid} for tid in all_ids],
+        "source_matrix": {
+            tid: (
+                "LocalSR-v0.8.0-beta-macOS-x86_64-source-and-notices.tar.gz"
+                if tid == "macos-x86_64-cpu"
+                else f"{tid}-source.tar.gz"
+            )
+            for tid in all_ids
+        },
+        "public_assets": [{"filename": asset.name, "sha256": digest, "size": asset.stat().st_size}],
+    }
+    (out / "release-index.json").write_text(json.dumps(index), encoding="utf-8")
+    (out / "SHA256SUMS").write_text(f"{digest}  {asset.name}\n", encoding="utf-8")
+    (out / "release-files.txt").write_text(
+        "\n".join(str(out / n) for n in (asset.name, "SHA256SUMS", "release-index.json")) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="macOS x86_64 source"):
+        verify_prepared.verify(out, manifest_path, COMMIT, previous_engine_files=prev_list)
