@@ -55,8 +55,8 @@ def test_sample_is_consistent_with_the_clients_formulas(sample):
 
 
 def test_server_page_uses_the_same_fixed_reference_sentence_as_the_app():
-    app = Path("desktop/src/BenchmarkPanel.svelte").read_text()
-    en = json.loads(Path("desktop/src/locales/en.json").read_text())
+    app = Path("desktop/src/BenchmarkPanel.svelte").read_text(encoding="utf-8")
+    en = json.loads(Path("desktop/src/locales/en.json").read_text(encoding="utf-8"))
     score_help = (
         en["benchmark.scoreHelp"].replace("{{ref}}", "1,000").replace("{{double}}", "2,000")
     )
