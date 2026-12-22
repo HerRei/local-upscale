@@ -1959,8 +1959,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join(VERDICT_FILE);
         let none = |_: EngineRecommendation| {};
-        let _ = detect_linux(Some(&file), &none);
-        let _ = detect_windows(Some(&file), &none);
+        let linux = detect_linux(Some(&file), &none);
+        let windows = detect_windows(Some(&file), &none);
+        assert!(!linux.backend.is_empty());
+        assert!(!windows.backend.is_empty());
+        // A verdict is kept only from a probe that worked: where nvidia-smi gives nothing,
+        // neither detection may have written one.
+        if probe_nvidia(NVIDIA_SMI_TIMEOUT).is_none() {
+            assert!(!file.exists(), "a verdict was kept without a working probe");
+        }
     }
 
     #[test]
