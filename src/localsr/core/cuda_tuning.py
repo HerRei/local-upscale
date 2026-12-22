@@ -271,23 +271,30 @@ ROCM_TUNING_TABLE: tuple[RocmTuningRule, ...] = (
         model="tiled_gpu_queue",
         setting="queue_tiles",
         value=True,
-        arches=("gfx906",),
+        arches=("gfx906", "gfx1200"),
         min_free_vram_mib=0,
         switch=GPU_QUEUE_CUDA_SWITCH,
-        measured_gain="VII 2.13+rocm7.2 PULSE-S 720p 1.09x / 1080p 1.06x, bit-identical",
+        measured_gain=(
+            "VII 2.13+rocm7.2 PULSE-S 720p 1.09x / 1080p 1.06x, bit-identical; RX9060 "
+            "2.13+rocm7.2 (lane 410, FIND_MODE=FAST, real 2.4/9.8 MP photos, 4 paired runs) "
+            "PULSE 1.19-1.47x, SPAN 1.13-1.73x, bit-identical, +12 MiB peak"
+        ),
     ),
     RocmTuningRule(
         model="flashvsr_v11",
         setting="tcd_dtype",
         value="float16",
-        # No architecture by default: the RX 9060 (gfx1200) speed-up is measured, but the
-        # quality of BF16 DiT + FP16 TCDecoder on ROCm is not (lane 137 REPORT.md:131 asks for
-        # that real-weight PSNR run; the whole-FP16 run was 42.9 dB at 1080p). Add "gfx1200"
-        # here once that run passes. Until then LOCALSR_FLASHVSR_TCD_DTYPE=float16 opts in.
-        arches=(),
+        # RX 9060 XT (gfx1200), lane 410 real-weight run: two real 1080p clips (29 frames,
+        # 10 GiB card) against an FP32 TCDecoder, the FP16 decoder is closer to FP32 than the
+        # BF16 one it replaces (60.0 / 61.8 dB, max 2 / 5 vs 52.9 / 55.1 dB, max 15 / 21),
+        # ground-truth PSNR unchanged (+/-0.002 dB), peak +0.03 GiB.
+        arches=("gfx1200",),
         min_free_vram_mib=0,
         switch=FLASHVSR_TCD_DTYPE_ENV,
-        measured_gain="RX9060 2.13+rocm7.2 TCDecoder 2.35-2.41x (0.469->0.195 s/f 1080p), finite",
+        measured_gain=(
+            "RX9060 2.13+rocm7.2 real 1080p: TCDecoder 0.421->0.197 s/f (2.1x), whole clip "
+            "1.47->1.31 s/f (1.12x); 60.0/61.8 dB vs FP32 decoder (BF16: 52.9/55.1 dB)"
+        ),
     ),
 )
 
@@ -668,9 +675,8 @@ def select_rocm_flashvsr_tcd_dtype(
 
     Accepts ``auto`` (default), ``same``, ``float16``, or ``bfloat16``. Under ``auto``, an
     architecture listed in the ``tcd_dtype`` rule selects ``torch.float16`` when DiT runs in
-    ``torch.bfloat16``. The list is empty until the RX 9060 XT quality run passes (the 2.35-2.41x
-    TCDecoder speed-up is measured, its PSNR is not). Returns ``None`` when TCDecoder should stay
-    in ``dit_dtype``.
+    ``torch.bfloat16`` (the RX 9060 XT, gfx1200, measured in lane 410). Returns ``None`` when
+    TCDecoder should stay in ``dit_dtype``.
     """
     raw = os.environ.get(FLASHVSR_TCD_DTYPE_ENV, "auto").strip().lower()
     if raw == "same":

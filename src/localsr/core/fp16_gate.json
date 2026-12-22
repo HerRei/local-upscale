@@ -49,12 +49,12 @@
   "rocm-gfx1200": {
     "ESRGAN": {
       "passed": false,
-      "min_psnr": 47.3,
-      "max_abs_error": 54,
+      "min_psnr": 46.06,
+      "max_abs_error": 25,
       "nan_inf": false,
-      "speedup": 2.153,
+      "speedup": 1.657,
       "measured_on": "AMD Radeon RX 9060 XT",
-      "date": "2026-12-12"
+      "date": "2026-12-22"
     },
     "PULSE": {
       "passed": true,
@@ -87,12 +87,12 @@
     },
     "ESRGAN": {
       "passed": false,
-      "min_psnr": 57.48,
-      "max_abs_error": 1,
+      "min_psnr": 45.61,
+      "max_abs_error": 24,
       "nan_inf": false,
-      "speedup": 1.484,
+      "speedup": 1.624,
       "measured_on": "AMD Radeon VII",
-      "date": "2026-12-16"
+      "date": "2026-12-22"
     },
     "FBCNN": {
       "passed": false,
