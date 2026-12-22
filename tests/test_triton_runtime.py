@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 
 import torch
@@ -203,5 +204,8 @@ def test_frozen_cuda_external_runtime_requires_explicit_matching_wheel(monkeypat
     metadata = tmp_path / "triton-3.9.0.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text("Name: triton\nVersion: 3.9.0\n", encoding="utf-8")
+    # importlib.metadata caches a folder's listing by its modification time, and Windows file
+    # times move in ~16 ms steps: without this the listing from the call above can come back.
+    importlib.invalidate_caches()
     assert triton_runtime.configure_external_triton_runtime()
     assert sys.path[-1] == str(tmp_path)
