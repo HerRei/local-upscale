@@ -1272,4 +1272,71 @@ describe('finished video playback windows', () => {
       Reflect.deleteProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback');
     }
   });
+
+  it('rides out one decoder stall and switches to the paired copy only when stalls repeat', async () => {
+    const callbacks = new Map<HTMLVideoElement, VideoFrameRequestCallback>();
+    Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', {
+      value: vi.fn(function (this: HTMLVideoElement, cb: VideoFrameRequestCallback) {
+        callbacks.set(this, cb);
+        return 1;
+      }),
+      configurable: true,
+    });
+    Object.defineProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback', {
+      value: vi.fn(),
+      configurable: true,
+    });
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const compatibilityneeded = vi.fn();
+    try {
+      const rendered = render(VideoComparison, {
+        props: {
+          originalSrc: 'asset://localhost/original.mp4',
+          enhancedSrc: 'asset://localhost/enhanced.mp4',
+          fps: 30,
+          frameMatched: true,
+        },
+        events: { compatibilityneeded },
+      });
+      const videos = Array.from(rendered.container.querySelectorAll('video'));
+      for (const video of videos) {
+        Object.defineProperties(video, {
+          duration: { value: 1860, configurable: true },
+          videoWidth: { value: 1920, configurable: true },
+          videoHeight: { value: 1080, configurable: true },
+          readyState: { value: 4, configurable: true },
+        });
+        await fireEvent.loadedMetadata(video);
+      }
+      await fireEvent.play(videos[1]);
+      const frame = (side: number, index: number) =>
+        callbacks.get(videos[side])!(0, { mediaTime: index / 30 } as VideoFrameCallbackMetadata);
+      // A frame on one side that the other never presents within a second is one stall.
+      const stall = (index: number) => {
+        frame(0, index);
+        now += 1500;
+        frame(1, index + 500);
+        now += 100;
+      };
+      stall(0);
+      expect(compatibilityneeded).not.toHaveBeenCalled();
+      // The decoders agree again: direct playback goes on.
+      now += 5_000;
+      frame(0, 40);
+      frame(1, 40);
+      expect(compatibilityneeded).not.toHaveBeenCalled();
+      stall(60);
+      stall(120);
+      expect(compatibilityneeded).toHaveBeenCalledTimes(1);
+      rendered.unmount();
+    } finally {
+      canvas.mockRestore();
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback');
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback');
+    }
+  });
 });

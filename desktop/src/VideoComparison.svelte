@@ -105,6 +105,8 @@
   let pairedTime: number | undefined;
   let pairWaitingSince = 0;
   let directFailed = false;
+  /** When the two decoders last failed to present the same frame for a second while playing. */
+  let directStalls: number[] = [];
   const directFrames: Record<DirectSide, CapturedFrame[]> = { original: [], enhanced: [] };
   const directCallbacks: Partial<Record<DirectSide, number>> = {};
   $: exactDirect =
@@ -561,11 +563,25 @@
     const match = other.find(matches);
     if (!match) {
       // A file can pass canPlayType but present a different timing grid.
-      // Switch to a bounded paired window if the decoders cannot agree.
-      if (!pairWaitingSince) pairWaitingSince = performance.now();
-      else if (playing && performance.now() - pairWaitingSince > 1000) {
-        directFailed = true;
-        dispatch('compatibilityneeded');
+      // Switch to a bounded paired window if the decoders cannot agree. A paused
+      // player, or a side that is still seeking or buffering, is not a stall.
+      const other = side === 'original' ? enhanced : original;
+      if (!playing || !other || other.seeking || other.readyState < 2) {
+        pairWaitingSince = 0;
+        return;
+      }
+      const now = performance.now();
+      if (!pairWaitingSince) pairWaitingSince = now;
+      else if (now - pairWaitingSince > 1000) {
+        // One stall (a busy decoder, a slow disk) starts pairing again; only stalls that
+        // keep coming switch the session to the paired copy.
+        directStalls = [...directStalls.filter((at) => now - at < 60_000), now];
+        if (directStalls.length >= 3) {
+          directFailed = true;
+          dispatch('compatibilityneeded');
+          return;
+        }
+        clearDirectFrames();
       }
       return;
     }
@@ -703,6 +719,7 @@
     stopDualClock();
     clearDirectFrames();
     directFailed = false;
+    directStalls = [];
     clearPendingSeeks();
     for (const video of [original, enhanced]) {
       video?.pause();
