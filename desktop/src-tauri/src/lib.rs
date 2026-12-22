@@ -647,6 +647,7 @@ fn build_application(
                 commands::open_download_page,
                 commands::reveal_data_folder,
                 commands::open_custom_model_tutorial,
+                commands::open_intel_mac_help,
                 commands::open_privacy_page,
                 commands::open_licences_page,
                 commands::open_nvidia_licence,

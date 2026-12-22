@@ -801,3 +801,86 @@ def test_btier_workflow_jobs_hotfix_skip_and_isolation() -> None:
     docs = (ROOT / "docs/releasing.md").read_text(encoding="utf-8")
     assert "Tier A" in docs and "Tier B" in docs
     assert "labs=false" in docs or "labs: false" in docs
+
+
+def test_macos_x86_64_cpu_registry_entry_labs_env_and_engine_id_lock(tmp_path: Path) -> None:
+    entry = release_targets.target("macos-x86_64-cpu")
+    assert entry["tier"] == "B"
+    assert entry["labs"] is True
+    assert entry["platform"] == "macos"
+    assert entry["architecture"] == "x86_64"
+    assert entry["backend"] == "CPU"
+    assert entry["index"] == ""
+    assert entry["suffix"] == "macOS-x86_64-Labs.dmg"
+    assert entry["signing"] == "developer-id-notarized"
+    assert entry["update"] == {"backend": "cpu", "kind": "native"}
+    assert release_targets.platform_key(entry) == "darwin-x86_64-cpu-native"
+
+    assert "macos-x86_64-cpu" in [t["id"] for t in release_targets.optional_targets()]
+    assert "macos-x86_64-cpu" in [t["id"] for t in release_targets.optional_feed_targets()]
+    assert "macos-x86_64-cpu" not in [t["id"] for t in release_targets.required_targets()]
+    assert "macos-x86_64-cpu" not in [t["id"] for t in release_targets.required_feed_targets()]
+    assert [
+        t["id"] for t in release_targets.matrix("macos", "0.8.0-beta", tier="B")["include"]
+    ] == ["macos-x86_64-cpu"]
+    assert [
+        t["id"] for t in release_targets.matrix("macos", "0.8.0-beta", tier="A")["include"]
+    ] == ["macos-arm64-mps"]
+
+    env = release_targets.update_environment("macos-x86_64-cpu", COMMIT)
+    assert env["LOCALSR_BUILD_LABS"] == "1"
+    assert env["LOCALSR_UPDATE_BACKEND"] == "cpu"
+    assert env["LOCALSR_UPDATE_KIND"] == "native"
+    assert env["LOCALSR_ENGINE_ID"].startswith("macos-x86_64-cpu-")
+
+    artifacts = {item["id"]: item for item in release_targets.artifact_entries("0.8.0-beta")}
+    intel = artifacts["macos-x86_64-cpu"]
+    assert intel["tier"] == "B"
+    assert intel["optional"] is True
+    assert intel["labs"] is True
+    assert intel["update_target"] == "darwin-x86_64-cpu-native"
+    assert intel["filename"] == "LocalSR-v0.8.0-beta-macOS-x86_64-Labs.dmg"
+
+    # engine_id for macos-x86_64-cpu hashes requirements/locks/macos-x86_64-cpu.txt, not uv.lock.
+    lock_rel = Path("requirements/locks/macos-x86_64-cpu.txt")
+    # Build a minimal scratch root mirroring engine inputs so we can mutate the Intel lock.
+    import shutil
+
+    for rel in (
+        "src/localsr",
+        "packaging/tauri_worker.spec",
+        "packaging/worker_entrypoint.py",
+        "packaging/hooks",
+        "packaging/ffmpeg",
+        "packaging/nvidia",
+        "packaging/macos/worker-entitlements.plist",
+        "packaging/macos/media-helper",
+        "requirements/build-tools.txt",
+        "scripts/backend_wheelhouse.py",
+        "scripts/build_tauri_preview.py",
+        "scripts/build_edit_runtime.py",
+        "packaging/patches",
+        "scripts/build_media_helper.py",
+        "scripts/build_source_bundle.py",
+        "scripts/thin_macho_binaries.py",
+        "scripts/collapse_engine_links.py",
+        "scripts/collect_xpu_runtime.py",
+        "scripts/filter_macho_architecture.py",
+        "uv.lock",
+        str(lock_rel),
+    ):
+        src = ROOT / rel
+        dst = tmp_path / rel
+        if src.is_dir():
+            shutil.copytree(src, dst)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    id_before = release_targets.engine_id(entry, COMMIT, root=tmp_path)
+    (tmp_path / lock_rel).write_text(
+        (tmp_path / lock_rel).read_text(encoding="utf-8") + "\n# changed\n",
+        encoding="utf-8",
+    )
+    id_after_lock = release_targets.engine_id(entry, COMMIT, root=tmp_path)
+    assert id_after_lock != id_before

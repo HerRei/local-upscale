@@ -657,6 +657,11 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         "LOCALSR_NVIDIA_PACK_DIR",
         state.paths.next_root.join("nvidia-pack"),
     );
+    if let Some(edition) = crate::types::BuildInfo::current().edition {
+        command.env("LOCALSR_EDITION", edition);
+    } else {
+        command.env_remove("LOCALSR_EDITION");
+    }
     if let Some(mlx_dir) = crate::engine_manager::installed_mlx_runtime_dir(&state.paths.next_root)
     {
         command.env("LOCALSR_MLX_DIR", mlx_dir);
@@ -3344,7 +3349,8 @@ pub(crate) fn apply_job_envelope(
             }
         }
         "capabilities_info" => {
-            let capabilities = serde_json::from_value::<CapabilityInfo>(data.clone())?;
+            let mut capabilities = serde_json::from_value::<CapabilityInfo>(data.clone())?;
+            sanitize_capabilities_for_build(&mut capabilities, &crate::types::BuildInfo::current());
             let _io = lock(&state.settings_io)?;
             adopt_automatic_hardware(state, &capabilities)?;
             state.programs.grant_reported(&capabilities.media);
@@ -6011,6 +6017,25 @@ fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> 
     Ok(())
 }
 
+/// Strip MPS from worker capabilities on editions where Metal is off (Intel Mac Labs).
+pub(crate) fn sanitize_capabilities_for_build(
+    capabilities: &mut CapabilityInfo,
+    build: &crate::types::BuildInfo,
+) {
+    if build.allows_mps() {
+        return;
+    }
+    capabilities
+        .devices
+        .retain(|device| device.id != "mps" && device.device_type != "mps");
+    if let Some(choice) = capabilities.device_choice.as_mut() {
+        if choice.device_id == "mps" {
+            choice.device_id = "cpu".into();
+            choice.code = "only_device".into();
+        }
+    }
+}
+
 /// Also used when a settings recovery restores factory defaults with known hardware.
 pub(crate) fn resolve_automatic_hardware(
     settings: &mut crate::types::UiSettings,
@@ -6018,6 +6043,25 @@ pub(crate) fn resolve_automatic_hardware(
     supported: bool,
     choose_device: bool,
 ) {
+    resolve_automatic_hardware_for_build(
+        settings,
+        capabilities,
+        supported,
+        choose_device,
+        &crate::types::BuildInfo::current(),
+    );
+}
+
+pub(crate) fn resolve_automatic_hardware_for_build(
+    settings: &mut crate::types::UiSettings,
+    capabilities: &CapabilityInfo,
+    supported: bool,
+    choose_device: bool,
+    build: &crate::types::BuildInfo,
+) {
+    if !build.allows_mps() && settings.device_id == "mps" {
+        settings.device_id = "cpu".into();
+    }
     let default_device = first_run_device_for(capabilities).unwrap_or_else(|| "cpu".into());
     // CPU is the placeholder in fresh factory defaults, including defaults saved before
     // hardware detection. The legacy engine-install flow also selected an available GPU.

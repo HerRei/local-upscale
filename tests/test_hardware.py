@@ -1216,3 +1216,31 @@ def test_igpu_fallback_picks_sole_igpu_and_falls_back_when_slower_than_cpu(monke
         "device_id": "directml:0",
         "code": "picked",
     }
+
+
+def test_intel_mac_edition_disables_mps_even_when_torch_reports_mps_available(monkeypatch):
+    gib = 1024**3
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "x86_64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 11 * gib))
+    monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _total, _available: {})
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_built", lambda: True)
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(hardware.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        hardware.torch,
+        "xpu",
+        SimpleNamespace(is_available=lambda: False),
+        raising=False,
+    )
+
+    assert hardware.is_intel_mac_edition() is True
+    assert hardware.mps_usable() is False
+    report = hardware.get_capability_report()
+    assert [device["id"] for device in report["devices"]] == ["cpu"]
+
+    # Apple silicon macOS keeps MPS usable when PyTorch reports MPS available.
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    assert hardware.is_intel_mac_edition() is False
+    assert hardware.mps_usable() is True

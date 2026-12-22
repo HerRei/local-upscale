@@ -22,6 +22,7 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { backendDetail } from './lib/backendText';
+  import { isIntelMacEdition } from './lib/buildEdition';
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
   import { activeLocale, formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
@@ -2009,6 +2010,7 @@
   // run here ('' when it can).
   $: chosenPhotoModel =
     settings.task === 'upscale' ? photoModel(snapshot, settings.selected_model_id) : undefined;
+  $: intelMacEdition = isIntelMacEdition(snapshot.build);
   $: photoModelReason = chosenPhotoModel
     ? (photoModelUnavailable(
         chosenPhotoModel,
@@ -2018,6 +2020,7 @@
         {
           plan: photoPlans[chosenPhotoModel.model_id],
           liveAvailableRam: runBusy ? 0 : snapshot.runtime.live_system_ram_available,
+          intelMac: intelMacEdition,
         },
       )?.reason ?? '')
     : '';
@@ -2112,6 +2115,8 @@
     snapshot.engine,
     snapshot.capabilities,
     settings.device_id,
+    undefined,
+    intelMacEdition,
   );
   $: temporalUnavailableReason =
     (selectedVideoModel && videoAvailable[selectedVideoModel.model_id]?.reason) ?? '';
@@ -2347,7 +2352,7 @@
             ? !photoModelReason && chosenPhotoModel.installed
             : settings.selected_model_id === '__custom__'
               ? Boolean(settings.custom_model_path) &&
-                (!customModelNeedsOptIn || settings.allow_unsafe_pickle_model)
+                (!customModelNeedsOptIn || (!intelMacEdition && settings.allow_unsafe_pickle_model))
               : Boolean(selectedModel?.installed);
   $: interpolationStage = plan.find((stage) => stage.kind === 'interpolate');
   $: interpolationReady = !interpolationStage || interpolationStage.installed;
@@ -11353,6 +11358,7 @@
     canOpenTrials,
     canTryOthers,
     customModelNeedsOptIn,
+    intelMacEdition,
     licenseReviewModel,
     preparing,
     hasNothingToRun,

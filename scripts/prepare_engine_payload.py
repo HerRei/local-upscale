@@ -233,7 +233,7 @@ def prepare(
     resolved_os = os_name or (
         "windows" if worker.endswith(".exe") else ("macos" if backend == "MPS" else "linux")
     )
-    resolved_arch = arch or ("aarch64" if resolved_os == "macos" else "x86_64")
+    resolved_arch = arch or ("aarch64" if resolved_os == "macos" and backend == "MPS" else "x86_64")
     if resolved_os not in OS_VALUES or resolved_arch not in ARCH_VALUES:
         raise ValueError("unsupported engine payload platform")
     resolved_version = version or current_version()

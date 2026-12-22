@@ -183,6 +183,7 @@ UPDATE_TARGETS = {
     "linux-x86_64-cuda": "linux-x86_64-cuda-native",
     "linux-x86_64-rocm": "linux-x86_64-rocm-native",
     "linux-x86_64-xpu": "linux-x86_64-xpu-native",
+    "macos-x86_64-cpu": "darwin-x86_64-cpu-native",
 }
 
 
@@ -900,8 +901,12 @@ def test_platform_tool_signs_ci_artifacts_and_adds_their_feed_entries(tmp_path: 
         downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=recording
     )
     feed = json.loads(feed_path.read_text())
-    # The .deb has no entry of its own: apt installs its updates.
-    assert set(feed["platforms"]) == set(UPDATE_TARGETS.values()) - {"linux-x86_64-cpu-deb"}
+    # The .deb has no entry of its own: apt installs its updates. macOS Intel (Tier B Labs)
+    # is merged separately by its Mac release step, not by Windows/Linux add_platforms.
+    assert set(feed["platforms"]) == set(UPDATE_TARGETS.values()) - {
+        "linux-x86_64-cpu-deb",
+        "darwin-x86_64-cpu-native",
+    }
     # The macOS entry and the release text are left exactly as the Mac build wrote them.
     assert (
         feed["platforms"]["darwin-aarch64-mps-native"]
@@ -3283,9 +3288,13 @@ def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
 def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Default registry has Tier A targets plus linux-x86_64-xpu as Tier B (Labs).
-    assert [t["id"] for t in release_targets.optional_targets()] == ["linux-x86_64-xpu"]
+    # Default registry has Tier A targets plus linux-x86_64-xpu and macos-x86_64-cpu as Tier B (Labs).
+    assert [t["id"] for t in release_targets.optional_targets()] == [
+        "linux-x86_64-xpu",
+        "macos-x86_64-cpu",
+    ]
     assert "linux-x86_64-xpu" not in [t["id"] for t in release_targets.required_targets()]
+    assert "macos-x86_64-cpu" not in [t["id"] for t in release_targets.required_targets()]
     assert [
         t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="B")["include"]
     ] == ["linux-x86_64-xpu"]
@@ -3508,3 +3517,177 @@ def test_btier_previous_engine_files_and_upgrade_check_use_last_release_with_tar
         upgrade.fetch_release_seed_if_present(
             "v0.7.4-beta", "linux-x86_64-cpu", tmp_path / "seed-a"
         )
+
+
+def test_merge_platform_adds_intel_mac_entry_without_overwriting_arm64(tmp_path: Path) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    _mac, original = mac_feed(tmp_path)
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    before = json.loads(feed_path.read_text(encoding="utf-8"))
+    intel_target = release_targets.target("macos-x86_64-cpu")
+    intel_files = release_targets.update_files(intel_target, "1.2.3-beta")
+    intel_entry = json.loads(json.dumps(before["platforms"]["darwin-aarch64-mps-native"]))
+    intel_entry["url"] = (
+        f"https://github.com/HerRei/local-upscale/releases/download/v1.2.3-beta/"
+        f"{intel_files['update_package']}"
+    )
+    contract = intel_entry["localsr"]
+    contract["backend"] = "cpu"
+    contract["engine_id"] = release_targets.engine_id(intel_target, COMMIT)
+    contract["engine"]["id"] = contract["engine_id"]
+    for field in ("statement", "statement_signature", "statement_v2", "statement_v2_signature"):
+        contract.pop(field, None)
+
+    signed_keys = update_signing.merge_platform(
+        feed_path,
+        "darwin-x86_64-cpu-native",
+        intel_entry,
+        release_version="1.2.3-beta",
+        sign=fake_sign,
+    )
+    assert signed_keys == ["darwin-x86_64-cpu-native"]
+    after = json.loads(feed_path.read_text(encoding="utf-8"))
+    assert set(after["platforms"]) == set(UPDATE_TARGETS.values()) - {"linux-x86_64-cpu-deb"}
+    assert (
+        after["platforms"]["darwin-aarch64-mps-native"]
+        == original["platforms"]["darwin-aarch64-mps-native"]
+    )
+    intel_contract = after["platforms"]["darwin-x86_64-cpu-native"]["localsr"]
+    verify_prepared._statement(
+        "darwin-x86_64-cpu-native",
+        intel_contract,
+        "1.2.3-beta",
+        "beta",
+        TEST_KEY.public_key,
+    )
+
+
+def test_l7_verify_prepared_release_enforces_macos_x86_64_bundle_notices(tmp_path: Path) -> None:
+    notices_bytes = (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes()
+
+    def write_source_archive(
+        dest: Path,
+        *,
+        notices: bytes | None = notices_bytes,
+        include_libraw: bool = True,
+        include_ort_notice: bool = True,
+    ) -> Path:
+        with tarfile.open(dest, "w:gz") as archive:
+            if notices is not None:
+                info = tarfile.TarInfo("source/THIRD_PARTY_NOTICES.md")
+                info.size = len(notices)
+                archive.addfile(info, io.BytesIO(notices))
+            if include_libraw:
+                data = b"libraw-0.21.4-source"
+                info = tarfile.TarInfo("source/extra-sources/libraw/LibRaw-0.21.4.tar.gz")
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            if include_ort_notice:
+                data = b"onnxruntime 1.23.2 third party notices"
+                info = tarfile.TarInfo("source/licenses/onnxruntime/ThirdPartyNotices.txt")
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        return dest
+
+    # Complete x86_64 source bundle passes.
+    good = write_source_archive(tmp_path / "good-x86_64-source.tar.gz")
+    verify_prepared.verify_macos_x86_64_source_bundle(good)
+
+    # Missing THIRD_PARTY_NOTICES.md fails closed.
+    no_notices = write_source_archive(tmp_path / "no-notices.tar.gz", notices=None)
+    with pytest.raises(ValueError, match="THIRD_PARTY_NOTICES.md"):
+        verify_prepared.verify_macos_x86_64_source_bundle(no_notices)
+
+    # Omitting any required item (libiomp5.dylib, MKL/ISSL, onnxruntime 1.23.2, rawpy 0.25.1) fails.
+    collapsed_bytes = " ".join(notices_bytes.decode("utf-8").split()).encode("utf-8")
+    for token in (
+        b"libiomp5.dylib",
+        b"1.23.2",
+        b"rawpy 0.25.1",
+        b"Intel Simplified Software License",
+    ):
+        stripped = collapsed_bytes.replace(token, b"OMITTED")
+        bad = write_source_archive(
+            tmp_path / f"missing-{token.decode('ascii').replace(' ', '_')}.tar.gz",
+            notices=stripped,
+        )
+        with pytest.raises(ValueError, match="macOS x86_64"):
+            verify_prepared.verify_macos_x86_64_source_bundle(bad)
+
+    # Missing LibRaw 0.21.4 corresponding source fails closed.
+    no_libraw = write_source_archive(tmp_path / "no-libraw.tar.gz", include_libraw=False)
+    with pytest.raises(ValueError, match="LibRaw-0.21.4"):
+        verify_prepared.verify_macos_x86_64_source_bundle(no_libraw)
+
+    # Missing ONNX Runtime ThirdPartyNotices.txt fails closed.
+    no_ort = write_source_archive(tmp_path / "no-ort.tar.gz", include_ort_notice=False)
+    with pytest.raises(ValueError, match="ThirdPartyNotices.txt"):
+        verify_prepared.verify_macos_x86_64_source_bundle(no_ort)
+
+    # End-to-end through verify_prepared.verify(): when macos-x86_64-cpu is in a prepared
+    # release and its source bundle lacks required notices, verify() refuses the release.
+    manifest_path = ROOT / "ci/tauri-release-artifacts.json"
+    prev_list = tmp_path / "previous-engine-files.txt"
+    prev_list.write_text("# Releases: 0.7.4-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+    all_ids = [t["id"] for t in release_targets.targets()]
+    bad_dir = tmp_path / "prepared-bad"
+    bad_dir.mkdir()
+    bad_src = write_source_archive(
+        bad_dir / "LocalSR-v0.8.0-beta-macOS-x86_64-source-and-notices.tar.gz",
+        notices=b"# empty\n",
+    )
+    bad_digest = hashlib.sha256(bad_src.read_bytes()).hexdigest()
+    index = {
+        "repository_commit": COMMIT,
+        "version": "0.8.0-beta",
+        "installers": [{"id": tid} for tid in all_ids],
+        "source_matrix": {
+            tid: (bad_src.name if tid == "macos-x86_64-cpu" else f"{tid}-source.tar.gz")
+            for tid in all_ids
+        },
+        "public_assets": [
+            {"filename": bad_src.name, "sha256": bad_digest, "size": bad_src.stat().st_size}
+        ],
+    }
+    (bad_dir / "release-index.json").write_text(json.dumps(index), encoding="utf-8")
+    (bad_dir / "SHA256SUMS").write_text(f"{bad_digest}  {bad_src.name}\n", encoding="utf-8")
+    (bad_dir / "release-files.txt").write_text(
+        "\n".join(str(bad_dir / n) for n in (bad_src.name, "SHA256SUMS", "release-index.json"))
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="macOS x86_64"):
+        verify_prepared.verify(bad_dir, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # Replacing with a valid x86_64 source bundle makes verify() pass.
+    good_src = write_source_archive(bad_src)
+    good_digest = hashlib.sha256(good_src.read_bytes()).hexdigest()
+    index["public_assets"][0]["sha256"] = good_digest
+    index["public_assets"][0]["size"] = good_src.stat().st_size
+    (bad_dir / "release-index.json").write_text(json.dumps(index), encoding="utf-8")
+    (bad_dir / "SHA256SUMS").write_text(f"{good_digest}  {good_src.name}\n", encoding="utf-8")
+    verify_prepared.verify(bad_dir, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+    # verify_macos_x86_64_app_archive checks THIRD_PARTY_NOTICES.md inside the .app.tar.gz bundle.
+    bad_app = tmp_path / "bad-intel.app.tar.gz"
+    with tarfile.open(bad_app, "w:gz") as archive:
+        payload = b"# incomplete\n"
+        info = tarfile.TarInfo(
+            "LocalSR.app/Contents/Resources/engine/_internal/THIRD_PARTY_NOTICES.md"
+        )
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    with pytest.raises(ValueError, match="macOS x86_64"):
+        verify_prepared.verify_macos_x86_64_app_archive(bad_app)
+
+    good_app = tmp_path / "good-intel.app.tar.gz"
+    with tarfile.open(good_app, "w:gz") as archive:
+        info = tarfile.TarInfo(
+            "LocalSR.app/Contents/Resources/engine/_internal/THIRD_PARTY_NOTICES.md"
+        )
+        info.size = len(notices_bytes)
+        archive.addfile(info, io.BytesIO(notices_bytes))
+    verify_prepared.verify_macos_x86_64_app_archive(good_app)

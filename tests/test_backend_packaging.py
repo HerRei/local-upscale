@@ -81,11 +81,16 @@ def test_registry_covers_all_backends():
         ("linux", "AMD-ROCm"),
         ("linux", "Intel-XPU"),
         ("macos", "MPS"),
+        ("macos", "CPU"),
     }
     xpu = next(t for t in entries if t["id"] == "linux-x86_64-xpu")
     assert xpu["tier"] == "B"
     assert xpu["labs"] is True
     assert xpu["update"] == {"backend": "xpu", "kind": "native"}
+    intel_mac = next(t for t in entries if t["id"] == "macos-x86_64-cpu")
+    assert intel_mac["tier"] == "B"
+    assert intel_mac["labs"] is True
+    assert intel_mac["update"] == {"backend": "cpu", "kind": "native"}
     # Windows ARM64 QNN stays in the source while its runtime terms remain withheld.
     registry = json.loads((ROOT / "ci" / "tauri-targets.json").read_text())
     assert [t["backend"] for t in registry["withheld_targets"]] == ["QNN"]

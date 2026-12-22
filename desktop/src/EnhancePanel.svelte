@@ -324,6 +324,7 @@
     canOpenTrials,
     canTryOthers,
     customModelNeedsOptIn,
+    intelMacEdition = false,
     licenseReviewModel,
     preparing,
     hasNothingToRun,
@@ -3413,15 +3414,21 @@
                 : $t('modelLibrary.action.chooseCheckpoint')}
             </button>
             {#if customModelNeedsOptIn}
-              <label class="terms">
-                <input
-                  type="checkbox"
-                  disabled={settingsLocked}
-                  checked={settings.allow_unsafe_pickle_model}
-                  on:change={(event) => void changeCheckpointConsent(event.currentTarget.checked)}
-                />
-                {$t('enhance.panel.needsYou.allowPickle')}
-              </label>
+              {#if intelMacEdition}
+                <p class="needs-you-note">
+                  {$t('enhance.panel.needsYou.pickleUnsupportedIntelMac')}
+                </p>
+              {:else}
+                <label class="terms">
+                  <input
+                    type="checkbox"
+                    disabled={settingsLocked}
+                    checked={settings.allow_unsafe_pickle_model}
+                    on:change={(event) => void changeCheckpointConsent(event.currentTarget.checked)}
+                  />
+                  {$t('enhance.panel.needsYou.allowPickle')}
+                </label>
+              {/if}
             {/if}
           {:else if stage.model && licenseReviewModel?.model_id === stage.model.model_id && !stage.installed}
             <ModelCredit

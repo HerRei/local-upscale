@@ -312,3 +312,31 @@ def test_pth_loader_uses_weights_only_and_refuses_reduce_and_torchscript(tmp_pat
     loaded_legacy = loader._load_pth(legacy_state)
     assert torch.equal(loaded_legacy["weight"], expected["weight"])
     assert all(call.get("weights_only") is True for call in calls)
+
+
+def test_intel_mac_edition_drops_unverified_checkpoint_approval_path(tmp_path, monkeypatch):
+    import torch
+    from safetensors.torch import save_file
+
+    import localsr.core.hardware as hardware
+    from localsr.core.model_adapter import CheckpointSecurityError, ModelAdapter
+
+    pth_file = tmp_path / "custom_unverified.pth"
+    pth_file.write_bytes(b"fake pickle checkpoint bytes")
+    digest = hashlib.sha256(pth_file.read_bytes()).hexdigest()
+
+    st_file = tmp_path / "custom_safe.safetensors"
+    save_file({"weight": torch.tensor([1.0])}, str(st_file))
+
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "x86_64")
+
+    # Even with explicit hash approval or allow_unverified_checkpoints=True, Intel Mac edition
+    # refuses unverified .pth/.pt/.ckpt files (CVE-2025-32434 on torch 2.2.2).
+    approved_adapter = ModelAdapter(allow_unverified_checkpoints=True)
+    approved_adapter.approved_checkpoint = (str(pth_file), digest)
+    with pytest.raises(CheckpointSecurityError, match="Intel Mac"):
+        approved_adapter._checkpoint_trust(str(pth_file))
+
+    # .safetensors stays allowed.
+    assert approved_adapter._checkpoint_trust(str(st_file)) == "safe-format"

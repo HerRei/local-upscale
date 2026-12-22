@@ -142,6 +142,21 @@
         "backend": "xpu",
         "kind": "native"
       }
+    },
+    {
+      "id": "macos-x86_64-cpu",
+      "tier": "B",
+      "labs": true,
+      "platform": "macos",
+      "architecture": "x86_64",
+      "backend": "CPU",
+      "index": "",
+      "suffix": "macOS-x86_64-Labs.dmg",
+      "signing": "developer-id-notarized",
+      "update": {
+        "backend": "cpu",
+        "kind": "native"
+      }
     }
   ],
   "withheld_targets": [

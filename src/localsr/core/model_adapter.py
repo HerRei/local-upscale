@@ -292,6 +292,14 @@ class ModelAdapter:
                 )
             return "catalog-verified"
         if suffix in RISKY_CHECKPOINT_SUFFIXES:
+            from .hardware import is_intel_mac_edition
+
+            if is_intel_mac_edition():
+                raise CheckpointSecurityError(
+                    "Unverified .pth, .pt, and .ckpt checkpoints are not supported in the "
+                    "Intel Mac edition (PyTorch 2.2). Use a catalog-verified model or a "
+                    ".safetensors checkpoint."
+                )
             if self.approved_checkpoint:
                 # A job that carries an approval may load exactly that file, as approved.
                 if candidate != os.path.abspath(self.approved_checkpoint[0]):

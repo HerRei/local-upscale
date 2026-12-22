@@ -190,8 +190,9 @@ def engine_id(entry: dict, commit: str, *, root: Path = ROOT) -> str:
         root / "scripts/filter_macho_architecture.py",
     ]
     lock = root / "requirements/locks" / f"{entry['id']}.txt"
-    inputs.append(lock if entry["platform"] != "macos" else root / "uv.lock")
-    if not lock.is_file() and entry["platform"] != "macos":
+    uses_uv_lock = entry["platform"] == "macos" and entry["architecture"] == "arm64"
+    inputs.append(root / "uv.lock" if uses_uv_lock else lock)
+    if not uses_uv_lock and not lock.is_file():
         raise ValueError(f"missing engine dependency lock: {lock}")
     missing = [path for path in inputs if not path.exists()]
     if missing:

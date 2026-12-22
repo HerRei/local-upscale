@@ -1231,6 +1231,30 @@ def verify_trees(
             checked_notice_ids.add(entry_id)
             if not _notice_present(entry["notice"], trees, notices_text):
                 missing_notices.append({"entry": entry_id, "notice": entry["notice"]})
+            elif entry_id == "intel-openmp-runtime-macos":
+                collapsed = " ".join(notices_text.split())
+                missing_intel_tokens = [
+                    token
+                    for token in (
+                        "libiomp5.dylib",
+                        "1997-2022",
+                        "libtorch_cpu.dylib",
+                        "Intel Simplified Software License",
+                        "7.3",
+                        "$100",
+                        "ONNX Runtime 1.23.2",
+                        "rawpy 0.25.1",
+                    )
+                    if token not in collapsed
+                ]
+                if missing_intel_tokens:
+                    missing_notices.append(
+                        {
+                            "entry": entry_id,
+                            "notice": entry["notice"],
+                            "missing_tokens": missing_intel_tokens,
+                        }
+                    )
 
         if source_report is not None:
             src_key = entry["source"]

@@ -579,6 +579,40 @@ def build(arguments: argparse.Namespace) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(notice, target)
         report["components"]["openvino-plugin-notices"] = str(target.relative_to(output))
+    ort_directories = [path for path in tree.rglob("onnxruntime") if path.is_dir()]
+    ort_notices = sorted(tree.rglob("onnxruntime/ThirdPartyNotices.txt"))
+    has_macos_intel_iomp = any(Path(name).name == "libiomp5.dylib" for name in files)
+    if has_macos_intel_iomp and ort_directories and not ort_notices:
+        raise SystemExit(
+            "the bundled macOS x86_64 ONNX Runtime lacks its onnxruntime/ThirdPartyNotices.txt"
+        )
+    for notice in ort_notices:
+        target = output / "licenses" / "onnxruntime" / notice.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(notice, target)
+        report["components"]["onnxruntime-notices"] = str(target.relative_to(output))
+    if has_macos_intel_iomp:
+        notices_text = " ".join(
+            (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8", errors="replace").split()
+        )
+        required = (
+            "libiomp5.dylib",
+            "1997-2022",
+            "Intel End User License Agreement for Developer Tools",
+            "7.3",
+            "$100",
+            "libtorch_cpu.dylib",
+            "Intel Simplified Software License",
+            "ONNX Runtime 1.23.2",
+            "rawpy 0.25.1",
+            "0.21.4",
+        )
+        missing_tokens = [token for token in required if token not in notices_text]
+        if missing_tokens:
+            raise SystemExit(
+                "THIRD_PARTY_NOTICES.md is missing required macOS x86_64 notices: "
+                + ", ".join(missing_tokens)
+            )
     for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, output / name)
     rust_notices = ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"

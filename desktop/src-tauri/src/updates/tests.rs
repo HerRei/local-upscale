@@ -5759,3 +5759,87 @@ fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
         }
     }
 }
+
+#[test]
+fn l3_intel_mac_feed_key_isolation_edition_not_ready_and_app_archive_engine_source() {
+    assert_eq!(
+        platform_key("macos", "x86_64", "cpu", "native"),
+        "darwin-x86_64-cpu-native"
+    );
+    assert_eq!(
+        platform_key("macos", "aarch64", "mps", "native"),
+        "darwin-aarch64-mps-native"
+    );
+
+    let (_bytes, _file, mut config) = fixture();
+    config.backend = "cpu".into();
+    config.kind = "native".into();
+    assert_eq!(
+        engine_source_with_delta("macos", &config, "cpu", false, true, false),
+        EngineSource::AppArchive
+    );
+
+    // A release containing only Apple silicon (darwin-aarch64-mps-native) must report
+    // EditionNotReady rather than picking the arm64 entry or reporting unreachable.
+    let body = serde_json::json!({
+        "version": "99.0.0-beta",
+        "notes": "Arm64-only release before Intel Labs is attached",
+        "platforms": {
+            "darwin-aarch64-mps-native": {
+                "url": "https://example.invalid/LocalSR-v99.0.0-beta-macOS-arm64.app.tar.gz",
+                "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduCg=="
+            }
+        }
+    })
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = [0u8; 2048];
+        let _ = socket.read(&mut request);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).unwrap();
+    });
+
+    config.feed = format!("http://{addr}");
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().plugins.0.insert(
+        "updater".into(),
+        serde_json::json!({
+            "pubkey": config.public_key,
+            "endpoints": [],
+        }),
+    );
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(ctx)
+        .unwrap();
+    let endpoints = config.feed_urls("beta").unwrap();
+    let outcome = tauri::async_runtime::block_on(check_feed_endpoints(
+        app.handle(),
+        &config,
+        &endpoints,
+        #[cfg(target_os = "windows")]
+        None,
+        #[cfg(target_os = "windows")]
+        "",
+    ));
+    server.join().unwrap();
+    match outcome {
+        Ok(FeedCheckOutcome::EditionNotReady) => {}
+        Ok(FeedCheckOutcome::Checked(Some(update))) => {
+            panic!("expected EditionNotReady, got update {}", update.version);
+        }
+        Ok(FeedCheckOutcome::Checked(None)) => {
+            panic!("expected EditionNotReady, got up-to-date None");
+        }
+        Err(error) => {
+            panic!("expected EditionNotReady, got error: {error}");
+        }
+    }
+}

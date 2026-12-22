@@ -1693,9 +1693,16 @@ export interface AppSnapshot {
   portable?: PortableInfo | null;
   /** About dialog copy for Windows and Linux (C21). */
   about?: { version: string; licence_line: string; portable_line?: string };
-  /** Build architecture, Labs marker, and Windows ARM emulation flag (C25). */
-  build?: { arch: 'x64' | 'arm64'; labs: boolean; emulated: boolean };
+  /** Build architecture, Labs marker, emulation flag, and optional edition identifier (C25, L3). */
+  build?: {
+    arch: 'x64' | 'arm64';
+    labs: boolean;
+    emulated: boolean;
+    edition?: BuildEdition;
+  };
 }
+
+export type BuildEdition = 'macos-intel' | 'windows-arm' | 'linux-xpu';
 
 /** What the window shows of a portable copy; the host gives the folder's real path and name. */
 export interface PortableInfo {

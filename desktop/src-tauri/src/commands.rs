@@ -4678,11 +4678,32 @@ fn check_retry_checkpoint_consent(state: &AppState, request: &Value) -> AppResul
 /// Whether the user approved the checkpoint with `digest` in LocalSR: it is in the
 /// settings' list and its seal verifies (checkpoint_approvals.rs).
 pub(crate) fn checkpoint_approved(state: &AppState, digest: &str) -> AppResult<bool> {
+    checkpoint_approved_for_build(state, digest, &crate::types::BuildInfo::current())
+}
+
+pub(crate) fn checkpoint_approved_for_build(
+    state: &AppState,
+    digest: &str,
+    build: &crate::types::BuildInfo,
+) -> AppResult<bool> {
+    if !build.allows_unverified_checkpoint_approval() {
+        return Ok(false);
+    }
     let listed = lock(&state.settings)?
         .trusted_checkpoint_sha256
         .iter()
         .any(|item| item == digest);
     Ok(listed && crate::checkpoint_approvals::sealed(&state.paths, digest))
+}
+
+pub(crate) fn ensure_checkpoint_approval_allowed(build: &crate::types::BuildInfo) -> AppResult<()> {
+    if !build.allows_unverified_checkpoint_approval() {
+        return Err(AppError::Validation(
+            "Unverified .pth, .pt, and .ckpt checkpoints cannot be approved in the Intel Mac edition. Use a catalog model or a .safetensors checkpoint."
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Verify the queued row before dispatch and return its authorized output identity.
@@ -10426,11 +10447,23 @@ fn custom_checkpoint_trusted(state: &AppState, path: &Path) -> AppResult<bool> {
 }
 
 fn set_custom_checkpoint_consent(state: &AppState, path: &Path, allow: bool) -> AppResult<bool> {
+    set_custom_checkpoint_consent_for_build(state, path, allow, &crate::types::BuildInfo::current())
+}
+
+pub(crate) fn set_custom_checkpoint_consent_for_build(
+    state: &AppState,
+    path: &Path,
+    allow: bool,
+    build: &crate::types::BuildInfo,
+) -> AppResult<bool> {
     state.grants.check_model_file(path)?;
     if !matches!(extension(path).as_deref(), Some("pth" | "pt" | "ckpt")) {
         return Err(AppError::Validation(
             "Only pickle-based checkpoints need confirmation.".into(),
         ));
+    }
+    if allow {
+        ensure_checkpoint_approval_allowed(build)?;
     }
     let digest = catalog::sha256_file(path)?;
     let _io = lock(&state.settings_io)?;
@@ -10794,6 +10827,17 @@ pub fn open_custom_model_tutorial() -> AppResult<()> {
         CUSTOM_MODEL_TUTORIAL_URL,
         CUSTOM_MODEL_TUTORIAL_URL,
         "could not open the tutorial",
+    )
+}
+
+pub(crate) const INTEL_MAC_HELP_URL: &str = "https://localsr.com/help/#intel-mac";
+
+#[tauri::command]
+pub fn open_intel_mac_help() -> AppResult<()> {
+    open_detached_coded(
+        INTEL_MAC_HELP_URL,
+        INTEL_MAC_HELP_URL,
+        "could not open the Intel Mac help page",
     )
 }
 
@@ -11203,8 +11247,19 @@ fn validate_system_outputs(input: &StartBatchInput, media: &Value) -> AppResult<
 /// the one saved in the settings: it stays saved, since the device may come back,
 /// and the run uses the CPU, which is always there.
 pub(crate) fn resolve_device(state: &AppState, requested: &str) -> AppResult<String> {
+    resolve_device_for_build(state, requested, &crate::types::BuildInfo::current())
+}
+
+pub(crate) fn resolve_device_for_build(
+    state: &AppState,
+    requested: &str,
+    build: &crate::types::BuildInfo,
+) -> AppResult<String> {
     let capabilities = lock(&state.capabilities)?;
-    let reported = |id: &str| capabilities.devices.iter().any(|device| device.id == id);
+    let reported = |id: &str| {
+        (id != "mps" || build.allows_mps())
+            && capabilities.devices.iter().any(|device| device.id == id)
+    };
     if reported(requested) {
         return Ok(requested.to_owned());
     }
@@ -12734,6 +12789,9 @@ fn resolve_model_selection_with(
             ));
         }
         let extension = extension(&path).unwrap_or_default();
+        if extension != "safetensors" {
+            ensure_checkpoint_approval_allowed(&crate::types::BuildInfo::current())?;
+        }
         if extension != "safetensors" && input.allow_unsafe_pickle_model {
             let digest = catalog::sha256_file(&path)?;
             if checkpoint_approved(state, &digest)? {

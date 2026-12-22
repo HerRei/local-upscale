@@ -1410,3 +1410,112 @@ def test_nvidia_optional_tensorrt_pack_cannot_be_bundled():
     report = nvidia.classify(names, policy)
     assert not report["ok"]
     assert {item["file"] for item in report["forbidden"]} == set(names)
+
+
+def test_l7_intel_mac_notices_and_owner_acceptance_in_docs():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    collapsed = " ".join(notices.split())
+
+    # PyTorch 2.2.2 / TorchVision 0.17.2 noted for Intel Mac Labs.
+    torch_section = collapsed.split("**PyTorch / TorchVision**", 1)[1].split(
+        "- **Core ML conversion", 1
+    )[0]
+    assert "PyTorch 2.2.2" in torch_section and "TorchVision 0.17.2" in torch_section
+
+    # Intel OpenMP libiomp5.dylib 2022 build and statically linked MKL in libtorch_cpu.dylib.
+    intel_omp = collapsed.split("**Intel OpenMP and oneMKL (PyTorch x86-64 builds)**", 1)[1].split(
+        "- **Intel XPU oneAPI runtime", 1
+    )[0]
+    for snippet in (
+        "torch/lib/libiomp5.dylib",
+        "functorch/.dylibs/libiomp5.dylib",
+        "5.0.20220623",
+        "1997-2022",
+        "intel-openmp",
+        "2022.1.0",
+        "libtorch_cpu.dylib",
+        "Intel Simplified Software License",
+        "7.3",
+        "$100",
+        "reverse engineered, decompiled or disassembled",
+    ):
+        assert snippet in intel_omp, f"Intel OpenMP/MKL section missing {snippet!r}"
+
+    # ONNX Runtime 1.23.2 for Intel Mac Labs.
+    assert "ONNX Runtime 1.23.2" in collapsed
+    assert "v1.23.2/LICENSE" in collapsed or "1.23.2" in collapsed
+
+    # rawpy 0.25.1 / LibRaw 0.21.4 for Intel Mac Labs.
+    raw_section = collapsed.split("**RAW images**", 1)[1].split("**DNG output**", 1)[0]
+    assert "rawpy 0.25.1" in raw_section
+    assert "0.21.4" in raw_section
+    assert "LibRaw-0.21.4.tar.gz" in raw_section
+
+    # Owner's 21 Dec 2026 acceptance recorded in docs/licensing-media.md.
+    licensing_doc = (ROOT / "docs/licensing-media.md").read_text(encoding="utf-8")
+    assessment = " ".join(licensing_doc.split("## Legal assessment", 1)[1].split())
+    for snippet in (
+        "21 December 2026",
+        "Hermes Reisner",
+        "macos-x86_64-cpu",
+        "libiomp5.dylib",
+        "1997-2022",
+        "libtorch_cpu.dylib",
+        "Intel Simplified Software License",
+    ):
+        assert snippet in assessment, f"docs/licensing-media.md missing Intel Mac term {snippet!r}"
+
+
+def test_l7_build_source_bundle_enforces_intel_mac_notices_and_ort_notices(
+    tmp_path: Path, monkeypatch
+):
+    inventory = tmp_path / "engine"
+    _touch(inventory / "_internal/torch/lib/libiomp5.dylib", "macho")
+    _touch(inventory / "_internal/onnxruntime/capi/libonnxruntime.1.23.2.dylib", "macho")
+    _touch(inventory / "_internal/rawpy/.dylibs/libraw_r.23.0.0.dylib", "macho")
+    _touch(
+        inventory / "_internal/rawpy-0.25.1.dist-info/METADATA",
+        "Name: rawpy\nVersion: 0.25.1\n",
+    )
+    libraw_tar = _touch(tmp_path / "LibRaw-0.21.4.tar.gz", "libraw 0.21.4")
+
+    # Missing onnxruntime/ThirdPartyNotices.txt must fail closed.
+    with pytest.raises(SystemExit, match="ThirdPartyNotices.txt"):
+        build_source_bundle.build(
+            _bundle_arguments(
+                inventory, tmp_path / "out-no-ort-notice", extra_source=[f"libraw={libraw_tar}"]
+            )
+        )
+
+    _touch(inventory / "_internal/onnxruntime/ThirdPartyNotices.txt", "ONNX Runtime notices")
+
+    # Missing Intel Mac entries in THIRD_PARTY_NOTICES.md must fail closed.
+    fake_root = tmp_path / "fake-root"
+    for rel in (
+        "LICENSE",
+        "LICENSE-EXCEPTIONS",
+        "packaging/ffmpeg/codec-policy.json",
+        "packaging/extra-sources.json",
+    ):
+        dst = fake_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((ROOT / rel).read_bytes())
+    (fake_root / "THIRD_PARTY_NOTICES.md").write_text("# Incomplete notices\n", encoding="utf-8")
+    monkeypatch.setattr(build_source_bundle, "ROOT", fake_root)
+    with pytest.raises(SystemExit, match="libiomp5.dylib"):
+        build_source_bundle.build(
+            _bundle_arguments(
+                inventory, tmp_path / "out-bad-notices", extra_source=[f"libraw={libraw_tar}"]
+            )
+        )
+
+    # Real THIRD_PARTY_NOTICES.md passes and copies onnxruntime/ThirdPartyNotices.txt.
+    monkeypatch.setattr(build_source_bundle, "ROOT", ROOT)
+    out_ok = tmp_path / "out-ok"
+    report = build_source_bundle.build(
+        _bundle_arguments(inventory, out_ok, extra_source=[f"libraw={libraw_tar}"])
+    )
+    assert (out_ok / "licenses/onnxruntime/ThirdPartyNotices.txt").is_file()
+    assert (
+        report["components"]["onnxruntime-notices"] == "licenses/onnxruntime/ThirdPartyNotices.txt"
+    )

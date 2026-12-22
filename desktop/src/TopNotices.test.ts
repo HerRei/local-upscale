@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   isTauri: vi.fn(() => true),
   listenForUpdates: vi.fn(async () => () => {}),
   openDownloadPage: vi.fn(async () => {}),
+  openIntelMacHelp: vi.fn(async () => {}),
   openUserGuide: vi.fn(async () => {}),
   skipUpdate: vi.fn(),
   updateStatus: vi.fn(async () => currentUpdateStatus),

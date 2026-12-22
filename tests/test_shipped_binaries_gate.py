@@ -1569,3 +1569,60 @@ def test_linux_gstreamer_allowlist_matches_manifest_and_rejects_tauriasset(
     assert build.prune_patent_encumbered_media(app_tree) == [app_plugin]
     assert gate.verify_trees([deb_tree], platform_name="linux", manifest=manifest)["passed"]
     assert gate.verify_trees([app_tree], platform_name="linux", manifest=manifest)["passed"]
+
+
+def test_l7_macos_x86_64_libiomp5_rawpy_and_ort_pass_with_notices_and_fail_when_missing(
+    tmp_path: Path,
+) -> None:
+    import verify_shipped_binaries as gate
+
+    tree = _clean_macos_tree(tmp_path / "intel-mac")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        tree / "Contents/Resources/engine/_internal/torch/lib/libiomp5.dylib",
+        MACHO_MAGIC,
+    )
+    _write(
+        tree / "Contents/Resources/engine/_internal/functorch/.dylibs/libiomp5.dylib",
+        MACHO_MAGIC,
+    )
+    _write(
+        tree / "Contents/Resources/engine/_internal/onnxruntime/capi/libonnxruntime.1.23.2.dylib",
+        MACHO_MAGIC,
+    )
+    _write(
+        tree / "Contents/Resources/engine/_internal/onnxruntime/ThirdPartyNotices.txt",
+        b"ONNX Runtime ThirdPartyNotices\n",
+    )
+    _write(
+        tree / "Contents/Resources/engine/_internal/rawpy/.dylibs/libraw_r.23.0.0.dylib",
+        MACHO_MAGIC,
+    )
+
+    ok_report = tmp_path / "ok.json"
+    rc = gate.main(
+        [str(tree), "--platform", "macos", "--check-notices", "--output", str(ok_report)]
+    )
+    assert rc == 0, ok_report.read_text(encoding="utf-8")
+    parsed = json.loads(ok_report.read_text(encoding="utf-8"))
+    assert parsed["passed"] is True
+    assert parsed["matched_entries"]["intel-openmp-runtime-macos"] == 2
+    assert parsed["missing_notices"] == []
+
+    # Removing Intel Mac notice content from THIRD_PARTY_NOTICES.md must fail closed even
+    # when the section heading is still present.
+    stripped = (
+        (ROOT / "THIRD_PARTY_NOTICES.md")
+        .read_text(encoding="utf-8")
+        .replace("libiomp5.dylib", "removed-openmp")
+    )
+    (tree / "THIRD_PARTY_NOTICES.md").write_text(stripped, encoding="utf-8")
+    bad_report = tmp_path / "bad.json"
+    rc_bad = gate.main(
+        [str(tree), "--platform", "macos", "--check-notices", "--output", str(bad_report)]
+    )
+    assert rc_bad == 1
+    bad_parsed = json.loads(bad_report.read_text(encoding="utf-8"))
+    assert not bad_parsed["passed"]
+    assert bad_parsed["missing_notices"]

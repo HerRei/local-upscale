@@ -91,6 +91,18 @@
       "tier": "B",
       "optional": true,
       "labs": true
+    },
+    {
+      "id": "macos-x86_64-cpu",
+      "filename": "LocalSR-v0.8.0-beta-macOS-x86_64-Labs.dmg",
+      "platform": "macos",
+      "architecture": "x86_64",
+      "backend": "CPU",
+      "signing": "developer-id-notarized",
+      "update_target": "darwin-x86_64-cpu-native",
+      "tier": "B",
+      "optional": true,
+      "labs": true
     }
   ]
 }
