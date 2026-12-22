@@ -12,6 +12,9 @@ import json
 import struct
 import subprocess
 import sys
+import tempfile
+import time
+import warnings
 import wave
 from fractions import Fraction
 from pathlib import Path
@@ -366,6 +369,136 @@ def test_localsr_drives_the_real_helper_through_system_codecs(win_helper, tmp_pa
     assert np.abs(decoded[7].astype(int) - rgb.astype(int)).mean() < 8
     with pytest.raises(SystemCodecsError, match="MP4"):
         found.encoder_for("hevc", container="mov")
+
+
+LONG_CLIP_SECONDS = 120
+LONG_CLIP_FPS = 10
+LONG_CLIP_SIZE = (640, 360)
+
+
+def counting_frame(base: np.ndarray, chroma: bytes, index: int) -> bytes:
+    """nv12 whose bright bar moves with the frame number, so every frame differs."""
+    luma = base.copy()
+    x = (index * 7) % (luma.shape[1] - 16)
+    luma[:, x : x + 16] = 235
+    return luma.tobytes() + chroma
+
+
+@pytest.fixture(scope="module")
+def long_clip(win_helper, tmp_path_factory) -> Path:
+    """A 2-minute H.264 MP4 with an AAC soundtrack and a key frame every 2 s."""
+    folder = tmp_path_factory.mktemp("long-clip")
+    output = folder / "long.mp4"
+    wav = write_tone(folder / "tone.wav", seconds=LONG_CLIP_SECONDS)
+    width, height = LONG_CLIP_SIZE
+    ticks = 30000 // LONG_CLIP_FPS
+    base = np.tile(np.linspace(32, 200, width).astype(np.uint8), (height, 1))
+    chroma = np.full(((height + 1) // 2, width), 128, dtype=np.uint8).tobytes()
+    errors_path = folder / "encode.err"
+    command = [str(win_helper), "encode", "--output", str(output), "--codec", "h264"]
+    command += ["--container", "mp4", "--quality", "0.5", "--no-reordering", "--audio", str(wav)]
+    with errors_path.open("wb") as errors:
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors
+        )
+        try:
+            with process.stdin as pipe:
+                header = {**header_for(width, height), "fps": float(LONG_CLIP_FPS)}
+                pipe.write(json.dumps(header).encode("utf-8") + b"\n")
+                for index in range(LONG_CLIP_SECONDS * LONG_CLIP_FPS):
+                    payload = counting_frame(base, chroma, index)
+                    pipe.write(FRAME_HEADER.pack(index * ticks, ticks, len(payload)))
+                    pipe.write(payload)
+        except OSError:
+            pass  # the helper stopped reading; its message is in encode.err
+        process.stdout.read()
+        process.wait(timeout=300)
+    assert process.returncode == 0, errors_path.read_text(encoding="utf-8", errors="replace")
+    return output
+
+
+def decode_timed(
+    helper: Path, path: Path, keep: tuple[float, float], *extra: str
+) -> tuple[dict, list[int], dict[int, bytes], float]:
+    """Decode through a pipe: the header, every frame's pts, the payloads whose pts lies
+    in ``keep`` (seconds), and how long the helper took."""
+    started = time.perf_counter()
+    errors = tempfile.TemporaryFile()
+    process = subprocess.Popen(
+        [str(helper), "decode", str(path), *extra],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=errors,
+    )
+    with errors, process.stdout as stream:
+        header = json.loads(stream.readline().decode("utf-8"))
+        low, high = (round(edge * header["timescale"]) for edge in keep)
+        stamps: list[int] = []
+        kept: dict[int, bytes] = {}
+        while record := stream.read(FRAME_HEADER.size):
+            pts, _duration, length = FRAME_HEADER.unpack(record)
+            payload = stream.read(length)
+            assert len(payload) == length
+            stamps.append(pts)
+            if low <= pts < high:
+                kept[pts] = payload
+        code = process.wait(timeout=300)
+        errors.seek(0)
+        assert code == 0, errors.read().decode("utf-8", "replace")
+    return header, stamps, kept, time.perf_counter() - started
+
+
+def test_a_time_window_decodes_only_its_frames_and_soundtrack(win_helper, long_clip, tmp_path):
+    """A 10 s preview window from the middle of a long clip: the same frames, pixels and
+    timestamps the whole decode has there, and nothing else (the helper seeks)."""
+    window = (60.0, 70.0)
+    whole_header, whole, inside, whole_seconds = decode_timed(
+        win_helper, long_clip, window, "--audio", str(tmp_path / "whole.wav")
+    )
+    header, stamps, frames, window_seconds = decode_timed(
+        win_helper,
+        long_clip,
+        window,
+        "--audio",
+        str(tmp_path / "window.wav"),
+        "--start-seconds",
+        "60",
+        "--duration-seconds",
+        "10",
+    )
+    timing = (
+        f"localsr-media, a 10 s window from the middle of a {LONG_CLIP_SECONDS} s clip: "
+        f"{window_seconds:.2f} s; the whole clip: {whole_seconds:.2f} s"
+    )
+    assert len(whole) == LONG_CLIP_SECONDS * LONG_CLIP_FPS, timing
+    assert header["timescale"] == whole_header["timescale"]
+    assert len(inside) == 10 * LONG_CLIP_FPS, timing
+    assert stamps == sorted(inside), timing
+    assert all(frames[pts] == inside[pts] for pts in stamps), timing
+    audio = header["audio"]
+    with wave.open(audio["path"], "rb") as back:
+        seconds = back.getnframes() / back.getframerate()
+    assert abs(audio["start"] - 60.0) < 0.1 and abs(seconds - 10.0) < 0.2, (audio, seconds, timing)
+    assert window_seconds < whole_seconds * 0.6, timing
+    # The timing goes to the warnings summary of the CI log.
+    warnings.warn(timing, stacklevel=1)
+
+
+def test_unknown_or_incomplete_options_are_refused(win_helper, long_clip, tmp_path):
+    def refusal(*arguments: str) -> str:
+        return run_failure(win_helper, *arguments, stdin=b"")
+
+    source = str(long_clip)
+    assert "no option --start-second" in refusal(
+        "decode", source, "--max-frames", "1", "--no-audio", "--start-second", "5"
+    )
+    assert "go together" in refusal(
+        "decode", source, "--max-frames", "1", "--no-audio", "--start-seconds", "5"
+    )
+    assert "no option --sar" in refusal(
+        "encode", "--output", str(tmp_path / "x.mp4"), "--codec", "h264", "--sar", "1:1"
+    )
+    assert "no option --no-video" in refusal("probe", source, "--no-video")
 
 
 def test_adapter_choice_is_reported(win_helper, monkeypatch):
