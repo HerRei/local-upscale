@@ -71,13 +71,82 @@ def main():
         )
         if mode == "fm-tff":
             vn._single_filter_graph = lambda *a: _Null()
+    if mode == "big":
+        make_clip(BIG, 320, 180)
+        path = BIG
     container, frames = frames_of(path)
+    if mode == "single-thread":
+        container.close()
+        container = av.open(path)
+        stream = container.streams.video[0]
+        stream.thread_type = "NONE"
+        stream.thread_count = 1
+        frames = container.decode(stream)
     with container:
-        source = list(__import__("itertools").islice(frames, 32)) if mode == "list" else frames
+        source = frames
+        if mode in ("list", "listpop"):
+            source = list(__import__("itertools").islice(frames, 32))
+        if mode == "listpop":
+            source = _Popping(source)
+        if mode.startswith("hold"):
+            source = _Holding(frames, int(mode[4:]))
+        if mode == "clone":
+            source = (_clone(f) for f in frames)
         if mode == "nopts":
             source = _KeepPts(source)
         print("result", vn.check_scan(__import__("itertools").islice(source, 32)), flush=True)
     print("DONE", mode, flush=True)
+
+
+BIG = os.path.join(HERE, "big.mp4")
+
+
+def make_clip(path, width, height):
+    with av.open(path, mode="w", format="mp4") as c:
+        s = c.add_stream("libvpx-vp9", rate=25)
+        s.width, s.height, s.pix_fmt = width, height, "yuv420p"
+        rng = np.random.default_rng(7)
+        for i in range(40):
+            rgb = rng.integers(0, 255, (height, width, 3), dtype=np.uint8)
+            f = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            f.pts = i
+            for p in s.encode(f):
+                c.mux(p)
+        for p in s.encode():
+            c.mux(p)
+
+
+def _clone(frame):
+    """A frame with its own buffers (not the decoder's)."""
+    copy = av.VideoFrame.from_ndarray(frame.to_ndarray(format="yuv420p"), format="yuv420p")
+    copy.pts, copy.time_base = frame.pts, frame.time_base
+    return copy
+
+
+class _Popping:
+    def __init__(self, items):
+        self.items = list(reversed(items))
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self.items:
+            raise StopIteration
+        return self.items.pop()
+
+
+class _Holding:
+    def __init__(self, frames, keep):
+        self.frames, self.held = iter(frames), __import__("collections").deque(maxlen=keep)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        frame = next(self.frames)
+        self.held.append(frame)
+        return frame
 
 
 class _Null:
