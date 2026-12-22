@@ -488,6 +488,7 @@ def test_macos_overlay_preserves_the_runtime_deployment_floor(
 ) -> None:
     config = _isolated_bundle_paths(monkeypatch, tmp_path, torch_version=torch_version)
     monkeypatch.setattr(build.sys, "platform", "darwin")
+    monkeypatch.setattr(build.platform, "machine", lambda: "arm64")
     monkeypatch.delenv("APPLE_SIGNING_IDENTITY", raising=False)
     monkeypatch.delenv("APPLE_CERTIFICATE", raising=False)
 
