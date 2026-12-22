@@ -31,7 +31,14 @@ SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from localsr.core import dereflect, edit_memory, kandinsky_sr, lowlight, vosr_sr  # noqa: E402
+from localsr.core import (  # noqa: E402
+    dereflect,
+    edit_memory,
+    kandinsky_sr,
+    lowlight,
+    seedvr2_photo,
+    vosr_sr,
+)
 from localsr.core.coreml_runtime import coreml_units_for_checkpoint  # noqa: E402
 from localsr.core.hardware import _recommended_tiles  # noqa: E402
 from localsr.core.image_edit import (  # noqa: E402
@@ -558,6 +565,17 @@ def estimate_bundle_time(
     if kind == "interpolation":
         secs = round(max(0.05, 0.38 * mult), 2)
         return secs, f"~{secs:g} s/frame (1080p)"
+    if kind == "photo_bundle" and mid == seedvr2_photo.PHOTO_MODEL_ID:
+        # Recover: 25 s model load + 16 MP at 10.5 s/MP (T4 class), 22 s/MP (ROCm, Radeon VII)
+        # or 32 s/MP (Macs, not a photo measurement).
+        if profile.backend == "rocm":
+            per_mp = 22.0
+        elif profile.backend == "cuda":
+            per_mp = 10.5 * mult / 0.38
+        else:
+            per_mp = 32.0 * mult
+        secs = round(max(5.0, 25.0 + 16 * per_mp), 1)
+        return secs, f"~{secs:g} s (1 MP->16 MP)"
     if kind == "photo_bundle":
         base = 25 * 3.65 if "vosr" in mid else 900.0 if "bf16" in mid else 650.0
         if "vosr" not in mid and profile.device_id.startswith("cuda") and profile.vram_gb < 8:
@@ -763,6 +781,12 @@ def _photo_previews(profile: MachineProfile) -> dict[str, dict]:
             return_value=None if profile.has_torch_25 else "missing runtime",
         ),
         patch.object(vosr_sr, "backend_for", return_value=profile.backend),
+        patch.object(
+            seedvr2_photo,
+            "runtime_issue",
+            return_value=None if profile.has_torch_25 else "missing runtime",
+        ),
+        patch.object(seedvr2_photo, "backend_for", return_value=profile.backend),
         patch.object(kandinsky_sr, "_apple_silicon", return_value=profile.unified),
         patch.object(kandinsky_sr, "_mlx_available", return_value=profile.has_mlx),
         patch("torch.cuda.is_available", return_value=False),
@@ -799,7 +823,12 @@ def _video_preview(model: CatalogVideoModel, profile: MachineProfile):
 
 def _desktop_bundle_picks(profile: MachineProfile, photos: dict[str, dict]) -> dict[str, str]:
     picks = {}
-    avail_photo = [m for m in PHOTO_MODEL_CATALOG if photos[m.model_id]["admitted"]]
+    # Recover (Labs) is chosen by hand only (hardwarePreset.ts::choosePhotoBundleForPreset).
+    avail_photo = [
+        m
+        for m in PHOTO_MODEL_CATALOG
+        if photos[m.model_id]["admitted"] and m.engine_kind != seedvr2_photo.ENGINE_KIND
+    ]
     for quality in ("quick", "best"):
         prefer_bf16 = quality == "best" and (
             (profile.unified and profile.ram_gb >= 30)
@@ -1149,6 +1178,24 @@ def _eval_photo_bundle(
             admitted = True
         except kandinsky_sr.KandinskyRefused as exc:
             refusal = str(exc)
+    elif model.engine_kind == seedvr2_photo.ENGINE_KIND:
+        # Recover's gate, for the 1 MP -> 16 MP reference (seedvr2_photo.admit).
+        if profile.device_id.startswith("cuda") and profile.vram_gb < model.min_vram_gb:
+            refusal = "installed_gpu_too_small"
+        else:
+            try:
+                plan = seedvr2_photo.admit(
+                    profile.backend,
+                    total_bytes=profile.total_ram_bytes
+                    if profile.unified
+                    else profile.total_memory_bytes,
+                    free_bytes=budget,
+                    output_pixels=16_000_000,
+                )
+                admitted = True
+                admitted_plan = plan.sentence(16_000_000)
+            except seedvr2_photo.RecoverRefused as exc:
+                refusal = str(exc)
     elif model.engine_kind == "vosr":
         # VOSR's published minimum is enforced before the load planner.
         if profile.device_id.startswith("cuda") and profile.vram_gb < model.min_vram_gb:

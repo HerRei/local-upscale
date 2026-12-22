@@ -9,13 +9,14 @@ spread over the overlap instead of standing at one column.
 The engine already tiles its VAE (128 px with 1/8 overlap, upstream's blend); these photo
 tiles only bound the diffusion model's activations, which grow with the frame's area.
 
-Nothing here is offered unless ``LSR_LABS_SEEDVR2_RECOVER=1`` (``labs_enabled``).
+The engine lists ``FEATURE`` wherever the SeedVR2 video engine runs; whether the window
+offers Recover is the user's Labs switch (Settings > Labs, off by default), which the host
+keeps and checks before a job starts.
 """
 
 from __future__ import annotations
 
 import math
-import os
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -26,7 +27,10 @@ import numpy as np
 from localsr.core.memory_errors import Refusal
 
 FEATURE = "image_seedvr2_recover"
-LABS_SWITCH = "LSR_LABS_SEEDVR2_RECOVER"
+# The photo model in the catalog (PHOTO_MODEL_CATALOG) and its engine kind.
+PHOTO_MODEL_ID = "seedvr2_recover_3b_q4"
+ENGINE_KIND = "seedvr2_photo"
+SHOWN_NAME = "Recover"
 # The video catalog's 3B Q4 bundle: the only SeedVR2 bundle with the MLX DiT on Macs, and the
 # smallest download. Phase A (82 % preferred over Photo M) ran the FP16 3B on the same frames.
 MODEL_ID = "seedvr2_3b_q4"
@@ -68,13 +72,38 @@ class RecoverRefused(Refusal, ValueError):
     """Recover cannot run here; the message says why and what to change."""
 
 
-def labs_enabled() -> bool:
-    """Recover is a Labs experiment: off unless its switch is set."""
-    return os.environ.get(LABS_SWITCH, "") == "1"
-
-
 def feature_available(video_engines: Sequence[str]) -> bool:
-    return labs_enabled() and "seedvr2" in video_engines
+    """Recover runs the SeedVR2 video engine's code: it is there wherever that engine is."""
+    return "seedvr2" in video_engines
+
+
+def runtime_issue() -> str | None:
+    """Why this engine cannot run SeedVR2 (and so Recover), or None."""
+    from localsr.core.video_engines import seedvr2_runtime_issue
+
+    return seedvr2_runtime_issue()
+
+
+def photo_model(model_id: str) -> Any:
+    """The catalog's Recover entry when ``model_id`` names it, else None."""
+    if model_id != PHOTO_MODEL_ID:
+        return None
+    from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
+
+    return PHOTO_CATALOG_BY_ID.get(model_id)
+
+
+def factor_for(kind: str, scale: int | None) -> int:
+    """The factor Recover runs at: x1 at the same size, else the smallest of x2 and x4 that
+    reaches the requested scale (a larger result is resized down when it is saved)."""
+    if kind == "restore":
+        return 1
+    wanted = 4 if scale is None else int(scale)
+    if wanted < 1 or wanted > max(SCALES):
+        raise RecoverRefused(f"Recover enlarges up to {max(SCALES)}×; {wanted}× was asked.")
+    if wanted == 1:
+        return 1
+    return 2 if wanted <= 2 else 4
 
 
 # ---------------------------------------------------------------- memory gate
@@ -85,6 +114,22 @@ class Plan:
     backend: str
     tile_pixels: int
     need_bytes: int
+
+    def parts(self, output_pixels: int) -> bool:
+        """Whether a result of ``output_pixels`` runs in more than one pass."""
+        return output_pixels > self.tile_pixels
+
+    def sentence(self, output_pixels: int) -> str:
+        how = (
+            f"in overlapping passes of up to {self.tile_pixels / MP:.1f} MP"
+            if self.parts(output_pixels)
+            else "in one pass"
+        )
+        pool = "memory" if self.backend == "mps" else "graphics memory"
+        return (
+            f"Recover runs the {output_pixels / MP:.1f} MP result {how} "
+            f"(about {self.need_bytes / GIB:.1f} GiB of {pool})."
+        )
 
 
 def need_bytes(backend: str, tile_pixels: int) -> int:
@@ -166,18 +211,24 @@ def recover(
     tile_pixels: int,
     overlap: int = DEFAULT_OVERLAP,
     progress: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    on_tile_done: Callable[[tuple[int, int, int, int], np.ndarray], None] | None = None,
 ) -> np.ndarray:
     """Run ``run_tile`` (one uint8 frame in, ``scale`` x out) over ``image``.
 
     ``tile_pixels`` and ``overlap`` are in pixels of the result. A result that fits one pass
-    is one call with the whole photo.
+    is one call with the whole photo. ``on_tile_done`` gets each pass's place in the result
+    (x, y, width, height) and its pixels; a set ``cancel_event`` stops before the next pass.
     """
     height, width = image.shape[:2]
     out_h, out_w = height * scale, width * scale
     if out_h * out_w <= tile_pixels:
+        _check_cancel(cancel_event)
         if progress is not None:
             progress(0, 1)
         result = _exact(run_tile(image), out_h, out_w)
+        if on_tile_done is not None:
+            on_tile_done((0, 0, out_w, out_h), result)
         if progress is not None:
             progress(1, 1)
         return result
@@ -194,10 +245,13 @@ def recover(
     for iy, (y0, y1) in enumerate(ys):
         wy = _ramp(ys, iy, scale)
         for ix, (x0, x1) in enumerate(xs):
+            _check_cancel(cancel_event)
             if progress is not None:
                 progress(done, total)
             tile = np.ascontiguousarray(image[y0:y1, x0:x1])
             out = _exact(run_tile(tile), (y1 - y0) * scale, (x1 - x0) * scale)
+            if on_tile_done is not None:
+                on_tile_done((x0 * scale, y0 * scale, out.shape[1], out.shape[0]), out)
             w = wy[:, None, None] * _ramp(xs, ix, scale)[None, :, None]
             sy, sx = slice(y0 * scale, y1 * scale), slice(x0 * scale, x1 * scale)
             acc[sy, sx] += out.astype(np.float32) * w
@@ -207,6 +261,11 @@ def recover(
         progress(total, total)
     acc /= weight
     return np.clip(np.rint(acc), 0, 255).astype(np.uint8)
+
+
+def _check_cancel(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Recover was stopped.")
 
 
 def _exact(result: np.ndarray, height: int, width: int) -> np.ndarray:
@@ -285,8 +344,10 @@ def recover_photo(
     overlap: int = DEFAULT_OVERLAP,
     cancel_event: threading.Event | None = None,
     progress: Callable[[int, int], None] | None = None,
+    on_tile_done: Callable[[tuple[int, int, int, int], np.ndarray], None] | None = None,
     engine_factory: Callable[..., Any] | None = None,
     memory: tuple[int, int] | None = None,
+    log: Callable[[str], None] | None = None,
 ) -> np.ndarray:
     """Recover one photo (uint8 HxWx3) at ``scale`` x: admit, load SeedVR2 3B Q4 for the
     admitted pass size, run one frame per tile, release the model."""
@@ -302,20 +363,138 @@ def recover_photo(
     )
     side = min(max(height, width) * scale, math.isqrt(plan.tile_pixels))
     pass_size = (side, min(side, min(height, width) * scale))
+    if log is not None:
+        log(plan.sentence(height * width * scale * scale))
     if engine_factory is None:
-        from localsr.video_models.seedvr2.engine import SeedVR2Engine
-
-        engine_factory = SeedVR2Engine
+        engine_factory = _engine_class()
+    _check_cancel(cancel_event)
     engine = engine_factory(
         bundle_dir, device, "auto", model_id=MODEL_ID, output_size=pass_size, total_frames=1
     )
     try:
         run = engine_runner(engine, scale, seed=seed, cancel_event=cancel_event)
         return recover(
-            image, scale, run, tile_pixels=plan.tile_pixels, overlap=overlap, progress=progress
+            image,
+            scale,
+            run,
+            tile_pixels=plan.tile_pixels,
+            overlap=overlap,
+            progress=progress,
+            cancel_event=cancel_event,
+            on_tile_done=on_tile_done,
         )
     finally:
         engine.close()
+
+
+def _engine_class() -> Callable[..., Any]:
+    from localsr.video_models.seedvr2.engine import SeedVR2Engine
+
+    return SeedVR2Engine
+
+
+# Out of memory in the middle of a pass: the gate's numbers were measured on other machines.
+OUT_OF_MEMORY = (
+    "Recover ran out of memory. Close other apps that use the graphics processor and try "
+    "again, or choose a smaller size or Photo M."
+)
+
+
+def run_into(
+    image: Any,
+    factor: int,
+    target: np.ndarray,
+    *,
+    bundle_dir: str,
+    device: str,
+    cancel_event: threading.Event | None = None,
+    on_tile_started: Callable[[int, int], None] | None = None,
+    on_tile_done: Callable[[Any, np.ndarray, int, int], None] | None = None,
+    log: Callable[[str], None] | None = None,
+) -> int:
+    """Recover ``image`` (C, H, W float 0..1, RGB first) at ``factor`` into ``target``
+    (3, H*f, W*f, 8 or 16 bit). Returns the number of passes."""
+    from localsr.core.kandinsky_sr import _TileBox
+
+    pixels = image[:3].clamp(0.0, 1.0).mul(255.0).round().byte().permute(1, 2, 0).numpy()
+    if pixels.shape[2] == 1:
+        pixels = np.repeat(pixels, 3, axis=2)
+    pixels = np.ascontiguousarray(pixels)
+    counts = {"done": 0, "total": 1}
+
+    def progress(done: int, total: int) -> None:
+        counts["total"] = total
+        if done < total and on_tile_started is not None:
+            on_tile_started(done + 1, total)
+
+    def finished(box: tuple[int, int, int, int], tile: np.ndarray) -> None:
+        counts["done"] += 1
+        if on_tile_done is not None:
+            shown = np.ascontiguousarray(tile.transpose(2, 0, 1))
+            on_tile_done(_TileBox(*box), shown, counts["done"], counts["total"])
+
+    result = recover_photo(
+        pixels,
+        factor,
+        bundle_dir=bundle_dir,
+        device=device,
+        cancel_event=cancel_event,
+        progress=progress,
+        on_tile_done=finished,
+        log=log,
+    )
+    planes = result.transpose(2, 0, 1)
+    if target.dtype == np.uint16:
+        target[:] = planes.astype(np.uint16) * 257
+    else:
+        target[:] = planes
+    return counts["total"]
+
+
+def preview_entry(
+    model: Any,
+    device: str,
+    *,
+    budget: int,
+    total_bytes: int,
+    output_shape: tuple[int, int],
+    entry: Callable[..., dict[str, Any]],
+) -> dict[str, Any]:
+    """The weight-free plan preview of Recover for ``output_shape`` (height, width), from the
+    same gate a job runs (``admit``); ``entry`` builds the preview dict."""
+    backend = backend_for(device)
+    kind = device.split(":", 1)[0]
+    pool = "unified" if backend == "mps" else "gpu"
+    output_pixels = max(1, int(output_shape[0])) * max(1, int(output_shape[1]))
+    try:
+        plan = admit(
+            backend, total_bytes=total_bytes, free_bytes=budget, output_pixels=output_pixels
+        )
+    except RecoverRefused:
+        if backend not in BASE_BYTES:
+            return entry(model.model_id, admitted=False, reason_code="unsupported_device")
+        reserve = MPS_SYSTEM_RESERVE if backend == "mps" else GPU_RESERVE
+        return entry(
+            model.model_id,
+            admitted=False,
+            execution_unit=kind,
+            reason_code="busy_mac" if backend == "mps" else "busy_gpu",
+            pool=pool,
+            required_bytes=need_bytes(backend, MIN_TILE_PIXELS) + reserve,
+            available_bytes=budget,
+        )
+    parts = plan.parts(output_pixels)
+    return entry(
+        model.model_id,
+        admitted=True,
+        execution_unit=kind,
+        plan=plan.sentence(output_pixels),
+        runs_in_parts=parts,
+        may_change_seams=parts,
+        pool=pool,
+        required_bytes=plan.need_bytes,
+        available_bytes=budget,
+    )
 
 
 # ---------------------------------------------------------------- seam measure

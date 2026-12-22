@@ -1873,34 +1873,6 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         availability=ModelAvailability.COMING_SOON,
     ),
     CatalogModel(
-        model_id="localsr_recover_klein_x4",
-        detail=ModelDetail.GENERATIVE,
-        name="LocalSR Recover",
-        filename="",
-        role="Generative detail recovery for heavily degraded photos",
-        stage="upscale",
-        description=(
-            "Controllable 1–4 step generative photo recovery and 2×/4× upscaler "
-            "(FLUX.2-klein-4B Dual-LoRA) for heavily degraded photos. Planned model; weights are "
-            "not published yet."
-        ),
-        size_bytes=0,
-        sha256="",
-        download_url="",
-        architecture="FLUX.2-klein-4B Dual-LoRA",
-        native_scale=4,
-        purposes=(ModelPurpose.PHOTO,),
-        quality_tier=QualityTier.ULTRA,
-        speed_tier=SpeedTier.SLOW,
-        recommended_halo=0,
-        source_url="https://github.com/HerRei/localsr-app-models",
-        license_name="PolyForm-Shield-1.0.0",
-        author="Hermes Reisner",
-        commercial_use_status="allowed",
-        preset_eligible=False,
-        availability=ModelAvailability.COMING_SOON,
-    ),
-    CatalogModel(
         model_id="localsr_reflections_x1",
         detail=ModelDetail.GENERATIVE,
         name="LocalSR Reflections",
@@ -2035,6 +2007,15 @@ _SEEDVR2_VAE = ModelFile(
     size_bytes=501_324_814,
     sha256="20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1",
     download_url=f"{_SEEDVR2_BASE}/ema_vae_fp16.safetensors?download=true",
+)
+
+# The 3B Q4 DiT: SeedVR2-3B Q4 for video, and Recover (Labs) for single photos, from one folder.
+_SEEDVR2_3B_Q4_DIT = ModelFile(
+    role="dit",
+    filename="seedvr2_ema_3b-Q4_K_M.gguf",
+    size_bytes=1_995_344_224,
+    sha256="e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e",
+    download_url=f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_3b-Q4_K_M.gguf?download=true",
 )
 
 # Immutable revision-pinned URLs: JunhaoZhuang/FlashVSR-v1.1 at commit
@@ -2190,16 +2171,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         ),
         family="seedvr2_3b",
         engine_kind="seedvr2",
-        files=(
-            ModelFile(
-                role="dit",
-                filename="seedvr2_ema_3b-Q4_K_M.gguf",
-                size_bytes=1_995_344_224,
-                sha256=("e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e"),
-                download_url=(f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_3b-Q4_K_M.gguf?download=true"),
-            ),
-            _SEEDVR2_VAE,
-        ),
+        files=(_SEEDVR2_3B_Q4_DIT, _SEEDVR2_VAE),
         license_name="Apache-2.0",
         author="ByteDance Seed · cmeka · AInVFX",
         source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
@@ -3104,6 +3076,61 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         peak_memory_bytes=8 * _GIB,
         peak_vram_bytes=int(4.9 * _GIB),
         licenses=_VOSR_LICENSES,
+    ),
+    # Recover (Labs): SeedVR2-3B Q4 on one photo (core/seedvr2_photo.py). The files and the
+    # folder are the video model's (seedvr2_3b_q4), so either download installs both.
+    # Floors from the gate's measurements (seedvr2_photo.need_bytes): the smallest pass needs
+    # 3.6 GiB free on CUDA and 4.0 GiB on ROCm with the reserve, so a 6 GB card; Macs keep
+    # the video Labs floor of 16 GB. The peaks are one 2 MP pass.
+    CatalogPhotoModel(
+        model_id="seedvr2_recover_3b_q4",
+        detail=ModelDetail.GENERATIVE,
+        name="Recover (SeedVR2-3B Q4) — Labs",
+        description=(
+            "Restores damaged photos in one diffusion step: scratches, fading, blur and noise "
+            "of old prints and scans, at the same size or enlarged 2× or 4×. In our blind "
+            "comparison on 40 damaged scans, SeedVR2-3B was preferred over LocalSR Photo M 33 "
+            "times. "
+            "It draws fine detail of its own, so faces and small lettering can change. It "
+            "runs the SeedVR2-3B Q4 video model on the photo and uses the same download, so "
+            "with SeedVR2-3B Q4 installed there is nothing more to download; removing one "
+            "removes both. Large results run in overlapping parts. Not on the CPU, DirectML, "
+            "Intel or OpenVINO devices. It needs a Mac with 16 GB of memory or a graphics card "
+            "with 6 GB. Measured for a 2 MP result once the model is loaded: about 20 seconds "
+            "on a Tesla T4 and 43 seconds on a Radeon VII; not timed on a Mac yet."
+        ),
+        summary="Restores damaged photos in one step",
+        family="seedvr2_3b",
+        engine_kind="seedvr2_photo",
+        files=(_SEEDVR2_3B_Q4_DIT, _SEEDVR2_VAE),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=16,
+        min_vram_gb=6,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        quantized=True,
+        gpu_only=True,
+        peak_memory_bytes=int((5.0 + 2.3 * 2.0) * _GIB),
+        peak_vram_bytes=int((3.3 + 1.1 * 2.0) * _GIB),
+        licenses=(
+            ComponentLicense(
+                part="dit",
+                license_name="Apache-2.0",
+                holder="ByteDance Seed (Q4_K_M quantisation by cmeka)",
+                url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+            ),
+            ComponentLicense(
+                part="vae",
+                license_name="Apache-2.0",
+                holder="ByteDance Seed",
+                url="https://huggingface.co/numz/SeedVR2_comfyUI",
+            ),
+        ),
     ),
 )
 PHOTO_CATALOG_BY_ID = {model.model_id: model for model in PHOTO_MODEL_CATALOG}

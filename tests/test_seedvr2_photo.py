@@ -27,22 +27,14 @@ def _nearest(scale: int):
     return run, calls
 
 
-# ---------------------------------------------------------------- Labs switch
+# ---------------------------------------------------------------- engine feature
 
 
-def test_labs_switch_is_off_by_default(monkeypatch):
-    monkeypatch.delenv(sp.LABS_SWITCH, raising=False)
-    assert sp.labs_enabled() is False
-    monkeypatch.setenv(sp.LABS_SWITCH, "1")
-    assert sp.labs_enabled() is True
-
-
-def test_engine_does_not_advertise_recover_without_the_switch(monkeypatch):
+def test_engine_advertises_recover_only_with_the_seedvr2_engine():
+    """The Labs switch is the user's (Settings > Labs, kept by the host); the engine lists
+    what it can run."""
     from localsr.worker import server
 
-    monkeypatch.delenv(sp.LABS_SWITCH, raising=False)
-    assert sp.FEATURE not in server._engine_features(video_engines=["seedvr2"])
-    monkeypatch.setenv(sp.LABS_SWITCH, "1")
     assert sp.FEATURE in server._engine_features(video_engines=["seedvr2"])
     # The photo path runs the SeedVR2 video engine's code: no engine, no feature.
     assert sp.FEATURE not in server._engine_features(video_engines=[])

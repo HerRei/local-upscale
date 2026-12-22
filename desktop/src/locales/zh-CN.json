@@ -1663,8 +1663,6 @@
   "modelCatalog.localsr_raw_linear_x1.role": "已去马赛克及线性 DNG RAW 的线性光降噪",
   "modelCatalog.localsr_raw_xtrans_x1.description": "传感器空间 1× 联合去马赛克与降噪模型（6×6 打包 NAFNet，21.75M 参数），适用于 Fujifilm X-Trans 传感器，输出线性 DNG。计划中的模型，权重尚未发布。",
   "modelCatalog.localsr_raw_xtrans_x1.role": "Fujifilm X-Trans RAW 联合去马赛克与降噪",
-  "modelCatalog.localsr_recover_klein_x4.description": "可控的 1–4 步生成式照片修复与 2×/4× 放大模型（FLUX.2-klein-4B Dual-LoRA），适用于严重退化的照片。计划中的模型，权重尚未发布。",
-  "modelCatalog.localsr_recover_klein_x4.role": "为严重退化的照片生成式恢复细节",
   "modelCatalog.localsr_reflections_x1.description": "1× 反光去除模型，适用于隔着玻璃和窗户拍摄的照片。计划中的模型，权重尚未发布。",
   "modelCatalog.localsr_reflections_x1.role": "去除照片中的玻璃和窗户反光",
   "modelCatalog.localsr_scans_m_x4_v1.description": "×4 扫描件放大模型（PULSE，96×12），适用于高细节印刷文档与档案图版。计划中的模型，权重尚未发布。",

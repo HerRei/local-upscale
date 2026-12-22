@@ -3013,6 +3013,16 @@ function hostScript(scenario: Scenario): void {
         return null;
       case 'set_preference':
         snapshot.settings[args.name] = args.value;
+        // The host lists Recover's feature only while its Labs switch is on (engine_for_window).
+        if (
+          args.name === 'photo_recover' &&
+          snapshot.engine?.features?.includes('image_seedvr2_recover_labs')
+        ) {
+          const others = snapshot.engine.features.filter(
+            (feature: string) => feature !== 'image_seedvr2_recover',
+          );
+          snapshot.engine.features = args.value ? [...others, 'image_seedvr2_recover'] : others;
+        }
         try {
           const raw = sessionStorage.getItem('localsr.fakeHost.preferences');
           const parsed = raw

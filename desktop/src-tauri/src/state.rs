@@ -613,7 +613,8 @@ impl AppState {
             {
                 engine.features.push(HOST_REMOVE_FIND_FEATURE.into());
             }
-            engine
+            // Recover (Labs) is listed only while the user's switch in Settings › Labs is on.
+            crate::catalog::engine_for_window(engine, &settings)
         });
         Ok(AppSnapshot {
             app_version: APP_VERSION.into(),

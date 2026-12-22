@@ -224,10 +224,21 @@
     settings.hardware_video_decode,
   );
   $: hardwareVideoShown = hardwareEncodeShown || hardwareDecodeShown;
-  $: if (section === 'labs' && (suggestionsAvailable || settings.suggestions || hardwareVideoShown))
+  // The host lists the marker wherever the engine runs Recover (SeedVR2-3B Q4 on photos).
+  $: photoRecoverShown = Boolean(
+    snapshot?.engine?.features.includes('image_seedvr2_recover_labs') || settings.photo_recover,
+  );
+  $: if (
+    section === 'labs' &&
+    (suggestionsAvailable || settings.suggestions || hardwareVideoShown || photoRecoverShown)
+  )
     labsKept = true;
   $: labsShown =
-    suggestionsAvailable || Boolean(settings.suggestions) || hardwareVideoShown || labsKept;
+    suggestionsAvailable ||
+    Boolean(settings.suggestions) ||
+    hardwareVideoShown ||
+    photoRecoverShown ||
+    labsKept;
   $: sections = [
     { id: 'general' as const, label: $t('settings.section.general') },
     { id: 'appearance' as const, label: $t('settings.section.appearance') },
@@ -1784,6 +1795,28 @@
         {/if}
       {:else if section === 'labs' && labsShown}
         <h3 class="settings-section-heading">{$t('settings.section.labs')}</h3>
+        {#if photoRecoverShown}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-photo-recover">
+                {$t('settings.labs.photoRecover.label')}
+              </label>
+              <p class="setting-desc" id="settings-photo-recover-desc">
+                {$t('settings.labs.photoRecover.desc')}
+              </p>
+            </div>
+            <input
+              id="settings-photo-recover"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-label={$t('settings.labs.photoRecover.label')}
+              aria-describedby="settings-photo-recover-desc"
+              checked={settings.photo_recover ?? false}
+              on:change={(event) => setPreference('photo_recover', event.currentTarget.checked)}
+            />
+          </div>
+        {/if}
         {#if hardwareEncodeShown}
           <div class="setting-row">
             <div class="setting-copy">

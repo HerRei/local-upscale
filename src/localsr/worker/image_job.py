@@ -21,7 +21,7 @@ import psutil
 from PIL import Image
 
 import localsr.core.steps as step_registry
-from localsr.core import kandinsky_sr, raw_denoise, repair, vosr_sr
+from localsr.core import kandinsky_sr, raw_denoise, repair, seedvr2_photo, vosr_sr
 from localsr.core.disk_space import (
     failure_fields,
     low_step_room,
@@ -1837,6 +1837,8 @@ def primary_scale(pipeline: ImagePipeline, data: Mapping[str, Any]) -> int:
         return factor_for(primary.kind, requested_scale(data))
     if primary is not None and vosr_sr.photo_model(primary.model_id) is not None:
         return vosr_sr.factor_for(primary.kind, requested_scale(data))
+    if primary is not None and seedvr2_photo.photo_model(primary.model_id) is not None:
+        return seedvr2_photo.factor_for(primary.kind, requested_scale(data))
     model = CATALOG_BY_ID.get(primary.model_id) if primary else None
     return model.native_scale if model else int(data.get("output_scale") or 1)
 
@@ -2790,6 +2792,8 @@ class ImageJobRunner:
             return self._photo_bundle_primary(
                 image, pipeline, data, progress, resources, kept_writer
             )
+        if seedvr2_photo.photo_model(primary.model_id) is not None:
+            return self._recover_primary(image, pipeline, data, progress, resources, kept_writer)
         self._log("Loading primary model...")
         info = self._inspect(primary.model_path, primary)
         if int(data.get("output_scale") or 1) > info.scale:
@@ -3086,6 +3090,103 @@ class ImageJobRunner:
         self._log(
             f"{kandinsky_sr.shown_name(model)} ran {total} tiles at x{factor}{creativity_note} "
             f"in {dtype_name} on {device} ({time.monotonic() - started_at:.1f} s)."
+        )
+        progress.complete(pipeline.primary_index, primary)
+        return writer, info
+
+    def _recover_primary(
+        self,
+        image: dict[str, Any],
+        pipeline: ImagePipeline,
+        data: Mapping[str, Any],
+        progress: ImageJobProgress,
+        resources: ExitStack,
+        kept_writer: list[OutputWriter | None] | None,
+    ) -> tuple[OutputWriter, NormalizedModelInfo]:
+        """Recover (Labs): the verified SeedVR2-3B Q4 bundle on this one photo, in as few
+        passes as memory allows (core/seedvr2_photo.py)."""
+        primary = pipeline.primary
+        assert primary is not None and pipeline.primary_index is not None
+        model = seedvr2_photo.photo_model(primary.model_id)
+        assert model is not None
+        device = str(data["device"])
+        try:
+            factor = seedvr2_photo.factor_for(primary.kind, requested_scale(data))
+            directory = kandinsky_sr.verify_bundle(
+                model,
+                primary.model_path,
+                cancel_event=self.cancel_event,
+                status=self.engine.status_callback,
+            )
+        except InterruptedError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise PipelineStageError(primary, str(error)) from error
+        tensor = image["tensor"]
+        height, width = (int(size) for size in tensor.shape[-2:])
+        bit_depth = int(data.get("output_bit_depth") or 8)
+        if self.save_pipeline is not None:
+            native_w, native_h = width * factor, height * factor
+            self.save_pipeline.wait_if_large(
+                native_w * native_h,
+                bit_depth,
+                output_format=str(data.get("output_format") or ""),
+                out_pixels=_planned_output_pixels(data, native_w, native_h, factor),
+                alpha=image.get("alpha_image") is not None,
+            )
+        require_image_room(data, width, height, factor, image.get("alpha_image") is not None)
+        info = NormalizedModelInfo(
+            seedvr2_photo.SHOWN_NAME, factor, 3, 3, True, False, 1, 1, model.model_id, []
+        )
+        output_width, output_height = width * factor, height * factor
+        tile_size = max(output_width, output_height)
+        writer = OutputWriter(
+            (3, output_height, output_width),
+            dtype=np.uint16 if bit_depth == 16 else np.uint8,
+            temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
+        )
+
+        def started(index: int, total: int) -> None:
+            progress.tile(
+                "started", None, None, index, total, output_width, output_height, tile_size
+            )
+
+        def done(box: Any, pixels: np.ndarray, index: int, total: int) -> None:
+            progress.tile(
+                "completed", box, pixels, index, total, output_width, output_height, tile_size
+            )
+            progress.update(index, total, tile_size)
+
+        started_at = time.monotonic()
+        try:
+            # Recover needs the device to itself: no other model stays resident beside it.
+            self.engine.release_all()
+            self._log("Loading Recover (SeedVR2-3B Q4)...")
+            total = seedvr2_photo.run_into(
+                tensor,
+                factor,
+                writer.mmap,
+                bundle_dir=str(directory),
+                device=device,
+                cancel_event=self.cancel_event,
+                on_tile_started=started,
+                on_tile_done=done,
+                log=self._log,
+            )
+            progress.work_finished()
+        except InterruptedError:
+            writer.cleanup()
+            raise
+        except Exception as error:  # noqa: BLE001
+            writer.cleanup()
+            message = seedvr2_photo.OUT_OF_MEMORY if is_out_of_memory(error) else str(error)
+            raise PipelineStageError(primary, message) from error
+        writer.mmap.flush()
+        self._register_writer(resources, writer, kept_writer)
+        self._log(
+            f"Recover ran {total} pass{'' if total == 1 else 'es'} at x{factor} on {device} "
+            f"({time.monotonic() - started_at:.1f} s)."
         )
         progress.complete(pipeline.primary_index, primary)
         return writer, info

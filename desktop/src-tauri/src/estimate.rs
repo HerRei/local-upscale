@@ -110,6 +110,13 @@ struct SpeedClasses {
     safe_memory_seconds: f64,
     kandinsky_tile_seconds: f64,
     vosr_tile_seconds: f64,
+    /// Recover (Labs), warm seconds per output MP by backend: Tesla T4 9.6-10.4 (CUDA, scaled
+    /// by the GPU class against the T4's), Radeon VII 20-22 (ROCm, the RX 9060 XT is not
+    /// measured), and for Macs lane 136's M1 Pro stage profile with a two-pass split (~31),
+    /// not a photo measurement. Each photo loads the model again.
+    recover_seconds_per_mp: HashMap<String, f64>,
+    recover_cuda_reference_ratio: f64,
+    recover_load_seconds: f64,
     ordinary_probe_seconds: f64,
     kandinsky_probe_seconds: f64,
 }
@@ -269,7 +276,19 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
     let photo_bundle = data.as_object().and_then(|data| {
         crate::queue_timing::photo_bundle_factor(data, target.as_ref().map(|plan| plan.model_scale))
     });
-    if let Some(bundle_factor) = photo_bundle.filter(|_| !video && !resample_only) {
+    let recover = data.as_object().and_then(|data| {
+        crate::queue_timing::recover_factor(data, target.as_ref().map(|plan| plan.model_scale))
+    });
+    if let Some(recover_factor) = recover.filter(|_| !video && !resample_only) {
+        // Recover runs its own passes over the whole result: the work is its megapixels.
+        stages.push(work(
+            &id,
+            "upscale",
+            "out_mp",
+            input_mp * f64::from(recover_factor).powi(2),
+            recover_factor,
+        ));
+    } else if let Some(bundle_factor) = photo_bundle.filter(|_| !video && !resample_only) {
         stages.push(work(
             &id,
             "upscale",
@@ -698,6 +717,9 @@ impl<'a> Estimator<'a> {
                     85.0
                 }) / 12.0
             }
+            _ if id == crate::catalog::RECOVER_MODEL_ID => {
+                return self.recover_rate(work, ratio);
+            }
             _ if id.is_empty() => 0.10,
             _ => {
                 let base = if work.neural_engine {
@@ -719,6 +741,21 @@ impl<'a> Estimator<'a> {
             }
         };
         base * ratio
+    }
+
+    /// Recover's seconds per output MP on this device, its model load spread over the photo.
+    fn recover_rate(&self, work: &Work, ratio: f64) -> f64 {
+        let class = classes();
+        let kind = self
+            .device(work)
+            .map_or(work.device.as_str(), |d| d.device_type.as_str());
+        let rate = |key: &str| class.recover_seconds_per_mp.get(key).copied().unwrap_or(32.0);
+        let per_mp = match kind {
+            "rocm" => rate("rocm"),
+            "cuda" => rate("cuda") * ratio / class.recover_cuda_reference_ratio,
+            _ => rate("mps") * ratio,
+        };
+        per_mp + class.recover_load_seconds / work.units.max(0.01)
     }
 
     fn fits_row(&self, row: &SpeedRow, work: &Work) -> bool {
@@ -1193,6 +1230,8 @@ pub(crate) fn reference_work(
             if scale > 1 { "upscale" } else { "restore" },
             catalog_unit(Some(model)),
         )
+    } else if id == crate::catalog::RECOVER_MODEL_ID {
+        (4, "upscale", "out_mp")
     } else if crate::catalog::photo_model(catalog, id).is_some() {
         (4, "upscale", "tile1024")
     } else if catalog.video_models.iter().any(|m| m.model_id == id) {

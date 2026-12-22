@@ -652,3 +652,74 @@ fn bench_v4_arch_row_estimates_uninstalled_model_yields_to_direct_and_checks_dig
     assert_eq!(part_rank(&part(EstimateSource::Shared, None)), 5);
     assert_eq!(part_rank(&part(EstimateSource::Catalog, None)), 6);
 }
+
+/// Recover (Labs): seconds per output MP from the measured T4 and Radeon VII runs, the Mac's
+/// figure from lane 136's stage profile (not a photo measurement), plus the model load that
+/// every photo pays.
+#[test]
+fn recover_estimates_its_megapixels_from_the_measured_rates_and_its_load() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let gib = 1024u64.pow(3);
+    let device = |id: &str, kind: &str, name: &str, chip: Option<&str>, gb: u64| -> DeviceInfo {
+        serde_json::from_value(json!({
+            "id": id, "type": kind, "name": name, "chip": chip,
+            "total_memory": gb * gib, "free_memory": gb * gib,
+            "supports_fp16": true, "is_integrated": kind == "mps",
+            "recommended_tile_sizes": [512],
+        }))
+        .unwrap()
+    };
+    let request = |device: &str, scale: u32| {
+        json!({"type":"job_request","data":{"device":device,"output_scale":scale,
+            "precision":"auto","stages":[{"kind":"upscale","role":"primary",
+            "model_id":crate::catalog::RECOVER_MODEL_ID}]}})
+    };
+    for (kind, name, chip, gb, per_mp) in [
+        ("cuda", "Tesla T4", None, 15, 10.5),
+        ("rocm", "AMD Radeon VII (ROCm)", None, 16, 22.0),
+        ("mps", "Apple GPU (Metal)", Some("Apple M1 Pro"), 16, 32.0),
+    ] {
+        let id = if kind == "mps" { "mps" } else { "cuda:0" };
+        let caps = CapabilityInfo {
+            system_ram_total: 16 * gib,
+            devices: vec![device(id, kind, name, chip, gb)],
+            ..CapabilityInfo::default()
+        };
+        let estimator = Estimator::new(&db, &catalog, &caps, None, false).unwrap();
+        // A 1 MP photo at 2×: 4 MP of result.
+        let works = work_for(&catalog, &request(id, 2), &photo());
+        assert_eq!(works.len(), 1, "{kind}");
+        let work = &works[0];
+        assert_eq!((work.unit, work.units, work.factor), ("out_mp", 4.0, 2), "{kind}");
+        let estimate = estimator.model(work, &Value::Null).0;
+        assert_eq!(estimate.source, EstimateSource::Catalog, "{kind}: a rough guess");
+        let expected = 25.0 + 4.0 * per_mp;
+        assert!(
+            (estimate.seconds - expected).abs() < 0.5,
+            "{kind}: expected {expected} s, got {}",
+            estimate.seconds
+        );
+        // Recover runs at the same size too: the stage stays in the work.
+        let same = work_for(&catalog, &request(id, 1), &photo());
+        assert_eq!((same[0].units, same[0].factor), (1.0, 1), "{kind}");
+        let (_, units) =
+            crate::queue_timing::work_profile_of(request(id, 1), 1000, 1000, 1, "");
+        assert!((units - 1.0).abs() < 1e-9, "{kind}: {units}");
+    }
+}
+
+#[test]
+fn recover_reference_work_is_megapixels_not_kandinsky_tiles() {
+    let catalog = catalog();
+    let settings = crate::types::UiSettings::default();
+    let work = reference_work(
+        &catalog,
+        &settings,
+        crate::catalog::RECOVER_MODEL_ID,
+        "cuda:0",
+        None,
+        Some(false),
+    );
+    assert_eq!((work.unit, work.units, work.factor), ("out_mp", 16.0, 4));
+}

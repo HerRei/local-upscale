@@ -89,6 +89,30 @@ pub fn bundles_mut(catalog: &mut CatalogManifest) -> impl Iterator<Item = &mut C
 }
 
 pub const VOSR_MODEL_ID: &str = "vosr_2";
+/// Recover (Labs): SeedVR2-3B Q4 on single photos (`core/seedvr2_photo.py`).
+pub const RECOVER_MODEL_ID: &str = "seedvr2_recover_3b_q4";
+pub const RECOVER_ENGINE_KIND: &str = "seedvr2_photo";
+/// The engine runs Recover (it has the SeedVR2 engine).
+pub const RECOVER_FEATURE: &str = "image_seedvr2_recover";
+/// What the window sees instead while the Labs switch is off: the switch can be offered.
+pub const RECOVER_LABS_FEATURE: &str = "image_seedvr2_recover_labs";
+
+/// The engine as the window sees it: Recover's feature only while the user's Labs switch is
+/// on, and a marker that the switch can be offered whenever the engine runs Recover.
+pub fn engine_for_window(
+    mut engine: crate::types::EngineInfo,
+    settings: &crate::types::UiSettings,
+) -> crate::types::EngineInfo {
+    if engine.features.iter().any(|f| f == RECOVER_FEATURE) {
+        if !settings.photo_recover {
+            engine.features.retain(|f| f != RECOVER_FEATURE);
+        }
+        if !engine.features.iter().any(|f| f == RECOVER_LABS_FEATURE) {
+            engine.features.push(RECOVER_LABS_FEATURE.into());
+        }
+    }
+    engine
+}
 
 /// The photo bundle named `model_id`.
 pub fn photo_model<'a>(

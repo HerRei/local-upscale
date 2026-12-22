@@ -483,6 +483,35 @@ export function hardwareBundleEstimate(
       basisText,
     };
   }
+  if (kind === 'photo_bundle' && id === 'seedvr2_recover_3b_q4') {
+    // Recover (Labs): 25 s model load per photo + 16 MP of result. Seconds per output MP:
+    // Tesla T4 9.6-10.4 (CUDA, scaled by the card class against the T4's 0.38), Radeon VII
+    // 20-22 (ROCm, any card: the RX 9060 XT is not measured), M1 Pro ~32 from lane 136's video
+    // stage profile with a two-pass split (not a photo measurement). Mirrors estimate.rs.
+    const type = (hardware?.device?.type ?? deviceId).toLowerCase();
+    const perMp = type === 'rocm' ? 22 : type.startsWith('cuda') ? (10.5 * mult) / 0.38 : 32 * mult;
+    const seconds = 25 + 16 * perMp;
+    const text = formatRoughDuration(seconds, false, tr);
+    if (!text) return undefined;
+    const duration = spokenRoughDuration(seconds, false, tr);
+    const basis = tr('modelLibrary.time.cell.roughEstimate');
+    return {
+      cell: {
+        text,
+        basis,
+        spoken: tr('modelLibrary.time.spoken.durationForJob', {
+          duration,
+          job: tr('modelLibrary.time.spoken.a1mpPhoto'),
+          basis,
+        }),
+        duration,
+      },
+      job: tr('modelLibrary.time.job.1mpTo', {
+        outputMp: formatNumber(16, { useGrouping: false }),
+      }),
+      basisText,
+    };
+  }
   if (kind === 'photo_bundle') {
     // VOSR 2.0 was measured at ~34.7 s for 4096^2 (25 tiles) on RX 9060 XT (ratio 0.38):
     // 3.65 s/tile * 25 tiles = 91.25 s at M1 Pro baseline (1.0).
