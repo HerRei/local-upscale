@@ -466,10 +466,9 @@ class _Adapter:
 
 
 def _job(tmp_path, monkeypatch, picture8: np.ndarray, mask8: np.ndarray, stage: dict, **extra):
+    from localsr.core.live_preview import LatestPreviewEncoder
     from localsr.worker import server as worker_server
     from localsr.worker.server import WorkerServer
-
-    from localsr.core.live_preview import LatestPreviewEncoder
 
     sent: list = []
     monkeypatch.setattr(worker_server, "send_message", sent.append)
