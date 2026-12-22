@@ -1242,6 +1242,7 @@
       if (remounts) {
         // The clip's player gives way to the video's: the new one starts where this one was.
         returnTo = { time: back.time, rate: back.rate };
+        previewWindowPosition = null;
       } else if (videoPlayer) {
         videoPlayer.goTo(back.time);
         videoPlayer.setRate(back.rate);
@@ -2561,11 +2562,11 @@
         throw error;
       });
       if (disposed || requestId !== videoRequestId) return;
-      const playbackArgs: [boolean?, number?] = windowPosition
-        ? [videoEngineBusy, windowPosition.time]
-        : videoEngineBusy
-          ? [true]
-          : [];
+      // Back from a section preview, the video's player asks for the window of its return time.
+      const playhead =
+        windowPosition?.time ?? (!key.includes(':section:') ? returnTo?.time : undefined);
+      const playbackArgs: [boolean?, number?] =
+        playhead !== undefined ? [videoEngineBusy, playhead] : videoEngineBusy ? [true] : [];
       const sources = await api.prepareVideoComparison(
         mediaId,
         requestId,

@@ -1215,6 +1215,58 @@ describe('finished video playback windows', () => {
     expect(onWindowSeek).toHaveBeenCalledWith(1500, 1);
   });
 
+  const windowCopy = (url: string, length = 10) => ({
+    video_url: url,
+    width: 128,
+    height: 64,
+    duration: length,
+    slots: [
+      { x: 0, y: 0, width: 64, height: 64, fps: 30, frames: 300, duration: length, audio_url: '' },
+      { x: 64, y: 0, width: 64, height: 64, fps: 30, frames: 300, duration: length, audio_url: '' },
+    ],
+  });
+
+  it('asks for the window that holds a return time outside the loaded one', async () => {
+    // The pane comes back from a section preview at 0:45, but the first copy is window 0-10 s.
+    const onWindowSeek = vi.fn();
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: windowCopy('asset://localhost/window.webm'),
+      windowStart: 0,
+      fullDuration: 120,
+      startTime: 45,
+      onWindowSeek,
+      useWebgl: false,
+    });
+    const video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(onWindowSeek).toHaveBeenCalledWith(45, 1);
+    expect(scrubber.value).toBe('45');
+    expect(video.currentTime).not.toBeCloseTo(9.999);
+  });
+
+  it('keeps a start time just past a short window in that window instead of asking again', async () => {
+    // A 29.97 fps window can end a few ms before 10 s; the host would serve the same window.
+    const onWindowSeek = vi.fn();
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: windowCopy('asset://localhost/window.webm', 9.977),
+      windowStart: 0,
+      fullDuration: 120,
+      startTime: 9.99,
+      onWindowSeek,
+      useWebgl: false,
+    });
+    const video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 9.977, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    expect(onWindowSeek).not.toHaveBeenCalled();
+  });
+
   it('presents only matching frame indices from the two real files', async () => {
     const callbacks = new Map<HTMLVideoElement, VideoFrameRequestCallback>();
     const callback = vi.fn(function (this: HTMLVideoElement, cb: VideoFrameRequestCallback) {

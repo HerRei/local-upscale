@@ -78,6 +78,8 @@
   $: localStart = windowStart ?? 0;
   $: windowed = useCombined && windowStart !== undefined;
   $: windowEnd = localStart + (combined?.duration ?? 0);
+  // The host cuts windows at multiples of this many seconds (video_comparison_sources).
+  const PREVIEW_WINDOW_SECONDS = 10;
   $: shouldLoopWindow = loops || windowed;
 
   const RATES = [0.5, 1, 1.5, 2];
@@ -782,9 +784,28 @@
     if (!started && bothMeta && duration > 0 && (startTime > 0 || startRate !== 1 || windowed)) {
       started = true;
       setRate(startRate);
+      if (
+        windowed &&
+        startTime < fullDurationOr(duration) &&
+        (startTime < localStart || startTime >= windowEnd) &&
+        windowFor(startTime) !== windowFor(localStart)
+      ) {
+        // A return time outside this window (back from a section preview): ask for its window.
+        onWindowSeek(startTime, startRate);
+        currentTime = startTime;
+        return;
+      }
       if (startTime > 0 || windowed)
         seek(Math.max(localStart, Math.min(startTime, windowed ? windowEnd - 0.001 : duration)));
     }
+  }
+
+  function windowFor(time: number): number {
+    return Math.floor(Math.max(0, time) / PREVIEW_WINDOW_SECONDS);
+  }
+
+  function fullDurationOr(fallback: number): number {
+    return fullDuration && fullDuration > 0 ? fullDuration : fallback;
   }
   $: if (keptDuration >= 0 && (originalLoaded || enhancedLoaded)) updateDuration();
 
