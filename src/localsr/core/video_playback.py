@@ -25,7 +25,7 @@ from .media_bridge import as_bridge, decodable_source, load_media_bridge
 from .media_codecs import audio_stream_usable, stream_decodable
 from .pixel_budget import MAX_INPUT_PIXELS
 from .system_codecs import SystemCodecsError
-from .video_audio import add_opus_stream, opus_packets
+from .video_audio import add_opus_stream, decode_audio_from, opus_packets
 from .video_io import (
     TimedVideoFrame,
     decode_timed_frames,
@@ -527,7 +527,7 @@ def _extract_audio_wav(
                 wav_out.setsampwidth(2)
                 wav_out.setframerate(rate)
                 first = True
-                for frame in container.decode(audio):
+                for frame in decode_audio_from(container, audio, start):
                     if cancel_event is not None and cancel_event.is_set():
                         raise InterruptedError("video job cancelled")
                     if frame.pts is None and next_input_time is not None:
@@ -612,7 +612,13 @@ def _extract_audio_webm(
             with av.open(str(source), options={"protocol_whitelist": "file"}) as probe_container:
                 out_stream = add_opus_stream(output, probe_container.streams[stream_index])
             for packet in opus_packets(
-                source, stream_index, out_stream, start_seconds, end_seconds, cancel_event
+                source,
+                stream_index,
+                out_stream,
+                start_seconds,
+                end_seconds,
+                cancel_event,
+                seek=True,
             ):
                 output.mux(packet)
                 wrote_packets = True
