@@ -1536,6 +1536,10 @@ class InferenceEngine:
         self._memory_cap_fraction: dict[str, float | None] = {}
         self._safe_guards: dict[str, _SafeMemoryGuard] = {}
         self._whole_frames_too_large: set[tuple[str | None, int, int]] = set()
+        # Video tile size per model, device, frame size, requested size and safe memory: the
+        # first frame's choice and the size in use. A job ends by releasing its models, which
+        # forgets them.
+        self._video_tile_sizes: dict[tuple, tuple[int, int]] = {}
         # Whether whole frames gave their tiles' bytes, per device, model, precision and kind.
         self._whole_frame_verdicts: dict[tuple, bool] = {}
         self._loaded_backend_ids: dict[str, str] = {}
@@ -2037,6 +2041,8 @@ class InferenceEngine:
         or naming a specific ``path`` drops prepared backends too.
         """
         if path is not None:
+            for key in [key for key in self._video_tile_sizes if key[0] == path]:
+                del self._video_tile_sizes[key]
             self._parked.pop(path, None)
             entry = self._loaded_models.pop(path, None)
             devices = [] if entry is None else [entry[1]]
@@ -2052,6 +2058,7 @@ class InferenceEngine:
             gc.collect()
             self._clear_device_caches(devices)
         else:
+            self._video_tile_sizes.clear()
             self._parked.clear()
             devices = [device for _, device, _ in self._loaded_models.values()]
             self._loaded_models.clear()
@@ -2907,15 +2914,22 @@ class InferenceEngine:
 
         from .cuda_tuning import select_cuda_tile_size
 
-        configured_tile_size = select_cuda_tile_size(
-            getattr(model_info, "architecture", ""),
-            tile_size,
-            device,
-            workload="video",
-            safe_memory=safe_memory,
-        )
+        # Decided on a job's first frame and kept: the automatic CUDA/ROCm size reads free VRAM,
+        # which counts PyTorch's own cached blocks as used, so it could change between frames.
+        tile_key = (self._active_path, str(device), h, w, tile_size, safe_memory)
+        decided = self._video_tile_sizes.get(tile_key)
+        if decided is None:
+            chosen = select_cuda_tile_size(
+                getattr(model_info, "architecture", ""),
+                tile_size,
+                device,
+                workload="video",
+                safe_memory=safe_memory,
+            )
+            decided = self._video_tile_sizes[tile_key] = (chosen, chosen)
+        configured_tile_size = decided[1]
         current_tile_size = configured_tile_size
-        min_tile_size = min(current_tile_size, 64) if safe_memory else 4
+        min_tile_size = min(decided[0], 64) if safe_memory else 4
         frame_shape = getattr(model, "whole_frame_shape", None)
         whole = False
         coreml_whole = False

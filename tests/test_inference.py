@@ -1301,3 +1301,50 @@ def test_gpu_tiles_without_the_metal_hwc_kernel_come_back_interleaved_with_cpu_b
     assert np.ascontiguousarray(results["mps"]).tobytes() == (
         np.ascontiguousarray(results["cpu"]).tobytes()
     )
+
+
+def test_video_auto_tile_size_is_decided_once_per_job(monkeypatch):
+    # Lane 403: CUDA/ROCm re-read free VRAM on every frame; PyTorch's own cached blocks count
+    # as used there, so frame 1 could drop from 256 to 192 px tiles and change seam bytes.
+    from localsr.core import cuda_tuning
+
+    decided = iter([64, 32, 32, 64, 32])
+    calls = []
+
+    def fake_select(architecture, requested, device=None, **kwargs):
+        calls.append(requested)
+        return next(decided)
+
+    monkeypatch.setattr(cuda_tuning, "select_cuda_tile_size", fake_select)
+    adapter = DummyAdapter(2)
+    engine = InferenceEngine(adapter)
+    engine.load_model("dummy-auto-tile", "cpu", "fp32", adapter.model_info)
+    frame = torch.rand((3, 96, 96), generator=torch.Generator().manual_seed(1))
+    sizes = []
+    for _ in range(3):
+        engine.process_frame(
+            frame,
+            adapter.model_info,
+            128,
+            4,
+            threading.Event(),
+            lambda done, total, size: sizes.append(size),
+            safe_memory=False,
+        )
+    assert calls == [128]
+    assert set(sizes) == {64}
+
+    # A new job decides again.
+    engine.release_model()
+    engine.load_model("dummy-auto-tile", "cpu", "fp32", adapter.model_info)
+    sizes.clear()
+    engine.process_frame(
+        frame,
+        adapter.model_info,
+        128,
+        4,
+        threading.Event(),
+        lambda done, total, size: sizes.append(size),
+        safe_memory=False,
+    )
+    assert calls == [128, 128] and set(sizes) == {32}
