@@ -504,6 +504,22 @@ commercial workflow.
   Qwen Image 2.1 is not offered: its Qwen Research License permits research and
   evaluation only.
   Source: https://huggingface.co/black-forest-labs/FLUX.2-klein-4B.
+- **FLUX.3 Image Klein** — Black Forest Labs (FLUX Kommunity License v1.0,
+  https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md).
+  The model-library Colour example uses the Q4_K_M diffusion GGUF by Unsloth,
+  https://huggingface.co/unsloth/flux-3-image-klein-GGUF at revision
+  `12ef13ce920d53f45fe805093910c899668b9e76` (`flux-3-image-klein-Q4_K_M.gguf`,
+  3,666,908,064 bytes, SHA-256 `a0fe17e27da7660832a3ae3fe35b9c5cd0d81566a4ea5ec7bb4a26421d4f8542`),
+  the Qwen3-VL-4B-Instruct encoder (Qwen, Apache-2.0,
+  https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF at revision
+  `1cd86afb9a95c410a6038ab3b40d8b578c892266`, `Qwen3VL-4B-Instruct-Q4_K_M.gguf`,
+  2,497,281,664 bytes, SHA-256 `66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a`),
+  and the FLUX.2 autoencoder (Black Forest Labs, Apache-2.0, published by Comfy-Org,
+  https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b at revision
+  `5f526678002e43af5551dadb73ce2e8c91b43afe`, `split_files/vae/flux2-vae.safetensors`,
+  336,211,292 bytes, SHA-256 `868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3`).
+  Required Section 3(b) notice:
+  > This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
 - **Mage-Flow-Edit-Turbo** - Microsoft (MIT, via `https://github.com/microsoft/Mage/blob/main/LICENSE`),
   using the public Comfy-Org repack (`https://huggingface.co/Comfy-Org/Mage-Flow`, MIT)
   and johnsor Q6_K GGUF (`https://huggingface.co/johnsor/Mage-Flow-Edit-Turbo-GGUF`, MIT),
