@@ -1039,6 +1039,33 @@ def _read_linux_module_version(module: str) -> str | None:
         return None
 
 
+@lru_cache(maxsize=1)
+def _nvidia_driver_version() -> str | None:
+    """The NVIDIA driver release from NVML (Windows has no module version file)."""
+    try:
+        nvml = ctypes.CDLL("nvml.dll" if sys.platform == "win32" else "libnvidia-ml.so.1")
+        if nvml.nvmlInit_v2() != 0:
+            return None
+        try:
+            value = ctypes.create_string_buffer(96)
+            if nvml.nvmlSystemGetDriverVersion(value, len(value)) == 0:
+                return value.value.decode("ascii") or None
+        finally:
+            nvml.nvmlShutdown()
+    except (OSError, AttributeError, UnicodeError):
+        pass
+    return None
+
+
+def _xpu_driver_version(device_id: str) -> str | None:
+    try:
+        index = int(device_id.split(":", 1)[1]) if ":" in device_id else 0
+        version = torch.xpu.get_device_properties(index).driver_version
+    except Exception:  # noqa: BLE001 - no XPU runtime, or an older one without the field
+        return None
+    return str(version).strip() or None
+
+
 def device_driver_fingerprint(device: dict) -> str | None:
     """Best-effort driver/runtime version fingerprint for stale-crash detection."""
     explicit = device.get("driver")
@@ -1058,18 +1085,23 @@ def device_driver_fingerprint(device: dict) -> str | None:
     if kind == "mps":
         return platform.mac_ver()[0] or None
     if kind == "rocm":
-        driver = _read_linux_module_version("amdgpu")
+        # The in-kernel amdgpu has no module version: the kernel release names its driver.
+        driver = _read_linux_module_version("amdgpu") or (
+            f"kernel:{platform.release()}" if sys.platform.startswith("linux") else None
+        )
         hip = getattr(torch.version, "hip", None)
         parts = [p for p in (driver, f"hip:{hip}" if hip else None) if p]
         return "|".join(parts) or None
     if kind == "cuda":
-        driver = _read_linux_module_version("nvidia")
+        driver = _read_linux_module_version("nvidia") or _nvidia_driver_version()
         cuda = getattr(torch.version, "cuda", None)
         parts = [p for p in (driver, f"cuda:{cuda}" if cuda else None) if p]
         return "|".join(parts) or None
     if kind == "xpu":
         xpu_ver = getattr(torch.version, "xpu", None)
-        return f"xpu:{xpu_ver}" if xpu_ver else None
+        driver = _xpu_driver_version(dev_id)
+        parts = [p for p in (driver, f"xpu:{xpu_ver}" if xpu_ver else None) if p]
+        return "|".join(parts) or None
     return None
 
 
