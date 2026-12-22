@@ -1118,6 +1118,10 @@ def verify_trees(
                 seen_canonical.add(canonical)
                 native_files.append((rel, canonical, full, fmt))
 
+    if not native_files:
+        # A wrong path or an empty build is no clean package.
+        raise GateError("no native files found in " + ", ".join(str(tree) for tree in trees))
+
     matched_counts: dict[str, int] = {}
     unmatched: list[str] = []
     ambiguous: list[dict] = []

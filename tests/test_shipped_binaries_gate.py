@@ -1852,3 +1852,20 @@ def test_windows_cudnn_entry_covers_every_linux_cudnn_component():
     linux = set(re.findall(r"libcudnn(_[a-z_]+)?\.so", entries["nvidia-cudnn-linux"]["glob"]))
     windows = set(re.findall(r"cudnn(_[a-z_]+)?64_9", entries["nvidia-cudnn-windows"]["glob"]))
     assert linux - windows == set()
+
+
+def test_gate_fails_on_a_tree_without_native_files(tmp_path: Path) -> None:
+    """A wrong or empty path must not pass as a clean package (regression review L15)."""
+    import verify_shipped_binaries as gate
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    text_only = tmp_path / "text-only"
+    _write(text_only / "engine/_internal/README.txt", b"not native\n")
+    for tree in (empty, text_only):
+        report_file = tmp_path / f"{tree.name}.json"
+        rc = gate.main([str(tree), "--platform", "windows", "--output", str(report_file)])
+        assert rc != 0
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert report["passed"] is False
+        assert "no native files" in report["error"]
