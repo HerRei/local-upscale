@@ -1248,3 +1248,65 @@ def test_intel_mac_edition_disables_mps_even_when_torch_reports_mps_available(mo
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
     assert hardware.is_intel_mac_edition() is False
     assert hardware.mps_usable() is True
+
+
+def test_automatic_never_picks_an_unmeasured_gpu_over_a_measured_cpu(monkeypatch, tmp_path):
+    """Issue 268: the GTX 850M measured slower than the CPU and was dropped; the unmeasured
+    HD 4600 then won by rank. A GPU nobody timed must not replace a CPU that was timed."""
+    import json
+
+    gib = 1024**3
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    (tmp_path / "verdicts.json").write_text(
+        json.dumps(
+            {
+                "gtx850m": {
+                    "accepted": True,
+                    "device": "NVIDIA GeForce GTX 850M (DirectML)",
+                    "device_id": "directml:1",
+                    "gpu_ms": 900.0,
+                    "cpu_ms": 300.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    devices = [
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "Intel(R) HD Graphics 4600 (DirectML)",
+            "total_memory": 8 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "directml:1",
+            "type": "directml",
+            "name": "NVIDIA GeForce GTX 850M (DirectML)",
+            "total_memory": 4 * gib,
+            "is_integrated": False,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+    ]
+    choice = hardware._device_choice(devices)
+    assert choice["device_id"] == "cpu"
+    assert choice["code"] == "cpu_faster"
+    assert choice["slower_name"] == "NVIDIA GeForce GTX 850M"
+
+    # Once the iGPU was timed and is faster than the CPU, Automatic uses it.
+    verdicts = json.loads((tmp_path / "verdicts.json").read_text(encoding="utf-8"))
+    verdicts["hd4600"] = {
+        "accepted": True,
+        "device": "Intel(R) HD Graphics 4600 (DirectML)",
+        "device_id": "directml:0",
+        "gpu_ms": 100.0,
+        "cpu_ms": 300.0,
+    }
+    (tmp_path / "verdicts.json").write_text(json.dumps(verdicts), encoding="utf-8")
+    assert hardware._device_choice(devices) == {"device_id": "directml:0", "code": "picked"}
