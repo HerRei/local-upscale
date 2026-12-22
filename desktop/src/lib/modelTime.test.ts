@@ -429,6 +429,12 @@ describe('the words of a time', () => {
       videoColdSecondsPerFrame('flashvsr_v11', type)!;
     expect(ratio('rocm')).toBeGreaterThanOrEqual(0.7);
     expect(ratio('rocm')).toBeLessThanOrEqual(0.75);
+    // Lane 425 (RX 9060 XT, 45 frames, 6 and 15 tiles): Base 0.73-0.84× v1.1.
+    const base =
+      videoColdSecondsPerFrame('flashvsr_plus_base', 'rocm')! /
+      videoColdSecondsPerFrame('flashvsr_v11', 'rocm')!;
+    expect(base).toBeGreaterThanOrEqual(0.73);
+    expect(base).toBeLessThanOrEqual(0.84);
     // Unmeasured elsewhere: keep the contributor's CUDA numbers.
     expect(videoColdSecondsPerFrame('flashvsr_plus_turbo', 'cuda')).toBe(13);
     expect(videoColdSecondsPerFrame('flashvsr_plus_base', 'cuda')).toBe(20);
