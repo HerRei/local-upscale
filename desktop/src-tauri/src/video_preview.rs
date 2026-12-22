@@ -711,6 +711,13 @@ pub fn finished_preview_needs_combined(has_result: bool, both_supported: bool) -
     has_result && !both_supported
 }
 
+/// Whether a failed combined (frame-paired) conversion of a finished pair falls back to the two
+/// files played side by side, as before windowed playback. A stopped conversion does not.
+pub fn combined_preview_falls_back(error: &AppError) -> bool {
+    let text = error.to_string();
+    !(text.contains("cancelled") || text == PLAYBACK_CANCELLED_MESSAGE)
+}
+
 pub fn needs_conversion(path: &Path) -> bool {
     !is_native_playback_container(path) || has_clean_aperture_crop(path)
 }
@@ -1549,6 +1556,24 @@ EOF
         assert_eq!(cached.slots[1].y, 0);
         assert!(cached.slots[0].audio_path.is_none());
         assert!(cached.slots[1].audio_path.is_some());
+    }
+
+    #[test]
+    fn failed_combined_preview_falls_back_to_two_sources_unless_cancelled() {
+        // An odd stream or a helper error still leaves the two real files to play side by side.
+        assert!(combined_preview_falls_back(&AppError::Worker(
+            "compare conversion failed: unsupported stream".into()
+        )));
+        assert!(combined_preview_falls_back(&AppError::Validation(
+            "The preview source has no frame rate.".into()
+        )));
+        // A stopped conversion stays stopped.
+        assert!(!combined_preview_falls_back(&AppError::Validation(
+            PLAYBACK_CANCELLED_MESSAGE.into()
+        )));
+        assert!(!combined_preview_falls_back(&AppError::Worker(
+            "video job cancelled".into()
+        )));
     }
 
     #[test]

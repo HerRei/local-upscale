@@ -108,6 +108,13 @@ describe('photo bundles', () => {
     expect(
       photoModelUnavailable(int8, engine, capabilities(64, [device('mps', 48)]), 'mps'),
     ).toEqual(refusal);
+    // The CPU cannot run it either: hidden there too, unless it is installed.
+    const cpuPc = capabilities(32, [device('cpu', 32), amd(16)]);
+    expect(photoModelUnavailable(int8, engine, cpuPc, 'cpu')).toEqual(refusal);
+    expect(photoModelUnavailable({ ...int8, installed: true }, engine, cpuPc, 'cpu')).toEqual({
+      ...refusal,
+      hidden: false,
+    });
     // The worker's preview says the same when it refuses the backend.
     const plan = {
       model_id: int8.model_id,

@@ -4,6 +4,10 @@ import sys
 
 
 def main():
+    if sys.argv[1:2] == ["--check-ffmpeg"]:
+        from localsr.core.external_ffmpeg import check_main
+
+        raise SystemExit(check_main(sys.argv[2:]))
     if sys.argv[1:2] == ["--nvidia-pack"]:
         from localsr.core.nvidia_pack import main as nvidia_pack_main
 

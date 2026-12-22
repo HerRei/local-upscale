@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import FFmpegNotice from './FFmpegNotice.svelte';
 
 const api = vi.hoisted(() => ({
+  checkExternalFFmpeg: vi.fn(),
   chooseExternalFFmpeg: vi.fn(),
   detectExternalFFmpeg: vi.fn(),
   ffmpegInstallHint: vi.fn(async () => null),
@@ -83,5 +84,79 @@ describe('FFmpeg notice', () => {
     expect(openDialog.textContent?.replace(/\s+/g, ' ') ?? '').toContain(
       'To open H.264 or HEVC videos',
     );
+  });
+
+  describe('Linux: the FFmpeg installed on this computer', () => {
+    const fine = {
+      ok: true,
+      path: '/usr/bin/ffmpeg',
+      version: '7.1',
+      h264: true,
+      hevc: true,
+      prores: true,
+      error: '',
+    };
+    const linux = (props: Record<string, unknown> = {}) => {
+      const onSelected = vi.fn();
+      render(FFmpegNotice, {
+        props: {
+          context: 'export',
+          platform: 'linux',
+          installed: ['/usr/bin/ffmpeg'],
+          onSelected,
+          onClose: vi.fn(),
+          ...props,
+        },
+      });
+      return onSelected;
+    };
+
+    it('offers it with one click, names its path and formats, and runs it only on that click', async () => {
+      api.checkExternalFFmpeg.mockResolvedValueOnce(fine);
+      const user = userEvent.setup();
+      const onSelected = linux();
+      const text = screen.getByRole('dialog').textContent?.replace(/\s+/g, ' ') ?? '';
+      expect(text).toContain('/usr/bin/ffmpeg');
+      expect(text).toContain('H.264 and HEVC');
+      expect(api.checkExternalFFmpeg).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Use system FFmpeg' }));
+      await waitFor(() => expect(onSelected).toHaveBeenCalledWith('/usr/bin/ffmpeg'));
+      expect(api.checkExternalFFmpeg).toHaveBeenCalledWith('/usr/bin/ffmpeg');
+    });
+
+    it('keeps an FFmpeg that cannot write H.264 or HEVC out and says why', async () => {
+      api.checkExternalFFmpeg.mockResolvedValueOnce({
+        ...fine,
+        ok: false,
+        version: '2.8',
+        h264: false,
+        hevc: false,
+        error: 'This FFmpeg (2.8) has no H.264 or HEVC encoder.',
+      });
+      const user = userEvent.setup();
+      const onSelected = linux();
+      await user.click(screen.getByRole('button', { name: 'Use system FFmpeg' }));
+      await waitFor(() =>
+        expect(screen.getByRole('status').textContent).toContain('no H.264 or HEVC encoder'),
+      );
+      expect(screen.getByRole('status').textContent).toContain('/usr/bin/ffmpeg');
+      expect(onSelected).not.toHaveBeenCalled();
+    });
+
+    it('checks an FFmpeg found after installing it before using it', async () => {
+      api.detectExternalFFmpeg.mockResolvedValueOnce(['/usr/local/bin/ffmpeg']);
+      api.checkExternalFFmpeg.mockResolvedValueOnce({ ...fine, path: '/usr/local/bin/ffmpeg' });
+      const user = userEvent.setup();
+      const onSelected = linux({ installed: [] });
+      expect(screen.queryByRole('button', { name: 'Use system FFmpeg' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'I installed it, find FFmpeg' }));
+      await waitFor(() => expect(onSelected).toHaveBeenCalledWith('/usr/local/bin/ffmpeg'));
+      expect(api.checkExternalFFmpeg).toHaveBeenCalledWith('/usr/local/bin/ffmpeg');
+    });
+
+    it('is not offered on Windows or macOS', () => {
+      linux({ platform: 'windows' });
+      expect(screen.queryByRole('button', { name: 'Use system FFmpeg' })).toBeNull();
+    });
   });
 });

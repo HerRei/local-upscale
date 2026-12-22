@@ -688,6 +688,22 @@ export async function chooseExternalFFmpeg(current: string): Promise<string | nu
   return invoke<string | null>('choose_external_ffmpeg', { current });
 }
 
+/** What an FFmpeg the host found or the user picked can do, from running it once. */
+export interface FfmpegCheck {
+  ok: boolean;
+  path: string;
+  version: string;
+  h264: boolean;
+  hevc: boolean;
+  prores: boolean;
+  error: string;
+}
+
+/** Run that FFmpeg once, on the user's click, to see whether it writes H.264 and HEVC. */
+export async function checkExternalFFmpeg(path: string): Promise<FfmpegCheck> {
+  return invoke<FfmpegCheck>('check_external_ffmpeg', { path });
+}
+
 interface RawCompareVideoSources {
   playback_note: string;
   video_path: string;

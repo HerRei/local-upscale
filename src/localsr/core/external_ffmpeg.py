@@ -271,6 +271,59 @@ def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
     return ExternalFFmpeg(str(executable), match.group(1), names, ten_bit_encoders=ten_bit)
 
 
+_PRORES_ENCODERS = ("prores_ks", "prores_aw", "prores_videotoolbox")
+
+
+def check_ffmpeg(path: str) -> dict:
+    """What the FFmpeg at ``path`` would unlock, for the one-click "Use system FFmpeg".
+
+    Runs the program (``-version`` and ``-encoders``) only because the user asked to use it.
+    ``ok`` is false when it does not run, is not FFmpeg, or writes neither H.264 nor HEVC.
+    """
+    answer = {
+        "ok": False,
+        "path": path,
+        "version": "",
+        "h264": False,
+        "hevc": False,
+        "prores": False,
+        "error": "",
+    }
+    if not path.strip():
+        answer["error"] = "No FFmpeg program was given."
+        return answer
+    try:
+        ffmpeg = load_external_ffmpeg(path)
+    except ExternalFFmpegError as error:
+        answer["error"] = str(error)
+        return answer
+    if ffmpeg is None:
+        answer["error"] = "No FFmpeg program was given."
+        return answer
+    answer["version"] = ffmpeg.version
+    answer["h264"] = any(name in ffmpeg.encoders for name in _H264_ENCODERS)
+    answer["hevc"] = any(name in ffmpeg.encoders for name in _HEVC_ENCODERS)
+    answer["prores"] = any(name in ffmpeg.encoders for name in _PRORES_ENCODERS)
+    if not (answer["h264"] or answer["hevc"]):
+        answer["error"] = (
+            f"This FFmpeg ({ffmpeg.version}) has no H.264 or HEVC encoder, so LocalSR cannot "
+            "save those videos with it. It may be too old or a reduced build: install a current "
+            "FFmpeg with libx264 and libx265."
+        )
+        return answer
+    answer["ok"] = True
+    return answer
+
+
+def check_main(argv: list[str]) -> int:
+    """``--check-ffmpeg PATH``: print :func:`check_ffmpeg`'s answer as one JSON line."""
+    import json
+
+    answer = check_ffmpeg(argv[0] if argv else "")
+    print(json.dumps(answer), flush=True)
+    return 0 if answer["ok"] else 1
+
+
 def _encoder_supports_10bit(executable: Path, encoder: str) -> bool:
     """Return True when FFmpeg reports the required 10-bit pixel format for ``encoder``."""
     expected = _HEVC_10BIT_PIX_FMT.get(encoder)
@@ -1588,6 +1641,8 @@ __all__ = [
     "ExternalFFmpeg",
     "ExternalFFmpegError",
     "SourcePlan",
+    "check_ffmpeg",
+    "check_main",
     "decodable_source",
     "discover_candidates",
     "ensure_free_space",

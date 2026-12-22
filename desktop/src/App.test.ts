@@ -326,6 +326,16 @@ const api = vi.hoisted(() => ({
   probePath: vi.fn(async (_path: string): Promise<void> => undefined),
   detectExternalFFmpeg: vi.fn(async (): Promise<string[]> => []),
   chooseExternalFFmpeg: vi.fn(async (): Promise<string | null> => null),
+  // On Linux the notice runs the found FFmpeg once to check it before using it.
+  checkExternalFFmpeg: vi.fn(async (path: string) => ({
+    ok: true,
+    path,
+    version: '7.1',
+    h264: true,
+    hevc: true,
+    prores: false,
+    error: '',
+  })),
   openFfmpegDownloadPage: vi.fn(async () => undefined),
   openDownloadPage: vi.fn(async () => undefined),
   openIntelMacHelp: vi.fn(async () => undefined),
@@ -3850,6 +3860,41 @@ describe('LocalSR desktop interface', () => {
     expect(screen.queryByRole('checkbox', { name: 'De-flicker' })).toBeNull();
     expect(screen.queryByRole('checkbox', { name: /Safe memory mode/i })).toBeNull();
   });
+
+  it.each([
+    [540, false],
+    [1080, true],
+  ])(
+    'judges SeedVR2 on a busy 8 GB card by the job output size (%ip blocked: %s)',
+    async (target, blocked) => {
+      // The engine gives a 540p job its share of the 1080p memory floors (lane 414).
+      const snapshot = readySnapshot([{ ...video('clip', true), width: 1920, height: 1080 }]);
+      snapshot.catalog.video_models.forEach((model) => (model.installed = true));
+      snapshot.capabilities.devices = [
+        {
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'GeForce RTX 4060',
+          total_memory: 8 * 1024 ** 3,
+          free_memory: 5 * 1024 ** 3,
+          supports_fp16: true,
+          is_integrated: false,
+          recommended_tile_sizes: [128],
+        },
+        ...snapshot.capabilities.devices.filter((device) => device.id === 'cpu'),
+      ];
+      snapshot.capabilities.system_ram_available = 5 * 1024 ** 3;
+      Object.assign(snapshot.settings, {
+        task: 'video',
+        device_id: 'cuda:0',
+        selected_video_model_id: 'seedvr2_3b_q4',
+        video_target_resolution: target,
+      });
+      await mountWith(snapshot);
+      const start = await screen.findByRole('button', { name: 'Upscale' });
+      await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(blocked));
+    },
+  );
 
   it.each([false, true])(
     'preserves video options across engine switches with de-flicker %s',
@@ -24507,6 +24552,91 @@ describe('Square request answers', () => {
   }
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+
+  describe('a square whose model is not downloaded', () => {
+    function missingModel(media = [image('photo', true)]) {
+      const snapshot = squareSnapshot(media);
+      snapshot.catalog.models.forEach((model) => (model.installed = false));
+      const current = structuredClone(snapshot);
+      let finish: () => void = () => undefined;
+      api.downloadModel.mockImplementation(
+        (modelId: string) =>
+          new Promise<undefined>((resolve) => {
+            finish = () => {
+              current.catalog.models.find((model) => model.model_id === modelId)!.installed = true;
+              resolve(undefined);
+            };
+          }),
+      );
+      return { snapshot, current, finish: () => finish() };
+    }
+    const select = (current: AppSnapshot, id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+      api.refreshSnapshot.mockResolvedValue(structuredClone(current));
+      stateChanged();
+    };
+    const viewer = () => document.querySelector('.preview-pane') as HTMLElement;
+
+    it('browsing another photo during “Download, then preview” keeps the preview it asked for', async () => {
+      const { snapshot, current, finish } = missingModel([image('photo', true), image('other')]);
+      const user = await mountWith(snapshot);
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+      api.requestPatchPreview.mockClear();
+      await user.click(screen.getByRole('button', { name: /^Download .+, then preview$/ }));
+      await waitFor(() => expect(api.downloadModel).toHaveBeenCalled());
+      select(current, 'other');
+      await waitFor(() =>
+        expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull(),
+      );
+      finish();
+      await pause(300);
+      api.requestPatchPreview.mockClear();
+      select(current, 'photo');
+      await waitFor(() =>
+        expect(screen.getByRole('group', { name: 'Preview square controls' })).toBeTruthy(),
+      );
+      // The square runs as asked: a forced request for the photo that owns it.
+      await waitFor(() =>
+        expect(
+          api.requestPatchPreview.mock.calls.some(
+            ([request]) =>
+              (request as { mediaId: string; force: boolean }).mediaId === 'photo' &&
+              (request as { force: boolean }).force,
+          ),
+        ).toBe(true),
+      );
+    });
+
+    it('P shows the download size and asks before it downloads, every time', async () => {
+      const { snapshot } = missingModel();
+      const user = await mountWith(snapshot);
+      viewer().focus();
+      await fireEvent.keyDown(viewer(), { key: 'p' });
+      const ask = await screen.findByRole('dialog', { name: /^Download .+ for this preview\?$/ });
+      expect(api.downloadModel).not.toHaveBeenCalled();
+      await user.click(within(ask).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(api.downloadModel).not.toHaveBeenCalled();
+      // Asked again the next time, then downloads on yes.
+      viewer().focus();
+      await fireEvent.keyDown(viewer(), { key: 'p' });
+      const again = await screen.findByRole('dialog', { name: /^Download .+ for this preview\?$/ });
+      await user.click(within(again).getByRole('button', { name: /^Download .+, then preview$/ }));
+      await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
+    });
+
+    it('P while the window thinks it is offline says so and still lets the download try', async () => {
+      const { snapshot } = missingModel();
+      const user = await mountWith(snapshot);
+      await fireEvent(window, new Event('offline'));
+      viewer().focus();
+      await fireEvent.keyDown(viewer(), { key: 'p' });
+      const ask = await screen.findByRole('dialog', { name: /^Download .+ for this preview\?$/ });
+      expect(ask.textContent).toContain('This computer looks offline');
+      await user.click(within(ask).getByRole('button', { name: /^Download .+, then preview$/ }));
+      await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
+    });
+  });
 
   it('asks again for an answer that was dropped while the plan was worked out again', async () => {
     const snapshot = squareSnapshot([image('photo', true)]);

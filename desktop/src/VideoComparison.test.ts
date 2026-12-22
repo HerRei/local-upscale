@@ -1204,15 +1204,140 @@ describe('finished video playback windows', () => {
     await fireEvent.input(scrubber, { target: { value: '1207' } });
     expect(video.currentTime).toBe(7);
     expect(onWindowSeek).not.toHaveBeenCalled();
-    // Natural end of the temporary file loops in this window, even though
-    // the shared timeline continues for another ten minutes.
+    await fireEvent.input(scrubber, { target: { value: '1500' } });
+    expect(onWindowSeek).toHaveBeenCalledWith(1500, 1);
+  });
+
+  const windowCopy = (url: string, length = 10) => ({
+    video_url: url,
+    width: 128,
+    height: 64,
+    duration: length,
+    slots: [
+      { x: 0, y: 0, width: 64, height: 64, fps: 30, frames: 300, duration: length, audio_url: '' },
+      { x: 64, y: 0, width: 64, height: 64, fps: 30, frames: 300, duration: length, audio_url: '' },
+    ],
+  });
+
+  it('asks for the window that holds a return time outside the loaded one', async () => {
+    // The pane comes back from a section preview at 0:45, but the first copy is window 0-10 s.
+    const onWindowSeek = vi.fn();
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: windowCopy('asset://localhost/window.webm'),
+      windowStart: 0,
+      fullDuration: 120,
+      startTime: 45,
+      onWindowSeek,
+      useWebgl: false,
+    });
+    const video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(onWindowSeek).toHaveBeenCalledWith(45, 1);
+    expect(scrubber.value).toBe('45');
+    expect(video.currentTime).not.toBeCloseTo(9.999);
+  });
+
+  it('keeps a start time just past a short window in that window instead of asking again', async () => {
+    // A 29.97 fps window can end a few ms before 10 s; the host would serve the same window.
+    const onWindowSeek = vi.fn();
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: windowCopy('asset://localhost/window.webm', 9.977),
+      windowStart: 0,
+      fullDuration: 120,
+      startTime: 9.99,
+      onWindowSeek,
+      useWebgl: false,
+    });
+    const video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 9.977, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    expect(onWindowSeek).not.toHaveBeenCalled();
+  });
+
+  it('plays through into the next window instead of looping the first ten seconds', async () => {
+    const onWindowSeek = vi.fn();
+    const onWindowContinue = vi.fn();
+    const onWindowPrefetch = vi.fn();
+    const props = {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: windowCopy('asset://localhost/window-1200.webm'),
+      windowStart: 1200,
+      fullDuration: 1860,
+      startTime: 1205,
+      onWindowSeek,
+      onWindowContinue,
+      onWindowPrefetch,
+      useWebgl: false,
+    };
+    const rendered = render(VideoComparison, props);
+    let video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    expect(video.currentTime).toBe(5);
+    await fireEvent.play(video);
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    // Halfway through the window the next one is converted ahead of time, once.
+    video.currentTime = 6;
+    await fireEvent.timeUpdate(video);
+    video.currentTime = 7;
+    await fireEvent.timeUpdate(video);
+    expect(onWindowPrefetch).toHaveBeenCalledTimes(1);
+    expect(onWindowPrefetch).toHaveBeenCalledWith(1210);
+    // The end of the temporary file is not the end of the video: ask for the next window.
+    Object.defineProperty(video, 'paused', { value: true, configurable: true });
+    video.currentTime = 10;
+    await fireEvent.ended(video);
+    expect(onWindowContinue).toHaveBeenCalledWith(1210, 1);
+    expect(onWindowSeek).not.toHaveBeenCalled();
+    expect(video.currentTime).toBe(10);
+    expect(screen.getByRole('status').textContent).toContain('Loading the next 10 seconds');
+    // The pane swaps in the next window without remounting the player; it plays on from 1210.
+    vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+    await rendered.rerender({
+      ...props,
+      combined: windowCopy('asset://localhost/window-1210.webm'),
+      windowStart: 1210,
+      startTime: 1210,
+    });
+    video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    Object.defineProperty(video, 'paused', { value: true, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.canPlay(video);
+    expect(video.currentTime).toBe(0);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(scrubber.value).toBe('1210');
+    expect(screen.queryByText(/Loading the next 10 seconds/)).toBeNull();
+  });
+
+  it('stops at the end of the last window', async () => {
+    const onWindowContinue = vi.fn();
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: windowCopy('asset://localhost/window-1850.webm'),
+      windowStart: 1850,
+      fullDuration: 1860,
+      startTime: 1855,
+      onWindowContinue,
+      useWebgl: false,
+    });
+    const video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    await fireEvent.loadedMetadata(video);
     await fireEvent.play(video);
     video.currentTime = 10;
     await fireEvent.ended(video);
-    expect(video.currentTime).toBe(0);
-    expect(onWindowSeek).not.toHaveBeenCalled();
-    await fireEvent.input(scrubber, { target: { value: '1500' } });
-    expect(onWindowSeek).toHaveBeenCalledWith(1500, 1);
+    expect(onWindowContinue).not.toHaveBeenCalled();
+    expect(video.currentTime).toBe(10);
   });
 
   it('presents only matching frame indices from the two real files', async () => {
@@ -1265,6 +1390,73 @@ describe('finished video playback windows', () => {
       expect(drawImage).toHaveBeenCalledTimes(5);
       expect(drawImage.mock.calls[3][0]).toBeInstanceOf(HTMLCanvasElement);
       expect(drawImage.mock.calls[4][0]).toBeInstanceOf(HTMLCanvasElement);
+      rendered.unmount();
+    } finally {
+      canvas.mockRestore();
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback');
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback');
+    }
+  });
+
+  it('rides out one decoder stall and switches to the paired copy only when stalls repeat', async () => {
+    const callbacks = new Map<HTMLVideoElement, VideoFrameRequestCallback>();
+    Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', {
+      value: vi.fn(function (this: HTMLVideoElement, cb: VideoFrameRequestCallback) {
+        callbacks.set(this, cb);
+        return 1;
+      }),
+      configurable: true,
+    });
+    Object.defineProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback', {
+      value: vi.fn(),
+      configurable: true,
+    });
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const compatibilityneeded = vi.fn();
+    try {
+      const rendered = render(VideoComparison, {
+        props: {
+          originalSrc: 'asset://localhost/original.mp4',
+          enhancedSrc: 'asset://localhost/enhanced.mp4',
+          fps: 30,
+          frameMatched: true,
+        },
+        events: { compatibilityneeded },
+      });
+      const videos = Array.from(rendered.container.querySelectorAll('video'));
+      for (const video of videos) {
+        Object.defineProperties(video, {
+          duration: { value: 1860, configurable: true },
+          videoWidth: { value: 1920, configurable: true },
+          videoHeight: { value: 1080, configurable: true },
+          readyState: { value: 4, configurable: true },
+        });
+        await fireEvent.loadedMetadata(video);
+      }
+      await fireEvent.play(videos[1]);
+      const frame = (side: number, index: number) =>
+        callbacks.get(videos[side])!(0, { mediaTime: index / 30 } as VideoFrameCallbackMetadata);
+      // A frame on one side that the other never presents within a second is one stall.
+      const stall = (index: number) => {
+        frame(0, index);
+        now += 1500;
+        frame(1, index + 500);
+        now += 100;
+      };
+      stall(0);
+      expect(compatibilityneeded).not.toHaveBeenCalled();
+      // The decoders agree again: direct playback goes on.
+      now += 5_000;
+      frame(0, 40);
+      frame(1, 40);
+      expect(compatibilityneeded).not.toHaveBeenCalled();
+      stall(60);
+      stall(120);
+      expect(compatibilityneeded).toHaveBeenCalledTimes(1);
       rendered.unmount();
     } finally {
       canvas.mockRestore();
