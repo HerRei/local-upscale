@@ -141,6 +141,63 @@ def test_cpu_and_onnx_gpu_never_share_a_cached_model(monkeypatch):
     assert engine.active_backend_id is None
 
 
+def test_a_picked_discrete_adapter_runs_every_stage_when_the_igpu_enumerates_first(monkeypatch):
+    """Issue 268: a laptop lists Intel HD 4600 at DXGI index 0 and the GTX 850M at 1. The
+    Hardware menu's NVIDIA entry must route every model of the job, FBCNN included, to
+    adapter 1, and name that adapter in what the engine says."""
+    from localsr.core import hardware, onnx_runtime, windows_adapters
+
+    gib = 1024**3
+    adapters = [
+        {
+            "index": 0,
+            "name": "Intel(R) HD Graphics 4600",
+            "dedicated_memory": 113 * 1024**2,
+            "vendor_id": 0x8086,
+            "device_id": 0x0416,
+            "uma": True,
+            "driver_version": "20.19.15.5107",
+        },
+        {
+            "index": 1,
+            "name": "NVIDIA GeForce GTX 850M",
+            "dedicated_memory": 2 * gib,
+            "vendor_id": 0x10DE,
+            "device_id": 0x1391,
+            "uma": False,
+            "driver_version": "31.0.15.3699",
+        },
+    ]
+    monkeypatch.delenv("LOCALSR_SKIP_DIRECTML_PROBE", raising=False)
+    monkeypatch.setattr(onnx_runtime, "directml_available", lambda: True)
+    monkeypatch.setattr(windows_adapters, "directml_adapters", lambda **_: adapters)
+    devices = []
+    hardware._detect_directml(devices, 8 * gib, 4 * gib)
+    picked = next(device for device in devices if "GTX 850M" in device["name"])
+    assert picked["id"] == "directml:1" and not picked["is_integrated"]
+
+    routes = []
+
+    class Adapter:
+        def load(self, path, device, precision, **kwargs):
+            routes.append((path, kwargs.get("onnx_route")))
+            return SimpleNamespace(execution_provider="DmlExecutionProvider"), None
+
+    engine = InferenceEngine(Adapter())
+    engine.automatic_device = False
+    for path, architecture in (("fbcnn", "FBCNN"), ("plksr", "PLKSR")):
+        info = SimpleNamespace(half_supported=False, architecture=architecture)
+        engine.load_model(path, picked["id"], "fp32", info)
+    assert [path for path, _ in routes] == ["fbcnn", "plksr"]
+    for _, route in routes:
+        assert route.provider == "DmlExecutionProvider"
+        # ONNX Runtime opens DXGI adapter `device_index` (EnumAdapters1 order).
+        assert route.device_index == 1
+        assert route.device == "directml:1"
+        assert route.label == "NVIDIA GeForce GTX 850M (DirectML)"
+    engine.release_all()
+
+
 def test_packaged_directml_probe_checks_runtime_without_claiming_hardware(monkeypatch):
     import onnxruntime as ort
 
