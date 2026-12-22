@@ -15,6 +15,8 @@
 //                        [--container mp4|mov] [--bitrate N] [--hdr HLG|PQ]
 //                        [--mastering-display HEX24 [--content-light HEX4]]
 //                        [--audio in.wav] [--aac-bitrate N] [--rotation DEG] < frames
+//   localsr-media mux --video in.mp4 --output out.mp4 [--container mp4|mov]
+//                     [--audio in.wav ...] [--aac-bitrate N]
 //
 // Frame stream (both directions): one JSON header line, then for each frame a
 // 16-byte little-endian record (pts int64, duration int32, payload uint32) and
@@ -26,7 +28,7 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-let helperVersion = 3
+let helperVersion = 4
 let streamTag = "localsr-media/1"
 
 // MARK: - Process helpers
@@ -1217,6 +1219,157 @@ func encode(_ arguments: Arguments) throws {
     try printJSON(["frames": video.frames, "output": outputPath, "codec": codecName, "hdr": hdr])
 }
 
+// MARK: - mux
+
+/// Compressed video samples from a file, unchanged, into the writer's passthrough input.
+final class SampleCopy {
+    let output: AVAssetReaderTrackOutput
+    let input: AVAssetWriterInput
+    /// The reader moves a reordered stream's samples later so that no decode time is
+    /// negative; this moves them back, so the first picture shows at the session start.
+    let shift: CMTime
+    var pending: CMSampleBuffer?
+    var frames = 0
+    var error: HelperError?
+    var finished = false
+
+    init(output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, first: CMSampleBuffer, shift: CMTime) {
+        self.output = output
+        self.input = input
+        self.shift = shift
+        pending = first
+    }
+
+    /// Append samples while the input wants them. Returns true once the copy is over.
+    func pump(writer: AVAssetWriter) -> Bool {
+        if finished { return false }
+        while input.isReadyForMoreMediaData {
+            guard let sample = pending ?? output.copyNextSampleBuffer() else {
+                finished = true
+                input.markAsFinished()
+                return true
+            }
+            pending = nil
+            // Buffers without samples only mark the reader's own edits.
+            if CMSampleBufferGetNumSamples(sample) == 0 { continue }
+            guard let moved = moved(sample), input.append(moved) else {
+                error = HelperError("video copy failed at sample \(frames): \(errorDetails(writer.error))")
+                finished = true
+                input.markAsFinished()
+                return true
+            }
+            frames += 1
+        }
+        return false
+    }
+
+    private func moved(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        if CMTimeCompare(shift, .zero) == 0 { return sample }
+        var count: CMItemCount = 0
+        guard CMSampleBufferGetSampleTimingInfoArray(sample, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count) == noErr
+        else { return nil }
+        var timing = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: count)
+        guard CMSampleBufferGetSampleTimingInfoArray(sample, entryCount: count, arrayToFill: &timing, entriesNeededOut: &count) == noErr
+        else { return nil }
+        for index in timing.indices {
+            timing[index].presentationTimeStamp = CMTimeSubtract(timing[index].presentationTimeStamp, shift)
+            if timing[index].decodeTimeStamp.isValid {
+                timing[index].decodeTimeStamp = CMTimeSubtract(timing[index].decodeTimeStamp, shift)
+            }
+        }
+        var copy: CMSampleBuffer?
+        guard CMSampleBufferCreateCopyWithNewTiming(
+            allocator: nil, sampleBuffer: sample, sampleTimingEntryCount: count,
+            sampleTimingArray: &timing, sampleBufferOut: &copy) == noErr
+        else { return nil }
+        return copy
+    }
+}
+
+/// The soundtracks of an export whose picture was encoded first: the video samples of
+/// `--video` are copied unchanged and each PCM WAV is encoded to AAC exactly as `encode`
+/// does, so LocalSR can decide the trimmed sound window after the last frame.
+func mux(_ arguments: Arguments) throws {
+    guard let outputPath = arguments.options["output"] else { throw HelperError("mux needs --output") }
+    guard let videoPath = arguments.options["video"] else { throw HelperError("mux needs --video") }
+    let containerName = arguments.options["container"] ?? ""
+    guard ["", "mp4", "mov"].contains(containerName) else { throw HelperError("--container must be mp4 or mov") }
+    let aacBitRate = try arguments.int("aac-bitrate", default: 192_000)
+    let url = URL(fileURLWithPath: outputPath)
+    let fileType: AVFileType = (containerName.isEmpty ? url.pathExtension.lowercased() : containerName) == "mov" ? .mov : .mp4
+
+    // The picture was written by `encode` into the same container, under a temporary
+    // name whose extension says nothing.
+    let asset = AVURLAsset(
+        url: URL(fileURLWithPath: videoPath),
+        options: [AVURLAssetOverrideMIMETypeKey: fileType == .mov ? "video/quicktime" : "video/mp4"])
+    let tracks = try awaitResult { try await asset.loadTracks(withMediaType: .video) }
+    guard let track = tracks.first else { throw HelperError("no video in \(videoPath)") }
+    let descriptions = try awaitResult { try await track.load(.formatDescriptions) }
+    let transform = try awaitResult { try await track.load(.preferredTransform) }
+    let range = try awaitResult { try await track.load(.timeRange) }
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    output.alwaysCopiesSampleData = false
+    guard reader.canAdd(output) else { throw HelperError("cannot read the video samples") }
+    reader.add(output)
+
+    try? FileManager.default.removeItem(at: url)
+    let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
+    writer.shouldOptimizeForNetworkUse = true
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: descriptions.first)
+    input.expectsMediaDataInRealTime = false
+    input.transform = transform
+    guard writer.canAdd(input) else { throw HelperError("cannot add the video track") }
+    writer.add(input)
+    var audios: [AudioFeeder] = []
+    for wav in arguments.values["audio"] ?? [] {
+        audios.append(try AudioFeeder(wav: wav, writer: writer, aacBitRate: aacBitRate))
+    }
+    guard reader.startReading() else {
+        throw HelperError("cannot read \(videoPath): \(reader.error?.localizedDescription ?? "unknown error")")
+    }
+    guard writer.startWriting() else {
+        throw HelperError("cannot start the soundtrack mux: \(errorDetails(writer.error))")
+    }
+    var first: CMSampleBuffer?
+    repeat { first = output.copyNextSampleBuffer() } while first.map({ CMSampleBufferGetNumSamples($0) == 0 }) ?? false
+    guard let first else { throw HelperError("no video samples in \(videoPath)") }
+    writer.startSession(atSourceTime: range.start)
+
+    let start = CMSampleBufferGetPresentationTimeStamp(first)
+    let shift = start.isValid && CMTimeCompare(start, range.start) > 0 ? CMTimeSubtract(start, range.start) : .zero
+    let video = SampleCopy(output: output, input: input, first: first, shift: shift)
+    let group = DispatchGroup()
+    group.enter()
+    input.requestMediaDataWhenReady(on: DispatchQueue(label: "localsr.media.video")) {
+        if video.pump(writer: writer) { group.leave() }
+    }
+    for (index, audio) in audios.enumerated() {
+        group.enter()
+        audio.input.requestMediaDataWhenReady(on: DispatchQueue(label: "localsr.media.audio.\(index)")) {
+            if audio.pump(writer: writer) { group.leave() }
+        }
+    }
+    group.wait()
+    if reader.status == .failed {
+        throw HelperError("video read failed: \(reader.error?.localizedDescription ?? "unknown error")")
+    }
+    if let error = video.error ?? audios.compactMap(\.error).first { throw error }
+    var end = range.end
+    for audio in audios where CMTimeCompare(audio.fedUntil, end) > 0 {
+        end = audio.fedUntil
+    }
+    writer.endSession(atSourceTime: end)
+    let semaphore = DispatchSemaphore(value: 0)
+    writer.finishWriting { semaphore.signal() }
+    semaphore.wait()
+    guard writer.status == .completed else {
+        throw HelperError("finishing \(outputPath) failed: \(errorDetails(writer.error))")
+    }
+    try printJSON(["frames": video.frames, "output": outputPath])
+}
+
 // MARK: - canencode
 
 /// Test the same AVAssetWriter configuration as an export, including committing a frame.
@@ -1334,6 +1487,8 @@ do {
         try encode(parsed)
     case "canencode":
         try canEncode(parsed)
+    case "mux":
+        try mux(parsed)
     default:
         throw HelperError("unknown command \(command)")
     }

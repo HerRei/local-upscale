@@ -598,6 +598,38 @@ class SystemCodecs:
             _encode_probe[key] = answer
         return answer
 
+    @property
+    def muxes_soundtracks(self) -> bool:
+        """Whether the helper can add PCM soundtracks to an already encoded picture."""
+        return self.label == "macOS" and self.version >= 4
+
+    def mux_soundtracks(
+        self,
+        video: Path,
+        audio: Sequence[Path],
+        destination: Path,
+        *,
+        container: str,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        """Copy ``video``'s compressed samples and encode the WAV soundtracks beside them,
+        as ``encode_frames`` would have with the same WAVs."""
+        arguments = [
+            "mux",
+            "--video",
+            str(video),
+            "--output",
+            str(destination),
+            "--container",
+            container,
+        ]
+        for item in audio:
+            arguments += ["--audio", str(item)]
+        with self._process(arguments, cancel_event=cancel_event) as process:
+            self._wait(process, cancel_event, "soundtrack mux")
+            if process.returncode != 0:
+                raise self._failure(process, "soundtrack mux")
+
     def content_light_finalizable(self) -> bool:
         """Whether a PQ export's MaxCLL/MaxFALL can be written after its last frame: the
         encoder must keep the content light level only in the movie's ``clli`` box (a
