@@ -89,7 +89,7 @@ def test_committed_fp16_gate_has_verified_rocm_gfx1200_and_gfx906_entries(monkey
                 assert entry["max_abs_error"] <= inference.FP16_PASS_MAX_ABS_ERROR, (backend, arch)
                 assert entry["speedup"] >= inference.FP16_PASS_SPEEDUP, (backend, arch)
 
-    # RX 9060 XT (gfx1200): PULSE & SPAN auto-FP16 ON; ESRGAN OFF (47.3 dB / max 54 failed).
+    # RX 9060 XT (gfx1200): PULSE & SPAN auto-FP16 ON; ESRGAN OFF (46.1 dB / max 25 on real photos).
     assert inference.resolve_precision("auto", "cuda", "PULSE", True, backend="rocm-gfx1200") == (
         torch.float16,
         True,
