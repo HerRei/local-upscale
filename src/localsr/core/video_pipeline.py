@@ -615,26 +615,24 @@ def _run_video_job(
         output_height,
         whole_clip,
     )
+    # SDR-to-PQ measures MaxCLL/MaxFALL while rendering; the stream routes write them last.
+    late_light = sdr_to_hdr is not None and sdr_to_hdr.hdr_format == "PQ"
     needs_master = config.video_codec in (EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS) and not (
         streams_to_system(*stream_args)
-        or (
-            not (sdr_to_hdr is not None and sdr_to_hdr.hdr_format == "PQ")
-            and (
-                streams_to_user(
-                    *stream_args,
-                    fps=export_fps,
-                    hdr_metadata=probe.hdr_metadata
-                    if preserve_hdr and probe.hdr_format == "PQ"
-                    else None,
-                )
-                or _streams_to_system_pictures(
-                    *stream_args[:-1],
-                    audio_source=raw_audio_source
-                    if rate_unchanged and not config.slow_motion
-                    else None,
-                    fps=export_fps,
-                )
-            )
+        or streams_to_user(
+            *stream_args,
+            fps=export_fps,
+            hdr_metadata=sdr_to_hdr.metadata()
+            if late_light
+            else probe.hdr_metadata
+            if preserve_hdr and probe.hdr_format == "PQ"
+            else None,
+        )
+        or _streams_to_system_pictures(
+            *stream_args[:-1],
+            audio_source=raw_audio_source if rate_unchanged and not config.slow_motion else None,
+            fps=export_fps,
+            late_light=late_light,
         )
     )
     require_video_room(

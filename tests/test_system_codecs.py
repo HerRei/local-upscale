@@ -2665,6 +2665,83 @@ def test_native_extended_stream_matches_master(
         assert np.abs(expected.astype(float) - actual).mean() / 65535 < 0.015
 
 
+@pytest.mark.parametrize(
+    ("container", "levels"),
+    [
+        ("mp4", [(200, 100), (620, 150), (300, 90)]),
+        ("mov", [(9000, 4000), (12345, 6789), (100, 90)]),
+        ("mp4", [(0, 0), (0, 0)]),
+    ],
+)
+def test_native_late_measured_pq_stream_matches_master(
+    tmp_path, bridge, monkeypatch, container, levels
+):
+    """SDR-to-PQ MaxCLL/MaxFALL measured while rendering: the native stream route must
+    write the same content light level (or none) as the native master route."""
+    import json
+
+    from test_external_ffmpeg import _late_light_frames
+
+    from localsr.core import video_io
+
+    if shutil.which("ffprobe") is None:
+        pytest.skip("needs ffprobe to read the static HDR metadata")
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        container_format=container,
+        hdr_format="PQ",
+        external_ffmpeg=bridge,
+    )
+    master = tmp_path / f"master.{container}"
+    stream = tmp_path / f"stream.{container}"
+    frames, metadata = _late_light_frames(levels)
+    encode_video(frames, str(master), hdr_metadata=metadata, **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("a late-measured native PQ export wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    frames, metadata = _late_light_frames(levels)
+    encode_video(frames, str(stream), hdr_metadata=metadata, stream_to_system=True, **options)
+
+    def probe(path, *arguments):
+        return json.loads(
+            subprocess.run(
+                ["ffprobe", "-v", "error", *arguments, "-of", "json", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+
+    def static_metadata(path):
+        stream_info = probe(path, "-show_streams")["streams"][0]
+        frames_info = probe(path, "-show_frames", "-show_entries", "frame_side_data")["frames"]
+        return stream_info.get("side_data_list"), [
+            frame.get("side_data_list") for frame in frames_info
+        ]
+
+    assert static_metadata(master) == static_metadata(stream)
+    side_data = {
+        item["side_data_type"]: item
+        for item in probe(stream, "-show_streams")["streams"][0]["side_data_list"]
+    }
+    expected = (max(c for c, _ in levels), max(f for _, f in levels))
+    if expected[0]:
+        light = side_data["Content light level metadata"]
+        assert (light["max_content"], light["max_average"]) == expected
+    else:
+        assert "Content light level metadata" not in side_data
+    assert "Mastering display metadata" in side_data
+    packet_fields = "packet=pts,dts,duration,size,flags"
+    assert probe(master, "-show_packets", "-show_entries", packet_fields) == probe(
+        stream, "-show_packets", "-show_entries", packet_fields
+    )
+
+
 def test_native_high_depth_trim_with_sound_keeps_master_audio_window(tmp_path, bridge, monkeypatch):
     import wave
 

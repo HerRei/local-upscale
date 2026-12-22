@@ -1817,6 +1817,7 @@ def _user_stream_export(
     hdr_metadata,
     video_bit_depth,
     preserve_timing,
+    late_light=None,
 ):
     from . import external_ffmpeg as user_ffmpeg
 
@@ -1890,7 +1891,11 @@ def _user_stream_export(
                 replay,
                 write,
                 video_codec=video_codec,
-                container=container_format,
+                # Late light levels are written into an MP4/MOV copy of the encode.
+                container="mov"
+                if late_light is not None and container_format == "mkv"
+                else container_format,
+                hevc_tag="hev1" if late_light is not None and container_format == "mkv" else "hvc1",
                 crf=crf,
                 width=width,
                 height=height,
@@ -1904,6 +1909,19 @@ def _user_stream_export(
                 warning_callback=warning_callback,
                 on_draining=(lambda: stage_callback("external_encode")) if stage_callback else None,
             )
+        if late_light is not None:
+            muxed = _owned_output_temporary(destination, "mux", temporary_directory)
+            user_ffmpeg.finalize_content_light(
+                ffmpeg,
+                final,
+                muxed,
+                late_light.light_levels(),
+                container=container_format,
+                temporary_directory=temporary_directory,
+                cancel_event=cancel_event,
+            )
+            final, muxed = muxed, final
+            muxed.unlink(missing_ok=True)
         if video_codec == "prores_hq" and abs(written_seconds(str(final)) - last_end) > 0.0005:
             muxed = _owned_output_temporary(destination, "mux", temporary_directory)
             _restore_prores_last_duration(
@@ -1986,10 +2004,18 @@ def _external_export(
     **master_options,
 ) -> str:
     """Choose a streaming encoder for compatible clips, or write a lossless master."""
+    from .late_light import is_late, placeholder_metadata
+
     stream_to_system = master_options.pop("stream_to_system", False)
     whole_clip = master_options.pop("whole_clip", True)
     hdr_metadata = master_options.get("hdr_metadata")
-    can_stream = stream_to_system and (hdr_metadata is None or hdr_metadata.light_known_upfront)
+    # MaxCLL/MaxFALL measured while rendering: the stream routes start the encoder with a
+    # placeholder and write the measured values into the finished file.
+    late_light = hdr_metadata if is_late(hdr_metadata, hdr_format) else None
+    can_stream = stream_to_system and (
+        hdr_metadata is None or hdr_metadata.light_known_upfront or late_light is not None
+    )
+    stream_metadata = placeholder_metadata(late_light) if late_light is not None else hdr_metadata
     keep_partial = master_options.pop("keep_partial", False)
     video_bit_depth = master_options.get("video_bit_depth", 8)
     require_even_dimensions(video_codec, width, height)
@@ -2025,6 +2051,7 @@ def _external_export(
             audio_source=original_audio_source,
             subtitle_source=master_options.get("subtitle_source"),
             fps=fps,
+            late_light=late_light is not None,
         )
     ):
         from .media_bridge import as_bridge
@@ -2040,7 +2067,8 @@ def _external_export(
             width=width,
             height=height,
             hdr_format=hdr_format,
-            hdr_metadata=hdr_metadata,
+            hdr_metadata=stream_metadata,
+            late_light=late_light,
             video_bit_depth=video_bit_depth,
             preserve_timing=master_options.get("preserve_timing", True),
             sdr_bt709=master_options.get("sdr_bt709", False),
@@ -2062,7 +2090,7 @@ def _external_export(
             height,
             whole_clip,
             fps=fps,
-            hdr_metadata=hdr_metadata,
+            hdr_metadata=stream_metadata,
         )
     )
     # Where this route copies the source's audio unchanged; None where it decodes it.
@@ -2141,7 +2169,8 @@ def _external_export(
                 sdr_color=master_options.get("sdr_color"),
                 source_start_seconds=master_options.get("source_start_seconds", 0.0),
                 hdr_format=hdr_format,
-                hdr_metadata=hdr_metadata,
+                hdr_metadata=stream_metadata,
+                late_light=late_light,
                 video_bit_depth=video_bit_depth,
                 preserve_timing=master_options.get("preserve_timing", True),
                 warning_callback=master_options.get("warning_callback"),
@@ -2193,8 +2222,11 @@ def _streams_to_system_pictures(
     audio_source,
     subtitle_source=None,
     fps=0.0,
+    late_light=False,
 ):
-    """The native master-equivalent pipe, where no auxiliary mux is needed."""
+    """The native master-equivalent pipe, where no auxiliary mux is needed. With
+    ``late_light`` (PQ light levels measured while rendering) the helper must also store
+    them where they can be written after the last frame."""
     from .external_ffmpeg import ExternalFFmpegError
     from .media_bridge import as_bridge
     from .system_codecs import SystemCodecs
@@ -2221,7 +2253,9 @@ def _streams_to_system_pictures(
         )
     except ExternalFFmpegError:
         return False
-    return isinstance(provider, SystemCodecs)
+    return isinstance(provider, SystemCodecs) and (
+        not late_light or provider.content_light_finalizable()
+    )
 
 
 def _system_picture_stream_export(
@@ -2244,8 +2278,12 @@ def _system_picture_stream_export(
     cancel_event,
     temporary_directory,
     stage_callback,
+    late_light=None,
 ):
-    """Feed the native helper the same planar samples and millisecond schedule as its master."""
+    """Feed the native helper the same planar samples and millisecond schedule as its master.
+
+    ``late_light`` holds the PQ light levels measured while the frames were rendered;
+    the helper started with a placeholder that is replaced once the last frame is in."""
     iterator = iter(frames)
     first = next(iterator, None)
     if first is None:
@@ -2311,6 +2349,10 @@ def _system_picture_stream_export(
             full_range=color.range == 2,
             cancel_event=cancel_event,
         )
+        if late_light is not None:
+            from .late_light import patch_quicktime_content_light
+
+            patch_quicktime_content_light(final, late_light.light_levels())
         publish_output(final, destination, cancel_event)
         return str(destination)
     except SystemCodecsError as error:
