@@ -561,6 +561,13 @@ pub struct EditJobRequest {
     /// Reference image paths passed after the photo in order (`-r`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reference_paths: Vec<String>,
+    /// Expand (Labs): pixels added on each side; left out for an ordinary edit, so engines
+    /// without the `edit_expand` feature take the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand: Option<crate::editing::ExpandInput>,
+    /// The installed Expand add-on; resolved again from the catalog when the job is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand_lora_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

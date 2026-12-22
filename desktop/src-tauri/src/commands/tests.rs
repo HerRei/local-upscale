@@ -10251,6 +10251,75 @@ mod lowlight {
         (directory, state, path)
     }
 
+    #[test]
+    fn expand_is_refused_until_labs_has_it_on_the_engine_lists_it_and_the_add_on_is_there() {
+        let (_directory, state) = estimate_state();
+        let family = "flux2-klein-4b";
+        // 1. Settings > Labs > Expand is off by default: nothing resolves, whatever else is true.
+        assert!(!lock(&state.settings).unwrap().expand);
+        let error = expand_lora_path(&state, family).unwrap_err().to_string();
+        assert!(error.contains("Expand is off"), "{error}");
+        // 2. On, but an engine without the feature.
+        lock(&state.settings).unwrap().expand = true;
+        let error = expand_lora_path(&state, family).unwrap_err().to_string();
+        assert!(error.contains("cannot expand"), "{error}");
+        // 3. Engine lists it, add-on not downloaded.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(EDIT_EXPAND_FEATURE.into());
+        let error = expand_lora_path(&state, family).unwrap_err().to_string();
+        assert!(error.contains("not downloaded"), "{error}");
+        // 4. Downloaded: the file where the downloader puts it.
+        let addon = crate::editing::task_addons_in(&state.model_root())
+            .unwrap()
+            .into_iter()
+            .find(|addon| addon.task.as_deref() == Some("expand"))
+            .unwrap();
+        let file = &addon.files[0];
+        let folder = state.model_root().join(family);
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(&file.filename);
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+        assert_eq!(expand_lora_path(&state, family).unwrap(), path);
+        // 5. Switched off again: refused again, the file does not matter.
+        lock(&state.settings).unwrap().expand = false;
+        assert!(expand_lora_path(&state, family).is_err());
+    }
+
+    #[test]
+    fn expand_only_goes_to_engines_that_list_the_feature() {
+        let (_directory, state) = estimate_state();
+        let request = serde_json::json!({
+            "type": "edit_job_request",
+            "data": {"expand": {"left": 1, "top": 0, "right": 0, "bottom": 0}}
+        });
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != EDIT_EXPAND_FEATURE);
+        assert_eq!(
+            queued_engine_refusal(&state, &request),
+            Some(EDIT_EXPAND_UNSUPPORTED)
+        );
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(EDIT_EXPAND_FEATURE.into());
+        assert_eq!(queued_engine_refusal(&state, &request), None);
+        let plain = serde_json::json!({"type": "edit_job_request", "data": {}});
+        assert_eq!(queued_engine_refusal(&state, &plain), None);
+    }
+
     /// Restore at Same size with nothing but Low light.
     fn brightened_alone(ids: &[&str]) -> StartBatchInput {
         StartBatchInput {

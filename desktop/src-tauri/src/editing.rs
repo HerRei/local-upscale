@@ -129,6 +129,13 @@ pub const LIGHTNING_SPEED: &str = "lightning";
 /// The catalog `kind` of a pipeline step's model: a bundle the native editing runtime runs
 /// for one step (Reflections' WindowSeat sizes), never a model to edit with.
 pub const STEP_MODEL_KIND: &str = "step_model";
+/// The catalog `kind` of a task add-on: a LoRA that gives one task to a model family (Expand,
+/// Labs), applied on top of an edit model, never a model to edit with.
+pub const TASK_ADDON_KIND: &str = "task_addon";
+pub const EXPAND_TASK: &str = "expand";
+/// Expand (Labs): at most this share of the photo on each side, in thousandths (the engine's
+/// own limit; the window checks it first so a request never reaches the worker unchecked).
+pub const EXPAND_SIDE_LIMIT_PERMILLE: u64 = 500;
 
 /// Per-component licence attribution for multi-component edit bundles (Kandinsky 5.0 I2I Lite).
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -354,6 +361,24 @@ pub struct StartEditInput {
     /// Reference image ids for this edit, in order (`image 2`, `image 3`, ...).
     #[serde(default)]
     pub reference_ids: Vec<String>,
+    /// Expand (Labs): pixels to add on each side of the photo. Absent for an ordinary edit.
+    #[serde(default)]
+    pub expand: Option<ExpandInput>,
+}
+
+/// Pixels added on each side of the photo by Expand, in the photo's own pixels.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ExpandInput {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl ExpandInput {
+    pub fn total(&self) -> u64 {
+        u64::from(self.left) + u64::from(self.top) + u64::from(self.right) + u64::from(self.bottom)
+    }
 }
 
 impl StartEditInput {
@@ -486,7 +511,7 @@ pub fn setup_entries_in(
     for entry in entries_in(model_root)? {
         match entry.kind.as_deref() {
             None => models.push(entry),
-            Some(SPEED_ADDON_KIND) => addons.push(entry),
+            Some(SPEED_ADDON_KIND | TASK_ADDON_KIND) => addons.push(entry),
             Some(STEP_MODEL_KIND) => step_models.push(entry),
             Some(_) => {}
         }
@@ -507,6 +532,14 @@ pub fn addons_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
     Ok(entries_in(model_root)?
         .into_iter()
         .filter(|model| model.kind.as_deref() == Some(SPEED_ADDON_KIND))
+        .collect())
+}
+
+/// The task add-ons (Expand, Labs), with their install state.
+pub fn task_addons_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
+    Ok(entries_in(model_root)?
+        .into_iter()
+        .filter(|model| model.kind.as_deref() == Some(TASK_ADDON_KIND))
         .collect())
 }
 
@@ -548,6 +581,16 @@ pub fn speed_addon<'a>(
             && addon.kind.as_deref() == Some(SPEED_ADDON_KIND)
             && addon.family == family
             && addon.speed.as_deref() == Some(speed)
+    })
+}
+
+/// The Expand add-on of a model family, if the catalog has one.
+pub fn expand_addon<'a>(addons: &'a [EditModel], family: &str) -> Option<&'a EditModel> {
+    addons.iter().find(|addon| {
+        !addon.is_coming_soon()
+            && addon.kind.as_deref() == Some(TASK_ADDON_KIND)
+            && addon.family == family
+            && addon.task.as_deref() == Some(EXPAND_TASK)
     })
 }
 
@@ -1437,11 +1480,29 @@ pub fn model_reference_limit(model: &EditModel) -> usize {
 }
 
 pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String> {
-    if input.prompt.trim().is_empty()
+    // Expand fills the new area by itself: its prompt is optional.
+    if (input.prompt.trim().is_empty() && input.expand.is_none())
         || input.prompt.chars().count() > 4000
         || input.prompt.contains('\0')
     {
         return Err("Describe the edit in 1–4000 characters.".into());
+    }
+    if let Some(expand) = &input.expand {
+        if model.family != "flux2-klein-4b" {
+            return Err("Expand needs FLUX.2 klein 4B.".into());
+        }
+        if expand.total() == 0 {
+            return Err("Expand adds nothing: make at least one side larger.".into());
+        }
+        if !input.reference_ids.is_empty() {
+            return Err("Expand uses no reference images.".into());
+        }
+        if input.speed != "full" {
+            return Err("Expand has its own speed; do not combine it with Quick.".into());
+        }
+        if input.media_ids.len() > 1 {
+            return Err("Expand works on one photo at a time.".into());
+        }
     }
     match input.speed.parse::<crate::protocol::EditSpeed>() {
         Err(_) => return Err("Choose Quick or Best for the edit.".into()),
@@ -1707,7 +1768,8 @@ mod tests {
     #[test]
     fn all_edit_bundles_pin_each_component_under_an_open_license() {
         let entries: Vec<EditModel> = bundled_entries().unwrap().to_vec();
-        assert_eq!(entries.len(), 17);
+        // 13 bundles, the Lightning add-on, the Expand add-on and 3 step models.
+        assert_eq!(entries.len(), 18);
         let (step_models, entries): (Vec<EditModel>, Vec<EditModel>) = entries
             .into_iter()
             .partition(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND));
@@ -1715,6 +1777,24 @@ mod tests {
         let (addons, models): (Vec<EditModel>, Vec<EditModel>) =
             entries.into_iter().partition(|model| model.kind.is_some());
         assert_eq!(models.len(), 13);
+        let (task_addons, addons): (Vec<EditModel>, Vec<EditModel>) = addons
+            .into_iter()
+            .partition(|model| model.kind.as_deref() == Some(TASK_ADDON_KIND));
+        let [expand] = task_addons.as_slice() else {
+            panic!("one task add-on")
+        };
+        assert_eq!(expand.model_id, "flux2_klein_4b_expand");
+        assert_eq!(expand.task.as_deref(), Some(EXPAND_TASK));
+        assert_eq!(expand.files.len(), 1);
+        assert_eq!(expand.files[0].size_bytes, 76_038_936);
+        assert_eq!(
+            expand.files[0].sha256,
+            "b8a5142b40f2e24aa1f5cfd0710323188836f49ea70b15b5f85b1e364316bc5b"
+        );
+        assert!(expand.files[0]
+            .download_url
+            .contains("/resolve/b11770ac6a3cf9325dcf81742c12b1c4e257880f/"));
+        assert_eq!(expand.license_name, "Apache-2.0");
         let [addon] = addons.as_slice() else {
             panic!("one speed add-on")
         };
@@ -1998,6 +2078,7 @@ mod tests {
             edit_allow_over_minimum: None,
             speed: "full".into(),
             reference_ids: Vec::new(),
+            expand: None,
         };
         assert!(validate(&input, model).unwrap_err().contains("license"));
         input.accepted_terms = true;
@@ -2028,6 +2109,77 @@ mod tests {
         input.speed = "full".into();
         input.model_id.clone_from(&mage.model_id);
         assert!(validate(&input, &mage).is_ok());
+    }
+
+    #[test]
+    fn expand_needs_klein_one_photo_no_references_and_may_have_no_prompt() {
+        let mut models: Vec<EditModel> = bundled_entries().unwrap().to_vec();
+        let klein = models
+            .iter_mut()
+            .find(|model| model.model_id == "flux2_klein_4b_q4_0")
+            .unwrap();
+        klein.installed = true;
+        let klein = klein.clone();
+        let mut qwen = models
+            .iter()
+            .find(|model| model.family == "qwen-image-edit-2511" && model.kind.is_none())
+            .unwrap()
+            .clone();
+        qwen.installed = true;
+        let mut input = StartEditInput {
+            then_upscale: false,
+            then_scale: None,
+            media_id: "image".into(),
+            media_ids: Vec::new(),
+            launch_ids: Vec::new(),
+            model_id: klein.model_id.clone(),
+            prompt: String::new(),
+            runtime_path: "sd-cli".into(),
+            device: "mps".into(),
+            max_dimension: 512,
+            steps: 4,
+            seed: 42,
+            accepted_terms: false,
+            output_directory: String::new(),
+            ask_output_directory: None,
+            edit_text_encoder: "auto".into(),
+            edit_vae: "auto".into(),
+            edit_vram_limit_mb: None,
+            edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
+            speed: "full".into(),
+            reference_ids: Vec::new(),
+            expand: None,
+        };
+        // Without expand an empty prompt is still refused.
+        assert!(validate(&input, &klein).unwrap_err().contains("Describe"));
+        input.expand = Some(ExpandInput {
+            left: 100,
+            top: 0,
+            right: 100,
+            bottom: 0,
+        });
+        assert!(validate(&input, &klein).is_ok());
+        assert_eq!(
+            validate(&input, &qwen).unwrap_err(),
+            "Expand needs FLUX.2 klein 4B."
+        );
+        input.reference_ids = vec!["ref".into()];
+        assert!(validate(&input, &klein).unwrap_err().contains("references"));
+        input.reference_ids.clear();
+        input.media_ids = vec!["a".into(), "b".into()];
+        assert!(validate(&input, &klein).unwrap_err().contains("one photo"));
+        input.media_ids.clear();
+        input.speed = "lightning".into();
+        assert!(validate(&input, &klein).unwrap_err().contains("Quick"));
+        input.speed = "full".into();
+        input.expand = Some(ExpandInput {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        });
+        assert!(validate(&input, &klein).unwrap_err().contains("nothing"));
     }
 
     fn write_gguf_header(path: &Path, tensor_names: &[&str], model_name_meta: Option<&str>) {
@@ -2335,10 +2487,12 @@ mod tests {
         let catalog: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         let peaks = cases["peaks"].as_object().unwrap();
         let mut seen = 0;
-        for model in catalog
-            .iter()
-            .filter(|model| model.kind.as_deref() != Some(SPEED_ADDON_KIND))
-        {
+        for model in catalog.iter().filter(|model| {
+            !matches!(
+                model.kind.as_deref(),
+                Some(SPEED_ADDON_KIND | TASK_ADDON_KIND)
+            )
+        }) {
             let expected = &peaks[&model.model_id];
             assert_eq!(
                 model.peak_unified_bytes,
