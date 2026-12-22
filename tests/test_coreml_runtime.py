@@ -282,6 +282,10 @@ class FakeProgram:
         if FakeProgram.fail_conversion:
             raise RuntimeError("unsupported op")
 
+    def compile_in_child(self, source, input_channels):
+        # The real one converts in a child process; here it is the same fake conversion.
+        return self.ensure_compiled(source, input_channels)
+
 
 class FakeRunner:
     def __init__(self, unit, behaviour, reference):
@@ -3555,3 +3559,199 @@ def test_real_corrupt_program_or_left_over_staging_falls_back_to_pytorch(tmp_pat
     verdicts = json.loads((program / "verdicts.json").read_text())
     (key,) = [key for key in verdicts if key.startswith(NEURAL_ENGINE)]
     assert verdicts[key]["accepted"] is False
+
+
+# The background conversion in its own process ------------------------------------
+
+
+def _stub_converter(monkeypatch, tmp_path, action):
+    """Replace the converter child with a small script: it records its pid and priority, then
+    runs ``action`` (Python source with ``staging`` bound)."""
+    import sys
+    import textwrap
+
+    record = tmp_path / "child.json"
+    script = tmp_path / "converter.py"
+    script.write_text(
+        textwrap.dedent(
+            f"""
+            import json, os, sys, time
+            from pathlib import Path
+            traced, staging = Path(sys.argv[1]), Path(sys.argv[2])
+            end = time.monotonic() + 2
+            while os.getpriority(os.PRIO_PROCESS, 0) == 0 and time.monotonic() < end:
+                time.sleep(0.01)
+            Path({str(record)!r}).write_text(json.dumps({{
+                "pid": os.getpid(),
+                "nice": os.getpriority(os.PRIO_PROCESS, 0),
+                "traced": traced.stat().st_size,
+                "arguments": sys.argv[3:],
+            }}))
+            """
+        )
+        + textwrap.dedent(action)
+    )
+    monkeypatch.setattr(
+        coreml_runtime,
+        "_converter_command",
+        lambda arguments: [sys.executable, str(script), *arguments],
+    )
+    return record
+
+
+def _fake_toolchain(monkeypatch):
+    monkeypatch.setitem(
+        __import__("sys").modules, "coremltools", SimpleNamespace(__version__="9.0")
+    )
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_background_conversion_runs_in_its_own_low_priority_process(tmp_path, monkeypatch):
+    """coremltools holds the GIL while it converts, so in a thread it slowed the next photo's
+    tiles 4x. In a child process it cannot; the child runs at nice 10 and its program lands at
+    the same cache path as an in-process conversion."""
+    _fake_toolchain(monkeypatch)
+    record = _stub_converter(
+        monkeypatch,
+        tmp_path,
+        """
+        (staging / "model.mlmodelc").mkdir()
+        (staging / "model.mlmodelc" / "coremldata.bin").write_bytes(b"program")
+        """,
+    )
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    program.compile_in_child(tiny_descriptor().model.eval(), 3)
+    child = json.loads(record.read_text())
+    assert child["pid"] != os.getpid()
+    assert child["nice"] >= 10
+    assert child["traced"] > 0
+    assert child["arguments"] == ["16", "16", "3"]
+    assert (program.compiled / "coremldata.bin").read_bytes() == b"program"
+    # Only the program is kept: no traced graph, log or staging folder.
+    assert sorted(path.name for path in program.directory.iterdir()) == ["model.mlmodelc"]
+    assert [path.name for path in program.directory.parent.iterdir()] == [program.directory.name]
+
+
+def test_a_conversion_that_never_returns_is_stopped_and_frees_the_helper(tmp_path, monkeypatch):
+    _fake_toolchain(monkeypatch)
+    record = _stub_converter(monkeypatch, tmp_path, "time.sleep(600)\n")
+    monkeypatch.setattr(coreml_runtime, "BACKGROUND_CONVERSION_SECONDS", 1.0)
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    started = time.monotonic()
+    with pytest.raises(TimeoutError) as raised:
+        program.compile_in_child(tiny_descriptor().model.eval(), 3)
+    assert time.monotonic() - started < 10
+    assert raised.value.seconds == 1.0
+    assert not _alive(json.loads(record.read_text())["pid"])
+    assert not (program.compiled / "coremldata.bin").exists()
+    assert list(program.directory.parent.iterdir()) == []
+
+
+def test_a_failed_child_conversion_reports_the_converter_s_error(tmp_path, monkeypatch):
+    _fake_toolchain(monkeypatch)
+    _stub_converter(
+        monkeypatch,
+        tmp_path,
+        f"""
+        print("Traceback: lots of detail", file=sys.stderr)
+        print({coreml_runtime.CONVERT_ERROR_PREFIX!r} + "unsupported op", file=sys.stderr)
+        sys.exit(1)
+        """,
+    )
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    with pytest.raises(RuntimeError, match="^unsupported op$"):
+        program.compile_in_child(tiny_descriptor().model.eval(), 3)
+    assert list(program.directory.parent.iterdir()) == []
+
+
+def test_a_killed_converter_is_a_resource_failure_and_stores_nothing(tmp_path, monkeypatch):
+    _fake_toolchain(monkeypatch)
+    _stub_converter(monkeypatch, tmp_path, "os.kill(os.getpid(), 9)\n")
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    with pytest.raises(Exception) as raised:
+        program.compile_in_child(tiny_descriptor().model.eval(), 3)
+    assert coreml_runtime._is_resource_failure(raised.value)
+
+
+def test_engine_shutdown_stops_a_background_conversion(tmp_path, monkeypatch):
+    from localsr.core import child_processes
+
+    _fake_toolchain(monkeypatch)
+    record = _stub_converter(monkeypatch, tmp_path, "time.sleep(600)\n")
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    errors = []
+
+    def convert():
+        try:
+            program.compile_in_child(tiny_descriptor().model.eval(), 3)
+        except Exception as error:  # noqa: BLE001 - recorded for the test
+            errors.append(error)
+
+    helper = threading.Thread(target=convert)
+    helper.start()
+    deadline = time.monotonic() + 10
+    while not record.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    pid = json.loads(record.read_text())["pid"]
+    child_processes.stop_all()  # what the engine runs on exit and on SIGTERM
+    helper.join(10)
+    assert not helper.is_alive() and not _alive(pid)
+    assert len(errors) == 1 and coreml_runtime._is_resource_failure(errors[0])
+
+
+def test_a_background_conversion_that_overran_is_stored_as_a_timeout(
+    fake_coreml, slow_first_compile, monkeypatch
+):
+    """A conversion stopped at its limit does not hold the helper: the next photo runs on
+    PyTorch at once and says why, without trying again."""
+
+    def overran(self, source, input_channels):
+        raise coreml_runtime._ConversionOverran(600.0)
+
+    monkeypatch.setattr(FakeProgram, "ensure_compiled", overran)
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="ov")
+    engine = _engine_with(converted)
+    _photo(engine)
+    wait_for_idle_slot()
+    assert not preparation.busy_slot("coreml")
+    assert FakeProgram.stores[("ov", (32, 32))][NEURAL_ENGINE]["timed_out"]
+    notes = []
+    converted.set_note_callback(notes.append)
+    started = time.monotonic()
+    _photo(engine)
+    assert time.monotonic() - started < 1.0
+    assert notes == [
+        "Running on the standard path: the faster one was not ready in time for this model earlier."
+    ]
+    assert fake_coreml.loads == [] and FakeProgram.conversions == 0
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+def test_real_conversion_in_its_own_process_matches_the_in_process_program(tmp_path):
+    from spandrel.architectures.SPAN import SPAN
+
+    torch.manual_seed(0)
+    network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
+    with torch.no_grad():
+        for parameter in network.parameters():
+            parameter.mul_(0.3)
+    inside = coreml_runtime._Program(tmp_path / "inside", "SPAN", "real", (16, 16))
+    inside.ensure_compiled(network, 3)
+    child = coreml_runtime._Program(tmp_path / "child", "SPAN", "real", (16, 16))
+    child.compile_in_child(network, 3)
+    sample = {"image": image(16, 16)[None].numpy()}
+    outputs = [
+        np.asarray(
+            coreml_runtime._load_compiled(program.compiled, CORE_ML_GPU).predict(sample)["restored"]
+        )
+        for program in (inside, child)
+    ]
+    np.testing.assert_array_equal(outputs[0], outputs[1])
+    assert sorted(path.name for path in child.directory.iterdir()) == ["model.mlmodelc"]

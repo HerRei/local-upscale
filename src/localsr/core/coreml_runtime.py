@@ -132,6 +132,17 @@ BACKGROUND_NOTE = (
     "Running on the standard path: the faster one is being prepared in the background "
     "for the next photos."
 )
+# That conversion runs in a child process of the engine, not on the helper thread itself:
+# coremltools holds the GIL while it converts, and beside it the next photo's PyTorch tiles
+# took 4x as long. The child runs at this nice value and is stopped after this long (stored
+# as a timeout, like a job's own budget), or when the engine ends (child_processes).
+CONVERTER_NICE = 10
+BACKGROUND_CONVERSION_SECONDS = 600.0
+CONVERT_ARGUMENT = "--coreml-convert"
+# The converter's last line on stderr when it fails: the reason stored for the program.
+CONVERT_ERROR_PREFIX = "LOCALSR-COREML-CONVERSION-ERROR: "
+# Its exit code for a failure from missing resources (memory, disk), which stores nothing.
+CONVERT_RESOURCE_EXIT = 3
 # Bump when the conversion recipe changes so stale programs are not reused.
 RECIPE_VERSION = 1
 GATE_VERSION = 2
@@ -481,6 +492,105 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+class _ConversionOverran(TimeoutError):
+    """A background conversion that was stopped after ``seconds``."""
+
+    def __init__(self, seconds: float):
+        super().__init__(f"The Core ML conversion did not finish in {seconds:.0f} s")
+        self.seconds = seconds
+
+
+def _converter_command(arguments: list[str]) -> list[str]:
+    from .gpu_guard import _child_command
+
+    return _child_command(CONVERT_ARGUMENT, *arguments)
+
+
+def _run_converter(traced: Path, staging: Path, shape: tuple[int, int], channels: int) -> None:
+    """Convert the traced graph in ``traced`` into ``staging/model.mlmodelc`` in a child
+    process (``convert_main``), at low priority, waiting without the GIL."""
+    from . import child_processes
+
+    arguments = [str(traced), str(staging), str(shape[0]), str(shape[1]), str(channels)]
+    log_path = staging / "converter.log"
+    with log_path.open("wb") as log:
+        process = child_processes.start(
+            _converter_command(arguments), stdout=log, stderr=subprocess.STDOUT
+        )
+    try:
+        with contextlib.suppress(AttributeError, OSError):
+            os.setpriority(os.PRIO_PROCESS, process.pid, CONVERTER_NICE)
+        try:
+            process.wait(timeout=BACKGROUND_CONVERSION_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise _ConversionOverran(BACKGROUND_CONVERSION_SECONDS) from None
+    finally:
+        child_processes.stop(process, grace=2.0)
+    code = process.returncode
+    if code == 0 and (staging / "model.mlmodelc" / "coremldata.bin").exists():
+        return
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    reasons = [
+        line[len(CONVERT_ERROR_PREFIX) :]
+        for line in text.splitlines()
+        if line.startswith(CONVERT_ERROR_PREFIX)
+    ]
+    if code is not None and code < 0:
+        raise RuntimeError(f"The Core ML converter was killed by signal {-code}")
+    reason = reasons[-1] if reasons else f"the converter ended with exit code {code}"
+    if code == CONVERT_RESOURCE_EXIT:
+        raise MemoryError(reason)
+    logger.debug("Core ML converter output:\n%s", text[-4000:])
+    raise RuntimeError(reason)
+
+
+def _convert_traced(traced, input_channels: int, shape: tuple[int, int], staging: Path) -> None:
+    """Convert a traced graph into the compiled program ``staging/model.mlmodelc``."""
+    import coremltools as ct
+    import tqdm
+
+    # coremltools reports progress through tqdm, whose default lock is a
+    # multiprocessing semaphore. Creating one starts multiprocessing's
+    # resource tracker, a child process that a frozen worker would launch
+    # as another copy of itself, over and over.
+    tqdm.tqdm.set_lock(threading.RLock())
+    program = ct.convert(
+        traced,
+        inputs=[ct.TensorType(name="image", shape=(1, input_channels, *shape))],
+        outputs=[ct.TensorType(name="restored")],
+        convert_to="mlprogram",
+        compute_precision=ct.precision.FLOAT16,
+        minimum_deployment_target=ct.target.macOS14,
+        # Without this, convert() loads the program on every compute unit
+        # to hand back a model that is only saved here, and that load
+        # compiles it for the Neural Engine with no bound.
+        skip_model_load=True,
+    )
+    package = staging / "model.mlpackage"
+    program.save(str(package))
+    del program
+    compiled = Path(ct.models.utils.compile_model(str(package)))
+    shutil.move(str(compiled), staging / "model.mlmodelc")
+    shutil.rmtree(package, ignore_errors=True)
+
+
+def convert_main(argv: list[str]) -> int:
+    """The converter child (``--coreml-convert``): traced graph, staging folder, height,
+    width and input channels in; the compiled program in the staging folder out."""
+    traced_path, staging, height, width, channels = argv
+    try:
+        traced = torch.jit.load(traced_path)
+        _convert_traced(traced, int(channels), (int(height), int(width)), Path(staging))
+    except Exception as error:  # noqa: BLE001 - reported through the exit code
+        import traceback
+
+        traceback.print_exc()
+        reason = " ".join(str(error).split()) or type(error).__name__
+        print(CONVERT_ERROR_PREFIX + reason, file=sys.stderr, flush=True)
+        return CONVERT_RESOURCE_EXIT if _is_resource_failure(error) else 1
+    return 0
+
+
 def timeout_verdict(seconds: float, now: datetime | None = None) -> dict:
     """The stored verdict for a program that did not finish preparing in time."""
     now = now or _now()
@@ -769,54 +879,63 @@ class _Program:
             for part in patched:
                 del part.forward
 
+    def _traced(self, source: torch.nn.Module, input_channels: int):
+        _move_tensor_attributes(source, torch.device("cpu"))
+        with torch.inference_mode(False), torch.no_grad():
+            trace_shape = self._trace_shape()
+            example = torch.rand(1, input_channels, *trace_shape)
+            with self._static_shuffle(source, trace_shape):
+                return torch.jit.trace(source, example, check_trace=False)
+
+    def _install(self, staging: Path) -> None:
+        if self.directory.exists():
+            # A previous attempt left a verdict file but no program.
+            shutil.move(str(staging / "model.mlmodelc"), self.compiled)
+        else:
+            os.replace(staging, self.directory)
+
     def ensure_compiled(self, source: torch.nn.Module, input_channels: int) -> None:
         if (self.compiled / "coremldata.bin").exists():
             return
-        import coremltools as ct
-
         self.directory.parent.mkdir(parents=True, exist_ok=True)
         self._prune()
-        import tqdm
-
-        # coremltools reports progress through tqdm, whose default lock is a
-        # multiprocessing semaphore. Creating one starts multiprocessing's
-        # resource tracker, a child process that a frozen worker would launch
-        # as another copy of itself, over and over.
-        tqdm.tqdm.set_lock(threading.RLock())
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.directory.parent))
         try:
             started = time.perf_counter()
-            _move_tensor_attributes(source, torch.device("cpu"))
-            with torch.inference_mode(False), torch.no_grad():
-                trace_shape = self._trace_shape()
-                example = torch.rand(1, input_channels, *trace_shape)
-                with self._static_shuffle(source, trace_shape):
-                    traced = torch.jit.trace(source, example, check_trace=False)
-            program = ct.convert(
-                traced,
-                inputs=[ct.TensorType(name="image", shape=(1, input_channels, *self.shape))],
-                outputs=[ct.TensorType(name="restored")],
-                convert_to="mlprogram",
-                compute_precision=ct.precision.FLOAT16,
-                minimum_deployment_target=ct.target.macOS14,
-                # Without this, convert() loads the program on every compute unit
-                # to hand back a model that is only saved here, and that load
-                # compiles it for the Neural Engine with no bound.
-                skip_model_load=True,
-            )
-            package = staging / "model.mlpackage"
-            program.save(str(package))
-            del program, traced
-            compiled = Path(ct.models.utils.compile_model(str(package)))
-            shutil.move(str(compiled), staging / "model.mlmodelc")
-            shutil.rmtree(package, ignore_errors=True)
-            if self.directory.exists():
-                # A previous attempt left a verdict file but no program.
-                shutil.move(str(staging / "model.mlmodelc"), self.compiled)
-            else:
-                os.replace(staging, self.directory)
+            traced = self._traced(source, input_channels)
+            _convert_traced(traced, input_channels, self.shape, staging)
+            del traced
+            self._install(staging)
             logger.info(
                 "Converted %s for Core ML at %sx%s px in %.1f s",
+                self.architecture,
+                *self.shape,
+                time.perf_counter() - started,
+            )
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def compile_in_child(self, source: torch.nn.Module, input_channels: int) -> None:
+        """As ``ensure_compiled``, but only the trace runs here: the conversion runs in a child
+        process (``_run_converter``), so it neither holds this process's GIL nor its memory,
+        and can be stopped. The program lands at the same path, moved into place at once."""
+        if (self.compiled / "coremldata.bin").exists():
+            return
+        self.directory.parent.mkdir(parents=True, exist_ok=True)
+        self._prune()
+        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.directory.parent))
+        try:
+            started = time.perf_counter()
+            traced_path = staging / "traced.pt"
+            traced = self._traced(source, input_channels)
+            torch.jit.save(traced, str(traced_path))
+            del traced
+            _run_converter(traced_path, staging, self.shape, input_channels)
+            for name in ("traced.pt", "converter.log"):
+                (staging / name).unlink(missing_ok=True)
+            self._install(staging)
+            logger.info(
+                "Converted %s for Core ML at %sx%s px in a separate process in %.1f s",
                 self.architecture,
                 *self.shape,
                 time.perf_counter() - started,
@@ -1091,7 +1210,12 @@ class _CoreMLImage(torch.nn.Module):
 
         def work() -> None:
             try:
-                program.ensure_compiled(raw, channels)
+                program.compile_in_child(raw, channels)
+            except _ConversionOverran as error:
+                logger.warning("Core ML conversion of %s stopped: %s", architecture, error)
+                for unit in candidates:
+                    program.store_verdict(unit, timeout_verdict(error.seconds))
+                raise
             except Exception as error:
                 logger.warning("Core ML conversion of %s failed: %s", architecture, error)
                 if not _is_resource_failure(error):
