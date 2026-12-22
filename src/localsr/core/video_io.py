@@ -1817,6 +1817,7 @@ def _user_stream_export(
     hdr_metadata,
     video_bit_depth,
     preserve_timing,
+    late_light=None,
 ):
     from . import external_ffmpeg as user_ffmpeg
 
@@ -1890,7 +1891,11 @@ def _user_stream_export(
                 replay,
                 write,
                 video_codec=video_codec,
-                container=container_format,
+                # Late light levels are written into an MP4/MOV copy of the encode.
+                container="mov"
+                if late_light is not None and container_format == "mkv"
+                else container_format,
+                hevc_tag="hev1" if late_light is not None and container_format == "mkv" else "hvc1",
                 crf=crf,
                 width=width,
                 height=height,
@@ -1904,6 +1909,19 @@ def _user_stream_export(
                 warning_callback=warning_callback,
                 on_draining=(lambda: stage_callback("external_encode")) if stage_callback else None,
             )
+        if late_light is not None:
+            muxed = _owned_output_temporary(destination, "mux", temporary_directory)
+            user_ffmpeg.finalize_content_light(
+                ffmpeg,
+                final,
+                muxed,
+                late_light.light_levels(),
+                container=container_format,
+                temporary_directory=temporary_directory,
+                cancel_event=cancel_event,
+            )
+            final, muxed = muxed, final
+            muxed.unlink(missing_ok=True)
         if video_codec == "prores_hq" and abs(written_seconds(str(final)) - last_end) > 0.0005:
             muxed = _owned_output_temporary(destination, "mux", temporary_directory)
             _restore_prores_last_duration(
@@ -1986,10 +2004,18 @@ def _external_export(
     **master_options,
 ) -> str:
     """Choose a streaming encoder for compatible clips, or write a lossless master."""
+    from .late_light import is_late, placeholder_metadata
+
     stream_to_system = master_options.pop("stream_to_system", False)
     whole_clip = master_options.pop("whole_clip", True)
     hdr_metadata = master_options.get("hdr_metadata")
-    can_stream = stream_to_system and (hdr_metadata is None or hdr_metadata.light_known_upfront)
+    # MaxCLL/MaxFALL measured while rendering: the stream routes start the encoder with a
+    # placeholder and write the measured values into the finished file.
+    late_light = hdr_metadata if is_late(hdr_metadata, hdr_format) else None
+    can_stream = stream_to_system and (
+        hdr_metadata is None or hdr_metadata.light_known_upfront or late_light is not None
+    )
+    stream_metadata = placeholder_metadata(late_light) if late_light is not None else hdr_metadata
     keep_partial = master_options.pop("keep_partial", False)
     video_bit_depth = master_options.get("video_bit_depth", 8)
     require_even_dimensions(video_codec, width, height)
@@ -2011,7 +2037,7 @@ def _external_export(
         can_stream and whole_clip and master_options.get("preserve_timing", True),
     )
     original_audio_source = master_options.pop("audio_source", None)
-    if (
+    native_pictures = (
         can_stream
         and not streamed
         and _streams_to_system_pictures(
@@ -2025,8 +2051,11 @@ def _external_export(
             audio_source=original_audio_source,
             subtitle_source=master_options.get("subtitle_source"),
             fps=fps,
+            late_light=late_light is not None,
         )
-    ):
+    )
+
+    def native_picture_export(soundtrack=None):
         from .media_bridge import as_bridge
 
         return _system_picture_stream_export(
@@ -2040,7 +2069,8 @@ def _external_export(
             width=width,
             height=height,
             hdr_format=hdr_format,
-            hdr_metadata=hdr_metadata,
+            hdr_metadata=stream_metadata,
+            late_light=late_light,
             video_bit_depth=video_bit_depth,
             preserve_timing=master_options.get("preserve_timing", True),
             sdr_bt709=master_options.get("sdr_bt709", False),
@@ -2048,10 +2078,16 @@ def _external_export(
             cancel_event=cancel_event,
             temporary_directory=temporary_directory,
             stage_callback=stage_callback,
+            soundtrack=soundtrack,
         )
+
+    if native_pictures and not _has_auxiliary_tracks(
+        original_audio_source, master_options.get("subtitle_source")
+    ):
+        return native_picture_export()
     user = (
         None
-        if streamed or not can_stream
+        if streamed or not can_stream or native_pictures
         else _user_stream_provider(
             external_ffmpeg,
             video_codec,
@@ -2062,7 +2098,7 @@ def _external_export(
             height,
             whole_clip,
             fps=fps,
-            hdr_metadata=hdr_metadata,
+            hdr_metadata=stream_metadata,
         )
     )
     # Where this route copies the source's audio unchanged; None where it decodes it.
@@ -2121,6 +2157,19 @@ def _external_export(
                 sdr_bt709=master_options.get("sdr_bt709", False),
                 sdr_color=master_options.get("sdr_color"),
             )
+        if native_pictures:
+            # The soundtrack window is known after the last frame: the master's audio
+            # and caption handling runs then and the helper adds the sound to the picture.
+            return native_picture_export(
+                _MasterSoundtrack(
+                    audio_source=audio_source,
+                    subtitle_source=subtitle_source,
+                    copy_audio=copy_container is not None,
+                    reencode_audio=master_options.get("reencode_audio", False),
+                    source_start_seconds=master_options.get("source_start_seconds", 0.0),
+                    warning_callback=master_options.get("warning_callback"),
+                )
+            )
         if user is not None:
             return _user_stream_export(
                 frames,
@@ -2141,7 +2190,8 @@ def _external_export(
                 sdr_color=master_options.get("sdr_color"),
                 source_start_seconds=master_options.get("source_start_seconds", 0.0),
                 hdr_format=hdr_format,
-                hdr_metadata=hdr_metadata,
+                hdr_metadata=stream_metadata,
+                late_light=late_light,
                 video_bit_depth=video_bit_depth,
                 preserve_timing=master_options.get("preserve_timing", True),
                 warning_callback=master_options.get("warning_callback"),
@@ -2193,8 +2243,12 @@ def _streams_to_system_pictures(
     audio_source,
     subtitle_source=None,
     fps=0.0,
+    late_light=False,
 ):
-    """The native master-equivalent pipe, where no auxiliary mux is needed."""
+    """The native master-equivalent pipe; a helper that cannot add the soundtrack
+    afterwards takes it only without auxiliary tracks. With
+    ``late_light`` (PQ light levels measured while rendering) the helper must also store
+    them where they can be written after the last frame."""
     from .external_ffmpeg import ExternalFFmpegError
     from .media_bridge import as_bridge
     from .system_codecs import SystemCodecs
@@ -2207,7 +2261,10 @@ def _streams_to_system_pictures(
         or height <= 0
         or width % 2
         or height % 2
-        or _has_auxiliary_tracks(audio_source, subtitle_source)
+        or (
+            not bridge.system.muxes_soundtracks
+            and _has_auxiliary_tracks(audio_source, subtitle_source)
+        )
     ):
         return False
     try:
@@ -2221,7 +2278,9 @@ def _streams_to_system_pictures(
         )
     except ExternalFFmpegError:
         return False
-    return isinstance(provider, SystemCodecs)
+    return isinstance(provider, SystemCodecs) and (
+        not late_light or provider.content_light_finalizable()
+    )
 
 
 def _system_picture_stream_export(
@@ -2244,8 +2303,16 @@ def _system_picture_stream_export(
     cancel_event,
     temporary_directory,
     stage_callback,
+    late_light=None,
+    soundtrack=None,
 ):
-    """Feed the native helper the same planar samples and millisecond schedule as its master."""
+    """Feed the native helper the same planar samples and millisecond schedule as its master.
+
+    ``soundtrack`` (a :class:`_MasterSoundtrack`) adds the sound the master route would
+    give the helper, once the last frame has fixed its window.
+
+    ``late_light`` holds the PQ light levels measured while the frames were rendered;
+    the helper started with a placeholder that is replaced once the last frame is in."""
     iterator = iter(frames)
     first = next(iterator, None)
     if first is None:
@@ -2267,6 +2334,8 @@ def _system_picture_stream_export(
     millisecond = Fraction(1, 1000)
     replay = itertools.chain((first,), iterator)
     first = None
+    # The first and the last frame of the master's millisecond schedule.
+    ends: list[tuple[int, int]] = []
 
     def scheduled():
         previous = -1
@@ -2282,11 +2351,13 @@ def _system_picture_stream_export(
             if stamp <= previous:
                 raise ValueError("Output presentation timestamps must increase.")
             previous = stamp
+            length = max(1, _matroska_milliseconds(duration * time_base))
+            ends[1 if ends else 0 :] = [(stamp, length)]
             yield TimedVideoFrame(
                 index,
                 rgb,
                 stamp * millisecond,
-                max(1, _matroska_milliseconds(duration * time_base)) * millisecond,
+                length * millisecond,
                 millisecond,
                 color=color,
             )
@@ -2296,6 +2367,7 @@ def _system_picture_stream_export(
     from .system_codecs import SystemCodecsError
 
     final = _owned_output_temporary(destination, "external", temporary_directory)
+    muxed = None
     try:
         system.encode_frames(
             scheduled(),
@@ -2311,6 +2383,23 @@ def _system_picture_stream_export(
             full_range=color.range == 2,
             cancel_event=cancel_event,
         )
+        if soundtrack is not None:
+            muxed = _owned_output_temporary(destination, "mux", temporary_directory)
+            if soundtrack.add_to(
+                system,
+                final,
+                muxed,
+                schedule=ends,
+                start_seconds=float(origin) if timed else soundtrack.source_start_seconds,
+                container_format=container_format,
+                cancel_event=cancel_event,
+                temporary_directory=temporary_directory,
+            ):
+                final, muxed = muxed, final
+        if late_light is not None:
+            from .late_light import patch_quicktime_content_light
+
+            patch_quicktime_content_light(final, late_light.light_levels())
         publish_output(final, destination, cancel_event)
         return str(destination)
     except SystemCodecsError as error:
@@ -2320,8 +2409,98 @@ def _system_picture_stream_export(
     except Exception as error:
         raise VideoStageError("encode", str(error)) from error
     finally:
-        final.unlink(missing_ok=True)
-        _remove_system_sidecars(final)
+        for temporary in (final, muxed):
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+                _remove_system_sidecars(temporary)
+
+
+@dataclass
+class _MasterSoundtrack:
+    """The audio and caption options the FFV1 master would have been written with.
+
+    The native master route remuxes these into the master (:func:`_remux_source_streams`
+    trims them to its picture), decodes its audio to WAV and has the helper encode the
+    picture and that WAV together. :meth:`add_to` does the same against a stand-in with
+    the master's timing, then has the helper add the WAV to the already encoded picture."""
+
+    audio_source: str | None
+    subtitle_source: str | None
+    copy_audio: bool
+    reencode_audio: bool
+    source_start_seconds: float
+    warning_callback: Callable[[str], None] | None
+
+    def add_to(
+        self,
+        system,
+        picture: Path,
+        destination: Path,
+        *,
+        schedule: list[tuple[int, int]],
+        start_seconds: float,
+        container_format: str,
+        cancel_event,
+        temporary_directory: str | None,
+    ) -> bool:
+        """Write ``picture`` with the master route's soundtrack to ``destination``;
+        False when the master would have had no sound."""
+        source = Path(self.audio_source) if self.audio_source else None
+        subtitles = Path(self.subtitle_source) if self.subtitle_source else None
+        source_ok = source is not None and source.is_file()
+        if not source_ok and not (subtitles is not None and subtitles.is_file()):
+            return False
+        with tempfile.TemporaryDirectory(
+            prefix="localsr-media-", dir=temporary_directory or destination.parent
+        ) as scratch:
+            timing = Path(scratch) / "timing.mkv"
+            _write_timing_stand_in(timing, schedule)
+            tracks = Path(scratch) / "tracks.mkv"
+            copied = _remux_source_streams(
+                timing,
+                source if source_ok else subtitles,
+                tracks,
+                container_format="mkv",
+                subtitle_source=subtitles
+                if subtitles is not None and subtitles != source
+                else None,
+                reencode_audio=self.reencode_audio,
+                source_start_seconds=start_seconds,
+                cancel_event=cancel_event,
+                warning_callback=self.warning_callback,
+                copy_audio=self.copy_audio,
+            )
+            if not copied:
+                return False
+            wavs = system._master_audios(
+                tracks, Path(scratch) / "audio.wav", cancel_event, windows=system.label == "Windows"
+            )
+            if not wavs:
+                return False
+            system.mux_soundtracks(
+                picture, wavs, destination, container=container_format, cancel_event=cancel_event
+            )
+        return True
+
+
+def _write_timing_stand_in(path: Path, schedule: list[tuple[int, int]]) -> None:
+    """A tiny Matroska picture with the first and last frame of a millisecond schedule:
+    the start and duration the master's soundtrack is trimmed and aligned to."""
+    header = b"YUV4MPEG2 W2 H2 F25:1 Ip A1:1 C420\n"
+    with (
+        av.open(io.BytesIO(header), format="yuv4mpegpipe") as template,
+        av.open(str(path), mode="w", format="matroska") as output,
+    ):
+        video = add_parameter_copy(output, template.streams.video[0])
+        video.time_base = Fraction(1, 1000)
+        for stamp, length in schedule:
+            packet = av.Packet(bytes(6))
+            packet.stream = video
+            packet.pts = packet.dts = stamp
+            packet.duration = length
+            packet.time_base = Fraction(1, 1000)
+            packet.is_keyframe = True
+            output.mux(packet)
 
 
 def streams_to_system(

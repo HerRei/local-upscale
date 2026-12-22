@@ -1205,6 +1205,44 @@ def test_user_route_disk_check_matches_actual_master_use(
     assert not master_calls
 
 
+def test_sdr_to_pq_job_streams_and_reserves_no_master(tmp_path, user_ffmpeg, monkeypatch):
+    """SDR-to-PQ measures MaxCLL/MaxFALL while rendering: the job streams the picture,
+    reserves no master, and the output still carries the measured light levels."""
+    from localsr.core import video_io, video_pipeline
+
+    source = make_vfr(tmp_path / "source.mp4", width=128, height=96)
+    master_calls = []
+    original = video_io._master_export
+
+    def observe(*args, **kwargs):
+        master_calls.append(True)
+        return original(*args, **kwargs)
+
+    reserved = []
+    monkeypatch.setattr(video_io, "_master_export", observe)
+    monkeypatch.setattr(
+        video_pipeline,
+        "require_video_room",
+        lambda *args, master, **kwargs: reserved.append(master),
+    )
+    software = ExternalFFmpeg(user_ffmpeg.path, user_ffmpeg.version, frozenset({"libx265"}))
+    result = run_standard(
+        source,
+        tmp_path / "output.mp4",
+        video_codec="hevc",
+        external_ffmpeg=software,
+        sdr_to_hdr={"format": "pq"},
+    )
+    assert reserved == [False]
+    assert not master_calls
+    frames = _probe_json(result.output_path, "-show_frames", "-show_entries", "frame_side_data")[
+        "frames"
+    ]
+    side_data = {item["side_data_type"]: item for item in frames[0]["side_data_list"]}
+    light = side_data["Content light level metadata"]
+    assert 0 < light["max_average"] <= light["max_content"] < 65535
+
+
 def test_streaming_hardware_failure_restarts_pipeline_with_software(
     tmp_path, user_ffmpeg, monkeypatch
 ):
@@ -1710,6 +1748,120 @@ def test_high_depth_stream_with_no_auxiliary_packets(tmp_path, user_ffmpeg):
     assert [stream["codec_type"] for stream in ffprobe_streams(output)] == ["video"]
 
 
+def _late_light_frames(levels):
+    """SDR-to-PQ frames whose MaxCLL/MaxFALL grow while they are produced, as the
+    conversion measures them; ``levels`` holds the running values after each frame."""
+    from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
+
+    light = ContentLight()
+    metadata = HdrMetadata(light)
+    rng = np.random.default_rng(394)
+    pictures = [rng.random((96, 128, 3), dtype=np.float32) * 0.6 for _ in levels]
+
+    def frames():
+        for picture, (cll, fall) in zip(pictures, levels, strict=True):
+            light.max_cll = max(light.max_cll, cll)
+            light.max_fall = max(light.max_fall, fall)
+            yield picture
+
+    return frames(), metadata
+
+
+def _probe_json(path, *arguments):
+    return json.loads(
+        subprocess.run(
+            ["ffprobe", "-v", "error", *arguments, "-of", "json", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("container", "levels"),
+    [
+        ("mp4", [(200, 100), (620, 150), (300, 90)]),
+        ("mkv", [(200, 100), (620, 150), (300, 90)]),
+        ("mov", [(9000, 4000), (12345, 6789), (100, 90)]),
+        ("mp4", [(0, 0), (0, 0)]),
+    ],
+)
+def test_late_measured_pq_stream_matches_master(
+    tmp_path, user_ffmpeg, monkeypatch, container, levels
+):
+    """SDR-to-PQ MaxCLL/MaxFALL are only known after the last frame; the streamed export
+    must still carry exactly the master route's static metadata, packets and pictures."""
+    from localsr.core import video_io
+
+    software = ExternalFFmpeg(user_ffmpeg.path, user_ffmpeg.version, frozenset({"libx265"}))
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        container_format=container,
+        hdr_format="PQ",
+        external_ffmpeg=software,
+    )
+    master = tmp_path / f"master.{container}"
+    streamed = tmp_path / f"streamed.{container}"
+    frames, metadata = _late_light_frames(levels)
+    encode_video(frames, str(master), hdr_metadata=metadata, **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("a late-measured PQ export wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    frames, metadata = _late_light_frames(levels)
+    encode_video(frames, str(streamed), hdr_metadata=metadata, stream_to_system=True, **options)
+
+    def decoded(path):
+        return subprocess.run(
+            [
+                user_ffmpeg.path,
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-map",
+                "0:v",
+                "-f",
+                "framemd5",
+                "-",
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout
+
+    assert decoded(master) == decoded(streamed)
+    packet_fields = "packet=pts,dts,duration,size,flags,data_hash"
+    old_packets, new_packets = (
+        _probe_json(path, "-show_data_hash", "MD5", "-show_packets", "-show_entries", packet_fields)
+        for path in (master, streamed)
+    )
+    assert old_packets == new_packets
+    old_streams, new_streams = (
+        _probe_json(path, "-show_data_hash", "MD5", "-show_streams")["streams"]
+        for path in (master, streamed)
+    )
+    assert old_streams == new_streams
+    old_frames, new_frames = (
+        _probe_json(path, "-show_frames", "-show_entries", "frame=pts:frame_side_data")["frames"]
+        for path in (master, streamed)
+    )
+    assert old_frames == new_frames
+    side_data = {item["side_data_type"]: item for item in new_frames[0]["side_data_list"]}
+    expected = (max(c for c, _ in levels), max(f for _, f in levels))
+    light = side_data["Content light level metadata"]
+    assert (light["max_content"], light["max_average"]) == expected
+    assert "Mastering display metadata" in side_data
+    text = streamed.read_bytes()
+    assert b"cll=%d,%d" % expected in text
+    assert b"cll=65535" not in text
+
+
 def test_stream_request_preserves_late_measured_pq_metadata(tmp_path, user_ffmpeg, monkeypatch):
     from localsr.core import video_io
     from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
@@ -1726,10 +1878,15 @@ def test_stream_request_preserves_late_measured_pq_metadata(tmp_path, user_ffmpe
         light.max_fall = 150
         yield np.full((96, 128, 3), 0.6, np.float32)
 
-    def reject_pipe(*args, **kwargs):
-        pytest.fail("a live HDR10 peak measurement cannot be supplied before encoding starts")
+    streamed = []
+    original = video_io._user_stream_export
 
-    monkeypatch.setattr(video_io, "_user_stream_export", reject_pipe)
+    def observe(*args, **kwargs):
+        # The encoder starts before the peak is known; the stream route writes it after.
+        streamed.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(video_io, "_user_stream_export", observe)
     output = tmp_path / "measured.mp4"
     encode_video(
         frames(),
@@ -1766,3 +1923,4 @@ def test_stream_request_preserves_late_measured_pq_metadata(tmp_path, user_ffmpe
         item for item in side_data if item["side_data_type"] == "Content light level metadata"
     )
     assert (light_data["max_content"], light_data["max_average"]) == (620, 150)
+    assert streamed == [True]

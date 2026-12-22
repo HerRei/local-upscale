@@ -2665,6 +2665,214 @@ def test_native_extended_stream_matches_master(
         assert np.abs(expected.astype(float) - actual).mean() / 65535 < 0.015
 
 
+@pytest.mark.parametrize(
+    ("container", "levels"),
+    [
+        ("mp4", [(200, 100), (620, 150), (300, 90)]),
+        ("mov", [(9000, 4000), (12345, 6789), (100, 90)]),
+        ("mp4", [(0, 0), (0, 0)]),
+    ],
+)
+def test_native_late_measured_pq_stream_matches_master(
+    tmp_path, bridge, monkeypatch, container, levels
+):
+    """SDR-to-PQ MaxCLL/MaxFALL measured while rendering: the native stream route must
+    write the same content light level (or none) as the native master route."""
+    import json
+
+    from test_external_ffmpeg import _late_light_frames
+
+    from localsr.core import video_io
+
+    if shutil.which("ffprobe") is None:
+        pytest.skip("needs ffprobe to read the static HDR metadata")
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        container_format=container,
+        hdr_format="PQ",
+        external_ffmpeg=bridge,
+    )
+    master = tmp_path / f"master.{container}"
+    stream = tmp_path / f"stream.{container}"
+    frames, metadata = _late_light_frames(levels)
+    encode_video(frames, str(master), hdr_metadata=metadata, **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("a late-measured native PQ export wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    frames, metadata = _late_light_frames(levels)
+    encode_video(frames, str(stream), hdr_metadata=metadata, stream_to_system=True, **options)
+
+    def probe(path, *arguments):
+        return json.loads(
+            subprocess.run(
+                ["ffprobe", "-v", "error", *arguments, "-of", "json", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+
+    def static_metadata(path):
+        stream_info = probe(path, "-show_streams")["streams"][0]
+        frames_info = probe(path, "-show_frames", "-show_entries", "frame_side_data")["frames"]
+        return stream_info.get("side_data_list"), [
+            frame.get("side_data_list") for frame in frames_info
+        ]
+
+    assert static_metadata(master) == static_metadata(stream)
+    side_data = {
+        item["side_data_type"]: item
+        for item in probe(stream, "-show_streams")["streams"][0]["side_data_list"]
+    }
+    expected = (max(c for c, _ in levels), max(f for _, f in levels))
+    if expected[0]:
+        light = side_data["Content light level metadata"]
+        assert (light["max_content"], light["max_average"]) == expected
+    else:
+        assert "Content light level metadata" not in side_data
+    assert "Mastering display metadata" in side_data
+    packet_fields = "packet=pts,dts,duration,size,flags"
+    assert probe(master, "-show_packets", "-show_entries", packet_fields) == probe(
+        stream, "-show_packets", "-show_entries", packet_fields
+    )
+
+
+@pytest.mark.parametrize(
+    ("codec", "container", "depth", "hdr", "trim"),
+    [
+        ("hevc", "mp4", 10, "", True),
+        ("h264", "mp4", 8, "", True),
+        ("prores_hq", "mov", 10, "", True),
+        ("hevc", "mov", 8, "PQ", False),
+    ],
+)
+def test_native_stream_with_sound_and_captions_matches_master(
+    tmp_path, bridge, monkeypatch, codec, container, depth, hdr, trim
+):
+    """The native stream route adds the soundtrack after the picture: the same trimmed
+    sound window (sample for sample), captions and picture as the native master route."""
+    import json
+    from dataclasses import replace
+
+    from localsr.core import video_io
+    from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
+
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("needs ffmpeg to build the source and ffprobe to compare the outputs")
+    if codec.startswith("prores"):
+        prores_or_skip(bridge.system, 128, 96, fps=25)
+    srt = tmp_path / "sub.srt"
+    srt.write_text("1\n00:00:00,120 --> 00:00:01,500\nCaption\n")
+    source = tmp_path / "source.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1",
+            "-itsoffset",
+            "0.24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-i",
+            str(srt),
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            "-c:s",
+            "srt",
+            str(source),
+        ],
+        check=True,
+    )
+    decoded = list(decode_timed_frames(str(source)))
+    selected = decoded[4:16] if trim else decoded
+    if hdr:
+        selected = [replace(frame, rgb=frame.rgb.astype(np.float32) / 255) for frame in selected]
+
+    def frames():
+        light = ContentLight()
+        metadata = HdrMetadata(light) if hdr else None
+
+        def produce():
+            for index, frame in enumerate(selected):
+                light.max_cll = max(light.max_cll, 100 + 10 * index)
+                light.max_fall = max(light.max_fall, 50 + index)
+                yield frame
+
+        return produce(), metadata
+
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec=codec,
+        container_format=container,
+        video_bit_depth=depth,
+        hdr_format=hdr,
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        whole_clip=not trim,
+    )
+    master = tmp_path / f"master.{container}"
+    stream = tmp_path / f"stream.{container}"
+    pictures, metadata = frames()
+    encode_video(pictures, str(master), hdr_metadata=metadata, **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("a native export with sound wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    pictures, metadata = frames()
+    encode_video(pictures, str(stream), hdr_metadata=metadata, stream_to_system=True, **options)
+
+    def probe(path, *arguments):
+        return json.loads(
+            subprocess.run(
+                ["ffprobe", "-v", "error", *arguments, "-of", "json", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+
+    def kinds(path):
+        return [item["codec_type"] for item in probe(path, "-show_streams")["streams"]]
+
+    assert kinds(master) == kinds(stream)
+    assert "audio" in kinds(stream)
+    fields = "packet=pts,dts,duration,size,flags"
+    for selector in ("v", "a"):
+        assert probe(
+            master, "-select_streams", selector, "-show_packets", "-show_entries", fields
+        ) == probe(stream, "-select_streams", selector, "-show_packets", "-show_entries", fields)
+    audio = "-select_streams", "a", "-show_data_hash", "MD5", "-show_packets"
+    assert probe(master, *audio, "-show_entries", "packet=data_hash") == probe(
+        stream, *audio, "-show_entries", "packet=data_hash"
+    )
+
+    def samples(path):
+        with av.open(str(path)) as container_file:
+            return sum(frame.samples for frame in container_file.decode(audio=0))
+
+    assert samples(master) == samples(stream)
+    video_info = ("-select_streams", "v", "-show_streams")
+    assert probe(master, *video_info)["streams"][0].get("side_data_list") == probe(
+        stream, *video_info
+    )["streams"][0].get("side_data_list")
+
+
 def test_native_high_depth_trim_with_sound_keeps_master_audio_window(tmp_path, bridge, monkeypatch):
     import wave
 
@@ -2722,7 +2930,8 @@ def test_native_high_depth_trim_with_sound_keeps_master_audio_window(tmp_path, b
         stream_to_system=True,
         whole_clip=False,
     )
-    assert master_calls == [True]
+    # The helper adds the trimmed sound after the streamed picture; no master is written.
+    assert master_calls == []
     with av.open(str(output)) as result:
         video, audio = result.streams.video[0], result.streams.audio[0]
         assert float(video.duration * video.time_base) == pytest.approx(0.16, abs=0.002)

@@ -178,6 +178,7 @@ _detected: dict[str, SystemCodecs | None] = {}
 _detect_lock = threading.Lock()
 _encode_probe: dict[tuple[str, str, int, int, float, str, bool, int], bool] = {}
 _audio_encode_probe: dict[tuple[str, int, int], bool] = {}
+_late_light_probe: dict[str, bool] = {}
 
 
 def _aac_sample_rate(rate: int | None, *, windows: bool = False) -> int:
@@ -595,6 +596,86 @@ class SystemCodecs:
             answer = not probes_video  # Older Mac helpers cannot say.
         with _detect_lock:
             _encode_probe[key] = answer
+        return answer
+
+    @property
+    def muxes_soundtracks(self) -> bool:
+        """Whether the helper can add PCM soundtracks to an already encoded picture."""
+        return self.label == "macOS" and self.version >= 4
+
+    def mux_soundtracks(
+        self,
+        video: Path,
+        audio: Sequence[Path],
+        destination: Path,
+        *,
+        container: str,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        """Copy ``video``'s compressed samples and encode the WAV soundtracks beside them,
+        as ``encode_frames`` would have with the same WAVs."""
+        arguments = [
+            "mux",
+            "--video",
+            str(video),
+            "--output",
+            str(destination),
+            "--container",
+            container,
+        ]
+        for item in audio:
+            arguments += ["--audio", str(item)]
+        with self._process(arguments, cancel_event=cancel_event) as process:
+            self._wait(process, cancel_event, "soundtrack mux")
+            if process.returncode != 0:
+                raise self._failure(process, "soundtrack mux")
+
+    def content_light_finalizable(self) -> bool:
+        """Whether a PQ export's MaxCLL/MaxFALL can be written after its last frame: the
+        encoder must keep the content light level only in the movie's ``clli`` box (a
+        tiny export with the placeholder checks it once per helper and process)."""
+        if self.label != "macOS":
+            return False
+        with _detect_lock:
+            if self.path in _late_light_probe:
+                return _late_light_probe[self.path]
+        import numpy as np
+
+        from .late_light import placeholder_metadata, quicktime_placeholder_only_in_clli
+        from .sdr_to_hdr import ContentLight, HdrMetadata
+        from .video_io import TimedVideoFrame
+
+        frames = [
+            TimedVideoFrame(
+                index,
+                np.full((64, 64, 3), 0.25 * (index + 1), np.float32),
+                Fraction(index, 25),
+                Fraction(1, 25),
+                Fraction(1, 25),
+            )
+            for index in range(2)
+        ]
+        try:
+            with tempfile.TemporaryDirectory(prefix="localsr-media-") as scratch:
+                output = Path(scratch) / "light.mp4"
+                self.encode_frames(
+                    iter(frames),
+                    output,
+                    video_codec="hevc",
+                    container="mp4",
+                    crf=23,
+                    fps=25,
+                    master_pixel_format="yuv420p10le",
+                    hdr_format="PQ",
+                    hdr_metadata=placeholder_metadata(HdrMetadata(ContentLight())),
+                    color={"primaries": "bt2020", "transfer": "smpte2084", "matrix": "bt2020nc"},
+                    full_range=False,
+                )
+                answer = quicktime_placeholder_only_in_clli(output)
+        except (SystemCodecsError, OSError, ValueError):
+            answer = False
+        with _detect_lock:
+            _late_light_probe[self.path] = answer
         return answer
 
     def can_encode_audio(self, sample_rate: int, channels: int = 2) -> bool:

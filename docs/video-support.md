@@ -37,7 +37,7 @@ LocalSR. AV1 and VP9 output quality and decode parity vary with the GPU and driv
 
 ## MOV, HEVC and Apple ProRes
 
-On macOS the container menu offers **MOV** for every export; Windows and Linux offer it for the 10-bit HEVC and ProRes 422 HQ routes below. The video format menu then lists only the codecs the chosen container holds: MOV takes HEVC or Apple ProRes 422, while MP4 and MKV keep their usual choices (ProRes needs MOV, FFV1 needs MKV). Choosing MOV switches an incompatible format to HEVC, and choosing ProRes switches the container to MOV. Both are written by the Mac's own AVFoundation encoders through `localsr-media`; Elsewhere the worker announces them in its media capabilities (`system_codecs.encode` lists `prores`) and rejects a request for the 8-bit forms when the system codecs are absent. ProRes 422 is an editing format: files are several times larger than HEVC, the quality setting does not apply, and HDR preservation is not available for it (choose HEVC). In a whole clip, audio that MOV holds unchanged (such as AAC, ALAC, MP3 or AC-3) is copied; other audio becomes 16-bit PCM at 48 kHz: PCM itself, Opus, and FLAC, the soundtrack LocalSR keeps of a source only macOS decodes. Trimmed, HDR and odd-size exports go through the lossless master, and the Mac encodes their soundtrack to AAC. A user-installed FFmpeg writes only the 10-bit HEVC and ProRes 422 HQ MOV files described below. The command line takes `--video-container mov` with `--video-codec hevc|prores`.
+On macOS the container menu offers **MOV** for every export; Windows and Linux offer it for the 10-bit HEVC and ProRes 422 HQ routes below. The video format menu then lists only the codecs the chosen container holds: MOV takes HEVC or Apple ProRes 422, while MP4 and MKV keep their usual choices (ProRes needs MOV, FFV1 needs MKV). Choosing MOV switches an incompatible format to HEVC, and choosing ProRes switches the container to MOV. Both are written by the Mac's own AVFoundation encoders through `localsr-media`; Elsewhere the worker announces them in its media capabilities (`system_codecs.encode` lists `prores`) and rejects a request for the 8-bit forms when the system codecs are absent. ProRes 422 is an editing format: files are several times larger than HEVC, the quality setting does not apply, and HDR preservation is not available for it (choose HEVC). In a whole clip, audio that MOV holds unchanged (such as AAC, ALAC, MP3 or AC-3) is copied; other audio becomes 16-bit PCM at 48 kHz: PCM itself, Opus, and FLAC, the soundtrack LocalSR keeps of a source only macOS decodes. Trimmed and HDR exports stream their picture to the encoder and the Mac adds their soundtrack, encoded to AAC, once the last frame is in; odd-size exports go through the lossless master. A user-installed FFmpeg writes only the 10-bit HEVC and ProRes 422 HQ MOV files described below. The command line takes `--video-container mov` with `--video-codec hevc|prores`.
 
 ## 10-bit SDR and editing intermediates
 
@@ -507,7 +507,9 @@ people meet.
   ProRes). HDR10 metadata: HEVC gets the mastering display and the measured MaxCLL/MaxFALL; AV1
   gets the mastering display only (its encoder starts before the light levels are known); VP9 and
   FFV1 carry the BT.2020/PQ colour tags only. HEVC through your FFmpeg gets the metadata from x265
-  only, not from a hardware encoder. HLG export on macOS is tagged Dolby Vision 8.4 by the system
+  only, not from a hardware encoder: an FFmpeg whose only HEVC encoder is a hardware one (checked
+  with `hevc_videotoolbox` in FFmpeg 9.1) writes neither the mastering display nor MaxCLL/MaxFALL,
+  and such an export keeps the lossless master. HLG export on macOS is tagged Dolby Vision 8.4 by the system
   encoder. A video that is already HDR skips the step: it stays HDR when HDR is kept, and is saved
   as SDR when the HDR setting converts to SDR.
 - **Dehalo and Natural sharpen** run at the final output size after Text and Faces, for SDR only

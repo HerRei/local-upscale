@@ -1043,6 +1043,7 @@ def _video_encode_args(
     pad_size: tuple[int, int] | None,
     sdr_tags: tuple[str, str, str, str] | None = None,
     bitrate_only: bool = False,
+    hevc_tag: str = "hvc1",
 ) -> list[str]:
     video = ["-map", "0:v:0"]
     if pad_size is not None:
@@ -1116,7 +1117,7 @@ def _video_encode_args(
         if encoder == "libx265":
             video += ["-x265-params", "log-level=error"]
     if container in {"mp4", "mov"} and video_codec == "hevc":
-        video += ["-tag:v", "hvc1"]
+        video += ["-tag:v", hevc_tag]
     return video
 
 
@@ -1140,8 +1141,10 @@ def stream_output(
     note_callback=None,
     warning_callback=None,
     on_draining=None,
+    hevc_tag="hvc1",
 ):
-    """Encode the timestamped raw Matroska or high-depth NUT input."""
+    """Encode the timestamped raw Matroska or high-depth NUT input. ``hevc_tag``
+    ``hev1`` keeps the parameter sets in the MP4/MOV samples, as Matroska keeps them."""
     high_depth = bool(hdr_format) or video_bit_depth == 10 or video_codec == "prores_hq"
     candidates = _encoder_plans(
         ffmpeg, video_codec, hdr_format, video_bit_depth, hdr_metadata, crf, size=(width, height)
@@ -1174,6 +1177,7 @@ def stream_output(
             _hardware_key(ffmpeg, encoder, bool(hdr_format) or video_bit_depth == 10)
         )
         == "bitrate",
+        hevc_tag=hevc_tag,
     )
     if hdr_format:
         sdr_tags = (*_HDR_COLOR[hdr_format], "tv")
@@ -1220,6 +1224,81 @@ def stream_output(
     except StreamingEncoderError as error:
         error.retryable = error.retryable and len(candidates) > 1
         raise
+
+
+def finalize_content_light(
+    ffmpeg,
+    encoded: Path,
+    destination: Path,
+    levels: tuple[int, int] | None,
+    *,
+    container: str,
+    temporary_directory: str | None,
+    cancel_event,
+) -> None:
+    """Write the MaxCLL/MaxFALL measured while rendering into a libx265 MP4/MOV encode
+    that started with the placeholder, and copy it into ``container`` (Matroska from a
+    MOV whose samples keep their parameter sets). ``encoded`` is removed once its
+    rewritten copy exists, so at most two copies are on disk."""
+    from .late_light import LateLightError, rewrite_x265_light
+    from .output_publish import owned_temporary
+
+    quicktime = container in {"mp4", "mov"}
+    rewritten = owned_temporary(temporary_directory or Path(destination).parent, "light")
+    try:
+        try:
+            rewrite_x265_light(
+                Path(encoded),
+                rewritten,
+                levels,
+                quicktime_format="mp4" if container == "mp4" else "mov",
+                cancel_event=cancel_event,
+            )
+        except LateLightError as error:
+            raise ExternalFFmpegError(
+                f"Could not write the measured HDR light levels: {error}"
+            ) from error
+        Path(encoded).unlink(missing_ok=True)
+        # The movie time scale an encoder's MP4/MOV gets; Matroska gets the encoder's
+        # own stream flags and tags, not the MOV's.
+        muxer = (
+            ["-tag:v", "hvc1", "-f", container, "-movie_timescale", "1000"]
+            + ["-movflags", "+faststart"]
+            if quicktime
+            else [
+                "-disposition:v:0",
+                "0",
+                "-metadata:s:v:0",
+                "handler_name=",
+                "-metadata:s:v:0",
+                "vendor_id=",
+                "-f",
+                "matroska",
+            ]
+        )
+        try:
+            _run(
+                ffmpeg,
+                [
+                    "-copyts",
+                    "-i",
+                    _file(rewritten),
+                    "-map",
+                    "0:v",
+                    "-c",
+                    "copy",
+                    *muxer,
+                    _file(destination),
+                ],
+                cancel_event=cancel_event,
+                stage="HDR metadata",
+            )
+        except ExternalFFmpegError as error:
+            raise ExternalFFmpegError(
+                _scrub_paths(str(error), (rewritten, destination, Path(ffmpeg.path)))
+            ) from error
+    finally:
+        rewritten.unlink(missing_ok=True)
 
 
 def mux_streamed_auxiliary(
