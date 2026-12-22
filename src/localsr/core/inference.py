@@ -502,6 +502,31 @@ def _wide_pixels(core: torch.Tensor, float_output: bool) -> np.ndarray:
     )
 
 
+def _write_tile_core(out_hwc: np.ndarray, out_array: np.ndarray, tile, core: np.ndarray) -> None:
+    """Write one tile's output core into a frame kept as (H, W, C) memory.
+
+    A (C, H, W) core is copied by torch from its permuted view: numpy's strided scatter runs on
+    one core in the inference thread (~30 ms for a 4K frame), torch's copy is threaded and gives
+    the same bytes. Other dtypes or layouts keep numpy's assignment and its casting.
+    """
+    rows = slice(tile.out_y, tile.out_y + tile.out_h)
+    columns = slice(tile.out_x, tile.out_x + tile.out_w)
+    if core.ndim == 3 and core.shape[0] == out_hwc.shape[2]:
+        core_hwc = core.transpose(1, 2, 0)
+        if core_hwc.flags.c_contiguous:
+            out_hwc[rows, columns, :] = core_hwc
+            return
+        if (
+            core.dtype == out_hwc.dtype
+            and core.dtype in (np.uint8, np.float32)
+            and core.flags.writeable
+            and min(core.strides) >= 0
+        ):
+            torch.from_numpy(out_hwc[rows, columns, :]).copy_(torch.from_numpy(core_hwc))
+            return
+    out_array[:, rows, columns] = core
+
+
 class _LaunchedTile:
     """A tile whose network is queued: its output core, still on the device, and the
     checks that decide whether its pixels may be used."""
@@ -533,6 +558,11 @@ class _LaunchedTile:
                     pixels = hwc.cpu()
                     self.require_usable()
                     return pixels.numpy().transpose(2, 0, 1)
+            if interleaved and core.ndim == 3 and core.shape[0] == 3:
+                # Interleave on the device (CUDA, ROCm): the frame write is then one memcpy.
+                pixels = _quantise_8bit(core).permute(1, 2, 0).contiguous().cpu()
+                self.require_usable()
+                return pixels.numpy().transpose(2, 0, 1)
             pixels = _quantise_8bit(core).cpu()
         else:
             pixels = _quantise_8bit(core.cpu())
@@ -739,6 +769,10 @@ class _GpuAhead:
                     is_hwc = True
             if not is_hwc:
                 core = _quantise_8bit(launched.core)
+                if self.interleaved and core.ndim == 3 and core.shape[0] == 3:
+                    # Interleave on the device (CUDA, ROCm): the frame write is then one memcpy.
+                    core = core.permute(1, 2, 0).contiguous()
+                    is_hwc = True
         else:
             # A queued copy needs one dense block on the device.
             core = launched.core.to(torch.float32, memory_format=torch.contiguous_format, copy=True)
@@ -3096,22 +3130,7 @@ class InferenceEngine:
                                 # use the ordinary tiled route for this frame.
                                 raise _TilesInstead
 
-                        if out_core_np.ndim == 3 and out_core_np.shape[0] == out_channels:
-                            core_hwc = out_core_np.transpose(1, 2, 0)
-                            if core_hwc.flags.c_contiguous:
-                                out_hwc[
-                                    t.out_y : t.out_y + t.out_h,
-                                    t.out_x : t.out_x + t.out_w,
-                                    :,
-                                ] = core_hwc
-                            else:
-                                out_array[
-                                    :, t.out_y : t.out_y + t.out_h, t.out_x : t.out_x + t.out_w
-                                ] = out_core_np
-                        else:
-                            out_array[
-                                :, t.out_y : t.out_y + t.out_h, t.out_x : t.out_x + t.out_w
-                            ] = out_core_np
+                        _write_tile_core(out_hwc, out_array, t, out_core_np)
 
                         if tile_callback is not None:
                             tile_callback(
