@@ -1289,7 +1289,7 @@ def _measure_video(
 
     stop()
     try:
-        container = av.open(path)
+        container = av.open(path, options={"protocol_whitelist": "file"})
     except (av.FFmpegError, OSError, ValueError, EOFError) as error:
         raise DiagnosisUnsupported("unreadable", _unreadable_video_message(path)) from error
 

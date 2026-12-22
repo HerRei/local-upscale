@@ -449,6 +449,115 @@ def test_every_local_path_reaches_the_user_ffmpeg_through_its_file_protocol(
     assert commands[4][-1] == "file:" + str(tmp_path / f"out {name}")
 
 
+def test_every_user_ffmpeg_input_may_only_open_local_files_and_pipes(tmp_path, monkeypatch):
+    """A playlist dressed up as a video (HLS text saved as .mp4) must not make an older
+    user FFmpeg (before the CVE-2023-6601 fix) fetch a URL: every ``-i`` carries the
+    file,pipe protocol whitelist, whichever way LocalSR starts the program."""
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from localsr.core import child_processes, sequence_proxy
+    from localsr.core.image_sequence import open_sequence
+
+    commands: list[list[str]] = []
+
+    def launch(command, **options):
+        commands.append(list(command))
+        # Stands in for FFmpeg: reads whatever it is fed, writes nothing, succeeds.
+        return child_processes.start(
+            [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"], **options
+        )
+
+    def run(command, **options):
+        commands.append(list(command))
+        return SimpleNamespace(returncode=0, stdout=b"" if "input" in options else "", stderr="")
+
+    monkeypatch.setattr(external_ffmpeg, "start_child", launch)
+    monkeypatch.setattr(sequence_proxy, "start_child", launch)
+    monkeypatch.setattr(external_ffmpeg.subprocess, "run", run)
+    monkeypatch.setattr(external_ffmpeg, "plan_source", lambda *_, **__: SourcePlan(False, True))
+    ffmpeg = ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx264", "h264_videotoolbox"}))
+    source = str(tmp_path / "clip.mp4")
+
+    with decodable_source(source, ffmpeg=ffmpeg, temporary_directory=str(tmp_path)):
+        pass
+    with first_frame_source(source, ffmpeg=ffmpeg, temporary_directory=str(tmp_path)):
+        pass
+    external_timing(ffmpeg, source)
+    external_has_audio(ffmpeg, source)
+    transcode_output(
+        ffmpeg, Path(source), tmp_path / "out.mp4", video_codec="h264", container="mp4", crf=20
+    )
+    external_ffmpeg._probe_hardware_encoder(ffmpeg, "h264_videotoolbox", False)
+    external_ffmpeg._run_frame_pipe(
+        ffmpeg,
+        ["-f", "nut", "-i", "pipe:0", "-c:v", "libx264", "file:" + str(tmp_path / "s.mp4")],
+        [],
+        lambda _stdin, frames: list(frames),
+        encoder="libx264",
+        cancel_event=None,
+        paths=(),
+    )
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for index in (1, 2):
+        Image.new("RGB", (16, 16)).save(frames / f"shot_{index:04d}.png")
+    sequence_proxy._encode_via_ffmpeg_image2(
+        ffmpeg,
+        "libx264",
+        open_sequence(frames / "shot_0001.png"),
+        tmp_path / "proxy.mp4",
+        width=16,
+        height=16,
+        crf=20,
+        progress=None,
+        cancel_event=None,
+    )
+
+    assert len(commands) >= 8, commands
+    for command in commands:
+        inputs = [index for index, argument in enumerate(command) if argument == "-i"]
+        assert inputs, command
+        for index in inputs:
+            assert command[index - 2 : index] == ["-protocol_whitelist", "file,pipe"], command
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:9/a.ts\n",
+        b"\xef\xbb\xbf  #EXTM3U\n#EXTINF:1,\n/home/user/other.ts\n",
+        b"ffconcat version 1.0\nfile '/home/user/other.mp4'\n",
+        b'<?xml version="1.0"?><MPD><Period><BaseURL>http://x/</BaseURL></Period></MPD>',
+    ],
+)
+def test_a_playlist_saved_as_a_video_never_reaches_the_user_ffmpeg(tmp_path, monkeypatch, text):
+    """Older FFmpeg builds follow a playlist to URLs or other local files (CVE-2023-6601)."""
+    started: list[list[str]] = []
+    monkeypatch.setattr(external_ffmpeg.subprocess, "run", lambda c, **_: started.append(c))
+    monkeypatch.setattr(external_ffmpeg, "start_child", lambda c, **_: started.append(c))
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(text)
+    ffmpeg = ExternalFFmpeg("ffmpeg", "5.1", frozenset({"libx264"}))
+
+    with pytest.raises(ExternalFFmpegError, match="clip.mp4 is a playlist"):
+        external_timing(ffmpeg, str(source))
+    with pytest.raises(ExternalFFmpegError, match="clip.mp4 is a playlist"):
+        arguments = external_ffmpeg._intermediate_arguments(
+            str(source), tmp_path / "o.mkv", video=False
+        )[0]
+        external_ffmpeg._run(ffmpeg, arguments, cancel_event=None, stage="test")
+    assert started == []
+
+    video = tmp_path / "real.mp4"
+    video.write_bytes(b"\x00\x00\x00\x18ftypmp42" + bytes(64))
+    assert external_ffmpeg.local_inputs_only(["ffmpeg", "-i", "file:" + str(video)])[1:3] == [
+        "-protocol_whitelist",
+        "file,pipe",
+    ]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold ':' or '|'")
 def test_a_source_named_like_a_concat_list_is_converted_as_that_file(
     tmp_path, monkeypatch, user_ffmpeg
