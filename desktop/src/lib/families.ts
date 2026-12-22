@@ -216,7 +216,10 @@ export interface FamilyContext {
   /** The reasons the engine cannot run a video model, by model id. */
   videoUnavailable: Record<string, unknown>;
   /** The reasons the engine cannot run a photo bundle (Kandinsky), by model id. */
-  photoUnavailable?: Record<string, ({ hidden?: boolean } & Record<string, unknown>) | undefined>;
+  photoUnavailable?: Record<
+    string,
+    { hidden?: boolean; reason?: string; tag?: string } | undefined
+  >;
   /** Optional verified local filenames (used to compute exact missing bytes for shared files). */
   installedFiles?: ReadonlySet<string>;
   /** Current machine/engine context for LocalSR's own quant/optimisation notes. */
