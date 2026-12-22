@@ -1493,7 +1493,10 @@ def test_streamed_depth_hdr_and_rate_match_master(
     assert decoded(master) == decoded(streamed)
     tags = ("pix_fmt", "color_range", "color_space", "color_transfer", "color_primaries")
     master_video, streamed_video = (ffprobe_streams(path)[0] for path in (master, streamed))
-    assert {tag: master_video[tag] for tag in tags} == {tag: streamed_video[tag] for tag in tags}
+    assert {tag: master_video.get(tag) for tag in tags} == {
+        tag: streamed_video.get(tag) for tag in tags
+    }
+    assert master_video["pix_fmt"] == streamed_video["pix_fmt"]
     assert master_video["nb_frames"] == streamed_video["nb_frames"] == "4"
 
     def frame_info(path):
@@ -1518,6 +1521,28 @@ def test_streamed_depth_hdr_and_rate_match_master(
             ).stdout
         )["frames"]
 
+    def packet_timing(path):
+        return json.loads(
+            subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_packets",
+                    "-show_entries",
+                    "packet=pts_time,duration_time",
+                    "-of",
+                    "json",
+                    str(path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )["packets"]
+
     old_frames, new_frames = (frame_info(path) for path in (master, streamed))
     expected_pts = [0, 0.04, 0.12, 0.16] if preserve_timing else [0, 0.042, 0.083, 0.125]
     assert [float(frame["pts_time"]) for frame in new_frames] == pytest.approx(
@@ -1525,7 +1550,8 @@ def test_streamed_depth_hdr_and_rate_match_master(
     )
     for old, new in zip(old_frames, new_frames, strict=True):
         assert old["pts_time"] == new["pts_time"]
-        assert old["duration_time"] == new["duration_time"]
+        assert old.get("duration_time") == new.get("duration_time")
+    assert packet_timing(master) == packet_timing(streamed)
     if hdr == "PQ":
         side_data = {item["side_data_type"]: item for item in new_frames[0]["side_data_list"]}
         assert side_data["Content light level metadata"]["max_content"] == 600

@@ -1665,7 +1665,7 @@ def _write_raw_video_pipe(
             nonlocal subtitle_end, auxiliary_written
             for entry in auxiliary:
                 target, packets, packet = entry
-                while packet is not None and _packet_time(packet) < end:
+                while packet is not None and _packet_time(packet) < end - 1e-9:
                     if target.type == "subtitle":
                         subtitle_end = max(subtitle_end, _packet_end_time(packet))
                     packet.stream = target
@@ -1742,6 +1742,21 @@ def _restore_prores_last_duration(source_path, output_path, end, cancel_event):
             last.duration = max(1, round(end / last.time_base) - last.pts)
             last.stream = target
             output.mux(last)
+
+
+def _clip_auxiliary_subtitles(
+    source_path: Path, destination: Path, *, end: float, cancel_event
+) -> None:
+    """Clip overlong captions inside the auxiliary Matroska file before muxing with video."""
+    with (
+        av.open(str(source_path), options={"protocol_whitelist": "file"}) as source,
+        av.open(str(destination), mode="w", format="matroska") as mux,
+    ):
+        streams = {stream.index: add_copied_stream(mux, stream) for stream in source.streams}
+        packets = source.demux(*source.streams)
+        while (packet := _next_trimmed_packet(packets, 0.0, end, cancel_event)) is not None:
+            packet.stream = streams[packet.stream.index]
+            mux.mux(packet)
 
 
 def _clip_streamed_subtitles(
@@ -1896,6 +1911,19 @@ def _user_stream_export(
             )
             final, muxed = muxed, final
         if auxiliary_path is not None and auxiliary_written:
+            if trim_subtitles_at is not None:
+                clipped_aux = _owned_output_temporary(destination, "subtitles", temporary_directory)
+                try:
+                    _clip_auxiliary_subtitles(
+                        auxiliary_path,
+                        clipped_aux,
+                        end=trim_subtitles_at,
+                        cancel_event=cancel_event,
+                    )
+                    os.replace(clipped_aux, auxiliary_path)
+                finally:
+                    clipped_aux.unlink(missing_ok=True)
+                trim_subtitles_at = None
             if muxed is None:
                 muxed = _owned_output_temporary(destination, "mux", temporary_directory)
             user_ffmpeg.mux_streamed_auxiliary(
@@ -3041,7 +3069,7 @@ def _next_trimmed_packet(
         packet_end = _packet_end_time(packet)
         if packet_end <= start_seconds:
             continue
-        if packet_start >= end_seconds:
+        if packet_start >= end_seconds - 1e-9:
             continue
         is_subtitle = packet.stream is not None and packet.stream.type == "subtitle"
         if (cut_durations or is_subtitle) and packet.time_base and packet.duration:

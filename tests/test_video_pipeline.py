@@ -1299,6 +1299,18 @@ def test_stopped_subtitle_packet_is_cut_at_both_ends():
     assert packet.duration == 1000
 
 
+def test_trimmed_packet_excludes_packet_at_float_rounded_end_boundary():
+    from localsr.core.video_io import _next_trimmed_packet
+
+    # 0.16 + 0.56 == 0.7200000000000001 in IEEE-754 float, which must not admit a packet
+    # starting at the exact 0.720 s clip end.
+    packet = av.Packet(b"audio")
+    packet.time_base = Fraction(1, 1000)
+    packet.pts = packet.dts = 720
+    packet.duration = 96
+    assert _next_trimmed_packet(iter([packet]), 0.16, 0.16 + 0.56) is None
+
+
 def test_trimmed_video_shortens_straddling_subtitle_duration(tmp_path):
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
