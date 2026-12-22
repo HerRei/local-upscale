@@ -3851,6 +3851,41 @@ describe('LocalSR desktop interface', () => {
     expect(screen.queryByRole('checkbox', { name: /Safe memory mode/i })).toBeNull();
   });
 
+  it.each([
+    [540, false],
+    [1080, true],
+  ])(
+    'judges SeedVR2 on a busy 8 GB card by the job output size (%ip blocked: %s)',
+    async (target, blocked) => {
+      // The engine gives a 540p job its share of the 1080p memory floors (lane 414).
+      const snapshot = readySnapshot([{ ...video('clip', true), width: 1920, height: 1080 }]);
+      snapshot.catalog.video_models.forEach((model) => (model.installed = true));
+      snapshot.capabilities.devices = [
+        {
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'GeForce RTX 4060',
+          total_memory: 8 * 1024 ** 3,
+          free_memory: 5 * 1024 ** 3,
+          supports_fp16: true,
+          is_integrated: false,
+          recommended_tile_sizes: [128],
+        },
+        ...snapshot.capabilities.devices.filter((device) => device.id === 'cpu'),
+      ];
+      snapshot.capabilities.system_ram_available = 5 * 1024 ** 3;
+      Object.assign(snapshot.settings, {
+        task: 'video',
+        device_id: 'cuda:0',
+        selected_video_model_id: 'seedvr2_3b_q4',
+        video_target_resolution: target,
+      });
+      await mountWith(snapshot);
+      const start = await screen.findByRole('button', { name: 'Upscale' });
+      await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(blocked));
+    },
+  );
+
   it.each([false, true])(
     'preserves video options across engine switches with de-flicker %s',
     async (deflicker) => {

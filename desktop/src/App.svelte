@@ -2109,7 +2109,29 @@
         ? `${selectedMedia.width} × ${selectedMedia.height}`
         : `${selectedMedia.width * settings.output_scale} × ${selectedMedia.height * settings.output_scale}`
       : '';
+  // The output of a temporal video job on the open video: its short side is the target size.
+  $: temporalOutputSize =
+    selectedMedia?.kind === 'video' &&
+    settings.video_target_resolution > 0 &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0
+      ? {
+          width:
+            Math.floor(
+              (selectedMedia.width * settings.video_target_resolution) /
+                Math.min(selectedMedia.width, selectedMedia.height) /
+                2,
+            ) * 2,
+          height:
+            Math.floor(
+              (selectedMedia.height * settings.video_target_resolution) /
+                Math.min(selectedMedia.width, selectedMedia.height) /
+                2,
+            ) * 2,
+        }
+      : undefined;
   // Each video model is judged by its own engine: the worker must list it and the device must suit it.
+  // Its memory floors scale with the output size, as the engine's do.
   $: videoAvailable = videoAvailability(
     available(snapshot.catalog.video_models),
     snapshot.engine,
@@ -2117,6 +2139,7 @@
     settings.device_id,
     undefined,
     intelMacEdition,
+    temporalOutputSize,
   );
   $: temporalUnavailableReason =
     (selectedVideoModel && videoAvailable[selectedVideoModel.model_id]?.reason) ?? '';
