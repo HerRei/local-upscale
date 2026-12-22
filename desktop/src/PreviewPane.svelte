@@ -1461,6 +1461,7 @@
       disposed = true;
       clearInterval(preparationClock);
       if (videoRequestId) void api.cancelVideoComparison(videoRequestId).catch(() => {});
+      if (windowPrefetch) void api.cancelVideoComparison(windowPrefetch.requestId).catch(() => {});
       void playbackListener?.then((unlisten) => unlisten()).catch(() => {});
       observer?.disconnect();
       videoHudObserver?.disconnect();
@@ -2483,11 +2484,59 @@
   }
 
   let previewWindowPosition: { time: number; rate: number } | null = null;
+  // The host cuts playback windows at multiples of 10 s (video_comparison_sources).
+  const previewWindowIndex = (time: number) => Math.floor(Math.max(0, time) / 10);
+  /** The next window, made ahead of time while the current one plays. */
+  let windowPrefetch: {
+    key: string;
+    mediaId: string;
+    forceCompatible: boolean;
+    window: number;
+    requestId: string;
+    sources: Promise<VideoComparisonSources>;
+  } | null = null;
 
+  function prefetchVideoWindow(time: number): void {
+    // A running request is the host's active one; a prefetch would cancel it.
+    if (
+      !api.isTauri() ||
+      !selectedMedia ||
+      !videoComparisonKey ||
+      videoPreparation ||
+      inPlaceLoading
+    )
+      return;
+    const key = videoComparisonKey;
+    const requestId = crypto.randomUUID();
+    const sources = api.prepareVideoComparison(
+      selectedMedia.id,
+      requestId,
+      playbackFallbackUsed,
+      key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
+      videoEngineBusy,
+      time,
+    );
+    // A prefetch that fails or is replaced costs nothing; the real request reports its own error.
+    sources.catch(() => {});
+    windowPrefetch = {
+      key,
+      mediaId: selectedMedia.id,
+      forceCompatible: playbackFallbackUsed,
+      window: previewWindowIndex(time),
+      requestId,
+      sources,
+    };
+  }
+
+  /**
+   * Loads a comparison. `inPlace` keeps the current player on screen while the next window of a
+   * playing video loads (the player shows its own short loading line and plays on).
+   */
   async function loadVideoComparison(
     key: string,
     forceCompatible = false,
     windowPosition?: { time: number; rate: number },
+    inPlace = false,
   ): Promise<void> {
     const oldRequest = videoRequestId;
     videoRequestId = '';
@@ -2495,6 +2544,16 @@
     const wasSection = videoComparisonKey.includes(':section:');
     previewWindowPosition = windowPosition ?? null;
     videoComparisonKey = key;
+    const prefetched =
+      inPlace &&
+      windowPosition &&
+      windowPrefetch?.key === key &&
+      windowPrefetch.mediaId === selectedMedia?.id &&
+      windowPrefetch.forceCompatible === forceCompatible &&
+      windowPrefetch.window === previewWindowIndex(windowPosition.time)
+        ? windowPrefetch
+        : null;
+    windowPrefetch = null;
     if (!windowPosition && key && !key.includes(':section:')) {
       comparisonView = patchShown
         ? 'original'
@@ -2505,7 +2564,7 @@
           : 'original';
       if (completedVideoOutput && !wasSection) returnTo = null;
     }
-    videoComparison = null;
+    if (!inPlace) videoComparison = null;
     videoWaiting = false;
     videoComparisonError = '';
     videoComparisonErrorRaw = '';
@@ -2539,13 +2598,22 @@
       };
       return;
     }
-    if (!api.isTauri()) return;
+    if (!api.isTauri()) {
+      if (inPlace) videoComparison = null;
+      return;
+    }
     const mediaId = selectedMedia.id;
-    const requestId = crypto.randomUUID();
+    const requestId = prefetched?.requestId ?? crypto.randomUUID();
     videoRequestId = requestId;
     videoPreparationStarted = Date.now();
     videoPreparationElapsed = 0;
-    videoPreparation = true;
+    // In place, the banner (progress and Stop) only shows when the next window is slow.
+    if (inPlace) {
+      inPlaceLoading = requestId;
+      setTimeout(() => {
+        if (!disposed && inPlaceLoading === requestId) videoPreparation = true;
+      }, 1000);
+    } else videoPreparation = true;
     try {
       playbackListener ??= api.listenVideoComparisonProgress((data) => {
         if (
@@ -2567,17 +2635,19 @@
         windowPosition?.time ?? (!key.includes(':section:') ? returnTo?.time : undefined);
       const playbackArgs: [boolean?, number?] =
         playhead !== undefined ? [videoEngineBusy, playhead] : videoEngineBusy ? [true] : [];
-      const sources = await api.prepareVideoComparison(
-        mediaId,
-        requestId,
-        forceCompatible,
-        key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
-        ...playbackArgs,
-      );
+      const sources = await (prefetched?.sources ??
+        api.prepareVideoComparison(
+          mediaId,
+          requestId,
+          forceCompatible,
+          key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
+          ...playbackArgs,
+        ));
       if (disposed || requestId !== videoRequestId || mediaId !== selectedMedia?.id) return;
       videoComparison = sources;
     } catch (error) {
       if (disposed || requestId !== videoRequestId) return;
+      if (inPlace) videoComparison = null;
       if (isDeferredPlayback(error)) {
         videoWaiting = true;
       } else {
@@ -2588,8 +2658,10 @@
       }
     } finally {
       if (requestId === videoRequestId) videoPreparation = false;
+      if (inPlaceLoading === requestId) inPlaceLoading = '';
     }
   }
+  let inPlaceLoading = '';
 
   function compatiblePlayback(): void {
     if (playbackFallbackUsed || !videoComparisonKey || !api.isTauri()) return;
@@ -2606,6 +2678,9 @@
     const request = videoRequestId;
     videoRequestId = '';
     videoPreparation = false;
+    // A next window that was loading in place: the player it would have replaced goes too.
+    if (inPlaceLoading) videoComparison = null;
+    inPlaceLoading = '';
     videoWaiting = false;
     videoComparisonError = videoComparisonKey.endsWith(':source')
       ? $t('viewer.video.stoppedPlaybackCopy')
@@ -3101,6 +3176,14 @@
             fullDuration={videoComparison.full_duration}
             onWindowSeek={(time, rate) =>
               void loadVideoComparison(videoComparisonKey, playbackFallbackUsed, { time, rate })}
+            onWindowContinue={(time, rate) =>
+              void loadVideoComparison(
+                videoComparisonKey,
+                playbackFallbackUsed,
+                { time, rate },
+                true,
+              )}
+            onWindowPrefetch={prefetchVideoWindow}
             originalOffset={sectionClipShown ? (sectionClip?.offset ?? 0) : 0}
             loops={sectionClipShown}
             view={sectionClipShown

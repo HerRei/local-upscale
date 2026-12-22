@@ -1204,13 +1204,6 @@ describe('finished video playback windows', () => {
     await fireEvent.input(scrubber, { target: { value: '1207' } });
     expect(video.currentTime).toBe(7);
     expect(onWindowSeek).not.toHaveBeenCalled();
-    // Natural end of the temporary file loops in this window, even though
-    // the shared timeline continues for another ten minutes.
-    await fireEvent.play(video);
-    video.currentTime = 10;
-    await fireEvent.ended(video);
-    expect(video.currentTime).toBe(0);
-    expect(onWindowSeek).not.toHaveBeenCalled();
     await fireEvent.input(scrubber, { target: { value: '1500' } });
     expect(onWindowSeek).toHaveBeenCalledWith(1500, 1);
   });
@@ -1265,6 +1258,86 @@ describe('finished video playback windows', () => {
     Object.defineProperty(video, 'duration', { value: 9.977, configurable: true });
     await fireEvent.loadedMetadata(video);
     expect(onWindowSeek).not.toHaveBeenCalled();
+  });
+
+  it('plays through into the next window instead of looping the first ten seconds', async () => {
+    const onWindowSeek = vi.fn();
+    const onWindowContinue = vi.fn();
+    const onWindowPrefetch = vi.fn();
+    const props = {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: windowCopy('asset://localhost/window-1200.webm'),
+      windowStart: 1200,
+      fullDuration: 1860,
+      startTime: 1205,
+      onWindowSeek,
+      onWindowContinue,
+      onWindowPrefetch,
+      useWebgl: false,
+    };
+    const rendered = render(VideoComparison, props);
+    let video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    expect(video.currentTime).toBe(5);
+    await fireEvent.play(video);
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    // Halfway through the window the next one is converted ahead of time, once.
+    video.currentTime = 6;
+    await fireEvent.timeUpdate(video);
+    video.currentTime = 7;
+    await fireEvent.timeUpdate(video);
+    expect(onWindowPrefetch).toHaveBeenCalledTimes(1);
+    expect(onWindowPrefetch).toHaveBeenCalledWith(1210);
+    // The end of the temporary file is not the end of the video: ask for the next window.
+    Object.defineProperty(video, 'paused', { value: true, configurable: true });
+    video.currentTime = 10;
+    await fireEvent.ended(video);
+    expect(onWindowContinue).toHaveBeenCalledWith(1210, 1);
+    expect(onWindowSeek).not.toHaveBeenCalled();
+    expect(video.currentTime).toBe(10);
+    expect(screen.getByRole('status').textContent).toContain('Loading the next 10 seconds');
+    // The pane swaps in the next window without remounting the player; it plays on from 1210.
+    vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+    await rendered.rerender({
+      ...props,
+      combined: windowCopy('asset://localhost/window-1210.webm'),
+      windowStart: 1210,
+      startTime: 1210,
+    });
+    video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    Object.defineProperty(video, 'paused', { value: true, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.canPlay(video);
+    expect(video.currentTime).toBe(0);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(scrubber.value).toBe('1210');
+    expect(screen.queryByText(/Loading the next 10 seconds/)).toBeNull();
+  });
+
+  it('stops at the end of the last window', async () => {
+    const onWindowContinue = vi.fn();
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      combined: windowCopy('asset://localhost/window-1850.webm'),
+      windowStart: 1850,
+      fullDuration: 1860,
+      startTime: 1855,
+      onWindowContinue,
+      useWebgl: false,
+    });
+    const video = rendered.container.querySelector('video')!;
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.play(video);
+    video.currentTime = 10;
+    await fireEvent.ended(video);
+    expect(onWindowContinue).not.toHaveBeenCalled();
+    expect(video.currentTime).toBe(10);
   });
 
   it('presents only matching frame indices from the two real files', async () => {

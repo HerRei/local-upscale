@@ -5529,4 +5529,47 @@ describe('finished video playback windows in the pane', () => {
     const back = await loadedWindow(view.container, 40);
     expect(back.currentTime).toBe(5);
   });
+
+  it('plays on into the next window in place, using the window made ahead of time', async () => {
+    const api = await mockPlayback();
+    let releaseNext: (() => void) | undefined;
+    const prepare = vi
+      .spyOn(api, 'prepareVideoComparison')
+      .mockImplementation(async (_media, _request, _force, _result, _defer, playhead = 0) => {
+        const start = Math.floor(playhead / 10) * 10;
+        if (start === 10) await new Promise<void>((resolve) => (releaseNext = resolve));
+        return windowSources(start);
+      });
+    const view = render(PreviewPane, {
+      selectedMedia: clip,
+      resultPreview: '',
+      completedVideoOutput: '/fixture/done.mkv',
+      videoFps: 30,
+    });
+    const video = await loadedWindow(view.container, 0);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Play comparison' }));
+    await fireEvent.play(video);
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    video.currentTime = 6;
+    await fireEvent.timeUpdate(video);
+    // Five seconds before the end the next window is made ahead of time.
+    await waitFor(() => expect(prepare).toHaveBeenCalledTimes(2));
+    expect(prepare.mock.calls[1][5]).toBe(10);
+    video.currentTime = 10;
+    Object.defineProperty(video, 'paused', { configurable: true, value: true });
+    await fireEvent.ended(video);
+    // The player stays on screen while the next window lands; no second conversion starts.
+    expect(view.container.querySelector('video.compare-video-source')).toBe(video);
+    expect(screen.getByText(/Loading the next 10 seconds/)).toBeTruthy();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+    releaseNext?.();
+    const next = await loadedWindow(view.container, 10);
+    expect(next).toBe(video);
+    await fireEvent.canPlay(next);
+    expect(next.currentTime).toBe(0);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledTimes(2);
+  });
 });

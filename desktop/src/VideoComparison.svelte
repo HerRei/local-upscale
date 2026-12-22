@@ -75,12 +75,27 @@
   export let windowStart: number | undefined = undefined;
   export let fullDuration: number | undefined = undefined;
   export let onWindowSeek: (time: number, rate: number) => void = () => {};
+  /**
+   * Playback reached the end of the window and the video goes on: the pane loads the window that
+   * starts at `time` in place, and this player plays on from there.
+   */
+  export let onWindowContinue: (time: number, rate: number) => void = () => {};
+  /** Playback is close to the end of the window: the pane can make the next one ahead of time. */
+  export let onWindowPrefetch: (time: number) => void = () => {};
   $: localStart = windowStart ?? 0;
   $: windowed = useCombined && windowStart !== undefined;
   $: windowEnd = localStart + (combined?.duration ?? 0);
   // The host cuts windows at multiples of this many seconds (video_comparison_sources).
   const PREVIEW_WINDOW_SECONDS = 10;
-  $: shouldLoopWindow = loops || windowed;
+  const PREFETCH_LEAD_SECONDS = 5;
+  $: nextWindowStart =
+    Math.floor(localStart / PREVIEW_WINDOW_SECONDS) * PREVIEW_WINDOW_SECONDS +
+    PREVIEW_WINDOW_SECONDS;
+  // Windowed playback plays through; only a section or a clip loops.
+  $: continuesIntoNextWindow = windowed && !loops && !section && nextWindowStart < duration;
+  let windowLoading = false;
+  let windowResume = false;
+  let windowPrefetched = false;
 
   const RATES = [0.5, 1, 1.5, 2];
 
@@ -163,6 +178,13 @@
   $: displayView = view;
   $: useCombined = Boolean(!single && combined && combined.video_url && combined.slots.length >= 2);
   $: if ((combined?.video_url ?? '') !== lastCombinedUrl) {
+    // The next window replaces this one in place: start again from the pane's start time.
+    if (lastCombinedUrl && windowLoading) {
+      started = false;
+      originalMeta = false;
+      enhancedMeta = false;
+    }
+    windowPrefetched = false;
     lastCombinedUrl = combined?.video_url ?? '';
     combinedGlFailed = false;
     combinedPainted = false;
@@ -722,6 +744,8 @@
     clearDirectFrames();
     directFailed = false;
     directStalls = [];
+    windowLoading = false;
+    windowResume = false;
     clearPendingSeeks();
     for (const video of [original, enhanced]) {
       video?.pause();
@@ -797,6 +821,15 @@
       }
       if (startTime > 0 || windowed)
         seek(Math.max(localStart, Math.min(startTime, windowed ? windowEnd - 0.001 : duration)));
+      if (windowLoading) {
+        windowLoading = false;
+        if (windowResume) {
+          windowResume = false;
+          wantedPlay = true;
+          wantedPlaySilent = true;
+          if (!enhanced?.seeking && !original?.seeking) void commitPlay();
+        }
+      }
     }
   }
 
@@ -806,6 +839,13 @@
 
   function fullDurationOr(fallback: number): number {
     return fullDuration && fullDuration > 0 ? fullDuration : fallback;
+  }
+
+  /** The window ended while playing and the video goes on: load the next one and play on. */
+  function continueWindow(): void {
+    windowLoading = true;
+    windowResume = true;
+    onWindowContinue(nextWindowStart, playbackRate);
   }
   $: if (keptDuration >= 0 && (originalLoaded || enhancedLoaded)) updateDuration();
 
@@ -867,6 +907,11 @@
 
   async function togglePlayback(): Promise<void> {
     playbackError = '';
+    if (windowLoading) {
+      // The next window is on its way: the button only decides whether it plays when it lands.
+      windowResume = !windowResume;
+      return;
+    }
     if (!enhanced.paused || wantedPlay) {
       wantedPlay = false;
       wantedPlaySilent = false;
@@ -885,6 +930,9 @@
       if (currentTime < section.start || currentTime >= section.end - 0.02) {
         seek(section.start);
       }
+    } else if (windowed && currentTime >= windowEnd - 0.02 && continuesIntoNextWindow) {
+      continueWindow();
+      return;
     } else if (windowed && (currentTime < localStart || currentTime >= windowEnd - 0.02)) {
       seek(localStart);
     } else if (duration > 0 && currentTime >= duration - 0.02) {
@@ -1002,8 +1050,17 @@
       duration || Number.POSITIVE_INFINITY,
     );
     if (
+      continuesIntoNextWindow &&
+      playing &&
+      !windowPrefetched &&
+      currentTime >= windowEnd - PREFETCH_LEAD_SECONDS
+    ) {
+      windowPrefetched = true;
+      onWindowPrefetch(nextWindowStart);
+    }
+    if (
       !enhanced.paused &&
-      !(enhanced.ended && (Boolean(section) || shouldLoopWindow)) &&
+      !(enhanced.ended && (Boolean(section) || loops)) &&
       duration > 0 &&
       currentTime >= duration
     ) {
@@ -1011,7 +1068,7 @@
         if (!enhanced.seeking) seek(section.start);
         return;
       }
-      if (shouldLoopWindow) {
+      if (loops) {
         if (!enhanced.seeking) seek(localStart);
         return;
       }
@@ -1324,14 +1381,17 @@
         on:seeked={() => ensureSeekLanded('enhanced')}
         on:timeupdate={updateTime}
         on:ended={() => {
-          const shouldLoop = (playing || wantedPlay) && (Boolean(section) || shouldLoopWindow);
+          const continues = (playing || wantedPlay) && continuesIntoNextWindow;
+          const shouldLoop = (playing || wantedPlay) && (Boolean(section) || loops);
           playing = false;
           wantedPlay = false;
           wantedPlaySilent = false;
           combinedAudio?.pause();
           stopCombinedClock();
           paintCombined(true);
-          if (shouldLoop) {
+          if (continues) {
+            continueWindow();
+          } else if (shouldLoop) {
             seek(windowed ? Math.max(localStart, section?.start ?? 0) : (section?.start ?? 0));
             if (enhanced.seeking) {
               wantedPlay = true;
@@ -1342,7 +1402,11 @@
           }
         }}
         on:pause={() => {
-          if (enhanced.ended && (playing || wantedPlay) && (Boolean(section) || shouldLoopWindow))
+          if (
+            enhanced.ended &&
+            (playing || wantedPlay) &&
+            (Boolean(section) || loops || continuesIntoNextWindow)
+          )
             return;
           wantedPlay = false;
           wantedPlaySilent = false;
@@ -1511,7 +1575,7 @@
   </div>
   <div class="video-hud">
     <VideoTransport
-      playing={playing || wantedPlay}
+      playing={playing || wantedPlay || (windowLoading && windowResume)}
       currentTime={displayTime}
       duration={displayDuration}
       {playbackRate}
@@ -1554,6 +1618,10 @@
       raw={playbackError}
       onTryAgain={retryPlayback}
     />
+  {:else if windowLoading}
+    <div class="video-loading" role="status">
+      <i aria-hidden="true"></i>{$t('viewer.video.loadingNextWindow')}
+    </div>
   {:else if (!single && !originalLoaded) || !enhancedLoaded || (useCombined && !combinedPainted)}
     <div class="video-loading" role="status">
       <i aria-hidden="true"></i>{single
