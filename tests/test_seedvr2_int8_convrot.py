@@ -236,7 +236,7 @@ def test_catalog_q4_can_opt_into_local_int8_checkpoint_only_when_resident(monkey
     q4 = tmp_path / "seedvr2_ema_3b-Q4_K_M.gguf"
     q4.write_bytes(b"q4")
     # Real Q4 (~2.13 GiB) and INT8 (~3.33 GiB FP32-widened) checkpoint sizes so tight-VRAM
-    # residency checks run above SeedVR2's 6.5 GiB live GPU admission floor.
+    # residency checks run above SeedVR2's scaled live GPU admission floor (3.5 GB at 704x576).
     os.truncate(q4, 2_285_000_000)
     int8 = tmp_path / "seedvr2_3b_old_int8_convrot.safetensors"
     save_file({"codes": torch.zeros(4096, dtype=torch.int8)}, str(int8))
@@ -271,7 +271,7 @@ def test_catalog_q4_can_opt_into_local_int8_checkpoint_only_when_resident(monkey
     selected = build()
     assert selected.dit_model == q4.name and selected.max_temporal_window == 5
     free = 3 * 2**30
-    with pytest.raises(RuntimeError, match="6.5 GB of free GPU memory"):
+    with pytest.raises(RuntimeError, match="3.5 GB of free GPU memory"):
         build()
     free = 15 * 2**30
     monkeypatch.setattr(int8_convrot, "int8_mm_available", lambda _device: False)
