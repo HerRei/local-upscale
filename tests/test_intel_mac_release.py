@@ -407,3 +407,23 @@ def test_release_macos_intel_real_run_verifies_the_x86_venv_platlib(tmp_path: Pa
             assert not (arg.startswith("<") and arg.endswith(">")), argv
     deployment = [a for a in argvs if any(x.endswith("verify_macos_deployment.py") for x in a)]
     assert deployment and deployment[0][deployment[0].index("--tree") + 1] == env["FAKE_PLATLIB"]
+
+
+def test_release_macos_intel_real_run_writes_the_environment_file(tmp_path: Path) -> None:
+    """build_source_bundle.py --environment reads mac-x86_64-environment.txt: the freeze
+    step must write it, not print it."""
+    result, _argvs, _env, out_dir = _run_intel_release(tmp_path, "build_tauri_preview.py")
+    assert result.returncode == 99, result.stdout + result.stderr
+    environment = out_dir / "mac-x86_64-environment.txt"
+    assert environment.read_text(encoding="utf-8") == "torch==2.15.0\nnumpy==2.3.0\n"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="PlistBuddy and bsdtar run for real")
+def test_release_macos_intel_real_run_reaches_source_bundle_with_environment(
+    tmp_path: Path,
+) -> None:
+    """Signing, notarisation and chunk steps run (faked) up to the source bundle, which
+    needs the environment file the freeze step wrote."""
+    result, argvs, _env, _out = _run_intel_release(tmp_path, "build_source_bundle.py")
+    assert result.returncode == 99, result.stdout + result.stderr
+    assert any(a[2].endswith("sign_macos_keychain.py") for a in argvs if len(a) > 2)

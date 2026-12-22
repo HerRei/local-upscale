@@ -275,7 +275,12 @@ else
   X86_PLATLIB="$(arch -x86_64 "$X86_PY" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"
 fi
 run_x86_py scripts/verify_macos_deployment.py --minimum 14.0 --tree "$X86_PLATLIB"
-run_cmd uv pip freeze --python "$X86_PY"
+# Record the exact environment; build_source_bundle.py --environment ships it.
+if [[ "$DRY_RUN" == "1" ]]; then
+  echo "+ uv pip freeze --python $X86_PY > $OUT/mac-x86_64-environment.txt"
+else
+  uv pip freeze --python "$X86_PY" > "$OUT/mac-x86_64-environment.txt"
+fi
 
 step "build x86_64 worker and app (no edit runtime)"
 run_x86_py scripts/build_tauri_preview.py --target "$RUST_TARGET" --skip-checks --bundles app
