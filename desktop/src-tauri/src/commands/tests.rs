@@ -5848,7 +5848,10 @@ fn a_queued_quick_edit_of_your_own_model_is_sent_as_best() {
     // An ordinary edit never carries Expand's photo model, whatever the row holds.
     own["data"]["expand_upscale_model_path"] = json!("/elsewhere/photo.safetensors");
     use_current_programs(&state, &mut own).unwrap();
-    assert!(own["data"].get("expand_upscale_model_path").is_none(), "{own}");
+    assert!(
+        own["data"].get("expand_upscale_model_path").is_none(),
+        "{own}"
+    );
     assert!(own["data"].get("speed").is_none(), "{own}");
     assert!(own["data"].get("lightning_lora_path").is_none(), "{own}");
     // A Qwen bundle of the catalog keeps Quick, with the file installed now.
@@ -10326,7 +10329,9 @@ mod lowlight {
             .any(|model| model.model_id == EXPAND_PHOTO_MODEL_ID));
         set(false, None);
         assert_eq!(expand_upscale_model_path(&state).unwrap(), None);
-        let path = directory.path().join("4xLocalSRPhoto_PULSE-64x8.safetensors");
+        let path = directory
+            .path()
+            .join("4xLocalSRPhoto_PULSE-64x8.safetensors");
         fs::write(&path, "weights").unwrap();
         let path = path.to_string_lossy().into_owned();
         set(true, Some(path.clone()));
