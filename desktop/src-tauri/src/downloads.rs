@@ -2742,9 +2742,18 @@ mod tests {
             assert!(
                 started < downloading[0].0 && downloading[0].0 < verifying && verifying < completed
             );
-            assert!(downloading.windows(2).all(
-                |pair| pair[1].1 .0.duration_since(pair[0].1 .0) <= Duration::from_millis(500)
-            ));
+            // The cadence is the gap between progress events while bytes arrive. The last
+            // `downloading` event comes after the checksum (fsync + a debug-build SHA-256 sit
+            // between it and the previous one), so it is not part of the once-per-second claim.
+            let during_download: Vec<_> = downloading
+                .iter()
+                .filter(|(index, _)| *index < verifying)
+                .map(|(_, (at, _))| *at)
+                .collect();
+            assert!(during_download.len() >= 3);
+            assert!(during_download
+                .windows(2)
+                .all(|pair| pair[1].duration_since(pair[0]) <= Duration::from_millis(500)));
             assert_eq!(changes.load(Ordering::SeqCst), 3);
             server.abort();
         });
