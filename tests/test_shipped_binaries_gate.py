@@ -2072,14 +2072,14 @@ def test_ubuntu_host_rule_rejects_gpl_only_packages(
         assert report["passed"] is False
 
 
-# Entries that pointed at the whole notices file without a section naming them (lane 420).
-# microsoft-dbghelp is not here: Microsoft publishes its redistribution terms only inside the
-# Windows SDK installer, so there is no text to quote yet.
+# Entries that pointed at the whole notices file without a section naming them (lane 420;
+# microsoft-dbghelp in lane 427, quoted from the Windows SDK licence and REDIST list).
 _NOTICE_SECTIONS = {
     "openssl-3": "OpenSSL 3 Apache-2.0 notice",
     "vulkan-loader": "Khronos Vulkan Loader Apache-2.0 notice",
     "gcc-runtime-exception-libs": "GCC Runtime Library Exception 3.1 notice",
     "microsoft-vcpp-redist": "Microsoft Visual C++ runtime redistribution notice",
+    "microsoft-dbghelp": "Microsoft Debugging Tools for Windows (dbghelp.dll) redistribution notice",
     "image-codec-libwebp": "libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices",
     "image-codec-libpng": "libpng 1.6.56",
 }
