@@ -3914,7 +3914,7 @@
   "viewer.holdM.forOriginal": "Hold {{key}} for the original",
   "viewer.holdM.forResult": "Hold {{key}} for the result",
   "viewer.hud.actualPixelsTitle": "One source pixel per screen pixel",
-  "viewer.hud.dynamicMaxTitle": "Dynamic maximum {{percent}}%",
+  "viewer.hud.dynamicMaxTitle": "Zoom relative to Fit. Dynamic maximum {{percent}}%",
   "viewer.hud.fit": "Fit",
   "viewer.hud.previewZoomAria": "Preview zoom",
   "viewer.hud.previewZoomReadoutAria": "Preview zoom readout",

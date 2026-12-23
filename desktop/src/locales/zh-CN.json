@@ -3820,7 +3820,7 @@
   "viewer.holdM.forOriginal": "按住 {{key}} 查看原始画面",
   "viewer.holdM.forResult": "按住 {{key}} 查看结果",
   "viewer.hud.actualPixelsTitle": "屏幕每像素对应 1 个源像素",
-  "viewer.hud.dynamicMaxTitle": "动态最大缩放 {{percent}}%",
+  "viewer.hud.dynamicMaxTitle": "相对于“适合窗口”的缩放。动态最大缩放 {{percent}}%",
   "viewer.hud.fit": "适合窗口",
   "viewer.hud.previewZoomAria": "预览缩放",
   "viewer.hud.previewZoomReadoutAria": "预览缩放比例",

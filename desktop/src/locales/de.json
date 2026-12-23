@@ -3914,7 +3914,7 @@
   "viewer.holdM.forOriginal": "{{key}} für das Original gedrückt halten",
   "viewer.holdM.forResult": "{{key}} für das Ergebnis gedrückt halten",
   "viewer.hud.actualPixelsTitle": "Ein Quellpixel pro Bildschirmpixel",
-  "viewer.hud.dynamicMaxTitle": "Dynamisches Maximum {{percent}} %",
+  "viewer.hud.dynamicMaxTitle": "Zoom relativ zu „Anpassen“. Dynamisches Maximum {{percent}} %",
   "viewer.hud.fit": "Anpassen",
   "viewer.hud.previewZoomAria": "Vorschauzoom",
   "viewer.hud.previewZoomReadoutAria": "Zoomanzeige der Vorschau",
