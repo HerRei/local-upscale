@@ -399,6 +399,12 @@ def test_png_with_tag_holds_the_xmp_and_reads_back():
         assert image.getpixel((0, 0)) == (255, 0, 0)
 
 
+def _tag_file(path, fmt):
+    """Tag a file the way the save tags its staged temporary: through an open handle."""
+    with open(path, "r+b") as handle:
+        return embed_composite_tag(handle, fmt)
+
+
 @pytest.mark.parametrize("fmt,suffix", [("png", ".png"), ("jpg", ".jpg"), ("tif", ".tif")])
 def test_embed_composite_tag_adds_it_to_finished_files_and_keeps_the_picture(tmp_path, fmt, suffix):
     path = tmp_path / f"out{suffix}"
@@ -407,7 +413,7 @@ def test_embed_composite_tag_adds_it_to_finished_files_and_keeps_the_picture(tmp
         pixels
     ).save(path)
     before = Image.open(path).convert("RGB").tobytes()
-    assert embed_composite_tag(path, fmt) is None
+    assert _tag_file(path, fmt) is None
     assert XMP_MARK in path.read_bytes()
     with Image.open(path) as image:
         assert image.convert("RGB").tobytes() == before
@@ -417,7 +423,7 @@ def test_embed_composite_tag_webp_holds_it_too(tmp_path):
     path = tmp_path / "out.webp"
     Image.fromarray(scene(64, 48)).save(path, lossless=True)
     before = Image.open(path).convert("RGB").tobytes()
-    assert embed_composite_tag(path, "webp") is None
+    assert _tag_file(path, "webp") is None
     assert XMP_MARK in path.read_bytes()
     assert Image.open(path).convert("RGB").tobytes() == before
 
@@ -426,7 +432,7 @@ def test_embed_composite_tag_webp_holds_it_too(tmp_path):
 def test_formats_that_cannot_hold_the_tag_say_so_and_leave_the_file_alone(tmp_path, fmt):
     path = tmp_path / f"out.{fmt}"
     path.write_bytes(b"not touched")
-    note = embed_composite_tag(path, fmt)
+    note = _tag_file(path, fmt)
     assert note and "cannot" in note and fmt.upper() in note.upper()
     assert path.read_bytes() == b"not touched"
 
@@ -434,37 +440,182 @@ def test_formats_that_cannot_hold_the_tag_say_so_and_leave_the_file_alone(tmp_pa
 def test_a_tag_twice_is_added_once(tmp_path):
     path = tmp_path / "out.png"
     Image.new("RGB", (8, 8)).save(path)
-    embed_composite_tag(path, "png")
-    embed_composite_tag(path, "png")
+    _tag_file(path, "png")
+    _tag_file(path, "png")
     assert path.read_bytes().count(XMP_MARK) == 1
 
 
-def test_the_app_export_path_writes_the_tag_when_the_job_asks_for_it(tmp_path):
-    """The image job's save (After: Upscale and every export) tags the file it published."""
-    from localsr.worker.image_job import tag_saved_output
+def test_a_huge_webp_takes_the_tag_without_being_decoded(tmp_path):
+    """A 182 MP WebP is past Pillow's decompression-bomb limit: the tag reads its header only."""
+    import struct
 
-    class Manager:
-        last_published_sha256 = "old"
-        notes: list = []
+    width, height = 15200, 12000
+    bits = (width - 1) | (height - 1) << 14
+    body = b"\x2f" + bits.to_bytes(4, "little") + b"\0" * 11
+    data = b"RIFF" + struct.pack("<I", 4 + 8 + len(body)) + b"WEBP"
+    data += b"VP8L" + struct.pack("<I", len(body)) + body
+    path = tmp_path / "huge.webp"
+    path.write_bytes(data)
+    assert _tag_file(path, "webp") is None
+    tagged = path.read_bytes()
+    assert XMP_MARK in tagged
+    assert tagged[12:16] == b"VP8X"
+    assert int.from_bytes(tagged[24:27], "little") + 1 == width
+    assert int.from_bytes(tagged[27:30], "little") + 1 == height
 
-    path = tmp_path / "up.jpg"
-    Image.fromarray(scene(32, 32)).save(path, quality=90)
-    manager = Manager()
-    notes = tag_saved_output(
-        manager, {"output_path": str(path), "output_format": "jpg", "composite_tag": True}
+
+def test_a_bigtiff_is_left_alone_after_reading_only_its_header(tmp_path):
+    path = tmp_path / "big.tif"
+    path.write_bytes(b"II+\x00\x08\x00\x00\x00" + b"\0" * 64)
+    note = _tag_file(path, "tif")
+    assert note and "without it" in note
+    assert path.read_bytes() == b"II+\x00\x08\x00\x00\x00" + b"\0" * 64
+
+
+def test_a_classic_tiff_near_4_gib_is_saved_without_the_tag(tmp_path):
+    """The new directory would not fit 32-bit offsets: nothing is written, the save goes on."""
+    import struct
+
+    path = tmp_path / "near4g.tif"
+    with open(path, "wb") as handle:
+        handle.write(b"II*\x00" + struct.pack("<I", 8) + struct.pack("<H", 1))
+        handle.write(struct.pack("<HHII", 256, 4, 1, 8) + struct.pack("<I", 0))
+        handle.truncate(0xFFFF_FF00)  # sparse: no disk space is used
+    try:
+        note = _tag_file(path, "tif")
+        assert note and "without it" in note
+        assert path.stat().st_size == 0xFFFF_FF00
+    finally:
+        path.unlink()
+
+
+def test_a_classic_tiff_takes_the_tag_in_place_and_keeps_the_picture(tmp_path):
+    path = tmp_path / "out.tif"
+    Image.fromarray(scene(64, 48)).save(path, compression="tiff_deflate")
+    before = Image.open(path).convert("RGB").tobytes()
+    assert _tag_file(path, "tif") is None
+    assert _tag_file(path, "tif") is None
+    with Image.open(path) as image:
+        assert image.convert("RGB").tobytes() == before
+        assert XMP_MARK in image.tag_v2[700]
+
+
+def test_an_oversize_export_is_published_without_the_tag_and_says_so(tmp_path, monkeypatch):
+    """Past the size limit the marker is skipped with a note; the job still succeeds."""
+    from localsr.core import image_expand
+
+    monkeypatch.setattr(image_expand, "COMPOSITE_TAG_MAX_BYTES", 64)
+    path, notes, _manager = _save_job(tmp_path, "png", composite_tag=True)
+    assert len(notes) == 1 and "too large" in notes[0]
+    assert path.is_file() and XMP_MARK not in path.read_bytes()
+    with Image.open(path) as image:
+        assert image.size == (32, 24)
+
+
+def _save_job(tmp_path, fmt, **extra):
+    from localsr.core.image_io import ImageManager
+    from localsr.worker.image_job import save_output
+
+    out = tmp_path / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    data = {
+        "output_path": str(out / f"up.{fmt}"),
+        "output_format": fmt,
+        "jpeg_quality": 90,
+        "preserve_metadata": False,
+        "output_scale": 1,
+        **extra,
+    }
+    info = type("Info", (), {"scale": 1})()
+    manager = ImageManager()
+    notes = save_output(
+        manager,
+        np.ascontiguousarray(scene(32, 24).transpose(2, 0, 1)),
+        {},
+        info,
+        data,
+        threading.Event(),
     )
-    assert notes == [] and XMP_MARK in path.read_bytes()
-    assert manager.last_published_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
-    heic = tmp_path / "up.heic"
-    heic.write_bytes(b"heic")
-    notes = tag_saved_output(
-        Manager(), {"output_path": str(heic), "output_format": "heic", "composite_tag": True}
+    return Path(data["output_path"]), notes, manager
+
+
+@pytest.mark.parametrize("fmt", ["png", "jpg", "tif", "webp"])
+def test_the_app_export_path_writes_the_tag_before_it_publishes(tmp_path, monkeypatch, fmt):
+    """After: Upscale and every export write the marker into the staged file: the published
+    result is exactly the file that was published, never rewritten or replaced after."""
+    from localsr.core import image_io
+
+    published = {}
+    real_publish = image_io.publish_output
+
+    def watched(temporary, destination, *args, **kwargs):
+        published["staged"] = Path(temporary).read_bytes()
+        digest = real_publish(temporary, destination, *args, **kwargs)
+        stat = Path(destination).stat()
+        published["identity"] = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        return digest
+
+    monkeypatch.setattr(image_io, "publish_output", watched)
+    path, notes, _manager = _save_job(tmp_path, fmt, composite_tag=True)
+    assert notes == []
+    assert XMP_MARK in published["staged"]
+    stat = path.stat()
+    assert (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size) == published["identity"]
+    assert path.read_bytes() == published["staged"]
+    # Nothing beside the result: no marker temporary left in the output folder.
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+
+
+def test_the_app_export_path_never_follows_a_link_planted_at_the_old_marker_name(tmp_path):
+    """The old marker step wrote `.<name>.tag` beside the result, following a planted link."""
+    out = tmp_path / "out"
+    out.mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"keep me")
+    (out / ".up.png.tag").symlink_to(victim)
+    path, notes, _manager = _save_job(tmp_path, "png", composite_tag=True)
+    assert notes == []
+    assert victim.read_bytes() == b"keep me"
+    assert not path.is_symlink() and XMP_MARK in path.read_bytes()
+
+
+def test_the_anchored_export_path_tags_the_staged_file_and_reports_its_hash(tmp_path):
+    """Plugin outputs write through a verified handle; the hash is of the tagged bytes."""
+    import os
+
+    out = tmp_path / "out"
+    out.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    if os.name != "posix":
+        pytest.skip("directory identities are built from stat here")
+    ident = lambda folder: {"dev": folder.stat().st_dev, "ino": folder.stat().st_ino}  # noqa: E731
+    path, notes, manager = _save_job(
+        tmp_path,
+        "jpg",
+        composite_tag=True,
+        output_temporary_directory=str(scratch),
+        expected_output_dir_identity=ident(out),
+        expected_scratch_dir_identity=ident(scratch),
     )
+    assert notes == []
+    data = path.read_bytes()
+    assert XMP_MARK in data
+    assert manager.last_published_sha256 == hashlib.sha256(data).hexdigest()
+
+
+def test_the_app_export_path_notes_a_format_that_cannot_hold_the_tag(tmp_path, monkeypatch):
+    from localsr.core import image_io
+
+    def fake_encode(image, destination, quality, **kwargs):
+        Path(destination).write_bytes(b"heic")
+
+    monkeypatch.setattr(image_io, "_encode_with_macos", fake_encode)
+    path, notes, _manager = _save_job(tmp_path, "heic", composite_tag=True)
     assert len(notes) == 1 and "HEIC" in notes[0]
-    plain = tmp_path / "plain.jpg"
-    Image.fromarray(scene(32, 32)).save(plain)
-    assert tag_saved_output(Manager(), {"output_path": str(plain), "output_format": "jpg"}) == []
-    assert XMP_MARK not in plain.read_bytes()
+    assert path.read_bytes() == b"heic"
+    plain, notes, _manager = _save_job(tmp_path / "plain", "jpg")
+    assert notes == [] and XMP_MARK not in plain.read_bytes()
 
 
 # ---------------------------------------------------------------- the edit job

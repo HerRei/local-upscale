@@ -329,7 +329,9 @@ def verify_macos_x86_64_source_bundle(source_bundle: Path) -> None:
             for member in archive.getmembers():
                 if not member.isfile():
                     continue
-                name = member.name.lstrip("./")
+                name = member.name
+                while name.startswith("./"):
+                    name = name[2:]
                 members.append(name)
                 if name == "THIRD_PARTY_NOTICES.md" or name.endswith("/THIRD_PARTY_NOTICES.md"):
                     extracted = archive.extractfile(member)

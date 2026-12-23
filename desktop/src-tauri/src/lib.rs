@@ -72,6 +72,7 @@ mod portable_copy;
 mod preview_cache;
 mod process_priority;
 mod process_tree;
+mod profile_lock;
 mod programs;
 mod protocol;
 mod queue_timing;
@@ -94,6 +95,7 @@ mod stay_awake;
 mod step_results;
 mod steps;
 mod system_accent;
+mod system_dir;
 mod target_size;
 mod text_detect;
 mod thumbnail;
@@ -421,7 +423,13 @@ fn build_application(
         let _ = webview.reload();
     });
     let builder = builder.setup(move |app| {
-        let state = Arc::new(AppState::new()?);
+        let paths = paths::AppPaths::discover()?;
+        // Before the queue is opened: its start marks running jobs interrupted and sweeps
+        // their scratch, which must never happen to another running instance's jobs.
+        if !profile_lock::hold_at_start(&paths.next_root) {
+            stop_second_instance();
+        }
+        let state = Arc::new(AppState::from_paths(paths)?);
         #[cfg(target_os = "macos")]
         macos_window::route_native_quit(app.handle());
 
@@ -766,6 +774,23 @@ fn should_register_macos_single_instance(identifier: &str) -> bool {
         );
     }
     allowed
+}
+
+/// A second LocalSR on a profile that another running LocalSR holds (`profile_lock`):
+/// say so and end, before anything in the profile is touched.
+fn stop_second_instance() -> ! {
+    const TITLE: &str = "LocalSR is already running";
+    const TEXT: &str = "LocalSR is already open for this account, so this second start ends \
+        without touching its queue. Switch to the LocalSR window that is open, or quit it \
+        before you start LocalSR again.";
+    eprintln!("{TITLE}: {TEXT}");
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Info)
+        .set_title(TITLE)
+        .set_description(TEXT)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+    std::process::exit(0);
 }
 
 /// One running LocalSR at a time. A second start of this copy hands its files to it. A start

@@ -2128,6 +2128,7 @@ class WorkerServer:
                 cancel_event=self.cancel_event,
                 emit=send_message,
                 cache=self.patch_cache,
+                verify_temporal_bundle=self._verify_preview_bundle,
             ).run(patch_id, data)
         except InterruptedError:
             send_message(PatchCancelled(patch_id=patch_id))
@@ -4802,6 +4803,16 @@ class WorkerServer:
                 "LocalSR refused to load it; remove the bundle and download it again."
             )
         return expected
+
+    def _verify_preview_bundle(self, model_id: str, engine_kind: str, bundle_dir: str) -> Path:
+        """The preview square loads the bundle a video job loads: the same path and SHA-256
+        checks first, with the same stamp cache, so a second look does not read it again."""
+        return self._verify_temporal_bundle(
+            {"model_id": model_id, "model_path": bundle_dir},
+            expected_engine_kind=engine_kind,
+            status=lambda _message: None,
+            log_check=False,
+        )
 
     def _verify_interpolation_bundle(
         self,

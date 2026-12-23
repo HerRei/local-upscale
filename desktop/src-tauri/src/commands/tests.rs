@@ -2795,6 +2795,39 @@ fn install_hints_follow_the_distribution() {
 }
 
 #[test]
+fn windows_install_terminal_names_cmd_by_its_system_path_and_runs_in_system32() {
+    let system =
+        crate::system_dir::system_directory_from(Some(r"C:\Windows\System32".into()), None);
+    let command = install_hint_for("windows", "").command;
+    let launch = windows_terminal_launch(&system, &command);
+    let cmd = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+    let cmd_text = cmd.to_string_lossy().into_owned();
+    // The outer cmd.exe by full path, never a bare name cmd.exe would look up.
+    assert_eq!(launch.program, cmd);
+    assert_eq!(launch.current_dir, system);
+    // `start "" /D <System32> <System32>\cmd.exe /k <command>`: the inner cmd.exe
+    // by full path too, after an empty title so `start` cannot take it as one.
+    assert_eq!(
+        launch.arguments,
+        vec![
+            "/c".to_owned(),
+            "start".to_owned(),
+            String::new(),
+            "/D".to_owned(),
+            r"C:\Windows\System32".to_owned(),
+            cmd_text.clone(),
+            "/k".to_owned(),
+            command.clone(),
+        ]
+    );
+    assert!(!launch.arguments.iter().any(|argument| argument == "cmd"));
+    assert_eq!(
+        launch.environment,
+        vec![("NoDefaultCurrentDirectoryInExePath", "1")]
+    );
+}
+
+#[test]
 fn video_codec_settings_follow_the_media_policy() {
     let mut video = input("video");
     assert!(validate_start_input(&video, false).is_ok());

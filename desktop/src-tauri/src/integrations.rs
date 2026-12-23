@@ -356,7 +356,8 @@ fn install_platform(executable: &Path) -> AppResult<()> {
     fs::create_dir_all(&integration_root)?;
     let picker = integration_root.join("recipe_picker.ps1");
     write_atomic(&picker, windows_recipe_picker(executable).as_bytes())?;
-    for entry in windows_registry_entries(executable, &picker) {
+    let system_dir = crate::system_dir::system_directory();
+    for entry in windows_registry_entries(executable, &picker, &system_dir) {
         registry_add(&entry.key, entry.name.as_deref(), &entry.value)?;
     }
     write_atomic(&integration_root.join("installed"), b"LocalSR\n")?;
@@ -667,7 +668,17 @@ struct RegistryEntry {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn windows_registry_entries(executable: &Path, picker: &Path) -> Vec<RegistryEntry> {
+fn windows_registry_entries(
+    executable: &Path,
+    picker: &Path,
+    system_dir: &Path,
+) -> Vec<RegistryEntry> {
+    // Explorer runs the verb from the clicked file's folder: a bare `powershell.exe`
+    // could be looked up there, so the verb names it by its System32 path.
+    let powershell = format!(
+        r"{}\WindowsPowerShell\v1.0\powershell.exe",
+        system_dir.to_string_lossy()
+    );
     let executable = crate::portable_copy::plain_path_on(true, executable.to_path_buf());
     let picker = crate::portable_copy::plain_path_on(true, picker.to_path_buf());
     let executable = executable.to_string_lossy();
@@ -743,7 +754,7 @@ fn windows_registry_entries(executable: &Path, picker: &Path) -> Vec<RegistryEnt
             value: format!("\"{executable}\",0"),
         });
         let command = if id == "Picker" {
-            format!("powershell.exe {arguments}")
+            format!("\"{powershell}\" {arguments}")
         } else {
             format!("\"{executable}\" {arguments}")
         };
@@ -900,7 +911,8 @@ mod tests {
 
         let windows_executable = Path::new(r"C:\Program Files\LocalSR Next\localsr-next.exe");
         let windows_picker = Path::new(r"C:\LocalSR Next\recipe_picker.ps1");
-        let registry = windows_registry_entries(windows_executable, windows_picker);
+        let system_dir = Path::new(r"C:\Windows\System32");
+        let registry = windows_registry_entries(windows_executable, windows_picker, system_dir);
         assert!(registry.iter().any(|entry| {
             entry.key.contains(r"Classes\Directory\shell\LocalSRNext")
                 && entry.name.as_deref() == Some("MUIVerb")
@@ -912,6 +924,24 @@ mod tests {
             .iter()
             .any(|key| key.contains(r"Classes\Directory\shell\LocalSRNext")));
         assert!(windows_recipe_picker(windows_executable).contains("$quotedFiles"));
+        // The picker verb names PowerShell by its System32 path, never as a bare name
+        // Explorer could find in the clicked file's folder.
+        let picker_commands: Vec<&str> = registry
+            .iter()
+            .filter(|entry| entry.key.ends_with(r"LocalSRNext.Picker\command"))
+            .map(|entry| entry.value.as_str())
+            .collect();
+        assert_eq!(picker_commands.len(), 1, "{picker_commands:?}");
+        assert!(
+            picker_commands[0].starts_with(
+                r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile"#
+            ),
+            "{}",
+            picker_commands[0]
+        );
+        assert!(!registry
+            .iter()
+            .any(|entry| entry.value.starts_with("powershell")));
     }
 
     #[test]
@@ -1044,7 +1074,11 @@ mod tests {
         let verbatim_exe = Path::new(r"\\?\C:\Program Files\LocalSR\localsr-next.exe");
         let verbatim_picker =
             Path::new(r"\\?\C:\Users\Alice\AppData\Local\LocalSR\recipe_picker.ps1");
-        let registry = windows_registry_entries(verbatim_exe, verbatim_picker);
+        let registry = windows_registry_entries(
+            verbatim_exe,
+            verbatim_picker,
+            Path::new(r"C:\Windows\System32"),
+        );
         for entry in &registry {
             assert!(
                 !entry.value.contains(r"\\?\"),
