@@ -760,6 +760,11 @@
       ? [
           stage?.remembered ? $t('enhance.fix.yourPick') : '',
           model.support_tier === 'labs' ? $t('common.labs') : '',
+          !(stage?.installed ?? model.installed) &&
+          !downloadMap.has(model.model_id) &&
+          model.size_bytes > 0
+            ? $t('enhance.fix.downloadSize', { size: formatBytes(model.size_bytes) })
+            : '',
           model.commercial_use_allowed === false ? $t('modelLibrary.rights.nonCommercial') : '',
           ['heavy', 'too_heavy'].includes(fitFor(model, activeDevice))
             ? fitLabel(fitFor(model, activeDevice), $t)

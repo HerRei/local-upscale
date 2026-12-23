@@ -959,3 +959,19 @@ describe('FixList', () => {
     expect(within(normalPop).queryByRole('slider', { name: 'Amount' })).toBeNull();
   });
 });
+
+describe('GUI campaign (lane 452)', () => {
+  it('says a fix model`s download size in its options, as the list and Start do (A-07)', async () => {
+    const user = userEvent.setup();
+    // JPEG artifacts has one model (FBCNN Color), so its options show the model, not a list.
+    const jpeg = { fix: 'jpeg' as const, model_id: 'fbcnn_color' };
+    const start = props('image', { fix_stages: [jpeg], fixes: ['jpeg'] }, []);
+    start.models = start.models.map((model) =>
+      model.model_id === jpeg.model_id ? { ...model, installed: false } : model,
+    );
+    render(FixList, start);
+    await user.click(screen.getByRole('button', { name: /^JPEG artifacts options, FBCNN Color/ }));
+    const notes = [...document.querySelectorAll('.fix-pop-note')].map((note) => note.textContent);
+    expect(notes.join(' ')).toContain('288 MB download');
+  });
+});
