@@ -4631,3 +4631,12 @@ fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
     assert_eq!(entries[0].backend, "xpu");
     assert_eq!(entries[0].engine_id, engine_id);
 }
+
+#[test]
+fn an_unnamed_bundled_backend_is_mps_only_on_apple_silicon() {
+    assert_eq!(default_bundled_backend("macos", "aarch64"), "mps");
+    // The Intel Mac edition runs on the processor only (BuildInfo::allows_mps).
+    assert_eq!(default_bundled_backend("macos", "x86_64"), "cpu");
+    assert_eq!(default_bundled_backend("windows", "x86_64"), "cpu");
+    assert_eq!(default_bundled_backend("linux", "x86_64"), "cpu");
+}

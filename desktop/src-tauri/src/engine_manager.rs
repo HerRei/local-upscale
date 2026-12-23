@@ -101,10 +101,18 @@ impl EngineControl {
 pub(crate) fn effective_bundled_backend(config: &UpdateConfig) -> String {
     if !config.backend.is_empty() {
         config.backend.clone()
-    } else if cfg!(target_os = "macos") {
-        "mps".into()
     } else {
-        "cpu".into()
+        default_bundled_backend(std::env::consts::OS, std::env::consts::ARCH).into()
+    }
+}
+
+/// The bundled engine's backend when the build names none: Metal on Apple silicon; the
+/// processor everywhere else, the Intel Mac edition included (it never runs on MPS).
+pub(crate) fn default_bundled_backend(os: &str, arch: &str) -> &'static str {
+    if os == "macos" && arch == "aarch64" {
+        "mps"
+    } else {
+        "cpu"
     }
 }
 
