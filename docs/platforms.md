@@ -129,10 +129,9 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   The cleanup keeps Core ML verdicts and GPU crash records. The next model run may
   take longer while its compiled program is rebuilt.
   Measured on the M1 Pro (2026-10-24, 256 px tiles): per tile, SPAN ran 2.0× as
-  fast as MPS FP32, Real-ESRGAN anime 6B 3.4× and FBCNN 2.4×. RealPLKSR was measured
-  later on the Neural Engine (December 2026): whole photos ran about 1.2 to 1.6× as fast
-  as on MPS. Whole images match the MPS output at 52 to 62 dB for SPAN, Real-ESRGAN and
-  FBCNN (FP16 rounding) and at 56 to 59 dB for RealPLKSR on the Neural Engine. Against
+  fast as MPS FP32, Real-ESRGAN anime 6B 3.4× and FBCNN 2.4×. RealPLKSR moved to the
+  Neural Engine in December 2026. Whole images match the MPS output at 52 to 62 dB for
+  SPAN, Real-ESRGAN and FBCNN (FP16 rounding). Against
   an untiled reference the Core ML path is the closer one for RealPLKSR and
   Real-ESRGAN, because their receptive field exceeds the halo.
   The **Speed** setting changes this route: *Finest* keeps every model on the GPU in

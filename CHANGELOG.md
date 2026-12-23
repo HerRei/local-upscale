@@ -174,7 +174,7 @@
   old compression level.
 - **Faster image export and resizing.** Building 8-bit images from planes without a numpy
   transpose writes identical bytes while reducing save time (measured on M1 Pro: 192 MP JPEG
-  save -35 %, 192 MP TIFF -16 %, PNG -8 %, video CHW-to-HWC 6x faster). PNG, TIFF, HEIC and WebP
+  save -35 %, 192 MP TIFF -16 %, PNG -8 %). PNG, TIFF, HEIC and WebP
   exports are further accelerated, and macOS uses Accelerate vImage for 8-bit photo and video
   Lanczos resizing.
 - **Faster tiling, restoration kernels and GPU memory release.** Tiling keeps cropping and
@@ -190,8 +190,8 @@
 - **Apple Silicon MLX and Core ML speedups.** Kandinsky ImageSR Q8 and SeedVR2's VAE run on MLX
   by default on Apple Silicon, alongside speedups for FlashVSR, SeedVR2, Kandinsky ImageSR,
   Kandinsky I2I, Kandinsky VSR 2.0, VOSR 2.0 and native `sd-cli` edits. Core ML traces
-  Real-ESRGAN at a small side before converting (cutting prepare from 23 s / 3.5 GB at 256 px
-  and 330 s / 6.2 GB at 576 px) and supports running the faces checkpoint on the Neural Engine.
+  Real-ESRGAN at a small side before converting, which makes preparing it faster and lighter,
+  and supports running the faces checkpoint on the Neural Engine.
 - **8 GB Mac tiers and larger compact FlashVSR outputs.** Adds 8 GB Mac memory plans for
   Kandinsky ImageSR Q8 and VOSR 2.0, an 8 GB Mac tier for FLUX.2 klein 4B Q4_0, and 8 GB Mac
   catalog support for FlashVSR, while compact FlashVSR supports verified outputs up to 2160p from
