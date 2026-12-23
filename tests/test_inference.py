@@ -740,7 +740,10 @@ def test_committed_fp16_gate_lists_only_catalog_architectures():
 
     # The catalog names two Spandrel architectures differently (as in test_coreml_runtime.py).
     catalog_name = {"ESRGAN": "RealESRGAN", "PLKSR": "RealPLKSR"}
-    catalog_archs = {model.architecture for model in MODEL_CATALOG}
+    # Measured by the gate on a checkpoint a user imports (realesr-general-x4v3), not in
+    # the catalog: the engine names such an import's architecture the same way.
+    imported_archs = {"RealESRGAN Compact"}
+    catalog_archs = {model.architecture for model in MODEL_CATALOG} | imported_archs
     for backend, gate in table.items():
         assert isinstance(gate, dict) and gate, backend
         mapped = {catalog_name.get(arch, arch) for arch in gate}
@@ -770,7 +773,7 @@ def test_committed_table_is_keyed_by_backend_and_apple_decisions_are_unchanged()
     from localsr.core.inference import load_fp16_gate, resolve_precision
 
     table = load_fp16_gate()
-    assert set(table) == {"mps-apple", "rocm-gfx1200", "rocm-gfx906"}
+    assert set(table) == {"cuda-sm75", "mps-apple", "rocm-gfx1200", "rocm-gfx906"}
     for arch, fp16 in APPLE_DECISIONS.items():
         expected = (torch.float16, True) if fp16 else (torch.float32, False)
         assert resolve_precision("auto", "mps", arch, True) == expected, arch
@@ -787,6 +790,60 @@ def test_committed_table_is_keyed_by_backend_and_apple_decisions_are_unchanged()
             torch.float32,
             False,
         )
+
+
+# T4 (sm_75) run of scripts/fp16_gate.py --device cuda, lane 428 (2026-12-23).
+TURING_DECISIONS = {
+    "RealESRGAN Compact": True,
+    "SPAN": True,
+    # Passed the gate (max error 11), but RealESRGAN-style models stay FP32 off Apple.
+    "ESRGAN": False,
+    "RealESRGAN": False,
+    "PLKSR": False,
+    "RealPLKSR": False,
+    "DAT": False,
+    "PULSE": False,
+    "FBCNN": False,
+}
+
+
+def test_turing_cards_take_fp16_where_the_t4_gate_passed_and_other_nvidia_cards_stay_fp32():
+    from localsr.core.inference import load_fp16_gate, resolve_precision
+
+    turing = load_fp16_gate()["cuda-sm75"]
+    assert {arch: entry["passed"] for arch, entry in turing.items()} == {
+        "DAT": False,
+        "ESRGAN": True,
+        "PLKSR": False,
+        "RealESRGAN Compact": True,
+        "SPAN": True,
+    }
+    assert {entry["measured_on"] for entry in turing.values()} == {"Tesla T4"}
+    for arch, fp16 in TURING_DECISIONS.items():
+        expected = (torch.float16, True) if fp16 else (torch.float32, False)
+        assert resolve_precision("auto", "cuda", arch, True, backend="cuda-sm75") == expected
+        assert resolve_precision("auto", "cuda", arch, False, backend="cuda-sm75") == (
+            torch.float32,
+            False,
+        )
+        # Finest keeps FP32 on Turing as everywhere.
+        assert resolve_precision(
+            "auto", "cuda", arch, True, backend="cuda-sm75", speed_mode="finest"
+        ) == (torch.float32, False)
+    # Faster also takes FP16 where the numbers meet its floor (PSNR, speed-up), as on Apple.
+    for arch, fp16 in {"ESRGAN": True, "PLKSR": True, "DAT": False}.items():
+        expected = (torch.float16, True) if fp16 else (torch.float32, False)
+        assert (
+            resolve_precision("auto", "cuda", arch, True, backend="cuda-sm75", speed_mode="faster")
+            == expected
+        ), arch
+    # Only the measured architecture: Pascal, Volta, Ampere, Ada, Hopper and Blackwell keep FP32.
+    for backend in ("cuda-sm61", "cuda-sm70", "cuda-sm80", "cuda-sm86", "cuda-sm89", "cuda-sm120"):
+        for arch in TURING_DECISIONS:
+            assert resolve_precision("auto", "cuda", arch, True, backend=backend) == (
+                torch.float32,
+                False,
+            ), (backend, arch)
 
 
 def _entry(**overrides):

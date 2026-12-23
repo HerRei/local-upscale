@@ -147,6 +147,7 @@ def test_faster_floor_matches_the_committed_gate():
         if speed_modes.faster_allows_fp16(entry) and entry.get("passed") is not True
     }
     assert allowed == {
+        ("cuda-sm75", "PLKSR"),
         ("mps-apple", "PLKSR"),
         ("rocm-gfx1200", "ESRGAN"),
         ("rocm-gfx906", "ESRGAN"),
