@@ -686,9 +686,9 @@ fn neural_engine_routes_follow_the_engines_core_ml_rule() {
     }
 }
 
-/// Recover (Labs): seconds per output MP from the measured T4 and Radeon VII runs, the Mac's
-/// figure from lane 136's stage profile (not a photo measurement), plus the model load that
-/// every photo pays.
+/// Recover (Labs): seconds per output MP from the measured T4, Radeon VII and M1 Pro runs
+/// (M1 Pro, lane 441: 1 MP in ~64 s, 12 MP in 601 s), plus the model load that every photo
+/// pays.
 #[test]
 fn recover_estimates_its_megapixels_from_the_measured_rates_and_its_load() {
     let (_dir, db) = database();
@@ -711,7 +711,7 @@ fn recover_estimates_its_megapixels_from_the_measured_rates_and_its_load() {
     for (kind, name, chip, gb, per_mp) in [
         ("cuda", "Tesla T4", None, 15, 10.5),
         ("rocm", "AMD Radeon VII (ROCm)", None, 16, 22.0),
-        ("mps", "Apple GPU (Metal)", Some("Apple M1 Pro"), 16, 32.0),
+        ("mps", "Apple GPU (Metal)", Some("Apple M1 Pro"), 16, 50.0),
     ] {
         let id = if kind == "mps" { "mps" } else { "cuda:0" };
         let caps = CapabilityInfo {

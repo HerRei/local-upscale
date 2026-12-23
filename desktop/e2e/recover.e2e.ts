@@ -15,11 +15,11 @@ const RECOVER = 'seedvr2_recover_3b_q4';
 const LABS = 'image_seedvr2_recover_labs';
 const FEATURE = 'image_seedvr2_recover';
 
-/** 1600 × 1067 at 2× on an M1 Pro: 25 s load + 6.8 MP at 32 s per MP, as the host guesses it. */
+/** 1600 × 1067 at 2× on an M1 Pro: 25 s load + 6.8 MP at 50 s per MP, as the host guesses it. */
 const rough: Estimate = {
-  seconds: 243,
-  low: 122,
-  high: 486,
+  seconds: 365,
+  low: 183,
+  high: 730,
   source: 'catalog',
   measured_at: null,
   parts: [],
@@ -33,6 +33,7 @@ const text = {
     switch: 'Recover damaged photos',
     notNow: 'Not now',
     run: 'Upscale',
+    // The note Macs had before Recover was timed on an M1 Pro (lane 441); it must stay gone.
     macNote: 'Time not measured on a Mac yet',
   },
   de: {
@@ -105,15 +106,13 @@ for (const lang of ['en', 'de'] as const) {
       });
     });
 
-    test('the plan names Recover, says the time is a guess on a Mac and starts the job', async ({
+    test('the plan names Recover, has no untimed note on a Mac and starts the job', async ({
       page,
     }) => {
       await openApp(page, scene(lang, true));
       await panel(page, lang);
       await expect(page.locator('.upscale-model-name-text')).toContainText('Recover');
-      await expect(page.locator('.upscale-model-row .plan-note:not(.try-others)')).toContainText(
-        text[lang].macNote,
-      );
+      await expect(page.locator('.upscale-model-row')).not.toContainText(text[lang].macNote);
       await expect(page.locator('.foot-cost')).toBeVisible();
       await shot(page, `2-plan-${lang}`);
       await page.getByRole('button', { name: text[lang].run, exact: true }).click();

@@ -112,8 +112,9 @@ struct SpeedClasses {
     vosr_tile_seconds: f64,
     /// Recover (Labs), warm seconds per output MP by backend: Tesla T4 9.6-10.4 (CUDA, scaled
     /// by the GPU class against the T4's), Radeon VII 20-22 (ROCm, the RX 9060 XT is not
-    /// measured), and for Macs lane 136's M1 Pro stage profile with a two-pass split (~31),
-    /// not a photo measurement. Each photo loads the model again.
+    /// measured), and M1 Pro 50 (16 GB, lane 441: 1 MP in one pass ~64 s, 12 MP in 35 passes
+    /// of 0.5 MP 601 s; 4 MP in six 1.1 MP passes took 420 s, short of memory). Each photo
+    /// loads the model again.
     recover_seconds_per_mp: HashMap<String, f64>,
     recover_cuda_reference_ratio: f64,
     recover_load_seconds: f64,
@@ -765,7 +766,7 @@ impl<'a> Estimator<'a> {
                 .recover_seconds_per_mp
                 .get(key)
                 .copied()
-                .unwrap_or(32.0)
+                .unwrap_or(50.0)
         };
         let per_mp = match kind {
             "rocm" => rate("rocm"),
