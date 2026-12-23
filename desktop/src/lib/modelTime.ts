@@ -497,10 +497,10 @@ export function hardwareBundleEstimate(
   if (kind === 'photo_bundle' && id === 'seedvr2_recover_3b_q4') {
     // Recover (Labs): 25 s model load per photo + 16 MP of result. Seconds per output MP:
     // Tesla T4 9.6-10.4 (CUDA, scaled by the card class against the T4's 0.38), Radeon VII
-    // 20-22 (ROCm, any card: the RX 9060 XT is not measured), M1 Pro ~32 from lane 136's video
-    // stage profile with a two-pass split (not a photo measurement). Mirrors estimate.rs.
+    // 20-22 (ROCm, any card: the RX 9060 XT is not measured), M1 Pro 50 (16 GB, lane 441: 1 MP
+    // in ~64 s, 12 MP in 601 s, 4 MP in 1.1 MP passes 420 s). Mirrors estimate.rs.
     const type = (hardware?.device?.type ?? deviceId).toLowerCase();
-    const perMp = type === 'rocm' ? 22 : type.startsWith('cuda') ? (10.5 * mult) / 0.38 : 32 * mult;
+    const perMp = type === 'rocm' ? 22 : type.startsWith('cuda') ? (10.5 * mult) / 0.38 : 50 * mult;
     const seconds = 25 + 16 * perMp;
     const text = formatRoughDuration(seconds, false, tr);
     if (!text) return undefined;

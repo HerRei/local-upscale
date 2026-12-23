@@ -3097,7 +3097,8 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "removes both. Large results run in overlapping parts. Not on the CPU, DirectML, "
             "Intel or OpenVINO devices. It needs a Mac with 16 GB of memory or a graphics card "
             "with 6 GB. Measured for a 2 MP result once the model is loaded: about 20 seconds "
-            "on a Tesla T4 and 43 seconds on a Radeon VII; not timed on a Mac yet."
+            "on a Tesla T4 and 43 seconds on a Radeon VII. On an M1 Pro with 16 GB, a whole "
+            "1 MP result took about a minute and a 4 MP result about 7 minutes."
         ),
         summary="Restores damaged photos in one step",
         family="seedvr2_3b",

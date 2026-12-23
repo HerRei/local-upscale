@@ -116,17 +116,16 @@ describe('Recover (Labs)', () => {
       device: device('cuda:0', 'rocm', 16, 'AMD Radeon RX 9060 XT'),
     });
     expect(amd?.cell.text).toBe('≈ 6 min');
-    // An M1 Pro: 32 s per MP, from the video stage profile, not a photo measurement.
+    // An M1 Pro: 50 s per MP, measured on photos (lane 441: 12 MP in 601 s, 1 MP in ~64 s).
     const mac = hardwareBundleEstimate('photo_bundle', RECOVER_MODEL_ID, 'mps', 'Mac', {
       device: { ...device('mps', 'mps', 16), chip: 'Apple M1 Pro' } as DeviceInfo,
     });
-    expect(mac?.cell.text).toBe('≈ 9 min');
+    expect(mac?.cell.text).toBe('≈ 14 min');
   });
 
   it('says when the time is not measured on this kind of hardware', () => {
-    expect(recoverTimeNote(RECOVER_MODEL_ID, device('mps', 'mps', 16))).toBe(
-      'Time not measured on a Mac yet',
-    );
+    // Timed on an M1 Pro (lane 441): no note on a Mac.
+    expect(recoverTimeNote(RECOVER_MODEL_ID, device('mps', 'mps', 16))).toBe('');
     expect(
       recoverTimeNote(RECOVER_MODEL_ID, device('cuda:0', 'rocm', 16, 'AMD Radeon RX 9060 XT')),
     ).toBe('Time measured on a Radeon VII only');

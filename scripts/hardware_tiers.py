@@ -567,13 +567,13 @@ def estimate_bundle_time(
         return secs, f"~{secs:g} s/frame (1080p)"
     if kind == "photo_bundle" and mid == seedvr2_photo.PHOTO_MODEL_ID:
         # Recover: 25 s model load + 16 MP at 10.5 s/MP (T4 class), 22 s/MP (ROCm, Radeon VII)
-        # or 32 s/MP (Macs, not a photo measurement).
+        # or 50 s/MP (Macs: M1 Pro 16 GB, lane 441, 12 MP in 601 s, 1 MP in ~64 s).
         if profile.backend == "rocm":
             per_mp = 22.0
         elif profile.backend == "cuda":
             per_mp = 10.5 * mult / 0.38
         else:
-            per_mp = 32.0 * mult
+            per_mp = 50.0 * mult
         secs = round(max(5.0, 25.0 + 16 * per_mp), 1)
         return secs, f"~{secs:g} s (1 MP->16 MP)"
     if kind == "photo_bundle":

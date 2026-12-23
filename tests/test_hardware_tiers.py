@@ -219,3 +219,19 @@ def test_m5_uses_m4_duration_multiplier_standin() -> None:
     m5 = replace(m4_pro, device_name="Apple M5 Pro")
     assert ht.hardware_duration_multiplier(m5) == ht.hardware_duration_multiplier(m4)
     assert ht.hardware_duration_multiplier(m5) == 0.72
+
+
+def test_recover_mac_estimate_uses_the_measured_m1_pro_rate() -> None:
+    """Recover on an M1 Pro: 25 s load + 16 MP at 50 s per MP (lane 441: 12 MP in 601 s, 1 MP
+    in ~64 s), the same as modelTime.ts and estimate.rs."""
+    ht = _import_audit()
+    from dataclasses import replace
+
+    from localsr.core import seedvr2_photo
+
+    mac = next(p for p in ht.build_machine_profiles() if p.machine_id == "mps-16g")
+    m1_pro = replace(mac, device_name="Apple M1 Pro")
+    assert ht.hardware_duration_multiplier(m1_pro) == 1.0
+    secs, label = ht.estimate_bundle_time("photo_bundle", seedvr2_photo.PHOTO_MODEL_ID, m1_pro)
+    assert secs == 25.0 + 16 * 50.0
+    assert label == "~825 s (1 MP->16 MP)"
