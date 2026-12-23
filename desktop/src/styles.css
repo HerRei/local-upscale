@@ -10208,7 +10208,8 @@ label.setting-label {
 /* The folder line continues the Save to row: no box of its own, so the path starts under the
    label and Choose… ends under the menu, as the Name row below does. */
 .save-to-field .directory-field {
-  min-height: 0;
+  /* The whole line is the Choose target: at least 24 px of it below the row's gap. */
+  min-height: calc(24px + var(--space-4));
   padding: var(--space-4) 0 0;
   border: 0;
   border-radius: 0;
