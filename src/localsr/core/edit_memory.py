@@ -417,7 +417,9 @@ def read_edit_memory(device: str) -> EditMemory:
         import torch
 
         if getattr(torch.cuda.get_device_properties(device), "is_integrated", False):
-            raise ValueError("Editing on this device needs a CPU model. Use Mage-Flow or use Fix.")
+            raise ValueError(
+                "Editing on this device needs a CPU model. Use Mage-Flow or Upscale & restore."
+            )
         free, total = torch.cuda.mem_get_info(device)
         return replace(memory, gpu_total=int(total), gpu_free=int(free))
     raise ValueError("Editing requires Apple Silicon Metal or a CUDA/ROCm GPU.")
@@ -885,7 +887,7 @@ def plan_edit(
 
     if over_minimum:
         if exact_size and requested_limit != 512:
-            raise EditAdmissionError("size_limit", "This staged plan supports 512 px.")
+            raise EditAdmissionError("size_limit", "Low-memory editing supports 512 px only.")
         limit = ALLOWED_EDIT_DIMENSIONS[-1]
         activations = activation_memory(False, limit)
         process_limit = int(total_bytes * 1.1 + activations)

@@ -49,7 +49,7 @@
   // Mirrors automatic_video_codec in the worker: the Mac's hardware HEVC
   // encoder for SDR MP4, LocalSR's AV1 otherwise.
   $: automaticHardware =
-    Boolean(system) &&
+    Boolean(system?.encode?.includes('hevc')) &&
     (settings.video_container ?? 'mp4') === 'mp4' &&
     settings.video_hdr_mode !== 'preserve' &&
     (Boolean(selectedMedia?.hdr_format) ||

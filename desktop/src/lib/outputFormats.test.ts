@@ -416,19 +416,19 @@ describe('Bit depth', () => {
       bitDepthState(settings(patch), context()).disabled;
     expect(reason({ deflicker: true })).toEqual({
       segment: 10,
-      reason: 'Turn off De-flicker first: it works on 8-bit pictures.',
+      reason: 'Turn off De-flicker first: it only works in 8-bit.',
     });
     expect(reason({ video_interpolation: 'x2' })?.reason).toBe(
-      'Turn off added frames first: they work on 8-bit pictures.',
+      'Turn off added frames first: they only work in 8-bit.',
     );
     expect(
       reason({ fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }] })?.reason,
-    ).toBe('Turn off Colour first: it works on 8-bit pictures.');
+    ).toBe('Turn off Colour first: it only works in 8-bit.');
     expect(
       reason({ step_stages: [{ step: 'temporal_denoise', params: { strength: 75 } }] })?.reason,
-    ).toBe('Turn off Temporal denoise first: it works on 8-bit pictures.');
+    ).toBe('Turn off Temporal denoise first: it only works in 8-bit.');
     expect(reason({ deflicker: true, video_interpolation: 'fps60' })?.reason).toBe(
-      'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+      'Turn off De-flicker and added frames first: they only work in 8-bit.',
     );
     expect(
       reason({
@@ -436,7 +436,7 @@ describe('Bit depth', () => {
         video_interpolation: 'x2',
         fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }],
       })?.reason,
-    ).toBe('Turn off De-flicker, added frames and Colour first: they work on 8-bit pictures.');
+    ).toBe('Turn off De-flicker, added frames and Colour first: they only work in 8-bit.');
     expect(highDepthBlocks(settings())).toEqual([]);
   });
 
@@ -484,11 +484,11 @@ describe('Bit depth', () => {
     );
     expect(highDepthBlockReason(settings())).toBeNull();
     expect(highDepthBlockReason(settings({ deflicker: true }))).toBe(
-      'Turn off De-flicker first: it works on 8-bit pictures.',
+      'Turn off De-flicker first: it only works in 8-bit.',
     );
     expect(
       highDepthBlockReason(settings({ video_interpolation: 'x2', video_slow_motion: true })),
-    ).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    ).toBe('Turn off added frames first: they only work in 8-bit.');
     expect(
       highDepthLock(
         settings({ video_container: 'sequence', video_codec: 'png16' }),

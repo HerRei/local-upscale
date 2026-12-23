@@ -138,7 +138,7 @@ def test_temporal_oom_message_names_the_engine_that_ran(
         assert "Memory saving" not in shown, shown
         assert "Reduce GPU memory" not in shown, shown
         assert "Close other programs that use the GPU" in shown, shown
-        assert "smaller Output resolution" in shown, shown
+        assert "smaller Size or Target" in shown, shown
         assert "another video model" in shown or "tiled HAT-S" in shown, shown
 
 
@@ -254,3 +254,27 @@ def test_seedvr2_cuda_oom_offloaded_plan_describes_block_swap_and_offload_on(mon
     assert "128 px VAE tiles" in message, message
     assert "CPU block swap (32 blocks) and tensor offload on" in message, message
     assert "already active" in message, message
+
+
+def test_flashvsr_free_gpu_refusal_does_not_advise_a_smaller_output():
+    # The 9 GB gate does not depend on the output size, so a smaller output would not help.
+    from localsr.core.model_catalog import all_video_models
+    from localsr.core.video_memory import preview_video_bundle
+
+    gib = 1024**3
+    model = next(m for m in all_video_models() if m.model_id == "flashvsr_v11")
+    preview = preview_video_bundle(
+        model,
+        device_id="cuda:0",
+        device_type="cuda",
+        video_engines=("flashvsr",),
+        total_gpu_bytes=16 * gib,
+        free_gpu_bytes=8 * gib,
+        total_ram_bytes=32 * gib,
+        free_ram_bytes=24 * gib,
+        output_size=(1280, 720),
+    )
+    assert preview.admitted is False
+    assert preview.reason == (
+        "FlashVSR needs about 9 GB of free GPU memory. Close GPU apps or use Per frame."
+    )

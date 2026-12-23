@@ -276,7 +276,7 @@ function savesFitsAsTiff(
 export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
 export const NOT_FITS_NOTE = 'This photo is not a FITS file, so it is saved as a 16-bit TIFF.';
 
-export const AUDIO_CLEANED_NOTE = 'Audio is cleaned and saved as AAC.';
+export const AUDIO_CLEANED_NOTE = 'Audio is cleaned.';
 
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(

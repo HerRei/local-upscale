@@ -2033,6 +2033,6 @@ test('astro: content, stretch and the blur amount', async ({ page }) => {
   // Suggest is not offered for Astro content.
   await page.getByRole('button', { name: 'Suggest' }).click();
   await expect(page.locator('.recipe-draft')).toContainText(
-    'Not offered: astro photos are not checked.',
+    'Not offered: astro photos are not checked',
   );
 });

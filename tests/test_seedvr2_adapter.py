@@ -219,7 +219,7 @@ def test_worker_memory_error_offers_resolution_recovery_without_disabling_limits
     source = make_vfr(tmp_path / "input.mp4")
     output = tmp_path / "output.mp4"
     worker = SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None)
-    with pytest.raises(RuntimeError, match="Choose a smaller Output resolution") as failure:
+    with pytest.raises(RuntimeError, match="Choose a smaller Size or Target") as failure:
         WorkerServer._run_temporal_video_job(
             worker,
             "oom",

@@ -348,7 +348,7 @@ def _low_memory_message(backend: str, detail: str, *, max_resolution: int | None
             f"Choose an output resolution of {max_resolution} px or less, or frame-by-frame video."
         )
     else:
-        advice = "Close other applications or choose Frame-by-frame video."
+        advice = "Close other applications or choose Per frame."
     if backend == "rocm":
         return f"Not enough AMD ROCm GPU memory for FlashVSR: {detail}. {advice}"
     if backend == "cuda":
@@ -811,7 +811,7 @@ def _resolve_device_and_backend(device: str) -> tuple[str, str]:
             return "cuda", "cuda"
         raise ValueError(
             "FlashVSR runs on Apple Silicon GPU (mps), NVIDIA CUDA, or AMD ROCm GPU only. "
-            "Choose Frame-by-frame video for CPU or other backends."
+            "Choose Per frame for the CPU or other backends."
         )
     if backend == "mps":
         return "mps", "mps"
@@ -824,11 +824,11 @@ def _resolve_device_and_backend(device: str) -> tuple[str, str]:
             return device_str, "cuda"
         raise ValueError(
             "FlashVSR on GPU requires NVIDIA CUDA or AMD ROCm. "
-            "Choose Frame-by-frame video for CPU or other backends."
+            "Choose Per frame for the CPU or other backends."
         )
     raise ValueError(
         "FlashVSR runs on Apple Silicon GPU (mps), NVIDIA CUDA, or AMD ROCm GPU only. "
-        "Choose Frame-by-frame video for CPU or other backends."
+        "Choose Per frame for the CPU or other backends."
     )
 
 

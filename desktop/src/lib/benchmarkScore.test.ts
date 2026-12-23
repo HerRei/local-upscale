@@ -325,11 +325,11 @@ CPU: 600 · GPU: 1000 · NPU: 1143
 Stability: Stable (max CV 1.9%, thermal: nominal)
 
 Tasks:
-  - Quick Upscale (LocalSR Quick ×4) [Apple M1 Pro]: 500 pts (0.96 s/MP, verified)
-  - Quick Upscale (LocalSR Quick ×4) [Apple M1 Pro]: 1000 pts (0.48 s/MP, 58.1 dB)
-  - Quick Upscale (LocalSR Quick ×4) [Apple Neural Engine]: 1143 pts (0.42 s/MP, 52.3 dB)
-  - Best Upscale (RealPLKSR ×4) [Apple M1 Pro]: 1000 pts (1.85 s/MP, 56.4 dB)
-  - Pipeline & Cleanup (Pipeline & Cleanup) [Apple M1 Pro]: 1000 pts (0.35 s/MP, verified)`);
+  - Quick upscale (LocalSR Quick ×4) [Apple M1 Pro]: 500 pts (0.96 s/MP, verified)
+  - Quick upscale (LocalSR Quick ×4) [Apple M1 Pro]: 1000 pts (0.48 s/MP, 58.1 dB)
+  - Quick upscale (LocalSR Quick ×4) [Apple Neural Engine]: 1143 pts (0.42 s/MP, 52.3 dB)
+  - Best upscale (RealPLKSR ×4) [Apple M1 Pro]: 1000 pts (1.85 s/MP, 56.4 dB)
+  - Pipeline & clean-up (Pipeline & Cleanup) [Apple M1 Pro]: 1000 pts (0.35 s/MP, verified)`);
   });
 });
 

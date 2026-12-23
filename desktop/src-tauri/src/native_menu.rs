@@ -101,7 +101,7 @@ fn comparison_labels_with(reference_is_result: bool, strings: &NativeStrings) ->
                 .get("native.menu.showReference", "Show Reference")
                 .to_owned(),
             strings
-                .get("native.menu.showShowingResult", "Show Showing Result")
+                .get("native.menu.showShowingResult", "Show Current Result")
                 .to_owned(),
         )
     } else {
@@ -576,7 +576,7 @@ fn menu_layout_with(
         ),
         entry(
             REPORT_PROBLEM_ID,
-            strings.get("native.menu.reportProblem", "Report a problem…"),
+            strings.get("native.menu.reportProblem", "Report a Problem…"),
             None,
         ),
         entry(
@@ -1072,7 +1072,7 @@ mod tests {
             super::comparison_labels(true),
             (
                 "Show Reference".to_owned(),
-                "Show Showing Result".to_owned()
+                "Show Current Result".to_owned()
             )
         );
     }

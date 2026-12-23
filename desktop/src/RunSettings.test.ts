@@ -343,7 +343,7 @@ describe('help tips in RunSettings', () => {
         'Run at low priority',
         'Speed',
         'Tile',
-        'Halo',
+        'Tile overlap',
         'Precision',
         'Safe memory mode',
         'Memory pressure',

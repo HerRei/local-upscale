@@ -29,8 +29,9 @@ GIB = 1024**3
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_MAC_DESCRIPTION = (
     "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. "
-    "It upscales 480p and 720p inputs up to 2160p but is much slower than on 16 GB: "
-    "about two to three minutes per 2160p frame on an M1 Pro. SDR output only."
+    "It upscales 480p and 720p inputs up to 2160p, but much more slowly than with 16 GB: "
+    "about two to three minutes per 2160p frame on an M1 Pro held to the 8 GB memory budget. "
+    "SDR output only."
 )
 
 

@@ -5731,7 +5731,10 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
 
     // An engine without the feature would ignore the speed and run 40 steps.
     let error = start_edit_checked(&state, input("lightning")).unwrap_err();
-    assert!(error.to_string().contains("cannot run Quick"), "{error}");
+    assert!(
+        error.to_string().contains("cannot run Lightning"),
+        "{error}"
+    );
     assert!(queued().is_none());
     lock(&state.engine)
         .unwrap()
@@ -5886,7 +5889,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("Quick is not available for Your edit model. Choose Best."),
+        error.contains("Lightning is not available for Your edit model. Turn Lightning off."),
         "{error}"
     );
     assert!(queued().is_none());
@@ -11228,13 +11231,13 @@ pub(crate) mod edit_batches {
         for (other, refusal) in [
             (
                 "clip",
-                "the chosen task does not match one or more media items",
+                "The chosen task does not match one or more media items.",
             ),
             (
                 "waiting",
                 "the preview for waiting.png is still being prepared",
             ),
-            ("gone", "a selected media item no longer exists"),
+            ("gone", "A selected media item no longer exists."),
         ] {
             let error = start_edit_checked(&state, edit_input(&["a", other, "b"]))
                 .unwrap_err()

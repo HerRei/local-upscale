@@ -253,9 +253,9 @@ test.describe('Compare', () => {
     for (const label of [original, span, hat]) await tick(page, label).check();
     await page.getByRole('button', { name: 'Compare these 3' }).click();
 
-    await page.getByRole('button', { name: 'Remove SPAN ×4 from the compare' }).click();
+    await page.getByRole('button', { name: 'Remove SPAN ×4 from Compare' }).click();
     await expect(slots(page)).toHaveCount(2);
-    await page.getByRole('button', { name: 'Remove HAT-S ×4 from the compare' }).click();
+    await page.getByRole('button', { name: 'Remove HAT-S ×4 from Compare' }).click();
     await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(slots(page)).toHaveCount(0);
     await mediaTabs(page)

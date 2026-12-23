@@ -102,7 +102,7 @@ it('opens each privacy explanation with its exact text', async () => {
       "Reads LocalSR's update feed once at launch. The server sees only your IP address, nothing about you or your files. Check for Updates… in the LocalSR menu still works when this is off.",
     ],
     [
-      'Send an anonymous count with each update check',
+      'Send an anonymous daily count with update checks',
       'Sends app version, platform and release channel with an update check, at most once a day. No ID, cookies, files or settings; your IP address is not stored.',
     ],
     [
@@ -162,7 +162,7 @@ it('dispatches only at Done with all choices and preserves hidden Store fields',
     events: { finish },
   });
   expect(screen.getAllByRole('switch')).toHaveLength(1);
-  expect(screen.getByText('You can change all of this later in Settings → Privacy.')).toBeTruthy();
+  expect(screen.getByText('You can change all of this later in Settings › Privacy.')).toBeTruthy();
   await next(user);
   await user.click(screen.getByRole('button', { name: 'Back' }));
   await next(user);
@@ -200,7 +200,7 @@ it('traps focus in each page and ignores Escape', async () => {
   const dialog = screen.getByRole('dialog');
   const privacyOrder = [
     screen.getByRole('switch', { name: 'Check for updates when LocalSR starts' }),
-    screen.getByRole('switch', { name: 'Send an anonymous count with each update check' }),
+    screen.getByRole('switch', { name: 'Send an anonymous daily count with update checks' }),
     screen.getByRole('switch', { name: 'Offer to report crashes' }),
     screen.getByRole('button', { name: 'What LocalSR sends, and why' }),
     screen.getByRole('button', { name: 'Continue' }),
@@ -266,7 +266,7 @@ it('a build without a feed shows no update ticks in setup', () => {
     screen.queryByRole('switch', { name: 'Check for updates when LocalSR starts' }),
   ).toBeNull();
   expect(
-    screen.queryByRole('switch', { name: 'Send an anonymous count with each update check' }),
+    screen.queryByRole('switch', { name: 'Send an anonymous daily count with update checks' }),
   ).toBeNull();
 });
 
@@ -280,7 +280,7 @@ it('setup and Settings show the same privacy sentences', async () => {
   const setupTexts: string[] = [];
   for (const label of [
     'About Check for updates when LocalSR starts',
-    'About Send an anonymous count with each update check',
+    'About Send an anonymous daily count with update checks',
     'About Offer to report crashes',
   ]) {
     await user.click(screen.getByRole('button', { name: label }));
@@ -322,7 +322,7 @@ it('setup and Settings show the same privacy sentences', async () => {
   ];
   for (const label of [
     'About Check for updates when LocalSR starts',
-    'About Send an anonymous count with each update check',
+    'About Send an anonymous daily count with update checks',
     'About Offer to report crashes',
   ]) {
     await user.click(screen.getByRole('button', { name: label }));

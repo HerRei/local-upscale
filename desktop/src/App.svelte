@@ -1900,7 +1900,9 @@
           ].includes(entry.reason),
       )
     )
-      return $t('modelSizes.emptyWithAlternative', { alternative: $t('recipes.plan.fix') });
+      return $t('modelSizes.emptyWithAlternative', {
+        alternative: $t('enhance.panel.task.upscaleAndRestore'),
+      });
     if (first?.reason === 'runtime') return backendDetail(first.message, $t);
     if (first?.reason === 'mac_minimum') {
       const minimum = previews
@@ -2480,6 +2482,16 @@
               ? Boolean(settings.custom_model_path) &&
                 (!customModelNeedsOptIn || (!intelMacEdition && settings.allow_unsafe_pickle_model))
               : Boolean(selectedModel?.installed);
+  // Why the chosen model, downloaded or not, cannot run here (device, memory, Labs off): the
+  // reason to show instead of asking for a download that would change nothing.
+  $: modelBlockReason =
+    settings.task === 'edit' || noRestoreModel
+      ? ''
+      : usingTemporalVideo
+        ? temporalUnavailableReason
+        : chosenPhotoModel
+          ? photoModelReason
+          : '';
   $: interpolationStage = plan.find((stage) => stage.kind === 'interpolate');
   $: interpolationReady = !interpolationStage || interpolationStage.installed;
   $: audioStage = plan.find((stage) => stage.kind === 'audio_denoise');
@@ -3007,9 +3019,11 @@
       : editBlockReason ||
         editReferenceReason ||
         videoFormatBlockReason ||
-        (!modelReady || !fixesReady || !interpolationReady || !stepsReady
-          ? $t('app.queue.needsDownload')
-          : '');
+        (!modelReady && modelBlockReason
+          ? modelBlockReason
+          : !modelReady || !fixesReady || !interpolationReady || !stepsReady
+            ? $t('app.queue.needsDownload')
+            : '');
   $: addSizeProblem = targetSizeProblemFor(
     sizeTarget,
     $targetSizeDraftProblem,
@@ -4889,6 +4903,12 @@
       fixesReady,
       interpolationReady,
       stepsReady,
+      modelReason: modelBlockReason,
+      hdrReason:
+        settings.task === 'video' && preservingHdr && !hdrModelCompatible
+          ? $t('enhance.panel.hdr.chooseHat', { model: 'HAT' })
+          : '',
+      audioReady,
     },
     $t,
   );
@@ -10997,7 +11017,7 @@
       };
       showModal(
         trashMoveOneDialogTitle(name, trashWord, $t),
-        trashMoveAllDialogBody(trashWord, $t),
+        trashMoveAllDialogBody(trashWord, $t, 1),
       );
       modalConfirm = {
         label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
@@ -11090,7 +11110,7 @@
     const count = movableOutputTotal();
     if (count === 0 || snapshot.runtime.active_job_id || trashingAllOutputs) return;
     const titleFor = (n: number) => trashMoveAllDialogTitle(n, trashWord);
-    showModal(titleFor(count), trashMoveAllDialogBody(trashWord));
+    showModal(titleFor(count), trashMoveAllDialogBody(trashWord, $t, count));
     modalConfirm = {
       label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
       cancelLast: true,

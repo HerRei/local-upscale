@@ -332,7 +332,7 @@ pub(crate) fn start_edit_checked(
         })?;
     if device.is_integrated && device.id != "mps" && !model.cpu_only {
         return Err(AppError::Validation(
-            "Editing on this device needs a CPU model. Use Mage-Flow or use Fix.".into(),
+            "Editing on this device needs a CPU model. Use Mage-Flow or Upscale & restore.".into(),
         ));
     }
     validate_edit_expert(
@@ -642,9 +642,9 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
     let database = lock(&state.database)?;
     let mut photos = Vec::with_capacity(ids.len());
     for id in ids {
-        let media = database
-            .get_media(id)?
-            .ok_or_else(|| AppError::Validation("a selected media item no longer exists".into()))?;
+        let media = database.get_media(id)?.ok_or_else(|| {
+            AppError::Validation("A selected media item no longer exists.".into())
+        })?;
         state.grants.check_media_input(Path::new(&media.path))?;
         if media.probe_status == "failed" {
             return Err(AppError::Validation(format!(
@@ -666,14 +666,14 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
         }
         if media.kind != "image" {
             return Err(AppError::Validation(
-                "the chosen task does not match one or more media items".into(),
+                "The chosen task does not match one or more media items.".into(),
             ));
         }
         photos.push(media);
     }
     if photos.is_empty() {
         return Err(AppError::Validation(
-            "choose at least one media item".into(),
+            "Choose at least one media item.".into(),
         ));
     }
     Ok(photos)
@@ -936,19 +936,21 @@ pub(crate) fn lightning_lora_path(state: &AppState, family: &str) -> AppResult<P
             .any(|feature| feature == EDIT_LIGHTNING_FEATURE)
     }) {
         return Err(AppError::Validation(
-            "This engine cannot run Quick. Update LocalSR, or choose Best.".into(),
+            "This engine cannot run Lightning. Update LocalSR, or turn Lightning off.".into(),
         ));
     }
     let model_root = state.model_root();
     let addons = crate::editing::addons_in(&model_root)?;
     let addon = crate::editing::speed_addon(&addons, family, crate::editing::LIGHTNING_SPEED)
         .ok_or_else(|| {
-            AppError::Validation("Quick is not available for this edit model. Choose Best.".into())
+            AppError::Validation(
+                "Lightning is not available for this edit model. Turn Lightning off.".into(),
+            )
         })?;
     crate::editing::addon_file(&model_root, addon).ok_or_else(|| {
         AppError::coded(
             "errors.host.editQuickNeedsLightning",
-            "Quick needs the Lightning file, which is not downloaded. Download it in the model library, or choose Best.",
+            "Lightning needs its add-on file, which is not downloaded. Download it in the model library, or turn Lightning off.",
         )
     })
 }
@@ -3797,7 +3799,7 @@ fn store_recipe(state: &AppState, recipe: Recipe) -> AppResult<()> {
             if recipes.len() >= crate::types::MAX_RECIPES {
                 return Err(AppError::coded(
                     "errors.host.recipeLimitReached",
-                    "recipe limit reached",
+                    "Recipe limit reached.",
                 ));
             }
             recipes.push(recipe);
@@ -4151,7 +4153,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
             selected.push(database.get_media(id)?.ok_or_else(|| {
                 AppError::coded(
                     "errors.host.mediaMissing",
-                    "a selected media item no longer exists",
+                    "A selected media item no longer exists.",
                 )
             })?);
         }
@@ -4160,13 +4162,13 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
     if media.is_empty() {
         return Err(AppError::coded(
             "errors.host.chooseAtLeastOneMedia",
-            "choose at least one media item",
+            "Choose at least one media item.",
         ));
     }
     if !input.batch_mode && media.len() != 1 {
         return Err(AppError::coded(
             "errors.host.singleModeOneMedia",
-            "single mode accepts exactly one media item",
+            "Single mode accepts exactly one media item.",
         ));
     }
 
@@ -4197,7 +4199,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         if wants_video != (item.kind == "video") {
             return Err(AppError::coded(
                 "errors.host.taskMediaMismatch",
-                "the chosen task does not match one or more media items",
+                "The chosen task does not match one or more media items.",
             ));
         }
     }
@@ -5035,12 +5037,12 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
         Some("edit_job_request") => {
             if data["edit_exact_size"] == true && !has(crate::editing::EDIT_PREVIEW_FEATURE) {
                 return Some(
-                    "This engine cannot check the saved edit. Use the current engine or use Fix.",
+                    "This engine cannot check the saved edit. Use the current engine or Upscale & restore.",
                 );
             }
             if data["device"] == "cpu" && !crate::editing::request_runs_on_cpu(data) {
                 return Some(
-                    "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix.",
+                    "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or Upscale & restore.",
                 );
             }
             if data["mask_path"]
@@ -7457,7 +7459,7 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
     if lock(&state.runtime)?.worker != "ready" {
         return Err(AppError::coded(
             "errors.host.waitWorkerReady",
-            "wait for the inference worker to become ready",
+            "Wait for the inference worker to become ready.",
         ));
     }
     let engine = lock(&state.engine)?.clone();
@@ -7841,7 +7843,7 @@ pub fn export_benchmark(state: State<'_, Arc<AppState>>, destination: String) ->
     let result = lock(&state.latest_benchmark)?.clone().ok_or_else(|| {
         AppError::coded(
             "errors.host.runBenchmarkBeforeExport",
-            "run a benchmark before exporting it",
+            "Run a benchmark before exporting it.",
         )
     })?;
     write_benchmark_export(&resolved, &serde_json::to_vec_pretty(&result)?)?;
@@ -8099,7 +8101,7 @@ fn request_latest_comparison(state: &AppState, media_id: String) -> AppResult<()
             .ok_or_else(|| {
                 AppError::coded(
                     "errors.host.imageNoCompletedOutput",
-                    "this image has no completed output",
+                    "This image has no completed output.",
                 )
             })?
     };
@@ -9243,7 +9245,7 @@ pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<(
     if !is_openable_output(&authorized) && !crate::results::is_sequence_result(&authorized) {
         return Err(AppError::coded(
             "errors.host.fileTypeNotOpened",
-            "this file type is not opened from LocalSR; use Reveal instead",
+            "This file type is not opened from LocalSR; use Show in Finder or Show in folder instead.",
         ));
     }
     let display = authorized.to_string_lossy().into_owned();
@@ -9650,7 +9652,7 @@ pub fn uninstall_integrations() -> AppResult<integrations::IntegrationStatus> {
 }
 
 /// Suggest FFmpeg executables the user installed. LocalSR never runs one
-/// until the user selects it, and never downloads or bundles FFmpeg.
+/// until the user selects it, and never downloads or bundles an FFmpeg program with H.264/HEVC.
 #[tauri::command]
 pub fn detect_external_ffmpeg(state: State<'_, Arc<AppState>>) -> Vec<String> {
     let found = crate::programs::find_ffmpeg();
@@ -12498,7 +12500,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         && input.video_model_id != "frame_by_frame"
     {
         return Err(AppError::Validation(
-            "Frame interpolation works with the Frame-by-frame video engine in this version. Choose Frame-by-frame or turn interpolation off.".into(),
+            "Frame interpolation works with the Frame-by-frame video engine in this version. Choose Per frame or turn interpolation off.".into(),
         ));
     }
     if input.video_slow_motion
@@ -12522,7 +12524,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
     }
     if no_restore_model(input) && !has_work_at_1x(input) {
         return Err(AppError::Validation(if input.task == "video" {
-            "Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio."
+            "Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio."
                 .into()
         } else {
             "Nothing to run. Pick what to fix, or choose a larger size.".into()
@@ -12844,7 +12846,7 @@ pub(crate) fn removal_model(
             let share = (over.share * 100.0).ceil() as u32;
             let limit = (over.limit * 100.0).floor() as u32;
             return Err(AppError::Validation(format!(
-                "One painted object covers {share} % of the photo. Generative fills up to {limit} %; above that it tends to invent something new. Paint less, or use MI-GAN."
+                "One painted object covers {share}% of the photo. Generative fills up to {limit}%; above that it tends to invent something new. Paint less, or use MI-GAN."
             )));
         }
         // Automatic never picks the generative bundle above the limit (C12 / W-15).
@@ -12867,7 +12869,7 @@ pub(crate) fn removal_model(
     }
     if !can_run {
         return Err(AppError::Validation(
-            "This engine cannot run the generative fill. Choose Classic or GAN.".into(),
+            "This engine cannot run the generative fill. Choose Classic or MI-GAN.".into(),
         ));
     }
     match (missing, bundles.first()) {

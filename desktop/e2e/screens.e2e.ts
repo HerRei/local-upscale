@@ -247,7 +247,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.locator('.fix-value[data-paints="text"]').click();
     const bar = page.getByRole('toolbar', { name: 'Text' });
-    await expect(bar.getByRole('status')).toContainText('Could not find the text.');
+    await expect(bar.getByRole('status')).toContainText('Could not search for text.');
     await page.mouse.move(0, 0, { steps: 8 });
     await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);
     await shoot(page, 'paint-text-failed');

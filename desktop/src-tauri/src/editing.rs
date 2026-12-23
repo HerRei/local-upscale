@@ -1531,11 +1531,11 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
         }
     }
     match input.speed.parse::<crate::protocol::EditSpeed>() {
-        Err(_) => return Err("Choose Quick or Best for the edit.".into()),
+        Err(_) => return Err("Turn Lightning on or off for the edit.".into()),
         // The Lightning file is made for the catalog's bundles of its family, not your own files.
         Ok(crate::protocol::EditSpeed::Lightning) if model.model_id == CUSTOM_EDIT_MODEL_ID => {
             return Err(format!(
-                "Quick is not available for {}. Choose Best.",
+                "Lightning is not available for {}. Turn Lightning off.",
                 model.name
             ));
         }
@@ -1556,7 +1556,8 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
         || input.device == "cpu" && model.cpu_only;
     if !supported {
         return Err(
-            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix.".into(),
+            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or Upscale & restore."
+                .into(),
         );
     }
     if model.terms_acceptance_required && !input.accepted_terms {
@@ -2120,7 +2121,7 @@ mod tests {
         input.speed = "turbo".into();
         assert!(validate(&input, model)
             .unwrap_err()
-            .contains("Quick or Best"));
+            .contains("Turn Lightning on or off"));
         input.speed = "lightning".into();
         assert!(validate(&input, model).is_ok());
         input.device = "cpu".into();

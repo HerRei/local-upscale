@@ -89,7 +89,8 @@ it('explains FlashVSR by its tiles and windows, with no SeedVR2 numbers and noth
   const text = screen.getByLabelText('FlashVSR memory').textContent ?? '';
   expect(text).toMatch(/Apple GPU · automatic memory management/);
   expect(text).toMatch(/tiles sized to this Mac's memory, so there is no memory setting/);
-  expect(text).toMatch(/windows of 37 frames; each starts with 8\s+frames of run-up/);
+  expect(text).toMatch(/windows of up to 37 frames, each with up to 8\s+frames of run-up/);
+  expect(text).toMatch(/with less free memory, the windows are shorter/);
   expect(text).toMatch(/Requested output: 3840 × 2160\. Jobs on large\s+frames can take hours\./);
   expect(text).not.toMatch(/SeedVR2|VAE|per clip|offload|GiB|Capacity/);
   expect(screen.queryByRole('checkbox')).toBeNull();
@@ -132,6 +133,20 @@ it('keeps the SeedVR2 panel as it was', () => {
   expect(text).toMatch(/10\.00 GiB\s+shared memory\./);
 });
 
+it.each(['cpu', 'xpu:0', 'directml:0'])(
+  'says SeedVR2 cannot run on %s instead of showing a plan',
+  (id) => {
+    render(VideoMemory, {
+      model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+      device: { id, total_memory: 16 * 1024 ** 3 } as never,
+      outputDimensions: '720 × 1280',
+    });
+    const text = screen.getByLabelText('SeedVR2 memory').textContent ?? '';
+    expect(text).toMatch(/Redraw needs an NVIDIA or AMD graphics card or an Apple silicon Mac\./);
+    expect(text).not.toMatch(/Up to 5 frames per clip/);
+  },
+);
+
 it.each(['flashvsr', 'kandinsky_vsr', 'other_vsr'])(
   'never advises Reduce GPU memory on %s OOM where that setting is not shown',
   (engineKind) => {
@@ -151,7 +166,7 @@ it.each(['flashvsr', 'kandinsky_vsr', 'other_vsr'])(
     const recovery = document.querySelector('.recovery')?.textContent ?? '';
     expect(recovery).not.toMatch(/Reduce GPU memory|Memory saving/i);
     expect(recovery).toMatch(/Close other programs that use the GPU/i);
-    expect(recovery).toMatch(/smaller Output resolution/i);
+    expect(recovery).toMatch(/smaller Size or Target/i);
     expect(recovery).toMatch(/another video model|tiled HAT-S/i);
   },
 );
@@ -305,6 +320,6 @@ it('renders accurate German SeedVR2 CUDA plan and OOM recovery text (ß, du)', (
   expect(text).not.toMatch(/512\s*px|Bis zu 9 Frames pro Clip/);
   const recovery = document.querySelector('.recovery')?.textContent ?? '';
   expect(recovery).toMatch(/Schließe andere Programme/);
-  expect(recovery).toMatch(/Wähle eine kleinere Ausgabeauflösung/);
+  expect(recovery).toMatch(/Wähle eine kleinere Größe oder ein kleineres Ziel/);
   expect(recovery).not.toMatch(/GPU-Speicher reduzieren.*aktivier/i);
 });

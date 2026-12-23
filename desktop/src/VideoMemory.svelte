@@ -98,12 +98,13 @@
       {#if separateGpu}
         {$t('videoMemory.seedvr2CudaPlan')}
         {lowMemory ? $t('videoMemory.seedvr2LowMem') : $t('videoMemory.seedvr2FullGpu')}
+      {:else if device && !shared}
+        <!-- Redraw runs only on CUDA/ROCm and Apple GPUs (core/video_memory.py). -->
+        {$t('videoMemory.seedvr2Unsupported')}
       {:else}
         {$t('videoMemory.seedvr2SmallClips')}
         {#if shared}
           {$t('videoMemory.seedvr2Apple')}
-        {:else if device?.id.startsWith('xpu') || device?.id.startsWith('directml')}
-          {$t('videoMemory.seedvr2Unsupported')}
         {/if}
       {/if}
       {$t('videoMemory.seedvr2SeamsNote')}

@@ -295,7 +295,7 @@ def _validate_system_audio(provider: SystemCodecs, audio_source: str | Path) -> 
         if not provider.can_encode_audio(rate, channels):
             raise ValueError(
                 f"{'Windows' if provider.label == 'Windows' else 'This Mac'} cannot encode the video's {rate} Hz audio as AAC. "
-                "Choose AV1 under Advanced > Video format."
+                "Choose AV1 under Output › Video format."
             )
 
 

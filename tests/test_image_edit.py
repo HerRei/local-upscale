@@ -3695,7 +3695,9 @@ def test_flux2_q4_catalog_values_and_mage_flow_floor():
     by_id = {entry["model_id"]: entry for entry in image_edit.edit_catalog()}
     flux_q4 = by_id["flux2_klein_4b_q4_0"]
     assert flux_q4["min_unified_memory_gb"] == 8
-    assert flux_q4["description"] == "8 GB Mac: 512 px when about 5.5 GB is free."
+    assert flux_q4["description"] == (
+        "On an 8 GB Mac it edits at 512 px when about 5.5 GB of memory is free."
+    )
     assert by_id["flux2_klein_4b_q8_0"]["min_unified_memory_gb"] == 16
     assert by_id["mage_flow_edit_turbo_q6_k"]["min_unified_memory_gb"] == 16
 

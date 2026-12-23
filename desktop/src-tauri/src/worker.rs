@@ -1203,7 +1203,7 @@ pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
         let sender = guard.as_ref().ok_or_else(|| {
             AppError::coded(
                 "errors.host.engineNotReady",
-                "the inference engine is not ready",
+                "The inference engine is not ready.",
             )
         })?;
         sender
@@ -5156,8 +5156,8 @@ fn start_failure_for(
             "unavailable",
             "No engine yet",
             format!(
-                "This portable copy carries no engine: the {} engine is larger than one \
-                 download may be. Download it, or import its files under Settings › \
+                "This portable copy carries no engine: the {} engine is too large for a \
+                 single download. Download it, or import its files under Settings › \
                  Performance › Engine.",
                 backend_name(backend)
             ),
@@ -5831,15 +5831,8 @@ pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> 
             )
             .to_owned(),
     };
-    Some(if string(data, "notes").is_empty() || notes_are_info {
-        base
-    } else {
-        strings.format(
-            "native.notification.skippedSuffix",
-            "{{base}} A fix was skipped; open LocalSR for details.",
-            &[("base", base.as_str())],
-        )
-    })
+    // Notes without a skipped step are information (a target size's resize, the route taken).
+    Some(base)
 }
 
 /// The start of the status the engine sends as a photo's or an edit's result begins to be

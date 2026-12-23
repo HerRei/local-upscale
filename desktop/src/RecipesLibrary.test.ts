@@ -209,7 +209,7 @@ describe('Recipes library', () => {
     expect(applyRecipe).not.toHaveBeenCalled();
   });
 
-  it('shows steps with model names, download totals, Needs your file, and detail metadata', async () => {
+  it('shows steps with model names, download totals, Needs your model file, and detail metadata', async () => {
     const user = userEvent.setup();
     mountLibrary(
       (snapshot) => {
@@ -246,10 +246,10 @@ describe('Recipes library', () => {
     expect(within(detail).getByText('290 MB to download')).toBeTruthy();
     expect(within(detail).getByText('PNG')).toBeTruthy();
     expect(within(detail).getByText('Quick')).toBeTruthy();
-    expect(within(detail).getByText('Tile 256 · Halo 32 · FP16 · Safe memory')).toBeTruthy();
+    expect(within(detail).getByText('Tile 256 · Overlap 32 · FP16 · Safe memory')).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: /^My checkpoint/ }));
-    expect(within(detail).getByText('Needs your file')).toBeTruthy();
+    expect(within(detail).getByText('Needs your model file')).toBeTruthy();
     expect(within(detail).getByText('Your own choice')).toBeTruthy();
     expect(within(detail).getByText('Nothing to download')).toBeTruthy();
   });

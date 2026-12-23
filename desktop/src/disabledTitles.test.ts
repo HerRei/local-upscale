@@ -118,7 +118,7 @@ describe('titles on buttons that are off (GUI round 2, #29)', () => {
     }
   });
 
-  it('Open GitHub Issue says it is preparing diagnostics, and the buttons never submit', () => {
+  it('Open GitHub issue says it is preparing diagnostics, and the buttons never submit', () => {
     const props = {
       reportDiagnostics: '{}',
       reportMessage: '',
@@ -129,7 +129,7 @@ describe('titles on buttons that are off (GUI round 2, #29)', () => {
       onOpenReport: vi.fn(),
     };
     render(ReportDialog, { ...props, reportLoading: true });
-    const open = screen.getByRole('button', { name: 'Open GitHub Issue' });
+    const open = screen.getByRole('button', { name: 'Open GitHub issue' });
     expect(open).toHaveProperty('disabled', true);
     expect(open.getAttribute('title')).toBe('Preparing diagnostics…');
     expect(open.getAttribute('type')).toBe('button');
@@ -137,7 +137,7 @@ describe('titles on buttons that are off (GUI round 2, #29)', () => {
     cleanup();
     render(ReportDialog, { ...props, reportLoading: false });
     expect(
-      screen.getByRole('button', { name: 'Open GitHub Issue' }).getAttribute('title'),
+      screen.getByRole('button', { name: 'Open GitHub issue' }).getAttribute('title'),
     ).toBeNull();
   });
 });
