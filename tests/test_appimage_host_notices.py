@@ -109,6 +109,12 @@ def test_apt_sources_and_notices_use_the_same_package_list(tmp_path, monkeypatch
         if command[:2] == ["dpkg", "-s"]:
             return argparse.Namespace(stdout="Package: libdemo1\nVersion: 1.0\n", returncode=0)
         if command[:3] == ["apt-get", "source", "--download-only"]:
+            cwd = Path(kwargs["cwd"])
+            (cwd / "libdemo1_1.0.tar.xz").write_bytes(b"demo")
+            digest = build_source_bundle.sha256(cwd / "libdemo1_1.0.tar.xz")
+            (cwd / "libdemo1_1.0.dsc").write_text(
+                f"Checksums-Sha256:\n {digest} 4 libdemo1_1.0.tar.xz\n"
+            )
             return argparse.Namespace(stdout="", returncode=0)
         raise AssertionError(command)
 
