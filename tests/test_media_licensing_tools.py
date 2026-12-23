@@ -294,7 +294,7 @@ def test_source_bundle_requires_the_openvino_plugin_notice(tmp_path: Path):
 
 def test_source_bundle_requires_ubuntu_sources_for_every_host_library(tmp_path: Path):
     inventory = tmp_path / "LocalSR.AppDir"
-    _touch(inventory / "usr/lib/libwebkit2gtk-4.1.so.0")
+    _touch(inventory / "usr/lib/libsoup-3.0.so.0")
     with pytest.raises(SystemExit, match="--apt-sources"):
         build_source_bundle.build(_bundle_arguments(inventory, tmp_path / "out"))
     files = [

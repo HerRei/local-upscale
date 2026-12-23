@@ -1199,6 +1199,18 @@
       "require_dpkg_owner": "libgstreamer1.0-0"
     },
     {
+      "id": "linux-webkitgtk-pinned",
+      "glob": "{usr/lib/libwebkit2gtk-4.1.so*,usr/lib/libjavascriptcoregtk-4.1.so*,usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/**}",
+      "platforms": ["linux"],
+      "component": "WebKitGTK (webkit2gtk-4.1), pinned upstream release built for the AppImages",
+      "licence": "LGPL-2.1-or-later AND LGPL-2.0-or-later AND BSD-2-Clause AND BSD-3-Clause",
+      "vendor": "WebKitGTK project",
+      "basis": "Built by CI from the upstream tarball pinned by SHA-256 in packaging/linux/webkitgtk.json (scripts/build_webkitgtk.sh, gcc-12 on Ubuntu 22.04) and installed over Ubuntu's packages, which are removed first so no dpkg package claims these files; scripts/build_webkitgtk.sh check-appdir proves by GNU build-id that the AppImage carries that build. WebCore and WebKit are LGPL-2.0/2.1-or-later, JavaScriptCore and WTF largely BSD-2-Clause (Source/WebCore/LICENSE-LGPL-2.1, LICENSE-APPLE; https://webkitgtk.org/). The tarball, patches, build script and licence texts ship as extra-sources/webkitgtk/ via build_source_bundle.py --extra-source webkitgtk.",
+      "notice": "THIRD_PARTY_NOTICES.md#Linux AppImage WebKitGTK notice",
+      "source": "webkitgtk",
+      "reviewed": "2026-12-22"
+    },
+    {
       "id": "linux-ubuntu-host-libraries",
       "glob": "{usr/lib/lib*.so*,usr/lib/x86_64-linux-gnu/**,usr/lib/gio/**,usr/lib/gdk-pixbuf-2.0/**,usr/lib/gtk-3.0/**,usr/lib/pango/**,usr/lib/girepository-1.0/**}",
       "platforms": ["linux"],

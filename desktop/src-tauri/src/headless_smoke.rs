@@ -72,6 +72,10 @@ pub fn run() -> i32 {
         "engine_id": engine.as_ref().map(|info| info.engine_id.as_str()),
         "engine_version": engine.as_ref().map(|info| info.engine_version.as_str()),
         "protocol_version": engine.as_ref().map(|info| info.protocol_version),
+        // Release CI checks which WebKitGTK a Linux package runs: the AppImages bundle a pinned
+        // upstream build (packaging/linux/webkitgtk.json), the .deb uses the system's.
+        "webview_version": webview_version(),
+        "webview_library": webview_library(),
     });
 
     if let Some(report_path) = env::var_os("LOCALSR_SMOKE_REPORT") {
@@ -85,6 +89,45 @@ pub fn run() -> i32 {
         Err(error) => eprintln!("could not encode the installed-host smoke report: {error}"),
     }
     i32::from(!passed)
+}
+
+/// The version of the WebKitGTK library this process loaded (Linux only).
+fn webview_version() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        tauri::webview_version().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The file the WebKitGTK library was loaded from, so CI can tell the AppImage's own copy from
+/// the system's (Linux only).
+fn webview_library() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+        webview_library_in_maps(&maps)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn webview_library_in_maps(maps: &str) -> Option<String> {
+    maps.lines()
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .find(|path| {
+            Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("libwebkit2gtk-4.1.so"))
+        })
+        .map(str::to_owned)
 }
 
 fn packaged_worker_path() -> Result<PathBuf, String> {
@@ -477,6 +520,25 @@ pub(crate) fn write_report(path: &Path, report: &Value) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webview_library_is_read_from_the_process_maps() {
+        let maps = "\
+7f0000000000-7f0000001000 r--p 00000000 08:01 1 /tmp/.mount_LocalSabc/usr/lib/libgtk-3.so.0
+7f0000002000-7f0000003000 r-xp 00001000 08:01 2 /tmp/.mount_LocalSabc/usr/lib/libwebkit2gtk-4.1.so.0
+7f0000004000-7f0000005000 rw-p 00000000 00:00 0 
+";
+        assert_eq!(
+            webview_library_in_maps(maps).as_deref(),
+            Some("/tmp/.mount_LocalSabc/usr/lib/libwebkit2gtk-4.1.so.0")
+        );
+        assert_eq!(
+            webview_library_in_maps(
+                "7f00-7f01 r--p 0 08:01 1 /usr/lib/libjavascriptcoregtk-4.1.so.0\n"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn packaged_worker_candidates_cover_windows_and_macos_bundle_layouts() {

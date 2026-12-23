@@ -21,8 +21,10 @@ notice, not a replacement for their license texts.
   Microsoft Edge WebView2 via **WebView2Loader** (`Microsoft.Web.WebView2` SDK `1.0.3800.47`,
   bundled through `webview2-com-sys` 0.39.1; Copyright (C) Microsoft Corporation, BSD-3-Clause,
   reproduced below; the Edge WebView2 Runtime itself is provided by Windows and not bundled). The
-  Linux AppImages bundle WebKitGTK/GTK/GStreamer libraries from Ubuntu 22.04; these include LGPL
-  and other licenses and require the matching notices and applicable source/relinking materials.
+  Linux AppImages bundle GTK/GStreamer libraries from Ubuntu 22.04 and WebKitGTK built from the
+  upstream release pinned in `packaging/linux/webkitgtk.json` (see "Linux AppImage WebKitGTK
+  notice" below); these include LGPL and other licenses and require the matching notices and
+  applicable source/relinking materials. The `.deb` uses the system's WebKitGTK.
 - **Python runtime and bundled native libraries** — the frozen worker embeds **CPython 3.11**
   (`python311.dll` on Windows, `libpython3.11` on macOS and Linux) under the Python Software
   Foundation License Version 2 (`PSF-2.0`, reproduced below;
@@ -1325,6 +1327,68 @@ for these implementations of WebM shall terminate as of the date such
 litigation is filed.
 ```
 
+
+## Linux AppImage WebKitGTK notice
+
+The Linux AppImages bundle WebKitGTK (`libwebkit2gtk-4.1`, `libjavascriptcoregtk-4.1`,
+`WebKitWebProcess`, `WebKitNetworkProcess` and the injected bundle) built by LocalSR's CI,
+unmodified except for the build fix in `packaging/linux/webkitgtk-gcc12-angle.patch`, from the
+upstream release tarball pinned by version and SHA-256 in `packaging/linux/webkitgtk.json`
+(<https://webkitgtk.org/releases/>), with `scripts/build_webkitgtk.sh` on Ubuntu 22.04. Each
+AppImage's corresponding-source bundle holds that tarball, the patch, the build script and its
+CMake options, and WebKit's licence texts under `extra-sources/webkitgtk/`. Tauri's AppImage
+bundler then rewrites the path prefix `/usr` to `././` inside the bundled `libwebkit*` files, so
+they find their helper processes inside the AppImage. To use a modified WebKitGTK, rebuild it
+with that script and replace the bundled libraries. The full texts of the
+GNU Library General Public License version 2 and the GNU Lesser General Public License version
+2.1 are in `engine/_internal/ubuntu-notices/` (`LGPL-2`, `LGPL-2.1`) and in the source bundle
+(`licences/Source_WebCore_LICENSE-LGPL-2`, `licences/Source_WebCore_LICENSE-LGPL-2.1`).
+
+WebCore and WebKit are free software under the GNU Library/Lesser General Public License; their
+files carry this notice (here from `Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp`):
+
+    This library is free software; you can redistribute it and/or
+    modify it under the terms of the GNU Library General Public
+    License as published by the Free Software Foundation; either
+    version 2 of the License, or (at your option) any later version.
+
+    This library is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+    Library General Public License for more details.
+
+    You should have received a copy of the GNU Library General Public License
+    along with this library; see the file COPYING.LIB.  If not, write to
+    the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+    Boston, MA 02110-1301, USA.
+
+Much of JavaScriptCore, WTF and WebCore is under the following BSD license
+(`Source/WebCore/LICENSE-APPLE`, verbatim):
+
+    Copyright (C) 2005, 2006, 2007, 2008, 2009 Apple Inc. All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+    1.  Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+    2.  Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer in the
+        documentation and/or other materials provided with the distribution.
+
+    THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS'' AND ANY
+    EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+    WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS BE LIABLE FOR ANY
+    DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+    (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+    ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+    SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Third-party code inside WebKitGTK (for example ANGLE, Skia and xdgmime) keeps its own notices,
+which are in the source tarball under `Source/ThirdParty/`.
 
 ## AppImageKit AppRun MIT notice
 

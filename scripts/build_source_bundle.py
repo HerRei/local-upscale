@@ -53,6 +53,16 @@ EXTRA_SOURCE_RULES = {
         "libquadmath (LGPL-2.1) bundled by NumPy's OpenBLAS; use the exact GCC source the "
         "NumPy wheel was built with",
     ),
+    "webkitgtk": (
+        # The AppImages bundle a pinned upstream WebKitGTK (scripts/build_webkitgtk.sh) instead
+        # of Ubuntu's, so no Ubuntu source package corresponds to it.
+        re.compile(
+            r"(^|/)usr/lib/(libwebkit2gtk-4\.1|libjavascriptcoregtk-4\.1)\.so[^/]*$"
+            r"|(^|/)usr/lib/x86_64-linux-gnu/webkit2gtk-4\.1/"
+        ),
+        "WebKitGTK built from the upstream release pinned in packaging/linux/webkitgtk.json; "
+        "use the source/ directory scripts/build_webkitgtk.sh build writes next to it",
+    ),
     "appimage-runtime": (
         re.compile(r"^AppRun$"),
         "AppImage type2-runtime 20251108 (MIT, including patches/libfuse/mount.c.diff) "
@@ -67,6 +77,8 @@ EXTRA_SOURCE_RULES = {
         "squashfuse 0.5.2 (BSD-2-Clause), statically linked into AppImage type2-runtime 20251108",
     ),
 }
+# The pinned upstream WebKitGTK the AppImages bundle (scripts/build_webkitgtk.sh).
+WEBKITGTK_PIN = ROOT / "packaging" / "linux" / "webkitgtk.json"
 # LGPL libraries a Linux package may only carry as the build host's own Ubuntu copies,
 # so that the Ubuntu source fetched for them is their exact corresponding source.
 # PyTorch's ROCm wheel bundles copies built on AlmaLinux; build_tauri_preview.py swaps
@@ -460,6 +472,24 @@ def _registered_libraw_archives(rawpy_version: str) -> set[str]:
     return archives
 
 
+def _verify_webkitgtk_extra_source(supplied: Path) -> None:
+    """The pinned WebKitGTK's source directory must hold exactly what the pin names."""
+    pin = json.loads(WEBKITGTK_PIN.read_text(encoding="utf-8"))
+    tarball = supplied / f"webkitgtk-{pin['version']}.tar.xz"
+    if not tarball.is_file() or sha256(tarball) != pin["sha256"]:
+        raise SystemExit(
+            f"--extra-source webkitgtk ({supplied}) lacks webkitgtk-{pin['version']}.tar.xz "
+            f"with the pinned SHA-256 {pin['sha256']}"
+        )
+    needed = [Path(patch).name for patch in pin["patches"]]
+    needed += ["build_webkitgtk.sh", "webkitgtk.json", "BUILD-INFO.txt"]
+    missing = [name for name in needed if not (supplied / name).is_file()]
+    if not any((supplied / "licences").glob("*LGPL-2.1*")):
+        missing.append("licences/*LGPL-2.1*")
+    if missing:
+        raise SystemExit(f"--extra-source webkitgtk ({supplied}) lacks {', '.join(missing)}")
+
+
 def _verify_libraw_extra_source(files: list[str], supplied: Path) -> None:
     """Refuse a libraw archive whose version differs from the bundled rawpy dist-info."""
     versions = sorted({m.group(1) for f in files if (m := RAWPY_DIST_INFO.search(f))})
@@ -538,8 +568,15 @@ def build(arguments: argparse.Namespace) -> dict:
         if supplied.is_dir():
             if name == "libraw":
                 _verify_libraw_extra_source(files, supplied)
+            if name == "webkitgtk":
+                _verify_webkitgtk_extra_source(supplied)
             copy_tree(supplied, target)
         elif supplied.is_file():
+            if name == "webkitgtk":
+                raise SystemExit(
+                    "--extra-source webkitgtk must be the source/ directory of the pinned build "
+                    "(tarball, patches, build script and licence texts), not a single file"
+                )
             if name == "libraw":
                 _verify_libraw_extra_source(files, supplied)
             target.mkdir(parents=True, exist_ok=True)
@@ -631,6 +668,13 @@ def build(arguments: argparse.Namespace) -> dict:
         if "opencv" in report["components"]
         else ""
     )
+    webkitgtk_note = (
+        "`extra-sources/webkitgtk/` holds the exact WebKitGTK release tarball the AppImage's\n"
+        "WebKitGTK was built from, the patches, the build script with its pin\n"
+        "(`webkitgtk.json`, including the CMake options), `BUILD-INFO.txt` and the licence texts.\n"
+        if "webkitgtk" in report["components"]
+        else ""
+    )
     appimage_runtime_note = (
         "`extra-sources/appimage-runtime/`, `extra-sources/libfuse/` and "
         "`extra-sources/squashfuse/` hold the exact source archives (and libfuse patch) for the\n"
@@ -651,6 +695,7 @@ def build(arguments: argparse.Namespace) -> dict:
         "and other components that require them, and the license texts of bundled components.\n"
         + opencv_note
         + appimage_runtime_note
+        + webkitgtk_note
         + "This software uses libraries from the FFmpeg project under the LGPLv2.1; LocalSR does\n"
         "not own FFmpeg. To relink the media runtime, rebuild it with `media-runtime/README.md`\n"
         "and replace the bundled `libav*`/`libsw*` shared libraries.\n",
