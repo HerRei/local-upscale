@@ -3283,7 +3283,7 @@ def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
             "backend": "QNN",
             "index": "cpu",
             "suffix": "Windows-QNN-arm64.exe",
-            "signing": "authenticode-valid",
+            "signing": "unsigned-direct-installer",
             "scratch_peak_gib": 20,
             "update": {"backend": "qnn", "kind": "native"},
         }

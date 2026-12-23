@@ -401,6 +401,11 @@
 
 - **PyTorch 2.15 desktop engines.** Desktop engines move to PyTorch 2.15, using CUDA 13.2 for the
   NVIDIA edition. AMD retains PyTorch 2.13 with ROCm 7.2.
+- **Intel Mac and Linux Intel XPU Labs editions.** Two Tier B (Labs) packages join the release and
+  never block it: an Intel Mac DMG (`macOS-x86_64-Labs.dmg`, macOS 14 or later) that runs on the
+  processor with PyTorch 2.2.2, without the Neural Engine, the Apple GPU, MLX or the editing
+  runtime, refuses unverified `.pth`, `.pt` and `.ckpt` checkpoints and updates itself; and the
+  Linux Intel XPU AppImage for Intel Arc and Core Ultra GPUs, withheld in 0.7.x.
 - **On-demand macOS MLX runtime component.** Packages the macOS MLX runtime as an on-demand
   component with graceful fallback to MPS when not installed.
 - **Linux AppImage metadata and zsync delta updates (#223).** Adds AppImage desktop metadata,

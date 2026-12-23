@@ -1,6 +1,10 @@
 # Model licenses and provenance
 
-LocalSR is an MIT application harness. It does not bundle or relicense model weights. The catalog
+The LocalSR desktop app is under the GNU AGPL v3 only, with the section 7 terms in
+[LICENSE-EXCEPTIONS](../LICENSE-EXCEPTIONS), among them the permission to ship the NVIDIA, Intel,
+Microsoft and AMD GPU runtimes under their own terms (`mobile/` and `integrations/` are MIT).
+Models are not part of LocalSR and keep their authors' licences: the desktop app does not bundle or
+relicense model weights. The catalog
 offers pinned upstream downloads only where the repository records a defensible checkpoint path;
 otherwise it accepts an exact user-supplied file after size and SHA-256 verification.
 
