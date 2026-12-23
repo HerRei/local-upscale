@@ -13405,10 +13405,7 @@ pub(crate) fn install_prepare_request(
     else {
         return Ok(None);
     };
-    let coreml_eligible = crate::estimate::supports_neural_engine(model)
-        || model.architecture == "PLKSR"
-        || model.model_id == "localsr_faces_x1";
-    if !coreml_eligible {
+    if !crate::estimate::runs_on_core_ml(model) {
         return Ok(None);
     }
     let model_path = model.installed_path.clone().unwrap_or_else(|| {

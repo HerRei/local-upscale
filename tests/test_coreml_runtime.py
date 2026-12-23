@@ -779,6 +779,53 @@ def test_faces_checkpoint_falls_back_to_pytorch_when_coreml_is_unavailable(monke
     assert converted.model.active_unit is None
 
 
+def test_catalog_core_ml_units_are_the_rule_the_engine_loads_with(monkeypatch):
+    """One rule for the engine, the Benchmark and the window: the catalog's exported
+    `core_ml_units` are what load_model asks for on a Mac with Core ML."""
+    from localsr.core.coreml_runtime import catalog_coreml_units, coreml_units_for_checkpoint
+    from localsr.core.model_catalog import CATALOG_BY_FILENAME
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV, raising=False)
+    models = {model.model_id: model for model in CATALOG_BY_FILENAME.values()}
+    for model in models.values():
+        assert catalog_coreml_units(model) == coreml_units_for_checkpoint(
+            model.model_id,
+            model.architecture,
+            shared_tile_statistics=model.shared_tile_statistics,
+        ), model.model_id
+
+    def first(model_id):
+        return (catalog_coreml_units(models[model_id]) or (None,))[0]
+
+    # Catalog names reach the architecture table through the engine's aliases.
+    assert first("realplksr_nomoswebphoto_x4") == NEURAL_ENGINE
+    assert first("realesrgan_x4plus") == NEURAL_ENGINE
+    # A checkpoint that shares the photo's statistics runs on PyTorch.
+    assert first("denoise_realplksr_1x") is None
+    # A per-checkpoint exception wins over its architecture (NAFNet stays on PyTorch).
+    assert first("localsr_faces_x1") == NEURAL_ENGINE
+    assert first("nafnet_sidd_width64") is None
+    assert first("hat_s_x4") is None
+
+
+def test_desktop_catalog_exports_the_core_ml_units():
+    from localsr.core.coreml_runtime import catalog_coreml_units
+    from localsr.core.model_catalog import CATALOG_BY_FILENAME
+
+    exported = json.loads(
+        (
+            Path(__file__).resolve().parents[1] / "desktop/src-tauri/resources/model-catalog.json"
+        ).read_text(encoding="utf-8")
+    )
+    entries = {entry["model_id"]: entry for entry in exported["models"]}
+    for model in CATALOG_BY_FILENAME.values():
+        if model.model_id in entries:
+            assert entries[model.model_id]["core_ml_units"] == list(catalog_coreml_units(model)), (
+                model.model_id
+            )
+
+
 def test_desktop_names_the_same_core_ml_architectures_as_the_worker():
     from localsr.core.model_catalog import CATALOG_BY_FILENAME
 

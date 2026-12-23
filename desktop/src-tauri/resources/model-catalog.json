@@ -141,6 +141,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "The lightest official HAT variant. Fits laptops and smaller GPUs, but takes about seven times as long as Real-ESRGAN \u00d74.",
       "detail": "faithful",
       "display_name": "HAT-S \u00d74",
@@ -193,6 +194,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "The largest official HAT variant. Highest cost; intended for capable hardware.",
       "detail": "faithful",
       "display_name": "HAT-L \u00d74 ImageNet",
@@ -245,6 +247,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "A denoising model trained on Nomosv2 to clean up noisy photos.",
       "detail": "texture",
       "display_name": "RealPLKSR Denoise",
@@ -299,6 +302,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "The official NAFNet Width64 checkpoint trained on real smartphone camera noise (SIDD). Can produce unstable output on other noise types and heavy JPEG compression; large download.",
       "detail": "faithful",
       "display_name": "NAFNet SIDD Width64",
@@ -353,6 +357,10 @@
       "content": [
         "illustration"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "23-block ESRGAN \u00d74 upscaler trained on high-frequency anime frames (HFA2k) with light JPEG and blur degradations. Keeps flat colours, paper whites, QR codes, and crisp line art.",
       "detail": "texture",
       "display_name": "ESRGAN \u00d74 HFA2k",
@@ -404,6 +412,10 @@
       "commercial_use_status": "allowed",
       "content": [
         "illustration"
+      ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
       ],
       "description": "Experimental anime-frame upscaler. It can soften fine lines and screentones, darken white paper, and reduce colour saturation.",
       "detail": "texture",
@@ -457,6 +469,10 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "Compact \u00d74 photo upscaler (PULSE, 0.62M parameters) trained on CC0 photos.",
       "detail": "texture",
       "display_name": "LocalSR Photo S",
@@ -507,6 +523,10 @@
       "commercial_use_status": "allowed",
       "content": [
         "photo"
+      ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
       ],
       "description": "\u00d74 photo upscaler (PULSE, 2.03M parameters) trained on CC0 photos including a camera lens-blur regime.",
       "detail": "texture",
@@ -559,6 +579,10 @@
       "content": [
         "illustration"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "Compact \u00d74 anime upscaler (PULSE, 0.62M parameters) trained on licence-clean CC0, public domain, and CC BY animation frames and line art.",
       "detail": "texture",
       "display_name": "LocalSR Anime S",
@@ -610,6 +634,10 @@
       "content": [
         "illustration"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "Compact \u00d74 illustration upscaler (PULSE, 0.62M parameters) trained only on CC0 and public-domain illustrations, prints, and vector art. Keeps flat colours and crisp linework.",
       "detail": "texture",
       "display_name": "LocalSR Illustration S",
@@ -660,6 +688,10 @@
       "commercial_use_status": "allowed",
       "content": [
         "photo"
+      ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
       ],
       "description": "Ultra-lightweight SPAN photo upscaler used by the Quick Start preset.",
       "detail": "texture",
@@ -713,6 +745,10 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "High-fidelity RealPLKSR photo upscaler used by the Best Quality preset.",
       "detail": "texture",
       "display_name": "RealPLKSR \u00d74 NomosWebPhoto",
@@ -765,6 +801,10 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "Official native 2\u00d7 Real-ESRGAN checkpoint for general photos. It avoids the extra downsampling required by 4\u00d7 checkpoints when a true 2\u00d7 result is wanted.",
       "detail": "texture",
       "display_name": "Real-ESRGAN \u00d72",
@@ -816,6 +856,10 @@
       "commercial_use_status": "allowed",
       "content": [
         "photo"
+      ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
       ],
       "description": "Official blind JPEG artifact-removal checkpoint. This is a 1\u00d7 restoration model, not a super-resolution model, and can be chained before upscaling.",
       "detail": "faithful",
@@ -871,6 +915,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "Single-image camera motion deblurring model for straight motion streaks. Use only on blurred photos: on sharp or merely soft photos it can soften detail or refuse the image.",
       "detail": "faithful",
       "display_name": "NAFNet GoPro Deblur",
@@ -926,6 +971,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "Single-image deblurring model for strong defocus. Leaves motion blur largely soft, and on sharp or merely soft photos it can soften detail, leave tile seams, or refuse the image.",
       "detail": "faithful",
       "display_name": "NAFNet REDS Deblur",
@@ -981,6 +1027,10 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "Official Real-ESRGAN \u00d74 checkpoint trained on synthetic real-world degradations. Robust on photos with unknown blur, noise and compression; smoother than the RealPLKSR Best model on fine texture.",
       "detail": "texture",
       "display_name": "Real-ESRGAN \u00d74",
@@ -1032,6 +1082,10 @@
       "commercial_use_status": "allowed",
       "content": [
         "illustration"
+      ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
       ],
       "description": "Official compact Real-ESRGAN \u00d74 checkpoint for anime and illustration: six RRDB blocks and about the speed of Real-ESRGAN \u00d74, while keeping line art crisp.",
       "detail": "texture",
@@ -1085,6 +1139,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "Official SwinIR-M real-world \u00d74 checkpoint (BSRGAN degradation, GAN fine-tuned). A well-understood transformer between SPAN and HAT in cost; strong on real photographs with mixed blur and compression.",
       "detail": "texture",
       "display_name": "SwinIR \u00d74 Real",
@@ -1137,6 +1192,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "Official SCUNet colour checkpoint for blind real-image denoising. Medium strength keeps fine texture on light and moderate noise; use Full for heavy noise, and use the JPEG fix instead for JPEG blocks.",
       "detail": "faithful",
       "display_name": "SCUNet Color",
@@ -1191,6 +1247,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "Philip Hofmann's DAT2 transformer trained on his BHI photo set. Sharpest on lettering, masonry and clean photos; foliage and fur can come out soft. Roughly twenty times slower than Best, so no preset picks it on its own.",
       "detail": "texture",
       "display_name": "DAT2 \u00d74 BHI Real",
@@ -1242,6 +1299,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "Philip Hofmann's DAT2 transformer trained for photos that were resized, compressed and noisy before upscaling. Roughly twelve times slower than Best, so no preset picks it on its own.",
       "detail": "texture",
       "display_name": "DAT2 \u00d74 RealWebPhoto v4",
@@ -1293,6 +1351,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "DDColor-L model for adding plausible colour to black-and-white photos. Trained on ImageNet; runs on the luminance channel at 512\u00d7512 and keeps the original detail. Use only on black-and-white or near-grey photos: it replaces any remaining colour in faded colour photos.",
       "detail": "generative",
       "display_name": "DDColor",
@@ -1345,6 +1404,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "General-purpose photo background removal.",
       "detail": "texture",
       "display_name": "BiRefNet",
@@ -1394,6 +1454,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "Fills the wider marks you paint in Dust & scratches by continuing what is around them. Thin marks are filled without it.",
       "detail": "generative",
       "display_name": "MI-GAN",
@@ -1443,6 +1504,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "Brightens photos taken in too little light, for the Low light fix. It looks at a reduced copy of the whole photo and carries brightness and colour back to full size. Needs 6 GB of graphics memory on CUDA or ROCm (lighter analysis under 8 GB); on a Mac, 16 GB of memory or more.",
       "detail": "texture",
       "display_name": "HVI-CIDNet",
@@ -1492,6 +1554,10 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "Restores the faces of a photo for the Faces step (NAFNet width 32, trained on public-domain portraits and Z-Image-Turbo synthetic faces). It looks at each face on its own, aligned in a 512 px square, and its change is pasted back with the strength you set.",
       "detail": "generative",
       "display_name": "LocalSR Faces",
@@ -1541,6 +1607,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "The TreeNet denoiser for RAW denoise: it cleans the sensor data of a camera RAW file before the photo is developed, and keeps more shadow and fine detail than denoising the developed picture. Used for Quick and Best. TreeNet by Ryan Mueller (RawForge), MIT; trained on RawNIND (CC BY-SA 4.0).",
       "detail": "faithful",
       "display_name": "TreeNet",
@@ -1590,6 +1657,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "The TreeNet denoiser for Fujifilm X-Trans RAW files, which RAW denoise uses for them in place of the Bayer model. TreeNet by Ryan Mueller (RawForge), MIT; trained on RawNIND (CC BY-SA 4.0).",
       "detail": "faithful",
       "display_name": "TreeNet X-Trans",
@@ -1639,6 +1707,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "Looks jointly at nine places of a photo at its own pixels to score sensor noise and JPEG/WebP/HEIC/AVIF compression damage for Suggestions (trained on CC0 photos). Runs on the CPU in well under a second.",
       "detail": "texture",
       "display_name": "LocalSR Photo Check v2",
@@ -1688,6 +1757,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "1\u00d7 dust and scratch detector and fill model (planned U-Net / DINOv2-Dust) for Dust & scratches. Planned model; weights are not published yet.",
       "detail": "generative",
       "display_name": "LocalSR Dust v3",
@@ -1737,6 +1807,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "Text restoration model (planned PULSE / NAFNet-TextSR, 2\u00d7\u20134\u00d7) for the Text step. Planned model; weights are not published yet.",
       "detail": "texture",
       "display_name": "LocalSR Text v3",
@@ -1787,6 +1858,10 @@
       "commercial_use_status": "allowed",
       "content": [
         "scans"
+      ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
       ],
       "description": "Compact \u00d74 scan upscaler (PULSE, 64\u00d78) for printed documents, newspapers, and archival plates. Planned model; weights are not published yet.",
       "detail": "texture",
@@ -1839,6 +1914,10 @@
       "content": [
         "scans"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "\u00d74 scan upscaler (PULSE, 96\u00d712) for detailed printed documents and archival plates. Planned model; weights are not published yet.",
       "detail": "texture",
       "display_name": "LocalSR Scans M",
@@ -1890,6 +1969,7 @@
       "content": [
         "scans"
       ],
+      "core_ml_units": [],
       "description": "1\u00d7 print-scan descreener (NAFNet-Descreen-DCT) for offset magazines, newspapers, rotogravure, and Ben-Day halftones. Planned model; weights are not published yet.",
       "detail": "texture",
       "display_name": "LocalSR Descreen",
@@ -1941,6 +2021,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "1\u00d7 colourisation model for black-and-white photos. Planned model; weights are not published yet.",
       "detail": "generative",
       "display_name": "LocalSR Colour v2",
@@ -1993,6 +2074,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "Stage 2 face restoration model (~30M pure-conv, 512 px aligned face crops) for the Faces step. Planned model; weights are not published yet.",
       "detail": "generative",
       "display_name": "LocalSR Face Realistic",
@@ -2044,6 +2126,7 @@
       "content": [
         "astro"
       ],
+      "core_ml_units": [],
       "description": "Linear-light 1\u00d7 astrophotography denoiser (AstroDenoise-NAFNet, 18.01M parameters) for 32-bit FITS deep-sky masters and nightscapes. Planned model; weights are not published yet.",
       "detail": "faithful",
       "display_name": "LocalSR Astro Denoise",
@@ -2096,6 +2179,7 @@
       "content": [
         "astro"
       ],
+      "core_ml_units": [],
       "description": "Linear-light 1\u00d7 optical star PSF deconvolution model (AstroDeconv-NAFNet, 21.73M parameters) for 32-bit FITS deep-sky masters. Planned model; weights are not published yet.",
       "detail": "faithful",
       "display_name": "LocalSR Astro Deconvolution",
@@ -2148,6 +2232,7 @@
       "content": [
         "raw"
       ],
+      "core_ml_units": [],
       "description": "Sensor-space 1\u00d7 joint demosaic and denoise model (2\u00d72 packed NAFNet, 28.02M parameters) writing Linear DNG output. Planned model; weights are not published yet.",
       "detail": "faithful",
       "display_name": "LocalSR RAW Bayer",
@@ -2199,6 +2284,7 @@
       "content": [
         "raw"
       ],
+      "core_ml_units": [],
       "description": "Sensor-space 1\u00d7 joint demosaic and denoise model (6\u00d76 packed NAFNet, 21.75M parameters) for Fujifilm X-Trans sensors, writing Linear DNG output. Planned model; weights are not published yet.",
       "detail": "faithful",
       "display_name": "LocalSR RAW X-Trans",
@@ -2250,6 +2336,7 @@
       "content": [
         "raw"
       ],
+      "core_ml_units": [],
       "description": "Linear-light 1\u00d7 RAW denoiser (NAFNet) for linear DNG and other non-Bayer/non-X-Trans camera RAWs, writing Linear DNG output. Planned model; weights are not published yet.",
       "detail": "faithful",
       "display_name": "LocalSR RAW Linear",
@@ -2300,6 +2387,10 @@
       "commercial_use_status": "allowed",
       "content": [
         "illustration"
+      ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
       ],
       "description": "2\u00d7 and 4\u00d7 black-and-white manga and comic upscaler (RealPLKSR, 7.3M parameters) built to keep screentones, crosshatching, and lettering sharp. Planned model; weights are not published yet.",
       "detail": "texture",
@@ -2353,6 +2444,10 @@
       "content": [
         "illustration"
       ],
+      "core_ml_units": [
+        "CPU_AND_NE",
+        "CPU_AND_GPU"
+      ],
       "description": "4\u00d7 upscaler (RealPLKSR, 7.3M parameters) for 3D renders, 2D cel art, game textures, vector diagrams, and desktop UI screenshots. Planned model; weights are not published yet.",
       "detail": "texture",
       "display_name": "LocalSR CGI & Art",
@@ -2405,6 +2500,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "1\u00d7 optical defocus and motion deblur model (Restormer-FiLM, 26.3M parameters) for missed focus and handheld camera shake. Planned model; weights are not published yet.",
       "detail": "faithful",
       "display_name": "LocalSR Deblur",
@@ -2459,6 +2555,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "Controllable 1\u20134 step generative photo recovery and 2\u00d7/4\u00d7 upscaler (FLUX.2-klein-4B Dual-LoRA) for heavily degraded photos. Planned model; weights are not published yet.",
       "detail": "generative",
       "display_name": "LocalSR Recover",
@@ -2510,6 +2607,7 @@
       "content": [
         "photo"
       ],
+      "core_ml_units": [],
       "description": "1\u00d7 reflection-removal model for photos taken through glass and windows. Planned model; weights are not published yet.",
       "detail": "generative",
       "display_name": "LocalSR Reflections",
@@ -2871,6 +2969,7 @@
       "content": [
         "face"
       ],
+      "core_ml_units": [],
       "description": "Small CPU face detector and landmarks that find and align the faces to restore.",
       "detail": "texture",
       "display_name": "Face Landmarker bundle",
@@ -2920,6 +3019,7 @@
       "commercial_use_allowed": true,
       "commercial_use_status": "allowed",
       "content": [],
+      "core_ml_units": [],
       "description": "Small CPU detector that finds the lines of text in a photo for the Text step.",
       "detail": "texture",
       "display_name": "PP-OCRv4 Text Detector (mobile)",

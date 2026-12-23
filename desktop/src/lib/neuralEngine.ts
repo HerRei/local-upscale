@@ -24,12 +24,19 @@ const CORE_ML_GPU_ARCHITECTURES = new Set([] as string[]);
 
 /**
  * A catalog model, or only its architecture (a caller without the catalog entry). The catalog
- * entry is what decides: a checkpoint that shares the photo's group-norm statistics across tiles
- * (`shared_tile_statistics`, the 1x RealPLKSR denoiser) gets no Core ML units in the engine's
- * load_model (src/localsr/core/inference.py), whatever its architecture, and runs on PyTorch.
+ * entry is what decides: its `core_ml_units` are the engine's own rule
+ * (coreml_runtime.catalog_coreml_units, which load_model in src/localsr/core/inference.py uses):
+ * per-checkpoint exceptions such as the face model, and no Core ML for a checkpoint that shares
+ * the photo's group-norm statistics across tiles (the 1x RealPLKSR denoiser), whatever its
+ * architecture. The architecture sets above are the fallback for entries without that field.
  */
 export type RouteModel =
-  string | { architecture?: CatalogModel['architecture']; shared_tile_statistics?: boolean };
+  | string
+  | {
+      architecture?: CatalogModel['architecture'];
+      shared_tile_statistics?: boolean;
+      core_ml_units?: string[];
+    };
 
 function architectureOf(model?: RouteModel): string | undefined {
   return typeof model === 'string' ? model : model?.architecture;
@@ -38,6 +45,11 @@ function architectureOf(model?: RouteModel): string | undefined {
 /** Whether Core ML runs this model, on the Neural Engine first or on the Apple GPU only. */
 function coreMlUnit(model: RouteModel): 'Neural Engine' | 'Apple GPU' | undefined {
   if (typeof model !== 'string' && model.shared_tile_statistics) return undefined;
+  if (typeof model !== 'string' && model.core_ml_units) {
+    const [first] = model.core_ml_units;
+    if (first === 'CPU_AND_NE') return 'Neural Engine';
+    return first === undefined ? undefined : 'Apple GPU';
+  }
   const architecture = architectureOf(model) ?? '';
   if (NEURAL_ENGINE_ARCHITECTURES.has(architecture)) return 'Neural Engine';
   if (CORE_ML_GPU_ARCHITECTURES.has(architecture)) return 'Apple GPU';
@@ -237,7 +249,12 @@ function fitLabel(fit: Fit, tr: Translator): string {
 
 /** How a model fits the selected hardware, worded for the details pane and the list rows. */
 export function fitLine(
-  model: { architecture?: string; shared_tile_statistics?: boolean; vram_estimate_mb: number },
+  model: {
+    architecture?: string;
+    shared_tile_statistics?: boolean;
+    core_ml_units?: string[];
+    vram_estimate_mb: number;
+  },
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
   device: DeviceInfo | undefined,

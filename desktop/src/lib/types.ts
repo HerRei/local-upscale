@@ -37,6 +37,9 @@ export interface CatalogModel {
   speed_tier: number;
   recommended_halo: number;
   shared_tile_statistics?: boolean;
+  /** The Core ML units the engine runs it on, in order (`CPU_AND_NE` first: the Neural Engine);
+   *  empty when it runs on PyTorch. Exported from coreml_runtime.catalog_coreml_units. */
+  core_ml_units?: string[];
   source_url: string;
   license_name: string;
   license_url: string;

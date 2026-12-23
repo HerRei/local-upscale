@@ -18365,6 +18365,7 @@ fn extended_prepare_supports_video_and_generative_photo_bundles() {
             .find(|m| m.model_id == model_id)
             .unwrap();
         model.architecture = "SPAN".into();
+        model.core_ml_units = vec!["CPU_AND_NE".into(), "CPU_AND_GPU".into()];
         model.shared_tile_statistics = false;
     }
     let install_req = install_prepare_request(&state, &model_id).unwrap();
@@ -18374,6 +18375,32 @@ fn extended_prepare_supports_video_and_generative_photo_bundles() {
             .is_some_and(|req| req["data"]["install_prepare"] == true),
         "expected install_prepare request for Core ML eligible checkpoint"
     );
+
+    // The shipped catalog decides: Best (RealPLKSR, Core ML on the Neural Engine) and the face
+    // model are compiled at install; the 1x RealPLKSR denoiser (PyTorch) and HAT are not.
+    {
+        let mut catalog = lock(&state.catalog).unwrap();
+        for model in &mut catalog.models {
+            if matches!(
+                model.model_id.as_str(),
+                "realplksr_nomoswebphoto_x4"
+                    | "localsr_faces_x1"
+                    | "denoise_realplksr_1x"
+                    | "hat_s_x4"
+            ) {
+                model.installed = true;
+            }
+        }
+    }
+    for (id, prepared) in [
+        ("realplksr_nomoswebphoto_x4", true),
+        ("localsr_faces_x1", true),
+        ("denoise_realplksr_1x", false),
+        ("hat_s_x4", false),
+    ] {
+        let request = install_prepare_request(&state, id).unwrap();
+        assert_eq!(request.is_some(), prepared, "{id}");
+    }
 }
 
 mod own_settings_and_queue_end {
@@ -19358,9 +19385,6 @@ fn apxh_10_benchmark_lists_only_eligible_neural_engine_routes() {
         if model.model_id == "fbcnn_color" {
             model.shared_tile_statistics = true;
         }
-        if model.model_id == "realplksr_nomoswebphoto_x4" {
-            model.architecture = "PLKSR".into();
-        }
     }
     let plan = serde_json::to_value(crate::benchmark_speeds::benchmark_plan(app.state()).unwrap())
         .unwrap();
@@ -19368,19 +19392,20 @@ fn apxh_10_benchmark_lists_only_eligible_neural_engine_routes() {
         crate::benchmark_speeds::speed_rows(app.state(), Some("neural-engine".into())).unwrap(),
     )
     .unwrap();
+    // Three installed models on the GPU, plus the Neural Engine for SPAN and Best (RealPLKSR
+    // runs there through Core ML); FBCNN shares its tile statistics here, so it gets no route.
     assert_eq!(plan["model_speeds"]["models"], 3);
-    assert_eq!(plan["model_speeds"]["estimate"]["seconds"], 28.0);
+    assert_eq!(plan["model_speeds"]["estimate"]["seconds"], 35.0);
     let rows = rows.as_array().unwrap();
     assert!(!rows.iter().any(|r| r["model_id"] == "fbcnn_color"));
-    assert!(!rows
-        .iter()
-        .any(|r| r["model_id"] == "realplksr_nomoswebphoto_x4"));
-    let installed: Vec<_> = rows
+    assert!(!rows.iter().any(|r| r["model_id"] == "denoise_realplksr_1x"));
+    let mut installed: Vec<_> = rows
         .iter()
         .filter(|r| r["installed"] == true)
         .map(|r| r["model_id"].as_str().unwrap())
         .collect();
-    assert_eq!(installed, vec!["span_photo_x4"]);
+    installed.sort();
+    assert_eq!(installed, vec!["realplksr_nomoswebphoto_x4", "span_photo_x4"]);
 }
 
 #[test]

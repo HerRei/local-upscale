@@ -186,12 +186,23 @@ fn catalog_unit(model: Option<&CatalogModel>) -> &'static str {
     }
 }
 
+/// Whether the engine runs this model on the Neural Engine: Core ML tries the Neural Engine
+/// first for it (the catalog's `core_ml_units`), and it does not share the photo's tile
+/// statistics (a compiled program cannot take them).
 pub(crate) fn supports_neural_engine(model: &CatalogModel) -> bool {
     !model.shared_tile_statistics
-        && matches!(
-            model.architecture.as_str(),
-            "SPAN" | "ESRGAN" | "FBCNN" | "PULSE"
-        )
+        && model
+            .core_ml_units
+            .first()
+            .is_some_and(|unit| unit == NEURAL_ENGINE_UNIT)
+}
+
+/// Core ML's compute-unit name for the Neural Engine (coreml_runtime.NEURAL_ENGINE).
+pub(crate) const NEURAL_ENGINE_UNIT: &str = "CPU_AND_NE";
+
+/// Whether the engine runs this model through Core ML at all, on the Neural Engine or the GPU.
+pub(crate) fn runs_on_core_ml(model: &CatalogModel) -> bool {
+    !model.shared_tile_statistics && !model.core_ml_units.is_empty()
 }
 
 fn route_neural(model: Option<&CatalogModel>, device: &str, neural: bool) -> bool {
