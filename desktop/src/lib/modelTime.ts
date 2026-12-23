@@ -470,9 +470,23 @@ export function hardwareBundleEstimate(
   const basisText = tr('modelLibrary.time.basis.hardware', { unit: unitName });
   if (kind === 'video') {
     if (id === 'kandinsky_vsr_2_q8') return undefined;
+    if (id === 'localsr_live_x2_v1') {
+      // Neural Engine, measured on an M1 Pro with the hardware encoder: no GPU basis.
+      const seconds = LIVE_SECONDS_PER_FRAME;
+      const duration = spokenRoughDuration(seconds, true, tr);
+      return {
+        cell: {
+          text: formatRoughDuration(seconds, true, tr),
+          basis: tr('modelLibrary.time.cell.perFrameRough'),
+          spoken: tr('modelLibrary.time.spoken.perFrameRough', { duration }),
+          duration,
+        },
+        job: tr('modelLibrary.time.job.liveCold'),
+        basisText: tr('modelLibrary.time.basis.liveMeasured'),
+      };
+    }
     const baseM1PerFrame = videoColdSecondsPerFrame(id, hardware?.device?.type ?? deviceId);
-    const seconds =
-      id === 'localsr_live_x2_v1' ? baseM1PerFrame : Math.max(0.2, baseM1PerFrame * mult);
+    const seconds = Math.max(0.2, baseM1PerFrame * mult);
     const text = formatRoughDuration(seconds, true, tr);
     if (!text) return undefined;
     const duration = spokenRoughDuration(seconds, true, tr);

@@ -348,6 +348,10 @@ describe('the words of a time', () => {
       m1Pro,
     );
     expect(liveEst?.cell.text).toMatch(/^≈ 0\.[1-9] s$/);
+    expect(liveEst?.job).toBe('720p source · per frame · estimate');
+    expect(liveEst?.basisText).toBe(
+      'Measured on the Neural Engine of an M1 Pro, hardware encoding included.',
+    );
 
     const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
     expect(videoClassicCell?.basis).toBe('per frame · estimate');
