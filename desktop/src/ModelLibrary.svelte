@@ -488,9 +488,9 @@
   function soonAuthor(model: ComingSoonModel): string {
     return model.author?.trim() || 'LocalSR';
   }
-  function soonLicense(model: ComingSoonModel): string {
-    if ('licenses' in model && model.licenses?.length) return photoModelLicences(model);
-    return model.license_name;
+  /** Unreleased weights have no decided licence yet, so a stand-in shows none. */
+  function soonLicense(_model: ComingSoonModel): string {
+    return '';
   }
   function soonSort<T extends ComingSoonModel>(list: readonly T[]): T[] {
     return [...list].sort((left, right) => soonName(left).localeCompare(soonName(right)));

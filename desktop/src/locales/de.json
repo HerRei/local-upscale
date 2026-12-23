@@ -1910,7 +1910,7 @@
   "modelLibrary.closeAria": "Modellbibliothek schließen",
   "modelLibrary.comingSoon.heading": "Demnächst",
   "modelLibrary.comingSoon.rowAria": "{{name}}, demnächst",
-  "modelLibrary.comingSoon.tip": "Noch im Training oder Test. Jedes Modell erscheint per Update, sobald es in einem Blindtest besser abschneidet als das bisherige in LocalSR.",
+  "modelLibrary.comingSoon.tip": "Noch nicht veröffentlicht. Jedes Modell erscheint per Update, sobald es in einem Blindtest besser abschneidet als das bisherige in LocalSR.",
   "modelLibrary.context.choosingFor": "Auswahl für {{target}}",
   "modelLibrary.context.choosingForEdit": "Auswahl für Bearbeiten",
   "modelLibrary.context.custom": "Benutzerdefiniert",

@@ -2464,6 +2464,24 @@ describe('Coming soon', () => {
     await user.click(screen.getByRole('button', { name }));
   };
 
+  it('stand-ins show no licence in the row or in the details (M30)', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, {
+      slot: 'primary',
+      task: 'upscale',
+      content: 'photo',
+      quality: 'quick',
+    });
+    const list = screen.getByLabelText('Models');
+    await openGroup(user, /^Upscale photos/);
+    const row = within(list).getByRole('button', { name: 'LocalSR Scans M, coming soon' });
+    expect(row.querySelector('.pill')).toBeNull();
+    await user.click(row);
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Status')).toBeTruthy();
+    expect(within(detail).queryByText('Licence')).toBeNull();
+  });
+
   it('stand-ins sit under Coming soon at the end of their group', async () => {
     const user = userEvent.setup();
     renderLibrary(undefined, {
