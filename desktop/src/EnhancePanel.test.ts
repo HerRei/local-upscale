@@ -1883,4 +1883,22 @@ describe('Edit › Mode: Change | Expand (Labs)', () => {
       resetLocaleForTests();
     }
   });
+  it('names the Model section’s edit row in the interface language (Bearbeiten, 编辑)', async () => {
+    const { setLocalePreference, resetLocaleForTests } = await import('./lib/i18n');
+    try {
+      for (const [locale, word] of [
+        ['de', 'Bearbeiten'],
+        ['zh-CN', '编辑'],
+      ] as const) {
+        setLocalePreference(locale);
+        const view = await mountMode();
+        expect(view.container.querySelector('.edit-model-row .stage')?.textContent?.trim()).toBe(
+          word,
+        );
+        view.unmount();
+      }
+    } finally {
+      resetLocaleForTests();
+    }
+  });
 });

@@ -103,3 +103,42 @@ test('a shape sets the frame on the viewer; Expand sends the open photo only', a
   expect(input.expand).toBeTruthy();
   expect(input.prompt).toBe('');
 });
+
+for (const width of [880, 1024, 1440, 1920]) {
+  test(`the edge readout is never cut by the viewer at ${width} px, on all four sides`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: width >= 1440 ? 900 : 700 });
+    await openApp(page, scenario());
+    await showPane(page, 'enhance');
+    await modeRow(page).getByRole('radio', { name: 'Expand' }).click();
+    if (await isCompactLayout(page)) await showPane(page, 'preview');
+    for (const edge of ['Right', 'Left', 'Top', 'Bottom']) {
+      const handle = page.getByRole('slider', { name: `${edge} edge` });
+      await handle.focus();
+      await page.keyboard.press('End');
+      const readout = page.locator('.expand-readout');
+      await expect(readout).toBeVisible();
+      await expect(readout).toHaveCSS('visibility', 'visible');
+      const fits = await readout.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        // Every ancestor that clips: the readout must lie inside each of them.
+        for (let node = el.parentElement; node; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (style.overflow === 'visible' && style.overflowX === 'visible') continue;
+          const clip = node.getBoundingClientRect();
+          if (
+            box.left < clip.left - 0.5 ||
+            box.top < clip.top - 0.5 ||
+            box.right > clip.right + 0.5 ||
+            box.bottom > clip.bottom + 0.5
+          )
+            return `${node.className}: ${JSON.stringify(box)} outside ${JSON.stringify(clip)}`;
+        }
+        return box.width > 0 && el.scrollWidth <= el.clientWidth ? 'ok' : 'text cut';
+      });
+      expect(fits, edge).toBe('ok');
+      await expect(readout).toContainText('%');
+    }
+  });
+}

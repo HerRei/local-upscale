@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -227,6 +227,64 @@ describe('the overlay', () => {
     expect(changes.at(-1)?.right).toBe(40);
     await fireEvent.keyDown(right, { key: 'End' });
     expect(changes.at(-1)?.right).toBe(2000);
+  });
+  it('places the readout inside the viewer when the right handle is at its edge', async () => {
+    // Viewer 600 × 400 at 0,0; the right handle's centre on the viewer's right edge.
+    const host = document.createElement('div');
+    host.style.position = 'relative';
+    document.body.append(host);
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+        x: left,
+        y: top,
+      }) as DOMRect;
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === host) return rect(0, 0, 600, 400);
+        if (this.classList.contains('edge-right')) return rect(588, 188, 24, 24);
+        return rect(0, 0, 0, 0);
+      });
+    const parent = vi
+      .spyOn(HTMLElement.prototype, 'offsetParent', 'get')
+      .mockImplementation(() => host);
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(110);
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(20);
+    try {
+      render(ExpandOverlay, {
+        target: host,
+        props: {
+          media: { width: 4000, height: 3000 },
+          sides: { left: 0, top: 0, right: 2000, bottom: 0 },
+          onChange: vi.fn(),
+        },
+      });
+      await fireEvent.focus(screen.getByRole('slider', { name: 'Right edge' }));
+      const readout = await waitFor(() => {
+        const el = host.querySelector<HTMLElement>('.expand-readout');
+        expect(el?.style.visibility).toBe('visible');
+        return el!;
+      });
+      expect(readout.textContent).toContain('+2,000 px');
+      const left = Number.parseFloat(readout.style.left);
+      const top = Number.parseFloat(readout.style.top);
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(left + 110).toBeLessThanOrEqual(600 - 12);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(top + 20).toBeLessThanOrEqual(400);
+    } finally {
+      spy.mockRestore();
+      parent.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+      host.remove();
+    }
   });
   it('shows no handles outside expand mode', () => {
     render(ExpandOverlay, {

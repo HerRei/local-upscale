@@ -255,6 +255,39 @@ export function readout(
   return { pixels, percent: Math.round((pixels / extent(photo, edge)) * 100) };
 }
 
+/**
+ * Where an edge's readout ("+800 px · 50 %") goes, in the viewer's pixels: on the inner side of
+ * the handle (towards the photo), clear of the 24-px handle, then clamped into the viewer, so it is
+ * never cut by the viewer's edge: not at the cap, not with the handle in a corner, not zoomed in.
+ */
+export function placeReadout(
+  edge: Edge,
+  handle: { x: number; y: number },
+  box: Size,
+  viewer: Size,
+  gap = 14,
+  margin = 8,
+): { left: number; top: number } {
+  const left =
+    edge === 'right'
+      ? handle.x - gap - box.width
+      : edge === 'left'
+        ? handle.x + gap
+        : handle.x - box.width / 2;
+  const top =
+    edge === 'bottom'
+      ? handle.y - gap - box.height
+      : edge === 'top'
+        ? handle.y + gap
+        : handle.y - box.height / 2;
+  const clamp = (value: number, room: number, size: number): number =>
+    Math.max(margin, Math.min(value, room - size - margin));
+  return {
+    left: Math.round(clamp(left, viewer.width, box.width)),
+    top: Math.round(clamp(top, viewer.height, box.height)),
+  };
+}
+
 /** Arrow keys on an edge: the outward arrow adds 1 % (Shift 5 %), the other takes it back. */
 export function nudgeEdge(
   photo: Size,

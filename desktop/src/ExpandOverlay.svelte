@@ -4,6 +4,7 @@
    * area as one flat fill and a readout while an edge moves. It holds no state of its own: the
    * pane keeps the sides. Geometry is lib/expand.ts.
    */
+  import { tick } from 'svelte';
   import { formatNumber, t } from './lib/i18n';
   import {
     canSlide,
@@ -12,6 +13,7 @@
     newSize,
     nudgeEdge,
     placePhoto,
+    placeReadout,
     readout,
     sideLimit,
     type Edge,
@@ -162,9 +164,43 @@
   $: shown = drag && typeof drag.edge === 'string' && drag.edge !== 'photo' ? drag.edge : focused;
   $: info = shown ? readout(media, sides, shown) : null;
   $: movable = canSlide(media, sides, 'x') || canSlide(media, sides, 'y');
+
+  // The readout lives beside the stage, not in it: it is placed in the viewer's pixels (inner side
+  // of the handle, clamped into the viewer) and keeps its size at any zoom.
+  let stageEl: HTMLDivElement | null = null;
+  let readoutEl: HTMLDivElement | null = null;
+  const handleEls: Partial<Record<Edge, HTMLDivElement>> = {};
+  let readoutAt: { left: number; top: number } | null = null;
+  let placedFor: Edge | null = null;
+  $: if (shown !== placedFor) {
+    // Another edge (or none): hide the readout until it is measured in its new place.
+    placedFor = shown;
+    readoutAt = null;
+  }
+  $: if (shown) void placeLater(shown, sides, stageStyle);
+
+  async function placeLater(edge: Edge, ..._changed: unknown[]): Promise<void> {
+    await tick();
+    const host = stageEl?.offsetParent as HTMLElement | null;
+    const handle = handleEls[edge];
+    if (!host || !handle || !readoutEl || shown !== edge) return;
+    const view = host.getBoundingClientRect();
+    const at = handle.getBoundingClientRect();
+    readoutAt = placeReadout(
+      edge,
+      { x: at.left + at.width / 2 - view.left, y: at.top + at.height / 2 - view.top },
+      { width: readoutEl.offsetWidth, height: readoutEl.offsetHeight },
+      { width: view.width, height: view.height },
+    );
+  }
 </script>
 
-<div class="expand-stage" style={stageStyle} aria-hidden={editing ? undefined : 'true'}>
+<div
+  class="expand-stage"
+  bind:this={stageEl}
+  style={stageStyle}
+  aria-hidden={editing ? undefined : 'true'}
+>
   <!-- The new area: four bands round the photo, so nothing is ever drawn over the picture. -->
   {#each bands as band (band.side)}
     <div class="expand-new" data-side={band.side} style={band.style}></div>
@@ -199,6 +235,7 @@
         aria-valuenow={sides[edge]}
         aria-valuetext={$t('expand.handle.valueText', { pixels: formatNumber(sides[edge]) })}
         style={anchor(edge)}
+        bind:this={handleEls[edge]}
         on:pointerdown={(event) => begin(event, edge)}
         on:pointermove={move}
         on:pointerup={end}
@@ -223,16 +260,23 @@
         on:pointercancel={end}
       ></div>
     {/each}
-    {#if info && shown}
-      <div class="expand-readout" aria-hidden="true" style={anchor(shown)}>
-        {$t('expand.handle.readout', {
-          pixels: formatNumber(info.pixels),
-          percent: `${formatNumber(info.percent)} %`,
-        })}
-      </div>
-    {/if}
   {/if}
 </div>
+{#if editing && info && shown}
+  <div
+    class="expand-readout"
+    aria-hidden="true"
+    bind:this={readoutEl}
+    style={readoutAt
+      ? `left:${readoutAt.left}px;top:${readoutAt.top}px;visibility:visible`
+      : 'left:0;top:0;visibility:hidden'}
+  >
+    {$t('expand.handle.readout', {
+      pixels: formatNumber(info.pixels),
+      percent: `${formatNumber(info.percent)} %`,
+    })}
+  </div>
+{/if}
 
 <style>
   .expand-stage {
@@ -306,7 +350,8 @@
   }
   .expand-readout {
     position: absolute;
-    transform: translate(8px, 8px);
+    z-index: 1;
+    pointer-events: none;
     padding: 2px 6px;
     font-size: calc(12px * var(--ui-scale));
     font-variant-numeric: tabular-nums;

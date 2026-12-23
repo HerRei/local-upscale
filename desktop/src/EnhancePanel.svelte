@@ -3287,7 +3287,10 @@
                       .join(' · ')
                   : ''}
                 <div class="plan-row edit-model-row" role="listitem">
-                  <span class="stage">{stage.label}</span>
+                  <!-- The plan's labels are English keys: the edit row names the task in the UI's language. -->
+                  <span class="stage">
+                    {stage.kind === 'edit' ? $t('statusBar.action.edit') : stage.label}
+                  </span>
                   {#if stage.editModel}
                     <div class="upscale-model-control">
                       <Popover
