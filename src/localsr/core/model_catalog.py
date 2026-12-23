@@ -2442,7 +2442,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         summary="Fast 2× video upscaling for clips up to 720p",
         description=(
             "Upscales videos up to 1280×720 to twice their size on the Neural Engine of Apple "
-            "silicon Macs: about LIVE_FPS frames a second on an M1 Pro, hardware encoding "
+            "silicon Macs: about 20 frames a second on an M1 Pro, hardware encoding "
             "included. A small model (PULSE, 78,000 parameters) trained from LocalSR Photo M; "
             "it sharpens edges and removes compression blocks without drawing new detail. "
             f"{LIVE_TRAINING_CREDIT}."

@@ -132,7 +132,11 @@ pub fn engine_for_window(
             engine.features.push(RECOVER_LABS_FEATURE.into());
         }
     }
-    if engine.video_engines.iter().any(|kind| kind == LIVE_ENGINE_KIND) {
+    if engine
+        .video_engines
+        .iter()
+        .any(|kind| kind == LIVE_ENGINE_KIND)
+    {
         if !settings.live_video {
             engine.video_engines.retain(|kind| kind != LIVE_ENGINE_KIND);
         }

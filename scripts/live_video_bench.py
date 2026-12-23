@@ -95,6 +95,12 @@ def main() -> int:
         if elapsed >= edge:
             windows.append(round((frames - base_frames) / args.window, 2))
             base_frames, edge = frames, edge + args.window
+    # Sustained rate: from the first upscaled frame to the last, so model load is left out.
+    sustained = None
+    if len(progress) >= 2 and progress[-1][0] > progress[0][0]:
+        sustained = round(
+            (progress[-1][1] - progress[0][1]) / (progress[-1][0] - progress[0][0]), 2
+        )
     frames = progress[-1][1] if progress else 0
     job_seconds = progress[-1][0] if progress else wall
     with av.open(str(out)) as result:
@@ -115,6 +121,8 @@ def main() -> int:
                 "job_seconds": round(job_seconds, 2),
                 "wall_seconds_with_load_and_mux": round(wall, 2),
                 "fps_mean": round(frames / job_seconds, 2) if job_seconds else None,
+                "fps_sustained": sustained,
+                "first_frame_seconds": round(progress[0][0], 2) if progress else None,
                 "fps_windows": windows,
                 "output": summary,
                 "notes": notes[-4:],

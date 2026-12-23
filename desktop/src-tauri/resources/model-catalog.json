@@ -3555,7 +3555,7 @@
       "automated_download_allowed": true,
       "availability": "available",
       "commercial_use_allowed": true,
-      "description": "Upscales videos up to 1280\u00d7720 to twice their size on the Neural Engine of Apple silicon Macs: about LIVE_FPS frames a second on an M1 Pro, hardware encoding included. A small model (PULSE, 78,000 parameters) trained from LocalSR Photo M; it sharpens edges and removes compression blocks without drawing new detail. Trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video.",
+      "description": "Upscales videos up to 1280\u00d7720 to twice their size on the Neural Engine of Apple silicon Macs: about 20 frames a second on an M1 Pro, hardware encoding included. A small model (PULSE, 78,000 parameters) trained from LocalSR Photo M; it sharpens edges and removes compression blocks without drawing new detail. Trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video.",
       "detail": "faithful",
       "engine_id": "localsr.video.live_ane",
       "engine_kind": "live_ane",

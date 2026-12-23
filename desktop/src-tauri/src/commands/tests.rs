@@ -20204,11 +20204,14 @@ mod live_video {
 
     #[test]
     fn starting_a_live_job_with_the_switch_off_is_refused() {
+        // Start, Try others, the estimate and the preview patch all check through here.
         let (_directory, state) = estimate_state();
-        let refused = start_jobs_checked(&state, live_input())
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("Labs"), "{refused}");
+        for scope in [StartScope::Job, StartScope::Patch] {
+            let refused = prepare_start_input(&state, &mut live_input(), scope)
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("Settings › Labs"), "{refused}");
+        }
     }
 
     #[test]
@@ -20221,12 +20224,18 @@ mod live_video {
             .video_engines
             .push(LIVE_ENGINE_KIND.into());
         let engine = state.snapshot().unwrap().engine.unwrap();
-        assert!(!engine.video_engines.iter().any(|kind| kind == LIVE_ENGINE_KIND));
+        assert!(!engine
+            .video_engines
+            .iter()
+            .any(|kind| kind == LIVE_ENGINE_KIND));
         assert!(engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
 
         apply_preference(&state, "live_video", &serde_json::json!(true)).unwrap();
         let engine = state.snapshot().unwrap().engine.unwrap();
-        assert!(engine.video_engines.iter().any(|kind| kind == LIVE_ENGINE_KIND));
+        assert!(engine
+            .video_engines
+            .iter()
+            .any(|kind| kind == LIVE_ENGINE_KIND));
         assert!(engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
 
         // An engine without the live mode (not Apple silicon) offers no switch at all.
