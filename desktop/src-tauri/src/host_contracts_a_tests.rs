@@ -165,6 +165,11 @@ fn c2_c4_c5_c6_fits_settings_media_fields_and_bit_depth_resolution() {
         16
     );
     assert_eq!(resolve_photo_bit_depth("png", Some("auto"), 8, Some(8)), 8);
+    // A 10-bit AVIF is high bit depth (R1-03).
+    assert_eq!(
+        resolve_photo_bit_depth("png", Some("auto"), 8, Some(10)),
+        16
+    );
     assert_eq!(resolve_photo_bit_depth("png", Some("auto"), 8, None), 8);
     assert_eq!(resolve_photo_bit_depth("png", Some("8"), 16, Some(16)), 8);
     assert_eq!(resolve_photo_bit_depth("tif", Some("16"), 8, Some(8)), 16);

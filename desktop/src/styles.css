@@ -5845,6 +5845,22 @@ select {
 .canvas-well:has(.comparison-view-pill):not(:has(.video-hud)) .viewer-banner {
   bottom: calc(max(16px, var(--notice-room, 0px)) + 42px);
 }
+/* With a video bar the switch sits just above the bar, so the notes and banners go above the
+   switch, as the Hold M hint does (R2-08). */
+.canvas-well:has(.video-hud):has(.comparison-view-pill)
+  :is(
+    .viewer-note:not(.hold-m-hint),
+    .comparison-note,
+    .playback-note,
+    .viewer-banner,
+    .viewer-inline-message,
+    .playback-preparation,
+    .comparison-error,
+    .video-comparison-load-error,
+    .video-error
+  ) {
+  bottom: calc(var(--video-hud-room, calc(max(14px, var(--notice-room, 0px)) + 44px)) + 42px);
+}
 
 @media (max-width: 700px) {
   .benchmark-hero {

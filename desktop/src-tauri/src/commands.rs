@@ -1723,15 +1723,15 @@ pub fn add_media(
     app: AppHandle,
     paths: Vec<String>,
     replace: bool,
-) -> AppResult<Vec<String>> {
+) -> AppResult<AddMediaReply> {
     crate::updates::ensure_not_installing(&state)?;
     let _scheduler = lock(&state.scheduler)?;
-    let (to_probe, ids) = add_media_with_ids(&state, paths, replace, false)?;
+    let (reply, to_probe) = add_media_reply_checked(&state, paths, replace)?;
     for encoded in to_probe {
         let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
     }
     emit_state_changed(&app);
-    Ok(ids)
+    Ok(reply)
 }
 
 /// Adds the files of a trusted request file: photos that are regular files, nothing else (no
@@ -2005,7 +2005,57 @@ pub(crate) fn add_media_checked(
     paths: Vec<String>,
     replace: bool,
 ) -> AppResult<Vec<String>> {
-    Ok(add_media_with_ids(state, paths, replace, false)?.0)
+    Ok(add_media_reply_checked(state, paths, replace)?.1)
+}
+
+/// What `add_media` answers: the ids as `add_media_with_ids` returns them, and the files it
+/// left out because LocalSR cannot read them (R1-02: the readable files of a drop are added).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AddMediaReply {
+    pub ids: Vec<String>,
+    /// The left-out files by name, every one of them.
+    pub skipped: Vec<String>,
+    /// One sentence for the screen: three names and "and N more".
+    pub skipped_message: String,
+    /// The same sentence with every name, for Details.
+    pub skipped_detail: String,
+}
+
+pub(crate) fn add_media_reply_checked(
+    state: &AppState,
+    paths: Vec<String>,
+    replace: bool,
+) -> AppResult<(AddMediaReply, Vec<String>)> {
+    let os = std::env::consts::OS;
+    if paths.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation(
+            "too many media files were selected".into(),
+        ));
+    }
+    let selection = normalize_media_selection_for_os(paths, &state.grants, os)?;
+    if selection.media.is_empty() && !selection.skipped.is_empty() {
+        return Err(unsupported_media_error(&selection.skipped, os));
+    }
+    let (to_probe, ids) = add_normalized_media(state, selection.media, replace)?;
+    let reply = AddMediaReply {
+        ids,
+        skipped: selection
+            .skipped
+            .iter()
+            .map(|path| file_display_name(path))
+            .collect(),
+        skipped_message: if selection.skipped.is_empty() {
+            String::new()
+        } else {
+            unsupported_media_message(&selection.skipped, os)
+        },
+        skipped_detail: if selection.skipped.is_empty() {
+            String::new()
+        } else {
+            unsupported_media_detail(&selection.skipped, os)
+        },
+    };
+    Ok((reply, to_probe))
 }
 
 /// Adds the media and returns the paths to probe and the ids of every added or already listed
@@ -2028,6 +2078,15 @@ fn add_media_with_ids(
     } else {
         normalize_media_paths_checked(paths, &state.grants)?
     };
+    add_normalized_media(state, normalized, replace)
+}
+
+fn add_normalized_media(
+    state: &AppState,
+    normalized: Vec<(PathBuf, &'static str)>,
+    replace: bool,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    crate::updates::ensure_not_installing(state)?;
     if replace {
         if lock(&state.database)?.has_inflight_jobs()? {
             return Err(AppError::Validation(
@@ -15667,13 +15726,17 @@ fn file_display_name(path: &Path) -> String {
 }
 
 fn format_file_name_list(paths: &[PathBuf]) -> String {
-    const MAX_LISTED: usize = 3;
+    format_file_names(paths, 3)
+}
+
+/// The names of `paths`, the first `max_listed` of them and "and N more" for the rest.
+fn format_file_names(paths: &[PathBuf], max_listed: usize) -> String {
     let names: Vec<String> = paths
         .iter()
-        .take(MAX_LISTED)
+        .take(max_listed)
         .map(|path| file_display_name(path))
         .collect();
-    let remaining = paths.len().saturating_sub(MAX_LISTED);
+    let remaining = paths.len().saturating_sub(max_listed);
     if remaining > 0 {
         return format!("{}, and {remaining} more", names.join(", "));
     }
@@ -15689,7 +15752,15 @@ fn format_file_name_list(paths: &[PathBuf]) -> String {
 }
 
 fn unsupported_media_message(paths: &[PathBuf], os: &str) -> String {
-    let names = format_file_name_list(paths);
+    unsupported_media_sentence(paths, os, format_file_name_list(paths))
+}
+
+/// The same sentence with every file named, for the Details of the message.
+fn unsupported_media_detail(paths: &[PathBuf], os: &str) -> String {
+    unsupported_media_sentence(paths, os, format_file_names(paths, usize::MAX))
+}
+
+fn unsupported_media_sentence(paths: &[PathBuf], os: &str, names: String) -> String {
     let os_label = os_display_name(os);
     if let [only] = paths {
         return match unsupported_media_reason(only, os) {
@@ -15740,6 +15811,37 @@ fn normalize_media_paths_for_os(
     grants: &crate::grants::GrantRegistry,
     os: &str,
 ) -> AppResult<Vec<(PathBuf, &'static str)>> {
+    let selection = normalize_media_selection_for_os(paths, grants, os)?;
+    if !selection.skipped.is_empty() {
+        return Err(AppError::Validation(unsupported_media_message(
+            &selection.skipped,
+            os,
+        )));
+    }
+    Ok(selection.media)
+}
+
+/// The media of a selection and the files in it LocalSR cannot read (by the names they were
+/// chosen under), in order.
+pub(crate) struct MediaSelection {
+    pub media: Vec<(PathBuf, &'static str)>,
+    pub skipped: Vec<PathBuf>,
+}
+
+/// The refusal of a selection with nothing LocalSR can read: the short sentence for the
+/// screen and every file named in its details.
+fn unsupported_media_error(skipped: &[PathBuf], os: &str) -> AppError {
+    AppError::Coded(serde_json::json!({
+        "message": unsupported_media_message(skipped, os),
+        "detail": unsupported_media_detail(skipped, os),
+    }))
+}
+
+fn normalize_media_selection_for_os(
+    paths: Vec<String>,
+    grants: &crate::grants::GrantRegistry,
+    os: &str,
+) -> AppResult<MediaSelection> {
     let mut normalized = Vec::new();
     let mut seen = HashSet::new();
     let mut unsupported: Vec<PathBuf> = Vec::new();
@@ -15788,13 +15890,10 @@ fn normalize_media_paths_for_os(
             }
         }
     }
-    if !unsupported.is_empty() {
-        return Err(AppError::Validation(unsupported_media_message(
-            &unsupported,
-            os,
-        )));
-    }
-    Ok(normalized)
+    Ok(MediaSelection {
+        media: normalized,
+        skipped: unsupported,
+    })
 }
 
 /// The files of a request file, as `normalize_media_paths_checked` but for photos that are

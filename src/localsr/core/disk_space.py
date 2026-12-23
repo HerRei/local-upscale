@@ -412,9 +412,11 @@ def require_save_memory(
 ) -> None:
     """Refuse, before any inference, a save this computer's memory cannot hold."""
     if total_memory is None:
-        import psutil
+        from localsr.core.system_memory import total_memory_bytes
 
-        total_memory = int(psutil.virtual_memory().total)
+        # A cgroup cap (a container, Flatpak, systemd's MemoryMax) counts: the kernel kills
+        # a save above it, after the whole model run.
+        total_memory = total_memory_bytes()
     need = save_memory_bytes(native_pixels, out_width * out_height, fmt, alpha, bit_depth)
     if need > _SAVE_MEMORY_SHARE * total_memory:
         gib = 1024**3

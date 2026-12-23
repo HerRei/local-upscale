@@ -937,6 +937,30 @@ def _linux_distro() -> str | None:
     return distro_id or None
 
 
+# ROCm reaches an AMD GPU through this device; a user outside the render group cannot open it.
+_KFD = Path("/dev/kfd")
+
+
+def _edition_gpu_download() -> str | None:
+    """The GPU download this engine is itself: "ROCm" or "CUDA", or None for a CPU one."""
+    version = getattr(torch, "version", None)
+    if getattr(version, "hip", None):
+        return "ROCm"
+    if getattr(version, "cuda", None):
+        return "CUDA"
+    return None
+
+
+def _not_this_edition(suggestion: dict) -> dict:
+    """R1-01: the download a GPU needs may be the one running. It then names what keeps the
+    GPU away (``unusable``) instead of offering itself: no access to /dev/kfd, or the driver."""
+    if suggestion["download"] != _edition_gpu_download():
+        return suggestion
+    reachable = _KFD.exists() and os.access(_KFD, os.R_OK | os.W_OK)
+    kfd = suggestion["download"] == "ROCm" and not reachable
+    return {**suggestion, "unusable": "kfd" if kfd else "driver"}
+
+
 def _gpu_suggestion(devices: list[dict]) -> dict | None:
     """A GPU this edition cannot use, and the download (or driver) that would use it."""
     if any(
@@ -953,7 +977,7 @@ def _gpu_suggestion(devices: list[dict]) -> dict | None:
                 if vendor_id not in {0x10DE, 0x1002, 0x8086}:
                     continue
                 download = "CUDA" if vendor_id == 0x10DE else "DirectML"
-                return {"name": adapter["name"], "download": download}
+                return _not_this_edition({"name": adapter["name"], "download": download})
         elif sys.platform == "linux":
             found: dict[str, Path] = {}
             for vendor_file in sorted(_DRM_ROOT.glob("card[0-9]*/device/vendor")):
@@ -964,7 +988,9 @@ def _gpu_suggestion(devices: list[dict]) -> dict | None:
                     found.setdefault(download, vendor_file.parent)
             for download in ("CUDA", "ROCm"):
                 if download in found:
-                    return {"name": _linux_gpu_name(found[download]), "download": download}
+                    return _not_this_edition(
+                        {"name": _linux_gpu_name(found[download]), "download": download}
+                    )
             # Intel's compute driver helps only an edition that ships OpenVINO, and only
             # when it is missing.
             if "intel-driver" in found:

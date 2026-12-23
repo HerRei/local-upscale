@@ -336,9 +336,9 @@ describe('desktop state', () => {
       }));
     const writing = 'Writing a 6,400 × 4,800 PNG (31 MP).';
     progress({ detail: writing, estimated_remaining_seconds: 6 });
-    expect(snapshot.runtime.status_detail).toBe('Writing a 6,400 × 4,800 PNG (31 MP) · ETA ≈ 6 s');
+    expect(snapshot.runtime.status_detail).toBe('Writing a 6400 × 4800 PNG (31 MP) · ETA ≈ 6 s');
     progress({ detail: writing, estimated_remaining_seconds: 0 });
-    expect(snapshot.runtime.status_detail).toBe(writing);
+    expect(snapshot.runtime.status_detail).toBe('Writing a 6400 × 4800 PNG (31 MP).');
   });
 
   it('counts only the main model’s tiles toward a kept part', () => {

@@ -28,7 +28,7 @@ describe('backend text in German', () => {
       'Frame 1 of 24 · ETA: measuring first tile…',
       'Frame 1 von 24 · Restzeit: erste Kachel wird gemessen …',
     ],
-    ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6.400 × 4.800 (31 MP) wird geschrieben.'],
+    ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6400 × 4800 (31 MP) wird geschrieben.'],
     ['The LZW TIFF was read at 8 bits.', 'Die LZW-TIFF-Datei wurde mit 8 Bit eingelesen.'],
     [
       'Trying another video encoder because the hardware encoder is unavailable.',
@@ -228,6 +228,59 @@ describe('progress wording of an Expand run', () => {
     setExpandRun(null);
     expect(editProgressDetail(editing(3, 'Editing · pass 1 of 2 · step 3 of 4'))).toBe(
       'Bearbeiten · Durchgang 1 von 2 · Schritt 3 von 4',
+    );
+  });
+});
+
+describe('a source video that ended early (lane 457, R2-01)', () => {
+  afterEach(resetLocaleForTests);
+
+  it('says how many frames were read of how many, in the window language', () => {
+    const note =
+      'Source video ended early after 0.8 s of 2 s (9 of 24 frames); the file may be damaged.';
+    expect(backendDetail(note)).toBe(
+      'The video ended early: 9 of 24 frames could be read (0.8 s of 2 s). The file may be damaged.',
+    );
+    setLocalePreference('de');
+    expect(backendDetail(note)).toBe(
+      'Das Video endet zu früh: 9 von 24 Frames konnten gelesen werden (0.8 s von 2 s). Die Datei ist vielleicht beschädigt.',
+    );
+    expect(
+      backendDetail('Source video ended early after 9 of 24 frames; the file may be damaged.'),
+    ).toBe(
+      'Das Video endet zu früh: 9 von 24 Frames konnten gelesen werden. Die Datei ist vielleicht beschädigt.',
+    );
+  });
+});
+
+describe('a file that is no video at all (lane 457, R2-03)', () => {
+  afterEach(resetLocaleForTests);
+
+  it('is called damaged in the window language, with no FFmpeg advice', () => {
+    const raw = 'garbage.mp4 is damaged or is not a video format LocalSR can read.';
+    expect(plainError(raw).message).toBe(
+      'garbage.mp4 is damaged or is not a video file LocalSR can read.',
+    );
+    setLocalePreference('de');
+    expect(plainError(raw).message).toBe(
+      'garbage.mp4 ist beschädigt oder keine Videodatei, die LocalSR lesen kann.',
+    );
+  });
+});
+
+describe('status titles of a run with one stage (lane 457, R1-05)', () => {
+  it('leaves out "stage 1/1" and keeps the count when there are more stages', () => {
+    expect(backendTitle('Upscaling · stage 1/1')).toBe('Upscaling');
+    expect(backendTitle('Removing JPEG artifacts · stage 1/2')).toBe(
+      'Removing JPEG artifacts · stage 1/2',
+    );
+  });
+});
+
+describe('the size in the writing line (lane 457, R1-06)', () => {
+  it('is written as the panel, the rows and the compare label write it', () => {
+    expect(backendDetail('Writing a 3,200 × 2,400 PNG (7.7 MP).')).toBe(
+      'Writing a 3200 × 2400 PNG (7.7 MP).',
     );
   });
 });

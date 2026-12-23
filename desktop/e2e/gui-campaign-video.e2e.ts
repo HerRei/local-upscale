@@ -12,10 +12,7 @@ const box = async (locator: Locator) => (await locator.boundingBox())!;
 /** Each check runs once, in the WebKit project the campaign tested in (Chromium where noted). */
 function only(engine: 'webkit' | 'chromium') {
   test.beforeEach(({ browserName }, info) => {
-    test.skip(
-      browserName !== engine || !info.project.name.endsWith('1440'),
-      'one run per check',
-    );
+    test.skip(browserName !== engine || !info.project.name.endsWith('1440'), 'one run per check');
   });
 }
 
@@ -125,6 +122,30 @@ test.describe('GUI campaign, video', () => {
     await expect(pill).toBeVisible();
     await shot(page, 'B15-1280');
     expect(overlap(await box(banner), await box(pill))).toBe(false);
+  });
+
+  test('R2-08 the playback-copy note of a finished video sits above the view switch', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openApp(page, {
+      photos: 0,
+      video: true,
+      videoCompare: true,
+      videoResultSeconds: 4,
+      task: 'video',
+      playbackNote:
+        'Compatible playback copy (up to 1280 px per side), made 10 seconds at a time · Move the playhead to preview another part.',
+    });
+    await showPane(page, 'preview');
+    const note = page.locator('.canvas-well .playback-note').first();
+    const pill = page.locator('.comparison-view-pill');
+    await expect(note).toBeVisible();
+    await expect(pill).toBeVisible();
+    await shot(page, 'R2-08-1440');
+    expect(overlap(await box(note), await box(pill))).toBe(false);
+    const hud = page.locator('.canvas-well .video-hud').first();
+    if (await hud.isVisible()) expect(overlap(await box(note), await box(hud))).toBe(false);
   });
 
   test('B20 at 150 % the Model help stays clear of the model picker', async ({ page }) => {

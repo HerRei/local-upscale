@@ -784,7 +784,7 @@ describe('W-23 queue add, reorder, and remove queued', () => {
     expect(row(container, 1).querySelector('.drag-grip')).toBeNull();
     expect(row(container, 2).querySelector('.drag-grip')).toBeNull();
     expect(row(container, 5).querySelector('.drag-grip')).toBeNull();
-    expect(row(container, 5).querySelector('.queue-state')?.textContent).toBe('Not in the queue');
+    expect(row(container, 5).querySelector('.queue-state')?.textContent).toBe('Not in this run');
     const grip3 = row(container, 3).querySelector<HTMLButtonElement>('.drag-grip');
     const grip4 = row(container, 4).querySelector<HTMLButtonElement>('.drag-grip');
     expect(grip3).not.toBeNull();

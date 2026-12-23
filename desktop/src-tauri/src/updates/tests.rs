@@ -1031,12 +1031,17 @@ fn a_planted_partial_link_never_redirects_a_download_or_a_join() {
 #[test]
 fn a_second_appimage_install_waits_for_the_first() {
     use fs2::FileExt;
-    let _immediate = update_storage::fault::immediate_lock_check();
     let swap = SwapFixture::new();
     let held = fs::File::open(&swap.applications).unwrap();
     held.lock_exclusive().unwrap();
-    let result = swap.replace(|_| panic!("the swap must not start while another runs"));
-    assert!(result.unwrap_err().to_string().contains("Another"));
+    {
+        // Only while this test holds the rival lock: the refused swap took the journal
+        // folder's lock for a moment, and a child another test thread forked then keeps it
+        // until its exec, so the swap below must keep the usual wait for that.
+        let _immediate = update_storage::fault::immediate_lock_check();
+        let result = swap.replace(|_| panic!("the swap must not start while another runs"));
+        assert!(result.unwrap_err().to_string().contains("Another"));
+    }
     assert_eq!(fs::read(&swap.appimage).unwrap(), OLD_IMAGE);
     assert!(swap.leftovers().is_empty(), "{:?}", swap.leftovers());
     assert!(!swap.journal.exists());

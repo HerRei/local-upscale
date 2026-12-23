@@ -7352,6 +7352,7 @@
     }
     const duringRun = runBusy;
     const filePaths: string[] = [];
+    let skipped: api.AddMediaReply | undefined;
     const questions: AddFolderQuestion[] = [];
     let addedFromFolders = false;
     try {
@@ -7382,7 +7383,7 @@
         }
       }
       if (filePaths.length) {
-        await api.addMedia(filePaths, false);
+        skipped = await api.addMedia(filePaths, false);
       }
     } catch (error) {
       reportError($t('app.error.addDroppedFiles'), error);
@@ -7398,6 +7399,18 @@
       await refresh();
       if (!duringRun && !runBusy) ensureTaskMatchesSelection();
     }
+    noteSkippedMedia(skipped);
+  }
+
+  /** The readable files were added; the ones LocalSR cannot read are named (R1-02). The
+   *  status line names three, Details every one. */
+  function noteSkippedMedia(reply: api.AddMediaReply | undefined): void {
+    const count = reply?.skipped?.length ?? 0;
+    if (!reply || !count) return;
+    reportError($t('app.error.filesNotAdded', { count }), {
+      message: reply.skipped_message || reply.skipped.join(', '),
+      detail: reply.skipped_detail || reply.skipped.join('\n'),
+    });
   }
 
   async function addFiles(replace = false): Promise<void> {
@@ -7409,10 +7422,11 @@
       return;
     }
     const duringRun = runBusy;
+    let skipped: api.AddMediaReply | undefined;
     try {
       const paths = await api.chooseMediaFiles();
       if (!paths.length) return;
-      await api.addMedia(paths, replace);
+      skipped = await api.addMedia(paths, replace);
     } catch (error) {
       reportError($t('app.error.addFiles'), error);
       return;
@@ -7422,6 +7436,7 @@
     }
     await refresh();
     if (!duringRun && !runBusy) ensureTaskMatchesSelection();
+    noteSkippedMedia(skipped);
   }
 
   let folderScanNote = '';
@@ -7527,7 +7542,7 @@
       } else {
         if (!folder.paths?.length) return;
         duringRun ||= Boolean(folder.queueRunning) || runBusy;
-        await api.addMedia(folder.paths, false);
+        noteSkippedMedia(await api.addMedia(folder.paths, false));
         duringRun ||= runBusy;
         if (!duringRun) {
           await api.saveSettings(

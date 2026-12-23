@@ -218,8 +218,7 @@ export function photoDepthRow(
     return { shown: false, value, resolved: 8 };
   }
   const bits = media?.kind === 'video' ? undefined : media?.bits;
-  const resolved: 8 | 16 =
-    value === '16' ? 16 : value === '8' ? 8 : bits === 16 || bits === 32 ? 16 : 8;
+  const resolved: 8 | 16 = value === '16' ? 16 : value === '8' ? 8 : (bits ?? 8) > 8 ? 16 : 8;
   return { shown: true, value, resolved };
 }
 

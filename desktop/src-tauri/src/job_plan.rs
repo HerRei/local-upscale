@@ -380,7 +380,7 @@ pub fn resolve_photo_bit_depth(
             Some("16") => 16,
             Some("8") => 8,
             Some("auto") | None => {
-                if legacy_output_bit_depth == 16 || source_bits.is_some_and(|bits| bits >= 16) {
+                if legacy_output_bit_depth == 16 || source_bits.is_some_and(|bits| bits > 8) {
                     16
                 } else {
                     8

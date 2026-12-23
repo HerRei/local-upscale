@@ -323,6 +323,8 @@ export function backendTitle(title: string | null | undefined, tr: Translator = 
   const direct = lookup(backendTitleKeys, title, tr);
   if (direct) return direct;
   const stage = /^(.+) · stage (\d+)\/(\d+)$/.exec(title);
+  // "stage 1/1" says nothing: a run of one stage shows the stage alone (R1-05).
+  if (stage && stage[2] === '1' && stage[3] === '1') return backendStageName(stage[1], tr);
   if (stage) {
     return tr('backend.format.stageTitle', {
       name: backendStageName(stage[1], tr),
@@ -389,6 +391,22 @@ const patterns: readonly DetailPattern[] = [
     pattern: /^LocalSR has no (.+) engine of this version that it can start\.$/,
     key: 'backend.format.engineNoVersion',
     params: (m) => ({ name: m[1] }),
+  },
+  {
+    pattern: /^(.+) is damaged or is not a video format LocalSR can read\.$/,
+    key: 'errors.probe.damagedVideo',
+    params: (m) => ({ name: m[1] }),
+  },
+  {
+    pattern:
+      /^Source video ended early after (.+?) of (.+?) \((\d+) of (\d+) frames\); the file may be damaged\.$/,
+    key: 'backend.format.sourceEndedEarly',
+    params: (m) => ({ actual: m[1], expected: m[2], done: decimal(m[3]), total: decimal(m[4]) }),
+  },
+  {
+    pattern: /^Source video ended early after (\d+) of (\d+) frames; the file may be damaged\.$/,
+    key: 'backend.format.sourceEndedEarlyFrames',
+    params: (m) => ({ done: decimal(m[1]), total: decimal(m[2]) }),
   },
   {
     pattern: /^Upscaled (\d+)×, then resized to (\d+) × (\d+)\.$/,
@@ -561,9 +579,10 @@ const patterns: readonly DetailPattern[] = [
   {
     pattern: /^Writing a ([\d,]+) × ([\d,]+) (\w+) \(([\d.]+) MP\)\.$/,
     key: 'backend.format.writing',
+    // Sizes without separators, as the panel, the rows and the compare label write them (R1-06).
     params: (m) => ({
-      width: decimal(m[1].replaceAll(',', '')),
-      height: decimal(m[2].replaceAll(',', '')),
+      width: m[1].replaceAll(',', ''),
+      height: m[2].replaceAll(',', ''),
       format: m[3],
       mp: decimal(m[4]),
     }),

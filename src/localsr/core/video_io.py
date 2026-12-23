@@ -608,6 +608,51 @@ def _omitted_audio_warning(audio, copy_container: str | None, *, converter: str 
     return ""
 
 
+class DamagedVideoError(ValueError):
+    """The file is no video container at all: a user's FFmpeg would not open it either."""
+
+    reason = "damaged_video"
+
+
+# The first bytes of the containers a video can come in (ISO BMFF boxes at byte 4; EBML for
+# Matroska and WebM; RIFF for AVI; ASF; FLV; Ogg; RealMedia; MXF; MPEG program and transport
+# streams; Annex B and IVF elementary streams; Y4M and NUT).
+_CONTAINER_BOXES = (b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot", b"uuid")
+_CONTAINER_MAGIC = (
+    b"\x1a\x45\xdf\xa3",
+    b"RIFF",
+    bytes.fromhex("3026b275"),
+    b"FLV",
+    b"OggS",
+    b".RMF",
+    bytes.fromhex("060e2b34"),
+    b"\x00\x00\x01\xba",
+    b"\x00\x00\x01\xb3",
+    b"\x00\x00\x00\x01",
+    b"\x00\x00\x01",
+    b"DKIF",
+    b"YUV4MPEG2",
+    b"nut/multimedia",
+)
+
+
+def _looks_like_container(path: str) -> bool:
+    try:
+        with open(path, "rb") as file:
+            head = file.read(400)
+    except OSError:
+        return True
+    if len(head) >= 8 and head[4:8] in _CONTAINER_BOXES:
+        return True
+    if any(head.startswith(magic) for magic in _CONTAINER_MAGIC):
+        return True
+    # MPEG transport streams: a sync byte every 188 bytes (192 in a Blu-ray M2TS).
+    return any(
+        len(head) > first + 2 * size and all(head[first + n * size] == 0x47 for n in range(3))
+        for size, first in ((188, 0), (192, 4))
+    )
+
+
 def _source_decodable(path: str) -> bool:
     try:
         container = av.open(
@@ -615,6 +660,11 @@ def _source_decodable(path: str) -> bool:
         )
     except av.FFmpegError:
         if Path(path).is_file():
+            if not _looks_like_container(path):
+                # R2-03: random bytes named .mp4 are not a format FFmpeg would open.
+                raise DamagedVideoError(
+                    f"{Path(path).name} is damaged or is not a video format LocalSR can read."
+                ) from None
             return False
         raise
     with container:

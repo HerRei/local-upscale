@@ -112,6 +112,14 @@ function historyOf(mediaId: string, rows: ResultSummary[]): MediaResults {
   };
 }
 
+/** What `add_media` answers for these ids, with nothing left out. */
+const mediaReply = (ids: string[]) => ({
+  ids,
+  skipped: [] as string[],
+  skipped_message: '',
+  skipped_detail: '',
+});
+
 const api = vi.hoisted(() => ({
   isTauri: vi.fn(() => true),
   bootstrap: vi.fn(),
@@ -148,7 +156,7 @@ const api = vi.hoisted(() => ({
   ),
   chooseCustomModel: vi.fn(async () => null),
   checkpointConsent: vi.fn(async (_path: string, _allow?: boolean) => false),
-  addMedia: vi.fn(async (_paths: string[], _replace: boolean): Promise<string[]> => []),
+  addMedia: vi.fn(async (_paths: string[], _replace: boolean) => mediaReply([])),
   addFolder: vi.fn(
     async (
       _folder: string,
@@ -2131,7 +2139,7 @@ beforeEach(() => {
   api.refreshSnapshot.mockReset();
   if (planFetch.defaultImpl) planFetch.mock.mockImplementation(planFetch.defaultImpl);
   api.isTauri.mockReturnValue(true);
-  api.addMedia.mockResolvedValue([]);
+  api.addMedia.mockResolvedValue(mediaReply([]));
   api.addRequestMedia.mockReset().mockResolvedValue([]);
   api.approveUntrustedLaunchRequest.mockReset().mockResolvedValue([]);
   api.dismissUntrustedLaunchRequest.mockReset().mockResolvedValue(undefined);
@@ -2404,7 +2412,7 @@ describe('Job activity', () => {
     });
     await waitFor(() =>
       expect(bar.querySelector('.status-detail')?.textContent).toContain(
-        'Writing a 15,104 \u00d7 10,080 PNG (152 MP).',
+        'Writing a 15104 \u00d7 10080 PNG (152 MP).',
       ),
     );
     expect(bar.textContent).not.toContain('PULSE runs on the Neural Engine');
@@ -2525,7 +2533,7 @@ describe('LocalSR desktop interface', () => {
       const after = structuredClone(snapshot);
       after.media.push({ ...image('a'), path: '/Scans/a.png' });
       api.refreshSnapshot.mockResolvedValue(after);
-      return ['a'];
+      return mediaReply(['a']);
     });
     await user.click(screen.getByRole('button', { name: 'Add folder…' }));
     await screen.findByTitle('a.png');
@@ -3642,7 +3650,7 @@ describe('LocalSR desktop interface', () => {
       api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
       api.addMedia.mockImplementation(async () => {
         current.media.push(image('plugin-photo'));
-        return ['plugin-photo'];
+        return mediaReply(['plugin-photo']);
       });
       api.selectMedia.mockImplementation(async (id: string) => {
         current.media.forEach((item) => (item.selected = item.id === id));
@@ -5837,7 +5845,7 @@ describe('LocalSR desktop interface', () => {
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
     api.addMedia.mockImplementation(async () => {
       current.media.push(image('opened-photo', true));
-      return ['opened-photo'];
+      return mediaReply(['opened-photo']);
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -6228,11 +6236,13 @@ describe('LocalSR desktop interface', () => {
         const id = path.split('/').at(-1)!.replace('.png', '');
         current.media.push(image(id, current.media.length === 0));
       }
-      return paths.map((path) =>
-        path
-          .split('/')
-          .at(-1)!
-          .replace(/\.(png|mp4)$/, ''),
+      return mediaReply(
+        paths.map((path) =>
+          path
+            .split('/')
+            .at(-1)!
+            .replace(/\.(png|mp4)$/, ''),
+        ),
       );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
@@ -6275,11 +6285,13 @@ describe('LocalSR desktop interface', () => {
         const id = path.split('/').at(-1)!.replace('.png', '');
         current.media.push(image(id, current.media.length === 0));
       }
-      return paths.map((path) =>
-        path
-          .split('/')
-          .at(-1)!
-          .replace(/\.(png|mp4)$/, ''),
+      return mediaReply(
+        paths.map((path) =>
+          path
+            .split('/')
+            .at(-1)!
+            .replace(/\.(png|mp4)$/, ''),
+        ),
       );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
@@ -6337,7 +6349,7 @@ describe('LocalSR desktop interface', () => {
       }
       return paths.map((path) => path.split('/').at(-1)!.replace('.png', ''));
     };
-    api.addMedia.mockImplementation(add);
+    api.addMedia.mockImplementation(async (paths: string[]) => mediaReply(await add(paths)));
     api.addRequestMedia.mockImplementation(add);
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -6528,7 +6540,7 @@ describe('LocalSR desktop interface', () => {
     // The request says C:\\Photos\\a.png; the list keeps the canonical \\?\C:\\Photos\\a.png.
     api.addMedia.mockImplementation(async () => {
       current.media.push({ ...image('a', true), path: '\\\\?\\C:\\Photos\\a.png' });
-      return ['a'];
+      return mediaReply(['a']);
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -6572,7 +6584,7 @@ describe('LocalSR desktop interface', () => {
     ];
     api.bootstrap.mockResolvedValue(structuredClone(current));
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
-    api.addMedia.mockImplementation(async () => ['second']);
+    api.addMedia.mockImplementation(async () => mediaReply(['second']));
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
     });
@@ -6605,7 +6617,7 @@ describe('LocalSR desktop interface', () => {
     )!.model_id;
     api.bootstrap.mockResolvedValue(structuredClone(current));
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
-    api.addMedia.mockImplementation(async () => []);
+    api.addMedia.mockImplementation(async () => mediaReply([]));
     api.takeLaunchIntents
       .mockResolvedValueOnce([
         { files: ['/tmp/gone.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L2' },
@@ -6911,11 +6923,13 @@ describe('LocalSR desktop interface', () => {
             : image(id, current.media.length === 0),
         );
       }
-      return paths.map((path) =>
-        path
-          .split('/')
-          .at(-1)!
-          .replace(/\.(png|mp4)$/, ''),
+      return mediaReply(
+        paths.map((path) =>
+          path
+            .split('/')
+            .at(-1)!
+            .replace(/\.(png|mp4)$/, ''),
+        ),
       );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
@@ -10406,7 +10420,7 @@ describe('Comparing saved results', () => {
     snapshot.jobs = [completedJob('old')];
     api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('old')])]);
     api.chooseMediaFiles.mockResolvedValue(['/in/extra.png']);
-    api.addMedia.mockResolvedValue(['extra']);
+    api.addMedia.mockResolvedValue(mediaReply(['extra']));
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('tab', { name: /Outputs/ }));
     await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
@@ -11032,7 +11046,7 @@ describe('automatic starts and comparison labels', () => {
     )!.model_id;
     api.bootstrap.mockResolvedValue(structuredClone(current));
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
-    api.addMedia.mockImplementation(async () => ['photo1']);
+    api.addMedia.mockImplementation(async () => mediaReply(['photo1']));
     api.saveSettings.mockImplementation(async (s: UiSettings) => {
       current.settings = structuredClone(s);
     });
@@ -11062,11 +11076,13 @@ describe('automatic starts and comparison labels', () => {
         if (id === 'slow') item.probe_status = 'pending';
         current.media.push(item);
       }
-      return paths.map((path) =>
-        path
-          .split('/')
-          .at(-1)!
-          .replace(/\.(png|mp4)$/, ''),
+      return mediaReply(
+        paths.map((path) =>
+          path
+            .split('/')
+            .at(-1)!
+            .replace(/\.(png|mp4)$/, ''),
+        ),
       );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
@@ -11156,11 +11172,13 @@ describe('automatic starts and comparison labels', () => {
         const id = path.split('/').at(-1)!.replace('.mp4', '');
         current.media.push(video(id, current.media.length === 0));
       }
-      return paths.map((path) =>
-        path
-          .split('/')
-          .at(-1)!
-          .replace(/\.(png|mp4)$/, ''),
+      return mediaReply(
+        paths.map((path) =>
+          path
+            .split('/')
+            .at(-1)!
+            .replace(/\.(png|mp4)$/, ''),
+        ),
       );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
@@ -11193,7 +11211,7 @@ it('waits for hardware detection before automatically starting an unavailable sa
   api.bootstrap.mockResolvedValue(structuredClone(current));
   api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
   // The file is already in the list: the host names its item.
-  api.addMedia.mockResolvedValue(['photo']);
+  api.addMedia.mockResolvedValue(mediaReply(['photo']));
   api.takeLaunchIntents
     .mockResolvedValueOnce([
       { files: ['/private/photo.png'], preset: null, recipe: null, auto_start: true },
@@ -12558,7 +12576,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
     api.addMedia.mockImplementation(async () => {
       current.media.push(image('photo', true));
-      return ['photo'];
+      return mediaReply(['photo']);
     });
     api.selectMedia.mockImplementation(async (id) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -14112,6 +14130,19 @@ describe('Stopping a running photo', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Keep finished part' }));
     await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledWith(true));
     expect(api.setPreference).not.toHaveBeenCalled();
+  });
+
+  it('keeps the count in the stop question live and says the job runs on meanwhile (R1-07, R2-07)', async () => {
+    const user = await mountWith(runningPhotoSnapshot());
+    await reportTiles(12, 40);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('12 of 40 tiles are finished.');
+    expect(dialog.textContent).toContain(
+      'LocalSR keeps working while you choose, so Keep finished part keeps what is done by then.',
+    );
+    await reportTiles(15, 40);
+    await waitFor(() => expect(dialog.textContent).toContain('15 of 40 tiles are finished.'));
   });
 
   it.each(['job_completed', 'job_failed', 'job_cancelled'])(
@@ -24940,7 +24971,7 @@ describe('Square request answers', () => {
     added.media = [image('photo', true), image('second', false)];
     api.addMedia.mockImplementationOnce(async () => {
       api.refreshSnapshot.mockResolvedValue(structuredClone(added));
-      return ['second'];
+      return mediaReply(['second']);
     });
     await user.click(screen.getByRole('button', { name: 'Add files…' }));
     await waitFor(() => expect(api.addMedia).toHaveBeenCalled());
@@ -24956,7 +24987,7 @@ describe('Square request answers', () => {
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
     api.addMedia.mockImplementationOnce(async () => {
       current.media.push(image('second', false));
-      return ['second'];
+      return mediaReply(['second']);
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -24984,7 +25015,7 @@ describe('Square request answers', () => {
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
     api.addMedia.mockImplementationOnce(async () => {
       current.media.push(image('second', false));
-      return ['second'];
+      return mediaReply(['second']);
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -28638,7 +28669,7 @@ describe('W-23 queue add while running', () => {
     afterAdd.media.push(image('p3'));
     api.addMedia.mockImplementationOnce(async () => {
       api.refreshSnapshot.mockResolvedValue(afterAdd);
-      return ['p3'];
+      return mediaReply(['p3']);
     });
     api.chooseMediaFiles.mockResolvedValueOnce(['/tmp/p3.png']);
 
@@ -28648,7 +28679,7 @@ describe('W-23 queue add while running', () => {
     expect(api.startJobs).not.toHaveBeenCalled();
 
     const rows = document.querySelectorAll<HTMLElement>('.media-row');
-    expect(rows[2]?.querySelector('.queue-state')?.textContent).toBe('Not in the queue');
+    expect(rows[2]?.querySelector('.queue-state')?.textContent).toBe('Not in this run');
 
     const addBtn = screen.getByRole('button', { name: 'Add 1 to queue' }) as HTMLButtonElement;
     expect(addBtn.disabled).toBe(false);
@@ -31720,5 +31751,88 @@ describe('GUI campaign help (lane 452)', () => {
     expect(tipId).toBeTruthy();
     await waitFor(() => expect(document.getElementById(tipId!)?.hidden).toBe(false));
     expect(document.getElementById(tipId!)?.getAttribute('role')).toBe('tooltip');
+  });
+});
+
+describe('real-app findings (lane 457)', () => {
+  const oomReason = 'ran out of memory, try Safe memory or a smaller tile';
+  const oomSnapshot = (): AppSnapshot => {
+    const current = readySnapshot([video('clip', true)]);
+    current.settings.task = 'video';
+    current.jobs = [
+      {
+        id: 'oom',
+        media_id: 'clip',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'interrupted',
+        progress: 3,
+        output_path: '',
+        error: oomReason,
+        created_at: 10,
+        kind: 'video',
+      },
+    ];
+    return current;
+  };
+
+  it('adds the readable files of a drop and names every file it left out (R1-02)', async () => {
+    const user = await mountWith(readySnapshot([image('first', true)]));
+    const names = ['a.heic', 'b.jxl', 'c.exr', 'd.psd', 'e.ico'];
+    const short =
+      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read on Linux.';
+    const every =
+      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read on Linux.';
+    api.addFolder.mockRejectedValue('selected path is not a directory');
+    api.addMedia.mockResolvedValueOnce({
+      ids: ['good'],
+      skipped: names,
+      skipped_message: short,
+      skipped_detail: every,
+    });
+    dropFiles(['/x/good.png', ...names.map((name) => `/x/${name}`)]);
+    const alert = await screen.findByRole('alert');
+    await waitFor(() => expect(alert.textContent).toContain('5 files were not added'));
+    expect(alert.textContent).toContain(short);
+    expect(alert.textContent).not.toContain('Could not add');
+    // The readable file was added, so the list is read again.
+    await waitFor(() => expect(api.refreshSnapshot).toHaveBeenCalled());
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    const dialog = await screen.findByRole('dialog', { name: '5 files were not added' });
+    for (const name of names) expect(dialog.querySelector('pre')?.textContent).toContain(name);
+  });
+
+  it('lists every file in Details when nothing in a drop can be read (R1-02)', async () => {
+    const user = await mountWith(readySnapshot([image('first', true)]));
+    const short =
+      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read on Linux.';
+    const every =
+      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read on Linux.';
+    api.addFolder.mockRejectedValue('selected path is not a directory');
+    api.addMedia.mockRejectedValueOnce({ message: short, detail: every });
+    dropFiles(['/x/a.heic', '/x/b.jxl', '/x/c.exr', '/x/d.psd', '/x/e.ico']);
+    const alert = await screen.findByRole('alert');
+    await waitFor(() => expect(alert.textContent).toContain('Could not add dropped files'));
+    expect(alert.textContent).toContain(short);
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Could not add dropped files' });
+    expect(dialog.querySelector('pre')?.textContent).toContain('d.psd, and e.ico');
+  });
+
+  it('keeps "ran out of memory" on the status line and the row after the engine restarts (R2-02)', async () => {
+    const current = oomSnapshot();
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(current));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent ?? '').toMatch(
+        /^Interrupted/,
+      ),
+    );
+    expect(document.querySelector('.status-copy')?.textContent ?? '').toContain(
+      'ran out of memory',
+    );
+    const row = document.querySelector('.media-pane .media-row');
+    expect(row?.textContent ?? '').toMatch(/out of memory/i);
   });
 });

@@ -2435,6 +2435,71 @@ fn unsupported_media_errors_name_files_explain_linux_heic_and_summarize_extras()
 }
 
 #[test]
+fn a_drop_with_unreadable_files_adds_the_readable_ones_and_names_every_skipped_file() {
+    // R1-02: one unreadable file in a drop used to reject the whole batch.
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&directory.path().join("app"))).unwrap();
+    let good = directory.path().join("good.jpg");
+    let other = directory.path().join("other.png");
+    let heic = directory.path().join("heic_8bit.heic");
+    let names = [
+        "notes.txt",
+        "report.pdf",
+        "layers.xyz",
+        "letter.docx",
+        "archive.zip",
+    ];
+    let bad: Vec<PathBuf> = names
+        .iter()
+        .map(|name| directory.path().join(name))
+        .collect();
+    for file in [&good, &other, &heic].into_iter().chain(bad.iter()) {
+        fs::write(file, b"bytes").unwrap();
+        state.grants.grant_media_file(file);
+    }
+    let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+
+    let selection = normalize_media_selection_for_os(
+        vec![text(&good), text(&heic), text(&other)],
+        &state.grants,
+        "linux",
+    )
+    .unwrap();
+    assert_eq!(selection.media.len(), 2);
+    assert_eq!(selection.skipped, vec![PathBuf::from("heic_8bit.heic")]);
+
+    let mut requested = vec![text(&good)];
+    requested.extend(bad.iter().map(text));
+    let (reply, to_probe) = add_media_reply_checked(&state, requested, false).unwrap();
+    assert_eq!(reply.ids.len(), 1);
+    assert_eq!(to_probe.len(), 1);
+    assert_eq!(reply.skipped, names.map(String::from).to_vec());
+    assert_eq!(
+        reply.skipped_message,
+        "notes.txt, report.pdf, layers.xyz, and 2 more are not photo or video formats LocalSR can read."
+    );
+    assert_eq!(
+        reply.skipped_detail,
+        "notes.txt, report.pdf, layers.xyz, letter.docx, and archive.zip are not photo or video formats LocalSR can read."
+    );
+    assert_eq!(
+        lock(&state.database).unwrap().list_media().unwrap().len(),
+        1
+    );
+
+    // Nothing readable: still refused, with the short sentence on screen and every name in
+    // the details.
+    let refused =
+        add_media_reply_checked(&state, bad.iter().map(text).collect(), false).unwrap_err();
+    let payload = serde_json::to_value(&refused).unwrap();
+    assert_eq!(
+        payload["message"],
+        "notes.txt, report.pdf, layers.xyz, and 2 more are not photo or video formats LocalSR can read."
+    );
+    assert_eq!(payload["detail"], reply.skipped_detail.as_str());
+}
+
+#[test]
 fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
     let media = crate::types::MediaItem {
         id: "media".into(),

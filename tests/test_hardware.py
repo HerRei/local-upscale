@@ -746,6 +746,7 @@ def test_a_cpu_only_edition_names_the_download_for_its_gpu(monkeypatch, tmp_path
     from localsr.core import windows_adapters
 
     cpu = [{"type": "cpu"}]
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: None)
     monkeypatch.setattr(hardware.sys, "platform", "win32")
     adapters = [{"name": "Intel(R) UHD Graphics 620", "vendor_id": 0x8086}]
     monkeypatch.setattr(windows_adapters, "directml_adapters", lambda **_: adapters)
@@ -778,6 +779,39 @@ def test_a_cpu_only_edition_names_the_download_for_its_gpu(monkeypatch, tmp_path
     (tmp_path / "card1" / "device").mkdir(parents=True)
     (tmp_path / "card1" / "device" / "vendor").write_text("0x1002\n")
     assert hardware._gpu_suggestion(cpu) == {"name": "an AMD GPU", "download": "ROCm"}
+
+
+def test_the_rocm_edition_never_offers_the_rocm_download_for_a_gpu_it_cannot_reach(
+    monkeypatch, tmp_path
+):
+    """R1-01: the ROCm AppImage without /dev/kfd said "the ROCm download of LocalSR can use"
+    the AMD GPU, which is the download already running. It says what keeps the GPU away."""
+    cpu = [{"type": "cpu"}]
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
+    monkeypatch.setattr(hardware, "_DRM_ROOT", tmp_path)
+    (tmp_path / "card1" / "device").mkdir(parents=True)
+    (tmp_path / "card1" / "device" / "vendor").write_text("0x1002\n")
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: "ROCm")
+    monkeypatch.setattr(hardware, "_KFD", tmp_path / "kfd")
+    assert hardware._gpu_suggestion(cpu) == {
+        "name": "an AMD GPU",
+        "download": "ROCm",
+        "unusable": "kfd",
+    }
+    # /dev/kfd is there and open to this user: ROCm itself does not take the card.
+    (tmp_path / "kfd").write_text("")
+    assert hardware._gpu_suggestion(cpu)["unusable"] == "driver"
+    # A CPU-only edition still names the ROCm download.
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: None)
+    assert hardware._gpu_suggestion(cpu) == {"name": "an AMD GPU", "download": "ROCm"}
+    # The CUDA edition on an NVIDIA card it cannot use does not offer CUDA either.
+    (tmp_path / "card1" / "device" / "vendor").write_text("0x10de\n")
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: "CUDA")
+    assert hardware._gpu_suggestion(cpu) == {
+        "name": "an NVIDIA GPU",
+        "download": "CUDA",
+        "unusable": "driver",
+    }
 
 
 def _npu(compiler="458781"):

@@ -76,7 +76,7 @@ test('add during a run, queue it, drag it to the front of the waiting rows', asy
   );
   expect(afterTops).toEqual(beforeTops);
   expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
-  await expect(rows.nth(3).locator('.queue-state')).toHaveText('Not in the queue');
+  await expect(rows.nth(3).locator('.queue-state')).toHaveText('Not in this run');
 
   // Pressing Add 1 to queue queues it behind the waiting rows with append: true.
   const addBtn = page.getByRole('button', { name: 'Add 1 to queue' });

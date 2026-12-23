@@ -277,6 +277,14 @@ export function cpuHint(
           : name === 'Intel graphics'
             ? tr('hardware.cpuHint.intelGraphics')
             : name;
+    // R1-01: the download the GPU needs is the one running, so the hint names what keeps it away.
+    if (gpu.unusable === 'kfd')
+      return { text: tr('hardware.cpuHint.rocmNoAccess', { device }), downloads: false };
+    if (gpu.unusable)
+      return {
+        text: tr('hardware.cpuHint.gpuNotStarted', { device, download: gpu.download }),
+        downloads: false,
+      };
     return gpu.download === 'intel-driver'
       ? { text: tr('hardware.cpuHint.intelDriver', { device }), downloads: false }
       : {

@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import psutil
 import torch
 from PIL import Image
 
@@ -327,8 +326,10 @@ def save_bytes(
 def default_memory_budget() -> int:
     """What saves may hold at once: a quarter of the memory, 2 GiB when unknown."""
     # psutil works on every platform; os.sysconf does not exist on Windows.
+    from localsr.core.system_memory import total_memory_bytes
+
     try:
-        total = int(psutil.virtual_memory().total)
+        total = total_memory_bytes()
     except (OSError, RuntimeError, AttributeError):
         return 2 * 2**30
     return total // 4 if total > 0 else 2 * 2**30

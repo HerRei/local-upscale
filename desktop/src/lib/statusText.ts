@@ -565,7 +565,7 @@ export function effectiveStatusDetail(
   const detail = selectedCancelled
     ? backendDetail(selectedLatestJob?.error || '', tr) || tr('statusBar.status.cancelledDetail')
     : selectedInterrupted
-      ? interruptedReason(selectedLatestJob?.error)
+      ? interruptedReason(selectedLatestJob?.error, tr)
       : selectedFailed
         ? (selectedLatestJob &&
             jobFailureSentence(

@@ -3470,7 +3470,7 @@ function hostScript(scenario: Scenario): void {
             enhanced_path: '',
             original_url: fixtureOf(''),
             enhanced_url: args.resultId ? fixtureOf(args.resultId) : '',
-            playback_note: '',
+            playback_note: scenario.playbackNote ?? '',
           };
         if (scenario.videoSource && !args.resultId)
           return {
@@ -4092,7 +4092,7 @@ function hostScript(scenario: Scenario): void {
           ids.push(media.id);
         }
         emit('state-changed', null);
-        return ids;
+        return { ids, skipped: [], skipped_message: '', skipped_detail: '' };
       }
       case 'add_folder': {
         const folder = String(args.folder ?? scenario.folderQuestion?.folder ?? '/fixture/frames');
