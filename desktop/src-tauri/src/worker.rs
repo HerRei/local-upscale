@@ -5997,11 +5997,18 @@ fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> 
         settings.device_id.clone(),
         settings.automatic_device,
         settings.automatic_device_migrated,
+        settings.device_identity.clone(),
+        settings.device_pick_lost.clone(),
     );
+    // A DirectML pick follows its adapter to the index Windows gives it now, or falls
+    // back to Automatic with a note, before Automatic resolves its device.
+    crate::device_identity::reconcile_device_identity(&mut settings, capabilities);
     resolve_automatic_hardware(&mut settings, capabilities, supported, choose_device);
     let changed = previous.0 != settings.device_id
         || previous.1 != settings.automatic_device
-        || previous.2 != settings.automatic_device_migrated;
+        || previous.2 != settings.automatic_device_migrated
+        || previous.3 != settings.device_identity
+        || previous.4 != settings.device_pick_lost;
     drop(settings);
     if changed {
         if let Err(error) = state.write_settings() {
@@ -6010,6 +6017,8 @@ fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> 
                 settings.device_id,
                 settings.automatic_device,
                 settings.automatic_device_migrated,
+                settings.device_identity,
+                settings.device_pick_lost,
             ) = previous;
             eprintln!("Could not save the selected device: {error}");
         }

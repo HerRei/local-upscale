@@ -6504,6 +6504,7 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
                 is_integrated: true,
                 recommended_tile_sizes: vec![128, 256],
                 neural_engine: true,
+                identity: None,
             },
             crate::types::DeviceInfo {
                 id: "cpu".into(),
@@ -6516,6 +6517,7 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
                 is_integrated: false,
                 recommended_tile_sizes: vec![128, 256],
                 neural_engine: false,
+                identity: None,
             },
         ];
     }
@@ -13978,6 +13980,7 @@ mod video_section {
             is_integrated: false,
             recommended_tile_sizes: vec![128, 256],
             neural_engine: false,
+            identity: None,
         }];
         start_jobs_checked(&state, video_input(Some((10, 50)))).unwrap();
         let (job, request) = only_job(&state);

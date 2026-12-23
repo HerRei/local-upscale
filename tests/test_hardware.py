@@ -1252,3 +1252,128 @@ def test_intel_mac_edition_disables_mps_even_when_torch_reports_mps_available(mo
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
     assert hardware.is_intel_mac_edition() is False
     assert hardware.mps_usable() is True
+
+
+def test_automatic_never_picks_an_unmeasured_gpu_over_a_measured_cpu(monkeypatch, tmp_path):
+    """Issue 268: the GTX 850M measured slower than the CPU and was dropped; the unmeasured
+    HD 4600 then won by rank. A GPU nobody timed must not replace a CPU that was timed."""
+    import json
+
+    gib = 1024**3
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    (tmp_path / "verdicts.json").write_text(
+        json.dumps(
+            {
+                "gtx850m": {
+                    "accepted": True,
+                    "device": "NVIDIA GeForce GTX 850M (DirectML)",
+                    "device_id": "directml:1",
+                    "gpu_ms": 900.0,
+                    "cpu_ms": 300.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    devices = [
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "Intel(R) HD Graphics 4600 (DirectML)",
+            "total_memory": 8 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "directml:1",
+            "type": "directml",
+            "name": "NVIDIA GeForce GTX 850M (DirectML)",
+            "total_memory": 4 * gib,
+            "is_integrated": False,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+    ]
+    choice = hardware._device_choice(devices)
+    assert choice["device_id"] == "cpu"
+    assert choice["code"] == "cpu_faster"
+    assert choice["slower_name"] == "NVIDIA GeForce GTX 850M"
+
+    # Once the iGPU was timed and is faster than the CPU, Automatic uses it.
+    verdicts = json.loads((tmp_path / "verdicts.json").read_text(encoding="utf-8"))
+    verdicts["hd4600"] = {
+        "accepted": True,
+        "device": "Intel(R) HD Graphics 4600 (DirectML)",
+        "device_id": "directml:0",
+        "gpu_ms": 100.0,
+        "cpu_ms": 300.0,
+    }
+    (tmp_path / "verdicts.json").write_text(json.dumps(verdicts), encoding="utf-8")
+    assert hardware._device_choice(devices) == {"device_id": "directml:0", "code": "picked"}
+
+
+def test_directml_adapters_carry_an_identity_that_survives_a_reorder(monkeypatch, tmp_path):
+    """Issue 268: `directml:N` is the DXGI enumeration order, which Windows changes. The
+    report names each adapter by what DXGI_ADAPTER_DESC1 says about it, never the LUID."""
+    from localsr.core import onnx_runtime, windows_adapters
+
+    _setup_fake_win_arm64(monkeypatch, tmp_path, machine="AMD64", platform="win32")
+    monkeypatch.delenv("LOCALSR_SKIP_DIRECTML_PROBE", raising=False)
+    monkeypatch.setattr(onnx_runtime, "directml_available", lambda: True)
+
+    intel = {
+        "name": "Intel(R) HD Graphics 4600",
+        "dedicated_memory": 128 * 1024**2,
+        "shared_memory": 4 * 1024**3,
+        "uma": True,
+        "vendor_id": 0x8086,
+        "device_id": 0x0416,
+        "subsystem_id": 0x05F31028,
+        "revision": 6,
+        "luid": "0000000000001111",
+    }
+    nvidia = {
+        "name": "NVIDIA GeForce GTX 850M",
+        "dedicated_memory": 4 * 1024**3,
+        "shared_memory": 4 * 1024**3,
+        "uma": False,
+        "vendor_id": 0x10DE,
+        "device_id": 0x1391,
+        "subsystem_id": 0x05F31028,
+        "revision": 162,
+        "luid": "0000000000002222",
+    }
+
+    def report_for(order):
+        adapters = [{**adapter, "index": index} for index, adapter in enumerate(order)]
+        monkeypatch.setattr(windows_adapters, "directml_adapters", lambda **_: adapters)
+        devices = hardware.get_capability_report()["devices"]
+        return {d["identity"]: d["id"] for d in devices if d["type"] == "directml"}
+
+    before = report_for([intel, nvidia])
+    # A new boot: another LUID and the other enumeration order.
+    after = report_for(
+        [{**nvidia, "luid": "0000000000009999"}, {**intel, "luid": "0000000000008888"}]
+    )
+    assert set(before) == set(after)
+    assert before["8086:0416:05f31028:06|Intel(R) HD Graphics 4600"] == "directml:0"
+    assert after["8086:0416:05f31028:06|Intel(R) HD Graphics 4600"] == "directml:1"
+    assert after["10de:1391:05f31028:a2|NVIDIA GeForce GTX 850M"] == "directml:0"
+    assert not any("luid" in identity.lower() or "9999" in identity for identity in after)
+
+
+def test_identical_adapters_get_distinct_identities():
+    from localsr.core.windows_adapters import adapter_identities
+
+    card = {"name": "AMD Radeon RX 6600", "vendor_id": 0x1002, "device_id": 0x73FF}
+    identities = adapter_identities(
+        [card, {"name": "Other", "vendor_id": 1}, dict(card), {"name": "x"}]
+    )
+    assert identities[0] == "1002:73ff:00000000:00|AMD Radeon RX 6600"
+    assert identities[2] == identities[0] + "#2"
+    assert len({i for i in identities if i}) == 3
+    assert identities[3] is None

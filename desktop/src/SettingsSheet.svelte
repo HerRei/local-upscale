@@ -1190,6 +1190,13 @@
               </button>
             </p>
           {/if}
+          {#if settings.device_pick_lost}
+            <p class="settings-note" role="status" data-testid="hardware-pick-lost">
+              {$t('settings.performance.hardware.pickLostNote', {
+                device: settings.device_pick_lost,
+              })}
+            </p>
+          {/if}
           {#if onnxGpu && !npuSelected}
             <p class="settings-note">
               {settings.device_id.startsWith('directml:')

@@ -448,6 +448,10 @@ pub struct DeviceInfo {
     // Apple GPU: supported models can also run through Core ML on the Neural Engine.
     #[serde(default)]
     pub neural_engine: bool,
+    /// A DirectML adapter's own name (vendor, device, subsystem and revision ids, then its
+    /// description), which stays when Windows changes the `directml:N` order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 /// Per-model-family automatic skip when a device crashed only for that family.
@@ -816,6 +820,14 @@ pub struct UiSettings {
     /// Set once a supporting engine has reported the default hardware choice.
     #[serde(default)]
     pub automatic_device_migrated: bool,
+    /// Host-owned: the identity (`DeviceInfo::identity`) of the hand-picked DirectML adapter,
+    /// so the pick follows it when Windows reorders adapters.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_identity: String,
+    /// Host-owned: the name of a picked adapter that is gone, set when LocalSR switched back
+    /// to Automatic; the Hardware setting says so until the user picks again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_pick_lost: String,
     pub tile_size: u32,
     pub halo: u32,
     pub precision: String,
@@ -1270,6 +1282,8 @@ impl Default for UiSettings {
             device_id: "cpu".into(),
             automatic_device: true,
             automatic_device_migrated: false,
+            device_identity: String::new(),
+            device_pick_lost: String::new(),
             tile_size: 256,
             halo: 32,
             precision: "auto".into(),
