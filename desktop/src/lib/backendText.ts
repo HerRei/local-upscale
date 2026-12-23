@@ -318,6 +318,8 @@ export function backendTitle(title: string | null | undefined, tr: Translator = 
   const direct = lookup(backendTitleKeys, title, tr);
   if (direct) return direct;
   const stage = /^(.+) · stage (\d+)\/(\d+)$/.exec(title);
+  // "stage 1/1" says nothing: a run of one stage shows the stage alone (R1-05).
+  if (stage && stage[2] === '1' && stage[3] === '1') return backendStageName(stage[1], tr);
   if (stage) {
     return tr('backend.format.stageTitle', {
       name: backendStageName(stage[1], tr),

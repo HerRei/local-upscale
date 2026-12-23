@@ -251,3 +251,12 @@ describe('a file that is no video at all (lane 457, R2-03)', () => {
     );
   });
 });
+
+describe('status titles of a run with one stage (lane 457, R1-05)', () => {
+  it('leaves out "stage 1/1" and keeps the count when there are more stages', () => {
+    expect(backendTitle('Upscaling · stage 1/1')).toBe('Upscaling');
+    expect(backendTitle('Removing JPEG artifacts · stage 1/2')).toBe(
+      'Removing JPEG artifacts · stage 1/2',
+    );
+  });
+});
